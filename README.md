@@ -5,13 +5,23 @@
   </picture>
 </p>
 
+<h3 align="center">The authentication backend for apps that own their sign-in screens.</h3>
+
 <p align="center">
-  <strong>Self-hosted, API-only identity and authentication for every application you run.</strong><br>
-  One static Go binary. REST, GraphQL and gRPC. Zero third-party dependencies in the core.
+  Self-hosted · API only · REST, GraphQL and gRPC from one Go binary · OAuth 2.0, JWT and OpenID Connect
 </p>
 
 <p align="center">
+  <a href="https://github.com/rabbicse/keyora/releases"><img src="https://img.shields.io/github/v/release/rabbicse/keyora?include_prereleases&sort=semver&label=release" alt="Latest release"></a>
   <a href="https://github.com/rabbicse/keyora/actions/workflows/ci.yml"><img src="https://github.com/rabbicse/keyora/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/rabbicse/keyora" alt="License: GPL-3.0"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/rabbicse/keyora?logo=go&logoColor=white" alt="Go version"></a>
+  <a href="https://github.com/rabbicse/keyora/pkgs/container/keyora"><img src="https://img.shields.io/badge/container-ghcr.io-2496ED?logo=docker&logoColor=white" alt="Container image"></a>
+  <a href="https://github.com/rabbicse/keyora/stargazers"><img src="https://img.shields.io/github/stars/rabbicse/keyora?style=flat&logo=github" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="#try-it-in-one-minute">Try it</a>
   &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
   &nbsp;·&nbsp; <a href="docs/integration.md">Integration guide</a>
   &nbsp;·&nbsp; <a href="api/openapi.yaml">REST reference</a>
@@ -22,14 +32,15 @@
 
 ---
 
-Keyora signs your users in, issues and rotates their tokens, and tells your
-applications who is calling and what they may do. You run it next to your services.
-They call it over REST, GraphQL or gRPC, and verify its tokens locally without a
-network round trip.
+Most identity servers want to own your sign-in. They send your users to a hosted login
+page and hand them back to your app afterwards. **Keyora does the opposite.** It serves
+no pages, sets no cookies and never redirects a browser. Your web, mobile or desktop
+app keeps its own sign-in screens, and Keyora is the engine behind them: it checks
+passwords, issues and rotates tokens, and tells every one of your services who is
+calling and what they may do.
 
-Keyora is **API only**. It serves no pages, sets no cookies and never redirects a
-browser. Every screen your users see belongs to your application; Keyora is the
-backend behind it.
+Your applications call Keyora over **REST, GraphQL or gRPC**, whichever suits them.
+Your services verify its tokens **locally**, without a network round trip per request.
 
 It implements three open standards and nothing proprietary:
 
@@ -44,31 +55,119 @@ It implements three open standards and nothing proprietary:
 > before 1.0. Single sign-on across applications, social login and multi-factor
 > authentication are not built yet — see the [roadmap](docs/roadmap.md).
 
+<p align="center"><strong>If Keyora is useful to you, a ⭐ on GitHub helps other developers find it.</strong></p>
+
 ## Contents
 
-- [Why Keyora](#why-keyora)
-- [Features](#features)
-- [How it fits together](#how-it-fits-together)
+- [Try it in one minute](#try-it-in-one-minute)
+- [What makes Keyora different](#what-makes-keyora-different) · [Who it is for](#who-it-is-for) · [How it compares](#how-it-compares)
+- [Features](#features) · [How it fits together](#how-it-fits-together)
 - [Getting started](#getting-started) — eleven steps from nothing to a protected API
 - [Apps without a secret: authorization code with PKCE](#apps-without-a-secret-authorization-code-with-pkce)
 - [One core, three APIs: REST, GraphQL, gRPC](#one-core-three-apis-rest-graphql-grpc)
 - [Examples in your language](#examples-in-your-language)
 - [Going to production](#going-to-production)
-- [Configuration](#configuration) · [Documentation](#documentation) · [Development](#development) · [Security](#security) · [License](#license)
+- [Configuration](#configuration) · [Documentation](#documentation) · [Development](#development)
+- [Community and support](#community-and-support) · [Security](#security) · [License](#license)
 
-## Why Keyora
+## Try it in one minute
 
-- **It stays small.** A single binary or a small distroless container, with an
-  embedded database if you want one. No runtime, no cluster, no sidecars.
-- **You can read all of it.** The core — routing, JWT, password hashing, rate limiting,
-  logging, metrics — is the Go standard library and nothing else, and a build check
-  keeps it that way.
-- **It fits your stack.** Applications in Go, TypeScript, Python, Java, .NET, PHP, Rust
-  or Ruby integrate with standard libraries, over whichever of REST, GraphQL or gRPC
-  suits them. Nobody needs Go.
-- **Security is the default.** PKCE is mandatory, refresh tokens rotate and detect
-  theft, secrets are stored only as hashes, tenants cannot see each other, and the same
-  checks guard all three APIs.
+You need Docker, `curl`, `jq` and `openssl`. Paste this into a terminal. It starts
+Keyora, creates a tenant and an application, signs a user up and in, and then uses
+that one token over REST and GraphQL:
+
+```sh
+# 1. Start Keyora
+export KEYORA_ADMIN_KEY="$(openssl rand -hex 32)"
+docker run -d --name keyora -p 8080:8080 -p 9090:9090 -e KEYORA_ADMIN_KEY ghcr.io/rabbicse/keyora:latest
+until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done
+K=http://localhost:8080; JSON="Content-Type: application/json"; ADMIN="Authorization: Bearer $KEYORA_ADMIN_KEY"
+
+# 2. A tenant and an application
+TENANT=$(curl -s $K/api/v1/tenants -H "$ADMIN" -H "$JSON" -d '{"slug":"acme","name":"Acme"}' | jq -r .data.id)
+APP=$(curl -s $K/api/v1/tenants/$TENANT/applications -H "$ADMIN" -H "$JSON" -d '{"name":"web","type":"confidential"}')
+CLIENT="$(jq -r .data.client_id <<<"$APP"):$(jq -r .data.client_secret <<<"$APP")"
+
+# 3. Sign a user up and in: the requests your own forms would send
+CREDS='{"email":"ada@example.com","password":"correct horse battery"}'
+curl -s $K/api/v1/auth/register -u "$CLIENT" -H "$JSON" -d "$CREDS" >/dev/null
+TOKEN=$(curl -s $K/api/v1/auth/login -u "$CLIENT" -H "$JSON" -d "$CREDS" | jq -r .data.access_token)
+
+# 4. One token, every API
+curl -s $K/api/v1/users/me -H "Authorization: Bearer $TOKEN" | jq -c '.data | {email, status}'
+curl -s $K/graphql -H "Authorization: Bearer $TOKEN" -H "$JSON" -d '{"query":"{ me { user { email status } } }"}'
+```
+
+Output:
+
+```
+{"email":"ada@example.com","status":"active"}
+{"data":{"me":{"user":{"email":"ada@example.com","status":"active"}}}}
+```
+
+The same token works over gRPC too (here with [grpcurl](https://github.com/fullstorydev/grpcurl)):
+
+```sh
+grpcurl -plaintext -H "authorization: Bearer $TOKEN" localhost:9090 keyora.v1.AccountService/GetMe
+```
+```json
+{ "user": { "id": "dfb4f587-…", "tenantId": "000598dc-…", "email": "ada@example.com", "status": "active", … } }
+```
+
+Clean up with `docker rm -f keyora`. The [step-by-step guide](#getting-started)
+explains every call, and adds roles, permissions, refresh and sign-out.
+
+## What makes Keyora different
+
+- **Your UI, not ours.** Keyora is API only. There is no login page to theme and no
+  browser redirect to debug. A native mobile sign-in, a single-page app and a
+  command-line tool all use the same two or three JSON calls.
+- **One core, three APIs.** REST, GraphQL and gRPC are thin layers over one identity
+  core. They accept the same credentials and return the same error codes, and a token
+  issued through one works on all three.
+- **No call to Keyora per request.** Access tokens are RS256-signed JWTs that carry the
+  user's roles and permissions. Your services fetch the public keys once and decide
+  locally.
+- **Small enough to read.** The core uses only the Go standard library, and a build
+  check keeps it that way. It ships as one static binary or a small distroless image,
+  with SQLite built in and PostgreSQL when you need it.
+- **Secure by default.** PKCE is mandatory, refresh tokens rotate and detect theft,
+  secrets are stored only as hashes, tenants cannot see each other, and the same checks
+  guard all three APIs.
+- **Multi-tenant from day one.** Isolated tenants, each with its own users, roles and
+  applications. One Keyora can serve every customer of a SaaS product.
+- **Works with your stack.** Fifteen example integrations in Go, TypeScript, Python,
+  Java, .NET, PHP, Rust and Ruby, all checked by one verification script. Nobody needs
+  Go.
+
+## Who it is for
+
+- **Teams building their own apps** who want sign-in screens that look and behave like
+  the rest of the product, including native mobile and desktop.
+- **Microservice back ends** that need to authorise every request without a round
+  trip to an auth server.
+- **Multi-tenant SaaS products** that need one isolated space per customer.
+- **gRPC and GraphQL shops** that want authentication in the protocol they already
+  use, not a REST-only side channel.
+- **Self-hosters** who want their users' data on their own infrastructure, with no
+  per-user pricing.
+
+**When to choose something else.** Keyora signs in the users of *your own*
+applications. If you need third-party apps to offer "Sign in with *your company*",
+you need a hosted consent screen, which Keyora deliberately does not have. Single
+sign-on across applications, social login, multi-factor authentication and passkeys
+are on the [roadmap](docs/roadmap.md) but not built yet.
+
+## How it compares
+
+|  | Typical identity server | Typical identity SaaS | **Keyora** |
+|---|---|---|---|
+| Sign-in screens | Its own hosted pages, themed | The vendor's pages or widgets | **Your app's own UI** |
+| Browser redirects | Usually required | Usually required | **None** |
+| Where user data lives | Your servers | The vendor's cloud | **Your servers** |
+| APIs for your apps | Mostly REST | REST and vendor SDKs | **REST, GraphQL and gRPC** |
+| What you run | A server with its own admin console | Nothing | **One ~23 MB binary or container** |
+| Cost | Free or licensed | Usually per active user | **Free and open source (GPL-3.0)** |
 
 ## Features
 
@@ -711,6 +810,23 @@ dependency of the core:
 
 The core builds with Go 1.24+; the other modules need Go 1.26+.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Community and support
+
+- **Star the repository** if Keyora is useful to you. It is the simplest way to help
+  other developers find it.
+- **Watch releases** (Watch → Custom → Releases) to hear about new versions.
+- **Report bugs and request features** in [GitHub issues](https://github.com/rabbicse/keyora/issues).
+  Tell us what you are building; it shapes the [roadmap](docs/roadmap.md).
+- **Contribute** code, documentation or another language example. Start with
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+
+<a href="https://star-history.com/#rabbicse/keyora&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=rabbicse/keyora&type=Date&theme=dark">
+    <img alt="Star history of rabbicse/keyora" src="https://api.star-history.com/svg?repos=rabbicse/keyora&type=Date" width="600">
+  </picture>
+</a>
 
 ## Security
 
