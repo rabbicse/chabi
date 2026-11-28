@@ -55,7 +55,7 @@ the 2012 baseline:
 | Measure | Detail |
 |---|---|
 | PKCE is mandatory | For every application, confidential ones included. Only `S256`; `plain` is refused. |
-| Exact redirect matching | `redirect_uri` must equal a registered URI character for character. No wildcards, no prefix matching. On a mismatch Keyora shows an error and does not redirect, so it cannot be used as an open redirector. |
+| Exact redirect matching | `redirect_uri` must equal a registered URI character for character. No wildcards, no prefix matching. On a mismatch Keyora answers with a JSON error and builds no redirect, so it cannot be used as an open redirector. |
 | Codes are single use | One atomic database update decides the winner among concurrent redemptions. |
 | Replay revokes | A code presented twice revokes the session and tokens issued from it. |
 | Short lifetime | 60 seconds. |
