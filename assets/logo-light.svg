@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 96" width="440" height="96" role="img" aria-label="CHABI (চাবি) — One Key. Every Identity.">
   <title>CHABI (চাবি) — One Key. Every Identity.</title>
   <rect width="96" height="96" rx="22" fill="#14171C"/>
-  <g fill="#D4A23A" transform="translate(0 6)">
+  <g fill="#A8761B" transform="translate(0 6)">
     <path fill-rule="evenodd" d="M32 22a18 18 0 1 1 0 36a18 18 0 1 1 0-36ZM32 31a5.5 5.5 0 0 0-3.1 10L27 50h10l-1.9-9A5.5 5.5 0 0 0 32 31Z"/>
     <path d="M46 35.5H78a4.5 4.5 0 0 1 0 9H72V58a3 3 0 0 1-3 3h-2a3 3 0 0 1-3-3V44.5H60V53a3 3 0 0 1-3 3h-2a3 3 0 0 1-3-3V44.5H46Z"/>
   </g>
