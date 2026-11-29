@@ -36,8 +36,10 @@ func serviceDSN(t *testing.T, name string) string {
 const sharedIssuer = "https://id.e2e.test"
 
 // TestInstancesShareState starts two servers on one PostgreSQL schema, one
-// signing-key directory and one issuer, and checks that they act as one. It
-// never prints the DSN: every database failure has fixed text.
+// signing-key directory and one issuer, and checks that they act as one. Its
+// own database failures have fixed text, so the DSN never reaches them. A
+// server's log can hold connection details, so startProcess withholds it when
+// the driver is postgres (see failureLog).
 func TestInstancesShareState(t *testing.T) {
 	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 
@@ -150,6 +152,11 @@ func checkInstancesShareState(t *testing.T, pa, pb *process, adminKey string) {
 	me("step 2: A's access token on B", B, s1.Access, http.StatusOK)
 	var s1b tokenPair
 	refresh("step 2: refresh on B", B, s1.Refresh, http.StatusOK, &s1b)
+	if s1b.Access == "" || s1b.Refresh == "" {
+		t.Fatal("step 2: B's refresh returned an empty token")
+	}
+	// s1b.Refresh belongs to the first session and is not used again: nothing
+	// sent in step 3 may touch the race session or its audit trail.
 	me("step 2: B's new access token on A", A, s1b.Access, http.StatusOK)
 
 	// Step 3: one refresh token sent to both servers at once, on a new session.
@@ -203,21 +210,11 @@ func checkInstancesShareState(t *testing.T, pa, pb *process, adminKey string) {
 		t.Fatalf("step 3: %d racing refreshes succeeded, want at most 1", wins)
 	}
 
-	// Either way the session is revoked, on both servers.
-	for _, on := range []instance{A, B} {
-		me("step 3: the original access token after the race on "+on.name, on, s2.Access, http.StatusUnauthorized)
-	}
-	for i, r := range results {
-		if r.status != http.StatusOK {
-			continue
-		}
-		for _, on := range []instance{A, B} {
-			me("step 3: the new access token from "+[]string{"A", "B"}[i]+"'s refresh, used on "+on.name, on, r.tokens.Access, http.StatusUnauthorized)
-			refresh("step 3: the new refresh token from "+[]string{"A", "B"}[i]+"'s refresh, used on "+on.name, on, r.tokens.Refresh, http.StatusUnauthorized, nil)
-		}
-	}
-
-	// The audit trail of this tenant, which only this race has used, names the session.
+	// The audit trail comes first. Any later refresh with a token of this
+	// session could itself be reported as reuse, so no further refresh request
+	// is sent until the event for the race has been found. The tenant is this
+	// test's own and only this race has caused such an event, so the filtered
+	// first page holds it.
 	for _, on := range []instance{A, B} {
 		var events []struct {
 			Type     string
@@ -235,6 +232,32 @@ func checkInstancesShareState(t *testing.T, pa, pb *process, adminKey string) {
 			t.Fatalf("step 3: %s has no token.reuse_detected event for the race session", on.name)
 		}
 	}
+
+	// Either way the session is revoked, on both servers.
+	for _, on := range []instance{A, B} {
+		me("step 3: the original access token after the race on "+on.name, on, s2.Access, http.StatusUnauthorized)
+	}
+	for i, r := range results {
+		if r.status != http.StatusOK {
+			continue
+		}
+		from := []string{"A", "B"}[i]
+		if r.tokens.Access == "" || r.tokens.Refresh == "" {
+			t.Fatalf("step 3: the successful refresh on %s returned an empty token", from)
+		}
+		for _, on := range []instance{A, B} {
+			me("step 3: the new access token from "+from+"'s refresh, used on "+on.name, on, r.tokens.Access, http.StatusUnauthorized)
+		}
+		// Limit: the first of these two requests uses the new refresh token up,
+		// so the second server's 401 would come even if the session were still
+		// active. It shows the token is dead, not that the session is revoked.
+		// The revocation is shown by the access-token checks above and below,
+		// the first server's 401 here, and the session list.
+		for _, on := range []instance{A, B} {
+			refresh("step 3: the new refresh token from "+from+"'s refresh, used on "+on.name, on, r.tokens.Refresh, http.StatusUnauthorized, nil)
+		}
+	}
+
 	var sessions []struct {
 		ID        string
 		RevokedAt string `json:"revoked_at"`

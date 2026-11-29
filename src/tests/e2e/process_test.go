@@ -89,6 +89,18 @@ func redact(log string, secrets ...string) string {
 	return jwtToken.ReplaceAllString(log, "[redacted jwt]")
 }
 
+// failureLog is the text shown for a server's log after a failed test. A
+// server that cannot reach PostgreSQL logs the error as pgx words it, with the
+// database user, name, host and port, and no redaction can find those parts
+// reliably. So the log of a postgres server is withheld. Any other log is shown
+// with the secrets and tokens removed.
+func failureLog(driver, log string, secrets ...string) string {
+	if driver == "postgres" {
+		return "server log withheld: it may contain database connection details"
+	}
+	return "server log (tokens and the admin key removed):\n" + redact(log, secrets...)
+}
+
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -161,7 +173,7 @@ func startProcess(t *testing.T, env map[string]string) *process {
 			}
 		}
 		if t.Failed() {
-			t.Logf("server log (tokens and the admin key removed):\n%s", redact(logs.String(), p.AdminKey))
+			t.Log(failureLog(vars["CHABI_DB_DRIVER"], logs.String(), p.AdminKey))
 		}
 	})
 	if err := cmd.Start(); err != nil {
@@ -246,6 +258,32 @@ func TestRedact(t *testing.T) {
 	}
 	if !strings.Contains(got, `"msg"`) {
 		t.Error("redaction removed more than the secrets")
+	}
+}
+
+func TestFailureLog(t *testing.T) {
+	// Dummy connection details, as pgx would put them in an error.
+	log := `{"msg":"connect to database: failed to connect to 'host=db.dummy.invalid user=dummyuser database=dummydb' port 6543","k":"adminkey123","r":"chr_Zz09-_"}`
+	dummies := []string{"db.dummy.invalid", "dummyuser", "dummydb", "6543", "adminkey123", "chr_"}
+
+	got := failureLog("postgres", log, "adminkey123")
+	for _, d := range dummies {
+		if strings.Contains(got, d) {
+			t.Errorf("the log shown for postgres contains %q", d)
+		}
+	}
+	if !strings.Contains(got, "withheld") {
+		t.Error("the postgres log is not reported as withheld")
+	}
+
+	got = failureLog("sqlite", log, "adminkey123")
+	for _, secret := range []string{"adminkey123", "chr_"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("the log shown for sqlite contains %q", secret)
+		}
+	}
+	if !strings.Contains(got, "failed to connect") || strings.Contains(got, "withheld") {
+		t.Error("the sqlite log is not shown")
 	}
 }
 
