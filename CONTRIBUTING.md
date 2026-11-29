@@ -21,6 +21,21 @@ make run         # build and start on :8080 with SQLite in src/data
 `make help` (in `src/`) lists every task. [docs/architecture.md](docs/architecture.md) explains
 the layout; [docs/testing.md](docs/testing.md) explains the tests.
 
+The test levels each have a command (run in `src/`, or as `make -C src <target>`):
+
+| Command | Runs | Needs |
+|---|---|---|
+| `make test-unit` | Core packages and the Gin adapter | Go |
+| `make test-integration` | Memory store, `cmd/chabi` and the two-server test, with services required | Go, PostgreSQL and PgBouncer (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`) |
+| `make test-functional` | REST, GraphQL and gRPC | Go |
+| `make test-e2e` | Smoke packages and tests against real server processes | Go |
+| `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci`, the example running on `localhost:3000` |
+| `make smoke` | The smoke command against a running server | Go, `SMOKE_URL`, `SMOKE_VERSION`, `SMOKE_ISSUER` and `SMOKE_GRPC_ADDR` |
+
+`make check` runs everything that needs no Docker, browser or database. CI also runs the
+database, browser and container jobs; see [docs/testing.md](docs/testing.md) for how to run
+each level yourself.
+
 ## Ground rules
 
 1. **The core module has no third-party dependencies.** `make check-deps` enforces it.
@@ -74,7 +89,7 @@ comment. When adding an action, pin it the same way.
 Chabi follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
-The repository holds five Go modules under `src/`. Go finds a module in a
+The repository holds six Go modules under `src/`. Go finds a module in a
 subdirectory by a tag carrying that directory as a prefix, so each release tags every
 module, plus a plain `vX.Y.Z` tag for the release itself:
 
@@ -87,8 +102,10 @@ module, plus a plain `vX.Y.Z` tag for the release itself:
 | GraphQL transport | `src/transport/graphql/v0.3.0` |
 | gRPC transport | `src/transport/grpc/v0.3.0` |
 
-Releases up to 0.2.0 used the old layout, with the core module at the root and tags
-without the `src/` prefix.
+The sixth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
+published or tagged, so it has no tag in the table and no `go get` path. Releases up to
+0.2.0 used the old layout, with the core module at the root and tags without the `src/`
+prefix.
 
 Pushing a `vX.Y.Z` tag runs the release workflow, which builds binaries and a
 container image and uses that version's section of `CHANGELOG.md` as the release

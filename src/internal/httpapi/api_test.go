@@ -552,6 +552,34 @@ func TestSessionSelfService(t *testing.T) {
 	h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": password}), 401, "invalid_credentials")
 }
 
+// An administrator ends one session of a user by its ID, as the GraphQL and
+// gRPC management tests do. The session's tokens stop working and the user's
+// other session is untouched.
+func TestAdminSessionRevocation(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	base := "/api/v1/tenants/" + tid
+	uid, first, _ := h.user(client, "ada@example.com")
+	second := h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": password}), 200, "")
+	sid := second.get(t, "session_id")
+
+	if r := h.expect(h.do("GET", base+"/sessions?user_id="+uid+"&active=true", adminKey, nil), 200, ""); r.Body.Meta.Pagination.Total != 2 {
+		t.Fatalf("want 2 active sessions: %s", r.Raw)
+	}
+	h.expect(h.do("DELETE", base+"/sessions/"+sid, adminKey, nil), 204, "")
+	h.expect(h.do("GET", "/api/v1/users/me", second.get(t, "access_token"), nil), 401, "invalid_token")
+	h.expect(h.do("POST", "/api/v1/auth/refresh", client, M{"refresh_token": second.get(t, "refresh_token")}), 401, "invalid_refresh_token")
+	h.expect(h.do("GET", "/api/v1/users/me", first, nil), 200, "")
+	if r := h.expect(h.do("GET", base+"/sessions?user_id="+uid+"&active=true", adminKey, nil), 200, ""); r.Body.Meta.Pagination.Total != 1 {
+		t.Fatalf("want 1 active session after the revocation: %s", r.Raw)
+	}
+	// The revoked session is still listed, marked as revoked.
+	if r := h.expect(h.do("GET", base+"/sessions?user_id="+uid, adminKey, nil), 200, ""); r.Body.Meta.Pagination.Total != 2 || !strings.Contains(r.Raw, `"revoked_at":"`) {
+		t.Fatalf("the revoked session should still be listed: %s", r.Raw)
+	}
+	h.expect(h.do("DELETE", base+"/sessions/unknown", adminKey, nil), 404, "not_found")
+}
+
 func TestBruteForceOverHTTP(t *testing.T) {
 	h := newHarness(t, nil)
 	tid, client := h.tenant("acme")

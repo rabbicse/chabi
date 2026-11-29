@@ -1,44 +1,193 @@
 # Testing
 
-## Running the tests
+CHABI has six levels of tests. Each has one command, run from the repository root
+as `make -C src <target>` (or `make <target>` inside `src/`). `make -C src help` lists
+them all.
+
+## The test levels
+
+| Level | Command | Needs | What it runs |
+|---|---|---|---|
+| Unit | `make test-unit` | Go | The core packages `access`, `config`, `domain`, `mailer`, `ratelimit`, `security`, `service`, `jwt` and `guard`, and the Gin adapter, all with `-race`. It includes the SMTP protocol test (`TestSMTPDelivery`), which talks to a small SMTP server inside the test. |
+| Integration | `make test-integration` | Go, PostgreSQL, PgBouncer | The memory store, all of `cmd/chabi` (SQLite, PostgreSQL and PgBouncer conformance, the admin-rename migration, SMTP delivery through the real server) and `TestInstancesShareState`. Sets `CHABI_TEST_REQUIRE_SERVICES=1`, so a test that would be skipped fails. |
+| Functional | `make test-functional` | Go | `internal/httpapi` (REST) and the GraphQL and gRPC modules. |
+| End to end | `make test-e2e` | Go | Every package in `src/tests` except `TestInstancesShareState`: the smoke library and command, and the end-to-end tests that build and start real CHABI processes. |
+| Browser | `make test-browser` | Node.js, `npm ci`, the example on `localhost:3000` | The Playwright tests in `examples/fullstack/e2e`, in Chromium. |
+| Smoke | `make smoke` | Go, a running server | The smoke command against that server. See [Smoke tests](#smoke-tests). |
+
+`make check` runs formatting, vet, the zero-dependency check and every test in every
+module with `-race`, `src/tests` included. It needs no Docker, browser or database, so
+the PostgreSQL and PgBouncer tests and `TestInstancesShareState` are skipped there. It
+does not run the browser tests, the smoke command, the OpenAPI lint or the fuzzers,
+which CI runs separately.
+
+Every test target uses `-count=1`, so results are never cached. Other tasks:
 
 ```sh
-cd src
-make check          # what CI runs: format, vet, zero-dependency check, all tests with -race
-make test           # all modules, no race detector
-make cover          # coverage of the core module
-make fuzz           # 30 seconds each on the token parser and the password verifier
-make lint-openapi   # validate api/openapi.yaml (needs Node.js)
-make vuln           # govulncheck on every module
+make -C src cover         # coverage of the core module
+make -C src fuzz          # 30 seconds each on the token parser and the password verifier
+make -C src lint-openapi  # validate api/openapi.yaml (needs Node.js)
+make -C src vuln          # govulncheck on every module
 ```
 
-The storage tests run against SQLite automatically. To include PostgreSQL:
+### Integration tests: PostgreSQL and PgBouncer
+
+`make test-integration` stops at once, naming each variable that is not set, unless both
+`CHABI_TEST_POSTGRES_DSN` and `CHABI_TEST_PGBOUNCER_DSN` are set. To run PostgreSQL and
+PgBouncer locally, use the same pinned images as CI:
 
 ```sh
 docker run -d --name chabi-test-pg -p 55432:5432 \
-  -e POSTGRES_USER=chabi -e POSTGRES_PASSWORD=chabi -e POSTGRES_DB=chabi postgres:17-alpine
+  -e POSTGRES_USER=chabi -e POSTGRES_PASSWORD=chabi -e POSTGRES_DB=chabi \
+  postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 
-cd src/cmd/chabi
-CHABI_TEST_POSTGRES_DSN='postgres://chabi:chabi@127.0.0.1:55432/chabi?sslmode=disable' go test ./...
-```
-
-Each PostgreSQL subtest creates and drops its own schema, so the database is left clean.
-
-To run the suite through PgBouncer in transaction-pooling mode as well, start one in
-front of that database and set `CHABI_TEST_PGBOUNCER_DSN`:
-
-```sh
 docker network create chabi-test-net && docker network connect chabi-test-net chabi-test-pg
 docker run -d --name chabi-test-pgb --network chabi-test-net -p 56432:5432 \
   -e DATABASE_URL='postgres://chabi:chabi@chabi-test-pg:5432/chabi' \
-  -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer
+  -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e MAX_PREPARED_STATEMENTS=0 \
+  edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
 
-CHABI_TEST_PGBOUNCER_DSN='postgres://chabi:chabi@127.0.0.1:56432/chabi?sslmode=disable' go test ./...
+export CHABI_TEST_POSTGRES_DSN='postgres://chabi:chabi@127.0.0.1:55432/chabi?sslmode=disable'
+export CHABI_TEST_PGBOUNCER_DSN='postgres://chabi:chabi@127.0.0.1:56432/chabi?sslmode=disable'
+make -C src test-integration
 ```
+
+The passwords above are throwaway values for containers on your own machine. Each
+PostgreSQL test creates and drops its own schema, so the database is left clean. Plain
+`go test` in `src/cmd/chabi` also works with one, both or neither variable set; the tests
+that need a missing service are then skipped, and without `CHABI_TEST_REQUIRE_SERVICES=1`
+a skipped test looks like a pass, so check the `go test -v` output for `SKIP`. When you
+are done:
+
+```sh
+docker rm -f chabi-test-pg chabi-test-pgb && docker network rm chabi-test-net
+```
+
+### End-to-end tests
+
+`make test-e2e` builds `cmd/chabi` once and starts real server processes with a temporary
+database and key directory.
+
+- `TestJourneys` runs the same journey over REST, GraphQL and gRPC (one subtest each). An
+  administrator creates a tenant and an application; a user registers and signs in; a
+  plain user cannot list the tenant's users; after the built-in admin role is assigned a
+  refreshed token can, and after it is removed the next refreshed token cannot; signing
+  out ends the session; a refresh token works once, and its reuse revokes the session.
+- `TestNormalRateLimit` runs a server with its default rate limits and checks that repeated
+  invalid sign-ins are answered with 429, `rate_limited` and a `Retry-After` header. The
+  journeys lift the limits.
+- `TestSmokeReadOnly` and `TestSmokeDisposable` run the smoke library against real
+  processes: a passing run, a wrong version, a wrong issuer, GraphQL switched off, gRPC at
+  an unused port, and a wrong admin key, which stops the REST journey at its first step.
+- `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
+  and keys are removed from a server log before a failure shows it, the log of a
+  PostgreSQL-backed server is withheld, and environment overrides reach the server.
+- `TestInstancesShareState` starts two servers on one PostgreSQL schema, one key directory
+  and one issuer. It checks that both serve the same JWKS, that a token issued by either is
+  accepted by the other, and that one refresh token sent to both servers at once revokes
+  the session on both. It needs `CHABI_TEST_POSTGRES_DSN`, so it runs in
+  `make test-integration`, not in `make test-e2e`. Without the variable it is skipped, or
+  it fails if `CHABI_TEST_REQUIRE_SERVICES=1`.
+
+### Browser tests
+
+The Playwright tests in `examples/fullstack/e2e` drive the full-stack example in Chromium.
+Three tests: signed-out visitors cannot open notes; sign-up, sign-in, adding a note and
+sign-out work; and page JavaScript cannot read the session. They expect the example to be
+running already on `http://localhost:3000`. `make test-browser` does not start it and
+installs nothing. Start Chabi, the notes API and the web app as described in
+[the example's README](../examples/fullstack/README.md). The browser tests sign in many
+times from one address, so start Chabi with `CHABI_RATE_LIMIT_PER_MINUTE=100000` and
+`CHABI_RATE_LIMIT_BURST=10000`, and the web app with `SESSION_REFRESH_LEEWAY_SECONDS=58`.
+Then:
+
+```sh
+(cd examples/fullstack/e2e && npm ci && npx playwright install chromium)
+make -C src test-browser
+```
+
+On Linux, `npx playwright install --with-deps chromium` also installs the system packages
+(it needs root). `make test-browser` checks, in this order, for Node.js, the installed
+packages and an answer from `localhost:3000`, and says which one is missing. Retries,
+traces, videos and screenshots are off, and a failure never prints a password, cookie or
+token. Chabi's default `log` mailer writes working verification tokens to its log, so
+discard or protect that log when you run the stack.
+
+### Smoke tests
+
+The smoke command (`src/tests/cmd/smoke`) checks a running server from the outside over
+REST, GraphQL and gRPC. `make smoke` runs it with settings from the environment:
+
+| Variable | Meaning |
+|---|---|
+| `SMOKE_URL` | Base URL of the server (required) |
+| `SMOKE_GRPC_ADDR` | gRPC `host:port`. Required, unless `SMOKE_ARGS` contains `-grpc=false` |
+| `SMOKE_VERSION` | The version the server must report (required) |
+| `SMOKE_ISSUER` | The issuer the server must report (required) |
+| `SMOKE_ARGS` | Extra flags: `-graphql=false`, `-grpc=false`, `-allow-insecure`, `-disposable`, `-timeout=90s` |
+| `CHABI_SMOKE_ADMIN_KEY` | The admin key. Used only in disposable mode, and only from the environment: it is never a flag, a Make variable or output |
+
+`make smoke` names every missing setting. The command exits 0 when every check passes, 1
+when a check fails and 2 for invalid input. Failures print fixed text, never what the
+server sent.
+
+**Read-only mode (the default)** is for a real server. It sends no credentials and changes
+nothing. It checks that `/readyz` reports status `ok` and the expected version; that the
+discovery document has the expected issuer; that the JWKS holds an RSA key; that an
+unauthenticated REST request is refused with 401 in the documented error format; that
+GraphQL answers `{ __typename }`; and that the gRPC health check says SERVING. Plain HTTP or
+plain-text gRPC to a remote host is refused unless you pass `-allow-insecure`. An example
+with placeholder values:
+
+```sh
+export SMOKE_URL=https://id.example.com SMOKE_GRPC_ADDR=id.example.com:443
+export SMOKE_VERSION=v0.3.0 SMOKE_ISSUER=https://id.example.com
+make -C src smoke
+```
+
+**Disposable mode (`-disposable`)** also runs the journeys over REST, GraphQL and gRPC
+against a throwaway server, using its admin key. It **creates data**: tenants,
+applications, users and roles with random names. That data goes away only when the
+temporary server and its database are deleted. **Never run it against a real server.** It
+accepts only a local target (`localhost` or a loopback address), and the journeys sign in
+many times, so the server needs raised rate limits:
+
+```sh
+make -C src build VERSION=smoke-local
+export CHABI_ADMIN_KEY="$(openssl rand -hex 24)"
+CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$(mktemp -d)" CHABI_ISSUER=http://localhost:8080 \
+  CHABI_GRPC_ADDR=:9090 CHABI_RATE_LIMIT_PER_MINUTE=100000 CHABI_RATE_LIMIT_BURST=10000 \
+  src/bin/chabi serve >/dev/null 2>&1 &    # the log mailer prints live tokens: discard the log
+SMOKE_URL=http://localhost:8080 SMOKE_GRPC_ADDR=localhost:9090 SMOKE_VERSION=smoke-local \
+  SMOKE_ISSUER=http://localhost:8080 SMOKE_ARGS=-disposable \
+  CHABI_SMOKE_ADMIN_KEY="$CHABI_ADMIN_KEY" make -C src smoke
+kill %1    # stops the temporary server; its in-memory data is gone
+```
+
+## What CI requires
+
+`.github/workflows/ci.yml` is set up so that these jobs must pass on a pull request. The
+results are on the pull request itself; this page does not record them.
+
+| Job | What it requires |
+|---|---|
+| Core | Formatting, the zero-dependency check, vet, all core tests with `-race` and coverage, and a short fuzz of the token and password parsers. |
+| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL and PgBouncer started from images pinned by version and digest, `go test -v` of `cmd/chabi`, then `TestInstancesShareState`. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer` and `TestInstancesShareState` (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer container is always removed. |
+| GraphQL and gRPC transport | Vet and tests with `-race` for each module. |
+| Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
+| End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
+| Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
+| Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
+| Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
+| OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
+| Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |
+
+Pull request jobs need no repository secrets: credentials are generated in the job or are
+obvious dummy values. No job prints Chabi's log, which can contain live tokens.
 
 ## What is tested, and where
 
-Locations are relative to `src/`.
+Locations are relative to `src/`, except the browser tests.
 
 | Layer | Location | What it proves |
 |---|---|---|
@@ -54,6 +203,41 @@ Locations are relative to `src/`.
 | Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
 | Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, graceful shutdown, and the CLI commands. |
 | Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
+| Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |
+| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema. |
+| Browser | `../examples/fullstack/e2e/` | The full-stack example in Chromium: sign-up, sign-in, notes, sign-out, and a session that page JavaScript cannot read. |
+
+## Which test covers which feature
+
+Each cell names a test that exercises the feature through that API. REST tests are in
+`src/internal/httpapi`, GraphQL tests in `src/transport/graphql` and gRPC tests in
+`src/transport/grpc`; the names are the Go test functions.
+
+| Feature | REST | GraphQL | gRPC |
+|---|---|---|---|
+| Authentication: register, sign in, refresh, sign out, introspection | `TestFullIntegrationFlow` | `TestSignUpSignInRefreshLogout` | `TestSignUpSignInRefreshLogout` |
+| Email: verification and password reset | `TestEmailFlowsOverHTTP`, `TestRequestEmailVerificationOverHTTP` | `TestEmailVerificationAndPasswordReset` | `TestEmailVerificationAndPasswordReset` |
+| OAuth 2.0 and OpenID Connect: authorization code with PKCE, ID tokens, userinfo | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` |
+| Self-service: profile, own sessions, password change | `TestFullIntegrationFlow` (profile), `TestSessionSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSessionSelfService` |
+| Tenants | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestTenantManagement` |
+| Applications | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestApplicationManagement` |
+| Users | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Roles and permissions | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Sessions: list and end a user's sessions as an administrator | `TestManagementCRUD` (list), `TestAdminSessionRevocation` (end) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+
+Notes:
+
+- The discovery document and the JWKS are plain HTTP documents. They are tested through REST
+  (`TestOpenIDConnect` for discovery, `TestFullIntegrationFlow` for the JWKS) and are not
+  offered over GraphQL or gRPC. The legacy tutorial endpoints have their own tests in
+  `oidc_legacy_test.go`.
+- `TestJourneys` in `src/tests/e2e` runs one journey over each API against a real process:
+  it covers tenants, applications, registration, sign-in, role assignment and its effect on
+  a refreshed token, sign-out and refresh-token reuse.
+- Refusals such as privilege escalation and cross-tenant access are tested in each API too:
+  `TestPrivilegeEscalation` and `TestCrossTenantAccessIsDenied` for REST (in `api_test.go`),
+  and the `security_test.go` files of the GraphQL and gRPC modules.
 
 ## Conventions
 
@@ -89,8 +273,16 @@ logs out and replays a refresh token. See [examples/README.md](../examples/READM
 Stated plainly, so nobody assumes otherwise:
 
 - **Load and performance.** There are no benchmarks or load tests.
-- **SMTP delivery.** The mailer is exercised through a recorder, not a real server.
-- **Multi-instance behaviour** is covered only through the database-level atomicity
-  tests, not by running several processes.
-- **The release workflow** and published container images.
-- **Browsers.** Chabi serves no pages, so there is nothing to test in a browser.
+- **Releases and published images.** The release workflow and the images it publishes are
+  not tested. CI builds an image and smoke-tests that build, not a published one.
+- **A real SMTP provider.** Delivery is tested against small SMTP servers inside the tests,
+  with the mailer package and with a real server process. They offer neither STARTTLS nor
+  authentication, so TLS, credentials and the behaviour of a provider are not tested.
+- **Several servers behind a load balancer, or on different hosts.** `TestInstancesShareState`
+  runs two server processes on one machine, with one PostgreSQL schema, one key directory
+  and one issuer. There is no load balancer, no second host and no key directory on shared
+  network storage.
+- **Other browsers, and other apps.** The browser tests run Chromium only, and only against
+  the full-stack example.
+- **The mobile apps on a phone, emulator or simulator.** CI runs their sign-in tests against
+  a live Chabi and builds them, but never starts the apps.

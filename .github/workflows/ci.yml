@@ -52,9 +52,15 @@ jobs:
   server:
     name: Server binary (SQLite + PostgreSQL + PgBouncer)
     runs-on: ubuntu-latest
+    env:
+      # A database test that would be skipped fails instead. The values are
+      # dummies for the throwaway service containers of this job.
+      CHABI_TEST_REQUIRE_SERVICES: "1"
+      CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
+      CHABI_TEST_PGBOUNCER_DSN: postgres://chabi:chabi@localhost:6432/chabi?sslmode=disable
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
         env:
           POSTGRES_USER: chabi
           POSTGRES_PASSWORD: chabi
@@ -69,7 +75,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/chabi/go.sum
+          cache-dependency-path: |
+            src/cmd/chabi/go.sum
+            src/tests/go.sum
       - name: Vet
         working-directory: src/cmd/chabi
         run: go vet ./...
@@ -78,21 +86,24 @@ jobs:
           docker run -d --name pgbouncer --network host \
             -e DATABASE_URL='postgres://chabi:chabi@127.0.0.1:5432/chabi' \
             -e LISTEN_PORT=6432 -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
-            -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:v1.26.1-p0
+            -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
           for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
           docker logs pgbouncer; exit 1
-      - name: Test against SQLite, PostgreSQL and PgBouncer
-        working-directory: src/cmd/chabi
-        env:
-          CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
-          CHABI_TEST_PGBOUNCER_DSN: postgres://chabi:chabi@localhost:6432/chabi?sslmode=disable
-        run: ../../../.github/scripts/go-test.sh -count=1 -race ./...
-      - name: PostgreSQL tests were not skipped
-        working-directory: src/cmd/chabi
-        env:
-          CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
+      - name: Test against SQLite, PostgreSQL and PgBouncer, and run two servers on one database
+        # Both runs use the same PostgreSQL service, so they run one after the
+        # other. pipefail keeps a failing go test from being hidden by tee.
         run: |
-          go test -count=1 -v -run TestPostgresConformance ./... | grep -q -- '--- PASS: TestPostgresConformance'
+          set -eo pipefail
+          log="$RUNNER_TEMP/server-tests.log"
+          (cd src/cmd/chabi && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee "$log"
+          (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^TestInstancesShareState$' ./e2e/) | tee -a "$log"
+          .github/scripts/require-passed.sh "$log" \
+            TestPostgresConformance TestPgBouncerConformance \
+            TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
+            TestInstancesShareState
+      - name: Remove PgBouncer
+        if: always()
+        run: docker rm -f pgbouncer
 
   transports:
     name: ${{ matrix.transport.name }} transport
@@ -133,6 +144,26 @@ jobs:
           (cd examples/golang/standard-library && go vet ./... && go build ./...)
           (cd examples/golang/gin && go vet ./... && go build ./...)
           (cd examples/golang/pkce && go vet ./... && go build ./...)
+
+  e2e:
+    # Builds and starts real CHABI processes and drives them with the smoke
+    # packages and the journeys. The two-instance test runs in the server job,
+    # which has PostgreSQL.
+    name: End-to-end tests (real processes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            src/cmd/chabi/go.sum
+            src/tests/go.sum
+      - name: Vet
+        working-directory: src/tests
+        run: go vet ./...
+      - name: Smoke packages and end-to-end tests
+        run: make -C src test-e2e
 
   security:
     name: Vulnerability scan
@@ -202,9 +233,9 @@ jobs:
       - name: Start Chabi
         run: |
           make -C src build
-          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > "$RUNNER_TEMP/chabi.log" 2>&1 &
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/chabi.log"; exit 1
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - name: Create the example tenant and application
         run: ./examples/setup.sh
       - name: Install
@@ -221,7 +252,8 @@ jobs:
         run: python3 examples/verify.py http://localhost:${{ matrix.port }}
       - name: Logs
         if: failure()
-        run: cat "$RUNNER_TEMP/chabi.log" "$RUNNER_TEMP/example.log" || true
+        # Chabi's log is not printed: its "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/example.log" || true
 
   fullstack:
     # The Next.js + Go example end to end: a production build of the web app,
@@ -240,11 +272,17 @@ jobs:
         with:
           node-version: 22
       - name: Start Chabi
+        # The browser tests sign in many times from one address, so the rate
+        # limits are raised. Chabi's log is discarded: its "log" mailer prints
+        # live verification tokens.
+        env:
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
         run: |
           make -C src build
-          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > "$RUNNER_TEMP/chabi.log" 2>&1 &
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/chabi.log"; exit 1
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - name: Configure
         run: ./examples/setup.sh && ./examples/fullstack/configure.sh
       - name: Test and start the Go API
@@ -266,9 +304,17 @@ jobs:
           cat "$RUNNER_TEMP/web.log"; exit 1
       - name: Verify the flows end to end
         run: python3 examples/fullstack/verify.py http://localhost:3000
+      - name: Install the browser tests' packages and Chromium
+        working-directory: examples/fullstack/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: make -C src test-browser
       - name: Logs
         if: failure()
-        run: cat "$RUNNER_TEMP/chabi.log" "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
+        # Chabi's log is not printed: its "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
 
   # The mobile examples. Each job runs the app's sign-in tests against a real
   # Chabi and builds the app. The apps are not started on a device or emulator.
@@ -401,21 +447,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/tests/go.sum
       - name: Build
         run: docker build --build-arg VERSION=ci -t chabi:ci src
-      - name: Start and wait for health
+      - name: Generate a random admin key
         run: |
-          docker run -d --name chabi -p 8080:8080 \
-            -e CHABI_ADMIN_KEY=ci-admin-key-0123456789abcdef0123456789 chabi:ci
+          key="$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          echo "CHABI_ADMIN_KEY=$key" >> "$GITHUB_ENV"
+      - name: Start and wait for health
+        # The ports are published on this machine only. The rate limits are
+        # raised because the smoke journeys sign in many times.
+        run: |
+          docker run -d --name chabi \
+            -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \
+            -e CHABI_ADMIN_KEY \
+            -e CHABI_ISSUER=http://localhost:8080 \
+            -e CHABI_RATE_LIMIT_PER_MINUTE=100000 -e CHABI_RATE_LIMIT_BURST=10000 \
+            chabi:ci
           for i in $(seq 1 30); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' chabi)" = "healthy" ] && break
             sleep 2
           done
-          docker inspect -f '{{.State.Health.Status}}' chabi | grep -q healthy || { docker logs chabi; exit 1; }
-      - name: Smoke test
+          [ "$(docker inspect -f '{{.State.Health.Status}}' chabi)" = "healthy" ]
+      - name: The image runs as a non-root user
         run: |
-          curl -fsS http://localhost:8080/readyz
-          curl -fsS http://localhost:8080/.well-known/jwks.json | grep -q '"kty":"RSA"'
-          curl -fsS -X POST http://localhost:8080/api/v1/tenants \
-            -H 'Authorization: Bearer ci-admin-key-0123456789abcdef0123456789' \
-            -H 'Content-Type: application/json' -d '{"slug":"ci","name":"CI"}' | grep -q '"slug":"ci"'
+          user="$(docker inspect -f '{{.Config.User}}' chabi)"
+          [ "$user" = "nonroot:nonroot" ] || { echo "the container's configured user is not nonroot:nonroot"; exit 1; }
+      - name: Smoke test (REST, GraphQL and gRPC, disposable mode)
+        env:
+          SMOKE_URL: http://localhost:8080
+          SMOKE_GRPC_ADDR: localhost:9090
+          SMOKE_VERSION: ci
+          SMOKE_ISSUER: http://localhost:8080
+          SMOKE_ARGS: -disposable
+          CHABI_SMOKE_ADMIN_KEY: ${{ env.CHABI_ADMIN_KEY }}
+        run: make -C src smoke
+      - name: Container state
+        # The container's log is never printed: the log mailer prints live tokens.
+        if: failure()
+        run: docker inspect -f 'status={{.State.Status}} health={{.State.Health.Status}} exit={{.State.ExitCode}}' chabi || true
+      - name: Remove the container
+        if: always()
+        run: docker rm -f chabi

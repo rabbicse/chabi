@@ -5,10 +5,10 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODULES := . transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
-.PHONY: help build run test test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
+.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
 
 help: ## Show this help
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
 
 build: ## Build the server binary into src/bin/chabi
 	cd cmd/chabi && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o ../../bin/chabi .
@@ -18,6 +18,46 @@ run: build ## Run the server with SQLite in ./data
 
 test: ## Run all tests in every module
 	@for m in $(MODULES); do echo "== $$m"; (cd $$m && go test -count=1 ./...) || exit 1; done
+
+# The test levels are described in ../docs/testing.md.
+UNIT_PKGS := ./internal/access/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/service/... ./jwt/... ./guard/...
+
+test-unit: ## Unit tests: core packages, the Gin adapter and the SMTP protocol test (-race)
+	go test -count=1 -race $(UNIT_PKGS)
+	cd adapters/gin && go test -count=1 -race ./...
+
+test-integration: ## Memory store, cmd/chabi and the two-instance test; needs PostgreSQL and PgBouncer DSNs
+	@missing=""; \
+	[ -n "$$CHABI_TEST_POSTGRES_DSN" ] || missing="$$missing CHABI_TEST_POSTGRES_DSN"; \
+	[ -n "$$CHABI_TEST_PGBOUNCER_DSN" ] || missing="$$missing CHABI_TEST_PGBOUNCER_DSN"; \
+	if [ -n "$$missing" ]; then echo "test-integration: set$$missing first (see docs/testing.md)" >&2; exit 2; fi; \
+	export CHABI_TEST_REQUIRE_SERVICES=1; \
+	go test -count=1 -race ./internal/store/memory/ && \
+	(cd cmd/chabi && go test -count=1 -race ./...) && \
+	(cd tests && go test -count=1 -race -run '^TestInstancesShareState$$' ./e2e/)
+
+test-functional: ## HTTP API, GraphQL and gRPC tests (-race)
+	go test -count=1 -race ./internal/httpapi/
+	cd transport/graphql && go test -count=1 -race ./...
+	cd transport/grpc && go test -count=1 -race ./...
+
+test-e2e: ## Smoke packages and end-to-end tests against real processes (everything in tests/ but the two-instance test)
+	cd tests && go test -count=1 -race -skip '^TestInstancesShareState$$' ./...
+
+test-browser: ## Browser tests of the full-stack example (needs Node.js, npm ci and the app on localhost:3000)
+	@if ! command -v node >/dev/null 2>&1; then echo "test-browser: Node.js is not installed" >&2; exit 2; fi; \
+	if [ ! -x ../examples/fullstack/e2e/node_modules/.bin/playwright ]; then echo "test-browser: packages are not installed; run npm ci in examples/fullstack/e2e" >&2; exit 2; fi; \
+	if ! curl -fsS -o /dev/null --max-time 5 http://localhost:3000/ 2>/dev/null; then echo "test-browser: the full-stack example is not answering on localhost:3000; start it first (see docs/testing.md)" >&2; exit 2; fi; \
+	cd ../examples/fullstack/e2e && npm test
+
+smoke: ## Smoke-test a running server; needs SMOKE_URL, SMOKE_GRPC_ADDR, SMOKE_VERSION, SMOKE_ISSUER
+	@set -f; missing=""; \
+	[ -n "$$SMOKE_URL" ] || missing="$$missing SMOKE_URL"; \
+	[ -n "$$SMOKE_VERSION" ] || missing="$$missing SMOKE_VERSION"; \
+	[ -n "$$SMOKE_ISSUER" ] || missing="$$missing SMOKE_ISSUER"; \
+	case " $$SMOKE_ARGS " in *" -grpc=false "*|*" --grpc=false "*) ;; *) [ -n "$$SMOKE_GRPC_ADDR" ] || missing="$$missing SMOKE_GRPC_ADDR";; esac; \
+	if [ -n "$$missing" ]; then echo "smoke: set$$missing first (see docs/testing.md)" >&2; exit 2; fi; \
+	cd tests && go run ./cmd/smoke -url "$$SMOKE_URL" -grpc-addr "$$SMOKE_GRPC_ADDR" -version "$$SMOKE_VERSION" -issuer "$$SMOKE_ISSUER" $$SMOKE_ARGS
 
 test-race: ## Run all tests with the race detector
 	@for m in $(MODULES); do echo "== $$m"; (cd $$m && go test -count=1 -race ./...) || exit 1; done
@@ -53,7 +93,7 @@ proto: ## Regenerate the gRPC code from transport/grpc/proto (needs protoc and i
 vuln: ## Scan every module for known vulnerabilities
 	@for m in $(MODULES); do (cd $$m && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1; done
 
-check: fmt-check vet check-deps test-race ## Everything CI runs, except Docker and OpenAPI lint
+check: fmt-check vet check-deps test-race ## Format, vet, zero-dependency check and all tests with -race (no Docker, browser or database needed)
 
 docker: ## Build the container image chabi:$(VERSION)
 	docker build --build-arg VERSION=$(VERSION) -t chabi:$(VERSION) .

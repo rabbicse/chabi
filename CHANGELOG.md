@@ -10,6 +10,18 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Test levels and a smoke command.** `make test-unit`, `test-integration`,
+  `test-functional`, `test-e2e`, `test-browser` and `smoke` run each level of the tests
+  (`docs/testing.md`). A new Go module, `src/tests`, holds a smoke command and end-to-end
+  tests that start real server processes: the same journey over REST, GraphQL and gRPC, the
+  default rate limits, and two servers sharing one PostgreSQL schema. The smoke command
+  checks a running server read-only, or, in disposable mode and on a local throwaway server
+  only, also runs the journeys with an admin key from the environment. Browser tests
+  (Playwright, Chromium) drive the full-stack example. CI now requires the PostgreSQL,
+  PgBouncer and two-server tests to pass instead of skipping, runs the end-to-end and
+  browser tests, and smoke-tests the container image. The module is not published or
+  tagged. There is also a new test for ending a user's session as an administrator over
+  REST.
 - **Mobile examples:** native apps for Android (Kotlin, Jetpack Compose) and iOS (Swift,
   SwiftUI), and a Flutter app for both. Each signs in through its own screens as a public
   application with PKCE, keeps the refresh token in the platform's secure storage, and
