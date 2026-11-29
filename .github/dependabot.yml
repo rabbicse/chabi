@@ -25,6 +25,12 @@ updates:
   - package-ecosystem: pip
     directory: /examples/python/fastapi
     schedule: { interval: monthly }
+  - package-ecosystem: gradle
+    directory: /examples/kotlin/android
+    schedule: { interval: monthly }
+  - package-ecosystem: pub
+    directory: /examples/dart/flutter
+    schedule: { interval: monthly }
   - package-ecosystem: nuget
     directory: /examples/dotnet/aspnet-core
     schedule: { interval: monthly }

@@ -1,0 +1,196 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		C4AB10000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2660;
+			};
+			buildConfigurationList = C4AB10000000000000000010;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = C4AB10000000000000000002;
+			packageReferences = (
+				C4AB10000000000000000020,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = C4AB10000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C4AB10000000000000000005,
+			);
+		};
+		C4AB10000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				C4AB10000000000000000004,
+				C4AB10000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		C4AB10000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C4AB10000000000000000006,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		C4AB10000000000000000004 /* ChabiDemo */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ChabiDemo;
+			sourceTree = "<group>";
+		};
+		C4AB10000000000000000005 /* ChabiDemo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C4AB10000000000000000013;
+			buildPhases = (
+				C4AB10000000000000000007,
+				C4AB10000000000000000008,
+				C4AB10000000000000000009,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C4AB10000000000000000004,
+			);
+			name = ChabiDemo;
+			packageProductDependencies = (
+				C4AB10000000000000000021,
+			);
+			productName = ChabiDemo;
+			productReference = C4AB10000000000000000006;
+			productType = "com.apple.product-type.application";
+		};
+		C4AB10000000000000000006 /* ChabiDemo.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = ChabiDemo.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		C4AB10000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C4AB10000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C4AB10000000000000000022,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C4AB10000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C4AB10000000000000000010 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4AB10000000000000000011,
+				C4AB10000000000000000012,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C4AB10000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		C4AB10000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		C4AB10000000000000000013 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4AB10000000000000000014,
+				C4AB10000000000000000015,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C4AB10000000000000000014 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.chabi-demo";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C4AB10000000000000000015 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.chabi-demo";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C4AB10000000000000000020 /* ChabiAuth package */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ChabiAuth;
+		};
+		C4AB10000000000000000021 /* ChabiAuth */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ChabiAuth;
+		};
+		C4AB10000000000000000022 /* ChabiAuth in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = C4AB10000000000000000021;
+		};
+	};
+	rootObject = C4AB10000000000000000001 /* Project object */;
+}

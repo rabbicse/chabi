@@ -40,7 +40,7 @@ Three words you will see everywhere:
 |---|---|---|---|
 | **Web app with a server** (Next.js, Remix, Rails, Django, Laravel, ASP.NET…) | **Backend for frontend (BFF)**: the server signs in with the client secret and keeps the tokens in an encrypted httpOnly cookie | Tokens never reach the browser, so a cross-site scripting bug cannot steal them. This is the most secure option for browsers. | [`examples/fullstack`](../examples/fullstack) |
 | **Single-page app with no server of its own** | Authorization code with PKCE, as a public application; keep the access token in memory | There is nowhere safe to keep a secret. Accept that XSS can use the token while the page is open, and harden the page (see [security.md](security.md#building-a-secure-browser-app)). | [README: PKCE](../README.md#apps-without-a-secret-authorization-code-with-pkce) |
-| **Mobile or desktop app** | Authorization code with PKCE, public application; refresh token in the OS keychain | Same reason, with better storage than a browser. | [`examples/golang/pkce`](../examples/golang/pkce) |
+| **Mobile or desktop app** | Authorization code with PKCE, public application; refresh token in the OS keychain | Same reason, with better storage than a browser. | [Android](../examples/kotlin/android), [iOS](../examples/swift/ios), [Flutter](../examples/dart/flutter), [command line](../examples/golang/pkce) |
 | **API or microservice** | Verify access tokens with Chabi's JWKS; never handle passwords | Stateless, no network call per request. | Any API example under [`examples/`](../examples) |
 | **Service calling another service** (no user) | Client credentials grant | The service is the identity. | [authentication.md](authentication.md) |
 

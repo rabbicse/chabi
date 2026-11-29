@@ -45,7 +45,7 @@ chabi/
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
-├── examples/                 full-stack Next.js + Go app; integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Rust, Ruby
+├── examples/                 full-stack Next.js + Go app; integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Ruby; Android, iOS and Flutter apps
 ├── deploy/                   Compose, nginx and Caddy examples
 └── docs/
 ```

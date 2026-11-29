@@ -152,8 +152,8 @@ explains every call, and adds roles, permissions, refresh and sign-out.
 - **Multi-tenant from day one.** Isolated tenants, each with its own users, roles and
   applications. One Chabi can serve every customer of a SaaS product.
 - **Works with your stack.** A [full-stack Next.js + Go app](examples/fullstack) and
-  fifteen API integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Rust
-  and Ruby, all checked end to end in CI. Nobody needs Go.
+  examples in Go, JavaScript, TypeScript, Python, Java, .NET, PHP and Ruby, plus mobile
+  apps for Android, iOS and Flutter. Nobody needs Go.
 
 ## Who it is for
 
@@ -647,7 +647,8 @@ the session it opened. The `id_token` (from the `openid` scope) states who signe
 it is **not** an API credential, and Chabi refuses it wherever an access token is
 expected.
 
-A complete client is in [`examples/golang/pkce`](examples/golang/pkce); the details
+Complete clients are in [`examples/golang/pkce`](examples/golang/pkce) and the
+[mobile examples](examples/README.md#mobile-apps); the details
 are in [docs/authentication.md](docs/authentication.md#authorization-code-flow-with-pkce).
 
 ## One core, three APIs: REST, GraphQL, gRPC
@@ -747,7 +748,9 @@ CSRF protection and no open redirects, and 53 end-to-end checks run it in CI.
 Every API example is the same small notes service, and all of them are checked by one
 script, [`examples/verify.py`](examples/verify.py), which runs 35 checks against a
 live Chabi: sign-up, sign-in, tampered and wrong-audience tokens, ID tokens, roles and
-permissions, refresh, real token expiry, logout and refresh-token replay.
+permissions, refresh, real token expiry, logout and refresh-token replay. CI runs it
+against the JavaScript, TypeScript, FastAPI and ASP.NET Core examples. The mobile apps
+sign in directly with PKCE and have their own tests, which CI runs against a live Chabi.
 
 | Language | Examples |
 |---|---|
@@ -757,9 +760,9 @@ permissions, refresh, real token expiry, logout and refresh-token replay.
 | Python | [FastAPI](examples/python/fastapi) · [Flask](examples/python/flask) |
 | Java | [Spring Boot](examples/java/spring-boot) · [plain Java](examples/java/plain-java) |
 | .NET 10 | [ASP.NET Core](examples/dotnet/aspnet-core) |
-| PHP | [plain PHP](examples/php/plain-php) · [Laravel](examples/php/laravel) |
-| Rust | [axum](examples/rust/axum) |
+| PHP | [Laravel](examples/php/laravel) |
 | Ruby | [Sinatra](examples/ruby/sinatra) |
+| Mobile | [Android (Kotlin)](examples/kotlin/android) · [iOS (Swift)](examples/swift/ios) · [Flutter](examples/dart/flutter) |
 
 To run one:
 

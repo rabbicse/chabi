@@ -1,0 +1,9 @@
+# Copy to chabi.properties and set the client ID. Never add a client secret or
+# the admin key: everything here ships inside the app.
+#
+# 10.0.2.2 is the Android emulator's name for your computer. The issuer is what
+# Chabi calls itself (its CHABI_ISSUER), so it stays localhost.
+CHABI_URL=http://10.0.2.2:8080
+CHABI_ISSUER=http://localhost:8080
+CHABI_CLIENT_ID=
+CHABI_REDIRECT_URI=com.example.chabi-pkce:/callback
