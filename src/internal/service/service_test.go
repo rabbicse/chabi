@@ -241,27 +241,127 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	}
 }
 
-func TestConcurrentRefreshHasOneWinner(t *testing.T) {
+// A request that loses the race can revoke the session before or after the
+// request that claimed the token checks it, so the claimant may succeed or
+// fail. The session ends up revoked either way.
+func TestConcurrentRefreshRevokesTheSession(t *testing.T) {
 	w := newWorld(t, nil)
 	w.register("ada@example.com")
 	tok := w.login("ada@example.com")
+	const n = 12
+	type result struct {
+		tokens *service.Tokens
+		err    error
+	}
+	results := make([]result, n)
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	ok := 0
-	for i := 0; i < 12; i++ {
+	for i := range results {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := w.Svc.Refresh(ctx, w.app, tok.RefreshToken, meta); err == nil {
-				mu.Lock()
-				ok++
-				mu.Unlock()
-			}
+			results[i].tokens, results[i].err = w.Svc.Refresh(ctx, w.app, tok.RefreshToken, meta)
 		}()
 	}
 	wg.Wait()
-	if ok != 1 {
-		t.Fatalf("%d concurrent refreshes succeeded with one token, want exactly 1", ok)
+
+	var winner *service.Tokens
+	reused := 0
+	for _, r := range results {
+		switch {
+		case r.err == nil:
+			if winner != nil {
+				t.Fatal("more than one concurrent refresh succeeded with one token")
+			}
+			winner = r.tokens
+		case errors.Is(r.err, domain.ErrRefreshTokenReused):
+			reused++
+		case errors.Is(r.err, domain.ErrInvalidRefreshToken):
+		default:
+			t.Fatalf("unexpected refresh error: %v", r.err)
+		}
+	}
+	if reused != n-1 {
+		t.Fatalf("%d requests were refused as reuse, want %d", reused, n-1)
+	}
+	if w.events("token.reuse_detected") < 1 {
+		t.Fatal("reuse was not audited")
+	}
+	_, err := w.Svc.Authenticate(ctx, tok.AccessToken)
+	wantErr(t, err, domain.ErrInvalidToken)
+	if winner != nil {
+		_, err = w.Svc.Authenticate(ctx, winner.AccessToken)
+		wantErr(t, err, domain.ErrInvalidToken)
+		_, err = w.Svc.Refresh(ctx, w.app, winner.RefreshToken, meta)
+		wantErr(t, err, domain.ErrInvalidRefreshToken)
+	}
+}
+
+// hookStore runs a hook once, at one point inside the first refresh.
+type hookStore struct {
+	store.Store
+	afterConsume, afterTouch func()
+}
+
+func (h *hookStore) ConsumeRefreshToken(c context.Context, hash string, at time.Time) (*domain.RefreshToken, bool, error) {
+	t, reused, err := h.Store.ConsumeRefreshToken(c, hash, at)
+	if f := h.afterConsume; f != nil {
+		h.afterConsume = nil
+		f()
+	}
+	return t, reused, err
+}
+
+func (h *hookStore) TouchSession(c context.Context, id string, lastUsed, expires time.Time) error {
+	err := h.Store.TouchSession(c, id, lastUsed, expires)
+	if f := h.afterTouch; f != nil {
+		h.afterTouch = nil
+		f()
+	}
+	return err
+}
+
+func TestRefreshReuseDuringRotation(t *testing.T) {
+	for _, point := range []string{"before the session check", "after the session check"} {
+		t.Run(point, func(t *testing.T) {
+			h := &hookStore{Store: memory.New()}
+			w := &world{Env: testutil.NewEnv(t, h, nil), t: t}
+			w.tenant, w.app, w.secret = w.newTenant("acme")
+			w.register("ada@example.com")
+			tok := w.login("ada@example.com")
+
+			ran := false
+			var secondErr error
+			second := func() {
+				ran = true
+				_, secondErr = w.Svc.Refresh(ctx, w.app, tok.RefreshToken, meta)
+			}
+			before := point == "before the session check"
+			if before {
+				h.afterConsume = second
+			} else {
+				h.afterTouch = second
+			}
+			first, firstErr := w.Svc.Refresh(ctx, w.app, tok.RefreshToken, meta)
+
+			if !ran {
+				t.Fatal("the second request did not run")
+			}
+			wantErr(t, secondErr, domain.ErrRefreshTokenReused)
+			if got := w.events("token.reuse_detected"); got != 1 {
+				t.Fatalf("%d reuse events, want 1", got)
+			}
+			_, err := w.Svc.Authenticate(ctx, tok.AccessToken)
+			wantErr(t, err, domain.ErrInvalidToken)
+			if before {
+				wantErr(t, firstErr, domain.ErrInvalidRefreshToken)
+				return
+			}
+			must(t, firstErr)
+			_, err = w.Svc.Authenticate(ctx, first.AccessToken)
+			wantErr(t, err, domain.ErrInvalidToken)
+			_, err = w.Svc.Refresh(ctx, w.app, first.RefreshToken, meta)
+			wantErr(t, err, domain.ErrInvalidRefreshToken)
+		})
 	}
 }
 
