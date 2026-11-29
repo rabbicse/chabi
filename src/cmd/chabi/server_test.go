@@ -84,8 +84,9 @@ func start(t *testing.T, dir string, env map[string]string, exts ...server.Exten
 	go func() {
 		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
 	}()
-	for i := 0; i < 100; i++ {
-		if res, err := http.Get(in.base + "/readyz"); err == nil {
+	probe := &http.Client{Timeout: 2 * time.Second}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		if res, err := probe.Get(in.base + "/readyz"); err == nil {
 			res.Body.Close()
 			if res.StatusCode == 200 {
 				return in
