@@ -31,13 +31,24 @@ func TestSQLiteConformance(t *testing.T) {
 
 var schemaSeq atomic.Int64
 
+// serviceDSN returns the DSN in environment variable name. When it is unset the
+// test fails if CHABI_TEST_REQUIRE_SERVICES=1 (as in CI) and is skipped otherwise.
+func serviceDSN(t *testing.T, name string) string {
+	t.Helper()
+	if dsn := os.Getenv(name); dsn != "" {
+		return dsn
+	}
+	if os.Getenv("CHABI_TEST_REQUIRE_SERVICES") == "1" {
+		t.Fatalf("%s is not set, but CHABI_TEST_REQUIRE_SERVICES=1 requires this service", name)
+	}
+	t.Skipf("set %s to run this test", name)
+	return ""
+}
+
 // TestPostgresConformance runs the same suite against PostgreSQL when
 // CHABI_TEST_POSTGRES_DSN is set; each subtest gets its own schema.
 func TestPostgresConformance(t *testing.T) {
-	dsn := os.Getenv("CHABI_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("set CHABI_TEST_POSTGRES_DSN to run PostgreSQL tests")
-	}
+	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 	storetest.Run(t, func(t *testing.T) store.Store {
 		admin, err := sql.Open("pgx", dsn)
 		if err != nil {
@@ -99,10 +110,7 @@ func contains(s, sub string) bool {
 // proves the store needs no session state: no named prepared statements, no
 // session advisory locks, no SET.
 func TestPgBouncerConformance(t *testing.T) {
-	dsn := os.Getenv("CHABI_TEST_PGBOUNCER_DSN")
-	if dsn == "" {
-		t.Skip("set CHABI_TEST_PGBOUNCER_DSN to run PgBouncer tests")
-	}
+	dsn := serviceDSN(t, "CHABI_TEST_PGBOUNCER_DSN")
 	db, err := sql.Open("pgx", server.PgBouncerDSN(dsn))
 	if err != nil {
 		t.Fatal(err)
@@ -151,10 +159,7 @@ func TestAdminRenameMigration(t *testing.T) {
 		checkAdminRename(t, db, sqlstore.DialectSQLite)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("CHABI_TEST_POSTGRES_DSN")
-		if dsn == "" {
-			t.Skip("set CHABI_TEST_POSTGRES_DSN to run PostgreSQL tests")
-		}
+		dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 		admin, err := sql.Open("pgx", dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -176,6 +181,43 @@ func TestAdminRenameMigration(t *testing.T) {
 			admin.Exec("DROP SCHEMA " + schema + " CASCADE")
 			admin.Close()
 		})
+		checkAdminRename(t, db, sqlstore.DialectPostgres)
+	})
+	// PgBouncer exposes one shared schema, so this subtest empties and
+	// re-migrates it, and must not run in parallel with other tests.
+	t.Run("pgbouncer", func(t *testing.T) {
+		db, err := sql.Open("pgx", server.PgBouncerDSN(serviceDSN(t, "CHABI_TEST_PGBOUNCER_DSN")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Registered before anything changes data, so it runs however the test
+		// ends: leave the shared schema fully migrated and empty. Each step is
+		// attempted even if an earlier one failed.
+		t.Cleanup(func() {
+			if _, err := db.Exec("TRUNCATE tenants CASCADE"); err != nil {
+				t.Errorf("cleanup: truncate: %v", err)
+			}
+			if st, err := sqlstore.New(db, sqlstore.DialectPostgres); err != nil {
+				t.Errorf("cleanup: open store: %v", err)
+			} else if _, err := st.Migrate(context.Background()); err != nil {
+				t.Errorf("cleanup: migrate: %v", err)
+			}
+			if err := db.Close(); err != nil {
+				t.Errorf("cleanup: close: %v", err)
+			}
+		})
+		st, err := sqlstore.New(db, sqlstore.DialectPostgres)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate the shared schema: %v", err)
+		}
+		// Start from empty data; truncating first also lets 0004 run again
+		// even if leftover rows made an earlier run fail.
+		if _, err := db.Exec("TRUNCATE tenants CASCADE"); err != nil {
+			t.Fatal(err)
+		}
 		checkAdminRename(t, db, sqlstore.DialectPostgres)
 	})
 }
