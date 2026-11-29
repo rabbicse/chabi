@@ -9,8 +9,8 @@ from it.
 
 ## Prerequisites
 
-- Android Studio that supports Android Gradle plugin 9.5, with the Android 17 (API 37)
-  SDK. The app supports Android 8.0 (API 26) and newer.
+- Android Studio that supports Android Gradle plugin 9.5, with the Android SDK Platform
+  37.1 (`platforms;android-37.1`). The app supports Android 8.0 (API 26) and newer.
 - JDK 17 or newer for the command line
 - A running Chabi, prepared with `examples/setup.sh`
 

@@ -14,7 +14,8 @@ val chabi = Properties().apply {
 
 android {
     namespace = "com.example.chabi"
-    compileSdk = 37
+    // Compose needs 37.1 or later; a plain 37 means 37.0.
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "com.example.chabi"
