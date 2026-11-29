@@ -61,10 +61,10 @@ func NewHTTPClient() *http.Client {
 		Transport: &http.Transport{
 			Proxy:       nil,
 			DialContext: dial,
-			// A reused connection could carry bytes the server sends after a
-			// response, and net/http logs those, with the server's text, to
-			// the standard logger. A fresh connection per request has no
-			// idle channel to log from.
+			// With keep-alives off, bytes a server sends after a response
+			// have no idle connection to be logged from. Bytes sent before
+			// the request can still be logged by net/http, so the smoke
+			// command also silences the library loggers.
 			DisableKeepAlives: true,
 			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
 		},

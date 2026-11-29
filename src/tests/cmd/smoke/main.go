@@ -8,18 +8,32 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"time"
+
+	"google.golang.org/grpc/grpclog"
 
 	"github.com/rabbicse/chabi/src/tests/smoke"
 )
 
 func main() {
+	silenceLibraryLogs()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	code := runContext(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// silenceLibraryLogs stops net/http (Go's standard logger) and grpc-go (its
+// own logger, whose levels the environment can raise) from writing to the
+// terminal. Both can log bytes a server sent, even before a request, and both
+// loggers are process-wide, so only the command may change them. It runs
+// before anything else, and ignores GRPC_GO_LOG_* by replacing the logger.
+func silenceLibraryLogs() {
+	log.SetOutput(io.Discard)
+	grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, io.Discard, io.Discard))
 }
 
 func run(args []string, getenv func(string) string, out, errOut io.Writer) int {
