@@ -214,6 +214,15 @@ func TestServerSurvivesSMTPOutage(t *testing.T) {
 		t.Fatalf("/readyz during the outage: %d", res.StatusCode)
 	}
 
+	// The registration email was tried against the dead relay and failed;
+	// nothing retries, so any email the relay now receives is from the request below.
+	for i := 0; i < 100 && !in.logged("email delivery failed"); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !in.logged("email delivery failed") {
+		t.Fatal("the server never logged a failed email delivery during the outage")
+	}
+
 	smtp := startSMTP(t, addr)
 	if status, _ := in.call("POST", "/api/v1/auth/email-verification/request", client,
 		map[string]any{"email": "ada@example.com"}); status/100 != 2 {

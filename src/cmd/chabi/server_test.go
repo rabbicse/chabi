@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +27,31 @@ type instance struct {
 	base   string
 	cancel context.CancelFunc
 	done   chan error
+	logs   *syncBuffer
 }
+
+// syncBuffer collects the server's log. It is deliberately not readable as
+// text: logs can contain working tokens (the log mailer), so tests may only
+// ask whether a string appears.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) contains(s string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Contains(b.buf.String(), s)
+}
+
+// logged reports whether the server's log contains s. It never exposes the log.
+func (in *instance) logged(s string) bool { return in.logs.contains(s) }
 
 // start boots the real server (config -> store -> migrations -> HTTP) on a free port.
 func start(t *testing.T, dir string, env map[string]string, exts ...server.Extension) *instance {
@@ -55,9 +80,9 @@ func start(t *testing.T, dir string, env map[string]string, exts ...server.Exten
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	in := &instance{t: t, base: "http://" + addr, cancel: cancel, done: make(chan error, 1)}
+	in := &instance{t: t, base: "http://" + addr, cancel: cancel, done: make(chan error, 1), logs: &syncBuffer{}}
 	go func() {
-		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)), exts...)
+		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
 	}()
 	for i := 0; i < 100; i++ {
 		if res, err := http.Get(in.base + "/readyz"); err == nil {
