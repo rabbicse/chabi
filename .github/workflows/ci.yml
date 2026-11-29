@@ -460,7 +460,7 @@ jobs:
           echo "CHABI_ADMIN_KEY=$key" >> "$GITHUB_ENV"
       - name: Start and wait for health
         # The ports are published on this machine only. The rate limits are
-        # raised because the smoke journeys sign in many times.
+        # raised because the smoke journeys make many rate-limited requests.
         run: |
           docker run -d --name chabi \
             -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \

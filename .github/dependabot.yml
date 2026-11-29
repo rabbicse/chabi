@@ -12,6 +12,9 @@ updates:
   - package-ecosystem: gomod
     directory: /src/adapters/gin
     schedule: { interval: weekly }
+  - package-ecosystem: gomod
+    directory: /src/tests
+    schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
@@ -20,7 +23,7 @@ updates:
     schedule: { interval: weekly }
   # Example applications, so they keep building against current libraries.
   - package-ecosystem: npm
-    directories: [/examples/javascript/express, /examples/typescript/express, /examples/fullstack/web]
+    directories: [/examples/javascript/express, /examples/typescript/express, /examples/fullstack/web, /examples/fullstack/e2e]
     schedule: { interval: monthly }
   - package-ecosystem: pip
     directory: /examples/python/fastapi

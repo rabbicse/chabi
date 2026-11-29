@@ -37,12 +37,12 @@ make -C src vuln          # govulncheck on every module
 PgBouncer locally, use the same pinned images as CI:
 
 ```sh
-docker run -d --name chabi-test-pg -p 55432:5432 \
+docker run -d --name chabi-test-pg -p 127.0.0.1:55432:5432 \
   -e POSTGRES_USER=chabi -e POSTGRES_PASSWORD=chabi -e POSTGRES_DB=chabi \
   postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 
 docker network create chabi-test-net && docker network connect chabi-test-net chabi-test-pg
-docker run -d --name chabi-test-pgb --network chabi-test-net -p 56432:5432 \
+docker run -d --name chabi-test-pgb --network chabi-test-net -p 127.0.0.1:56432:5432 \
   -e DATABASE_URL='postgres://chabi:chabi@chabi-test-pg:5432/chabi' \
   -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e MAX_PREPARED_STATEMENTS=0 \
   edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
@@ -148,9 +148,10 @@ Failures print fixed text, never what the server sent.
 nothing. It checks that `/readyz` reports status `ok` and the expected version; that the
 discovery document has the expected issuer; that the JWKS holds an RSA key; that an
 unauthenticated REST request is refused with 401 in the documented error format; that
-GraphQL answers `{ __typename }`; and that the gRPC health check says SERVING. Plain HTTP or
-plain-text gRPC to a remote host is refused unless you pass `-allow-insecure`. An example
-with placeholder values:
+GraphQL answers `{ __typename }`; and that the gRPC health check says SERVING. By default,
+plain HTTP to a remote host is refused, and gRPC to a remote host always uses verified TLS.
+With `-allow-insecure`, plain HTTP is allowed, and gRPC uses plain text for every remote
+host, even if that host's gRPC uses TLS. An example with placeholder values:
 
 ```sh
 export SMOKE_URL=https://id.example.com SMOKE_GRPC_ADDR=id.example.com:443

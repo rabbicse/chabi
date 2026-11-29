@@ -896,6 +896,7 @@ dependency of the core:
 | gRPC transport and Go client (`chabipb`) | `/src/transport/grpc` | gRPC, Protocol Buffers |
 | Server binary | `/src/cmd/chabi` | PostgreSQL and SQLite drivers, the two transports |
 | Gin adapter | `/src/adapters/gin` | Gin |
+| Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, a PostgreSQL driver |
 
 The core builds with Go 1.24+; the other modules need Go 1.26+.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -918,6 +919,7 @@ private.
 │   ├── transport/     GraphQL and gRPC, each its own module
 │   ├── cmd/chabi/     the server binary (its own module, with the database drivers)
 │   ├── adapters/gin/  Gin middleware (its own module)
+│   ├── tests/         the smoke command and end-to-end tests (its own module)
 │   └── Makefile, Dockerfile
 ├── examples/          the full-stack app and the per-language integrations
 ├── deploy/            Compose files, nginx and Caddy configuration
