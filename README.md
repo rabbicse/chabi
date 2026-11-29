@@ -40,8 +40,8 @@
 
 ---
 
-*চাবি (chabi) is Bangla for "key". CHABI was called **Keyora** until version 0.3.0;
-upgrading is covered in [migrating from Keyora](docs/migrating-from-keyora.md).*
+*চাবি (chabi) is Bangla for "key". Upgrading from a version before 0.3.0?
+See the [upgrade guide](docs/migrating-from-keyora.md).*
 
 Most identity servers want to own your sign-in. They send your users to a hosted login
 page and hand them back to your app afterwards. **Chabi does the opposite.** It serves
@@ -855,7 +855,7 @@ All settings: [docs/configuration.md](docs/configuration.md).
 | [Testing](docs/testing.md) | How the project is tested and how to run it |
 | [Legacy compatibility and migration](docs/legacy-tutorial-api.md) | Keeping older clients working, then moving them over |
 | [Roadmap](docs/roadmap.md) | What is not built yet |
-| [Migrating from Keyora](docs/migrating-from-keyora.md) | Upgrading an installation from before the rename |
+| [Upgrade guide](docs/migrating-from-keyora.md) | Upgrading an installation from a version before 0.3.0 |
 | [Brand guide](docs/brand.md) | Name, logo, colours, typography and voice |
 
 A running server also serves its REST description at `/api/v1/openapi.yaml`.
