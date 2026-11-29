@@ -47,7 +47,7 @@ jobs:
         if: matrix.go == 'stable'
         with:
           name: coverage
-          path: coverage.out
+          path: src/coverage.out
 
   server:
     name: Server binary (SQLite + PostgreSQL + PgBouncer)
