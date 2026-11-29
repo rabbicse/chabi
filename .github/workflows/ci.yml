@@ -76,13 +76,23 @@ jobs:
             -e DATABASE_URL='postgres://keyora:keyora@127.0.0.1:5432/keyora' \
             -e LISTEN_PORT=6432 -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
             -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:latest
-          sleep 5
+          for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
+          docker logs pgbouncer; exit 1
       - name: Test against SQLite, PostgreSQL and PgBouncer
         working-directory: cmd/keyora
         env:
           KEYORA_TEST_POSTGRES_DSN: postgres://keyora:keyora@localhost:5432/keyora?sslmode=disable
           KEYORA_TEST_PGBOUNCER_DSN: postgres://keyora:keyora@localhost:6432/keyora?sslmode=disable
-        run: go test -count=1 -race ./...
+        # Failing test lines become annotations, visible on the run's summary page.
+        run: |
+          set +e
+          go test -count=1 -race ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E -- '--- FAIL|^panic:|_test\.go:[0-9]+:|WARNING: DATA RACE' "$RUNNER_TEMP/test.log" | head -n 20 |
+              while IFS= read -r line; do echo "::error title=go test::${line}"; done
+          fi
+          exit "$status"
       - name: PostgreSQL tests were not skipped
         working-directory: cmd/keyora
         env:
