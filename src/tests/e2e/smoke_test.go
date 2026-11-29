@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -75,44 +76,42 @@ func TestSmokeDisposable(t *testing.T) {
 			GraphQL: true, GRPC: true, Disposable: true, AdminKey: key, Timeout: 60 * time.Second,
 		}
 	}
-	// leaks reports whether text shows a key. It never prints the text.
-	leaks := func(out string, err error, keys ...string) bool {
-		all := out
-		if err != nil {
-			all += err.Error()
-		}
+	// run calls Run and, before anything is shown, stops with a fixed message
+	// if any key is in the output or in any error of the chain. The test log
+	// then never shows a key, an error or the output.
+	run := func(t *testing.T, key string, keys ...string) (string, error) {
+		t.Helper()
+		var out strings.Builder
+		err := smoke.Run(context.Background(), options(key), &out)
 		for _, k := range keys {
-			if strings.Contains(all, k) {
-				return true
+			if strings.Contains(out.String(), k) {
+				t.Fatal("an admin key reached the output (not shown)")
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), k) {
+					t.Fatal("an admin key reached an error (not shown)")
+				}
 			}
 		}
-		return false
+		return out.String(), err
 	}
 
 	t.Run("passes", func(t *testing.T) {
-		var out strings.Builder
-		err := smoke.Run(context.Background(), options(p.AdminKey), &out)
+		out, err := run(t, p.AdminKey, p.AdminKey)
 		if err != nil {
 			t.Fatalf("the disposable smoke test failed: %v", err)
 		}
 		for _, name := range []string{"readyz", "grpc", "journey:rest", "journey:graphql", "journey:grpc"} {
-			if !strings.Contains(out.String(), "ok "+name+"\n") {
-				t.Errorf("no ok line for %s:\n%s", name, out.String())
+			if !strings.Contains(out, "ok "+name+"\n") {
+				t.Errorf("no ok line for %s:\n%s", name, out)
 			}
-		}
-		if leaks(out.String(), err, p.AdminKey) {
-			t.Fatal("the admin key reached the output")
 		}
 	})
 	t.Run("wrong admin key", func(t *testing.T) {
 		const wrong = "dummy-wrong-admin-key"
-		var out strings.Builder
-		err := smoke.Run(context.Background(), options(wrong), &out)
+		_, err := run(t, wrong, wrong, p.AdminKey)
 		if err == nil || err.Error() != "journey:rest: failed at: admin creates tenant" {
 			t.Fatalf("got %v, want the REST journey to fail at its first step", err)
-		}
-		if leaks(out.String(), err, wrong, p.AdminKey) {
-			t.Fatal("a key reached the output")
 		}
 	})
 }

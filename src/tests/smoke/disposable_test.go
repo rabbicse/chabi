@@ -251,7 +251,9 @@ func TestDisposableHidesSecrets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = runJourney(context.Background(), "journey:graphql", journey.GraphQL, target)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err = runJourney(ctx, "journey:graphql", journey.GraphQL, target)
 			if !f.sawKey("POST", "/graphql") {
 				t.Fatalf("the server did not receive the key, so nothing was tested: %v", err)
 			}
@@ -447,9 +449,25 @@ func TestDisposableRefusesRemoteTargets(t *testing.T) {
 	})
 }
 
+// The run has one deadline for everything. A slow read-only check uses most of
+// it, so journeys that got a fresh deadline of any length (a new 4s, or longer)
+// would end well after the limit below, and journeys with none would not end.
 func TestDisposableTimesOut(t *testing.T) {
+	const (
+		total      = 4 * time.Second // the run's timeout
+		readyDelay = 3 * time.Second // what /readyz takes, so 1s is left
+		limit      = 5500 * time.Millisecond
+	)
 	release := make(chan struct{})
 	f := newFake(t, map[string]http.HandlerFunc{
+		"GET /readyz": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(readyDelay):
+			case <-release:
+				return
+			}
+			writeBody(w, 200, `{"status":"ok","database":"up","version":"v1"}`)
+		},
 		"POST " + tenantsPath: func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-release:
@@ -459,7 +477,7 @@ func TestDisposableTimesOut(t *testing.T) {
 	})
 	t.Cleanup(func() { close(release) }) // runs before the server is closed
 	o := disposableOptions(f.URL)
-	o.Timeout = 2 * time.Second
+	o.Timeout = total
 
 	type result struct {
 		err error
@@ -474,14 +492,15 @@ func TestDisposableTimesOut(t *testing.T) {
 	}()
 	select {
 	case r := <-done:
+		d := time.Since(start)
 		if !f.sawKey("POST", tenantsPath) {
 			t.Fatal("the server did not receive the key, so nothing was tested")
 		}
 		if r.err == nil || r.err.Error() != "journey:rest: timed out" {
 			t.Fatalf("got %v, want exactly %q", r.err, "journey:rest: timed out")
 		}
-		if d := time.Since(start); d > 8*time.Second {
-			t.Errorf("took %v, want about the 2s timeout", d)
+		if d < readyDelay || d > limit {
+			t.Errorf("took %v, want between %v (the slow check) and %v, ending at the run's own deadline of %v", d, readyDelay, limit, total)
 		}
 		requireNoKey(t, r.out, r.err)
 	case <-time.After(15 * time.Second):

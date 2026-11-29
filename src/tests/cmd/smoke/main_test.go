@@ -2,17 +2,52 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+// seen records everything the server receives, as text: the request line, the
+// headers and the body of each request.
+type seen struct {
+	mu   sync.Mutex
+	reqs []string
+}
+
+func (s *seen) add(r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	var h strings.Builder
+	for k, v := range r.Header {
+		h.WriteString(k + ": " + strings.Join(v, ",") + "\n")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reqs = append(s.reqs, r.Method+" "+r.URL.String()+"\n"+h.String()+string(body))
+}
+
+func (s *seen) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.reqs...)
+}
 
 func serve(t *testing.T, readyStatus int, extra string) string {
 	t.Helper()
+	url, _ := serveSeen(t, readyStatus, extra)
+	return url
+}
+
+func serveSeen(t *testing.T, readyStatus int, extra string) (string, *seen) {
+	t.Helper()
 	const issuer = "https://issuer.test"
+	rec := &seen{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.add(r)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/readyz":
@@ -32,7 +67,7 @@ func serve(t *testing.T, readyStatus int, extra string) string {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, rec
 }
 
 func TestRunExitCodes(t *testing.T) {
@@ -61,7 +96,7 @@ func TestRunExitCodes(t *testing.T) {
 		{"bad timeout", base(good, "-timeout", "0s"), 2, "timeout"},
 		{"userinfo", base("https://user:pass@id.example.com"), 2, ""},
 		{"grpc needs an address", []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test"}, 2, "gRPC address is required"},
-		{"disposable runs the journeys", base(good, "-disposable"), 1, "journey:rest: failed at: admin creates tenant"},
+		{"disposable runs the journeys", base(good, "-disposable", "-timeout", "10s"), 1, "journey:rest: failed at: admin creates tenant"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,17 +118,67 @@ func TestRunExitCodes(t *testing.T) {
 	}
 }
 
-// The admin key comes only from the environment: without it, -disposable is
-// invalid input, and nothing is checked.
-func TestRunDisposableNeedsTheAdminKey(t *testing.T) {
-	good := serve(t, 200, "")
+// The admin key comes only from CHABI_SMOKE_ADMIN_KEY. Any other variable, in
+// particular CHABI_ADMIN_KEY, is never a source for it: without the smoke key,
+// -disposable is invalid input, and no request is made.
+func TestRunDisposableNeedsTheSmokeAdminKey(t *testing.T) {
+	const other = "dummy-other-admin-key"
+	good, rec := serveSeen(t, 200, "")
+	env := func(k string) string {
+		if k == "CHABI_SMOKE_ADMIN_KEY" {
+			return ""
+		}
+		return other
+	}
 	var out, errOut bytes.Buffer
-	args := []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test", "-grpc=false", "-disposable"}
-	if code := run(args, func(string) string { return "" }, &out, &errOut); code != 2 {
+	args := []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test", "-grpc=false", "-disposable", "-timeout", "10s"}
+	if code := run(args, env, &out, &errOut); code != 2 {
 		t.Fatalf("exit code %d, want 2\nstdout: %s\nstderr: %s", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "disposable mode needs the admin key") || out.Len() != 0 {
 		t.Errorf("unexpected output\nstdout: %s\nstderr: %s", out.String(), errOut.String())
+	}
+	if strings.Contains(out.String()+errOut.String(), other) {
+		t.Error("the output shows a dummy key")
+	}
+	if got := rec.all(); len(got) != 0 {
+		t.Errorf("the server received %d request(s) without an admin key", len(got))
+	}
+}
+
+func TestRunDisposableUsesOnlyTheSmokeAdminKey(t *testing.T) {
+	const smokeKey, other = "dummy-smoke-admin-key", "dummy-other-admin-key"
+	good, rec := serveSeen(t, 200, "")
+	env := func(k string) string {
+		if k == "CHABI_SMOKE_ADMIN_KEY" {
+			return smokeKey
+		}
+		return other
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	args := []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test", "-grpc=false", "-disposable", "-timeout", "10s"}
+	code := runContext(ctx, args, env, &out, &errOut)
+	// The fake is not CHABI, so the journey fails at its first step.
+	if code != 1 || !strings.Contains(errOut.String(), "journey:rest: failed at: admin creates tenant") {
+		t.Fatalf("exit code %d\nstdout: %s\nstderr: %s", code, out.String(), errOut.String())
+	}
+	reqs := rec.all()
+	gotSmoke := false
+	for _, r := range reqs {
+		if strings.Contains(r, other) {
+			t.Fatal("the server received the other variable's value")
+		}
+		if strings.HasPrefix(r, "POST /api/v1/tenants") && strings.Contains(r, "Authorization: Bearer "+smokeKey) {
+			gotSmoke = true
+		}
+	}
+	if !gotSmoke {
+		t.Fatalf("the create-tenant request did not carry the smoke key (%d requests), so nothing was tested", len(reqs))
+	}
+	if all := out.String() + errOut.String(); strings.Contains(all, smokeKey) || strings.Contains(all, other) {
+		t.Error("the output shows a dummy key")
 	}
 }
 
