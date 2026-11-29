@@ -10,6 +10,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Mobile examples:** native apps for Android (Kotlin, Jetpack Compose) and iOS (Swift,
+  SwiftUI), and a Flutter app for both. Each signs in through its own screens as a public
+  application with PKCE, keeps the refresh token in the platform's secure storage, and
+  never runs two refreshes at once. CI builds the apps and runs their sign-in tests
+  against a live Chabi.
 - **Full-stack example** (`examples/fullstack`): a Next.js (React) front end that is
   also a backend for frontend, and a Go notes API, on Chabi. Tokens never reach the
   browser: the Next.js server signs in with the client secret and keeps them in an
@@ -69,6 +74,10 @@ breaking changes; they are marked **Breaking**.
   image. The gRPC `go_package` changed accordingly and the generated code was
   regenerated. The repository root keeps the docs, examples, Compose files and
   `.env.example`.
+
+### Removed
+
+- The Rust (axum) and plain PHP examples. Laravel remains the PHP example.
 
 ### Security
 

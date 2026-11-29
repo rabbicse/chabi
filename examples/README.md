@@ -1,8 +1,9 @@
 # Chabi integration examples
 
 Each directory here is a small, runnable application that uses Chabi for sign-in and
-access control. They are all the same application — a notes API — written idiomatically
-in different languages, so you can read the one closest to your stack.
+access control. Most are the same application — a notes API — written idiomatically in
+different languages, so you can read the one closest to your stack. There are also
+[mobile apps](#mobile-apps) for Android, iOS and Flutter.
 
 None of them needs Go. Chabi is reached over HTTP; the only thing an application has
 to do in its own language is call a few REST endpoints and verify an RS256 JWT.
@@ -27,14 +28,28 @@ entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end
 | [`java/spring-boot`](java/spring-boot) | Java + Spring Boot | 9006 |
 | [`java/plain-java`](java/plain-java) | Java 17 standard library only | – |
 | [`dotnet/aspnet-core`](dotnet/aspnet-core) | C# + ASP.NET Core on .NET 10 | 9007 |
-| [`php/plain-php`](php/plain-php) | PHP, no framework | 9008 |
 | [`php/laravel`](php/laravel) | PHP + Laravel | 9009 |
-| [`rust/axum`](rust/axum) | Rust + axum | 9011 |
 | [`ruby/sinatra`](ruby/sinatra) | Ruby + Sinatra | 9012 |
+| [`kotlin/android`](kotlin/android) | Android app: Kotlin + Jetpack Compose | – |
+| [`swift/ios`](swift/ios) | iOS app: Swift + SwiftUI | – |
+| [`dart/flutter`](dart/flutter) | Android and iOS app: Flutter | – |
 
-All but `golang/pkce` are APIs that follow the contract below and forward a login form
-to Chabi. `golang/pkce` shows the other way to sign in, the authorization code flow
-with PKCE, as a client without a secret would run it.
+The examples with a port in the 9000s, apart from `fullstack`, are APIs that follow the
+contract below and forward a login form to Chabi. `golang/pkce` and the mobile apps show
+the other way to sign in, for clients without a secret: the authorization code flow with
+PKCE.
+
+## Mobile apps
+
+The three apps do the same things: create an account, sign in, show the profile, refresh
+tokens and sign out. They use their own screens and the **public** application that
+`setup.sh` creates (`CHABI_PKCE_CLIENT_ID` in `examples/.env`). **Never put
+`CHABI_CLIENT_SECRET` or `CHABI_ADMIN_KEY` in a mobile app.**
+
+All three keep the refresh token in the platform's secure storage and the access token
+in memory. They never run two refreshes at once, because Chabi revokes a session if its
+refresh token is used twice. Their tests can run against a live Chabi without an
+emulator; see each README.
 
 ## What happens where
 
@@ -99,7 +114,8 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
 
    It registers a user, signs in, calls protected endpoints, grants roles, refreshes,
    waits for a token to expire, logs out and replays a refresh token — 35 checks. It applies
-   to the API examples; `golang/pkce` is driven from a browser. Add
+   to the API examples; `golang/pkce` checks itself, and the mobile apps have their own
+   tests. Add
    `--skip-expiry` to skip the 60-second wait.
 
 ## Configuration

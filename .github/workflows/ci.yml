@@ -270,6 +270,122 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/chabi.log" "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
 
+  # The mobile examples. Each job runs the app's sign-in tests against a real
+  # Chabi and builds the app. The apps are not started on a device or emulator.
+  # Chabi's log is discarded: its "log" mailer prints live verification tokens.
+  mobile-android:
+    name: Example Android (Kotlin)
+    runs-on: ubuntu-latest
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - name: Start Chabi and create the example applications
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+          ./examples/setup.sh
+      - name: Test the sign-in code
+        working-directory: examples/kotlin/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          set -a; . ../../.env; set +a
+          CHABI_LIVE_TEST=1 ./gradlew -p chabi-auth test --console=plain
+      - name: Build the app (debug and release)
+        working-directory: examples/kotlin/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ./gradlew :app:assembleDebug :app:assembleRelease --console=plain
+
+  mobile-ios:
+    name: Example iOS (Swift)
+    runs-on: macos-26
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - name: Start Chabi and create the example applications
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+          ./examples/setup.sh
+      - name: Test the sign-in code
+        working-directory: examples/swift/ios/ChabiAuth
+        run: |
+          set -a; . ../../../.env; set +a
+          CHABI_LIVE_TEST=1 swift test
+      - name: Build the app for the simulator
+        working-directory: examples/swift/ios
+        run: |
+          xcodebuild -project ChabiDemo.xcodeproj -scheme ChabiDemo -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" \
+            CODE_SIGNING_ALLOWED=NO build
+
+  mobile-flutter:
+    name: Example Flutter (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Android
+            os: ubuntu-latest
+            archive: https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz
+            sha256: 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678
+            build: apk --debug
+          - platform: iOS
+            os: macos-26
+            archive: https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip
+            sha256: 872883d49965e0cc1d8e477d2d87f2f45930d13f94b34889e53783586f04c715
+            build: ios --simulator --debug
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - name: Start Chabi and create the example applications
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+          ./examples/setup.sh
+      - name: Install Flutter (pinned by checksum)
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          file="$RUNNER_TEMP/${ARCHIVE##*/}"
+          curl -fsSL "$ARCHIVE" -o "$file"
+          echo "$SHA256  $file" | shasum -a 256 -c -
+          case "$file" in
+            *.zip) unzip -q "$file" -d "$RUNNER_TEMP" ;;
+            *) tar -xf "$file" -C "$RUNNER_TEMP" ;;
+          esac
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Analyze and test
+        working-directory: examples/dart/flutter
+        run: |
+          flutter --suppress-analytics pub get --enforce-lockfile
+          flutter --suppress-analytics analyze
+          set -a; . ../../.env; set +a
+          CHABI_LIVE_TEST=1 flutter --suppress-analytics test
+      - name: Build the app
+        working-directory: examples/dart/flutter
+        run: flutter --suppress-analytics build ${{ matrix.build }}
+
   openapi:
     name: OpenAPI lint
     runs-on: ubuntu-latest

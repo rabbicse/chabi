@@ -66,12 +66,12 @@ padlock.
 
 - Keep clear space around the mark of at least a quarter of its width.
 - Use the mark on its own ink tile, as supplied.
-- Show চাবি after CHABI in the lockup, in brass.
+- Show চাবি after CHABI in the lockup, in the same teal as the key.
 
 **Don't**
 
 - Recolour the key, add gradients, shadows or outlines, or rotate it.
-- Put the key on a busy photo, or on brass without the ink tile.
+- Put the key on a busy photo, or on teal without the ink tile.
 - Redraw চাবি in a decorative or calligraphic face.
 
 The lockups set CHABI and চাবি as live text in system fonts, so the Bangla renders
@@ -83,16 +83,14 @@ others). For print or anywhere fonts cannot be relied on, export the text as out
 | Token | Hex | Use |
 |---|---|---|
 | Ink | `#14171C` | Mark tile, text on light, dark surfaces |
-| Brass | `#D4A23A` | The key; accents on dark |
-| Brass deep | `#A8761B` | চাবি and accents on light backgrounds |
-| Brass light | `#E0B04F` | চাবি and accents on dark backgrounds |
+| Teal | `#0D9488` | The key, চাবি and accents, on light and dark backgrounds |
 | Paper | `#F6F4EF` | Light surfaces |
 | Slate | `#5A6272` | Secondary text on light |
 | Mist | `#A3AAB8` | Secondary text on dark |
 
-Brass is an accent, not a text colour for paragraphs or links: on white, `#D4A23A`
-does not reach WCAG AA contrast for body text. Use Ink for text, and Brass deep for
-large or bold accents on light backgrounds.
+Teal is an accent, not a text colour for paragraphs or links: on white, `#0D9488` does
+not reach WCAG AA contrast for body text. Use Ink for text on light backgrounds, and
+Teal only for large or bold accents.
 
 Colour carries no meaning in diagrams and interfaces on its own; pair it with labels.
 
@@ -132,5 +130,5 @@ CHABI talks like a careful senior engineer explaining a system to a colleague.
 - **CLI:** the binary is `chabi`; log lines and errors say "chabi" or "Chabi", never the
   tagline.
 - **Container images and packages:** `chabi`, all lower case.
-- **Future dashboards:** Ink and Paper surfaces, Brass for the primary action and the
+- **Future dashboards:** Ink and Paper surfaces, Teal for the primary action and the
   current navigation item, the mark in the top-left corner.

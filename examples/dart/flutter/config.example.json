@@ -1,0 +1,6 @@
+{
+  "CHABI_URL": "http://localhost:8080",
+  "CHABI_ISSUER": "http://localhost:8080",
+  "CHABI_CLIENT_ID": "",
+  "CHABI_REDIRECT_URI": "com.example.chabi-pkce:/callback"
+}

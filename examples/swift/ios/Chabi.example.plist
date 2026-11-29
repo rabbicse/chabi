@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copy to ChabiDemo/Chabi.plist and set the client ID. Never add a client
+     secret or the admin key: everything here ships inside the app. -->
+<plist version="1.0">
+<dict>
+	<key>CHABI_URL</key>
+	<string>http://localhost:8080</string>
+	<key>CHABI_ISSUER</key>
+	<string>http://localhost:8080</string>
+	<key>CHABI_CLIENT_ID</key>
+	<string></string>
+	<key>CHABI_REDIRECT_URI</key>
+	<string>com.example.chabi-pkce:/callback</string>
+</dict>
+</plist>

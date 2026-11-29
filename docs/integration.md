@@ -115,6 +115,8 @@ If there is no backend to hold a secret, register a **public** application and u
 your app requests a one-time code from Chabi with the user's credentials and a PKCE
 challenge, and exchanges the code for tokens. No client
 secret is involved. This is the recommended setup for single-page and mobile apps.
+There are complete mobile apps for [Android](../examples/kotlin/android),
+[iOS](../examples/swift/ios) and [Flutter](../examples/dart/flutter).
 
 ```sh
 curl -X POST localhost:8080/api/v1/tenants/$TENANT_ID/applications \
