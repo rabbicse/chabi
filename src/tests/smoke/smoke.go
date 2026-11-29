@@ -98,7 +98,8 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	return nil
 }
 
-// get and post return the status and the body, or an error that names the check.
+// send makes one request and returns the status and the body, or an error that
+// names the check.
 func send(ctx context.Context, client *http.Client, check, method, url string, body []byte) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
@@ -202,7 +203,8 @@ func checkJWKS(ctx context.Context, client *http.Client, base string) error {
 }
 
 // checkREST proves the API is reachable: without credentials, the server
-// must refuse with 401 in the error format of docs/api.md.
+// must refuse with 401 in the error format of docs/api.md, with the error code
+// unauthenticated, so that a gateway's own 401 does not pass.
 func checkREST(ctx context.Context, client *http.Client, base string) error {
 	var e struct {
 		Error *struct{ Code, Message string } `json:"error"`
@@ -213,6 +215,9 @@ func checkREST(ctx context.Context, client *http.Client, base string) error {
 	}
 	if e.Error == nil || e.Error.Code == "" || e.Error.Message == "" || e.Data != nil {
 		return errors.New("rest: unexpected error format")
+	}
+	if e.Error.Code != "unauthenticated" {
+		return errors.New("rest: unexpected error code")
 	}
 	return nil
 }

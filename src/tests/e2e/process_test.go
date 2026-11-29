@@ -103,12 +103,23 @@ func failureLog(driver, log string, secrets ...string) string {
 
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("cannot find a free port: %v", err)
+	return freeAddrs(t, 1)[0]
+}
+
+// freeAddrs returns n free addresses. Every listener stays open until all the
+// addresses are chosen, so no two are the same.
+func freeAddrs(t *testing.T, n int) []string {
+	t.Helper()
+	addrs := make([]string, n)
+	for i := range addrs {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("cannot find a free port: %v", err)
+		}
+		defer ln.Close()
+		addrs[i] = ln.Addr().String()
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	return addrs
 }
 
 func randomHex(t *testing.T, n int) string {
@@ -123,13 +134,15 @@ func randomHex(t *testing.T, n int) string {
 // startProcess starts the server with SQLite storage, signing keys in a
 // temporary directory and its own ports, then waits until it is ready. Values
 // in env override the defaults. The process is stopped when the test ends,
-// whether or not it started, and its redacted log is shown if the test failed.
+// whether or not it started. If the test failed, the server's redacted log is
+// shown, or, for a postgres server, only a note that the log is withheld.
 func startProcess(t *testing.T, env map[string]string) *process {
 	t.Helper()
 	dir := t.TempDir()
+	addrs := freeAddrs(t, 2)
 	vars := map[string]string{
-		"CHABI_HTTP_ADDR":             freeAddr(t),
-		"CHABI_GRPC_ADDR":             freeAddr(t),
+		"CHABI_HTTP_ADDR":             addrs[0],
+		"CHABI_GRPC_ADDR":             addrs[1],
 		"CHABI_DB_DRIVER":             "sqlite",
 		"CHABI_DB_DSN":                "file:" + filepath.Join(dir, "chabi.db"),
 		"CHABI_KEYS_DIR":              filepath.Join(dir, "keys"),

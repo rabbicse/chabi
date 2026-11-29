@@ -251,7 +251,7 @@ func TestRunHelpPrintsOnlyFixedText(t *testing.T) {
 		})
 	}
 	var out, errOut bytes.Buffer
-	if code := run([]string{"-h", "-url=" + m}, env, &out, &errOut); strings.Contains(out.String()+errOut.String(), m) {
+	if code := run([]string{"-url=" + m, "-h"}, env, &out, &errOut); strings.Contains(out.String()+errOut.String(), m) {
 		t.Fatalf("exit %d: the help shows an argument", code)
 	}
 }

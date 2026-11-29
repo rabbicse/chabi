@@ -222,7 +222,8 @@ func TestValidate(t *testing.T) {
 		{"disposable userinfo trick insecure", opts("http://127.0.0.1@evil.test", disposableInsecure), false},
 		{"disposable unspecified", opts("http://0.0.0.0:8080", disposable), false},
 		{"disposable unspecified insecure", opts("http://0.0.0.0:8080", disposableInsecure), false},
-		{"disposable uppercase localhost", opts("http://LOCALHOST:8080", disposable), false},
+		// Over https, the plain HTTP rule cannot be what refuses it.
+		{"disposable uppercase localhost", opts("https://LOCALHOST:8080", disposable), false},
 		{"disposable remote grpc", opts("http://127.0.0.1:8080", withGRPC("id.example.com:9090")), false},
 		{"disposable local grpc", opts("http://127.0.0.1:8080", withGRPC("127.0.0.1:9090")), true},
 		{"disposable localhost grpc", opts("http://127.0.0.1:8080", withGRPC("localhost:9090")), true},
@@ -300,6 +301,8 @@ func TestRunReportsFailures(t *testing.T) {
 	}{
 		{"unavailable server", nil, func(_ *testing.T, f *fake, _ *Options) { f.Close() }, "readyz: unreachable"},
 		{"readiness 503", map[string]http.HandlerFunc{"GET /readyz": reply(503, `{"status":"unavailable"}`)}, nil, "readyz: status 503"},
+		{"readiness 200 with only the status wrong", map[string]http.HandlerFunc{"GET /readyz": reply(200,
+			`{"status":"unavailable","database":"up","version":"v1"}`)}, nil, "readyz: the server is not ok"},
 		{"wrong version", nil, func(_ *testing.T, _ *fake, o *Options) { o.Version = "other" }, "readyz: unexpected version"},
 		{"wrong issuer", nil, func(_ *testing.T, _ *fake, o *Options) { o.Issuer = "https://wrong.test" }, "discovery: unexpected issuer"},
 		{"wrong jwks_uri", map[string]http.HandlerFunc{"GET /.well-known/openid-configuration": reply(200,
@@ -309,6 +312,8 @@ func TestRunReportsFailures(t *testing.T) {
 			`{"keys":[{"kty":"RSA","n":"AQAB","e":"AQAB"}]}`)}, nil, "jwks: no usable RSA key"},
 		{"REST 404", map[string]http.HandlerFunc{"GET /api/v1/users/me": reply(404, `{}`)}, nil, "rest: status 404"},
 		{"REST not CHABI format", map[string]http.HandlerFunc{"GET /api/v1/users/me": reply(401, `{"error":{"code":"","message":""}}`)}, nil, "rest: unexpected error format"},
+		{"REST 401 with another code", map[string]http.HandlerFunc{"GET /api/v1/users/me": reply(401,
+			`{"error":{"code":"unauthorized","message":"missing credentials"},"meta":{"request_id":"r1"}}`)}, nil, "rest: unexpected error code"},
 		{"GraphQL 404", map[string]http.HandlerFunc{"POST /graphql": reply(404, `{}`)}, nil, "graphql: status 404"},
 		{"GraphQL errors", map[string]http.HandlerFunc{"POST /graphql": reply(200,
 			`{"data":{"__typename":"Query"},"errors":[{"message":"boom"}]}`)}, nil, "graphql: the response has errors"},

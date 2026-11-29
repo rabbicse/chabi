@@ -54,8 +54,8 @@ func dial(ctx context.Context, network, addr string) (net.Conn, error) {
 
 // NewHTTPClient returns a client that uses no proxy, never follows a redirect
 // (the 3xx response is returned as it is, so nothing is sent to another
-// host), keeps no connection alive, and connects with dial. It has no timeout of its own: the caller's
-// context carries the deadline.
+// host), keeps no connection alive, and connects with dial. It has no timeout
+// of its own: the caller's context carries the deadline.
 func NewHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{

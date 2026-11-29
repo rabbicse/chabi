@@ -299,6 +299,20 @@ func TestDisposableHidesSecrets(t *testing.T) {
 	}
 }
 
+// An error that is not a journey step is reported with a fixed reason only. No
+// server is involved: the journey function gets the key in its target and puts
+// it in its error.
+func TestRunJourneyHidesAPlainError(t *testing.T) {
+	leak := func(_ context.Context, target journey.Target) error {
+		return errors.New("plain error with " + target.AdminKey)
+	}
+	err := runJourney(context.Background(), "journey:rest", leak, journey.Target{AdminKey: dummyKey})
+	requireNoKey(t, "", err)
+	if want := "journey:rest: failed"; err.Error() != want {
+		t.Errorf("error %q, want exactly %q", err, want)
+	}
+}
+
 func TestDisposableStopsBeforeWriting(t *testing.T) {
 	t.Run("wrong version", func(t *testing.T) {
 		f := newFake(t, nil)

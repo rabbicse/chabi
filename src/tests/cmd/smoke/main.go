@@ -52,7 +52,7 @@ func runContext(ctx context.Context, args []string, getenv func(string) string, 
 	fs.StringVar(&o.Issuer, "issuer", "", "issuer the server must report")
 	fs.BoolVar(&o.GraphQL, "graphql", true, "check GraphQL")
 	fs.BoolVar(&o.GRPC, "grpc", true, "check gRPC")
-	fs.BoolVar(&o.AllowInsecure, "allow-insecure", false, "allow plain HTTP and plain-text gRPC to a remote host")
+	fs.BoolVar(&o.AllowInsecure, "allow-insecure", false, "allow plain HTTP to a remote host, and use plain-text gRPC for every remote host, even if its gRPC uses TLS")
 	fs.BoolVar(&o.Disposable, "disposable", false, "run the journeys against a throwaway server")
 	fs.DurationVar(&o.Timeout, "timeout", 60*time.Second, "time limit for the whole run")
 	if err := fs.Parse(args); err != nil {

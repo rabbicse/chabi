@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -25,25 +24,38 @@ func TestSmokeReadOnly(t *testing.T) {
 		}
 		return o
 	}
-	// The admin key must not be needed, sent or shown, so it stays set.
-	check := func(t *testing.T, o smoke.Options, want string) {
+	// The admin key must not be needed, sent or shown, so it stays set. run
+	// calls Run and, before anything is shown, stops with a fixed message if
+	// the key is in the output or in any error of the chain. Only after that
+	// can a failure print the error or the output.
+	run := func(t *testing.T, o smoke.Options) (string, error) {
 		t.Helper()
 		var out strings.Builder
 		err := smoke.Run(context.Background(), o, &out)
+		if strings.Contains(out.String(), o.AdminKey) {
+			t.Fatal("the admin key reached the output (not shown)")
+		}
+		for e := err; e != nil; e = errors.Unwrap(e) {
+			if strings.Contains(e.Error(), o.AdminKey) {
+				t.Fatal("the admin key reached an error (not shown)")
+			}
+		}
+		return out.String(), err
+	}
+	check := func(t *testing.T, o smoke.Options, want string) {
+		t.Helper()
+		out, err := run(t, o)
 		if want == "" {
 			if err != nil {
 				t.Fatalf("the smoke test failed: %v", err)
 			}
 			for _, name := range []string{"readyz", "discovery", "jwks", "rest", "graphql", "grpc"} {
-				if !strings.Contains(out.String(), "ok "+name) {
-					t.Errorf("no ok line for %s:\n%s", name, out.String())
+				if !strings.Contains(out, "ok "+name) {
+					t.Errorf("no ok line for %s:\n%s", name, out)
 				}
 			}
 		} else if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("got %v, want an error containing %q", err, want)
-		}
-		if strings.Contains(out.String(), o.AdminKey) || (err != nil && strings.Contains(err.Error(), o.AdminKey)) {
-			t.Fatal("the admin key reached the output")
 		}
 	}
 
@@ -57,7 +69,7 @@ func TestSmokeReadOnly(t *testing.T) {
 	t.Run("GraphQL disabled", func(t *testing.T) {
 		off := startProcess(t, map[string]string{"CHABI_GRAPHQL_ENABLED": "false"})
 		check(t, options(off, nil), "graphql: status 404")
-		if err := smoke.Run(context.Background(), options(off, func(o *smoke.Options) { o.GraphQL = false }), io.Discard); err != nil {
+		if _, err := run(t, options(off, func(o *smoke.Options) { o.GraphQL = false })); err != nil {
 			t.Fatalf("with GraphQL not expected, the smoke test failed: %v", err)
 		}
 	})

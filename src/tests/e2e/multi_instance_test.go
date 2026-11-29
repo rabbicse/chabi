@@ -251,8 +251,8 @@ func checkInstancesShareState(t *testing.T, pa, pb *process, adminKey string) {
 		// Limit: the first of these two requests uses the new refresh token up,
 		// so the second server's 401 would come even if the session were still
 		// active. It shows the token is dead, not that the session is revoked.
-		// The revocation is shown by the access-token checks above and below,
-		// the first server's 401 here, and the session list.
+		// The revocation is shown by the access-token checks above, the first
+		// server's 401 here, and the session list.
 		for _, on := range []instance{A, B} {
 			refresh("step 3: the new refresh token from "+from+"'s refresh, used on "+on.name, on, r.tokens.Refresh, http.StatusUnauthorized, nil)
 		}

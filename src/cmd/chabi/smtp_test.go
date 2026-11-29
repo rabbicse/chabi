@@ -225,7 +225,7 @@ func TestServerSurvivesSMTPOutage(t *testing.T) {
 
 	smtp := startSMTP(t, addr)
 	if status, _ := in.call("POST", "/api/v1/auth/email-verification/request", client,
-		map[string]any{"email": "ada@example.com"}); status/100 != 2 {
+		map[string]any{"email": "ada@example.com"}); status != 202 {
 		t.Fatalf("request verification: %d", status)
 	}
 	mail := smtp.waitFor(t, "ada@example.com", 10*time.Second)
