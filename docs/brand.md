@@ -66,7 +66,7 @@ padlock.
 
 - Keep clear space around the mark of at least a quarter of its width.
 - Use the mark on its own ink tile, as supplied.
-- Show চাবি after CHABI in the lockup, in brass.
+- Show চাবি after CHABI in the lockup, in the same brass as the key.
 
 **Don't**
 
@@ -83,16 +83,14 @@ others). For print or anywhere fonts cannot be relied on, export the text as out
 | Token | Hex | Use |
 |---|---|---|
 | Ink | `#14171C` | Mark tile, text on light, dark surfaces |
-| Brass | `#D4A23A` | The key; accents on dark |
-| Brass deep | `#A8761B` | চাবি and accents on light backgrounds |
-| Brass light | `#E0B04F` | চাবি and accents on dark backgrounds |
+| Brass | `#A8761B` | The key, চাবি and accents, on light and dark backgrounds |
 | Paper | `#F6F4EF` | Light surfaces |
 | Slate | `#5A6272` | Secondary text on light |
 | Mist | `#A3AAB8` | Secondary text on dark |
 
-Brass is an accent, not a text colour for paragraphs or links: on white, `#D4A23A`
-does not reach WCAG AA contrast for body text. Use Ink for text, and Brass deep for
-large or bold accents on light backgrounds.
+Brass is an accent, not a text colour for paragraphs or links: on white, `#A8761B`
+does not reach WCAG AA contrast for body text. Use Ink for text on light backgrounds,
+and Brass only for large or bold accents.
 
 Colour carries no meaning in diagrams and interfaces on its own; pair it with labels.
 
