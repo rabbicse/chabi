@@ -84,22 +84,35 @@ func start(t *testing.T, dir string, env map[string]string, exts ...server.Exten
 	go func() {
 		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
 	}()
-	probe := &http.Client{Timeout: 2 * time.Second}
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-		if res, err := probe.Get(in.base + "/readyz"); err == nil {
+	// One deadline covers every probe and every pause. It is not the server's
+	// context: the server keeps running after start returns.
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelProbe()
+	probe := &http.Client{}
+	for {
+		reqCtx, cancelReq := context.WithTimeout(probeCtx, 2*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, in.base+"/readyz", nil)
+		if err != nil {
+			cancelReq()
+			t.Fatal(err)
+		}
+		res, err := probe.Do(req)
+		if err == nil {
 			res.Body.Close()
-			if res.StatusCode == 200 {
+			if res.StatusCode == 200 && probeCtx.Err() == nil {
+				cancelReq()
 				return in
 			}
 		}
+		cancelReq()
 		select {
 		case err := <-in.done:
 			t.Fatalf("server exited during startup: %v", err)
+		case <-probeCtx.Done():
+			t.Fatal("server did not become ready")
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	t.Fatal("server did not become ready")
-	return nil
 }
 
 func (in *instance) stop() {
