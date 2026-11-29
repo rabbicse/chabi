@@ -81,7 +81,7 @@ It implements three open standards and nothing proprietary:
 - [Examples in your language](#examples-in-your-language)
 - [Security principles](#security-principles) · [Going to production](#going-to-production)
 - [Configuration](#configuration) · [Documentation](#documentation) · [Roadmap](#roadmap) · [Development](#development)
-- [Community and support](#community-and-support) · [Security](#security) · [License](#license)
+- [Background](#background) · [Community and support](#community-and-support) · [Security](#security) · [License](#license)
 
 ## Try it in one minute
 
@@ -927,6 +927,22 @@ private.
 
 [docs/architecture.md](docs/architecture.md#repository-layout) describes every
 package.
+
+## Background
+
+Before Chabi, its author built login, OAuth 2.0 and OpenID Connect in Go and wrote
+about it on Medium:
+
+1. [Building a Zero-Knowledge Authentication System in Go Without Ever Sending Passwords](https://medium.com/@rabbi.cse.sust.bd/building-a-zero-knowledge-authentication-system-in-go-without-ever-sending-passwords-358c21279cee)
+2. [Building a Zero-Knowledge Login Flow in Go: No Password Ever Sent to the Server](https://medium.com/@rabbi.cse.sust.bd/building-a-zero-knowledge-login-flow-in-go-no-password-ever-sent-to-the-server-956e8cb6c8a8)
+3. [Building OAuth 2.0 Authorization Code Flow in Go (RFC 6749)](https://medium.com/@rabbi.cse.sust.bd/building-oauth-2-0-authorization-code-flow-in-go-rfc-6749-12a1f92c1034)
+4. [Building a Production-Grade JWT, JWKS and OpenID Connect Provider in Go](https://medium.com/@rabbi.cse.sust.bd/building-a-production-grade-jwt-jwks-and-openid-connect-provider-in-go-b8c964cc7cdd)
+
+The articles are about that earlier work, not how Chabi works today. In particular,
+**Chabi does not use zero-knowledge login**: its standard sign-in sends the password
+to the server, which stores only a salted hash, so use HTTPS in production. Chabi
+grew out of an earlier Go tutorial, and [docs/assessment.md](docs/assessment.md)
+explains what was kept from it, what was replaced and why.
 
 ## Community and support
 
