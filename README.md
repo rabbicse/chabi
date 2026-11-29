@@ -136,9 +136,9 @@ explains every call, and adds roles, permissions, refresh and sign-out.
   guard all three APIs.
 - **Multi-tenant from day one.** Isolated tenants, each with its own users, roles and
   applications. One Keyora can serve every customer of a SaaS product.
-- **Works with your stack.** Fifteen example integrations in Go, TypeScript, Python,
-  Java, .NET, PHP, Rust and Ruby, all checked by one verification script. Nobody needs
-  Go.
+- **Works with your stack.** Fifteen example integrations in Go, JavaScript,
+  TypeScript, Python, Java, .NET, PHP, Rust and Ruby, all checked by one verification
+  script. Nobody needs Go.
 
 ## Who it is for
 
@@ -709,10 +709,11 @@ permissions, refresh, real token expiry, logout and refresh-token replay.
 | Language | Examples |
 |---|---|
 | Go | [net/http](examples/golang/standard-library) · [Gin](examples/golang/gin) · [PKCE client](examples/golang/pkce) |
+| JavaScript (Node.js) | [Express](examples/javascript/express) |
 | TypeScript | [Express](examples/typescript/express) · [plain script](examples/typescript/node-fetch) |
 | Python | [FastAPI](examples/python/fastapi) · [Flask](examples/python/flask) |
 | Java | [Spring Boot](examples/java/spring-boot) · [plain Java](examples/java/plain-java) |
-| .NET | [ASP.NET Core](examples/dotnet/aspnet-core) |
+| .NET 10 | [ASP.NET Core](examples/dotnet/aspnet-core) |
 | PHP | [plain PHP](examples/php/plain-php) · [Laravel](examples/php/laravel) |
 | Rust | [axum](examples/rust/axum) |
 | Ruby | [Sinatra](examples/ruby/sinatra) |

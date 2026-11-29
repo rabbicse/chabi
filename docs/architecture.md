@@ -40,7 +40,7 @@ keyora/
 │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, keyorapb/ the generated code
 ├── cmd/keyora/               server binary — own module, links the database drivers and both transports
 ├── adapters/gin/             Gin middleware — own module
-├── examples/                 integrations in Go, TypeScript, Python, Java, .NET, PHP
+├── examples/                 integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Rust, Ruby
 ├── deploy/                   Compose, nginx and Caddy examples
 └── docs/
 ```

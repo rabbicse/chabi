@@ -1,7 +1,7 @@
 # Keyora with ASP.NET Core
 
-A small notes API written as an ASP.NET Core minimal API (C#, .NET 8). Users register and
-sign in through Keyora; the API then verifies Keyora's access tokens itself and decides,
+A small notes API written as an ASP.NET Core minimal API in C# on .NET 10, the current
+long-term support release. Users register and sign in through Keyora; the API then verifies Keyora's access tokens itself and decides,
 from the roles and permissions inside the token, which requests to allow.
 
 It implements the contract shared by all examples (see [`examples/README.md`](../../README.md)):
@@ -29,7 +29,7 @@ The files:
 
 ## Prerequisites
 
-- .NET SDK 8.0 (`dotnet --version` prints `8.0.x`).
+- .NET SDK 10.0 (`dotnet --version` prints `10.0.x`).
 - A running Keyora, and `examples/.env` created by `examples/setup.sh`. Both are described
   in [`examples/README.md`](../../README.md#run-an-example).
 - `curl` for the requests below; Python 3 if you want to run `examples/verify.py`.
@@ -41,7 +41,7 @@ cd examples/dotnet/aspnet-core
 dotnet restore
 ```
 
-The only package is `Microsoft.AspNetCore.Authentication.JwtBearer` 8.0.11.
+The only package is `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.15.
 
 ## Configuration
 
@@ -264,9 +264,11 @@ request. `Microsoft.AspNetCore.Authentication.JwtBearer` verifies the access tok
 6. `token_use` equals `access` (the `OnTokenValidated` event in `KeyoraAuth.cs`), so an
    OIDC ID token, which has the same issuer and audience, is not accepted as an access token.
 
-Keyora publishes its public keys at `/.well-known/jwks.json` but has no OpenID Connect
-discovery document, so `options.Authority` is not used. `KeyoraAuth.cs` gives the handler
-a `ConfigurationManager` with a small retriever that downloads the JWKS directly. The
+Keyora publishes its public keys at `/.well-known/jwks.json`. `options.Authority` is not
+used: it would fetch Keyora's OpenID Connect discovery document from the issuer URL, which
+fails when this application reaches Keyora at another address (for example from a
+container). Instead `KeyoraAuth.cs` gives the handler a `ConfigurationManager` with a small
+retriever that downloads the JWKS from `KEYORA_URL` directly. The
 keys are cached in memory (the library re-downloads them every 12 hours). When a token
 names a `kid` that is not in the cache, the handler asks for a fresh download, at most
 once every 30 seconds; that one request is answered `401` and the next one is checked

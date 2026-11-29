@@ -18,3 +18,13 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+  # Example applications, so they keep building against current libraries.
+  - package-ecosystem: npm
+    directories: [/examples/javascript/express, /examples/typescript/express]
+    schedule: { interval: monthly }
+  - package-ecosystem: pip
+    directory: /examples/python/fastapi
+    schedule: { interval: monthly }
+  - package-ecosystem: nuget
+    directory: /examples/dotnet/aspnet-core
+    schedule: { interval: monthly }

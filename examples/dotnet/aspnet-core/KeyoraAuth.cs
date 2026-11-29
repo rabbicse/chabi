@@ -26,10 +26,11 @@ public static class KeyoraAuth
                 // of translating them to the long XML-style names.
                 options.MapInboundClaims = false;
 
-                // Keyora publishes its public keys as a JWKS but has no OIDC discovery
-                // document, so options.Authority cannot be used. This configuration
-                // manager downloads the JWKS itself, caches it, and downloads it again
-                // when the handler meets a `kid` it does not know (key rotation).
+                // options.Authority would fetch Keyora's discovery document from the
+                // issuer URL, which fails when this application reaches Keyora at another
+                // address (for example from a container). So this configuration manager
+                // reads the JWKS from KEYORA_URL directly, caches it, and downloads it
+                // again when the handler meets a `kid` it does not know (key rotation).
                 options.ConfigurationManager = new ConfigurationManager<OpenIdConnectConfiguration>(
                     keyora.JwksUrl,
                     new JwksRetriever(keyora.Issuer),
@@ -158,7 +159,7 @@ public static class KeyoraAuth
 
     /// <summary>
     /// Builds the handler's configuration from Keyora's JWKS alone. The stock retriever
-    /// expects an OIDC discovery document, which Keyora does not serve.
+    /// reads an OIDC discovery document instead, which is not needed here.
     /// </summary>
     private sealed class JwksRetriever(string issuer) : IConfigurationRetriever<OpenIdConnectConfiguration>
     {

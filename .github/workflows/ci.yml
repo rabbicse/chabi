@@ -142,6 +142,83 @@ jobs:
       - name: govulncheck
         run: make vuln
 
+  examples:
+    # Runs each example against a real Keyora and checks it with the shared
+    # contract script (examples/verify.py), including real token expiry.
+    name: Example ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: JavaScript + Express
+            dir: examples/javascript/express
+            runtime: node
+            port: 9010
+            install: npm ci && npm run check
+            start: node src/server.js
+          - name: TypeScript + Express
+            dir: examples/typescript/express
+            runtime: node
+            port: 9003
+            install: npm ci && npm run typecheck
+            start: npm start
+          - name: Python + FastAPI
+            dir: examples/python/fastapi
+            runtime: python
+            port: 9004
+            install: python -m pip install -r requirements.txt
+            start: python main.py
+          - name: .NET 10 + ASP.NET Core
+            dir: examples/dotnet/aspnet-core
+            runtime: dotnet
+            port: 9007
+            install: dotnet build -c Release -warnaserror
+            start: dotnet run -c Release --no-build
+    env:
+      KEYORA_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: cmd/keyora/go.sum
+      - if: matrix.runtime == 'node'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - if: matrix.runtime == 'python'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - if: matrix.runtime == 'dotnet'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Start Keyora
+        run: |
+          make build
+          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/keyora.log"; exit 1
+      - name: Create the example tenant and application
+        run: ./examples/setup.sh
+      - name: Install
+        working-directory: ${{ matrix.dir }}
+        run: ${{ matrix.install }}
+      - name: Start the example
+        working-directory: ${{ matrix.dir }}
+        run: |
+          set -a; . "$GITHUB_WORKSPACE/examples/.env"; set +a
+          ${{ matrix.start }} > "$RUNNER_TEMP/example.log" 2>&1 &
+          for _ in $(seq 1 90); do curl -fs localhost:${{ matrix.port }}/public >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/example.log"; exit 1
+      - name: Verify against the shared contract
+        run: python3 examples/verify.py http://localhost:${{ matrix.port }}
+      - name: Logs
+        if: failure()
+        run: cat "$RUNNER_TEMP/keyora.log" "$RUNNER_TEMP/example.log" || true
+
   openapi:
     name: OpenAPI lint
     runs-on: ubuntu-latest

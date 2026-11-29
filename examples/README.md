@@ -12,13 +12,14 @@ to do in its own language is call a few REST endpoints and verify an RS256 JWT.
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `keyoragin` adapter | 9002 |
 | [`golang/pkce`](golang/pkce) | Go client: authorization code flow with PKCE, as a public app | – |
+| [`javascript/express`](javascript/express) | JavaScript (Node.js) + Express, no build step | 9010 |
 | [`typescript/express`](typescript/express) | TypeScript + Express | 9003 |
 | [`typescript/node-fetch`](typescript/node-fetch) | TypeScript script, no framework | – |
 | [`python/fastapi`](python/fastapi) | Python + FastAPI | 9004 |
 | [`python/flask`](python/flask) | Python + Flask | 9005 |
 | [`java/spring-boot`](java/spring-boot) | Java + Spring Boot | 9006 |
 | [`java/plain-java`](java/plain-java) | Java 17 standard library only | – |
-| [`dotnet/aspnet-core`](dotnet/aspnet-core) | C# + ASP.NET Core | 9007 |
+| [`dotnet/aspnet-core`](dotnet/aspnet-core) | C# + ASP.NET Core on .NET 10 | 9007 |
 | [`php/plain-php`](php/plain-php) | PHP, no framework | 9008 |
 | [`php/laravel`](php/laravel) | PHP + Laravel | 9009 |
 | [`rust/axum`](rust/axum) | Rust + axum | 9011 |
