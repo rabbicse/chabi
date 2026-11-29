@@ -78,6 +78,12 @@ func start(t *testing.T, dir string, env map[string]string, exts ...server.Exten
 
 func (in *instance) stop() {
 	in.t.Helper()
+	// The client may hold a connection it dialed but never used (net/http
+	// parks one when an idle connection frees up mid-dial). The server's
+	// graceful shutdown waits up to five seconds for such a connection to
+	// send a request, which is as long as the test's shutdown timeout, so
+	// close the client's idle connections first, as a client exiting would.
+	http.DefaultClient.CloseIdleConnections()
 	in.cancel()
 	select {
 	case err := <-in.done:
