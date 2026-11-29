@@ -89,6 +89,14 @@ func TestVerifyRejects(t *testing.T) {
 	flipped := append([]byte{}, sigBytes...)
 	flipped[len(flipped)/2] ^= 0x01
 	bitFlip := parts[0] + "." + parts[1] + "." + b64.EncodeToString(flipped)
+	// A truncated token must be malformed, not merely a bad signature. Cutting
+	// an arbitrary number of characters can leave valid base64 (a shorter
+	// signature), so cut until the signature's length leaves a remainder of 1
+	// when divided by 4, which no base64 encoding can produce.
+	clipped := good[:len(good)-1]
+	for (len(clipped)-strings.LastIndex(clipped, ".")-1)%4 != 1 {
+		clipped = clipped[:len(clipped)-1]
+	}
 	tamperedPayload, _ := json.Marshal(func() Claims { c := valid(); c.Subject = "admin"; return c }())
 
 	cases := []struct {
@@ -108,7 +116,7 @@ func TestVerifyRejects(t *testing.T) {
 		{"tampered payload", parts[0] + "." + b64.EncodeToString(tamperedPayload) + "." + parts[2], check(), ErrSignature},
 		{"short signature", shortSig, check(), ErrSignature},
 		{"one bit flipped in signature", bitFlip, check(), ErrSignature},
-		{"clipped token", good[:len(good)-4], check(), ErrMalformed},
+		{"clipped token", clipped, check(), ErrMalformed},
 		{"expired", with(func(c *Claims) { c.ExpiresAt = now.Add(-time.Second).Unix() }), check(), ErrExpired},
 		{"expires exactly now", with(func(c *Claims) { c.ExpiresAt = now.Unix() }), check(), ErrExpired},
 		{"no expiry", with(func(c *Claims) { c.ExpiresAt = 0 }), check(), ErrExpired},

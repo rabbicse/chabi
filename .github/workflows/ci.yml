@@ -33,7 +33,16 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test (race detector, coverage)
-        run: go test -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
+        # Failing test lines become annotations, visible on the run's summary page.
+        run: |
+          set +e
+          go test -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E -- '--- FAIL|^panic:|_test\.go:[0-9]+:|WARNING: DATA RACE' "$RUNNER_TEMP/test.log" | head -n 20 |
+              while IFS= read -r line; do echo "::error title=go test::${line}"; done
+          fi
+          exit "$status"
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -n 1
       - name: Fuzz security-sensitive parsers (short)
