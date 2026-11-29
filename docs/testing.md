@@ -53,7 +53,9 @@ make -C src test-integration
 ```
 
 The passwords above are throwaway values for containers on your own machine. Each
-PostgreSQL test creates and drops its own schema, so the database is left clean. Plain
+direct PostgreSQL test creates and drops its own schema, and `TestInstancesShareState` does
+the same, so those leave nothing behind. The PgBouncer tests share one schema, which they
+empty between subtests; they leave its migrated, empty tables in the database. Plain
 `go test` in `src/cmd/chabi` also works with one, both or neither variable set; the tests
 that need a missing service are then skipped, and without `CHABI_TEST_REQUIRE_SERVICES=1`
 a skipped test looks like a pass, so check the `go test -v` output for `SKIP`. When you
@@ -96,10 +98,12 @@ Three tests: signed-out visitors cannot open notes; sign-up, sign-in, adding a n
 sign-out work; and page JavaScript cannot read the session. They expect the example to be
 running already on `http://localhost:3000`. `make test-browser` does not start it and
 installs nothing. Start Chabi, the notes API and the web app as described in
-[the example's README](../examples/fullstack/README.md). The browser tests sign in many
-times from one address, so start Chabi with `CHABI_RATE_LIMIT_PER_MINUTE=100000` and
-`CHABI_RATE_LIMIT_BURST=10000`, and the web app with `SESSION_REFRESH_LEEWAY_SECONDS=58`.
-Then:
+[the example's README](../examples/fullstack/README.md). The browser tests themselves make
+only a few requests (two sign-ups and one later sign-in), so they need no special settings.
+CI starts Chabi with `CHABI_RATE_LIMIT_PER_MINUTE=100000` and `CHABI_RATE_LIMIT_BURST=10000`
+because `verify.py` runs against the same server first, and the web app with
+`SESSION_REFRESH_LEEWAY_SECONDS=58` for `verify.py`'s refresh checks; use the same settings if
+you run both. Then:
 
 ```sh
 (cd examples/fullstack/e2e && npm ci && npx playwright install chromium)
@@ -127,9 +131,11 @@ REST, GraphQL and gRPC. `make smoke` runs it with settings from the environment:
 | `SMOKE_ARGS` | Extra flags: `-graphql=false`, `-grpc=false`, `-allow-insecure`, `-disposable`, `-timeout=90s` |
 | `CHABI_SMOKE_ADMIN_KEY` | The admin key. Used only in disposable mode, and only from the environment: it is never a flag, a Make variable or output |
 
-`make smoke` names every missing setting. The command exits 0 when every check passes, 1
-when a check fails and 2 for invalid input. Failures print fixed text, never what the
-server sent.
+`make smoke` names every missing setting. The compiled command (`go run ./cmd/smoke` in
+`src/tests`) exits 0 when every check passes, 1 when a check fails and 2 for invalid input.
+Through `make smoke`, Make reports any failure of the recipe as exit status 2, so a caller
+cannot tell a failed check from invalid input by the exit status; read the message, or run
+the command directly. Failures print fixed text, never what the server sent.
 
 **Read-only mode (the default)** is for a real server. It sends no credentials and changes
 nothing. It checks that `/readyz` reports status `ok` and the expected version; that the
@@ -149,25 +155,36 @@ make -C src smoke
 against a throwaway server, using its admin key. It **creates data**: tenants,
 applications, users and roles with random names. That data goes away only when the
 temporary server and its database are deleted. **Never run it against a real server.** It
-accepts only a local target (`localhost` or a loopback address), and the journeys sign in
-many times, so the server needs raised rate limits:
+accepts only a local target (`localhost` or a loopback address), and the journeys make many
+requests from one address, so the server needs raised rate limits:
+
+Save this as a script and run it with `bash` from the repository root, so that the trap
+stops the temporary server however the script ends (it waits up to a minute for the server
+to answer on `/readyz`, because the smoke command does not retry):
 
 ```sh
+#!/bin/bash
+set -u
 make -C src build VERSION=smoke-local
 export CHABI_ADMIN_KEY="$(openssl rand -hex 24)"
-CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$(mktemp -d)" CHABI_ISSUER=http://localhost:8080 \
-  CHABI_GRPC_ADDR=:9090 CHABI_RATE_LIMIT_PER_MINUTE=100000 CHABI_RATE_LIMIT_BURST=10000 \
-  src/bin/chabi serve >/dev/null 2>&1 &    # the log mailer prints live tokens: discard the log
-SMOKE_URL=http://localhost:8080 SMOKE_GRPC_ADDR=localhost:9090 SMOKE_VERSION=smoke-local \
-  SMOKE_ISSUER=http://localhost:8080 SMOKE_ARGS=-disposable \
-  CHABI_SMOKE_ADMIN_KEY="$CHABI_ADMIN_KEY" make -C src smoke
-kill %1    # stops the temporary server; its in-memory data is gone
+CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$(mktemp -d)" CHABI_ISSUER=http://localhost:8080 CHABI_GRPC_ADDR=:9090 CHABI_RATE_LIMIT_PER_MINUTE=100000 CHABI_RATE_LIMIT_BURST=10000 src/bin/chabi serve >/dev/null 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null' EXIT
+for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+curl -fs localhost:8080/readyz >/dev/null || { echo "the temporary server did not become ready" >&2; exit 1; }
+SMOKE_URL=http://localhost:8080 SMOKE_GRPC_ADDR=localhost:9090 SMOKE_VERSION=smoke-local SMOKE_ISSUER=http://localhost:8080 SMOKE_ARGS=-disposable CHABI_SMOKE_ADMIN_KEY="$CHABI_ADMIN_KEY" make -C src smoke
 ```
+
+The server's output is discarded because the `log` mailer prints live tokens. The server and
+its in-memory data are gone when the script ends; the signing keys are in a temporary
+directory that you can delete.
 
 ## What CI requires
 
-`.github/workflows/ci.yml` is set up so that these jobs must pass on a pull request. The
-results are on the pull request itself; this page does not record them.
+`.github/workflows/ci.yml` runs these jobs on every pull request and on pushes to `master`
+and `main`. The workflow cannot make a job required for merging; that is a branch-protection
+setting, which this page does not describe. The results are on the pull request itself;
+this page does not record them.
 
 | Job | What it requires |
 |---|---|
@@ -183,7 +200,10 @@ results are on the pull request itself; this page does not record them.
 | Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |
 
 Pull request jobs need no repository secrets: credentials are generated in the job or are
-obvious dummy values. No job prints Chabi's log, which can contain live tokens.
+obvious dummy values. No job prints an unredacted Chabi server log, because the default `log`
+mailer writes live tokens to it. The one exception is deliberate: when a test of the `e2e`
+job fails against a server that is not PostgreSQL-backed (SQLite by default), the test prints that server's log after
+removing tokens and the admin key, and never prints the log of a PostgreSQL-backed server.
 
 ## What is tested, and where
 
@@ -223,7 +243,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Applications | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestApplicationManagement` |
 | Users | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Roles and permissions | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
-| Sessions: list and end a user's sessions as an administrator | `TestManagementCRUD` (list), `TestAdminSessionRevocation` (end) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Sessions: list and end a user's sessions as an administrator | `TestAdminSessionRevocation` (list and end), `TestManagementCRUD` (a disabled user has no active sessions) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 
 Notes:
@@ -276,7 +296,8 @@ Stated plainly, so nobody assumes otherwise:
 - **Releases and published images.** The release workflow and the images it publishes are
   not tested. CI builds an image and smoke-tests that build, not a published one.
 - **A real SMTP provider.** Delivery is tested against small SMTP servers inside the tests,
-  with the mailer package and with a real server process. They offer neither STARTTLS nor
+  with the mailer package and with the real server wiring (`server.Run`) inside the test
+  process. They offer neither STARTTLS nor
   authentication, so TLS, credentials and the behaviour of a provider are not tested.
 - **Several servers behind a load balancer, or on different hosts.** `TestInstancesShareState`
   runs two server processes on one machine, with one PostgreSQL schema, one key directory

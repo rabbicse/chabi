@@ -29,12 +29,15 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 | `make test-integration` | Memory store, `cmd/chabi` and the two-server test, with services required | Go, PostgreSQL and PgBouncer (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`) |
 | `make test-functional` | REST, GraphQL and gRPC | Go |
 | `make test-e2e` | Smoke packages and tests against real server processes | Go |
-| `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci`, the example running on `localhost:3000` |
-| `make smoke` | The smoke command against a running server | Go, `SMOKE_URL`, `SMOKE_VERSION`, `SMOKE_ISSUER` and `SMOKE_GRPC_ADDR` |
+| `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci` and `npx playwright install chromium` in `examples/fullstack/e2e`, the example running on `localhost:3000` |
+| `make smoke` | The smoke command against a running server | Go, `SMOKE_URL`, `SMOKE_VERSION`, `SMOKE_ISSUER` and `SMOKE_GRPC_ADDR` (not needed with `SMOKE_ARGS=-grpc=false`) |
 
-`make check` runs everything that needs no Docker, browser or database. CI also runs the
-database, browser and container jobs; see [docs/testing.md](docs/testing.md) for how to run
-each level yourself.
+`make check` runs the format check, vet, the zero-dependency check and every test in every
+module with `-race`. It needs no Docker, browser or database, so tests that need PostgreSQL
+or PgBouncer are skipped when their DSNs are unset. It does not run the fuzzers, the OpenAPI
+lint, the vulnerability scan, the example checks, the browser tests or the container smoke
+test. CI runs those; see the CI table in [docs/testing.md](docs/testing.md#what-ci-requires)
+and how to run each level yourself.
 
 ## Ground rules
 
@@ -89,9 +92,9 @@ comment. When adding an action, pin it the same way.
 Chabi follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
-The repository holds six Go modules under `src/`. Go finds a module in a
-subdirectory by a tag carrying that directory as a prefix, so each release tags every
-module, plus a plain `vX.Y.Z` tag for the release itself:
+The repository holds six Go modules under `src/`; releases tag the five published ones. Go
+finds a module in a subdirectory by a tag carrying that directory as a prefix, so each release tags every
+published module, plus a plain `vX.Y.Z` tag for the release itself:
 
 | What | Tag |
 |---|---|
