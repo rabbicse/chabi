@@ -13,11 +13,12 @@ Docker for the PostgreSQL tests and Node.js for the OpenAPI lint.
 
 ```sh
 git clone https://github.com/rabbicse/keyora && cd keyora
+cd src          # all Go code lives here
 make check       # format check, vet, zero-dependency check, all tests with -race
-make run         # build and start on :8080 with SQLite in ./data
+make run         # build and start on :8080 with SQLite in src/data
 ```
 
-`make help` lists every task. [docs/architecture.md](docs/architecture.md) explains
+`make help` (in `src/`) lists every task. [docs/architecture.md](docs/architecture.md) explains
 the layout; [docs/testing.md](docs/testing.md) explains the tests.
 
 ## Ground rules
@@ -35,10 +36,10 @@ the layout; [docs/testing.md](docs/testing.md) explains the tests.
 
 - **Tests.** New behaviour is tested. A security rule comes with a test that fails
   when the rule is removed — try it.
-- **Storage changes** go through `internal/store/storetest` so every backend must pass
+- **Storage changes** go through `src/internal/store/storetest` so every backend must pass
   them, and come with a **new numbered migration**. Migrations that have shipped are
   never edited. Keep the SQL portable between SQLite and PostgreSQL.
-- **API changes** are reflected in `api/openapi.yaml` (a test fails otherwise) and in
+- **API changes** are reflected in `src/api/openapi.yaml` (a test fails otherwise) and in
   `docs/`. Within `/api/v1`, changes are additive.
 - **Formatting and vet**: `gofmt`, `go vet`. Nothing else is required; please do not
   add linters' opinions in unrelated lines.
@@ -73,15 +74,21 @@ comment. When adding an action, pin it the same way.
 Keyora follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
-The repository holds five Go modules, each tagged with its path prefix:
+The repository holds five Go modules under `src/`. Go finds a module in a
+subdirectory by a tag carrying that directory as a prefix, so each release tags every
+module, plus a plain `vX.Y.Z` tag for the release itself:
 
-| Module | Tag |
+| What | Tag |
 |---|---|
-| Core | `v0.2.0` |
-| Server binary | `cmd/keyora/v0.2.0` |
-| Gin adapter | `adapters/gin/v0.2.0` |
-| GraphQL transport | `transport/graphql/v0.2.0` |
-| gRPC transport | `transport/grpc/v0.2.0` |
+| Release (binaries, image, notes) | `v0.3.0` |
+| Core (`github.com/rabbicse/keyora/src`) | `src/v0.3.0` |
+| Server binary | `src/cmd/keyora/v0.3.0` |
+| Gin adapter | `src/adapters/gin/v0.3.0` |
+| GraphQL transport | `src/transport/graphql/v0.3.0` |
+| gRPC transport | `src/transport/grpc/v0.3.0` |
+
+Releases up to 0.2.0 used the old layout, with the core module at the root and tags
+without the `src/` prefix.
 
 Pushing a `vX.Y.Z` tag runs the release workflow, which builds binaries and a
 container image and uses that version's section of `CHANGELOG.md` as the release

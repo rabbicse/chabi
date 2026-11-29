@@ -5,7 +5,7 @@ run on the same service, identify callers the same way and report the same error
 codes; pick whichever fits your client.
 
 The API is defined in the proto files under
-[`transport/grpc/proto/keyora/v1`](../transport/grpc/proto/keyora/v1), package
+[`transport/grpc/proto/keyora/v1`](../src/transport/grpc/proto/keyora/v1), package
 `keyora.v1`. Every service, RPC and non-obvious field is described there; those files
 are the reference. This page covers what is common to all RPCs.
 
@@ -307,7 +307,7 @@ The client secret is returned only by `CreateApplication` and
 ## A Go client
 
 Go clients import the generated package
-`github.com/rabbicse/keyora/transport/grpc/keyorapb`. It depends on gRPC and protobuf
+`github.com/rabbicse/keyora/src/transport/grpc/keyorapb`. It depends on gRPC and protobuf
 only.
 
 The program below signs a user in, calls an RPC with the access token, and shows how
@@ -330,7 +330,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/rabbicse/keyora/transport/grpc/keyorapb"
+	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
 )
 
 func main() {
@@ -433,9 +433,9 @@ The proto files are all a code generator needs. They import nothing outside the
 `protoc`.
 
 ```sh
-protoc --proto_path=transport/grpc/proto \
+protoc --proto_path=src/transport/grpc/proto \
        --<language>_out=<directory> \
-       transport/grpc/proto/keyora/v1/*.proto
+       src/transport/grpc/proto/keyora/v1/*.proto
 ```
 
 - That command generates the message types. The service stubs come from the gRPC
@@ -446,8 +446,8 @@ protoc --proto_path=transport/grpc/proto \
 - Error details are `google.rpc.ErrorInfo` messages. Most gRPC libraries have a
   package with the `google.rpc` types; the Go one is used in the example above.
 
-The Go code in `keyorapb` is generated with `transport/grpc/generate.sh`; the
-[module's README](../transport/grpc/README.md) lists the tool versions. Of the other
+The Go code in `keyorapb` is generated with `src/transport/grpc/generate.sh`; the
+[module's README](../src/transport/grpc/README.md) lists the tool versions. Of the other
 languages, only message generation for Python and Java has been run against these
 files (with `protoc` 3.15.8); no client in another language is part of Keyora's test
 suite.

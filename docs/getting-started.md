@@ -63,7 +63,7 @@ in-memory database forgets everything on restart, which is what you want for now
 
 ```sh
 export KEYORA_ADMIN_KEY=$(openssl rand -hex 24)
-make build && KEYORA_DB_DRIVER=memory ./bin/keyora serve &
+make -C src build && KEYORA_DB_DRIVER=memory ./src/bin/keyora serve &
 ```
 
 **Create the tenant, application, permissions and roles.** `setup.sh` creates a
@@ -80,7 +80,7 @@ two apps.
 **Start the Go API and the web app** in two more terminals:
 
 ```sh
-cd examples/fullstack/api && set -a && . ../.env && set +a && go run .
+cd examples/fullstack/api && go run .
 ```
 ```sh
 cd examples/fullstack/web && npm install && npm run dev

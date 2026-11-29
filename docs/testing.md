@@ -3,6 +3,7 @@
 ## Running the tests
 
 ```sh
+cd src
 make check          # what CI runs: format, vet, zero-dependency check, all tests with -race
 make test           # all modules, no race detector
 make cover          # coverage of the core module
@@ -17,7 +18,7 @@ The storage tests run against SQLite automatically. To include PostgreSQL:
 docker run -d --name keyora-test-pg -p 55432:5432 \
   -e POSTGRES_USER=keyora -e POSTGRES_PASSWORD=keyora -e POSTGRES_DB=keyora postgres:17-alpine
 
-cd cmd/keyora
+cd src/cmd/keyora
 KEYORA_TEST_POSTGRES_DSN='postgres://keyora:keyora@127.0.0.1:55432/keyora?sslmode=disable' go test ./...
 ```
 
@@ -36,6 +37,8 @@ KEYORA_TEST_PGBOUNCER_DSN='postgres://keyora:keyora@127.0.0.1:56432/keyora?sslmo
 ```
 
 ## What is tested, and where
+
+Locations are relative to `src/`.
 
 | Layer | Location | What it proves |
 |---|---|---|

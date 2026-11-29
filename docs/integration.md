@@ -96,7 +96,7 @@ to. Ones used in the examples:
 
 | Language | Library | Note |
 |---|---|---|
-| Go | `github.com/rabbicse/keyora/guard` | No dependencies. Handles JWKS caching and rotation. |
+| Go | `github.com/rabbicse/keyora/src/guard` | No dependencies. Handles JWKS caching and rotation. |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
 | Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS256"]`, `audience`, `issuer`. |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |

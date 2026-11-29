@@ -1,7 +1,7 @@
 # Go (net/http) example
 
 A notes API protected by Keyora, using only the Go standard library and Keyora's
-dependency-free [`guard`](../../../guard) package. It follows the contract in
+dependency-free [`guard`](../../../src/guard) package. It follows the contract in
 [examples/README.md](../../README.md).
 
 ## Prerequisites
@@ -20,7 +20,7 @@ go build ./...
 
 Inside this repository `go.mod` uses a `replace` directive to build against the local
 source. In your own project, drop that line and run
-`go get github.com/rabbicse/keyora@latest`.
+`go get github.com/rabbicse/keyora/src@latest`.
 
 ## Configuration
 

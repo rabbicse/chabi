@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	keyoragin "github.com/rabbicse/keyora/adapters/gin"
-	"github.com/rabbicse/keyora/guard"
+	keyoragin "github.com/rabbicse/keyora/src/adapters/gin"
+	"github.com/rabbicse/keyora/src/guard"
 )
 
 func env(key, fallback string) string {

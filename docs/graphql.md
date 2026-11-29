@@ -4,7 +4,7 @@ Keyora serves the operations of the versioned REST API (`/api/v1`) as GraphQL to
 Both run on the same service, identify callers the same way and report the same error
 codes; pick whichever fits your client.
 
-The schema is [`transport/graphql/schema.graphql`](../transport/graphql/schema.graphql).
+The schema is [`transport/graphql/schema.graphql`](../src/transport/graphql/schema.graphql).
 Every type and field in it is described, and a running server answers introspection
 queries unless that is switched off.
 

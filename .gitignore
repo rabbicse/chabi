@@ -36,9 +36,11 @@ go.work.sum
 # Keyora local state
 /bin/
 /data/
+/src/bin/
+/src/data/
 *.db
 *.db-shm
 *.db-wal
 *.pem
-/cmd/keyora/keyora
+/src/cmd/keyora/keyora
 /examples/golang/pkce/keyora-pkce

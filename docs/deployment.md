@@ -21,9 +21,9 @@ Both use the same schema and pass the same storage test suite.
 Build from a checkout (Go 1.26+ for the server binary):
 
 ```sh
-make build                      # → bin/keyora, static, no cgo
+make -C src build               # → src/bin/keyora, static, no cgo
 set -a; . ./.env; set +a
-./bin/keyora
+./src/bin/keyora
 ```
 
 A systemd unit:
@@ -55,7 +55,7 @@ WantedBy=multi-user.target
 ### Container
 
 ```sh
-docker build -t keyora:0.2.0 --build-arg VERSION=0.2.0 .
+docker build -t keyora:0.2.0 --build-arg VERSION=0.2.0 src
 docker run -d --name keyora -p 8080:8080 -p 9090:9090 -v keyora-data:/data \
   -e KEYORA_ADMIN_KEY="$KEYORA_ADMIN_KEY" -e KEYORA_ISSUER=https://id.example.com keyora:0.2.0
 ```

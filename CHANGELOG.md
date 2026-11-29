@@ -30,6 +30,23 @@ breaking changes; they are marked **Breaking**.
   checksum file and SBOM attestations for the archives, signs the container image with
   cosign (keyless), and stores provenance and SBOM attestations with the image.
   Verify with `gh attestation verify` or `cosign verify` (see `docs/security.md`).
+- **`.env.example` templates** for the examples (`examples/.env.example`) and for both
+  apps of the full-stack example (`api/.env.example`, `web/.env.example`). The
+  full-stack apps now read `.env` from their own directories (`configure.sh` writes
+  `api/.env` and `web/.env`; it used to write `fullstack/.env` and `web/.env.local`).
+
+### Changed
+
+- **Breaking: the Go code moved to `src/`.** The core module path is now
+  `github.com/rabbicse/keyora/src`, so imports become
+  `github.com/rabbicse/keyora/src/guard`, `…/src/jwt`, `…/src/adapters/gin`,
+  `…/src/transport/graphql` and `…/src/transport/grpc`. Module tags gain
+  the directory prefix (`src/v0.3.0`, `src/cmd/keyora/v0.3.0`, …); the plain `v0.3.0`
+  tag still names the release. Build from the repository root with
+  `make -C src build` (the binary is `src/bin/keyora`); `docker build src` builds the
+  image. The gRPC `go_package` changed accordingly and the generated code was
+  regenerated. The repository root keeps the docs, examples, Compose files and
+  `.env.example`.
 
 ### Security
 

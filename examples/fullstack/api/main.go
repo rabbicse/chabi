@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rabbicse/keyora/guard"
+	"github.com/rabbicse/keyora/src/guard"
 )
 
 const maxNoteLength = 500
@@ -35,10 +35,15 @@ func env(key, fallback string) string {
 }
 
 func main() {
+	// Settings come from the environment, or from .env in the working directory
+	// (copy .env.example; configure.sh writes it). The environment wins.
+	if err := loadDotEnv(".env"); err != nil {
+		log.Fatalf("reading .env: %v", err)
+	}
 	keyoraURL := env("KEYORA_URL", "http://localhost:8080")
 	clientID := os.Getenv("KEYORA_CLIENT_ID")
 	if clientID == "" {
-		log.Fatal("KEYORA_CLIENT_ID is required (run examples/fullstack/configure.sh)")
+		log.Fatal("KEYORA_CLIENT_ID is required: run examples/fullstack/configure.sh, or copy .env.example to .env and fill it in")
 	}
 	// Audience is the web application's client_id: a token Keyora issued to
 	// any other application is refused, even from the same tenant.

@@ -1,6 +1,6 @@
 # API conventions
 
-The complete reference is the OpenAPI description: [`api/openapi.yaml`](../api/openapi.yaml),
+The complete reference is the OpenAPI description: [`api/openapi.yaml`](../src/api/openapi.yaml),
 also served by a running Keyora at `/api/v1/openapi.yaml`. Load it into Swagger UI,
 Redoc, Postman or a client generator. A test keeps it in step with the server's
 routes, in both directions.

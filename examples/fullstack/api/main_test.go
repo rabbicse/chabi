@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/guard"
-	"github.com/rabbicse/keyora/jwt"
+	"github.com/rabbicse/keyora/src/guard"
+	"github.com/rabbicse/keyora/src/jwt"
 )
 
 const (

@@ -15,7 +15,7 @@
   <a href="https://github.com/rabbicse/keyora/releases"><img src="https://img.shields.io/github/v/release/rabbicse/keyora?include_prereleases&sort=semver&label=release" alt="Latest release"></a>
   <a href="https://github.com/rabbicse/keyora/actions/workflows/ci.yml"><img src="https://github.com/rabbicse/keyora/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/rabbicse/keyora" alt="License: GPL-3.0"></a>
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/rabbicse/keyora?logo=go&logoColor=white" alt="Go version"></a>
+  <a href="src/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/rabbicse/keyora?filename=src%2Fgo.mod&logo=go&logoColor=white" alt="Go version"></a>
   <a href="https://github.com/rabbicse/keyora/pkgs/container/keyora"><img src="https://img.shields.io/badge/container-ghcr.io-2496ED?logo=docker&logoColor=white" alt="Container image"></a>
   <a href="https://github.com/rabbicse/keyora/stargazers"><img src="https://img.shields.io/github/stars/rabbicse/keyora?style=flat&logo=github" alt="GitHub stars"></a>
 </p>
@@ -25,7 +25,7 @@
   &nbsp;·&nbsp; <a href="docs/getting-started.md">Getting started</a>
   &nbsp;·&nbsp; <a href="examples/fullstack">Full-stack example</a>
   &nbsp;·&nbsp; <a href="docs/integration.md">Integration guide</a>
-  &nbsp;·&nbsp; <a href="api/openapi.yaml">REST reference</a>
+  &nbsp;·&nbsp; <a href="src/api/openapi.yaml">REST reference</a>
   &nbsp;·&nbsp; <a href="docs/graphql.md">GraphQL</a>
   &nbsp;·&nbsp; <a href="docs/grpc.md">gRPC</a>
   &nbsp;·&nbsp; <a href="examples/">Examples</a>
@@ -315,8 +315,8 @@ features in this README that are newer than the latest release need option A or 
 ```sh
 git clone https://github.com/rabbicse/keyora.git && cd keyora
 export KEYORA_ADMIN_KEY="$(openssl rand -hex 32)"
-make build                                   # writes bin/keyora
-KEYORA_GRPC_ADDR=:9090 ./bin/keyora serve    # SQLite in ./data; omit KEYORA_GRPC_ADDR to leave gRPC off
+make -C src build                                # writes src/bin/keyora
+KEYORA_GRPC_ADDR=:9090 ./src/bin/keyora serve    # SQLite in ./data; omit KEYORA_GRPC_ADDR to leave gRPC off
 ```
 
 On first start Keyora creates its database schema and its first signing key. Check
@@ -470,7 +470,7 @@ consecutive failures the account is locked for 15 minutes.
 
 Your service verifies the access token **itself** — signature, expiry, issuer,
 audience — using Keyora's public keys from `/.well-known/jwks.json`, then checks the
-permission. In Go, with the dependency-free [`guard`](guard) package:
+permission. In Go, with the dependency-free [`guard`](src/guard) package:
 
 ```go
 g, err := guard.New(guard.Config{
@@ -632,7 +632,7 @@ the same error codes, so you can pick per client.
 | | REST | GraphQL | gRPC |
 |---|---|---|---|
 | Endpoint | `http://host:8080/api/v1/…` | `POST http://host:8080/graphql` | `host:9090` (when `KEYORA_GRPC_ADDR` is set) |
-| Contract | [`api/openapi.yaml`](api/openapi.yaml) | [`schema.graphql`](transport/graphql/schema.graphql) | [`proto/keyora/v1`](transport/grpc/proto/keyora/v1) |
+| Contract | [`api/openapi.yaml`](src/api/openapi.yaml) | [`schema.graphql`](src/transport/graphql/schema.graphql) | [`proto/keyora/v1`](src/transport/grpc/proto/keyora/v1) |
 | Credentials | `Authorization` header | `Authorization` header | `authorization` metadata |
 | Error code | `error.code` | `errors[].extensions.code` | `ErrorInfo.reason` |
 | Guide | [docs/api.md](docs/api.md) | [docs/graphql.md](docs/graphql.md) | [docs/grpc.md](docs/grpc.md) |
@@ -673,7 +673,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	keyorapb "github.com/rabbicse/keyora/transport/grpc/keyorapb"
+	keyorapb "github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
 )
 
 conn, err := grpc.NewClient("localhost:9090", grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -798,7 +798,7 @@ All settings: [docs/configuration.md](docs/configuration.md).
 | [Integration](docs/integration.md) | Adding Keyora to an application, step by step |
 | [Authentication](docs/authentication.md) | Sign-in flows, tokens, sessions, refresh rotation, PKCE, OpenID Connect |
 | [Authorization](docs/authorization.md) | Roles, permissions, applications, tenant administration |
-| [REST conventions](docs/api.md) | Envelope, errors, pagination — and the [OpenAPI description](api/openapi.yaml) |
+| [REST conventions](docs/api.md) | Envelope, errors, pagination — and the [OpenAPI description](src/api/openapi.yaml) |
 | [GraphQL](docs/graphql.md) | Endpoint, authentication, errors, limits, examples |
 | [gRPC](docs/grpc.md) | Services, metadata, error model, generating clients |
 | [Architecture](docs/architecture.md) | Code layout, the three transports, data model, storage adapters |
@@ -813,7 +813,10 @@ A running server also serves its REST description at `/api/v1/openapi.yaml`.
 
 ## Development
 
+The Go code lives in [`src/`](src). Run the tasks there, or from the root with `make -C src`:
+
 ```sh
+cd src
 make check        # format check, vet, zero-dependency check, all tests with the race detector
 make test         # tests only
 make fuzz         # fuzz the token parser and password verifier
@@ -826,34 +829,38 @@ dependency of the core:
 
 | Module | Path | Third-party dependencies |
 |---|---|---|
-| Core: identity logic, REST, `jwt`, `guard` | `/` | **none** |
-| GraphQL transport | `/transport/graphql` | a GraphQL engine |
-| gRPC transport and Go client (`keyorapb`) | `/transport/grpc` | gRPC, Protocol Buffers |
-| Server binary | `/cmd/keyora` | PostgreSQL and SQLite drivers, the two transports |
-| Gin adapter | `/adapters/gin` | Gin |
+| Core: identity logic, REST, `jwt`, `guard` | `/src` | **none** |
+| GraphQL transport | `/src/transport/graphql` | a GraphQL engine |
+| gRPC transport and Go client (`keyorapb`) | `/src/transport/grpc` | gRPC, Protocol Buffers |
+| Server binary | `/src/cmd/keyora` | PostgreSQL and SQLite drivers, the two transports |
+| Gin adapter | `/src/adapters/gin` | Gin |
 
 The core builds with Go 1.24+; the other modules need Go 1.26+.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Repository layout
 
-Keyora follows the standard Go project layout rather than a `src/` directory. In Go,
-the directory *is* the import path: `jwt/` and `guard/` sit at the root because
-applications import them as `github.com/rabbicse/keyora/jwt` and
-`github.com/rabbicse/keyora/guard`, and `internal/` is a compiler-enforced boundary
-that keeps everything else private to Keyora.
+All of Keyora's Go code is in `src/`, and the rest of the repository is
+documentation, examples and deployment files. In Go the directory is part of the
+import path, so the module is `github.com/rabbicse/keyora/src` and services import
+`github.com/rabbicse/keyora/src/guard` and `github.com/rabbicse/keyora/src/jwt`.
+`internal/` is a compiler-enforced boundary that keeps the server's own packages
+private.
 
 ```
-.                  core module: go.mod, Makefile, Dockerfile
-├── jwt/ guard/    public Go packages (token verification for your services)
-├── internal/      the identity server itself (service, storage, REST, config, security)
-├── transport/     GraphQL and gRPC, each its own module
-├── cmd/keyora/    the server binary (its own module, with the database drivers)
-├── adapters/gin/  Gin middleware (its own module)
-├── api/           OpenAPI description
-├── examples/      the full-stack app and the per-language integrations
-├── deploy/        Compose files, nginx and Caddy configuration
-└── docs/          guides
+.
+├── src/               all Go code; core module github.com/rabbicse/keyora/src
+│   ├── jwt/ guard/    public Go packages (token verification for your services)
+│   ├── internal/      the identity server itself (service, storage, REST, config, security)
+│   ├── api/           OpenAPI description
+│   ├── transport/     GraphQL and gRPC, each its own module
+│   ├── cmd/keyora/    the server binary (its own module, with the database drivers)
+│   ├── adapters/gin/  Gin middleware (its own module)
+│   └── Makefile, Dockerfile
+├── examples/          the full-stack app and the per-language integrations
+├── deploy/            Compose files, nginx and Caddy configuration
+├── docs/              guides
+└── README.md, CHANGELOG.md, .env.example, docker-compose.yml
 ```
 
 [docs/architecture.md](docs/architecture.md#repository-layout) describes every

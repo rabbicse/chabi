@@ -20,7 +20,7 @@ Inside this repository `go.mod` uses `replace` directives to build against the l
 source. In your own project, remove them and run:
 
 ```sh
-go get github.com/rabbicse/keyora@latest github.com/rabbicse/keyora/adapters/gin@latest
+go get github.com/rabbicse/keyora/src@latest github.com/rabbicse/keyora/src/adapters/gin@latest
 ```
 
 The adapter is a separate Go module so that Gin is never a dependency of Keyora's core.

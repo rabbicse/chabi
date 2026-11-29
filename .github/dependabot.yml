@@ -1,22 +1,22 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /cmd/keyora
+    directory: /src/cmd/keyora
     schedule: { interval: weekly }
   - package-ecosystem: gomod
-    directory: /transport/graphql
+    directory: /src/transport/graphql
     schedule: { interval: weekly }
   - package-ecosystem: gomod
-    directory: /transport/grpc
+    directory: /src/transport/grpc
     schedule: { interval: weekly }
   - package-ecosystem: gomod
-    directory: /adapters/gin
+    directory: /src/adapters/gin
     schedule: { interval: weekly }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker
-    directory: /
+    directory: /src
     schedule: { interval: weekly }
   # Example applications, so they keep building against current libraries.
   - package-ecosystem: npm

@@ -81,6 +81,8 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
    ```
 
    This writes `examples/.env` with the application's `client_id` and `client_secret`.
+   To use an application you created yourself instead, copy
+   [`examples/.env.example`](.env.example) to `examples/.env` and fill it in.
    Every example reads its settings from the environment, so load that file first:
 
    ```sh

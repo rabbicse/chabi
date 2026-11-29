@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/guard"
+	"github.com/rabbicse/keyora/src/guard"
 )
 
 func env(key, fallback string) string {

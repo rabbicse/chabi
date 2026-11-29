@@ -7,7 +7,7 @@
 # deploy/docker-compose.sqlite.yml.
 services:
   keyora:
-    build: .
+    build: ./src
     image: keyora:dev
     ports:
       - "8080:8080" # REST and GraphQL

@@ -28,14 +28,14 @@ From the repository root:
 ```sh
 # 1. Keyora (in-memory database, fine for trying things out)
 export KEYORA_ADMIN_KEY=$(openssl rand -hex 24)
-make build && KEYORA_DB_DRIVER=memory ./bin/keyora serve &
+make -C src build && KEYORA_DB_DRIVER=memory ./src/bin/keyora serve &
 
 # 2. A tenant, an application, permissions and roles, then the example's settings
 ./examples/setup.sh
 ./examples/fullstack/configure.sh
 
 # 3. The Go API
-(cd examples/fullstack/api && set -a && . ../.env && set +a && go run .) &
+(cd examples/fullstack/api && go run .) &
 
 # 4. The web app
 cd examples/fullstack/web && npm install && npm run dev
@@ -58,6 +58,24 @@ deleting anyone's note.
 | `reader` | `notes:read` | Read notes |
 | `writer` | `notes:read`, `notes:write` | Also add notes and delete their own |
 | `editor` | `notes:read`, `notes:write` | Also delete any note and see reports |
+
+### Settings
+
+Each app reads a `.env` file in its own directory. `configure.sh` writes both from
+`examples/.env`; to set them up by hand (for example against an application you created
+yourself), copy the templates and fill them in:
+
+```sh
+cp examples/fullstack/api/.env.example examples/fullstack/api/.env
+cp examples/fullstack/web/.env.example examples/fullstack/web/.env
+```
+
+| File | Holds |
+|---|---|
+| [`api/.env.example`](api/.env.example) | `KEYORA_URL`, `KEYORA_ISSUER`, `KEYORA_CLIENT_ID` (the audience to require), `API_ADDR`. No secret. |
+| [`web/.env.example`](web/.env.example) | `KEYORA_URL`, `KEYORA_CLIENT_ID`, `KEYORA_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`. Server-side only; nothing is `NEXT_PUBLIC_`. |
+
+Both `.env` files are ignored by git. Variables set in the environment override them.
 
 ## Check it
 
@@ -178,11 +196,13 @@ and slip past the rate limit.
 
 ```
 examples/fullstack/
-├── configure.sh        writes .env (API) and web/.env.local (web) from examples/.env
+├── configure.sh        writes api/.env and web/.env from examples/.env
 ├── grant-role.sh       grants reader / writer / editor by email (uses the admin key)
 ├── verify.py           end-to-end checks
 ├── api/                Go notes API: main.go (routes, rules), notes.go (store), tests
+│   └── .env.example    API settings template
 └── web/
+    ├── .env.example    web app settings template
     ├── proxy.ts        CSRF check, CSP nonce, transparent refresh
     ├── lib/            config, session sealing, Keyora client, refresh, API client
     └── app/            pages (signin, signup, dashboard, sessions, reports)

@@ -16,6 +16,9 @@ jobs:
   core:
     name: Core (Go ${{ matrix.go }})
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +36,7 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test (race detector, coverage)
-        run: .github/scripts/go-test.sh -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
+        run: ../.github/scripts/go-test.sh -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -n 1
       - name: Fuzz security-sensitive parsers (short)
@@ -66,9 +69,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/keyora/go.sum
       - name: Vet
-        working-directory: cmd/keyora
+        working-directory: src/cmd/keyora
         run: go vet ./...
       - name: Start PgBouncer (transaction pooling, no prepared-statement support)
         run: |
@@ -79,13 +82,13 @@ jobs:
           for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
           docker logs pgbouncer; exit 1
       - name: Test against SQLite, PostgreSQL and PgBouncer
-        working-directory: cmd/keyora
+        working-directory: src/cmd/keyora
         env:
           KEYORA_TEST_POSTGRES_DSN: postgres://keyora:keyora@localhost:5432/keyora?sslmode=disable
           KEYORA_TEST_PGBOUNCER_DSN: postgres://keyora:keyora@localhost:6432/keyora?sslmode=disable
-        run: ../../.github/scripts/go-test.sh -count=1 -race ./...
+        run: ../../../.github/scripts/go-test.sh -count=1 -race ./...
       - name: PostgreSQL tests were not skipped
-        working-directory: cmd/keyora
+        working-directory: src/cmd/keyora
         env:
           KEYORA_TEST_POSTGRES_DSN: postgres://keyora:keyora@localhost:5432/keyora?sslmode=disable
         run: |
@@ -98,8 +101,8 @@ jobs:
       fail-fast: false
       matrix:
         transport:
-          - { name: GraphQL, dir: transport/graphql }
-          - { name: gRPC, dir: transport/grpc }
+          - { name: GraphQL, dir: src/transport/graphql }
+          - { name: gRPC, dir: src/transport/grpc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -121,9 +124,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: adapters/gin/go.sum
+          cache-dependency-path: src/adapters/gin/go.sum
       - name: Test Gin adapter
-        working-directory: adapters/gin
+        working-directory: src/adapters/gin
         run: go vet ./... && go test -count=1 -race ./...
       - name: Build Go examples
         run: |
@@ -141,7 +144,7 @@ jobs:
           go-version: stable
           cache: false
       - name: govulncheck
-        run: make vuln
+        run: make -C src vuln
 
   examples:
     # Runs each example against a real Keyora and checks it with the shared
@@ -183,7 +186,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/keyora/go.sum
       - if: matrix.runtime == 'node'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -198,8 +201,8 @@ jobs:
           dotnet-version: 10.0.x
       - name: Start Keyora
         run: |
-          make build
-          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          make -C src build
+          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/keyora.log"; exit 1
       - name: Create the example tenant and application
@@ -232,14 +235,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/keyora/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: Start Keyora
         run: |
-          make build
-          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          make -C src build
+          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/keyora.log"; exit 1
       - name: Configure
@@ -249,7 +252,6 @@ jobs:
         run: |
           go vet ./... && go test -race -count=1 ./...
           go build -o "$RUNNER_TEMP/notes-api" .
-          set -a; . ../.env; set +a
           "$RUNNER_TEMP/notes-api" > "$RUNNER_TEMP/api.log" 2>&1 &
           for _ in $(seq 1 30); do curl -fs 127.0.0.1:9020/healthz >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/api.log"; exit 1
@@ -276,7 +278,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: make lint-openapi
+      - run: make -C src lint-openapi
 
   docker:
     name: Container image
@@ -284,7 +286,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
-        run: docker build --build-arg VERSION=ci -t keyora:ci .
+        run: docker build --build-arg VERSION=ci -t keyora:ci src
       - name: Start and wait for health
         run: |
           docker run -d --name keyora -p 8080:8080 \

@@ -15,31 +15,36 @@
 
 ## Repository layout
 
+All Go code is under `src/`; the core module is `github.com/rabbicse/keyora/src`.
+
 ```
 keyora/
-├── go.mod                    core module — zero dependencies
-├── jwt/                      public: RS256 JWT + JWKS (sign, verify)
-├── guard/                    public: verify Keyora tokens in a Go service (net/http middleware)
-├── api/openapi.yaml          REST API description (embedded into the binary)
-├── internal/
-│   ├── domain/               entities and the error vocabulary
-│   ├── security/             password hashing, random tokens, signing key ring
-│   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
-│   ├── store/                persistence port (one interface)
-│   │   ├── memory/           in-memory adapter
-│   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer) and SQLite adapter + migrations
-│   │   └── storetest/        conformance suite every implementation must pass
-│   ├── access/               who is calling: shared by every transport
-│   ├── httpapi/              REST delivery: routing, middleware, envelope, metrics
-│   ├── config/               environment configuration
-│   ├── mailer/               SMTP and development mailers
-│   ├── ratelimit/            token-bucket limiter
-│   └── server/               wiring, CLI, graceful shutdown
-├── transport/
-│   ├── graphql/              GraphQL delivery — own module; schema.graphql is the contract
-│   └── grpc/                 gRPC delivery — own module; proto/ is the contract, keyorapb/ the generated code
-├── cmd/keyora/               server binary — own module, links the database drivers and both transports
-├── adapters/gin/             Gin middleware — own module
+├── src/
+│   ├── go.mod                    core module — zero dependencies
+│   ├── jwt/                      public: RS256 JWT + JWKS (sign, verify)
+│   ├── guard/                    public: verify Keyora tokens in a Go service (net/http middleware)
+│   ├── api/openapi.yaml          REST API description (embedded into the binary)
+│   ├── internal/
+│   │   ├── domain/               entities and the error vocabulary
+│   │   ├── security/             password hashing, random tokens, signing key ring
+│   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
+│   │   ├── store/                persistence port (one interface)
+│   │   │   ├── memory/           in-memory adapter
+│   │   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer) and SQLite adapter + migrations
+│   │   │   └── storetest/        conformance suite every implementation must pass
+│   │   ├── access/               who is calling: shared by every transport
+│   │   ├── httpapi/              REST delivery: routing, middleware, envelope, metrics
+│   │   ├── config/               environment configuration
+│   │   ├── mailer/               SMTP and development mailers
+│   │   ├── ratelimit/            token-bucket limiter
+│   │   └── server/               wiring, CLI, graceful shutdown
+│   ├── transport/
+│   │   ├── graphql/              GraphQL delivery — own module; schema.graphql is the contract
+│   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, keyorapb/ the generated code
+│   ├── cmd/keyora/               server binary — own module, links the database drivers and both transports
+│   ├── adapters/gin/             Gin middleware — own module
+│   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
+│
 ├── examples/                 full-stack Next.js + Go app; integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Rust, Ruby
 ├── deploy/                   Compose, nginx and Caddy examples
 └── docs/
@@ -54,11 +59,11 @@ needs third-party code lives in a module of its own:
 
 | Module | Imports | Why separate |
 |---|---|---|
-| `github.com/rabbicse/keyora` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
-| `…/keyora/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
-| `…/keyora/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `keyorapb` package is also what Go clients import. |
-| `…/keyora/cmd/keyora` | `pgx` (PostgreSQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
-| `…/keyora/adapters/gin` | Gin | Only for applications that already use Gin. |
+| `github.com/rabbicse/keyora/src` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
+| `…/keyora/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
+| `…/keyora/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `keyorapb` package is also what Go clients import. |
+| `…/keyora/src/cmd/keyora` | `pgx` (PostgreSQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
+| `…/keyora/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
 in, so the server is built from a checkout (or installed from a release binary or
