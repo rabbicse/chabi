@@ -503,7 +503,7 @@ func TestDisposableTimesOut(t *testing.T) {
 			t.Errorf("took %v, want between %v (the slow check) and %v, ending at the run's own deadline of %v", d, readyDelay, limit, total)
 		}
 		requireNoKey(t, r.out, r.err)
-	case <-time.After(15 * time.Second):
+	case <-time.After(25 * time.Second): // far above 3s + 3*total, the longest a mutated run takes
 		t.Fatal("the run did not stop at its timeout")
 	}
 }

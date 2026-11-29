@@ -77,8 +77,9 @@ func TestSmokeDisposable(t *testing.T) {
 		}
 	}
 	// run calls Run and, before anything is shown, stops with a fixed message
-	// if any key is in the output or in any error of the chain. The test log
-	// then never shows a key, an error or the output.
+	// if any key is in the output or in any error of the chain, so a leak is
+	// never shown in the test log. When there is no leak, a later failure can
+	// still print the error or the output.
 	run := func(t *testing.T, key string, keys ...string) (string, error) {
 		t.Helper()
 		var out strings.Builder
