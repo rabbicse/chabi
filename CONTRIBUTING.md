@@ -36,8 +36,9 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 module with `-race`. It needs no Docker, browser or database, so tests that need PostgreSQL
 or PgBouncer are skipped when their DSNs are unset. It does not run the fuzzers, the OpenAPI
 lint, the vulnerability scan, the example checks, the browser tests or the container smoke
-test. CI runs those; see the CI table in [docs/testing.md](docs/testing.md#what-ci-requires)
-and how to run each level yourself.
+test. CI runs those; the CI table in
+[docs/testing.md](docs/testing.md#what-ci-requires) lists them, and the same document
+explains how to run each level yourself.
 
 ## Ground rules
 

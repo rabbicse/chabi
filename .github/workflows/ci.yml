@@ -272,8 +272,8 @@ jobs:
         with:
           node-version: 22
       - name: Start Chabi
-        # The rate limits are raised because verify.py, which runs first against
-        # this server, makes many requests from one address. Chabi's log is
+        # The rate limits are raised to leave extra room: verify.py and the
+        # browser tests use this one server from one address. Chabi's log is
         # discarded: its "log" mailer prints live verification tokens.
         env:
           CHABI_RATE_LIMIT_PER_MINUTE: "100000"
