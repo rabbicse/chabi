@@ -824,3 +824,25 @@ func TestEmailFlowsOverHTTP(t *testing.T) {
 	h.expect(h.do("POST", "/api/v1/auth/password/reset", "", M{"token": reset, "new_password": "another new password"}), 400, "invalid_verification_token")
 	h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": "a brand new password"}), 200, "")
 }
+
+func TestRequestEmailVerificationOverHTTP(t *testing.T) {
+	h := newHarness(t, nil)
+	_, client := h.tenant("acme")
+	h.user(client, "ada@example.com")
+	before := len(h.env.Mail.Messages)
+
+	known := h.do("POST", "/api/v1/auth/email-verification/request", client, M{"email": "ada@example.com"})
+	unknown := h.do("POST", "/api/v1/auth/email-verification/request", client, M{"email": "nobody@example.com"})
+	if known.Status != unknown.Status || string(known.Body.Data) != string(unknown.Body.Data) {
+		t.Fatalf("verification request reveals account existence: %d %q vs %d %q", known.Status, known.Raw, unknown.Status, unknown.Raw)
+	}
+	if known.Status != 202 {
+		t.Fatalf("status %d, want 202: %s", known.Status, known.Raw)
+	}
+	if got := h.env.Mail.Messages[before:]; len(got) != 1 || got[0].To != "ada@example.com" {
+		t.Fatalf("want exactly one new message to the known user, got %+v", got)
+	}
+	msg, _ := h.env.Mail.Last("ada@example.com")
+	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chv_"):])[0]
+	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": token}), 204, "")
+}
