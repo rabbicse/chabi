@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 var ctx = context.Background()

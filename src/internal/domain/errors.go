@@ -1,4 +1,4 @@
-// Package domain holds Keyora's core entities and error vocabulary. It has no
+// Package domain holds Chabi's core entities and error vocabulary. It has no
 // knowledge of HTTP, SQL or any framework.
 package domain
 

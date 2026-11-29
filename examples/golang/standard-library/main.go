@@ -1,12 +1,12 @@
-// A notes API protected by Keyora, using only the Go standard library and
-// Keyora's guard package.
+// A notes API protected by Chabi, using only the Go standard library and
+// Chabi's guard package.
 //
 // The application plays two roles:
 //
 //   - Backend for a frontend: /register, /login, /refresh and /logout forward
-//     to Keyora with the application's client secret attached.
+//     to Chabi with the application's client secret attached.
 //   - Resource server: /me, /notes and /reports verify the access token
-//     locally against Keyora's JWKS and check permissions and roles.
+//     locally against Chabi's JWKS and check permissions and roles.
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/rabbicse/keyora/src/guard"
+	"github.com/rabbicse/chabi/src/guard"
 )
 
 func env(key, fallback string) string {
@@ -33,25 +33,25 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func main() {
-	keyoraURL := env("KEYORA_URL", "http://localhost:8080")
-	clientID, clientSecret := os.Getenv("KEYORA_CLIENT_ID"), os.Getenv("KEYORA_CLIENT_SECRET")
+	chabiURL := env("CHABI_URL", "http://localhost:8080")
+	clientID, clientSecret := os.Getenv("CHABI_CLIENT_ID"), os.Getenv("CHABI_CLIENT_SECRET")
 	if clientID == "" || clientSecret == "" {
-		log.Fatal("KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required (run examples/setup.sh)")
+		log.Fatal("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh)")
 	}
-	keyora := newKeyoraClient(keyoraURL, clientID, clientSecret)
+	chabi := newChabiClient(chabiURL, clientID, clientSecret)
 
 	// The guard verifies signature, expiry, issuer and audience. Audience is
 	// our own client_id: tokens issued to other applications are refused.
 	g, err := guard.New(guard.Config{
-		Issuer:   env("KEYORA_ISSUER", keyoraURL),
+		Issuer:   env("CHABI_ISSUER", chabiURL),
 		Audience: clientID,
-		JWKSURL:  keyoraURL + "/.well-known/jwks.json",
+		JWKSURL:  chabiURL + "/.well-known/jwks.json",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// forward relays a JSON request to Keyora and unwraps the envelope.
+	// forward relays a JSON request to Chabi and unwraps the envelope.
 	forward := func(path string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
@@ -59,7 +59,7 @@ func main() {
 				guard.Deny(w, http.StatusBadRequest, "invalid_json", "request body must be JSON")
 				return
 			}
-			status, res, err := keyora.post(r.Context(), path, body)
+			status, res, err := chabi.post(r.Context(), path, body)
 			if err != nil {
 				log.Print(err)
 				guard.Deny(w, http.StatusBadGateway, "identity_unavailable", "the identity service is unavailable")
@@ -78,7 +78,7 @@ func main() {
 
 	var (
 		mu    sync.Mutex
-		notes = []map[string]string{{"text": "Welcome to Keyora", "author": "system"}}
+		notes = []map[string]string{{"text": "Welcome to Chabi", "author": "system"}}
 	)
 
 	mux := http.NewServeMux()
@@ -105,7 +105,7 @@ func main() {
 			guard.Deny(w, http.StatusUnauthorized, "missing_token", "a bearer access token is required")
 			return
 		}
-		in, err := keyora.introspect(r.Context(), token)
+		in, err := chabi.introspect(r.Context(), token)
 		if err != nil {
 			log.Print(err)
 			guard.Deny(w, http.StatusBadGateway, "identity_unavailable", "the identity service is unavailable")
@@ -148,6 +148,6 @@ func main() {
 	}))))
 
 	addr := ":" + env("PORT", "9001")
-	log.Printf("notes API listening on %s (Keyora at %s)", addr, keyoraURL)
+	log.Printf("notes API listening on %s (Chabi at %s)", addr, chabiURL)
 	log.Fatal(http.ListenAndServe(addr, mux))
 }

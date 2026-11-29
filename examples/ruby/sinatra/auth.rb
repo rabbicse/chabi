@@ -8,7 +8,7 @@
 #       claims["email"]
 #     end
 require "sinatra/base"
-require_relative "keyora"
+require_relative "chabi"
 
 module Auth
   # An error answered as `{"error": {"code", "message"}}` with the given status.
@@ -37,16 +37,16 @@ module Auth
     # Verify the access token locally (once per request) and return its claims.
     def claims
       @claims ||= begin
-        verified = Keyora.verify_token(bearer_token)
+        verified = Chabi.verify_token(bearer_token)
         {
           "sub" => verified["sub"].to_s,
           "email" => verified["email"].to_s,
           "roles" => string_list(verified["roles"]),
           "permissions" => string_list(verified["permissions"])
         }
-      rescue Keyora::TokenExpired
+      rescue Chabi::TokenExpired
         raise ApiError.new(401, "token_expired", "the access token has expired")
-      rescue Keyora::TokenInvalid
+      rescue Chabi::TokenInvalid
         raise ApiError.new(401, "invalid_token", "the access token is invalid")
       end
     end

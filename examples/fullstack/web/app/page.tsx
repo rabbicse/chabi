@@ -7,7 +7,7 @@ export default async function Home() {
     <section className="hero">
       <h1>Sign-in that stays on the server.</h1>
       <p className="lead">
-        This Next.js app signs users in with Keyora through its own server. The browser holds one sealed,
+        This Next.js app signs users in with Chabi through its own server. The browser holds one sealed,
         httpOnly cookie, never a token, and the Go notes API checks every request&apos;s roles and permissions.
       </p>
       <div className="actions">

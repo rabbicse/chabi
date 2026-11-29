@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // OAuthService: the authorization code flow with PKCE, the token endpoint
@@ -20,7 +20,7 @@ var (
 
 // Authorize issues an authorization code in one call: the authorization
 // request and the user's credentials go in, the code comes back.
-func (a *api) Authorize(ctx context.Context, req *keyorapb.AuthorizeRequest) (*keyorapb.AuthorizeResponse, error) {
+func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*chabipb.AuthorizeResponse, error) {
 	res, err := a.svc.AuthorizeWithPassword(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
@@ -29,13 +29,13 @@ func (a *api) Authorize(ctx context.Context, req *keyorapb.AuthorizeRequest) (*k
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.AuthorizeResponse{
+	return &chabipb.AuthorizeResponse{
 		Code: res.Code, State: res.State, RedirectUri: res.RedirectURI, RedirectTo: res.RedirectTo,
 		ExpiresIn: res.ExpiresIn, Iss: res.Issuer,
 	}, nil
 }
 
-func (a *api) Token(ctx context.Context, req *keyorapb.TokenRequest) (*keyorapb.TokenResponse, error) {
+func (a *api) Token(ctx context.Context, req *chabipb.TokenRequest) (*chabipb.TokenResponse, error) {
 	grant := req.GetGrantType()
 	switch grant {
 	case "authorization_code", "refresh_token", "client_credentials":
@@ -72,10 +72,10 @@ func (a *api) Token(ctx context.Context, req *keyorapb.TokenRequest) (*keyorapb.
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.TokenResponse{Tokens: tokensMsg(tokens), Scope: scope}, nil
+	return &chabipb.TokenResponse{Tokens: tokensMsg(tokens), Scope: scope}, nil
 }
 
-func (a *api) UserInfo(ctx context.Context, _ *keyorapb.UserInfoRequest) (*keyorapb.UserInfoResponse, error) {
+func (a *api) UserInfo(ctx context.Context, _ *chabipb.UserInfoRequest) (*chabipb.UserInfoResponse, error) {
 	p, _, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -84,7 +84,7 @@ func (a *api) UserInfo(ctx context.Context, _ *keyorapb.UserInfoRequest) (*keyor
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UserInfoResponse{
+	return &chabipb.UserInfoResponse{
 		Subject: info.Subject, Email: info.Email, Name: info.Name,
 		EmailVerified: info.EmailVerified != nil && *info.EmailVerified,
 	}, nil

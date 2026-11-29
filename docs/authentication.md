@@ -1,21 +1,21 @@
 # Authentication
 
-How users sign in, what tokens Keyora issues, and how those tokens live and die.
+How users sign in, what tokens Chabi issues, and how those tokens live and die.
 
 ## The pieces
 
 | Thing | What it is | Lifetime (default) | Where it lives |
 |---|---|---|---|
-| **Access token** | RS256-signed JWT. Proves who the user is to your APIs. | 15 minutes | Client memory. Not stored by Keyora. |
-| **Refresh token** | Opaque random string (`kyr_…`). Exchanged for new tokens. Single use. | 30 days, sliding | Client secure storage. Keyora stores its SHA-256. |
-| **Session** | One sign-in on one device. Owns a chain of refresh tokens. | Until revoked or unused for the refresh lifetime | Keyora's database. |
+| **Access token** | RS256-signed JWT. Proves who the user is to your APIs. | 15 minutes | Client memory. Not stored by Chabi. |
+| **Refresh token** | Opaque random string (`chr_…`). Exchanged for new tokens. Single use. | 30 days, sliding | Client secure storage. Chabi stores its SHA-256. |
+| **Session** | One sign-in on one device. Owns a chain of refresh tokens. | Until revoked or unused for the refresh lifetime | Chabi's database. |
 
 Both lifetimes are configurable globally and per application.
 
 ## Two ways to sign a user in
 
-Keyora is API only. It serves no pages, sets no cookies and never redirects a browser:
-every user interface belongs to your application, and Keyora is the API behind it.
+Chabi is API only. It serves no pages, sets no cookies and never redirects a browser:
+every user interface belongs to your application, and Chabi is the API behind it.
 
 | | Direct login | Authorization code flow with PKCE |
 |---|---|---|
@@ -33,7 +33,7 @@ Both end the same way: a session, an access token and a rotating refresh token.
 sequenceDiagram
     participant U as User
     participant A as Your application
-    participant K as Keyora
+    participant K as Chabi
     U->>A: email + password
     A->>K: POST /api/v1/auth/login (client credentials + email, password)
     K->>K: rate limit · find user · check lock<br/>verify PBKDF2 hash · check status
@@ -50,7 +50,7 @@ Possible outcomes:
 | 401 | `invalid_credentials` | Unknown email **or** wrong password. Deliberately indistinguishable. |
 | 401 | `invalid_client` | The application's own credentials are wrong. |
 | 403 | `account_disabled` | Only reported when the password was correct. |
-| 403 | `email_not_verified` | Only when `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`. |
+| 403 | `email_not_verified` | Only when `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. |
 | 423 | `account_locked` | Too many failures. `Retry-After` says how long. |
 | 429 | `rate_limited` | Too many requests from this IP. |
 
@@ -74,7 +74,7 @@ Possible outcomes:
 
 | Claim | Use |
 |---|---|
-| `iss` | Must equal your Keyora's `KEYORA_ISSUER`. **Verify it.** |
+| `iss` | Must equal your Chabi's `CHABI_ISSUER`. **Verify it.** |
 | `aud` | The `client_id` the user signed in through. **Verify it equals yours.** |
 | `exp`, `nbf` | Validity window. **Verify.** |
 | `sub` | User ID. Stable; use it as your foreign key. Do not key on `email`. |
@@ -90,7 +90,7 @@ The header carries `alg: RS256` and a `kid` naming the signing key. Public keys 
 ```mermaid
 sequenceDiagram
     participant A as Your application
-    participant K as Keyora
+    participant K as Chabi
     A->>K: POST /api/v1/auth/refresh (refresh_token R1)
     K->>K: atomically mark R1 used
     alt R1 was unused, session alive
@@ -106,7 +106,7 @@ sequenceDiagram
 and permissions are re-read, so the new access token reflects any changes.
 
 **Reuse detection.** If a retired refresh token shows up again, either an attacker
-stole it or the legitimate client did — Keyora cannot tell which, so it revokes the
+stole it or the legitimate client did — Chabi cannot tell which, so it revokes the
 session and both parties must sign in again. The event is recorded as
 `token.reuse_detected` in the audit trail.
 
@@ -124,7 +124,7 @@ lifetime. A session that goes unused for that long expires.
 application credentials, or with just a bearer access token. After that:
 
 - The refresh token is dead.
-- Keyora's own API (`/users/me`, management endpoints) rejects the session's access
+- Chabi's own API (`/users/me`, management endpoints) rejects the session's access
   tokens immediately.
 - Introspection reports them inactive immediately.
 - **Offline verification still accepts them until `exp`.** This is inherent to
@@ -140,7 +140,7 @@ refresh-token reuse (that one).
 Two ways, which you can mix per endpoint.
 
 **Locally (default).** Fetch the JWKS once and cache it; for each request check the
-signature, `exp`, `iss` and `aud`. No network call, and it keeps working if Keyora is
+signature, `exp`, `iss` and `aud`. No network call, and it keeps working if Chabi is
 briefly unreachable. Refetch the JWKS when you see an unknown `kid` — that is what a
 key rotation looks like — but not more than once every 30 seconds or so.
 
@@ -154,20 +154,20 @@ permissions otherwise.
 | Latency | None | One round trip |
 | Sees logout and disabled users | At expiry | Immediately |
 | Sees role changes | At next refresh | Immediately |
-| Survives a Keyora outage | Yes | No |
+| Survives a Chabi outage | Yes | No |
 
 Use introspection for the operations where acting on a just-revoked session would
 really hurt.
 
 ## Email verification
 
-Registration sends an email with a `kyv_…` token (valid 24 hours, single use).
+Registration sends an email with a `chv_…` token (valid 24 hours, single use).
 Your frontend collects it — usually from a link you configure with
-`KEYORA_EMAIL_VERIFICATION_URL=https://app.example.com/verify?token={token}` — and
+`CHABI_EMAIL_VERIFICATION_URL=https://app.example.com/verify?token={token}` — and
 posts it to `/api/v1/auth/email-verification/confirm`.
 
 By default an unverified user can still sign in; set
-`KEYORA_REQUIRE_EMAIL_VERIFICATION=true` to refuse them. Re-send with
+`CHABI_REQUIRE_EMAIL_VERIFICATION=true` to refuse them. Re-send with
 `/api/v1/auth/email-verification/request`, which answers `202` whether or not the
 address exists.
 
@@ -177,11 +177,11 @@ address exists.
 sequenceDiagram
     participant U as User
     participant A as Your application
-    participant K as Keyora
+    participant K as Chabi
     U->>A: "I forgot my password" (email)
     A->>K: POST /api/v1/auth/password/forgot
     K-->>A: 202 (always)
-    K--)U: email with kyp_… token (1 hour, single use)
+    K--)U: email with chp_… token (1 hour, single use)
     U->>A: token + new password
     A->>K: POST /api/v1/auth/password/reset
     K->>K: set password · revoke all sessions · clear lockout
@@ -196,10 +196,10 @@ it and try again.
 Two independent layers:
 
 - **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests
-  (`KEYORA_RATE_LIMIT_PER_MINUTE`, `KEYORA_RATE_LIMIT_BURST`). Stops one source from
+  (`CHABI_RATE_LIMIT_PER_MINUTE`, `CHABI_RATE_LIMIT_BURST`). Stops one source from
   trying many accounts.
-- **Per account:** after `KEYORA_MAX_FAILED_LOGINS` consecutive wrong passwords the
-  account is locked for `KEYORA_LOCKOUT_DURATION`. Stops many sources from trying one
+- **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
+  account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
   account. A successful login or an administrator's unlock resets the count.
 
 The lockout trade-off is discussed in [security.md](security.md#known-trade-offs).
@@ -210,7 +210,7 @@ The lockout trade-off is discussed in [security.md](security.md#known-trade-offs
 sequenceDiagram
     participant U as User
     participant A as Your app
-    participant K as Keyora
+    participant K as Chabi
     A->>A: verifier = 32 random bytes<br/>challenge = BASE64URL(SHA256(verifier))
     U->>A: email + password
     A->>K: POST /api/v1/oauth/authorize (JSON)<br/>client_id, redirect_uri, state, challenge, S256, email, password
@@ -223,7 +223,7 @@ sequenceDiagram
 ```
 
 1. **Register the redirect URI** on the application (`redirect_uris`). It is matched
-   exactly. A single-page app also registers its origin in `allowed_origins`; Keyora
+   exactly. A single-page app also registers its origin in `allowed_origins`; Chabi
    refuses the call from any other browser origin.
 2. **Create a verifier** — 43 to 128 characters of `A-Z a-z 0-9 - . _ ~`; 32 random
    bytes, base64url-encoded, is right. Keep it where only your app can read it. Send
@@ -235,12 +235,12 @@ sequenceDiagram
      "client_id": "'$CLIENT_ID'", "redirect_uri": "com.example.app:/callback",
      "state": "af0ifjsldkj", "code_challenge": "'$CHALLENGE'", "code_challenge_method": "S256",
      "email": "ada@example.com", "password": "correct horse battery"}'
-   # {"data":{"code":"kyc_lcP7…","state":"af0ifjsldkj","redirect_uri":"com.example.app:/callback",
-   #   "redirect_to":"com.example.app:/callback?code=kyc_lcP7…&iss=http%3A%2F%2Flocalhost%3A8080&state=af0ifjsldkj",
+   # {"data":{"code":"chc_lcP7…","state":"af0ifjsldkj","redirect_uri":"com.example.app:/callback",
+   #   "redirect_to":"com.example.app:/callback?code=chc_lcP7…&iss=http%3A%2F%2Flocalhost%3A8080&state=af0ifjsldkj",
    #   "expires_in":60,"iss":"http://localhost:8080"},"meta":{"request_id":"bf773118-…"}}
    ```
 
-   Check that `state` is the one you sent and that `iss` equals your Keyora issuer.
+   Check that `state` is the one you sent and that `iss` equals your Chabi issuer.
    Failures use the normal error envelope: `401 invalid_credentials`,
    `423 account_locked`, `400 invalid_request` when PKCE is missing or malformed,
    `400 invalid_client` or `invalid_redirect_uri`, `403 origin_not_allowed`.
@@ -250,19 +250,19 @@ sequenceDiagram
    curl http://localhost:8080/api/v1/oauth/token \
      -d grant_type=authorization_code -d client_id=$CLIENT_ID \
      -d code=$CODE -d redirect_uri=$REDIRECT_URI -d code_verifier=$VERIFIER
-   # {"access_token":"eyJ…","token_type":"Bearer","expires_in":900,"refresh_token":"kyr_…",…}
+   # {"access_token":"eyJ…","token_type":"Bearer","expires_in":900,"refresh_token":"chr_…",…}
    ```
 
    Confidential applications also authenticate (HTTP Basic or `client_secret`).
 5. **Refresh** with `grant_type=refresh_token` on the same endpoint.
 
-`redirect_uri` is never visited — Keyora redirects nowhere — but it must be registered:
+`redirect_uri` is never visited — Chabi redirects nowhere — but it must be registered:
 the code is bound to it and the token request must repeat it. `redirect_to` in the
 answer is the redirect URI with `code`, `state` and `iss` appended, for an application
 that hands the code to a separate component; most ignore it and read `code`.
 
 Why PKCE: between the two calls the code may be logged or intercepted. Without the
-verifier — which never leaves your app — a captured code is worthless. Keyora requires
+verifier — which never leaves your app — a captured code is worthless. Chabi requires
 PKCE for every application, accepts only `S256`, lets a code be used once, and revokes
 the session if a code is presented twice.
 
@@ -288,15 +288,15 @@ carries the same value. `GET /api/v1/oauth/userinfo` returns the same claims for
 access token, and `GET /.well-known/openid-configuration` describes the provider.
 
 An ID token is **not** an API credential. It carries `"token_use": "id"` (access tokens
-carry `"access"`), no roles and no permissions; Keyora and the `guard` package reject
+carry `"access"`), no roles and no permissions; Chabi and the `guard` package reject
 it wherever an access token is expected. If you verify tokens with another library,
 check `token_use` too, because both kinds are signed by the same keys for the same
 audience.
 
-Keyora implements the authorization code flow of OpenID Connect Core; it has not been
+Chabi implements the authorization code flow of OpenID Connect Core; it has not been
 through OpenID certification.
 
-What this flow does not do: there is no consent step, and Keyora keeps no browser
+What this flow does not do: there is no consent step, and Chabi keeps no browser
 session (it sets no cookies at all), so a second application asks for the password
 again. A complete client is in [`examples/golang/pkce`](../examples/golang/pkce).
 
@@ -312,20 +312,20 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
 ```
 
 The token has `sub` = `client_id`, no `sid`, and no roles. This endpoint follows
-RFC 6749's wire format rather than the Keyora envelope.
+RFC 6749's wire format rather than the Chabi envelope.
 
 ## Signing keys
 
-Keys are RSA private keys in `KEYORA_KEYS_DIR`, one PEM file each; the file name is
+Keys are RSA private keys in `CHABI_KEYS_DIR`, one PEM file each; the file name is
 the `kid`. The newest (by name) signs; all are published in the JWKS. To rotate:
 
 ```sh
-keyora keygen        # writes <timestamp>.pem
-# restart Keyora (all instances)
+chabi keygen        # writes <timestamp>.pem
+# restart Chabi (all instances)
 ```
 
-Set `KEYORA_KEYS_ENCRYPTION_KEY` to keep the key files encrypted (AES-256-GCM, with a
-PBKDF2-derived key and the `kid` bound to each file); `keyora keygen` then writes
+Set `CHABI_KEYS_ENCRYPTION_KEY` to keep the key files encrypted (AES-256-GCM, with a
+PBKDF2-derived key and the `kid` bound to each file); `chabi keygen` then writes
 encrypted keys too, and existing plaintext keys are encrypted at the next start.
 
 Tokens signed by the old key keep verifying because its public half stays published.

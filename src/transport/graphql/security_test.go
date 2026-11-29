@@ -11,11 +11,11 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/graph-gophers/graphql-go/ast"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	graphqlapi "github.com/rabbicse/keyora/src/transport/graphql"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
 // managementFields is one use of every management field, with $t the tenant
@@ -48,7 +48,7 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { unassignRole(tenantId: $t, userId: $id, roleId: $id) }`},
 	{query: `mutation($t: ID!) { createPermission(tenantId: $t, name: "x:y") { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deletePermission(tenantId: $t, id: $id) }`},
-	{query: `mutation($t: ID!) { createRole(tenantId: $t, name: "god", permissions: ["keyora:admin"]) { id } }`},
+	{query: `mutation($t: ID!) { createRole(tenantId: $t, name: "god", permissions: ["chabi:admin"]) { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { updateRole(tenantId: $t, id: $id, description: "x") { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteRole(tenantId: $t, id: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { setRolePermissions(tenantId: $t, id: $id, permissions: []) { id } }`},
@@ -116,7 +116,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 				id = adminRole // self-promotion, or tampering with the admin role
 			}
 			r := h.gql(c.token, f.query, vars(f.query, tid, id))
-			if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != c.want || strings.Contains(r.Raw, "kys_") {
+			if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != c.want || strings.Contains(r.Raw, "chs_") {
 				t.Errorf("%s as %s: got %s, want %s", f.query, who, r.Raw, c.want)
 			}
 		}
@@ -126,8 +126,8 @@ func TestPrivilegeEscalation(t *testing.T) {
 	for _, q := range []string{
 		`mutation { updateMe(name: "M", status: "active") { id } }`,
 		`mutation { updateMe(name: "M", emailVerified: true) { id } }`,
-		`mutation { updateMe(name: "M", roles: ["keyora-admin"]) { id } }`,
-		`mutation { register(email: "z@example.com", password: "` + password + `", roles: ["keyora-admin"]) { id } }`,
+		`mutation { updateMe(name: "M", roles: ["chabi-admin"]) { id } }`,
+		`mutation { register(email: "z@example.com", password: "` + password + `", roles: ["chabi-admin"]) { id } }`,
 	} {
 		token := access
 		if strings.Contains(q, "register") {
@@ -209,7 +209,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 			continue
 		}
 		r := h.gql(accessA, f.query, vars(f.query, tidB, target(f.query)))
-		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "forbidden" || strings.Contains(r.Raw, "kys_") {
+		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "forbidden" || strings.Contains(r.Raw, "chs_") {
 			t.Errorf("%s against tenant B: got %s, want forbidden", f.query, r.Raw)
 		}
 	}
@@ -234,7 +234,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		`mutation($id: ID!) { revokeMySession(sessionId: $id) }`,
 	} {
 		r := h.gql(accessA, q, vars(q, tidA, target(q)))
-		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "not_found" || strings.Contains(r.Raw, "kys_") {
+		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "not_found" || strings.Contains(r.Raw, "chs_") {
 			t.Errorf("%s with tenant B's ID: got %s, want not_found", q, r.Raw)
 		}
 	}
@@ -509,7 +509,7 @@ func (s *failingStore) ListTenants(ctx context.Context, p store.Page) ([]*domain
 }
 
 func TestInternalErrorsAreMasked(t *testing.T) {
-	const secret = "pq: password authentication failed for user keyora-prod at 10.0.0.5"
+	const secret = "pq: password authentication failed for user chabi-prod at 10.0.0.5"
 	st := &failingStore{Store: memory.New(), fail: func() error { return nil }}
 	h := newHarness(t, func(s *setup) { s.Store = st })
 	h.tenant("acme")
@@ -529,14 +529,14 @@ func TestInternalErrorsAreMasked(t *testing.T) {
 		if r.codeAt("ok") != "not_found" {
 			t.Fatalf("%s: sibling field: %s", name, r.Raw)
 		}
-		for _, leak := range []string{"pq:", "keyora-prod", "10.0.0.5", "goroutine", "failingStore", ".go:"} {
+		for _, leak := range []string{"pq:", "chabi-prod", "10.0.0.5", "goroutine", "failingStore", ".go:"} {
 			if strings.Contains(r.Raw, leak) {
 				t.Fatalf("%s: response leaks %q: %s", name, leak, r.Raw)
 			}
 		}
 		// The operator, unlike the caller, gets the cause and the request ID.
 		logs := h.logs.String()
-		if !strings.Contains(logs, "request_id="+requestID) || !strings.Contains(logs, "keyora-prod") {
+		if !strings.Contains(logs, "request_id="+requestID) || !strings.Contains(logs, "chabi-prod") {
 			t.Fatalf("%s: the failure was not logged with its request ID:\n%s", name, logs)
 		}
 	}

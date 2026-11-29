@@ -5,8 +5,8 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // Management: the fields REST serves under /api/v1/tenants. Every field

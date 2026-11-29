@@ -3,14 +3,14 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // UserService: a tenant's users and their role assignments.
 
-func (a *api) CreateUser(ctx context.Context, req *keyorapb.CreateUserRequest) (*keyorapb.CreateUserResponse, error) {
+func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*chabipb.CreateUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -21,10 +21,10 @@ func (a *api) CreateUser(ctx context.Context, req *keyorapb.CreateUserRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.CreateUserResponse{User: userMsg(u)}, nil
+	return &chabipb.CreateUserResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) ListUsers(ctx context.Context, req *keyorapb.ListUsersRequest) (*keyorapb.ListUsersResponse, error) {
+func (a *api) ListUsers(ctx context.Context, req *chabipb.ListUsersRequest) (*chabipb.ListUsersResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -37,10 +37,10 @@ func (a *api) ListUsers(ctx context.Context, req *keyorapb.ListUsersRequest) (*k
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListUsersResponse{Users: each(list, userMsg), Total: int64(total)}, nil
+	return &chabipb.ListUsersResponse{Users: each(list, userMsg), Total: int64(total)}, nil
 }
 
-func (a *api) GetUser(ctx context.Context, req *keyorapb.GetUserRequest) (*keyorapb.GetUserResponse, error) {
+func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabipb.GetUserResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -48,10 +48,10 @@ func (a *api) GetUser(ctx context.Context, req *keyorapb.GetUserRequest) (*keyor
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.GetUserResponse{User: userMsg(u)}, nil
+	return &chabipb.GetUserResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) UpdateUser(ctx context.Context, req *keyorapb.UpdateUserRequest) (*keyorapb.UpdateUserResponse, error) {
+func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*chabipb.UpdateUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -61,10 +61,10 @@ func (a *api) UpdateUser(ctx context.Context, req *keyorapb.UpdateUserRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UpdateUserResponse{User: userMsg(u)}, nil
+	return &chabipb.UpdateUserResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) DeleteUser(ctx context.Context, req *keyorapb.DeleteUserRequest) (*keyorapb.DeleteUserResponse, error) {
+func (a *api) DeleteUser(ctx context.Context, req *chabipb.DeleteUserRequest) (*chabipb.DeleteUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -72,10 +72,10 @@ func (a *api) DeleteUser(ctx context.Context, req *keyorapb.DeleteUserRequest) (
 	if err := a.svc.DeleteUser(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.DeleteUserResponse{}, nil
+	return &chabipb.DeleteUserResponse{}, nil
 }
 
-func (a *api) UnlockUser(ctx context.Context, req *keyorapb.UnlockUserRequest) (*keyorapb.UnlockUserResponse, error) {
+func (a *api) UnlockUser(ctx context.Context, req *chabipb.UnlockUserRequest) (*chabipb.UnlockUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -84,10 +84,10 @@ func (a *api) UnlockUser(ctx context.Context, req *keyorapb.UnlockUserRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UnlockUserResponse{User: userMsg(u)}, nil
+	return &chabipb.UnlockUserResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) ListUserRoles(ctx context.Context, req *keyorapb.ListUserRolesRequest) (*keyorapb.ListUserRolesResponse, error) {
+func (a *api) ListUserRoles(ctx context.Context, req *chabipb.ListUserRolesRequest) (*chabipb.ListUserRolesResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -95,10 +95,10 @@ func (a *api) ListUserRoles(ctx context.Context, req *keyorapb.ListUserRolesRequ
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListUserRolesResponse{Roles: each(roles, roleMsg)}, nil
+	return &chabipb.ListUserRolesResponse{Roles: each(roles, roleMsg)}, nil
 }
 
-func (a *api) AssignUserRole(ctx context.Context, req *keyorapb.AssignUserRoleRequest) (*keyorapb.AssignUserRoleResponse, error) {
+func (a *api) AssignUserRole(ctx context.Context, req *chabipb.AssignUserRoleRequest) (*chabipb.AssignUserRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -106,10 +106,10 @@ func (a *api) AssignUserRole(ctx context.Context, req *keyorapb.AssignUserRoleRe
 	if err := a.svc.AssignRole(ctx, req.GetTenantId(), req.GetUserId(), req.GetRoleId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.AssignUserRoleResponse{}, nil
+	return &chabipb.AssignUserRoleResponse{}, nil
 }
 
-func (a *api) UnassignUserRole(ctx context.Context, req *keyorapb.UnassignUserRoleRequest) (*keyorapb.UnassignUserRoleResponse, error) {
+func (a *api) UnassignUserRole(ctx context.Context, req *chabipb.UnassignUserRoleRequest) (*chabipb.UnassignUserRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -117,5 +117,5 @@ func (a *api) UnassignUserRole(ctx context.Context, req *keyorapb.UnassignUserRo
 	if err := a.svc.UnassignRole(ctx, req.GetTenantId(), req.GetUserId(), req.GetRoleId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.UnassignUserRoleResponse{}, nil
+	return &chabipb.UnassignUserRoleResponse{}, nil
 }

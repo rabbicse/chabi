@@ -8,11 +8,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
-// errorDomain is the ErrorInfo domain of every error Keyora reports.
-const errorDomain = "keyora"
+// errorDomain is the ErrorInfo domain of every error Chabi reports.
+const errorDomain = "chabi"
 
 var errInternal = domain.E(domain.KindInternal, "internal_error", "an internal error occurred")
 
@@ -46,7 +46,7 @@ func (a *api) toStatus(ctx context.Context, method string, err error) error {
 	}
 	if _, ok := status.FromError(err); ok {
 		// Already a status: the health service answers with its own. Nothing
-		// in Keyora's service layer produces one.
+		// in Chabi's service layer produces one.
 		return err
 	}
 	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {

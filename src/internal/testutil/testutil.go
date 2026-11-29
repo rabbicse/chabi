@@ -1,4 +1,4 @@
-// Package testutil holds helpers shared by Keyora's tests.
+// Package testutil holds helpers shared by Chabi's tests.
 package testutil
 
 import (
@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/mailer"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 var (

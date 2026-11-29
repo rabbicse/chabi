@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-// A notes API protected by Keyora, in plain PHP: no framework, no Composer.
+// A notes API protected by Chabi, in plain PHP: no framework, no Composer.
 //
 // The application plays two roles:
 //
 //   - Backend for a frontend: /register, /login, /refresh and /logout forward
-//     to Keyora with the application's client secret attached.
+//     to Chabi with the application's client secret attached.
 //   - Resource server: /me, /notes and /reports verify the access token
-//     locally against Keyora's JWKS and check permissions and roles.
+//     locally against Chabi's JWKS and check permissions and roles.
 //
 // Run it with PHP's built-in server, using this file as the router script:
 //
@@ -17,7 +17,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/src/Jwks.php';
 require __DIR__ . '/src/Jwt.php';
-require __DIR__ . '/src/Keyora.php';
+require __DIR__ . '/src/Chabi.php';
 require __DIR__ . '/src/Notes.php';
 
 function env(string $key, string $fallback = ''): string
@@ -67,27 +67,27 @@ function stringList(mixed $value): array
     return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
 }
 
-$keyoraUrl = rtrim(env('KEYORA_URL', 'http://localhost:8080'), '/');
-$clientId = env('KEYORA_CLIENT_ID');
-$clientSecret = env('KEYORA_CLIENT_SECRET');
+$chabiUrl = rtrim(env('CHABI_URL', 'http://localhost:8080'), '/');
+$clientId = env('CHABI_CLIENT_ID');
+$clientSecret = env('CHABI_CLIENT_SECRET');
 if ($clientId === '' || $clientSecret === '') {
-    error_log('KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required (run examples/setup.sh)');
+    error_log('CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh)');
     deny(500, 'misconfigured', 'the application is not configured');
 }
 
-$keyora = new Keyora($keyoraUrl, $clientId, $clientSecret);
+$chabi = new Chabi($chabiUrl, $clientId, $clientSecret);
 $notes = new Notes();
 // The verifier checks signature, expiry, issuer and audience. Audience is our
 // own client_id: tokens issued to other applications are refused.
 $jwt = new Jwt(
-    new Jwks($keyoraUrl . '/.well-known/jwks.json'),
-    env('KEYORA_ISSUER', $keyoraUrl),
+    new Jwks($chabiUrl . '/.well-known/jwks.json'),
+    env('CHABI_ISSUER', $chabiUrl),
     $clientId,
 );
 
 /**
  * Verifies the request's access token locally and returns its claims.
- * No call to Keyora is made (apart from fetching the JWKS when the cache is cold).
+ * No call to Chabi is made (apart from fetching the JWKS when the cache is cold).
  *
  * @return array<string, mixed>
  */
@@ -98,7 +98,7 @@ $authenticate = function () use ($jwt): array {
     } catch (TokenException $e) {
         deny(401, $e->errorCode, $e->getMessage());
     } catch (RuntimeException $e) {
-        error_log('keyora: ' . $e->getMessage());
+        error_log('chabi: ' . $e->getMessage());
         deny(502, 'identity_unavailable', 'the identity service is unavailable');
     }
 };
@@ -121,17 +121,17 @@ $requireRole = function (string ...$anyOf) use ($authenticate): array {
     return $claims;
 };
 
-/** Relays a JSON request to Keyora and unwraps the response envelope. */
-$forward = function (string $path) use ($keyora): never {
+/** Relays a JSON request to Chabi and unwraps the response envelope. */
+$forward = function (string $path) use ($chabi): never {
     $body = jsonBody();
     try {
-        [$status, $envelope] = $keyora->post($path, $body);
+        [$status, $envelope] = $chabi->post($path, $body);
     } catch (RuntimeException $e) {
-        error_log('keyora: ' . $e->getMessage());
+        error_log('chabi: ' . $e->getMessage());
         deny(502, 'identity_unavailable', 'the identity service is unavailable');
     }
     if ($status >= 400) {
-        // Keyora's status and error code go back to the caller unchanged.
+        // Chabi's status and error code go back to the caller unchanged.
         respond($status, ['error' => $envelope['error'] ?? ['code' => 'identity_error', 'message' => 'the identity service returned an error']]);
     }
     if (!isset($envelope['data'])) {
@@ -163,12 +163,12 @@ $routes = [
 
     // Remote introspection: one network call per request, but it sees
     // logouts and role changes immediately.
-    'GET /me/live' => function () use ($keyora) {
+    'GET /me/live' => function () use ($chabi) {
         $token = bearerToken();
         try {
-            $live = $keyora->introspect($token);
+            $live = $chabi->introspect($token);
         } catch (RuntimeException $e) {
-            error_log('keyora: ' . $e->getMessage());
+            error_log('chabi: ' . $e->getMessage());
             deny(502, 'identity_unavailable', 'the identity service is unavailable');
         }
         if (($live['active'] ?? false) !== true) {

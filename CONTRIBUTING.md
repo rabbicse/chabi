@@ -1,4 +1,4 @@
-# Contributing to Keyora
+# Contributing to Chabi
 
 Thank you for considering a contribution. This document explains how to get set up
 and what a change needs before it can be merged.
@@ -12,7 +12,7 @@ You need Go 1.26 or newer (the core module itself needs only 1.24) and, optional
 Docker for the PostgreSQL tests and Node.js for the OpenAPI lint.
 
 ```sh
-git clone https://github.com/rabbicse/keyora && cd keyora
+git clone https://github.com/rabbicse/chabi && cd chabi
 cd src          # all Go code lives here
 make check       # format check, vet, zero-dependency check, all tests with -race
 make run         # build and start on :8080 with SQLite in src/data
@@ -71,7 +71,7 @@ comment. When adding an action, pin it the same way.
 
 ## Versioning and releases
 
-Keyora follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
+Chabi follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
 The repository holds five Go modules under `src/`. Go finds a module in a
@@ -81,8 +81,8 @@ module, plus a plain `vX.Y.Z` tag for the release itself:
 | What | Tag |
 |---|---|
 | Release (binaries, image, notes) | `v0.3.0` |
-| Core (`github.com/rabbicse/keyora/src`) | `src/v0.3.0` |
-| Server binary | `src/cmd/keyora/v0.3.0` |
+| Core (`github.com/rabbicse/chabi/src`) | `src/v0.3.0` |
+| Server binary | `src/cmd/chabi/v0.3.0` |
 | Gin adapter | `src/adapters/gin/v0.3.0` |
 | GraphQL transport | `src/transport/graphql/v0.3.0` |
 | gRPC transport | `src/transport/grpc/v0.3.0` |

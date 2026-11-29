@@ -14,8 +14,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 set -a; . "$here/../.env"; set +a
 
-T="$KEYORA_URL/api/v1/tenants/$KEYORA_TENANT_ID"
-auth=(-H "Authorization: Bearer $KEYORA_ADMIN_KEY")
+T="$CHABI_URL/api/v1/tenants/$CHABI_TENANT_ID"
+auth=(-H "Authorization: Bearer $CHABI_ADMIN_KEY")
 
 user_id="$(curl -sS -G "${auth[@]}" "$T/users" --data-urlencode "email=$email" |
   sed -n 's/.*"data":\[{"id":"\([^"]*\)".*/\1/p')"

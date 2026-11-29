@@ -1,4 +1,4 @@
-// A notes API protected by Keyora, built with Gin and the keyoragin adapter.
+// A notes API protected by Chabi, built with Gin and the chabigin adapter.
 // It exposes the same endpoints as the standard-library example.
 package main
 
@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	keyoragin "github.com/rabbicse/keyora/src/adapters/gin"
-	"github.com/rabbicse/keyora/src/guard"
+	chabigin "github.com/rabbicse/chabi/src/adapters/gin"
+	"github.com/rabbicse/chabi/src/guard"
 )
 
 func env(key, fallback string) string {
@@ -27,23 +27,23 @@ func fail(c *gin.Context, status int, code, message string) {
 }
 
 func main() {
-	keyoraURL := env("KEYORA_URL", "http://localhost:8080")
-	clientID, clientSecret := os.Getenv("KEYORA_CLIENT_ID"), os.Getenv("KEYORA_CLIENT_SECRET")
+	chabiURL := env("CHABI_URL", "http://localhost:8080")
+	clientID, clientSecret := os.Getenv("CHABI_CLIENT_ID"), os.Getenv("CHABI_CLIENT_SECRET")
 	if clientID == "" || clientSecret == "" {
-		log.Fatal("KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required (run examples/setup.sh)")
+		log.Fatal("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh)")
 	}
-	keyora := newKeyoraClient(keyoraURL, clientID, clientSecret)
+	chabi := newChabiClient(chabiURL, clientID, clientSecret)
 
 	g, err := guard.New(guard.Config{
-		Issuer:   env("KEYORA_ISSUER", keyoraURL),
+		Issuer:   env("CHABI_ISSUER", chabiURL),
 		Audience: clientID, // refuse tokens issued to other applications
-		JWKSURL:  keyoraURL + "/.well-known/jwks.json",
+		JWKSURL:  chabiURL + "/.well-known/jwks.json",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// forward relays a JSON request to Keyora with the client secret attached.
+	// forward relays a JSON request to Chabi with the client secret attached.
 	forward := func(path string) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			var body map[string]any
@@ -51,7 +51,7 @@ func main() {
 				fail(c, http.StatusBadRequest, "invalid_json", "request body must be JSON")
 				return
 			}
-			status, res, err := keyora.post(c.Request.Context(), path, body)
+			status, res, err := chabi.post(c.Request.Context(), path, body)
 			if err != nil {
 				log.Print(err)
 				fail(c, http.StatusBadGateway, "identity_unavailable", "the identity service is unavailable")
@@ -70,7 +70,7 @@ func main() {
 
 	var (
 		mu    sync.Mutex
-		notes = []gin.H{{"text": "Welcome to Keyora", "author": "system"}}
+		notes = []gin.H{{"text": "Welcome to Chabi", "author": "system"}}
 	)
 
 	gin.SetMode(env("GIN_MODE", gin.ReleaseMode))
@@ -90,7 +90,7 @@ func main() {
 			fail(c, http.StatusUnauthorized, "missing_token", "a bearer access token is required")
 			return
 		}
-		in, err := keyora.introspect(c.Request.Context(), token)
+		in, err := chabi.introspect(c.Request.Context(), token)
 		if err != nil {
 			log.Print(err)
 			fail(c, http.StatusBadGateway, "identity_unavailable", "the identity service is unavailable")
@@ -104,17 +104,17 @@ func main() {
 	})
 
 	// Everything below requires a valid access token, verified locally.
-	api := r.Group("/", keyoragin.Authenticate(g))
+	api := r.Group("/", chabigin.Authenticate(g))
 	api.GET("/me", func(c *gin.Context) {
-		claims, _ := keyoragin.Claims(c)
+		claims, _ := chabigin.Claims(c)
 		c.JSON(http.StatusOK, gin.H{"sub": claims.Subject, "email": claims.Email, "roles": claims.Roles, "permissions": claims.Permissions})
 	})
-	api.GET("/notes", keyoragin.RequirePermission("notes:read"), func(c *gin.Context) {
+	api.GET("/notes", chabigin.RequirePermission("notes:read"), func(c *gin.Context) {
 		mu.Lock()
 		defer mu.Unlock()
 		c.JSON(http.StatusOK, gin.H{"notes": notes})
 	})
-	api.POST("/notes", keyoragin.RequirePermission("notes:write"), func(c *gin.Context) {
+	api.POST("/notes", chabigin.RequirePermission("notes:write"), func(c *gin.Context) {
 		var in struct {
 			Text string `json:"text" binding:"required"`
 		}
@@ -122,20 +122,20 @@ func main() {
 			fail(c, http.StatusBadRequest, "validation_failed", "text is required")
 			return
 		}
-		claims, _ := keyoragin.Claims(c)
+		claims, _ := chabigin.Claims(c)
 		note := gin.H{"text": in.Text, "author": claims.Email}
 		mu.Lock()
 		notes = append(notes, note)
 		mu.Unlock()
 		c.JSON(http.StatusCreated, note)
 	})
-	api.GET("/reports", keyoragin.RequireRole("editor"), func(c *gin.Context) {
+	api.GET("/reports", chabigin.RequireRole("editor"), func(c *gin.Context) {
 		mu.Lock()
 		defer mu.Unlock()
 		c.JSON(http.StatusOK, gin.H{"total_notes": len(notes)})
 	})
 
 	addr := ":" + env("PORT", "9002")
-	log.Printf("notes API (Gin) listening on %s (Keyora at %s)", addr, keyoraURL)
+	log.Printf("notes API (Gin) listening on %s (Chabi at %s)", addr, chabiURL)
 	log.Fatal(r.Run(addr))
 }

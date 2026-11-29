@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something Keyora should do
+description: Suggest something Chabi should do
 labels: [enhancement]
 body:
   - type: textarea
@@ -12,7 +12,7 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: What would you like Keyora to do?
+      label: What would you like Chabi to do?
     validations:
       required: true
   - type: textarea

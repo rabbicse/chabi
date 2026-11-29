@@ -3,13 +3,13 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // SessionService and AuditService: a tenant's sessions and its audit trail.
 
-func (a *api) ListSessions(ctx context.Context, req *keyorapb.ListSessionsRequest) (*keyorapb.ListSessionsResponse, error) {
+func (a *api) ListSessions(ctx context.Context, req *chabipb.ListSessionsRequest) (*chabipb.ListSessionsResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -21,10 +21,10 @@ func (a *api) ListSessions(ctx context.Context, req *keyorapb.ListSessionsReques
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListSessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
+	return &chabipb.ListSessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
 }
 
-func (a *api) RevokeSession(ctx context.Context, req *keyorapb.RevokeSessionRequest) (*keyorapb.RevokeSessionResponse, error) {
+func (a *api) RevokeSession(ctx context.Context, req *chabipb.RevokeSessionRequest) (*chabipb.RevokeSessionResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -33,10 +33,10 @@ func (a *api) RevokeSession(ctx context.Context, req *keyorapb.RevokeSessionRequ
 	if err := a.svc.RevokeSession(ctx, req.GetTenantId(), "", req.GetId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.RevokeSessionResponse{}, nil
+	return &chabipb.RevokeSessionResponse{}, nil
 }
 
-func (a *api) ListAuditEvents(ctx context.Context, req *keyorapb.ListAuditEventsRequest) (*keyorapb.ListAuditEventsResponse, error) {
+func (a *api) ListAuditEvents(ctx context.Context, req *chabipb.ListAuditEventsRequest) (*chabipb.ListAuditEventsResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -49,5 +49,5 @@ func (a *api) ListAuditEvents(ctx context.Context, req *keyorapb.ListAuditEvents
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListAuditEventsResponse{Events: each(list, auditEventMsg), Total: int64(total)}, nil
+	return &chabipb.ListAuditEventsResponse{Events: each(list, auditEventMsg), Total: int64(total)}, nil
 }

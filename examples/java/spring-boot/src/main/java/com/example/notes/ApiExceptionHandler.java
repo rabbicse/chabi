@@ -31,10 +31,10 @@ public class ApiExceptionHandler {
         return ResponseEntity.badRequest().body(ApiError.of("invalid_json", "request body must be JSON"));
     }
 
-    /** Keyora is down, timed out, or answered with something that is not its envelope. */
-    @ExceptionHandler({RestClientException.class, KeyoraClient.UnexpectedResponseException.class})
-    ResponseEntity<ApiError> keyoraUnavailable(Exception e) {
-        log.warn("call to Keyora failed: {}", e.toString());
+    /** Chabi is down, timed out, or answered with something that is not its envelope. */
+    @ExceptionHandler({RestClientException.class, ChabiClient.UnexpectedResponseException.class})
+    ResponseEntity<ApiError> chabiUnavailable(Exception e) {
+        log.warn("call to Chabi failed: {}", e.toString());
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
                 .body(ApiError.of("identity_unavailable", "the identity service is unavailable"));
     }

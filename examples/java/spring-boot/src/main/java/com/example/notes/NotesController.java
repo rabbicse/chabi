@@ -30,7 +30,7 @@ public class NotesController {
     }
 
     // In memory: this example is about authentication, not storage.
-    private final List<Note> notes = new CopyOnWriteArrayList<>(List.of(new Note("Welcome to Keyora", "system")));
+    private final List<Note> notes = new CopyOnWriteArrayList<>(List.of(new Note("Welcome to Chabi", "system")));
 
     @GetMapping("/public")
     Map<String, String> anyone() {

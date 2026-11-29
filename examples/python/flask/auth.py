@@ -9,7 +9,7 @@ from functools import wraps
 
 from flask import g, request
 
-import keyora
+import chabi
 
 
 class ApiError(Exception):
@@ -37,10 +37,10 @@ def authenticated(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
         try:
-            claims = keyora.verify_token(bearer_token())
-        except keyora.TokenExpired:
+            claims = chabi.verify_token(bearer_token())
+        except chabi.TokenExpired:
             raise ApiError(401, "token_expired", "the access token has expired")
-        except keyora.TokenInvalid:
+        except chabi.TokenInvalid:
             raise ApiError(401, "invalid_token", "the access token is invalid")
         g.claims = {
             "sub": claims.get("sub", ""),

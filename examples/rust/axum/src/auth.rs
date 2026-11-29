@@ -14,7 +14,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 
 use crate::error::ApiError;
-use crate::keyora::{Claims, TokenError};
+use crate::chabi::{Claims, TokenError};
 use crate::AppState;
 
 /// Extract the token from `Authorization: Bearer <token>`.
@@ -33,7 +33,7 @@ impl FromRequestParts<Arc<AppState>> for Claims {
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         let token = bearer_token(parts)?;
-        state.keyora.verify_token(token).await.map_err(|e| match e {
+        state.chabi.verify_token(token).await.map_err(|e| match e {
             TokenError::Expired => ApiError::token_expired(),
             TokenError::Invalid(reason) => {
                 // The reason goes to the log only; the caller just learns that

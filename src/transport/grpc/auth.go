@@ -3,14 +3,14 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // AuthService: registration, sign-in and token lifecycle, for callers
 // identified by application credentials.
 
-func (a *api) Register(ctx context.Context, req *keyorapb.RegisterRequest) (*keyorapb.RegisterResponse, error) {
+func (a *api) Register(ctx context.Context, req *chabipb.RegisterRequest) (*chabipb.RegisterResponse, error) {
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
@@ -20,10 +20,10 @@ func (a *api) Register(ctx context.Context, req *keyorapb.RegisterRequest) (*key
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.RegisterResponse{User: userMsg(u)}, nil
+	return &chabipb.RegisterResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) Login(ctx context.Context, req *keyorapb.LoginRequest) (*keyorapb.LoginResponse, error) {
+func (a *api) Login(ctx context.Context, req *chabipb.LoginRequest) (*chabipb.LoginResponse, error) {
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
@@ -32,10 +32,10 @@ func (a *api) Login(ctx context.Context, req *keyorapb.LoginRequest) (*keyorapb.
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.LoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.LoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
 }
 
-func (a *api) Refresh(ctx context.Context, req *keyorapb.RefreshRequest) (*keyorapb.RefreshResponse, error) {
+func (a *api) Refresh(ctx context.Context, req *chabipb.RefreshRequest) (*chabipb.RefreshResponse, error) {
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
@@ -44,12 +44,12 @@ func (a *api) Refresh(ctx context.Context, req *keyorapb.RefreshRequest) (*keyor
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.RefreshResponse{Tokens: tokensMsg(tokens)}, nil
+	return &chabipb.RefreshResponse{Tokens: tokensMsg(tokens)}, nil
 }
 
 // Logout accepts either a refresh token with application credentials, or just
 // a bearer access token; both revoke the underlying session.
-func (a *api) Logout(ctx context.Context, req *keyorapb.LogoutRequest) (*keyorapb.LogoutResponse, error) {
+func (a *api) Logout(ctx context.Context, req *chabipb.LogoutRequest) (*chabipb.LogoutResponse, error) {
 	if req.GetRefreshToken() == "" {
 		p, m, err := a.user(ctx)
 		if err != nil {
@@ -58,7 +58,7 @@ func (a *api) Logout(ctx context.Context, req *keyorapb.LogoutRequest) (*keyorap
 		if err := a.svc.LogoutSession(ctx, p, m); err != nil {
 			return nil, err
 		}
-		return &keyorapb.LogoutResponse{}, nil
+		return &chabipb.LogoutResponse{}, nil
 	}
 	app, err := a.client(ctx, req, false)
 	if err != nil {
@@ -67,10 +67,10 @@ func (a *api) Logout(ctx context.Context, req *keyorapb.LogoutRequest) (*keyorap
 	if err := a.svc.Logout(ctx, app, req.GetRefreshToken(), meta(ctx)); err != nil {
 		return nil, err
 	}
-	return &keyorapb.LogoutResponse{}, nil
+	return &chabipb.LogoutResponse{}, nil
 }
 
-func (a *api) Introspect(ctx context.Context, req *keyorapb.IntrospectRequest) (*keyorapb.IntrospectResponse, error) {
+func (a *api) Introspect(ctx context.Context, req *chabipb.IntrospectRequest) (*chabipb.IntrospectResponse, error) {
 	app, err := a.client(ctx, req, true)
 	if err != nil {
 		return nil, err
@@ -79,14 +79,14 @@ func (a *api) Introspect(ctx context.Context, req *keyorapb.IntrospectRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.IntrospectResponse{
+	return &chabipb.IntrospectResponse{
 		Active: res.Active, Subject: res.Subject, TenantId: res.TenantID, ClientId: res.ClientID,
 		SessionId: res.SessionID, Email: res.Email, Roles: res.Roles, Permissions: res.Permissions,
 		Issuer: res.Issuer, ExpiresAt: unixTimestamp(res.ExpiresAt), IssuedAt: unixTimestamp(res.IssuedAt),
 	}, nil
 }
 
-func (a *api) RequestEmailVerification(ctx context.Context, req *keyorapb.RequestEmailVerificationRequest) (*keyorapb.RequestEmailVerificationResponse, error) {
+func (a *api) RequestEmailVerification(ctx context.Context, req *chabipb.RequestEmailVerificationRequest) (*chabipb.RequestEmailVerificationResponse, error) {
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
@@ -94,17 +94,17 @@ func (a *api) RequestEmailVerification(ctx context.Context, req *keyorapb.Reques
 	if err := a.svc.RequestEmailVerification(ctx, app, req.GetEmail()); err != nil {
 		return nil, err
 	}
-	return &keyorapb.RequestEmailVerificationResponse{}, nil
+	return &chabipb.RequestEmailVerificationResponse{}, nil
 }
 
-func (a *api) ConfirmEmail(ctx context.Context, req *keyorapb.ConfirmEmailRequest) (*keyorapb.ConfirmEmailResponse, error) {
+func (a *api) ConfirmEmail(ctx context.Context, req *chabipb.ConfirmEmailRequest) (*chabipb.ConfirmEmailResponse, error) {
 	if err := a.svc.ConfirmEmail(ctx, req.GetToken(), meta(ctx)); err != nil {
 		return nil, err
 	}
-	return &keyorapb.ConfirmEmailResponse{}, nil
+	return &chabipb.ConfirmEmailResponse{}, nil
 }
 
-func (a *api) ForgotPassword(ctx context.Context, req *keyorapb.ForgotPasswordRequest) (*keyorapb.ForgotPasswordResponse, error) {
+func (a *api) ForgotPassword(ctx context.Context, req *chabipb.ForgotPasswordRequest) (*chabipb.ForgotPasswordResponse, error) {
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
@@ -112,12 +112,12 @@ func (a *api) ForgotPassword(ctx context.Context, req *keyorapb.ForgotPasswordRe
 	if err := a.svc.ForgotPassword(ctx, app, req.GetEmail(), meta(ctx)); err != nil {
 		return nil, err
 	}
-	return &keyorapb.ForgotPasswordResponse{}, nil
+	return &chabipb.ForgotPasswordResponse{}, nil
 }
 
-func (a *api) ResetPassword(ctx context.Context, req *keyorapb.ResetPasswordRequest) (*keyorapb.ResetPasswordResponse, error) {
+func (a *api) ResetPassword(ctx context.Context, req *chabipb.ResetPasswordRequest) (*chabipb.ResetPasswordResponse, error) {
 	if err := a.svc.ResetPassword(ctx, req.GetToken(), req.GetNewPassword(), meta(ctx)); err != nil {
 		return nil, err
 	}
-	return &keyorapb.ResetPasswordResponse{}, nil
+	return &chabipb.ResetPasswordResponse{}, nil
 }

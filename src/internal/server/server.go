@@ -1,5 +1,5 @@
 // Package server wires configuration, storage, the service and the HTTP API
-// into a runnable process. It imports no database driver; see cmd/keyora.
+// into a runnable process. It imports no database driver; see cmd/chabi.
 package server
 
 import (
@@ -20,39 +20,39 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rabbicse/keyora/src/api"
-	"github.com/rabbicse/keyora/src/internal/access"
-	"github.com/rabbicse/keyora/src/internal/config"
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/internal/mailer"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/store/sqlstore"
+	"github.com/rabbicse/chabi/src/api"
+	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/config"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
 )
 
-// sqlDrivers maps KEYORA_DB_DRIVER to the database/sql driver name the
+// sqlDrivers maps CHABI_DB_DRIVER to the database/sql driver name the
 // binary is expected to have registered, and to the SQL dialect.
 var sqlDrivers = map[string][2]string{
 	"postgres": {"pgx", sqlstore.DialectPostgres},
 	"sqlite":   {"sqlite", sqlstore.DialectSQLite},
 }
 
-const usage = `Keyora - one identity, every application.
+const usage = `Chabi - one identity, every application.
 
 Usage:
-  keyora [command]
+  chabi [command]
 
 Commands:
   serve        Run the server (default)
   migrate      Apply pending database migrations and exit
-  keygen       Generate a new signing key in KEYORA_KEYS_DIR and exit
+  keygen       Generate a new signing key in CHABI_KEYS_DIR and exit
   healthcheck  Probe a running server's /readyz endpoint (for containers)
   version      Print the version
 
-Configuration is read from KEYORA_* environment variables; see .env.example.
+Configuration is read from CHABI_* environment variables; see .env.example.
 `
 
 // Deps is what an Extension is given to work with.
@@ -65,7 +65,7 @@ type Deps struct {
 	Version string
 }
 
-// Extension links one more transport into a Keyora binary. The core module
+// Extension links one more transport into a Chabi binary. The core module
 // speaks REST with the standard library alone; transports that need
 // third-party code (GraphQL, gRPC) live in modules of their own and are
 // handed to Main by the binary that wants them.
@@ -82,7 +82,7 @@ type Extension struct {
 	Serve func(ctx context.Context, d Deps) error
 }
 
-// Main is the entry point shared by every Keyora binary. It returns the
+// Main is the entry point shared by every Chabi binary. It returns the
 // process exit code.
 func Main(args []string, version string, stdout, stderr io.Writer, exts ...Extension) int {
 	cmd := "serve"
@@ -110,6 +110,14 @@ func Main(args []string, version string, stdout, stderr io.Writer, exts ...Exten
 		return 2
 	}
 	log := newLogger(cfg, stderr)
+	if len(cfg.LegacyEnv) > 0 {
+		log.Warn("read settings under their pre-rename KEYORA_ names; rename them to CHABI_ (KEYORA_ support will be removed in a future release)",
+			"variables", strings.Join(cfg.LegacyEnv, ","))
+	}
+	if cfg.LegacyDBFile != "" {
+		log.Warn("chabi.db does not exist, so the database from before the rename is used; rename the file to chabi.db to silence this",
+			"file", cfg.LegacyDBFile)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -120,7 +128,7 @@ func Main(args []string, version string, stdout, stderr io.Writer, exts ...Exten
 			log.Error("key generation failed", "error", err)
 			return 1
 		}
-		log.Info("signing key generated; restart Keyora to start signing with it", "kid", kid, "dir", cfg.KeysDir, "encrypted", cfg.KeysEncryptionKey != "")
+		log.Info("signing key generated; restart Chabi to start signing with it", "kid", kid, "dir", cfg.KeysDir, "encrypted", cfg.KeysEncryptionKey != "")
 		return 0
 	case "migrate":
 		st, err := openStore(ctx, cfg, log, true)
@@ -150,7 +158,7 @@ func newLogger(cfg *config.Config, w io.Writer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(w, opts))
 }
 
-// sqliteDSN adds the pragmas Keyora relies on: enforced foreign keys, WAL,
+// sqliteDSN adds the pragmas Chabi relies on: enforced foreign keys, WAL,
 // a busy timeout, and immediate write transactions to avoid lock upgrades.
 func sqliteDSN(dsn string) string {
 	if strings.Contains(dsn, "_pragma=") {
@@ -263,14 +271,14 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		log.Info("generated the first signing key", "dir", cfg.KeysDir, "kid", keys.ActiveKeyID())
 	}
 	if cfg.KeysEncryptionKey == "" {
-		log.Warn("signing keys are stored unencrypted; set KEYORA_KEYS_ENCRYPTION_KEY to encrypt them at rest")
+		log.Warn("signing keys are stored unencrypted; set CHABI_KEYS_ENCRYPTION_KEY to encrypt them at rest")
 	}
 
 	var mail mailer.Mailer = mailer.Log{Logger: log}
 	if cfg.Mailer == "smtp" {
 		mail = mailer.SMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom}
 	} else {
-		log.Warn("using the log mailer: verification and reset tokens are written to the log; set KEYORA_MAILER=smtp in production")
+		log.Warn("using the log mailer: verification and reset tokens are written to the log; set CHABI_MAILER=smtp in production")
 	}
 
 	svc, err := service.New(st, keys, mail, service.Options{
@@ -284,7 +292,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		return err
 	}
 	if cfg.AdminKey == "" {
-		log.Warn("KEYORA_ADMIN_KEY is not set: tenants cannot be created through the API")
+		log.Warn("CHABI_ADMIN_KEY is not set: tenants cannot be created through the API")
 	}
 
 	legacyClient := ""
@@ -320,7 +328,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		}
 	}
 	if cfg.GRPCAddr != "" && !linked["grpc"] {
-		log.Warn("KEYORA_GRPC_ADDR is set but this binary was built without the gRPC transport")
+		log.Warn("CHABI_GRPC_ADDR is set but this binary was built without the gRPC transport")
 	}
 
 	srv := &http.Server{
@@ -338,7 +346,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
-	log.Info("keyora is listening", "addr", ln.Addr().String(), "issuer", cfg.Issuer, "db", cfg.DBDriver, "version", version)
+	log.Info("chabi is listening", "addr", ln.Addr().String(), "issuer", cfg.Issuer, "db", cfg.DBDriver, "version", version)
 
 	var extWG sync.WaitGroup
 	extErr := make(chan error, len(exts))
@@ -404,7 +412,10 @@ func healthcheck(args []string, stderr io.Writer) int {
 	}
 	target := *url
 	if target == "" {
-		addr := os.Getenv("KEYORA_HTTP_ADDR")
+		addr := os.Getenv("CHABI_HTTP_ADDR")
+		if addr == "" {
+			addr = os.Getenv("KEYORA_HTTP_ADDR") // name before the rename
+		}
 		if addr == "" {
 			addr = ":8080"
 		}

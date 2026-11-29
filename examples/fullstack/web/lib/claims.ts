@@ -11,7 +11,7 @@ export type AccessClaims = {
 
 // Reads the claims of an access token for display and for hiding links the
 // user cannot use. No signature check is needed here: the token came straight
-// from Keyora and reached us inside a sealed cookie only this server can
+// from Chabi and reached us inside a sealed cookie only this server can
 // open. This is not the security boundary: the Go API verifies every token
 // itself and makes the real authorization decision.
 export function readClaims(accessToken: string): AccessClaims {

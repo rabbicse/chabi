@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
-// MinRSABits is the smallest signing key Keyora will load or generate.
+// MinRSABits is the smallest signing key Chabi will load or generate.
 const MinRSABits = 2048
 
 // Key is one RSA signing key. Its ID is published as the JWT "kid".
@@ -117,14 +117,14 @@ type KeyDir struct {
 }
 
 const (
-	encryptedKeyType = "KEYORA ENCRYPTED PRIVATE KEY"
+	encryptedKeyType = "CHABI ENCRYPTED PRIVATE KEY"
 	keyKDF           = "pbkdf2-sha256"
 	keyCipher        = "aes-256-gcm"
-	keyAADPrefix     = "keyora-signing-key:"
+	keyAADPrefix     = "chabi-signing-key:"
 )
 
 // ErrKeySecretRequired reports an encrypted key file found without a secret.
-var ErrKeySecretRequired = errors.New("security: signing keys are encrypted; set KEYORA_KEYS_ENCRYPTION_KEY")
+var ErrKeySecretRequired = errors.New("security: signing keys are encrypted; set CHABI_KEYS_ENCRYPTION_KEY")
 
 func (d KeyDir) workFactor() int {
 	if d.iterations > 0 {
@@ -298,7 +298,7 @@ func (d KeyDir) decrypt(kid string, block *pem.Block) ([]byte, error) {
 	nonce, sealed := block.Bytes[:aead.NonceSize()], block.Bytes[aead.NonceSize():]
 	der, err := aead.Open(nil, nonce, sealed, []byte(keyAADPrefix+kid))
 	if err != nil {
-		return nil, errors.New("cannot decrypt: wrong KEYORA_KEYS_ENCRYPTION_KEY, or the file was altered or renamed")
+		return nil, errors.New("cannot decrypt: wrong CHABI_KEYS_ENCRYPTION_KEY, or the file was altered or renamed")
 	}
 	return der, nil
 }

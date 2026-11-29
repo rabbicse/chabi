@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
-  title: Keyora API
+  title: Chabi API
   version: 0.2.0
   description: |
-    Keyora is a self-hosted identity and authentication platform.
+    Chabi is a self-hosted identity and authentication platform.
 
     **Response envelope.** Every `/api/v1` endpoint (except those under `/api/v1/oauth/`, which
     follow RFC 6749) answers with one envelope: `data` on success, `error` on failure,
@@ -15,7 +15,7 @@ info:
     |---|---|---|
     | Application | `client_id` + `client_secret` (HTTP Basic or JSON body). Public applications send `client_id` only. | `/auth/*` |
     | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
-    | Administrator | `Authorization: Bearer <KEYORA_ADMIN_KEY>` (all tenants), or the access token of a user holding `keyora:admin` (own tenant only) | `/tenants*` |
+    | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
     **Rate limiting.** `/api/v1/auth/*` and `/api/v1/oauth/*` are limited per client IP and
     answer `429 rate_limited` with a `Retry-After` header.
@@ -84,7 +84,7 @@ paths:
       description: |
         Request counts and latency histograms in Prometheus text format, labelled by route
         pattern. Unauthenticated: restrict it at your reverse proxy, or disable it with
-        `KEYORA_METRICS_ENABLED=false`.
+        `CHABI_METRICS_ENABLED=false`.
       security: []
       responses:
         "200":
@@ -97,7 +97,7 @@ paths:
       operationId: jwks
       summary: Public signing keys (JWKS)
       description: |
-        The RSA public keys that verify Keyora access tokens, as an RFC 7517 key set.
+        The RSA public keys that verify Chabi access tokens, as an RFC 7517 key set.
         Cache it (the response allows 5 minutes) and refetch when you meet an unknown `kid`.
       security: []
       responses:
@@ -139,7 +139,7 @@ paths:
       operationId: oidcDiscovery
       summary: OpenID Provider configuration
       description: |
-        OpenID Connect discovery document. Keyora implements the authorization code flow
+        OpenID Connect discovery document. Chabi implements the authorization code flow
         with PKCE, RS256 ID tokens with `nonce`, the `openid`, `email` and `profile`
         scopes and the userinfo endpoint. It has not been through OpenID certification.
       security: []
@@ -169,7 +169,7 @@ paths:
       description: |
         Creates a user in the calling application's tenant and sends a verification email.
 
-        When the server requires email verification (`KEYORA_REQUIRE_EMAIL_VERIFICATION=true`),
+        When the server requires email verification (`CHABI_REQUIRE_EMAIL_VERIFICATION=true`),
         registering an address that already has an account returns the same `201` response
         with a placeholder user that is not stored, and the owner of the address is emailed
         instead, so the endpoint does not reveal which addresses are registered. Otherwise
@@ -215,7 +215,7 @@ paths:
         Opens a session and returns an access token (RS256 JWT) and a single-use refresh token.
 
         Unknown email and wrong password are indistinguishable (`401 invalid_credentials`).
-        After `KEYORA_MAX_FAILED_LOGINS` consecutive failures the account is locked and
+        After `CHABI_MAX_FAILED_LOGINS` consecutive failures the account is locked and
         answers `423 account_locked` with `Retry-After` until the lock expires.
       security: [{ clientBasic: [] }, {}]
       requestBody:
@@ -322,7 +322,7 @@ paths:
       operationId: introspect
       summary: Check a token's live state
       description: |
-        Asks Keyora whether an access token is valid *right now*: signature, expiry, session
+        Asks Chabi whether an access token is valid *right now*: signature, expiry, session
         not revoked, user and tenant active. Roles and permissions in the answer are current,
         not the snapshot inside the token.
 
@@ -385,7 +385,7 @@ paths:
               type: object
               required: [token]
               properties:
-                token: { type: string, example: kyv_... }
+                token: { type: string, example: chv_... }
       responses:
         "204": { description: Email verified }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -422,7 +422,7 @@ paths:
               type: object
               required: [token, new_password]
               properties:
-                token: { type: string, example: kyp_... }
+                token: { type: string, example: chp_... }
                 new_password: { type: string, format: password, minLength: 8 }
       responses:
         "204": { description: Password changed }
@@ -439,7 +439,7 @@ paths:
         authorization code comes back as JSON. Exchange the code at the token endpoint
         together with the `code_verifier`.
 
-        Keyora is API only: this endpoint never renders a page or redirects. No cookie
+        Chabi is API only: this endpoint never renders a page or redirects. No cookie
         is read or set. A browser may only call from an origin listed in the
         application's `allowed_origins`. The endpoint shares the account lockout and the
         rate limit with `POST /api/v1/auth/login`.
@@ -497,7 +497,7 @@ paths:
       summary: Token endpoint
       description: |
         OAuth 2.0 token endpoint (RFC 6749 section 3.2). The request is form-encoded and
-        the response is the RFC's JSON, **not** the Keyora envelope.
+        the response is the RFC's JSON, **not** the Chabi envelope.
 
         | `grant_type` | Parameters | Who |
         |---|---|---|
@@ -552,7 +552,7 @@ paths:
       tags: [OAuth 2.0]
       operationId: userinfo
       summary: OpenID Connect userinfo
-      description: Claims about the user behind the access token. Plain JSON, not the Keyora envelope.
+      description: Claims about the user behind the access token. Plain JSON, not the Chabi envelope.
       security: [{ userToken: [] }]
       responses:
         "200":
@@ -671,7 +671,7 @@ paths:
       tags: [Tenants]
       operationId: createTenant
       summary: Create a tenant
-      description: Root only. Seeds the tenant with the `keyora:admin` permission and the `keyora-admin` role.
+      description: Root only. Seeds the tenant with the `chabi:admin` permission and the `chabi-admin` role.
       security: [{ adminKey: [] }]
       requestBody:
         required: true
@@ -746,7 +746,7 @@ paths:
       summary: Rename or suspend a tenant
       description: |
         Root only. Suspending a tenant immediately rejects its applications' credentials and
-        its users' tokens on Keyora's API and through introspection.
+        its users' tokens on Chabi's API and through introspection.
       security: [{ adminKey: [] }]
       requestBody:
         required: true
@@ -781,7 +781,7 @@ paths:
       summary: Register an application
       description: |
         `confidential` applications (servers) receive a `client_secret`, returned **only in
-        this response**; Keyora stores a hash. `public` applications (browser and mobile
+        this response**; Chabi stores a hash. `public` applications (browser and mobile
         apps) have no secret and must list the origins they are served from.
       security: [{ adminKey: [] }, { userToken: [] }]
       requestBody:
@@ -1077,7 +1077,7 @@ paths:
       tags: [Roles and permissions]
       operationId: createPermission
       summary: Define a permission
-      description: Permissions are free-form names you choose, such as `orders:read`. The `keyora:` prefix is reserved.
+      description: Permissions are free-form names you choose, such as `orders:read`. The `chabi:` prefix is reserved.
       security: [{ adminKey: [] }, { userToken: [] }]
       requestBody:
         required: true
@@ -1342,7 +1342,7 @@ components:
     adminKey:
       type: http
       scheme: bearer
-      description: The value of `KEYORA_ADMIN_KEY`.
+      description: The value of `CHABI_ADMIN_KEY`.
   parameters:
     TenantID:
       name: tenant_id
@@ -1524,14 +1524,14 @@ components:
         access_token: { type: string, description: RS256 JWT. Verify it with the JWKS. }
         token_type: { type: string, enum: [Bearer] }
         expires_in: { type: integer, description: Access token lifetime in seconds., example: 900 }
-        refresh_token: { type: string, description: Opaque and single use., example: kyr_... }
+        refresh_token: { type: string, description: Opaque and single use., example: chr_... }
         refresh_expires_in: { type: integer, description: Seconds until the session expires if unused. }
         session_id: { type: string, format: uuid }
     Authorization:
       type: object
       description: The authorization response of the authorization code flow.
       properties:
-        code: { type: string, description: Single use; valid for `expires_in` seconds., example: kyc_... }
+        code: { type: string, description: Single use; valid for `expires_in` seconds., example: chc_... }
         state: { type: string, description: "The `state` of the request, unchanged." }
         redirect_uri: { type: string, format: uri, description: The registered redirect URI the code is bound to. }
         redirect_to:
@@ -1539,12 +1539,12 @@ components:
           format: uri
           description: "`redirect_uri` with `code`, `state` and `iss` appended."
         expires_in: { type: integer, example: 60 }
-        iss: { type: string, format: uri, description: Keyora's issuer (RFC 9207). }
+        iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
     AccessTokenClaims:
       type: object
       description: Payload of the access token JWT (documentation only; not an API response).
       properties:
-        iss: { type: string, description: KEYORA_ISSUER. Verify it. }
+        iss: { type: string, description: CHABI_ISSUER. Verify it. }
         sub: { type: string, description: User ID (or client_id for client-credentials tokens). }
         aud: { type: string, description: client_id of the application that signed the user in. Verify it. }
         exp: { type: integer }
@@ -1605,7 +1605,7 @@ components:
           items: { type: string, format: uri }
         allowed_origins:
           type: array
-          description: Browser origins allowed to call Keyora for this application, e.g. `https://app.example.com`.
+          description: Browser origins allowed to call Chabi for this application, e.g. `https://app.example.com`.
           items: { type: string }
         access_token_ttl_seconds: { type: integer, minimum: 60, maximum: 86400 }
         refresh_token_ttl_seconds: { type: integer, maximum: 31536000 }
@@ -1632,7 +1632,7 @@ components:
             client_secret:
               type: string
               description: Shown once. Absent for public applications.
-              example: kys_...
+              example: chs_...
     User:
       type: object
       properties:

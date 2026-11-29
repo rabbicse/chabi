@@ -7,7 +7,7 @@ import (
 
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
 // codeInvalidQuery marks a document the engine refused to execute: a syntax
@@ -17,7 +17,7 @@ const codeInvalidQuery = "invalid_query"
 
 var errInternal = domain.E(domain.KindInternal, "internal_error", "an internal error occurred")
 
-// present rewrites one error of the engine into Keyora's error shape:
+// present rewrites one error of the engine into Chabi's error shape:
 // extensions.code, extensions.request_id and, when there are any,
 // extensions.details.
 //

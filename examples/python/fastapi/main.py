@@ -1,11 +1,11 @@
-"""A notes API protected by Keyora, written with FastAPI.
+"""A notes API protected by Chabi, written with FastAPI.
 
 The application plays two roles:
 
   - Backend for a frontend: /register, /login, /refresh and /logout forward
-    to Keyora with the application's client secret attached.
+    to Chabi with the application's client secret attached.
   - Resource server: /me, /notes and /reports verify the access token
-    locally against Keyora's JWKS and check permissions and roles.
+    locally against Chabi's JWKS and check permissions and roles.
 """
 import logging
 import os
@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import keyora
+import chabi
 from auth import ApiError, Claims, CurrentClaims, bearer_token, require_permission, require_role
 
 log = logging.getLogger("uvicorn.error")
@@ -27,12 +27,12 @@ log = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    log.info("notes API using Keyora at %s", keyora.KEYORA_URL)
+    log.info("notes API using Chabi at %s", chabi.CHABI_URL)
     yield
-    await keyora.http.aclose()
+    await chabi.http.aclose()
 
 
-app = FastAPI(title="Keyora notes example", lifespan=lifespan)
+app = FastAPI(title="Chabi notes example", lifespan=lifespan)
 
 
 # --- Errors: always {"error": {"code", "message"}} ---------------------------
@@ -62,9 +62,9 @@ async def on_http_error(_: Request, exc: StarletteHTTPException):
     return error_response(exc.status_code, codes.get(exc.status_code, "http_error"), str(exc.detail))
 
 
-@app.exception_handler(keyora.KeyoraUnavailable)
-async def on_keyora_unavailable(_: Request, exc: keyora.KeyoraUnavailable):
-    log.error("keyora call failed: %s", exc)
+@app.exception_handler(chabi.ChabiUnavailable)
+async def on_chabi_unavailable(_: Request, exc: chabi.ChabiUnavailable):
+    log.error("chabi call failed: %s", exc)
     return error_response(502, "identity_unavailable", "the identity service is unavailable")
 
 
@@ -73,8 +73,8 @@ async def on_unexpected_error(_: Request, exc: Exception):
     return error_response(500, "internal_error", "internal server error")
 
 
-# --- Forwarded to Keyora ------------------------------------------------------
-# The models only describe the shape. Keyora applies the real rules (password
+# --- Forwarded to Chabi ------------------------------------------------------
+# The models only describe the shape. Chabi applies the real rules (password
 # length, email format, ...) and its error codes are passed through unchanged.
 
 class RegisterRequest(BaseModel):
@@ -93,8 +93,8 @@ class RefreshTokenRequest(BaseModel):
 
 
 async def forward(path: str, body: BaseModel) -> Response:
-    """Relay a request to Keyora and unwrap its `{data|error, meta}` envelope."""
-    status, envelope = await keyora.post(path, body.model_dump(exclude_none=True))
+    """Relay a request to Chabi and unwrap its `{data|error, meta}` envelope."""
+    status, envelope = await chabi.post(path, body.model_dump(exclude_none=True))
     if status >= 400:
         return JSONResponse({"error": envelope.get("error")}, status_code=status)
     if envelope.get("data") is None:
@@ -128,7 +128,7 @@ class NoteIn(BaseModel):
     text: str = Field(min_length=1)
 
 
-notes = [{"text": "Welcome to Keyora", "author": "system"}]
+notes = [{"text": "Welcome to Chabi", "author": "system"}]
 notes_lock = threading.Lock()
 
 
@@ -147,7 +147,7 @@ def me(claims: CurrentClaims) -> Claims:
 # role changes immediately.
 @app.get("/me/live")
 async def me_live(token: Annotated[str, Depends(bearer_token)]) -> Claims:
-    state = await keyora.introspect(token)
+    state = await chabi.introspect(token)
     if not state.get("active"):
         raise ApiError(401, "invalid_token", "the access token is no longer active")
     return Claims.model_validate(state)

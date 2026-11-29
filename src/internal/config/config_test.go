@@ -13,7 +13,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTPAddr != ":8080" || c.DBDriver != "sqlite" || c.DBDSN != "file:./data/keyora.db" ||
+	if c.HTTPAddr != ":8080" || c.DBDriver != "sqlite" || c.DBDSN != "file:./data/chabi.db" ||
 		c.AccessTokenTTL != 15*time.Minute || c.PBKDF2Iterations != 600_000 || !c.AutoMigrate || c.AdminKey != "" {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
@@ -26,11 +26,11 @@ func TestDefaults(t *testing.T) {
 
 func TestOverrides(t *testing.T) {
 	c, err := load(env(map[string]string{
-		"KEYORA_ISSUER": "https://id.example.com/", "KEYORA_DB_DRIVER": "postgres", "KEYORA_DB_DSN": "postgres://x",
-		"KEYORA_ACCESS_TOKEN_TTL": "5m", "KEYORA_CORS_ALLOWED_ORIGINS": " https://a.test , https://b.test,",
-		"KEYORA_TRUST_PROXY_HEADERS": "true", "KEYORA_ADMIN_KEY": strings.Repeat("k", 32),
-		"KEYORA_GRAPHQL_ENABLED": "false", "KEYORA_GRAPHQL_INTROSPECTION": "false",
-		"KEYORA_GRPC_ADDR": ":9090", "KEYORA_GRPC_REFLECTION": "false",
+		"CHABI_ISSUER": "https://id.example.com/", "CHABI_DB_DRIVER": "postgres", "CHABI_DB_DSN": "postgres://x",
+		"CHABI_ACCESS_TOKEN_TTL": "5m", "CHABI_CORS_ALLOWED_ORIGINS": " https://a.test , https://b.test,",
+		"CHABI_TRUST_PROXY_HEADERS": "true", "CHABI_ADMIN_KEY": strings.Repeat("k", 32),
+		"CHABI_GRAPHQL_ENABLED": "false", "CHABI_GRAPHQL_INTROSPECTION": "false",
+		"CHABI_GRPC_ADDR": ":9090", "CHABI_GRPC_REFLECTION": "false",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -45,19 +45,19 @@ func TestOverrides(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]map[string]string{
-		"KEYORA_ADMIN_KEY":           {"KEYORA_ADMIN_KEY": "short"},
-		"KEYORA_KEYS_ENCRYPTION_KEY": {"KEYORA_KEYS_ENCRYPTION_KEY": "short"},
-		"KEYORA_ISSUER":              {"KEYORA_ISSUER": "id.example.com"},
-		"KEYORA_DB_DRIVER":           {"KEYORA_DB_DRIVER": "oracle"},
-		"KEYORA_DB_DSN":              {"KEYORA_DB_DRIVER": "postgres"},
-		"KEYORA_PBKDF2_ITERATIONS":   {"KEYORA_PBKDF2_ITERATIONS": "1000"},
-		"KEYORA_PASSWORD_MIN_LENGTH": {"KEYORA_PASSWORD_MIN_LENGTH": "4"},
-		"KEYORA_RSA_BITS":            {"KEYORA_RSA_BITS": "1024"},
-		"KEYORA_ACCESS_TOKEN_TTL":    {"KEYORA_ACCESS_TOKEN_TTL": "soon"},
-		"KEYORA_REFRESH_TOKEN_TTL":   {"KEYORA_REFRESH_TOKEN_TTL": "1m"},
-		"KEYORA_SMTP_HOST":           {"KEYORA_MAILER": "smtp"},
-		"KEYORA_AUTO_MIGRATE":        {"KEYORA_AUTO_MIGRATE": "maybe"},
-		"{token}":                    {"KEYORA_PASSWORD_RESET_URL": "https://app.test/reset"},
+		"CHABI_ADMIN_KEY":           {"CHABI_ADMIN_KEY": "short"},
+		"CHABI_KEYS_ENCRYPTION_KEY": {"CHABI_KEYS_ENCRYPTION_KEY": "short"},
+		"CHABI_ISSUER":              {"CHABI_ISSUER": "id.example.com"},
+		"CHABI_DB_DRIVER":           {"CHABI_DB_DRIVER": "oracle"},
+		"CHABI_DB_DSN":              {"CHABI_DB_DRIVER": "postgres"},
+		"CHABI_PBKDF2_ITERATIONS":   {"CHABI_PBKDF2_ITERATIONS": "1000"},
+		"CHABI_PASSWORD_MIN_LENGTH": {"CHABI_PASSWORD_MIN_LENGTH": "4"},
+		"CHABI_RSA_BITS":            {"CHABI_RSA_BITS": "1024"},
+		"CHABI_ACCESS_TOKEN_TTL":    {"CHABI_ACCESS_TOKEN_TTL": "soon"},
+		"CHABI_REFRESH_TOKEN_TTL":   {"CHABI_REFRESH_TOKEN_TTL": "1m"},
+		"CHABI_SMTP_HOST":           {"CHABI_MAILER": "smtp"},
+		"CHABI_AUTO_MIGRATE":        {"CHABI_AUTO_MIGRATE": "maybe"},
+		"{token}":                   {"CHABI_PASSWORD_RESET_URL": "https://app.test/reset"},
 	}
 	for want, vars := range cases {
 		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), want) {
@@ -65,8 +65,81 @@ func TestValidation(t *testing.T) {
 		}
 	}
 	// Every problem is reported at once, not one per restart.
-	_, err := load(env(map[string]string{"KEYORA_ADMIN_KEY": "short", "KEYORA_RSA_BITS": "512"}))
+	_, err := load(env(map[string]string{"CHABI_ADMIN_KEY": "short", "CHABI_RSA_BITS": "512"}))
 	if err == nil || strings.Count(err.Error(), "\n") < 1 {
 		t.Fatalf("expected multiple errors, got %v", err)
+	}
+}
+
+// Settings named before the rename to Chabi keep working, and are reported.
+func TestLegacyKeyoraVariables(t *testing.T) {
+	c, err := load(env(map[string]string{
+		"KEYORA_ISSUER":           "https://old.example.com",
+		"KEYORA_ACCESS_TOKEN_TTL": "5m",
+		"KEYORA_ADMIN_KEY":        strings.Repeat("a", 32),
+		"CHABI_ADMIN_KEY":         strings.Repeat("b", 32),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Issuer != "https://old.example.com" || c.AccessTokenTTL != 5*time.Minute {
+		t.Fatalf("KEYORA_ variables were not read: %+v", c)
+	}
+	if c.AdminKey != strings.Repeat("b", 32) {
+		t.Fatal("a CHABI_ variable must win over its KEYORA_ name")
+	}
+	got := strings.Join(c.LegacyEnv, ",")
+	if got != "KEYORA_ISSUER,KEYORA_ACCESS_TOKEN_TTL" {
+		t.Fatalf("LegacyEnv = %q", got)
+	}
+
+	// An invalid legacy value is reported under the name the operator used.
+	_, err = load(env(map[string]string{"KEYORA_RSA_BITS": "many"}))
+	if err == nil || !strings.Contains(err.Error(), "KEYORA_RSA_BITS must be an integer") {
+		t.Fatalf("want an error naming KEYORA_RSA_BITS, got %v", err)
+	}
+
+	c, err = load(env(nil))
+	if err != nil || len(c.LegacyEnv) != 0 {
+		t.Fatalf("no legacy variables expected: %v %v", c.LegacyEnv, err)
+	}
+}
+
+// An existing keyora.db is used rather than silently starting an empty
+// chabi.db next to it.
+func TestLegacySQLiteFile(t *testing.T) {
+	exists := map[string]bool{}
+	orig := fileExists
+	fileExists = func(p string) bool { return exists[p] }
+	t.Cleanup(func() { fileExists = orig })
+
+	c, err := load(env(nil))
+	if err != nil || c.DBDSN != "file:./data/chabi.db" || c.LegacyDBFile != "" {
+		t.Fatalf("fresh install: %q %q %v", c.DBDSN, c.LegacyDBFile, err)
+	}
+
+	exists["data/keyora.db"] = true
+	c, err = load(env(nil))
+	if err != nil || c.DBDSN != "file:data/keyora.db" || c.LegacyDBFile != "data/keyora.db" {
+		t.Fatalf("upgrade with the default DSN: %q %q %v", c.DBDSN, c.LegacyDBFile, err)
+	}
+
+	exists["/data/keyora.db"] = true
+	c, err = load(env(map[string]string{"CHABI_DB_DSN": "file:/data/chabi.db?_pragma=busy_timeout(5000)"}))
+	if err != nil || c.DBDSN != "file:/data/keyora.db?_pragma=busy_timeout(5000)" {
+		t.Fatalf("upgrade of the container image: %q %v", c.DBDSN, err)
+	}
+
+	// Once chabi.db exists it is always used.
+	exists["/data/chabi.db"] = true
+	c, err = load(env(map[string]string{"CHABI_DB_DSN": "file:/data/chabi.db"}))
+	if err != nil || c.DBDSN != "file:/data/chabi.db" || c.LegacyDBFile != "" {
+		t.Fatalf("after renaming: %q %q %v", c.DBDSN, c.LegacyDBFile, err)
+	}
+
+	// Other file names and drivers are left alone.
+	c, _ = load(env(map[string]string{"CHABI_DB_DSN": "file:/data/other.db"}))
+	if c.DBDSN != "file:/data/other.db" {
+		t.Fatalf("other file: %q", c.DBDSN)
 	}
 }

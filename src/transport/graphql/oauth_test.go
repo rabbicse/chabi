@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 const (
@@ -65,7 +65,7 @@ func TestAuthorizationCodeFlowWithPKCE(t *testing.T) {
 
 	az := h.ok(h.gql("", authorizeMutation, M{"in": authorizeInput(clientID)}))
 	code := az.str("authorize.code")
-	if !strings.HasPrefix(code, "kyc_") || az.str("authorize.state") != "xyz-state" || az.str("authorize.iss") != "https://id.test" ||
+	if !strings.HasPrefix(code, "chc_") || az.str("authorize.state") != "xyz-state" || az.str("authorize.iss") != "https://id.test" ||
 		az.str("authorize.redirectUri") != redirectURI || az.num("authorize.expiresIn") != 60 {
 		t.Fatalf("authorization: %s", az.Raw)
 	}
@@ -129,7 +129,7 @@ func TestPKCEVerifierIsEnforced(t *testing.T) {
 	bad("different redirect URI", func(in M) { in["redirectUri"] = redirectURI + "/other" })
 	bad("missing redirect URI", func(in M) { delete(in, "redirectUri") })
 
-	for _, code := range []string{"", "kyc_never-issued", strings.Repeat("x", 5000)} {
+	for _, code := range []string{"", "chc_never-issued", strings.Repeat("x", 5000)} {
 		h.fails(h.gql("", tokenMutation, M{"in": exchange(clientID, code)}), "invalid_grant")
 	}
 }
@@ -181,7 +181,7 @@ func TestAuthorizeRequestIsValidatedByTheService(t *testing.T) {
 		mod(in)
 		return h.fails(h.gql("", authorizeMutation, M{"in": in}, headers...), want)
 	}
-	try("invalid_client", func(in M) { in["clientId"] = "kyc_unknown" })
+	try("invalid_client", func(in M) { in["clientId"] = "chc_unknown" })
 	try("invalid_redirect_uri", func(in M) { in["redirectUri"] = "https://evil.example/callback" })
 	try("unsupported_response_type", func(in M) { in["responseType"] = "token" })
 	try("invalid_request", func(in M) { in["codeChallengeMethod"] = "plain" })

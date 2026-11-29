@@ -5,9 +5,9 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // This file turns domain values into API messages. Messages are built field
@@ -41,15 +41,15 @@ func each[T, M any](in []T, convert func(T) M) []M {
 	return out
 }
 
-func tenantMsg(t *domain.Tenant) *keyorapb.Tenant {
-	return &keyorapb.Tenant{
+func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
+	return &chabipb.Tenant{
 		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status,
 		CreatedAt: timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt),
 	}
 }
 
-func applicationMsg(a *domain.Application) *keyorapb.Application {
-	return &keyorapb.Application{
+func applicationMsg(a *domain.Application) *chabipb.Application {
+	return &chabipb.Application{
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
@@ -57,8 +57,8 @@ func applicationMsg(a *domain.Application) *keyorapb.Application {
 	}
 }
 
-func userMsg(u *domain.User) *keyorapb.User {
-	return &keyorapb.User{
+func userMsg(u *domain.User) *chabipb.User {
+	return &chabipb.User{
 		Id: u.ID, TenantId: u.TenantID, Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified,
 		LockedUntil:   optionalTimestamp(u.LockedUntil), LastLoginAt: optionalTimestamp(u.LastLoginAt),
@@ -66,22 +66,22 @@ func userMsg(u *domain.User) *keyorapb.User {
 	}
 }
 
-func permissionMsg(p *domain.Permission) *keyorapb.Permission {
-	return &keyorapb.Permission{
+func permissionMsg(p *domain.Permission) *chabipb.Permission {
+	return &chabipb.Permission{
 		Id: p.ID, TenantId: p.TenantID, Name: p.Name, Description: p.Description,
 		CreatedAt: timestamp(p.CreatedAt),
 	}
 }
 
-func roleMsg(r *domain.Role) *keyorapb.Role {
-	return &keyorapb.Role{
+func roleMsg(r *domain.Role) *chabipb.Role {
+	return &chabipb.Role{
 		Id: r.ID, TenantId: r.TenantID, Name: r.Name, Description: r.Description, Permissions: r.Permissions,
 		CreatedAt: timestamp(r.CreatedAt), UpdatedAt: timestamp(r.UpdatedAt),
 	}
 }
 
-func sessionMsg(s *domain.Session) *keyorapb.Session {
-	return &keyorapb.Session{
+func sessionMsg(s *domain.Session) *chabipb.Session {
+	return &chabipb.Session{
 		Id: s.ID, TenantId: s.TenantID, UserId: s.UserID, ApplicationId: s.ApplicationID,
 		Ip: s.IP, UserAgent: s.UserAgent,
 		CreatedAt: timestamp(s.CreatedAt), LastUsedAt: timestamp(s.LastUsedAt),
@@ -89,16 +89,16 @@ func sessionMsg(s *domain.Session) *keyorapb.Session {
 	}
 }
 
-func auditEventMsg(e *domain.AuditEvent) *keyorapb.AuditEvent {
-	return &keyorapb.AuditEvent{
+func auditEventMsg(e *domain.AuditEvent) *chabipb.AuditEvent {
+	return &chabipb.AuditEvent{
 		Id: e.ID, TenantId: e.TenantID, Type: e.Type, ActorType: e.ActorType, ActorId: e.ActorID,
 		TargetId: e.TargetID, Ip: e.IP, UserAgent: e.UserAgent, RequestId: e.RequestID,
 		Metadata: e.Metadata, CreatedAt: timestamp(e.CreatedAt),
 	}
 }
 
-func tokensMsg(t *service.Tokens) *keyorapb.Tokens {
-	return &keyorapb.Tokens{
+func tokensMsg(t *service.Tokens) *chabipb.Tokens {
+	return &chabipb.Tokens{
 		AccessToken: t.AccessToken, TokenType: t.TokenType, ExpiresIn: t.ExpiresIn,
 		RefreshToken: t.RefreshToken, RefreshExpiresIn: t.RefreshExpiresIn,
 		SessionId: t.SessionID, IdToken: t.IDToken,

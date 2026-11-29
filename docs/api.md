@@ -1,7 +1,7 @@
 # API conventions
 
 The complete reference is the OpenAPI description: [`api/openapi.yaml`](../src/api/openapi.yaml),
-also served by a running Keyora at `/api/v1/openapi.yaml`. Load it into Swagger UI,
+also served by a running Chabi at `/api/v1/openapi.yaml`. Load it into Swagger UI,
 Redoc, Postman or a client generator. A test keeps it in step with the server's
 routes, in both directions.
 
@@ -14,7 +14,7 @@ endpoints, new optional request fields, new response fields, new error codes. Cl
 should ignore response fields they do not know. Anything that would break a client
 goes to `/api/v2`.
 
-Until Keyora reaches 1.0 this is a goal, not yet a guarantee; breaking changes are
+Until Chabi reaches 1.0 this is a goal, not yet a guarantee; breaking changes are
 called out in the [changelog](../CHANGELOG.md).
 
 Operational and discovery endpoints (`/livez`, `/readyz`, `/healthz`, `/metrics`,
@@ -118,7 +118,7 @@ authorization endpoint serves HTML or redirects.
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
-| `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `KEYORA_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
+| `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
 | `name_taken` | 409 | An application, role or permission with this name exists in the tenant |
 | `account_locked` | 423 | Too many failed sign-ins |
@@ -141,9 +141,9 @@ Filters are query parameters and are specific to each list:
 ## Request correlation
 
 Every response has an `X-Request-ID` header, repeated as `meta.request_id` and in
-Keyora's access log. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `-`; up
-to 64 characters) and Keyora uses it, so one ID follows a request across your services
-and Keyora. Anything else is replaced with a generated ID.
+Chabi's access log. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `-`; up
+to 64 characters) and Chabi uses it, so one ID follows a request across your services
+and Chabi. Anything else is replaced with a generated ID.
 
 ## Idempotency
 
@@ -160,10 +160,10 @@ There is no `Idempotency-Key` header support.
 ## Rate limits and CORS
 
 `/api/v1/auth/*` and `/api/v1/oauth/*` are limited per client IP; a `429` carries
-`Retry-After`. Other endpoints are not limited by Keyora.
+`Retry-After`. Other endpoints are not limited by Chabi.
 
 Cross-origin browser requests are allowed from origins listed in
-`KEYORA_CORS_ALLOWED_ORIGINS` and from every active application's `allowed_origins`.
+`CHABI_CORS_ALLOWED_ORIGINS` and from every active application's `allowed_origins`.
 Credentials mode is never enabled — tokens travel in the `Authorization` header, not
-in cookies — which is also why the API needs no CSRF tokens. Keyora sets no cookies
+in cookies — which is also why the API needs no CSRF tokens. Chabi sets no cookies
 and serves no HTML.

@@ -3,9 +3,9 @@ package memory_test
 import (
 	"testing"
 
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/store/storetest"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/store/storetest"
 )
 
 func TestConformance(t *testing.T) {

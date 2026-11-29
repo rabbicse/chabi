@@ -1,6 +1,6 @@
 # GraphQL API
 
-Keyora serves the operations of the versioned REST API (`/api/v1`) as GraphQL too.
+Chabi serves the operations of the versioned REST API (`/api/v1`) as GraphQL too.
 Both run on the same service, identify callers the same way and report the same error
 codes; pick whichever fits your client.
 
@@ -25,7 +25,7 @@ Content-Type: application/json
 - `operationName` and `variables` are optional.
 - One request carries one document. A JSON array of requests is refused.
 - There are no subscriptions and no file uploads.
-- Keyora serves no pages, so there is no query editor at this address. Point a GraphQL
+- Chabi serves no pages, so there is no query editor at this address. Point a GraphQL
   client at the endpoint instead.
 
 The response is `application/json` with the usual `data` and `errors` members.
@@ -34,8 +34,8 @@ The response is `application/json` with the usual `data` and `errors` members.
 
 | Variable | Default | Description |
 |---|---|---|
-| `KEYORA_GRAPHQL_ENABLED` | `true` | Serve `POST /graphql` on the HTTP listener. `false` removes the route. |
-| `KEYORA_GRAPHQL_INTROSPECTION` | `true` | Answer schema introspection (`__schema`, `__type`). |
+| `CHABI_GRAPHQL_ENABLED` | `true` | Serve `POST /graphql` on the HTTP listener. `false` removes the route. |
+| `CHABI_GRAPHQL_INTROSPECTION` | `true` | Answer schema introspection (`__schema`, `__type`). |
 
 With introspection off, `__schema` and `__type` are left out of the result (a query for
 nothing else returns `{"data":{}}`), and error messages no longer suggest field or
@@ -147,7 +147,7 @@ GraphQL:
 | Code | Meaning |
 |---|---|
 | `invalid_query` | The document was refused before execution: a syntax error, an unknown field or argument, a value of the wrong type, or one of the limits below. `message` says which. The response has no `data`. |
-| `internal_error` | Something failed inside Keyora. The message is always `an internal error occurred`; the cause is in the server log under the same request ID. |
+| `internal_error` | Something failed inside Chabi. The message is always `an internal error occurred`; the cause is in the server log under the same request ID. |
 
 A document that is refused looks like this:
 
@@ -182,7 +182,7 @@ queries.
 ### Rate limiting
 
 The fields that take credentials are rate limited per client address, with the budget
-set by `KEYORA_RATE_LIMIT_PER_MINUTE` and `KEYORA_RATE_LIMIT_BURST`: `register`,
+set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `login`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`,
 `confirmEmail`, `forgotPassword`, `resetPassword`, `authorize`, `token` and `userinfo`.
 
@@ -206,14 +206,14 @@ The account lockout after repeated wrong passwords applies as well, as it does f
 
 ## Examples
 
-The examples assume Keyora on `localhost:8080` and `KEYORA_ADMIN_KEY` in the
+The examples assume Chabi on `localhost:8080` and `CHABI_ADMIN_KEY` in the
 environment. Responses are formatted for reading and long tokens are cut with `...`.
 
 ### Create a tenant and an application
 
 ```sh
 curl -s localhost:8080/graphql \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"query": "mutation { createTenant(slug: \"acme\", name: \"Acme\") { id slug name status createdAt } }"}'
 ```
 
@@ -236,7 +236,7 @@ Put the tenant ID in `TENANT_ID`, then register a server-side application. Value
 
 ```sh
 curl -s localhost:8080/graphql \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"query": "mutation($t: ID!, $in: ApplicationInput!) { createApplication(tenantId: $t, input: $in) { application { id clientId type status } clientSecret } }",
        "variables": {"t": "'$TENANT_ID'", "in": {"name": "backend"}}}'
 ```
@@ -251,14 +251,14 @@ curl -s localhost:8080/graphql \
         "type": "confidential",
         "status": "active"
       },
-      "clientSecret": "kys_6y4asKSazRSpg4abkTXnxVpGiTFdKCw7rRe-0OUlxks"
+      "clientSecret": "chs_6y4asKSazRSpg4abkTXnxVpGiTFdKCw7rRe-0OUlxks"
     }
   }
 }
 ```
 
 `clientSecret` is returned here and by `rotateApplicationSecret`, and nowhere else.
-Keyora stores only a hash of it. Put the two values in `CLIENT_ID` and `CLIENT_SECRET`.
+Chabi stores only a hash of it. Put the two values in `CLIENT_ID` and `CLIENT_SECRET`.
 
 ### Register and sign in
 
@@ -294,7 +294,7 @@ curl -s localhost:8080/graphql -u "$CLIENT_ID:$CLIENT_SECRET" -H "Content-Type: 
         "accessToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6...",
         "tokenType": "Bearer",
         "expiresIn": 900,
-        "refreshToken": "kyr_1g57LV7o87D3knGU...",
+        "refreshToken": "chr_1g57LV7o87D3knGU...",
         "refreshExpiresIn": 2592000,
         "sessionId": "5b460ac4-72cf-452f-a2a7-97f62f275ed1"
       },
@@ -380,7 +380,7 @@ redirect URI it uses:
 
 ```sh
 curl -s localhost:8080/graphql \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"query": "mutation($t: ID!, $in: ApplicationInput!) { createApplication(tenantId: $t, input: $in) { application { clientId type redirectUris allowedOrigins } clientSecret } }",
        "variables": {"t": "'$TENANT_ID'", "in": {"name": "web-app", "type": "public",
          "redirectUris": ["https://app.example.com/callback"], "allowedOrigins": ["https://app.example.com"]}}}'
@@ -426,10 +426,10 @@ curl -s localhost:8080/graphql -H "Content-Type: application/json" \
 {
   "data": {
     "authorize": {
-      "code": "kyc_SCAWrWA8LJKxL9HoI2NUuPL60-gHz77j0hbgTqZDMFA",
+      "code": "chc_SCAWrWA8LJKxL9HoI2NUuPL60-gHz77j0hbgTqZDMFA",
       "state": "af0ifjsldkj",
       "redirectUri": "https://app.example.com/callback",
-      "redirectTo": "https://app.example.com/callback?code=kyc_SCAWrWA8LJKxL9HoI2NUuPL60-gHz77j0hbgTqZDMFA&iss=http%3A%2F%2Flocalhost%3A8080&state=af0ifjsldkj",
+      "redirectTo": "https://app.example.com/callback?code=chc_SCAWrWA8LJKxL9HoI2NUuPL60-gHz77j0hbgTqZDMFA&iss=http%3A%2F%2Flocalhost%3A8080&state=af0ifjsldkj",
       "expiresIn": 60,
       "iss": "http://localhost:8080"
     }
@@ -454,7 +454,7 @@ curl -s localhost:8080/graphql -H "Content-Type: application/json" \
       "accessToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6...",
       "tokenType": "Bearer",
       "expiresIn": 900,
-      "refreshToken": "kyr_xJDxGrhlzJd2aztC...",
+      "refreshToken": "chr_xJDxGrhlzJd2aztC...",
       "idToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6...",
       "scope": "openid profile"
     }
@@ -488,7 +488,7 @@ again fails, and revokes the tokens issued from the code:
 
 ```sh
 curl -s localhost:8080/graphql \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"query": "query($t: ID!) { users(tenantId: $t, limit: 10) { items { id email status emailVerified } total limit offset } }",
        "variables": {"t": "'$TENANT_ID'"}}'
 ```

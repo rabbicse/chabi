@@ -1,6 +1,6 @@
 import { Notice } from "@/components/Notice";
 import { requireViewer, sessionEnded } from "@/lib/auth";
-import { keyora, KeyoraError } from "@/lib/keyora";
+import { chabi, ChabiError } from "@/lib/chabi";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -9,18 +9,18 @@ const fmt = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: "
 export default async function Sessions({ searchParams }: Props) {
   const params = await searchParams;
   const { session } = await requireViewer("/sessions");
-  const list = await keyora.sessions(session.accessToken).catch((e: unknown) => (e instanceof KeyoraError && e.status === 401 ? "ended" : null));
+  const list = await chabi.sessions(session.accessToken).catch((e: unknown) => (e instanceof ChabiError && e.status === 401 ? "ended" : null));
   if (list === "ended") sessionEnded();
   return (
     <section className="card">
       <h1>Where you are signed in</h1>
       <Notice params={params} />
       <p className="muted">
-        Each sign-in is a Keyora session with its own refresh token. Signing one out revokes it at once: its refresh token
+        Each sign-in is a Chabi session with its own refresh token. Signing one out revokes it at once: its refresh token
         stops working, and its current access token expires within minutes.
       </p>
       {list === null ? (
-        <p className="alert alert-error">Could not load sessions from Keyora.</p>
+        <p className="alert alert-error">Could not load sessions from Chabi.</p>
       ) : (
         <table className="table">
           <thead>

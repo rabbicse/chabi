@@ -20,15 +20,15 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/rabbicse/keyora/src/internal/access"
-	"github.com/rabbicse/keyora/src/internal/config"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/server"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	grpcapi "github.com/rabbicse/keyora/src/transport/grpc"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/config"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 const (
@@ -50,15 +50,15 @@ type harness struct {
 	logs *logBuffer
 	conn *grpc.ClientConn
 
-	auth     keyorapb.AuthServiceClient
-	oauth    keyorapb.OAuthServiceClient
-	account  keyorapb.AccountServiceClient
-	tenants  keyorapb.TenantServiceClient
-	apps     keyorapb.ApplicationServiceClient
-	users    keyorapb.UserServiceClient
-	roles    keyorapb.RoleServiceClient
-	sessions keyorapb.SessionServiceClient
-	audit    keyorapb.AuditServiceClient
+	auth     chabipb.AuthServiceClient
+	oauth    chabipb.OAuthServiceClient
+	account  chabipb.AccountServiceClient
+	tenants  chabipb.TenantServiceClient
+	apps     chabipb.ApplicationServiceClient
+	users    chabipb.UserServiceClient
+	roles    chabipb.RoleServiceClient
+	sessions chabipb.SessionServiceClient
+	audit    chabipb.AuditServiceClient
 }
 
 // deps wires a service on the in-memory store the way server.Run does.
@@ -84,7 +84,7 @@ func newHarness(t *testing.T, mod func(*setup)) *harness {
 	lis := bufconn.Listen(1 << 20)
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
-	return connect(t, env, logs, "passthrough:///keyora",
+	return connect(t, env, logs, "passthrough:///chabi",
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }))
 }
 
@@ -98,11 +98,11 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 	t.Cleanup(func() { conn.Close() })
 	return &harness{
 		t: t, env: env, logs: logs, conn: conn,
-		auth: keyorapb.NewAuthServiceClient(conn), oauth: keyorapb.NewOAuthServiceClient(conn),
-		account: keyorapb.NewAccountServiceClient(conn), tenants: keyorapb.NewTenantServiceClient(conn),
-		apps: keyorapb.NewApplicationServiceClient(conn), users: keyorapb.NewUserServiceClient(conn),
-		roles: keyorapb.NewRoleServiceClient(conn), sessions: keyorapb.NewSessionServiceClient(conn),
-		audit: keyorapb.NewAuditServiceClient(conn),
+		auth: chabipb.NewAuthServiceClient(conn), oauth: chabipb.NewOAuthServiceClient(conn),
+		account: chabipb.NewAccountServiceClient(conn), tenants: chabipb.NewTenantServiceClient(conn),
+		apps: chabipb.NewApplicationServiceClient(conn), users: chabipb.NewUserServiceClient(conn),
+		roles: chabipb.NewRoleServiceClient(conn), sessions: chabipb.NewSessionServiceClient(conn),
+		audit: chabipb.NewAuditServiceClient(conn),
 	}
 }
 
@@ -132,36 +132,36 @@ func (h *harness) basic(c client) context.Context { return h.ctx("authorization"
 // tenant creates a tenant with one confidential application.
 func (h *harness) tenant(slug string) (tenantID string, c client) {
 	h.t.Helper()
-	tn := must(h.tenants.CreateTenant(h.root(), &keyorapb.CreateTenantRequest{Slug: slug, Name: slug}))(h.t)
+	tn := must(h.tenants.CreateTenant(h.root(), &chabipb.CreateTenantRequest{Slug: slug, Name: slug}))(h.t)
 	tenantID = tn.GetTenant().GetId()
-	app := must(h.apps.CreateApplication(h.root(), &keyorapb.CreateApplicationRequest{TenantId: tenantID, Name: "web"}))(h.t)
+	app := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tenantID, Name: "web"}))(h.t)
 	return tenantID, client{app.GetApplication().GetClientId(), app.GetClientSecret()}
 }
 
 // user registers and signs in, returning the user's ID and tokens.
-func (h *harness) user(c client, email string) (userID string, tokens *keyorapb.Tokens) {
+func (h *harness) user(c client, email string) (userID string, tokens *chabipb.Tokens) {
 	h.t.Helper()
-	reg := must(h.auth.Register(h.basic(c), &keyorapb.RegisterRequest{Email: email, Password: password, Name: "Ada"}))(h.t)
-	login := must(h.auth.Login(h.basic(c), &keyorapb.LoginRequest{Email: email, Password: password}))(h.t)
+	reg := must(h.auth.Register(h.basic(c), &chabipb.RegisterRequest{Email: email, Password: password, Name: "Ada"}))(h.t)
+	login := must(h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: email, Password: password}))(h.t)
 	return reg.GetUser().GetId(), login.GetTokens()
 }
 
 // adminRole returns the ID of the tenant's built-in administrator role.
 func (h *harness) adminRole(tenantID string) string {
 	h.t.Helper()
-	list := must(h.roles.ListRoles(h.root(), &keyorapb.ListRolesRequest{TenantId: tenantID}))(h.t)
+	list := must(h.roles.ListRoles(h.root(), &chabipb.ListRolesRequest{TenantId: tenantID}))(h.t)
 	for _, r := range list.GetRoles() {
-		if r.GetName() == "keyora-admin" {
+		if r.GetName() == "chabi-admin" {
 			return r.GetId()
 		}
 	}
-	h.t.Fatal("tenant has no keyora-admin role")
+	h.t.Fatal("tenant has no chabi-admin role")
 	return ""
 }
 
 func (h *harness) makeAdmin(tenantID, userID string) {
 	h.t.Helper()
-	must(h.users.AssignUserRole(h.root(), &keyorapb.AssignUserRoleRequest{TenantId: tenantID, UserId: userID, RoleId: h.adminRole(tenantID)}))(h.t)
+	must(h.users.AssignUserRole(h.root(), &chabipb.AssignUserRoleRequest{TenantId: tenantID, UserId: userID, RoleId: h.adminRole(tenantID)}))(h.t)
 }
 
 // must unwraps the result of a call that has to succeed:
@@ -187,7 +187,7 @@ func errorInfo(err error) *errdetails.ErrorInfo {
 	return nil
 }
 
-// expect checks the status code of err and the stable error code Keyora
+// expect checks the status code of err and the stable error code Chabi
 // attached to it, and returns the error's metadata.
 func expect(t testing.TB, err error, code codes.Code, reason string) map[string]string {
 	t.Helper()
@@ -198,8 +198,8 @@ func expect(t testing.TB, err error, code codes.Code, reason string) map[string]
 	if info == nil {
 		t.Fatalf("error has no ErrorInfo detail: %v", err)
 	}
-	if info.GetReason() != reason || info.GetDomain() != "keyora" {
-		t.Fatalf("got reason %q in domain %q, want %q in keyora (%v)", info.GetReason(), info.GetDomain(), reason, err)
+	if info.GetReason() != reason || info.GetDomain() != "chabi" {
+		t.Fatalf("got reason %q in domain %q, want %q in chabi (%v)", info.GetReason(), info.GetDomain(), reason, err)
 	}
 	return info.GetMetadata()
 }

@@ -12,11 +12,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	graphqlapi "github.com/rabbicse/keyora/src/transport/graphql"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
 const (
@@ -31,7 +31,7 @@ type setup struct {
 	Store   store.Store
 }
 
-// harness serves the real handler the way a Keyora binary does: mounted on
+// harness serves the real handler the way a Chabi binary does: mounted on
 // the REST API, behind its middleware.
 type harness struct {
 	t    *testing.T
@@ -51,7 +51,7 @@ func newHarness(t *testing.T, mod func(*setup)) *harness {
 	return h
 }
 
-// serve starts one more server on the harness's service, as a second Keyora
+// serve starts one more server on the harness's service, as a second Chabi
 // instance on the same database would be.
 func (h *harness) serve(mod func(*setup)) *httptest.Server {
 	h.t.Helper()
@@ -262,11 +262,11 @@ func (h *harness) adminRole(tenantID string) string {
 	h.t.Helper()
 	r := h.ok(h.gql(adminKey, `query($t: ID!) { roles(tenantId: $t) { items { id name } } }`, M{"t": tenantID}))
 	for i := range r.at("roles.items").([]any) {
-		if r.str("roles.items."+strconv.Itoa(i)+".name") == "keyora-admin" {
+		if r.str("roles.items."+strconv.Itoa(i)+".name") == "chabi-admin" {
 			return r.str("roles.items." + strconv.Itoa(i) + ".id")
 		}
 	}
-	h.t.Fatalf("tenant has no keyora-admin role: %s", r.Raw)
+	h.t.Fatalf("tenant has no chabi-admin role: %s", r.Raw)
 	return ""
 }
 

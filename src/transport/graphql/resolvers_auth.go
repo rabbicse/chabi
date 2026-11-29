@@ -3,7 +3,7 @@ package graphqlapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 // Authentication: the fields REST serves under /api/v1/auth/. Each one is

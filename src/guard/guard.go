@@ -1,12 +1,12 @@
-// Package guard protects a Go service with Keyora access tokens.
+// Package guard protects a Go service with Chabi access tokens.
 //
-// It verifies tokens locally against Keyora's published JWKS (no network
+// It verifies tokens locally against Chabi's published JWKS (no network
 // call per request) and offers net/http middleware plus role and permission
 // checks. It uses only the Go standard library.
 //
 //	g, err := guard.New(guard.Config{
 //		Issuer:   "https://id.example.com",
-//		Audience: os.Getenv("KEYORA_CLIENT_ID"),
+//		Audience: os.Getenv("CHABI_CLIENT_ID"),
 //	})
 //	mux.Handle("GET /orders", g.Middleware(guard.RequirePermission("orders:read")(ordersHandler)))
 package guard
@@ -23,29 +23,29 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 type Config struct {
-	// Issuer is Keyora's KEYORA_ISSUER value. Required.
+	// Issuer is Chabi's CHABI_ISSUER value. Required.
 	Issuer string
 	// Audience is the client_id of the application whose tokens this
 	// service accepts. Required: without it, a token issued to any other
-	// application of the same Keyora would be accepted.
+	// application of the same Chabi would be accepted.
 	Audience string
 	// JWKSURL defaults to Issuer + "/.well-known/jwks.json". Set it when the
-	// service reaches Keyora on an internal address that differs from the issuer.
+	// service reaches Chabi on an internal address that differs from the issuer.
 	JWKSURL string
 	// HTTPClient defaults to a client with a 5 second timeout.
 	HTTPClient *http.Client
 	// CacheTTL is how long keys are cached. Default 5 minutes.
 	CacheTTL time.Duration
-	// Leeway tolerates clock skew between this service and Keyora.
+	// Leeway tolerates clock skew between this service and Chabi.
 	Leeway time.Duration
 }
 
 // minRefetch bounds how often an unknown key ID may trigger a JWKS fetch, so
-// tokens with made-up key IDs cannot be used to hammer Keyora.
+// tokens with made-up key IDs cannot be used to hammer Chabi.
 const minRefetch = 30 * time.Second
 
 type Guard struct {
@@ -113,7 +113,7 @@ func (g *Guard) key(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
 			return nil, false
 		}
 		// On a failed refresh keep serving the last known keys: an outage
-		// of Keyora should not take every dependent service down with it.
+		// of Chabi should not take every dependent service down with it.
 	}
 	return g.keys(kid)
 }

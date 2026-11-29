@@ -1,8 +1,8 @@
 // The resource server of the full-stack example: a small notes API.
 //
 // It never sees a password or a refresh token and holds no client secret.
-// Every request carries a Keyora access token, forwarded by the Next.js
-// server; the guard package verifies it locally against Keyora's JWKS
+// Every request carries a Chabi access token, forwarded by the Next.js
+// server; the guard package verifies it locally against Chabi's JWKS
 // (signature, expiry, issuer, audience, token_use) and the handlers check
 // permissions and roles from its claims.
 //
@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rabbicse/keyora/src/guard"
+	"github.com/rabbicse/chabi/src/guard"
 )
 
 const maxNoteLength = 500
@@ -40,17 +40,17 @@ func main() {
 	if err := loadDotEnv(".env"); err != nil {
 		log.Fatalf("reading .env: %v", err)
 	}
-	keyoraURL := env("KEYORA_URL", "http://localhost:8080")
-	clientID := os.Getenv("KEYORA_CLIENT_ID")
+	chabiURL := env("CHABI_URL", "http://localhost:8080")
+	clientID := os.Getenv("CHABI_CLIENT_ID")
 	if clientID == "" {
-		log.Fatal("KEYORA_CLIENT_ID is required: run examples/fullstack/configure.sh, or copy .env.example to .env and fill it in")
+		log.Fatal("CHABI_CLIENT_ID is required: run examples/fullstack/configure.sh, or copy .env.example to .env and fill it in")
 	}
-	// Audience is the web application's client_id: a token Keyora issued to
+	// Audience is the web application's client_id: a token Chabi issued to
 	// any other application is refused, even from the same tenant.
 	g, err := guard.New(guard.Config{
-		Issuer:   env("KEYORA_ISSUER", keyoraURL),
+		Issuer:   env("CHABI_ISSUER", chabiURL),
 		Audience: clientID,
-		JWKSURL:  keyoraURL + "/.well-known/jwks.json",
+		JWKSURL:  chabiURL + "/.well-known/jwks.json",
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -66,7 +66,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
-	log.Printf("notes API listening on %s (Keyora at %s)", addr, keyoraURL)
+	log.Printf("notes API listening on %s (Chabi at %s)", addr, chabiURL)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

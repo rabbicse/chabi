@@ -1,8 +1,8 @@
 {
-  "name": "keyora-example-node-fetch",
+  "name": "chabi-example-node-fetch",
   "version": "1.0.0",
   "private": true,
-  "description": "A command-line walkthrough of the Keyora HTTP API using only Node's built-in fetch and crypto.",
+  "description": "A command-line walkthrough of the Chabi HTTP API using only Node's built-in fetch and crypto.",
   "type": "module",
   "engines": {
     "node": ">=20"

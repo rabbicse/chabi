@@ -15,9 +15,9 @@ export function config() {
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
   const appOrigin = new URL(process.env.APP_ORIGIN ?? "http://localhost:3000").origin;
   return {
-    keyoraUrl: (process.env.KEYORA_URL ?? "http://localhost:8080").replace(/\/+$/, ""),
-    clientId: required("KEYORA_CLIENT_ID"),
-    clientSecret: required("KEYORA_CLIENT_SECRET"),
+    chabiUrl: (process.env.CHABI_URL ?? "http://localhost:8080").replace(/\/+$/, ""),
+    clientId: required("CHABI_CLIENT_ID"),
+    clientSecret: required("CHABI_CLIENT_SECRET"),
     apiUrl: (process.env.API_URL ?? "http://127.0.0.1:9020").replace(/\/+$/, ""),
     appOrigin,
     sessionSecret,

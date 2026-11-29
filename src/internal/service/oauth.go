@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
 )
 
 // AuthorizationCodeTTL is how long a code may sit between the redirect and
@@ -143,7 +143,7 @@ func (s *Service) RedirectURL(req AuthorizeRequest, params url.Values) (string, 
 }
 
 // AuthorizeWithPassword is the whole authorization request as one call, for
-// applications that collect the user's credentials themselves (Keyora serves
+// applications that collect the user's credentials themselves (Chabi serves
 // no pages): it checks the application
 // and redirect URI, the request (PKCE is mandatory) and the user's
 // credentials, and returns the authorization code.
@@ -199,7 +199,7 @@ func (s *Service) Authorize(ctx context.Context, app *domain.Application, req Au
 		return "", err
 	}
 	now := s.now()
-	code := security.NewToken("kyc_")
+	code := security.NewToken("chc_")
 	if err := s.store.CreateAuthorizationCode(ctx, &domain.AuthorizationCode{
 		ID: security.NewID(), CodeHash: security.HashToken(code), TenantID: u.TenantID, ApplicationID: app.ID,
 		UserID: u.ID, SessionID: sess.ID, RedirectURI: req.RedirectURI, CodeChallenge: req.CodeChallenge,
@@ -287,7 +287,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 
 // GrantError is how every transport reports a failed token request
 // (authorization_code or refresh_token grant): RFC 6749 section 5.2 has one
-// code, invalid_grant, for every unusable grant, and Keyora gives no hint
+// code, invalid_grant, for every unusable grant, and Chabi gives no hint
 // about which check failed (unknown, expired, replayed, wrong verifier or
 // redirect URI, reused refresh token). Internal errors pass through
 // unchanged so they are logged and masked as usual.

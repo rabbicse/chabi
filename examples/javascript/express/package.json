@@ -1,8 +1,8 @@
 {
-  "name": "keyora-example-express-js",
+  "name": "chabi-example-express-js",
   "version": "1.0.0",
   "private": true,
-  "description": "A notes API protected by Keyora, written in plain JavaScript with Express. No build step.",
+  "description": "A notes API protected by Chabi, written in plain JavaScript with Express. No build step.",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/app.js && node --check src/auth.js && node --check src/config.js && node --check src/errors.js && node --check src/keyora.js && node --check src/server.js"
+    "check": "node --check src/app.js && node --check src/auth.js && node --check src/config.js && node --check src/errors.js && node --check src/chabi.js && node --check src/server.js"
   },
   "dependencies": {
     "express": "^5.3.0",

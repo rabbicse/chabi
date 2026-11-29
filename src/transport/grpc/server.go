@@ -13,10 +13,10 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 
-	"github.com/rabbicse/keyora/src/internal/access"
-	"github.com/rabbicse/keyora/src/internal/server"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 const (
@@ -26,13 +26,13 @@ const (
 	maxHeaderBytes = 64 << 10
 )
 
-// Extension links the gRPC transport into a Keyora binary. It serves on
+// Extension links the gRPC transport into a Chabi binary. It serves on
 // Config.GRPCAddr and is switched off when that address is empty.
 func Extension() server.Extension {
 	return server.Extension{Name: "grpc", Serve: listenAndServe}
 }
 
-// api implements every Keyora gRPC service on top of the service layer.
+// api implements every Chabi gRPC service on top of the service layer.
 type api struct {
 	svc        *service.Service
 	gate       *access.Gate
@@ -40,7 +40,7 @@ type api struct {
 	trustProxy bool
 }
 
-// NewServer builds a gRPC server with every Keyora service, the standard
+// NewServer builds a gRPC server with every Chabi service, the standard
 // health service and, when Config.GRPCReflection is set, server reflection.
 // The caller serves it on a listener of its choice. d.Gate and d.Config are
 // required.
@@ -72,15 +72,15 @@ func newServer(d server.Deps) (*grpc.Server, *health.Server) {
 		}),
 		grpc.ChainUnaryInterceptor(a.identifyCall, a.accessLog, a.recoverPanic, a.statusErrors, a.throttle),
 	)
-	keyorapb.RegisterAuthServiceServer(srv, a)
-	keyorapb.RegisterOAuthServiceServer(srv, a)
-	keyorapb.RegisterAccountServiceServer(srv, a)
-	keyorapb.RegisterTenantServiceServer(srv, a)
-	keyorapb.RegisterApplicationServiceServer(srv, a)
-	keyorapb.RegisterUserServiceServer(srv, a)
-	keyorapb.RegisterRoleServiceServer(srv, a)
-	keyorapb.RegisterSessionServiceServer(srv, a)
-	keyorapb.RegisterAuditServiceServer(srv, a)
+	chabipb.RegisterAuthServiceServer(srv, a)
+	chabipb.RegisterOAuthServiceServer(srv, a)
+	chabipb.RegisterAccountServiceServer(srv, a)
+	chabipb.RegisterTenantServiceServer(srv, a)
+	chabipb.RegisterApplicationServiceServer(srv, a)
+	chabipb.RegisterUserServiceServer(srv, a)
+	chabipb.RegisterRoleServiceServer(srv, a)
+	chabipb.RegisterSessionServiceServer(srv, a)
+	chabipb.RegisterAuditServiceServer(srv, a)
 
 	// The empty service name, which is SERVING from the start, stands for the
 	// server as a whole; each service can also be asked about by name.

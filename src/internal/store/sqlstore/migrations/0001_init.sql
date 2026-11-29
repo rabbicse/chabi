@@ -1,4 +1,4 @@
--- Keyora initial schema.
+-- Chabi initial schema.
 -- Portable across PostgreSQL and SQLite: timestamps are Unix milliseconds
 -- (BIGINT), list-valued columns are JSON text.
 

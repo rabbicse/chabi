@@ -3,13 +3,13 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // AccountService: what a signed-in user does with their own account.
 
-func (a *api) GetMe(ctx context.Context, _ *keyorapb.GetMeRequest) (*keyorapb.GetMeResponse, error) {
+func (a *api) GetMe(ctx context.Context, _ *chabipb.GetMeRequest) (*chabipb.GetMeResponse, error) {
 	p, _, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -18,10 +18,10 @@ func (a *api) GetMe(ctx context.Context, _ *keyorapb.GetMeRequest) (*keyorapb.Ge
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.GetMeResponse{User: userMsg(u), Roles: p.Roles, Permissions: p.Permissions}, nil
+	return &chabipb.GetMeResponse{User: userMsg(u), Roles: p.Roles, Permissions: p.Permissions}, nil
 }
 
-func (a *api) UpdateMe(ctx context.Context, req *keyorapb.UpdateMeRequest) (*keyorapb.UpdateMeResponse, error) {
+func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chabipb.UpdateMeResponse, error) {
 	p, m, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -33,10 +33,10 @@ func (a *api) UpdateMe(ctx context.Context, req *keyorapb.UpdateMeRequest) (*key
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UpdateMeResponse{User: userMsg(u)}, nil
+	return &chabipb.UpdateMeResponse{User: userMsg(u)}, nil
 }
 
-func (a *api) ChangePassword(ctx context.Context, req *keyorapb.ChangePasswordRequest) (*keyorapb.ChangePasswordResponse, error) {
+func (a *api) ChangePassword(ctx context.Context, req *chabipb.ChangePasswordRequest) (*chabipb.ChangePasswordResponse, error) {
 	p, m, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -44,10 +44,10 @@ func (a *api) ChangePassword(ctx context.Context, req *keyorapb.ChangePasswordRe
 	if err := a.svc.ChangePassword(ctx, p, req.GetCurrentPassword(), req.GetNewPassword(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.ChangePasswordResponse{}, nil
+	return &chabipb.ChangePasswordResponse{}, nil
 }
 
-func (a *api) ListMySessions(ctx context.Context, req *keyorapb.ListMySessionsRequest) (*keyorapb.ListMySessionsResponse, error) {
+func (a *api) ListMySessions(ctx context.Context, req *chabipb.ListMySessionsRequest) (*chabipb.ListMySessionsResponse, error) {
 	p, _, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -60,10 +60,10 @@ func (a *api) ListMySessions(ctx context.Context, req *keyorapb.ListMySessionsRe
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListMySessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
+	return &chabipb.ListMySessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
 }
 
-func (a *api) RevokeMySession(ctx context.Context, req *keyorapb.RevokeMySessionRequest) (*keyorapb.RevokeMySessionResponse, error) {
+func (a *api) RevokeMySession(ctx context.Context, req *chabipb.RevokeMySessionRequest) (*chabipb.RevokeMySessionResponse, error) {
 	p, m, err := a.user(ctx)
 	if err != nil {
 		return nil, err
@@ -71,5 +71,5 @@ func (a *api) RevokeMySession(ctx context.Context, req *keyorapb.RevokeMySession
 	if err := a.svc.RevokeSession(ctx, p.TenantID, p.UserID, req.GetSessionId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.RevokeMySessionResponse{}, nil
+	return &chabipb.RevokeMySessionResponse{}, nil
 }

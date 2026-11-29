@@ -8,13 +8,13 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 // This file serves the HTTP API of the original auth tutorial
 // (go-projects/projects/auth-tutorial, part-jwt) so existing clients keep
-// working. It is registered only when KEYORA_LEGACY_TUTORIAL_API=true. Paths,
+// working. It is registered only when CHABI_LEGACY_TUTORIAL_API=true. Paths,
 // request bodies and response shapes match the tutorial, including its flat
 // {"error": "..."} failures. See docs/legacy-tutorial-api.md.
 

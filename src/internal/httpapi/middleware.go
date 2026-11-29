@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 type ctxKey int
@@ -260,9 +260,9 @@ func (m *metrics) write(w http.ResponseWriter) {
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("# HELP keyora_uptime_seconds Seconds since the process started.\n# TYPE keyora_uptime_seconds gauge\n")
-	fmt.Fprintf(&b, "keyora_uptime_seconds %.0f\n", time.Since(m.start).Seconds())
-	b.WriteString("# HELP keyora_http_requests_total HTTP requests by route and status.\n# TYPE keyora_http_requests_total counter\n")
+	b.WriteString("# HELP chabi_uptime_seconds Seconds since the process started.\n# TYPE chabi_uptime_seconds gauge\n")
+	fmt.Fprintf(&b, "chabi_uptime_seconds %.0f\n", time.Since(m.start).Seconds())
+	b.WriteString("# HELP chabi_http_requests_total HTTP requests by route and status.\n# TYPE chabi_http_requests_total counter\n")
 	for _, k := range keys {
 		method, route, _ := strings.Cut(k, " ")
 		st := m.routes[k]
@@ -272,19 +272,19 @@ func (m *metrics) write(w http.ResponseWriter) {
 		}
 		sort.Ints(codes)
 		for _, c := range codes {
-			fmt.Fprintf(&b, "keyora_http_requests_total{method=%q,route=%q,status=\"%d\"} %d\n", method, route, c, st.counts[c])
+			fmt.Fprintf(&b, "chabi_http_requests_total{method=%q,route=%q,status=\"%d\"} %d\n", method, route, c, st.counts[c])
 		}
 	}
-	b.WriteString("# HELP keyora_http_request_duration_seconds HTTP request latency.\n# TYPE keyora_http_request_duration_seconds histogram\n")
+	b.WriteString("# HELP chabi_http_request_duration_seconds HTTP request latency.\n# TYPE chabi_http_request_duration_seconds histogram\n")
 	for _, k := range keys {
 		method, route, _ := strings.Cut(k, " ")
 		st := m.routes[k]
 		for i, le := range buckets {
-			fmt.Fprintf(&b, "keyora_http_request_duration_seconds_bucket{method=%q,route=%q,le=\"%g\"} %d\n", method, route, le, st.buckets[i])
+			fmt.Fprintf(&b, "chabi_http_request_duration_seconds_bucket{method=%q,route=%q,le=\"%g\"} %d\n", method, route, le, st.buckets[i])
 		}
-		fmt.Fprintf(&b, "keyora_http_request_duration_seconds_bucket{method=%q,route=%q,le=\"+Inf\"} %d\n", method, route, st.total)
-		fmt.Fprintf(&b, "keyora_http_request_duration_seconds_sum{method=%q,route=%q} %g\n", method, route, st.sum)
-		fmt.Fprintf(&b, "keyora_http_request_duration_seconds_count{method=%q,route=%q} %d\n", method, route, st.total)
+		fmt.Fprintf(&b, "chabi_http_request_duration_seconds_bucket{method=%q,route=%q,le=\"+Inf\"} %d\n", method, route, st.total)
+		fmt.Fprintf(&b, "chabi_http_request_duration_seconds_sum{method=%q,route=%q} %g\n", method, route, st.sum)
+		fmt.Fprintf(&b, "chabi_http_request_duration_seconds_count{method=%q,route=%q} %d\n", method, route, st.total)
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = w.Write([]byte(b.String()))

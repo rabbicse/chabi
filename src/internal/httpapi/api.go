@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/access"
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 type Config struct {

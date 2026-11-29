@@ -8,10 +8,10 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 type Gate struct {

@@ -1,12 +1,12 @@
 # gRPC API
 
-Keyora serves the operations of the versioned REST API (`/api/v1`) over gRPC too. Both
+Chabi serves the operations of the versioned REST API (`/api/v1`) over gRPC too. Both
 run on the same service, identify callers the same way and report the same error
 codes; pick whichever fits your client.
 
 The API is defined in the proto files under
-[`transport/grpc/proto/keyora/v1`](../src/transport/grpc/proto/keyora/v1), package
-`keyora.v1`. Every service, RPC and non-obvious field is described there; those files
+[`transport/grpc/proto/chabi/v1`](../src/transport/grpc/proto/chabi/v1), package
+`chabi.v1`. Every service, RPC and non-obvious field is described there; those files
 are the reference. This page covers what is common to all RPCs.
 
 Not available over gRPC: the readiness and metrics endpoints, the `/.well-known`
@@ -17,11 +17,11 @@ tutorial-compatibility API. Fetch those over plain HTTP.
 
 | Variable | Default | Description |
 |---|---|---|
-| `KEYORA_GRPC_ADDR` | *(empty)* | Listen address, for example `:9090` or `127.0.0.1:9090`. Empty switches the gRPC API off. |
-| `KEYORA_GRPC_REFLECTION` | `true` | Serve gRPC server reflection, so that generic tools can list the services and call them without the proto files. |
+| `CHABI_GRPC_ADDR` | *(empty)* | Listen address, for example `:9090` or `127.0.0.1:9090`. Empty switches the gRPC API off. |
+| `CHABI_GRPC_REFLECTION` | `true` | Serve gRPC server reflection, so that generic tools can list the services and call them without the proto files. |
 
 The gRPC API has a listener of its own, separate from the HTTP one. When it starts,
-Keyora logs the address:
+Chabi logs the address:
 
 ```json
 {"time":"2026-11-28T08:12:14.063376+06:00","level":"INFO","msg":"grpc is listening","addr":"127.0.0.1:19090","reflection":true}
@@ -29,28 +29,28 @@ Keyora logs the address:
 
 These settings of the HTTP API apply to gRPC as well:
 
-- `KEYORA_ADMIN_KEY`: the root credential.
-- `KEYORA_RATE_LIMIT_PER_MINUTE` and `KEYORA_RATE_LIMIT_BURST`: the limit on RPCs that
+- `CHABI_ADMIN_KEY`: the root credential.
+- `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: the limit on RPCs that
   take credentials. REST, GraphQL and gRPC calls from one address share one budget.
-- `KEYORA_TRUST_PROXY_HEADERS`: take the client address from `x-forwarded-for` (see
+- `CHABI_TRUST_PROXY_HEADERS`: take the client address from `x-forwarded-for` (see
   below).
-- `KEYORA_SHUTDOWN_TIMEOUT`: on shutdown, no new RPCs are accepted and those in
+- `CHABI_SHUTDOWN_TIMEOUT`: on shutdown, no new RPCs are accepted and those in
   progress get this long to finish. Whatever is still open afterwards, including a
   health `Watch` stream a client has not closed, is cut off.
 
 The gRPC transport is a separate Go module. The official binary links it; a custom
 binary built from the core module alone does not, and logs a warning if
-`KEYORA_GRPC_ADDR` is set.
+`CHABI_GRPC_ADDR` is set.
 
 ### TLS and the reverse proxy
 
-The listener is plaintext HTTP/2. This is the same deployment model as Keyora's HTTP
+The listener is plaintext HTTP/2. This is the same deployment model as Chabi's HTTP
 listener: bind it to localhost or a private network, and put a reverse proxy in front
-that terminates TLS and forwards gRPC to it. There are no TLS settings in Keyora.
+that terminates TLS and forwards gRPC to it. There are no TLS settings in Chabi.
 Passwords, client secrets and tokens travel in these RPCs, so do not expose the
 plaintext listener to a network you do not control.
 
-With `KEYORA_TRUST_PROXY_HEADERS=true`, Keyora takes the client address from the
+With `CHABI_TRUST_PROXY_HEADERS=true`, Chabi takes the client address from the
 right-most entry of the last `x-forwarded-for` metadata value, and falls back to the
 address of the connection if that is not an IP address. The proxy must set or overwrite
 that header with the address it saw. Without the setting the header is ignored. The
@@ -61,10 +61,10 @@ client address is used for rate limiting and recorded in sessions and audit even
 - A request message may be at most 1 MiB. A larger one is refused with
   `RESOURCE_EXHAUSTED` before any RPC runs.
 - Request metadata may be at most 64 KiB.
-- All RPCs are unary. There is no streaming in the Keyora services.
+- All RPCs are unary. There is no streaming in the Chabi services.
 - Clients may send HTTP/2 keepalive pings, also while no RPC is in progress, but not
   more often than every 30 seconds. A client that pings more often is disconnected.
-- Keyora pings a connection that has been quiet for 2 minutes and closes it if there is
+- Chabi pings a connection that has been quiet for 2 minutes and closes it if there is
   no answer within 20 seconds. A connection that has carried no RPC for 15 minutes is
   closed; clients reconnect on their next call.
 
@@ -77,8 +77,8 @@ Credentials travel in request metadata, in the same form as the REST API's
 |---|---|---|
 | An application | `authorization: Basic base64(client_id:client_secret)`, or the `client_id` and `client_secret` fields of the request | `AuthService`, `OAuthService.Token` |
 | A signed-in user | `authorization: Bearer <access token>` | `AccountService`, `OAuthService.UserInfo`, `AuthService.Logout` without a refresh token |
-| The root administrator | `authorization: Bearer <KEYORA_ADMIN_KEY>` | `TenantService` and all management services |
-| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `keyora:admin` permission | `TenantService.GetTenant` and the other management services, for the administrator's own tenant |
+| The root administrator | `authorization: Bearer <CHABI_ADMIN_KEY>` | `TenantService` and all management services |
+| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant` and the other management services, for the administrator's own tenant |
 
 - When an application sends both the `Basic` metadata and the request fields, the
   metadata is used.
@@ -103,16 +103,16 @@ Two more metadata keys are read:
 ## Request IDs
 
 Every RPC has a request ID. Send your own in the `x-request-id` metadata key (1 to 64
-characters from `A-Z a-z 0-9 . _ -`); anything else is replaced by an ID Keyora
+characters from `A-Z a-z 0-9 . _ -`); anything else is replaced by an ID Chabi
 generates. The ID is returned in the response header metadata under the same key, is
-part of every error (below), and appears in Keyora's log and in the audit events the
+part of every error (below), and appears in Chabi's log and in the audit events the
 RPC causes.
 
-Keyora logs one line per RPC, with the method, status code, duration, request ID and
+Chabi logs one line per RPC, with the method, status code, duration, request ID and
 client address. Messages and metadata are never logged.
 
 ```json
-{"time":"2026-11-28T08:12:15.367696+06:00","level":"INFO","msg":"grpc request","request_id":"93d32b7d-4892-412f-8941-d302b923f2c9","method":"/keyora.v1.AuthService/Login","code":"Unauthenticated","duration_ms":144,"ip":"127.0.0.1"}
+{"time":"2026-11-28T08:12:15.367696+06:00","level":"INFO","msg":"grpc request","request_id":"93d32b7d-4892-412f-8941-d302b923f2c9","method":"/chabi.v1.AuthService/Login","code":"Unauthenticated","duration_ms":144,"ip":"127.0.0.1"}
 ```
 
 ## Errors
@@ -128,20 +128,20 @@ A failed RPC returns a gRPC status. Its code tells the kind of failure:
 | `ALREADY_EXISTS` | 409 | A resource with this name, slug or email exists. |
 | `FAILED_PRECONDITION` | 423 | The account is locked. |
 | `RESOURCE_EXHAUSTED` | 429 | Rate limited. |
-| `INTERNAL` | 500 | An error inside Keyora. The message is always `an internal error occurred`; the cause is in Keyora's log under the request ID. |
+| `INTERNAL` | 500 | An error inside Chabi. The message is always `an internal error occurred`; the cause is in Chabi's log under the request ID. |
 
 The status also carries one detail of type `google.rpc.ErrorInfo`:
 
 | ErrorInfo field | Content |
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
-| `domain` | Always `keyora`. |
+| `domain` | Always `chabi`. |
 | `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
 
-Errors produced by gRPC itself, before an RPC of Keyora runs, have no `ErrorInfo`:
+Errors produced by gRPC itself, before an RPC of Chabi runs, have no `ErrorInfo`:
 a message over the size limit (`RESOURCE_EXHAUSTED`), an unknown method
 (`UNIMPLEMENTED`), a call that ran past its deadline (`DEADLINE_EXCEEDED`).
 
@@ -161,7 +161,7 @@ Every RPC of `AuthService` and `OAuthService` counts against the per-address lim
 requests that take credentials, like the REST routes under `/api/v1/auth` and
 `/api/v1/oauth`. Over the limit, an RPC fails with `RESOURCE_EXHAUSTED`, reason
 `rate_limited`, and `retry_after_seconds` in the error metadata. The other services
-are not limited by Keyora.
+are not limited by Chabi.
 
 ## Services
 
@@ -241,7 +241,7 @@ those of the following services, start with `/api/v1/tenants/{tenant_id}`.
 | `RotateApplicationSecret` | `POST …/applications/{id}/rotate-secret` |
 
 The client secret is returned only by `CreateApplication` and
-`RotateApplicationSecret`. No other RPC can read it; Keyora stores a hash.
+`RotateApplicationSecret`. No other RPC can read it; Chabi stores a hash.
 
 ### UserService
 
@@ -307,7 +307,7 @@ The client secret is returned only by `CreateApplication` and
 ## A Go client
 
 Go clients import the generated package
-`github.com/rabbicse/keyora/src/transport/grpc/keyorapb`. It depends on gRPC and protobuf
+`github.com/rabbicse/chabi/src/transport/grpc/chabipb`. It depends on gRPC and protobuf
 only.
 
 The program below signs a user in, calls an RPC with the access token, and shows how
@@ -330,13 +330,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 func main() {
-	// Plaintext, for a Keyora on this machine. Through a TLS-terminating
+	// Plaintext, for a Chabi on this machine. Through a TLS-terminating
 	// proxy, use credentials.NewTLS instead.
-	conn, err := grpc.NewClient(os.Getenv("KEYORA_GRPC_TARGET"),
+	conn, err := grpc.NewClient(os.Getenv("CHABI_GRPC_TARGET"),
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		log.Fatal(err)
@@ -346,10 +346,10 @@ func main() {
 	defer cancel()
 
 	// 1. Sign in. The application identifies itself with its credentials.
-	auth := keyorapb.NewAuthServiceClient(conn)
-	login, err := auth.Login(ctx, &keyorapb.LoginRequest{
-		ClientId:     os.Getenv("KEYORA_CLIENT_ID"),
-		ClientSecret: os.Getenv("KEYORA_CLIENT_SECRET"),
+	auth := chabipb.NewAuthServiceClient(conn)
+	login, err := auth.Login(ctx, &chabipb.LoginRequest{
+		ClientId:     os.Getenv("CHABI_CLIENT_ID"),
+		ClientSecret: os.Getenv("CHABI_CLIENT_SECRET"),
 		Email:        "ada@example.com",
 		Password:     "correct horse battery",
 	})
@@ -363,7 +363,7 @@ func main() {
 	// 2. Call an RPC as the user: the access token goes in the metadata.
 	asUser := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tokens.GetAccessToken())
 	var header metadata.MD
-	me, err := keyorapb.NewAccountServiceClient(conn).GetMe(asUser, &keyorapb.GetMeRequest{}, grpc.Header(&header))
+	me, err := chabipb.NewAccountServiceClient(conn).GetMe(asUser, &chabipb.GetMeRequest{}, grpc.Header(&header))
 	if err != nil {
 		log.Fatal(describe(err))
 	}
@@ -374,16 +374,16 @@ func main() {
 	}
 
 	// 3. A failure: branch on the reason, not on the message.
-	_, err = auth.Login(ctx, &keyorapb.LoginRequest{
-		ClientId:     os.Getenv("KEYORA_CLIENT_ID"),
-		ClientSecret: os.Getenv("KEYORA_CLIENT_SECRET"),
+	_, err = auth.Login(ctx, &chabipb.LoginRequest{
+		ClientId:     os.Getenv("CHABI_CLIENT_ID"),
+		ClientSecret: os.Getenv("CHABI_CLIENT_SECRET"),
 		Email:        "ada@example.com",
 		Password:     "not the password",
 	})
 	fmt.Println(describe(err))
 }
 
-// describe renders a Keyora error: the gRPC status plus the stable reason
+// describe renders a Chabi error: the gRPC status plus the stable reason
 // from its ErrorInfo detail.
 func describe(err error) string {
 	st := status.Convert(err)
@@ -397,8 +397,8 @@ func describe(err error) string {
 }
 ```
 
-Run against a local Keyora with `KEYORA_GRPC_ADDR=127.0.0.1:19090`, and with
-`KEYORA_GRPC_TARGET=127.0.0.1:19090` and the application's credentials in the
+Run against a local Chabi with `CHABI_GRPC_ADDR=127.0.0.1:19090`, and with
+`CHABI_GRPC_TARGET=127.0.0.1:19090` and the application's credentials in the
 program's environment, it prints:
 
 ```
@@ -406,36 +406,36 @@ signed in as ada@example.com, session 5192f563-acb6-4b4b-8bb1-35b73901b21c
 Bearer token, valid for 900 seconds: eyJhbGciOiJSUzI1...
 profile: Ada Lovelace <ada@example.com>, status active, roles []
 request id: 8e7d48c8-ab08-4bb2-ac71-135e404732f8
-Unauthenticated: invalid email or password (reason=invalid_credentials domain=keyora request_id=93d32b7d-4892-412f-8941-d302b923f2c9)
+Unauthenticated: invalid email or password (reason=invalid_credentials domain=chabi request_id=93d32b7d-4892-412f-8941-d302b923f2c9)
 ```
 
 The access token is the same signed JWT the REST API issues. Your own services verify
-it as described in [Authentication](authentication.md), without calling Keyora.
+it as described in [Authentication](authentication.md), without calling Chabi.
 
 ## Health checking and reflection
 
-Keyora serves the standard gRPC health service, `grpc.health.v1.Health`. `Check` with
-an empty service name, or with the full name of a Keyora service such as
-`keyora.v1.AuthService`, answers `SERVING` from the moment the listener is up. A
+Chabi serves the standard gRPC health service, `grpc.health.v1.Health`. `Check` with
+an empty service name, or with the full name of a Chabi service such as
+`chabi.v1.AuthService`, answers `SERVING` from the moment the listener is up. A
 client following the status with `Watch` is told `NOT_SERVING` when shutdown begins.
 The health service reports that the process is serving gRPC; it does not probe the
 database. Use `GET /readyz` on the HTTP listener for that.
 
-With `KEYORA_GRPC_REFLECTION=true`, Keyora serves gRPC server reflection, and generic
+With `CHABI_GRPC_REFLECTION=true`, Chabi serves gRPC server reflection, and generic
 gRPC tools can list the services and call them without the proto files. Reflection
 describes the API and nothing else; the proto files are public anyway. Set it to
-`false` to serve only the Keyora services and the health service.
+`false` to serve only the Chabi services and the health service.
 
 ## Clients in other languages
 
 The proto files are all a code generator needs. They import nothing outside the
-`keyora/v1` directory except `google/protobuf/timestamp.proto`, which ships with
+`chabi/v1` directory except `google/protobuf/timestamp.proto`, which ships with
 `protoc`.
 
 ```sh
 protoc --proto_path=src/transport/grpc/proto \
        --<language>_out=<directory> \
-       src/transport/grpc/proto/keyora/v1/*.proto
+       src/transport/grpc/proto/chabi/v1/*.proto
 ```
 
 - That command generates the message types. The service stubs come from the gRPC
@@ -446,10 +446,10 @@ protoc --proto_path=src/transport/grpc/proto \
 - Error details are `google.rpc.ErrorInfo` messages. Most gRPC libraries have a
   package with the `google.rpc` types; the Go one is used in the example above.
 
-The Go code in `keyorapb` is generated with `src/transport/grpc/generate.sh`; the
+The Go code in `chabipb` is generated with `src/transport/grpc/generate.sh`; the
 [module's README](../src/transport/grpc/README.md) lists the tool versions. Of the other
 languages, only message generation for Python and Java has been run against these
-files (with `protoc` 3.15.8); no client in another language is part of Keyora's test
+files (with `protoc` 3.15.8); no client in another language is part of Chabi's test
 suite.
 
 ## Differences from the REST API
@@ -475,5 +475,5 @@ The operations and their rules are the same. The wire formats differ in these wa
   times are timestamps rather than Unix seconds.
 - **`Retry-After`.** The value of that REST header is `retry_after_seconds` in the
   error metadata.
-- **CORS** does not exist in gRPC. Browser calls reach Keyora through a gateway, which
+- **CORS** does not exist in gRPC. Browser calls reach Chabi through a gateway, which
   passes the page's origin in the `origin` metadata key.

@@ -42,5 +42,5 @@ EXPOSE 9009
 
 # "artisan serve" runs PHP's built-in development server; it is not a
 # production server. --no-reload makes it pass the container's environment
-# (KEYORA_*) to the server process and honour PHP_CLI_SERVER_WORKERS.
+# (CHABI_*) to the server process and honour PHP_CLI_SERVER_WORKERS.
 CMD ["sh", "-c", "exec php artisan serve --host=0.0.0.0 --port=${PORT} --no-reload"]

@@ -1,27 +1,27 @@
-# Keyora -> PgBouncer (transaction pooling) -> PostgreSQL.
+# Chabi -> PgBouncer (transaction pooling) -> PostgreSQL.
 #
-#   export KEYORA_ADMIN_KEY="$(openssl rand -hex 32)"
+#   export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
 #   docker compose -f deploy/docker-compose.pgbouncer.yml up -d --build
 #
-# KEYORA_DB_PGBOUNCER=true is what makes this safe: Keyora then sends no named
+# CHABI_DB_PGBOUNCER=true is what makes this safe: Chabi then sends no named
 # prepared statements, which transaction pooling cannot guarantee to keep.
 services:
-  keyora:
+  chabi:
     build: ../src
-    image: keyora:dev
+    image: chabi:dev
     ports:
       - "8080:8080" # REST and GraphQL
       - "9090:9090" # gRPC
     environment:
-      KEYORA_ADMIN_KEY: ${KEYORA_ADMIN_KEY:?set KEYORA_ADMIN_KEY, for example with openssl rand -hex 32}
-      KEYORA_ISSUER: ${KEYORA_ISSUER:-http://localhost:8080}
-      KEYORA_DB_DRIVER: postgres
-      KEYORA_DB_DSN: postgres://keyora:${POSTGRES_PASSWORD:-keyora-dev-password}@pgbouncer:5432/keyora?sslmode=disable
-      KEYORA_DB_PGBOUNCER: "true"
-      # Keyora's own pool can be larger than PgBouncer's server pool: that is the point of a pooler.
-      KEYORA_DB_MAX_OPEN_CONNS: "50"
+      CHABI_ADMIN_KEY: ${CHABI_ADMIN_KEY:?set CHABI_ADMIN_KEY, for example with openssl rand -hex 32}
+      CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
+      CHABI_DB_DRIVER: postgres
+      CHABI_DB_DSN: postgres://chabi:${POSTGRES_PASSWORD:-chabi-dev-password}@pgbouncer:5432/chabi?sslmode=disable
+      CHABI_DB_PGBOUNCER: "true"
+      # Chabi's own pool can be larger than PgBouncer's server pool: that is the point of a pooler.
+      CHABI_DB_MAX_OPEN_CONNS: "50"
     volumes:
-      - keyora-keys:/data
+      - chabi-keys:/data
     depends_on:
       pgbouncer:
         condition: service_started
@@ -30,7 +30,7 @@ services:
   pgbouncer:
     image: edoburu/pgbouncer:latest
     environment:
-      DATABASE_URL: postgres://keyora:${POSTGRES_PASSWORD:-keyora-dev-password}@postgres:5432/keyora
+      DATABASE_URL: postgres://chabi:${POSTGRES_PASSWORD:-chabi-dev-password}@postgres:5432/chabi
       POOL_MODE: transaction
       AUTH_TYPE: scram-sha-256
       MAX_CLIENT_CONN: "500"
@@ -43,18 +43,18 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: keyora
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-keyora-dev-password}
-      POSTGRES_DB: keyora
+      POSTGRES_USER: chabi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chabi-dev-password}
+      POSTGRES_DB: chabi
     volumes:
-      - keyora-postgres:/var/lib/postgresql/data
+      - chabi-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keyora -d keyora"]
+      test: ["CMD-SHELL", "pg_isready -U chabi -d chabi"]
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
 
 volumes:
-  keyora-keys:
-  keyora-postgres:
+  chabi-keys:
+  chabi-postgres:

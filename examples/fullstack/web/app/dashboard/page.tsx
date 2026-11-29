@@ -2,7 +2,7 @@ import { Notice } from "@/components/Notice";
 import { api, type Note } from "@/lib/api";
 import { requireViewer, sessionEnded } from "@/lib/auth";
 import { can, hasRole } from "@/lib/claims";
-import { keyora, KeyoraError } from "@/lib/keyora";
+import { chabi, ChabiError } from "@/lib/chabi";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -10,12 +10,12 @@ export default async function Dashboard({ searchParams }: Props) {
   const params = await searchParams;
   const { session, claims } = await requireViewer("/dashboard");
 
-  // Keyora and the API are called in parallel, both from this server.
+  // Chabi and the API are called in parallel, both from this server.
   const [profile, notes] = await Promise.all([
-    keyora.me(session.accessToken).catch((e: unknown) => (e instanceof KeyoraError ? e : Promise.reject(e))),
+    chabi.me(session.accessToken).catch((e: unknown) => (e instanceof ChabiError ? e : Promise.reject(e))),
     api<{ notes: Note[] }>("GET", "/api/notes", session.accessToken),
   ]);
-  if ((profile instanceof KeyoraError && profile.status === 401) || (!notes.ok && notes.status === 401)) sessionEnded();
+  if ((profile instanceof ChabiError && profile.status === 401) || (!notes.ok && notes.status === 401)) sessionEnded();
   const roles = claims.roles ?? [];
   const permissions = claims.permissions ?? [];
   const canWrite = can(claims, "notes:write");
@@ -24,9 +24,9 @@ export default async function Dashboard({ searchParams }: Props) {
     <div className="stack">
       <Notice params={params} />
       <section className="card">
-        <h1>Hello{profile instanceof KeyoraError || !profile.name ? "" : `, ${profile.name}`}</h1>
-        {profile instanceof KeyoraError ? (
-          <p className="alert alert-error">Could not load your profile from Keyora ({profile.code}).</p>
+        <h1>Hello{profile instanceof ChabiError || !profile.name ? "" : `, ${profile.name}`}</h1>
+        {profile instanceof ChabiError ? (
+          <p className="alert alert-error">Could not load your profile from Chabi ({profile.code}).</p>
         ) : (
           <dl className="facts">
             <dt>Email</dt>

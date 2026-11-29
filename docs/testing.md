@@ -15,25 +15,25 @@ make vuln           # govulncheck on every module
 The storage tests run against SQLite automatically. To include PostgreSQL:
 
 ```sh
-docker run -d --name keyora-test-pg -p 55432:5432 \
-  -e POSTGRES_USER=keyora -e POSTGRES_PASSWORD=keyora -e POSTGRES_DB=keyora postgres:17-alpine
+docker run -d --name chabi-test-pg -p 55432:5432 \
+  -e POSTGRES_USER=chabi -e POSTGRES_PASSWORD=chabi -e POSTGRES_DB=chabi postgres:17-alpine
 
-cd src/cmd/keyora
-KEYORA_TEST_POSTGRES_DSN='postgres://keyora:keyora@127.0.0.1:55432/keyora?sslmode=disable' go test ./...
+cd src/cmd/chabi
+CHABI_TEST_POSTGRES_DSN='postgres://chabi:chabi@127.0.0.1:55432/chabi?sslmode=disable' go test ./...
 ```
 
 Each PostgreSQL subtest creates and drops its own schema, so the database is left clean.
 
 To run the suite through PgBouncer in transaction-pooling mode as well, start one in
-front of that database and set `KEYORA_TEST_PGBOUNCER_DSN`:
+front of that database and set `CHABI_TEST_PGBOUNCER_DSN`:
 
 ```sh
-docker network create keyora-test-net && docker network connect keyora-test-net keyora-test-pg
-docker run -d --name keyora-test-pgb --network keyora-test-net -p 56432:5432 \
-  -e DATABASE_URL='postgres://keyora:keyora@keyora-test-pg:5432/keyora' \
+docker network create chabi-test-net && docker network connect chabi-test-net chabi-test-pg
+docker run -d --name chabi-test-pgb --network chabi-test-net -p 56432:5432 \
+  -e DATABASE_URL='postgres://chabi:chabi@chabi-test-pg:5432/chabi' \
   -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer
 
-KEYORA_TEST_PGBOUNCER_DSN='postgres://keyora:keyora@127.0.0.1:56432/keyora?sslmode=disable' go test ./...
+CHABI_TEST_PGBOUNCER_DSN='postgres://chabi:chabi@127.0.0.1:56432/chabi?sslmode=disable' go test ./...
 ```
 
 ## What is tested, and where
@@ -51,9 +51,9 @@ Locations are relative to `src/`.
 | OpenID Connect | `internal/httpapi/oidc_legacy_test.go` | ID token contents per scope, `nonce`, userinfo, discovery, and refusal of ID tokens as access tokens. |
 | Tutorial compatibility | same file | The original endpoints end to end, plus the hardening around them: no enumeration, single-use challenges and login tokens, lockout, no cross-redemption of codes between flows, and that the mode is off by default. |
 | API description | `internal/httpapi/openapi_test.go` | Every served route is in `api/openapi.yaml` and every documented route is served. |
-| Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Keyora outage, protection against JWKS-fetch flooding. |
-| Process | `cmd/keyora/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, graceful shutdown, and the CLI commands. |
-| Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Keyora. |
+| Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
+| Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, graceful shutdown, and the CLI commands. |
+| Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
 
 ## Conventions
 
@@ -72,7 +72,7 @@ Locations are relative to `src/`.
 
 ## Verifying the examples
 
-With Keyora running and `examples/setup.sh` done:
+With Chabi running and `examples/setup.sh` done:
 
 ```sh
 set -a; . examples/.env; set +a
@@ -93,4 +93,4 @@ Stated plainly, so nobody assumes otherwise:
 - **Multi-instance behaviour** is covered only through the database-level atomicity
   tests, not by running several processes.
 - **The release workflow** and published container images.
-- **Browsers.** Keyora serves no pages, so there is nothing to test in a browser.
+- **Browsers.** Chabi serves no pages, so there is nothing to test in a browser.

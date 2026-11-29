@@ -7,7 +7,7 @@ declare(strict_types=1);
  *
  * PHP keeps nothing in memory between requests, so the list lives in the
  * system temp directory, guarded by a file lock. A real application would
- * use a database; this has nothing to do with Keyora.
+ * use a database; this has nothing to do with Chabi.
  */
 final class Notes
 {
@@ -15,7 +15,7 @@ final class Notes
 
     public function __construct(?string $file = null)
     {
-        $this->file = $file ?? sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'keyora_example_notes.json';
+        $this->file = $file ?? sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'chabi_example_notes.json';
     }
 
     /** @return list<array{text: string, author: string}> */
@@ -45,7 +45,7 @@ final class Notes
         try {
             $notes = json_decode((string) stream_get_contents($handle), true);
             if (!is_array($notes)) {
-                $notes = [['text' => 'Welcome to Keyora', 'author' => 'system']];
+                $notes = [['text' => 'Welcome to Chabi', 'author' => 'system']];
             }
             [$result, $updated] = $fn($notes);
             if ($updated !== null) {

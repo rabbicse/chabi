@@ -1,25 +1,25 @@
-# Local development stack: Keyora backed by PostgreSQL.
+# Local development stack: Chabi backed by PostgreSQL.
 #
-#   export KEYORA_ADMIN_KEY="$(openssl rand -hex 32)"
+#   export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
 #   docker compose up -d --build
 #
 # For a single container with an embedded SQLite database instead, see
 # deploy/docker-compose.sqlite.yml.
 services:
-  keyora:
+  chabi:
     build: ./src
-    image: keyora:dev
+    image: chabi:dev
     ports:
       - "8080:8080" # REST and GraphQL
       - "9090:9090" # gRPC
     environment:
-      KEYORA_ADMIN_KEY: ${KEYORA_ADMIN_KEY:?set KEYORA_ADMIN_KEY, for example with openssl rand -hex 32}
-      KEYORA_ISSUER: ${KEYORA_ISSUER:-http://localhost:8080}
-      KEYORA_DB_DRIVER: postgres
-      KEYORA_DB_DSN: postgres://keyora:${POSTGRES_PASSWORD:-keyora-dev-password}@postgres:5432/keyora?sslmode=disable
-      KEYORA_LOG_FORMAT: ${KEYORA_LOG_FORMAT:-json}
+      CHABI_ADMIN_KEY: ${CHABI_ADMIN_KEY:?set CHABI_ADMIN_KEY, for example with openssl rand -hex 32}
+      CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
+      CHABI_DB_DRIVER: postgres
+      CHABI_DB_DSN: postgres://chabi:${POSTGRES_PASSWORD:-chabi-dev-password}@postgres:5432/chabi?sslmode=disable
+      CHABI_LOG_FORMAT: ${CHABI_LOG_FORMAT:-json}
     volumes:
-      - keyora-keys:/data
+      - chabi-keys:/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -28,13 +28,13 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: keyora
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-keyora-dev-password}
-      POSTGRES_DB: keyora
+      POSTGRES_USER: chabi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chabi-dev-password}
+      POSTGRES_DB: chabi
     volumes:
-      - keyora-postgres:/var/lib/postgresql/data
+      - chabi-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keyora -d keyora"]
+      test: ["CMD-SHELL", "pg_isready -U chabi -d chabi"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -42,5 +42,5 @@ services:
 
 volumes:
   # Signing keys. Losing this volume invalidates every issued access token.
-  keyora-keys:
-  keyora-postgres:
+  chabi-keys:
+  chabi-postgres:

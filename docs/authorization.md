@@ -1,6 +1,6 @@
 # Authorization and administration
 
-Who may do what — in your applications, and in Keyora itself.
+Who may do what — in your applications, and in Chabi itself.
 
 ## The model
 
@@ -13,7 +13,7 @@ Tenant
       └── assigned to users
 ```
 
-- A **permission** is a string you choose. Keyora attaches no meaning to it; your
+- A **permission** is a string you choose. Chabi attaches no meaning to it; your
   application does. `resource:action` is a good convention.
 - A **role** groups permissions. Users get roles, never permissions directly.
 - A user's effective permissions are the union over their roles.
@@ -70,7 +70,7 @@ role. The examples show the same two checks in each language.
 
 The token carries a snapshot.
 
-| Change | Seen by local token verification | Seen by introspection and by Keyora's own API |
+| Change | Seen by local token verification | Seen by introspection and by Chabi's own API |
 |---|---|---|
 | Role assigned or removed | At the next refresh or login (within the access-token lifetime) | Immediately |
 | Role's permissions changed | Same | Immediately |
@@ -81,35 +81,35 @@ returns the user's current roles and permissions.
 
 ### Resource-level rules
 
-"Editors can edit orders" is RBAC and belongs in Keyora. "Users can edit *their own*
+"Editors can edit orders" is RBAC and belongs in Chabi. "Users can edit *their own*
 orders" depends on your data and belongs in your application: verify the token, then
-compare `sub` with the owner of the row. Keyora does not model your resources.
+compare `sub` with the owner of the row. Chabi does not model your resources.
 
 ## Who can administer
 
 | Credential | Scope | Typical use |
 |---|---|---|
-| **Root admin key** — `Authorization: Bearer $KEYORA_ADMIN_KEY` | Every tenant. The only credential that can create, list or suspend tenants. | Bootstrap, automation, break-glass. |
-| **Tenant administrator** — the access token of a user who has the `keyora:admin` permission | That user's own tenant only. Everything under `/api/v1/tenants/{their tenant}`. | Day-to-day administration, an admin console. |
+| **Root admin key** — `Authorization: Bearer $CHABI_ADMIN_KEY` | Every tenant. The only credential that can create, list or suspend tenants. | Bootstrap, automation, break-glass. |
+| **Tenant administrator** — the access token of a user who has the `chabi:admin` permission | That user's own tenant only. Everything under `/api/v1/tenants/{their tenant}`. | Day-to-day administration, an admin console. |
 
-Every tenant is created with a `keyora-admin` role holding `keyora:admin`. Make
+Every tenant is created with a `chabi-admin` role holding `chabi:admin`. Make
 someone a tenant administrator by assigning that role:
 
 ```sh
-curl localhost:8080$T/roles -H "Authorization: Bearer $KEYORA_ADMIN_KEY"     # find the keyora-admin role id
+curl localhost:8080$T/roles -H "Authorization: Bearer $CHABI_ADMIN_KEY"     # find the chabi-admin role id
 curl -X PUT localhost:8080$T/users/$USER_ID/roles/$ADMIN_ROLE_ID \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY"
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY"
 ```
 
-For management calls Keyora reads the caller's roles from the database on every
-request, so granting or removing `keyora:admin` takes effect on the very next call,
+For management calls Chabi reads the caller's roles from the database on every
+request, so granting or removing `chabi:admin` takes effect on the very next call,
 even for an access token issued earlier.
 
 Guard rails:
 
-- The `keyora:` permission prefix is reserved; tenants cannot define `keyora:anything`.
-- The `keyora-admin` role cannot be deleted, renamed, or stripped of `keyora:admin`.
-- A tenant administrator can grant `keyora-admin` to others in the tenant. That is
+- The `chabi:` permission prefix is reserved; tenants cannot define `chabi:anything`.
+- The `chabi-admin` role cannot be deleted, renamed, or stripped of `chabi:admin`.
+- A tenant administrator can grant `chabi-admin` to others in the tenant. That is
   intended: they administer the tenant. They cannot reach any other tenant.
 - The root key has no user identity: it cannot call `/api/v1/users/me`.
 
@@ -118,7 +118,7 @@ for routine work, since their actions are attributed to a person in the audit tr
 
 ## Applications
 
-An application is a client of Keyora within a tenant.
+An application is a client of Chabi within a tenant.
 
 | Type | For | Credentials | Extra protection |
 |---|---|---|---|
@@ -140,7 +140,7 @@ Per-application settings:
 
 | Field | Effect |
 |---|---|
-| `allowed_origins` | Browser origins that may call Keyora for this application. Also drives CORS. |
+| `allowed_origins` | Browser origins that may call Chabi for this application. Also drives CORS. |
 | `redirect_uris` | Where the authorization code flow may send users back. Matched exactly. Required to use that flow. |
 | `access_token_ttl_seconds` | 60 – 86400. Shorter means faster revocation, more refreshes. |
 | `refresh_token_ttl_seconds` | How long an unused session survives. |

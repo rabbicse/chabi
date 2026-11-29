@@ -14,8 +14,8 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // The interceptors run in this order for every unary call:
@@ -26,7 +26,7 @@ import (
 //	statusErrors  errors become gRPC statuses
 //	throttle      the limit on credential requests
 //
-// There are no streaming RPCs in the Keyora services.
+// There are no streaming RPCs in the Chabi services.
 
 var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
@@ -124,8 +124,8 @@ func (a *api) statusErrors(ctx context.Context, req any, info *grpc.UnaryServerI
 // credentialServices are the services whose RPCs take credentials: the ones
 // that correspond to the REST routes under /api/v1/auth and /api/v1/oauth.
 var credentialServices = []string{
-	"/" + keyorapb.AuthService_ServiceDesc.ServiceName + "/",
-	"/" + keyorapb.OAuthService_ServiceDesc.ServiceName + "/",
+	"/" + chabipb.AuthService_ServiceDesc.ServiceName + "/",
+	"/" + chabipb.OAuthService_ServiceDesc.ServiceName + "/",
 }
 
 // throttle applies the per-address limit on credential requests. The budget

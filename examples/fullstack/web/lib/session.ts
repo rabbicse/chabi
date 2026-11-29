@@ -2,7 +2,7 @@ import "server-only";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { config } from "./config";
 
-// The session lives in one cookie that holds Keyora's access and refresh
+// The session lives in one cookie that holds Chabi's access and refresh
 // tokens, sealed with AES-256-GCM under a key derived from SESSION_SECRET.
 //
 //  - httpOnly: page scripts cannot read it, so an XSS bug cannot steal tokens.
@@ -42,7 +42,7 @@ export function sessionFromTokens(t: TokenResponse): Session {
 }
 
 export function sessionCookieName(): string {
-  return config().secureCookies ? "__Host-keyora-session" : "keyora-session";
+  return config().secureCookies ? "__Host-chabi-session" : "chabi-session";
 }
 
 export function sessionCookieOptions(maxAge: number) {
@@ -53,7 +53,7 @@ let cachedKey: { secret: string; key: Buffer } | undefined;
 function sealingKey(): Buffer {
   const secret = config().sessionSecret;
   if (cachedKey?.secret !== secret) {
-    const key = Buffer.from(hkdfSync("sha256", secret, "keyora-fullstack", "session cookie v1", 32));
+    const key = Buffer.from(hkdfSync("sha256", secret, "chabi-fullstack", "session cookie v1", 32));
     cachedKey = { secret, key };
   }
   return cachedKey.key;

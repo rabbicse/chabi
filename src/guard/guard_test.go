@@ -11,19 +11,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
-// fakeKeyora serves a JWKS and counts how often it is fetched.
-type fakeKeyora struct {
+// fakeChabi serves a JWKS and counts how often it is fetched.
+type fakeChabi struct {
 	srv     *httptest.Server
 	fetches atomic.Int64
 	set     atomic.Pointer[jwt.JWKS]
 	down    atomic.Bool
 }
 
-func newFakeKeyora(t *testing.T) *fakeKeyora {
-	f := &fakeKeyora{}
+func newFakeChabi(t *testing.T) *fakeChabi {
+	f := &fakeChabi{}
 	f.set.Store(&jwt.JWKS{})
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.fetches.Add(1)
@@ -37,7 +37,7 @@ func newFakeKeyora(t *testing.T) *fakeKeyora {
 	return f
 }
 
-func (f *fakeKeyora) addKey(t *testing.T, kid string) jwt.Signer {
+func (f *fakeChabi) addKey(t *testing.T, kid string) jwt.Signer {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func (f *fakeKeyora) addKey(t *testing.T, kid string) jwt.Signer {
 	return jwt.Signer{Key: k, KeyID: kid}
 }
 
-func (f *fakeKeyora) token(t *testing.T, s jwt.Signer, mod func(*jwt.Claims)) string {
+func (f *fakeChabi) token(t *testing.T, s jwt.Signer, mod func(*jwt.Claims)) string {
 	c := jwt.Claims{Issuer: f.srv.URL, Subject: "user-1", Audience: jwt.Audience{"app-1"}, ExpiresAt: time.Now().Add(time.Hour).Unix(),
 		Roles: []string{"editor"}, Permissions: []string{"orders:read"}}
 	if mod != nil {
@@ -71,7 +71,7 @@ func call(h http.Handler, token string) *httptest.ResponseRecorder {
 }
 
 func TestMiddleware(t *testing.T) {
-	f := newFakeKeyora(t)
+	f := newFakeChabi(t)
 	signer := f.addKey(t, "k1")
 	g, err := New(Config{Issuer: f.srv.URL + "/", Audience: "app-1"})
 	if err != nil {
@@ -128,7 +128,7 @@ func TestMiddleware(t *testing.T) {
 }
 
 func TestKeyCachingRotationAndOutage(t *testing.T) {
-	f := newFakeKeyora(t)
+	f := newFakeChabi(t)
 	k1 := f.addKey(t, "k1")
 	g, _ := New(Config{Issuer: f.srv.URL, Audience: "app-1"})
 	clock := time.Now()
@@ -165,11 +165,11 @@ func TestKeyCachingRotationAndOutage(t *testing.T) {
 		t.Fatalf("old key stopped working after rotation: %v", err)
 	}
 
-	// Keyora outage after the cache expires: keep verifying with known keys.
+	// Chabi outage after the cache expires: keep verifying with known keys.
 	f.down.Store(true)
 	clock = clock.Add(10 * time.Minute)
 	if err := verify(f.token(t, k2, func(c *jwt.Claims) { c.ExpiresAt = clock.Add(time.Hour).Unix() })); err != nil {
-		t.Fatalf("verification failed during a Keyora outage despite cached keys: %v", err)
+		t.Fatalf("verification failed during a Chabi outage despite cached keys: %v", err)
 	}
 
 	cold, _ := New(Config{Issuer: f.srv.URL, Audience: "app-1"})

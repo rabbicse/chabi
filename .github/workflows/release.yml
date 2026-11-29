@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes binaries and a container image when a version tag is pushed.
-#   git tag -a v0.2.0 -m "Keyora 0.2.0" && git push origin v0.2.0
+#   git tag -a v0.2.0 -m "Chabi 0.2.0" && git push origin v0.2.0
 # The release notes are the matching "## [X.Y.Z]" section of CHANGELOG.md.
 #
 # Supply chain: every archive, the checksum file and the SBOM get a signed SLSA
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/chabi/go.sum
       - run: make -C src check
 
   binaries:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/chabi/go.sum
       - name: Cross-compile
         run: |
           version="${GITHUB_REF_NAME}"
@@ -48,9 +48,9 @@ jobs:
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             os="${target%/*}"; arch="${target#*/}"; ext=""
             [ "$os" = "windows" ] && ext=".exe"
-            name="keyora_${version}_${os}_${arch}"
-            (cd src/cmd/keyora && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X main.version=${version}" -o "../../../dist/${name}/keyora${ext}" .)
+            name="chabi_${version}_${os}_${arch}"
+            (cd src/cmd/chabi && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${version}" -o "../../../dist/${name}/chabi${ext}" .)
             cp LICENSE README.md .env.example "dist/${name}/"
             if [ "$os" = "windows" ]; then (cd dist && zip -qr "${name}.zip" "${name}");
             else tar -C dist -czf "dist/${name}.tar.gz" "${name}"; fi
@@ -59,9 +59,9 @@ jobs:
       - name: SBOM of the server module (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: src/cmd/keyora
+          path: src/cmd/chabi
           format: spdx-json
-          output-file: dist/keyora_${{ github.ref_name }}.spdx.json
+          output-file: dist/chabi_${{ github.ref_name }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Checksums
@@ -73,8 +73,8 @@ jobs:
       - name: Attest the SBOM for each archive
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
-          subject-path: dist/keyora_*_*_*
-          sbom-path: dist/keyora_${{ github.ref_name }}.spdx.json
+          subject-path: dist/chabi_*_*_*
+          sbom-path: dist/chabi_${{ github.ref_name }}.spdx.json
       - name: Release notes from CHANGELOG.md
         run: |
           v="${GITHUB_REF_NAME#v}"
@@ -117,7 +117,7 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
-            name=docker.io/${{ env.DOCKERHUB_USERNAME }}/keyora,enable=${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+            name=docker.io/${{ env.DOCKERHUB_USERNAME }}/chabi,enable=${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -141,7 +141,7 @@ jobs:
         run: |
           cosign sign --yes "ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}"
           if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
-            cosign sign --yes "docker.io/${DOCKERHUB_USERNAME}/keyora@${DIGEST}"
+            cosign sign --yes "docker.io/${DOCKERHUB_USERNAME}/chabi@${DIGEST}"
           fi
       - name: Attest image provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

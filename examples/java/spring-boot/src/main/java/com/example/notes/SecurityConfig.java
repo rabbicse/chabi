@@ -48,7 +48,7 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Local verification of Keyora access tokens, and the mapping from token claims to
+ * Local verification of Chabi access tokens, and the mapping from token claims to
  * Spring Security authorities.
  */
 @Configuration
@@ -66,7 +66,7 @@ public class SecurityConfig {
     private static final String TOKEN_EXPIRED = "token_expired";
 
     /**
-     * Tolerance for clock differences between this machine and Keyora. Zero keeps the
+     * Tolerance for clock differences between this machine and Chabi. Zero keeps the
      * example strict; a few seconds is reasonable in production. (Spring's own
      * JwtTimestampValidator defaults to 60 seconds, which is as long as the access tokens
      * the examples use.)
@@ -100,7 +100,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // Spring Security's built-in logout filter claims POST /logout for session
                 // logout. Turn it off so the request reaches AuthController, which revokes
-                // the session in Keyora.
+                // the session in Chabi.
                 .logout(logout -> logout.disable())
                 .authorizeHttpRequests(authorize -> authorize
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
@@ -116,12 +116,12 @@ public class SecurityConfig {
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint(entryPoint)
                         .accessDeniedHandler(accessDenied))
-                .addFilterBefore(new KeyoraUnavailableFilter(), BearerTokenAuthenticationFilter.class);
+                .addFilterBefore(new ChabiUnavailableFilter(), BearerTokenAuthenticationFilter.class);
         return http.build();
     }
 
     /**
-     * Verifies access tokens with Keyora's public keys. All six checks from
+     * Verifies access tokens with Chabi's public keys. All six checks from
      * examples/README.md are configured here:
      *
      * <ol>
@@ -129,28 +129,28 @@ public class SecurityConfig {
      *   <li>signature, against the JWKS key whose {@code kid} matches (Nimbus fetches the
      *       key set on first use, caches it, and refetches on an unknown {@code kid});</li>
      *   <li>{@code exp} in the future;</li>
-     *   <li>{@code iss} equal to the Keyora issuer;</li>
+     *   <li>{@code iss} equal to the Chabi issuer;</li>
      *   <li>{@code aud} equal to this application's client ID;</li>
      *   <li>{@code token_use} equal to {@code access}.</li>
      * </ol>
      *
      * <p>The decoder is built from the JWKS URL directly. Spring's {@code issuer-uri}
-     * setting would fetch Keyora's discovery document from the issuer URL at startup,
-     * which fails when Keyora is reached at another address (for example from a container).
+     * setting would fetch Chabi's discovery document from the issuer URL at startup,
+     * which fails when Chabi is reached at another address (for example from a container).
      */
     @Bean
-    JwtDecoder jwtDecoder(KeyoraProperties keyora) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(keyora.jwkSetUri())
+    JwtDecoder jwtDecoder(ChabiProperties chabi) {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(chabi.jwkSetUri())
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
                 .build();
         // setJwtValidator replaces Spring's defaults, so every claim check is listed here.
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 SecurityConfig::timestamps,
-                new JwtIssuerValidator(keyora.issuer()),
+                new JwtIssuerValidator(chabi.issuer()),
                 // Spring Security does not check the audience unless told to. Without this,
-                // a token issued to any other application on the same Keyora would be accepted.
+                // a token issued to any other application on the same Chabi would be accepted.
                 new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
-                        aud -> aud != null && aud.contains(keyora.clientId())),
+                        aud -> aud != null && aud.contains(chabi.clientId())),
                 // An OIDC ID token has the same issuer and audience as an access token:
                 // only this claim keeps it from being accepted as an API credential.
                 new JwtClaimValidator<Object>("token_use", "access"::equals)));
@@ -175,7 +175,7 @@ public class SecurityConfig {
     }
 
     /**
-     * Maps Keyora's claims to authorities: each entry of {@code permissions} as it is
+     * Maps Chabi's claims to authorities: each entry of {@code permissions} as it is
      * ({@code notes:read}, for {@code hasAuthority}) and each entry of {@code roles} with the
      * {@code ROLE_} prefix ({@code ROLE_editor}, for {@code hasRole}).
      */
@@ -234,11 +234,11 @@ public class SecurityConfig {
     }
 
     /**
-     * When the JWKS cannot be fetched (Keyora down or unreachable) the token can be neither
+     * When the JWKS cannot be fetched (Chabi down or unreachable) the token can be neither
      * accepted nor called invalid. Spring Security signals this with an
      * AuthenticationServiceException, which would otherwise surface as a plain 500.
      */
-    private final class KeyoraUnavailableFilter extends OncePerRequestFilter {
+    private final class ChabiUnavailableFilter extends OncePerRequestFilter {
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {

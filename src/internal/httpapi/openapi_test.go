@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rabbicse/keyora/src/api"
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/api"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // TestOpenAPIMatchesRoutes keeps the published API description honest: every

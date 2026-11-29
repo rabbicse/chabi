@@ -1,17 +1,17 @@
 # frozen_string_literal: true
 
-# A notes API protected by Keyora, written with Sinatra.
+# A notes API protected by Chabi, written with Sinatra.
 #
 # The application plays two roles:
 #
 #   - Backend for a frontend: /register, /login, /refresh and /logout forward
-#     to Keyora with the application's client secret attached.
+#     to Chabi with the application's client secret attached.
 #   - Resource server: /me, /notes and /reports verify the access token
-#     locally against Keyora's JWKS and check permissions and roles.
+#     locally against Chabi's JWKS and check permissions and roles.
 require "json"
 require "sinatra"
 require_relative "auth"
-require_relative "keyora"
+require_relative "chabi"
 
 register Auth
 
@@ -40,10 +40,10 @@ helpers do
     raise Auth::ApiError.new(400, "invalid_json", "request body must be a JSON object")
   end
 
-  # Relay the JSON request to Keyora and unwrap its `{data|error, meta}` envelope.
-  # Keyora validates the fields; its status and error code are passed through unchanged.
+  # Relay the JSON request to Chabi and unwrap its `{data|error, meta}` envelope.
+  # Chabi validates the fields; its status and error code are passed through unchanged.
   def forward(path)
-    status, envelope = Keyora.post(path, json_body)
+    status, envelope = Chabi.post(path, json_body)
     return [status, JSON.generate(error: envelope["error"])] if status >= 400
     return status if envelope["data"].nil? # 204 from logout
 
@@ -56,24 +56,24 @@ error Auth::ApiError do
   error_response(e.status, e.code, e.message)
 end
 
-error Keyora::Unavailable do
-  Keyora::LOG.error("keyora call failed: #{env['sinatra.error'].message}")
+error Chabi::Unavailable do
+  Chabi::LOG.error("chabi call failed: #{env['sinatra.error'].message}")
   error_response(502, "identity_unavailable", "the identity service is unavailable")
 end
 
 # Only unmatched routes. (`not_found` would also replace the body of a 404
-# passed through from Keyora.)
+# passed through from Chabi.)
 error Sinatra::NotFound do
   error_response(404, "not_found", "no such endpoint")
 end
 
 error do
   e = env["sinatra.error"]
-  Keyora::LOG.error("unhandled error: #{e.class}: #{e.message}")
+  Chabi::LOG.error("unhandled error: #{e.class}: #{e.message}")
   error_response(500, "internal_error", "internal server error")
 end
 
-# --- Forwarded to Keyora --------------------------------------------------------
+# --- Forwarded to Chabi --------------------------------------------------------
 
 post("/register") { forward("/api/v1/auth/register") }
 post("/login")    { forward("/api/v1/auth/login") }
@@ -82,7 +82,7 @@ post("/logout")   { forward("/api/v1/auth/logout") }
 
 # --- The application's own endpoints -------------------------------------------
 
-NOTES = [{ text: "Welcome to Keyora", author: "system" }]
+NOTES = [{ text: "Welcome to Chabi", author: "system" }]
 NOTES_LOCK = Mutex.new # Puma serves requests on several threads
 
 get "/public" do
@@ -97,7 +97,7 @@ end
 # Remote introspection: one network call per request, but it sees logouts and
 # role changes immediately.
 get "/me/live" do
-  state = Keyora.introspect(bearer_token)
+  state = Chabi.introspect(bearer_token)
   unless state["active"] == true
     raise Auth::ApiError.new(401, "invalid_token", "the access token is no longer active")
   end

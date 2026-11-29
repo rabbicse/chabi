@@ -38,7 +38,7 @@ export async function proxy(request: NextRequest) {
       try {
         update = { session: await refreshSession(session) };
       } catch {
-        // Keyora unreachable: keep the session; the page shows the outage.
+        // Chabi unreachable: keep the session; the page shows the outage.
       }
     }
   }

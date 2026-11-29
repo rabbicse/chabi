@@ -14,9 +14,9 @@ const (
 	PurposePasswordReset     = "password_reset"
 
 	// PermissionAdmin grants management access to the holder's own tenant.
-	PermissionAdmin = "keyora:admin"
+	PermissionAdmin = "chabi:admin"
 	// RoleAdmin is seeded into every tenant and carries PermissionAdmin.
-	RoleAdmin = "keyora-admin"
+	RoleAdmin = "chabi-admin"
 )
 
 // Tenant is the isolation boundary: users, applications, roles and sessions

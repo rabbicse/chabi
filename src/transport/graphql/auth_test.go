@@ -110,7 +110,7 @@ func TestClientCredentialSources(t *testing.T) {
 	h.fails(h.gql(id+":wrong", login, M{"id": id, "secret": secret}), "invalid_client")
 	h.fails(h.gql("", login, nil), "invalid_client")
 	h.fails(h.gql("", login, M{"id": id}), "invalid_client")
-	h.fails(h.gql("", login, M{"id": "kyc_unknown", "secret": secret}), "invalid_client")
+	h.fails(h.gql("", login, M{"id": "chc_unknown", "secret": secret}), "invalid_client")
 
 	// A request has one Authorization header. With a bearer token in it, the
 	// application's credentials go in the arguments, and both kinds of field
@@ -154,12 +154,12 @@ func TestEmailVerificationAndPasswordReset(t *testing.T) {
 		return strings.Fields(msg.Body[strings.Index(msg.Body, prefix):])[0]
 	}
 	const confirm = `mutation($token: String!) { confirmEmail(token: $token) }`
-	first := tokenFrom("kyv_")
-	h.fails(h.gql("", confirm, M{"token": "kyv_wrong"}), "invalid_verification_token")
+	first := tokenFrom("chv_")
+	h.fails(h.gql("", confirm, M{"token": "chv_wrong"}), "invalid_verification_token")
 
 	// A second verification email can be requested while the address is unverified.
 	h.ok(h.gql(client, `mutation { requestEmailVerification(email: "ada@example.com") }`, nil))
-	second := tokenFrom("kyv_")
+	second := tokenFrom("chv_")
 	if second == first {
 		t.Fatal("no new verification email was sent")
 	}
@@ -176,7 +176,7 @@ func TestEmailVerificationAndPasswordReset(t *testing.T) {
 	h.fails(h.gql("", forgot, M{"email": "ada@example.com"}), "invalid_client")
 
 	const reset = `mutation($token: String!, $pw: String!) { resetPassword(token: $token, newPassword: $pw) }`
-	token := tokenFrom("kyp_")
+	token := tokenFrom("chp_")
 	weak := h.fails(h.gql("", reset, M{"token": token, "pw": "x"}), "validation_failed")
 	if len(weak.Errors[0].Extensions.Details) == 0 {
 		t.Fatalf("validation error without details: %s", weak.Raw)

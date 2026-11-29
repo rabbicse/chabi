@@ -1,13 +1,13 @@
 # Go (net/http) example
 
-A notes API protected by Keyora, using only the Go standard library and Keyora's
+A notes API protected by Chabi, using only the Go standard library and Chabi's
 dependency-free [`guard`](../../../src/guard) package. It follows the contract in
 [examples/README.md](../../README.md).
 
 ## Prerequisites
 
 - Go 1.24 or newer
-- A running Keyora, prepared with `examples/setup.sh` (see [examples/README.md](../../README.md#run-an-example))
+- A running Chabi, prepared with `examples/setup.sh` (see [examples/README.md](../../README.md#run-an-example))
 
 ## Installation
 
@@ -20,16 +20,16 @@ go build ./...
 
 Inside this repository `go.mod` uses a `replace` directive to build against the local
 source. In your own project, drop that line and run
-`go get github.com/rabbicse/keyora/src@latest`.
+`go get github.com/rabbicse/chabi/src@latest`.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KEYORA_URL` | `http://localhost:8080` | Where this app reaches Keyora |
-| `KEYORA_ISSUER` | value of `KEYORA_URL` | `iss` required in tokens |
-| `KEYORA_CLIENT_ID` | *(required)* | Application client ID; also the required `aud` |
-| `KEYORA_CLIENT_SECRET` | *(required)* | Application secret. Server-side only |
+| `CHABI_URL` | `http://localhost:8080` | Where this app reaches Chabi |
+| `CHABI_ISSUER` | value of `CHABI_URL` | `iss` required in tokens |
+| `CHABI_CLIENT_ID` | *(required)* | Application client ID; also the required `aud` |
+| `CHABI_CLIENT_SECRET` | *(required)* | Application secret. Server-side only |
 | `PORT` | `9001` | Listen port |
 
 ## How to run
@@ -39,7 +39,7 @@ From the repository root:
 ```sh
 set -a; . examples/.env; set +a
 (cd examples/golang/standard-library && go run .)
-# notes API listening on :9001 (Keyora at http://localhost:8080)
+# notes API listening on :9001 (Chabi at http://localhost:8080)
 ```
 
 Check it:
@@ -58,7 +58,7 @@ curl -X POST localhost:9001/register -H 'Content-Type: application/json' \
 
 curl -X POST localhost:9001/login -H 'Content-Type: application/json' \
   -d '{"email":"ada@example.com","password":"correct horse battery"}'
-# 200 {"access_token":"eyJhbGci…","token_type":"Bearer","expires_in":60,"refresh_token":"kyr_…",…}
+# 200 {"access_token":"eyJhbGci…","token_type":"Bearer","expires_in":60,"refresh_token":"chr_…",…}
 
 TOKEN=<access_token>
 
@@ -76,15 +76,15 @@ curl localhost:9001/me
 the admin API (IDs are in `examples/.env`), then refresh to get a token that carries it:
 
 ```sh
-curl -X PUT "$KEYORA_URL/api/v1/tenants/$KEYORA_TENANT_ID/users/<user id>/roles/$KEYORA_READER_ROLE_ID" \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY"
+curl -X PUT "$CHABI_URL/api/v1/tenants/$CHABI_TENANT_ID/users/<user id>/roles/$CHABI_READER_ROLE_ID" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY"
 
-curl -X POST localhost:9001/refresh -H 'Content-Type: application/json' -d '{"refresh_token":"kyr_…"}'
+curl -X POST localhost:9001/refresh -H 'Content-Type: application/json' -d '{"refresh_token":"chr_…"}'
 ```
 
 ## How it works
 
-- [`keyora.go`](keyora.go) calls Keyora's REST API with the client credentials.
+- [`chabi.go`](chabi.go) calls Chabi's REST API with the client credentials.
   `/register`, `/login`, `/refresh` and `/logout` forward to it and unwrap the envelope.
 - [`main.go`](main.go) builds a `guard.Guard` with the issuer and audience, and wraps
   handlers:
@@ -94,9 +94,9 @@ curl -X POST localhost:9001/refresh -H 'Content-Type: application/json' -d '{"re
   mux.Handle("GET /reports", g.Middleware(guard.RequireRole("editor")(handler)))
   ```
 
-  `guard` fetches Keyora's JWKS once, caches it, refetches on key rotation, and checks
-  signature, expiry, issuer and audience locally — no call to Keyora per request.
-- `/me/live` asks Keyora instead (introspection), so it sees a logout immediately.
+  `guard` fetches Chabi's JWKS once, caches it, refetches on key rotation, and checks
+  signature, expiry, issuer and audience locally — no call to Chabi per request.
+- `/me/live` asks Chabi instead (introspection), so it sees a logout immediately.
 
 The client secret never leaves this server.
 
@@ -104,9 +104,9 @@ The client secret never leaves this server.
 
 | Symptom | Cause |
 |---|---|
-| `KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required` | `examples/.env` is not loaded. Run `set -a; . examples/.env; set +a`. |
-| Every request is `401 invalid_token` | `KEYORA_ISSUER` differs from Keyora's own `KEYORA_ISSUER`, or the token was issued to another application (wrong audience). |
+| `CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required` | `examples/.env` is not loaded. Run `set -a; . examples/.env; set +a`. |
+| Every request is `401 invalid_token` | `CHABI_ISSUER` differs from Chabi's own `CHABI_ISSUER`, or the token was issued to another application (wrong audience). |
 | `401 invalid_client` from `/login` | Wrong client ID or secret; re-run `examples/setup.sh`. |
-| `502 identity_unavailable` | Keyora is not reachable at `KEYORA_URL`. |
+| `502 identity_unavailable` | Chabi is not reachable at `CHABI_URL`. |
 | `403 forbidden` on `/notes` | The user has no role with `notes:read`, or the token predates the grant — refresh. |
 | Tokens rejected right after issue | Clock skew between machines; set `guard.Config.Leeway`. |

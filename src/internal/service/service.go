@@ -1,4 +1,4 @@
-// Package service implements Keyora's use cases. It depends on the storage
+// Package service implements Chabi's use cases. It depends on the storage
 // port, the key ring and a mailer, and knows nothing about HTTP.
 package service
 
@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/mailer"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // Options tunes policy. Zero values fall back to safe defaults.

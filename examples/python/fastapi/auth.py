@@ -11,7 +11,7 @@ from typing import Annotated
 from fastapi import Depends, Header
 from pydantic import BaseModel, ValidationError
 
-import keyora
+import chabi
 
 
 class ApiError(Exception):
@@ -43,10 +43,10 @@ def bearer_token(authorization: Annotated[str | None, Header()] = None) -> str:
 def current_claims(token: Annotated[str, Depends(bearer_token)]) -> Claims:
     """Verify the access token locally and return its claims."""
     try:
-        return Claims.model_validate(keyora.verify_token(token))
-    except keyora.TokenExpired:
+        return Claims.model_validate(chabi.verify_token(token))
+    except chabi.TokenExpired:
         raise ApiError(401, "token_expired", "the access token has expired")
-    except (keyora.TokenInvalid, ValidationError):
+    except (chabi.TokenInvalid, ValidationError):
         raise ApiError(401, "invalid_token", "the access token is invalid")
 
 

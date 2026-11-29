@@ -14,23 +14,23 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // The API definition, grouped by how its callers are identified.
 var (
-	credentialFiles = []protoreflect.FileDescriptor{keyorapb.File_keyora_v1_auth_proto, keyorapb.File_keyora_v1_oauth_proto}
-	accountFiles    = []protoreflect.FileDescriptor{keyorapb.File_keyora_v1_account_proto}
+	credentialFiles = []protoreflect.FileDescriptor{chabipb.File_chabi_v1_auth_proto, chabipb.File_chabi_v1_oauth_proto}
+	accountFiles    = []protoreflect.FileDescriptor{chabipb.File_chabi_v1_account_proto}
 	managementFiles = []protoreflect.FileDescriptor{
-		keyorapb.File_keyora_v1_tenant_proto, keyorapb.File_keyora_v1_application_proto, keyorapb.File_keyora_v1_user_proto,
-		keyorapb.File_keyora_v1_role_proto, keyorapb.File_keyora_v1_session_proto, keyorapb.File_keyora_v1_audit_proto,
+		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
+		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 	}
-	allFiles = append(append(append([]protoreflect.FileDescriptor{keyorapb.File_keyora_v1_types_proto},
+	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
 )
 
@@ -96,42 +96,42 @@ func TestPrivilegeChecks(t *testing.T) {
 	}
 
 	// Self-promotion, with real IDs.
-	_, err := h.users.AssignUserRole(mallory, &keyorapb.AssignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: adminRole})
+	_, err := h.users.AssignUserRole(mallory, &chabipb.AssignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: adminRole})
 	expect(t, err, codes.PermissionDenied, "forbidden")
-	_, err = h.roles.CreateRole(mallory, &keyorapb.CreateRoleRequest{TenantId: tid, Name: "god", Permissions: []string{"keyora:admin"}})
+	_, err = h.roles.CreateRole(mallory, &chabipb.CreateRoleRequest{TenantId: tid, Name: "god", Permissions: []string{"chabi:admin"}})
 	expect(t, err, codes.PermissionDenied, "forbidden")
 	verified := true
-	_, err = h.users.UpdateUser(mallory, &keyorapb.UpdateUserRequest{TenantId: tid, Id: uid, EmailVerified: &verified})
+	_, err = h.users.UpdateUser(mallory, &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, EmailVerified: &verified})
 	expect(t, err, codes.PermissionDenied, "forbidden")
-	if me := must(h.account.GetMe(mallory, &keyorapb.GetMeRequest{}))(t); len(me.GetRoles()) != 0 || len(me.GetPermissions()) != 0 || me.GetUser().GetEmailVerified() {
+	if me := must(h.account.GetMe(mallory, &chabipb.GetMeRequest{}))(t); len(me.GetRoles()) != 0 || len(me.GetPermissions()) != 0 || me.GetUser().GetEmailVerified() {
 		t.Fatalf("user gained privileges: %v", me)
 	}
 
 	// Once promoted by root, the same token works immediately (roles are
 	// read live) and stops working the moment the role is taken away.
 	h.makeAdmin(tid, uid)
-	must(h.users.ListUsers(mallory, &keyorapb.ListUsersRequest{TenantId: tid}))(t)
-	must(h.tenants.GetTenant(mallory, &keyorapb.GetTenantRequest{TenantId: tid}))(t)
+	must(h.users.ListUsers(mallory, &chabipb.ListUsersRequest{TenantId: tid}))(t)
+	must(h.tenants.GetTenant(mallory, &chabipb.GetTenantRequest{TenantId: tid}))(t)
 	// A tenant administrator is still not root.
-	_, err = h.tenants.CreateTenant(mallory, &keyorapb.CreateTenantRequest{Slug: "mine", Name: "Mine"})
+	_, err = h.tenants.CreateTenant(mallory, &chabipb.CreateTenantRequest{Slug: "mine", Name: "Mine"})
 	expect(t, err, codes.PermissionDenied, "forbidden")
-	_, err = h.tenants.ListTenants(mallory, &keyorapb.ListTenantsRequest{})
+	_, err = h.tenants.ListTenants(mallory, &chabipb.ListTenantsRequest{})
 	expect(t, err, codes.PermissionDenied, "forbidden")
 	suspended := "suspended"
-	_, err = h.tenants.UpdateTenant(mallory, &keyorapb.UpdateTenantRequest{TenantId: tid, Status: &suspended})
+	_, err = h.tenants.UpdateTenant(mallory, &chabipb.UpdateTenantRequest{TenantId: tid, Status: &suspended})
 	expect(t, err, codes.PermissionDenied, "forbidden")
-	must(h.users.UnassignUserRole(h.root(), &keyorapb.UnassignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: adminRole}))(t)
-	_, err = h.users.ListUsers(mallory, &keyorapb.ListUsersRequest{TenantId: tid})
+	must(h.users.UnassignUserRole(h.root(), &chabipb.UnassignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: adminRole}))(t)
+	_, err = h.users.ListUsers(mallory, &chabipb.ListUsersRequest{TenantId: tid})
 	expect(t, err, codes.PermissionDenied, "forbidden")
 }
 
 func TestRootAccessDisabledWithoutAdminKey(t *testing.T) {
 	h := newHarness(t, func(s *setup) { s.adminKey = "" })
-	_, err := h.tenants.ListTenants(h.ctx(), &keyorapb.ListTenantsRequest{})
+	_, err := h.tenants.ListTenants(h.ctx(), &chabipb.ListTenantsRequest{})
 	expect(t, err, codes.Unauthenticated, "unauthenticated")
-	_, err = h.tenants.ListTenants(h.root(), &keyorapb.ListTenantsRequest{})
+	_, err = h.tenants.ListTenants(h.root(), &chabipb.ListTenantsRequest{})
 	expect(t, err, codes.Unauthenticated, "invalid_token")
-	_, err = h.tenants.ListTenants(h.bearer(""), &keyorapb.ListTenantsRequest{})
+	_, err = h.tenants.ListTenants(h.bearer(""), &chabipb.ListTenantsRequest{})
 	expect(t, err, codes.Unauthenticated, "unauthenticated")
 }
 
@@ -146,7 +146,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	appB := appID(t, h, tidB, clientB.id)
 	sessB := victimTok.GetSessionId()
 
-	must(h.users.ListUsers(admin, &keyorapb.ListUsersRequest{TenantId: tidA}))(t) // sanity: A's admin works in A
+	must(h.users.ListUsers(admin, &chabipb.ListUsersRequest{TenantId: tidA}))(t) // sanity: A's admin works in A
 
 	// Tenant B named in the request: every management RPC refuses.
 	for _, m := range methodsOf(managementFiles) {
@@ -158,39 +158,39 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	disabled := "disabled"
 	for name, call := range map[string]func() error{
 		"GetTenant": func() error {
-			_, err := h.tenants.GetTenant(admin, &keyorapb.GetTenantRequest{TenantId: tidB})
+			_, err := h.tenants.GetTenant(admin, &chabipb.GetTenantRequest{TenantId: tidB})
 			return err
 		},
 		"GetUser": func() error {
-			_, err := h.users.GetUser(admin, &keyorapb.GetUserRequest{TenantId: tidB, Id: victim})
+			_, err := h.users.GetUser(admin, &chabipb.GetUserRequest{TenantId: tidB, Id: victim})
 			return err
 		},
 		"DeleteUser": func() error {
-			_, err := h.users.DeleteUser(admin, &keyorapb.DeleteUserRequest{TenantId: tidB, Id: victim})
+			_, err := h.users.DeleteUser(admin, &chabipb.DeleteUserRequest{TenantId: tidB, Id: victim})
 			return err
 		},
 		"UpdateUser": func() error {
-			_, err := h.users.UpdateUser(admin, &keyorapb.UpdateUserRequest{TenantId: tidB, Id: victim, Status: &disabled})
+			_, err := h.users.UpdateUser(admin, &chabipb.UpdateUserRequest{TenantId: tidB, Id: victim, Status: &disabled})
 			return err
 		},
 		"CreateUser": func() error {
-			_, err := h.users.CreateUser(admin, &keyorapb.CreateUserRequest{TenantId: tidB, Email: "plant@example.com", Password: password})
+			_, err := h.users.CreateUser(admin, &chabipb.CreateUserRequest{TenantId: tidB, Email: "plant@example.com", Password: password})
 			return err
 		},
 		"RotateApplicationSecret": func() error {
-			_, err := h.apps.RotateApplicationSecret(admin, &keyorapb.RotateApplicationSecretRequest{TenantId: tidB, Id: appB})
+			_, err := h.apps.RotateApplicationSecret(admin, &chabipb.RotateApplicationSecretRequest{TenantId: tidB, Id: appB})
 			return err
 		},
 		"RevokeSession": func() error {
-			_, err := h.sessions.RevokeSession(admin, &keyorapb.RevokeSessionRequest{TenantId: tidB, Id: sessB})
+			_, err := h.sessions.RevokeSession(admin, &chabipb.RevokeSessionRequest{TenantId: tidB, Id: sessB})
 			return err
 		},
 		"CreateRole": func() error {
-			_, err := h.roles.CreateRole(admin, &keyorapb.CreateRoleRequest{TenantId: tidB, Name: "backdoor"})
+			_, err := h.roles.CreateRole(admin, &chabipb.CreateRoleRequest{TenantId: tidB, Name: "backdoor"})
 			return err
 		},
 		"ListAuditEvents": func() error {
-			_, err := h.audit.ListAuditEvents(admin, &keyorapb.ListAuditEventsRequest{TenantId: tidB})
+			_, err := h.audit.ListAuditEvents(admin, &chabipb.ListAuditEventsRequest{TenantId: tidB})
 			return err
 		},
 	} {
@@ -200,48 +200,48 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	// Own tenant in the request, tenant B's IDs in the rest: not found.
 	for name, call := range map[string]func() error{
 		"GetUser": func() error {
-			_, err := h.users.GetUser(admin, &keyorapb.GetUserRequest{TenantId: tidA, Id: victim})
+			_, err := h.users.GetUser(admin, &chabipb.GetUserRequest{TenantId: tidA, Id: victim})
 			return err
 		},
 		"DeleteUser": func() error {
-			_, err := h.users.DeleteUser(admin, &keyorapb.DeleteUserRequest{TenantId: tidA, Id: victim})
+			_, err := h.users.DeleteUser(admin, &chabipb.DeleteUserRequest{TenantId: tidA, Id: victim})
 			return err
 		},
 		"UnlockUser": func() error {
-			_, err := h.users.UnlockUser(admin, &keyorapb.UnlockUserRequest{TenantId: tidA, Id: victim})
+			_, err := h.users.UnlockUser(admin, &chabipb.UnlockUserRequest{TenantId: tidA, Id: victim})
 			return err
 		},
 		"UpdateUser": func() error {
-			_, err := h.users.UpdateUser(admin, &keyorapb.UpdateUserRequest{TenantId: tidA, Id: victim, Status: &disabled})
+			_, err := h.users.UpdateUser(admin, &chabipb.UpdateUserRequest{TenantId: tidA, Id: victim, Status: &disabled})
 			return err
 		},
 		"ListUserRoles": func() error {
-			_, err := h.users.ListUserRoles(admin, &keyorapb.ListUserRolesRequest{TenantId: tidA, UserId: victim})
+			_, err := h.users.ListUserRoles(admin, &chabipb.ListUserRolesRequest{TenantId: tidA, UserId: victim})
 			return err
 		},
 		// A's admin role cannot be granted to B's user.
 		"AssignUserRole": func() error {
-			_, err := h.users.AssignUserRole(admin, &keyorapb.AssignUserRoleRequest{TenantId: tidA, UserId: victim, RoleId: h.adminRole(tidA)})
+			_, err := h.users.AssignUserRole(admin, &chabipb.AssignUserRoleRequest{TenantId: tidA, UserId: victim, RoleId: h.adminRole(tidA)})
 			return err
 		},
 		"GetApplication": func() error {
-			_, err := h.apps.GetApplication(admin, &keyorapb.GetApplicationRequest{TenantId: tidA, Id: appB})
+			_, err := h.apps.GetApplication(admin, &chabipb.GetApplicationRequest{TenantId: tidA, Id: appB})
 			return err
 		},
 		"DeleteApplication": func() error {
-			_, err := h.apps.DeleteApplication(admin, &keyorapb.DeleteApplicationRequest{TenantId: tidA, Id: appB})
+			_, err := h.apps.DeleteApplication(admin, &chabipb.DeleteApplicationRequest{TenantId: tidA, Id: appB})
 			return err
 		},
 		"RotateApplicationSecret": func() error {
-			_, err := h.apps.RotateApplicationSecret(admin, &keyorapb.RotateApplicationSecretRequest{TenantId: tidA, Id: appB})
+			_, err := h.apps.RotateApplicationSecret(admin, &chabipb.RotateApplicationSecretRequest{TenantId: tidA, Id: appB})
 			return err
 		},
 		"RevokeSession": func() error {
-			_, err := h.sessions.RevokeSession(admin, &keyorapb.RevokeSessionRequest{TenantId: tidA, Id: sessB})
+			_, err := h.sessions.RevokeSession(admin, &chabipb.RevokeSessionRequest{TenantId: tidA, Id: sessB})
 			return err
 		},
 		"RevokeMySession": func() error {
-			_, err := h.account.RevokeMySession(admin, &keyorapb.RevokeMySessionRequest{SessionId: sessB})
+			_, err := h.account.RevokeMySession(admin, &chabipb.RevokeMySessionRequest{SessionId: sessB})
 			return err
 		},
 	} {
@@ -249,22 +249,22 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 
 	// Tokens do not cross tenants through the auth RPCs either.
-	_, err := h.auth.Refresh(h.basic(clientB), &keyorapb.RefreshRequest{RefreshToken: adminTok.GetRefreshToken()})
+	_, err := h.auth.Refresh(h.basic(clientB), &chabipb.RefreshRequest{RefreshToken: adminTok.GetRefreshToken()})
 	expect(t, err, codes.Unauthenticated, "invalid_refresh_token")
-	if in := must(h.auth.Introspect(h.basic(clientB), &keyorapb.IntrospectRequest{Token: adminTok.GetAccessToken()}))(t); in.GetActive() || in.GetSubject() != "" {
+	if in := must(h.auth.Introspect(h.basic(clientB), &chabipb.IntrospectRequest{Token: adminTok.GetAccessToken()}))(t); in.GetActive() || in.GetSubject() != "" {
 		t.Fatalf("tenant B introspected tenant A's token: %v", in)
 	}
-	_, err = h.auth.Login(h.basic(clientB), &keyorapb.LoginRequest{Email: "admin@example.com", Password: password})
+	_, err = h.auth.Login(h.basic(clientB), &chabipb.LoginRequest{Email: "admin@example.com", Password: password})
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
 
 	// Nothing above harmed the victim.
-	if me := must(h.account.GetMe(h.bearer(victimTok.GetAccessToken()), &keyorapb.GetMeRequest{}))(t); me.GetUser().GetStatus() != "active" {
+	if me := must(h.account.GetMe(h.bearer(victimTok.GetAccessToken()), &chabipb.GetMeRequest{}))(t); me.GetUser().GetStatus() != "active" {
 		t.Fatalf("victim: %v", me)
 	}
-	if list := must(h.users.ListUsers(h.root(), &keyorapb.ListUsersRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
+	if list := must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
 		t.Fatalf("tenant B's users changed: %v", list)
 	}
-	if list := must(h.roles.ListRoles(h.root(), &keyorapb.ListRolesRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
+	if list := must(h.roles.ListRoles(h.root(), &chabipb.ListRolesRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
 		t.Fatalf("tenant B's roles changed: %v", list)
 	}
 }
@@ -309,7 +309,7 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 
 	limited := 0
 	for i := 0; i < 12; i++ {
-		_, err := h.auth.Login(h.basic(c), &keyorapb.LoginRequest{Email: "ada@example.com", Password: "nope nope nope"})
+		_, err := h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: "ada@example.com", Password: "nope nope nope"})
 		if status.Code(err) == codes.ResourceExhausted {
 			limited++
 			if md := expect(t, err, codes.ResourceExhausted, "rate_limited"); md["retry_after_seconds"] == "" {
@@ -340,12 +340,12 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			expect(t, h.invoke(h.ctx(), m, ""), codes.Unauthenticated, "unauthenticated")
 		})
 	}
-	must(h.tenants.ListTenants(h.root(), &keyorapb.ListTenantsRequest{}))(t)
+	must(h.tenants.ListTenants(h.root(), &chabipb.ListTenantsRequest{}))(t)
 	must(healthpb.NewHealthClient(h.conn).Check(h.ctx(), &healthpb.HealthCheckRequest{}))(t)
 
 	// The budget refills with time.
 	clock.Advance(time.Minute)
-	_, err := h.auth.Login(h.basic(c), &keyorapb.LoginRequest{Email: "ada@example.com", Password: "nope nope nope"})
+	_, err := h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: "ada@example.com", Password: "nope nope nope"})
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
 }
 
@@ -389,7 +389,7 @@ func TestInternalErrorsAreMasked(t *testing.T) {
 	st := newFaultyStore()
 	h := newHarness(t, func(s *setup) { s.store = st })
 	list := func(ctx context.Context) error {
-		_, err := h.tenants.ListTenants(ctx, &keyorapb.ListTenantsRequest{})
+		_, err := h.tenants.ListTenants(ctx, &chabipb.ListTenantsRequest{})
 		return err
 	}
 	opaque := func(t *testing.T, err error) {
@@ -405,7 +405,7 @@ func TestInternalErrorsAreMasked(t *testing.T) {
 		opaque(t, list(h.ctx("authorization", "Bearer "+adminKey, "x-request-id", "trace-fail")))
 		recs := h.logs.records(t, "unhandled error")
 		if len(recs) != 1 || recs[0]["error"] != internalDetail || recs[0]["request_id"] != "trace-fail" ||
-			recs[0]["method"] != "/keyora.v1.TenantService/ListTenants" || recs[0]["level"] != "ERROR" {
+			recs[0]["method"] != "/chabi.v1.TenantService/ListTenants" || recs[0]["level"] != "ERROR" {
 			t.Fatalf("the cause was not logged: %v", recs)
 		}
 	})

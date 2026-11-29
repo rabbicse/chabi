@@ -6,7 +6,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
 type Page struct {

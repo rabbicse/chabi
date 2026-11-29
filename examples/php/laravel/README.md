@@ -1,26 +1,26 @@
 # Laravel example
 
-A small notes API protected by Keyora, written with Laravel. It shows the two things an
+A small notes API protected by Chabi, written with Laravel. It shows the two things an
 application has to do:
 
-- call Keyora's REST API from the server (register, login, refresh, logout, introspection);
+- call Chabi's REST API from the server (register, login, refresh, logout, introspection);
 - verify the access token (an RS256 JWT) locally and check its roles and permissions,
   here as route middleware.
 
 This directory does not contain a whole Laravel application. A fresh Laravel skeleton is
-about 80 generated files that have nothing to do with Keyora, so only the integration
+about 80 generated files that have nothing to do with Chabi, so only the integration
 files are kept here. The `Dockerfile` and `install.sh` create the skeleton and copy
 these files over it. To use them in your own application, copy the same files.
 
 | File | Purpose |
 |---|---|
-| `config/keyora.php` | Reads the environment variables. |
-| `app/Services/KeyoraClient.php` | HTTP client for Keyora's API (Laravel `Http`, HTTP Basic client credentials). |
-| `app/Services/KeyoraTokenVerifier.php` | Token verification with `firebase/php-jwt`, plus the `iss`, `aud` and `token_use` checks. |
-| `app/Http/Middleware/KeyoraAuthenticate.php` | Middleware `keyora.auth`: a valid token is required. |
-| `app/Http/Middleware/KeyoraPermission.php` | Middleware `keyora.permission:<name>[,<name>]`: all listed permissions are required. |
-| `app/Http/Middleware/KeyoraRole.php` | Middleware `keyora.role:<name>[,<name>]`: one of the listed roles is required. |
-| `app/Exceptions/KeyoraAuthException.php`, `KeyoraUnavailableException.php` | Render `401`/`403` and `502` in the error shape of the examples. |
+| `config/chabi.php` | Reads the environment variables. |
+| `app/Services/ChabiClient.php` | HTTP client for Chabi's API (Laravel `Http`, HTTP Basic client credentials). |
+| `app/Services/ChabiTokenVerifier.php` | Token verification with `firebase/php-jwt`, plus the `iss`, `aud` and `token_use` checks. |
+| `app/Http/Middleware/ChabiAuthenticate.php` | Middleware `chabi.auth`: a valid token is required. |
+| `app/Http/Middleware/ChabiPermission.php` | Middleware `chabi.permission:<name>[,<name>]`: all listed permissions are required. |
+| `app/Http/Middleware/ChabiRole.php` | Middleware `chabi.role:<name>[,<name>]`: one of the listed roles is required. |
+| `app/Exceptions/ChabiAuthException.php`, `ChabiUnavailableException.php` | Render `401`/`403` and `502` in the error shape of the examples. |
 | `app/Http/Controllers/NotesApiController.php` | The route handlers. |
 | `routes/api.php` | The routes and which middleware protects them. |
 | `bootstrap/app.php` | Registers the routes at the root (no `/api` prefix), the middleware aliases and JSON error rendering. Replaces the skeleton's file. |
@@ -30,7 +30,7 @@ firebase/php-jwt 7.2.2.
 
 ## Prerequisites
 
-- A running Keyora and the `examples/.env` file written by `examples/setup.sh`.
+- A running Chabi and the `examples/.env` file written by `examples/setup.sh`.
   See [examples/README.md](../../README.md) for both steps.
 - Either Docker, or PHP 8.3 or newer with Composer 2. A local PHP needs the extensions
   Laravel itself requires (`php -m` should list `ctype`, `curl`, `dom`, `fileinfo`,
@@ -43,7 +43,7 @@ With Docker, build the image from the repository root. The build downloads Larav
 takes a minute or two the first time:
 
 ```sh
-docker build -t keyora-example-php-laravel examples/php/laravel
+docker build -t chabi-example-php-laravel examples/php/laravel
 ```
 
 With a local PHP and Composer:
@@ -66,10 +66,10 @@ file of the assembled application).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `KEYORA_URL` | `http://localhost:8080` | Where this application reaches Keyora (API calls and JWKS). |
-| `KEYORA_ISSUER` | value of `KEYORA_URL` | The `iss` value required in tokens. Must equal Keyora's own issuer setting. |
-| `KEYORA_CLIENT_ID` | none, required | The application's client ID. Also the `aud` value required in tokens. |
-| `KEYORA_CLIENT_SECRET` | none, required | The application's secret. Server-side only. |
+| `CHABI_URL` | `http://localhost:8080` | Where this application reaches Chabi (API calls and JWKS). |
+| `CHABI_ISSUER` | value of `CHABI_URL` | The `iss` value required in tokens. Must equal Chabi's own issuer setting. |
+| `CHABI_CLIENT_ID` | none, required | The application's client ID. Also the `aud` value required in tokens. |
+| `CHABI_CLIENT_SECRET` | none, required | The application's secret. Server-side only. |
 | `PORT` | `9009` | Port to listen on (used by the Docker image; with a local PHP you pass `--port`). |
 | `CACHE_STORE` | `file` | Laravel cache store. Holds the JWKS and the example's notes. Any store works; `file` needs no database. |
 | `SESSION_DRIVER` | `array` | The routes are stateless and never start a session; `array` makes sure no session table is needed. |
@@ -82,16 +82,16 @@ stateless `api` route group.
 
 ### With Docker
 
-Inside a container, `localhost` is the container itself, so Keyora on your machine is
+Inside a container, `localhost` is the container itself, so Chabi on your machine is
 reached at `host.docker.internal`. Tokens still say `iss = http://localhost:8080`, which
-is why `KEYORA_ISSUER` is set separately. From the repository root:
+is why `CHABI_ISSUER` is set separately. From the repository root:
 
 ```sh
-docker run --rm --name keyora-example-php-laravel -p 9009:9009 \
+docker run --rm --name chabi-example-php-laravel -p 9009:9009 \
   --env-file examples/.env \
-  -e KEYORA_URL=http://host.docker.internal:8080 \
-  -e KEYORA_ISSUER=http://localhost:8080 \
-  keyora-example-php-laravel
+  -e CHABI_URL=http://host.docker.internal:8080 \
+  -e CHABI_ISSUER=http://localhost:8080 \
+  chabi-example-php-laravel
 ```
 
 On Linux, add `--add-host=host.docker.internal:host-gateway`.
@@ -108,7 +108,7 @@ php artisan serve --port=9009 --no-reload
 
 `--no-reload` matters here: without it, `artisan serve` starts the server process with
 only the values from the `.env` file in `build/` and drops the variables exported in
-your shell. The alternative is to copy the four `KEYORA_*` lines into `build/.env` and
+your shell. The alternative is to copy the four `CHABI_*` lines into `build/.env` and
 omit the flag.
 
 `php artisan serve` runs PHP's built-in development server. It is not a production
@@ -143,14 +143,14 @@ curl -s -X POST http://localhost:9009/login \
 ```
 
 ```json
-{"access_token":"eyJhbGciOiJS...","token_type":"Bearer","expires_in":60,"refresh_token":"kyr_sQZ_IKf3...","refresh_expires_in":2591999,"session_id":"0c21bb97-2906-4d22-a377-56951fe800da","user":{"id":"ac30c4ed-...","email":"ada@example.com","name":"Ada","status":"active"}}
+{"access_token":"eyJhbGciOiJS...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_sQZ_IKf3...","refresh_expires_in":2591999,"session_id":"0c21bb97-2906-4d22-a377-56951fe800da","user":{"id":"ac30c4ed-...","email":"ada@example.com","name":"Ada","status":"active"}}
 ```
 
 Keep the two tokens in shell variables for the next requests:
 
 ```sh
 ACCESS=eyJhbGciOiJS...     # access_token from the login response
-REFRESH=kyr_sQZ_IKf3...    # refresh_token from the login response
+REFRESH=chr_sQZ_IKf3...    # refresh_token from the login response
 ```
 
 Call a protected endpoint. The token is verified locally:
@@ -173,14 +173,14 @@ curl -s http://localhost:9009/notes -H "Authorization: Bearer $ACCESS"
 {"error":{"code":"forbidden","message":"missing permission: notes:read"}}
 ```
 
-Grant the `editor` role with Keyora's admin API (this call goes to Keyora, not to the
+Grant the `editor` role with Chabi's admin API (this call goes to Chabi, not to the
 example; the IDs are in `examples/.env`, the user ID is `id` from the register response),
 then refresh to get a token that contains the new role:
 
 ```sh
 set -a; . examples/.env; set +a
-curl -s -X PUT -H "Authorization: Bearer $KEYORA_ADMIN_KEY" \
-  "http://localhost:8080/api/v1/tenants/$KEYORA_TENANT_ID/users/<user id>/roles/$KEYORA_EDITOR_ROLE_ID"
+curl -s -X PUT -H "Authorization: Bearer $CHABI_ADMIN_KEY" \
+  "http://localhost:8080/api/v1/tenants/$CHABI_TENANT_ID/users/<user id>/roles/$CHABI_EDITOR_ROLE_ID"
 
 curl -s -X POST http://localhost:9009/refresh \
   -H 'Content-Type: application/json' -d "{\"refresh_token\":\"$REFRESH\"}"
@@ -205,7 +205,7 @@ curl -s http://localhost:9009/me/live -H "Authorization: Bearer $ACCESS"
 ```
 
 ```json
-{"notes":[{"text":"Welcome to Keyora","author":"system"},{"text":"buy milk","author":"ada@example.com"}]}
+{"notes":[{"text":"Welcome to Chabi","author":"system"},{"text":"buy milk","author":"ada@example.com"}]}
 {"total_notes":2}
 {"sub":"ac30c4ed-a6c0-4992-ba02-221d569da7fc","email":"ada@example.com","roles":["editor","reader"],"permissions":["notes:read","notes:write"]}
 ```
@@ -243,38 +243,38 @@ After the access token's 60 seconds are over, `/me` answers `401` with code
 
 ## How it works
 
-**Calls that go to Keyora.** `/register`, `/login`, `/refresh` and `/logout` forward the
-JSON body to `POST /api/v1/auth/...` on Keyora, adding the application's
-`client_id:client_secret` as HTTP Basic credentials (`KeyoraClient`). Keyora answers
+**Calls that go to Chabi.** `/register`, `/login`, `/refresh` and `/logout` forward the
+JSON body to `POST /api/v1/auth/...` on Chabi, adding the application's
+`client_id:client_secret` as HTTP Basic credentials (`ChabiClient`). Chabi answers
 with an envelope, `{"data": ...}` or `{"error": ...}`; the controller returns the `data`
-object on success and passes Keyora's status and error code through on failure.
-`/me/live` sends the token to `POST /api/v1/auth/introspect` and trusts Keyora's answer;
+object on success and passes Chabi's status and error code through on failure.
+`/me/live` sends the token to `POST /api/v1/auth/introspect` and trusts Chabi's answer;
 `active: false` becomes `401 invalid_token`.
 
 The client secret is the reason these calls are made from the server. Never put it in
 JavaScript, a Blade view, a mobile app or anything else that is shipped to users. If you
-have no server at all, register a `public` application in Keyora instead.
+have no server at all, register a `public` application in Chabi instead.
 
-**Checks made locally.** The middleware does not call Keyora per request.
-`KeyoraTokenVerifier` checks:
+**Checks made locally.** The middleware does not call Chabi per request.
+`ChabiTokenVerifier` checks:
 
 1. The header's `alg` must be exactly `RS256`, and every key is bound to `RS256` when
    the JWKS is parsed (`JWK::parseKeySet`). The token does not get to choose.
 2. The signature must verify against the JWKS key whose `kid` matches (`JWT::decode`).
 3. `exp` must be present and in the future (`JWT::decode`, which also checks `nbf`).
-4. `iss` must equal `KEYORA_ISSUER`.
-5. `aud` must equal `KEYORA_CLIENT_ID`. Without this check, a token issued to any other
-   application on the same Keyora would be accepted.
+4. `iss` must equal `CHABI_ISSUER`.
+5. `aud` must equal `CHABI_CLIENT_ID`. Without this check, a token issued to any other
+   application on the same Chabi would be accepted.
 6. `token_use` must equal `access`. An OIDC ID token has the same issuer and audience as
    an access token; without this check it would be accepted as one.
 
 `firebase/php-jwt` does not check issuer, audience or token use, so 4 to 6 are explicit code in
 the verifier. Do not remove them.
 
-The JWKS is fetched from `${KEYORA_URL}/.well-known/jwks.json` and kept in the Laravel
-cache for five minutes (`jwks_ttl` in `config/keyora.php`). If a token names a `kid`
+The JWKS is fetched from `${CHABI_URL}/.well-known/jwks.json` and kept in the Laravel
+cache for five minutes (`jwks_ttl` in `config/chabi.php`). If a token names a `kid`
 that is not cached, the keys are fetched again (at most once every ten seconds), so a
-key rotation in Keyora needs no restart.
+key rotation in Chabi needs no restart.
 
 **Protecting a route.** The three middleware are registered as aliases in
 `bootstrap/app.php`:
@@ -282,9 +282,9 @@ key rotation in Keyora needs no restart.
 ```php
 ->withMiddleware(function (Middleware $middleware): void {
     $middleware->alias([
-        'keyora.auth' => KeyoraAuthenticate::class,
-        'keyora.permission' => KeyoraPermission::class,
-        'keyora.role' => KeyoraRole::class,
+        'chabi.auth' => ChabiAuthenticate::class,
+        'chabi.permission' => ChabiPermission::class,
+        'chabi.role' => ChabiRole::class,
     ]);
 })
 ```
@@ -293,27 +293,27 @@ and used on routes (`routes/api.php`):
 
 ```php
 // Any valid token.
-Route::get('/me', [NotesApiController::class, 'me'])->middleware('keyora.auth');
+Route::get('/me', [NotesApiController::class, 'me'])->middleware('chabi.auth');
 
 // The token must carry every listed permission.
-Route::post('/notes', [NotesApiController::class, 'createNote'])->middleware('keyora.permission:notes:write');
+Route::post('/notes', [NotesApiController::class, 'createNote'])->middleware('chabi.permission:notes:write');
 
-// The token must carry at least one of the listed roles ('keyora.role:editor,admin' lists two).
-Route::get('/reports', [NotesApiController::class, 'reports'])->middleware('keyora.role:editor');
+// The token must carry at least one of the listed roles ('chabi.role:editor,admin' lists two).
+Route::get('/reports', [NotesApiController::class, 'reports'])->middleware('chabi.role:editor');
 ```
 
-`keyora.permission` and `keyora.role` verify the token themselves, so `keyora.auth` in
+`chabi.permission` and `chabi.role` verify the token themselves, so `chabi.auth` in
 front of them is optional. Inside a protected route the verified claims are on the
 request:
 
 ```php
-$claims = $request->attributes->get('keyora.claims');   // ['sub' => ..., 'email' => ..., 'roles' => [...], ...]
+$claims = $request->attributes->get('chabi.claims');   // ['sub' => ..., 'email' => ..., 'roles' => [...], ...]
 ```
 
 The example does not use Laravel's `Auth` guards or a `users` table: the token is the
 only source of identity.
 
-**Errors.** The middleware throws `KeyoraAuthException`, which renders itself as
+**Errors.** The middleware throws `ChabiAuthException`, which renders itself as
 `{"error":{"code","message"}}` with status `401` or `403`. `bootstrap/app.php` renders
 framework errors (`404`, `405`, unexpected exceptions) in the same shape instead of
 Laravel's HTML or `{"message"}` output.
@@ -328,13 +328,13 @@ Introspection sees both immediately and costs one call per request. Compare `/me
 **Every protected request answers `401 invalid_token`, although login works.** Look at
 the `message`:
 
-- `the access token has the wrong issuer`: `KEYORA_ISSUER` differs from the `iss` in the
+- `the access token has the wrong issuer`: `CHABI_ISSUER` differs from the `iss` in the
   token. This is the usual result of running the example in a container: the example
-  reaches Keyora at `http://host.docker.internal:8080`, but Keyora signs tokens with its
-  own issuer, `http://localhost:8080`. `KEYORA_ISSUER` exists for this case. Set it to
-  Keyora's issuer and leave `KEYORA_URL` at the address the container can reach.
+  reaches Chabi at `http://host.docker.internal:8080`, but Chabi signs tokens with its
+  own issuer, `http://localhost:8080`. `CHABI_ISSUER` exists for this case. Set it to
+  Chabi's issuer and leave `CHABI_URL` at the address the container can reach.
 - `the access token was issued to another application`: the token's `aud` is not this
-  application's `KEYORA_CLIENT_ID`. The token came from a different application, or
+  application's `CHABI_CLIENT_ID`. The token came from a different application, or
   `examples/.env` is out of date (run `examples/setup.sh` again).
 
 To see what a token contains, decode its middle part:
@@ -343,13 +343,13 @@ To see what a token contains, decode its middle part:
 python3 -c 'import sys,base64; p=sys.argv[1].split(".")[1]; print(base64.urlsafe_b64decode(p+"="*(-len(p)%4)).decode())' "$ACCESS"
 ```
 
-**`502 identity_unavailable`.** The example cannot reach Keyora at `KEYORA_URL`. Check
-that Keyora is running (`curl http://localhost:8080/.well-known/jwks.json`). From a
+**`502 identity_unavailable`.** The example cannot reach Chabi at `CHABI_URL`. Check
+that Chabi is running (`curl http://localhost:8080/.well-known/jwks.json`). From a
 container, `localhost` does not work; use `http://host.docker.internal:8080` (on Linux
 with `--add-host=host.docker.internal:host-gateway`).
 
-**`401 invalid_client` from `/login` or `/register`.** `KEYORA_CLIENT_ID` or
-`KEYORA_CLIENT_SECRET` is missing or wrong, so Keyora refuses the application itself.
+**`401 invalid_client` from `/login` or `/register`.** `CHABI_CLIENT_ID` or
+`CHABI_CLIENT_SECRET` is missing or wrong, so Chabi refuses the application itself.
 `examples/.env` is created by `examples/setup.sh`; pass it to Docker with
 `--env-file examples/.env`. With a local PHP, remember `--no-reload` (see How to run) or
 put the values into `build/.env`. If you ran `php artisan config:cache`, run
@@ -360,16 +360,16 @@ the admin API, then call `/refresh` (roles are copied into the token when it is 
 so the old token still has none):
 
 ```sh
-curl -X PUT -H "Authorization: Bearer $KEYORA_ADMIN_KEY" \
-  "$KEYORA_URL/api/v1/tenants/$KEYORA_TENANT_ID/users/<user id>/roles/$KEYORA_READER_ROLE_ID"
+curl -X PUT -H "Authorization: Bearer $CHABI_ADMIN_KEY" \
+  "$CHABI_URL/api/v1/tenants/$CHABI_TENANT_ID/users/<user id>/roles/$CHABI_READER_ROLE_ID"
 ```
 
 `reader` gives `notes:read`; `editor` gives `notes:read` and `notes:write` and satisfies
 `/reports`.
 
 **`401 token_expired` sooner or later than expected, or tokens refused right after
-login.** The clocks of this machine and of Keyora disagree. Synchronise them (NTP). If
-a small difference is unavoidable, set `leeway` in `config/keyora.php` to a few seconds;
+login.** The clocks of this machine and of Chabi disagree. Synchronise them (NTP). If
+a small difference is unavoidable, set `leeway` in `config/chabi.php` to a few seconds;
 keep it small.
 
 **`500 internal_error`.** Something unexpected failed. The details are in the log

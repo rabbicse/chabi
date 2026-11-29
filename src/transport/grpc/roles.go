@@ -3,12 +3,12 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // RoleService: a tenant's permissions and roles.
 
-func (a *api) CreatePermission(ctx context.Context, req *keyorapb.CreatePermissionRequest) (*keyorapb.CreatePermissionResponse, error) {
+func (a *api) CreatePermission(ctx context.Context, req *chabipb.CreatePermissionRequest) (*chabipb.CreatePermissionResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -17,10 +17,10 @@ func (a *api) CreatePermission(ctx context.Context, req *keyorapb.CreatePermissi
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.CreatePermissionResponse{Permission: permissionMsg(p)}, nil
+	return &chabipb.CreatePermissionResponse{Permission: permissionMsg(p)}, nil
 }
 
-func (a *api) ListPermissions(ctx context.Context, req *keyorapb.ListPermissionsRequest) (*keyorapb.ListPermissionsResponse, error) {
+func (a *api) ListPermissions(ctx context.Context, req *chabipb.ListPermissionsRequest) (*chabipb.ListPermissionsResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -32,10 +32,10 @@ func (a *api) ListPermissions(ctx context.Context, req *keyorapb.ListPermissions
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListPermissionsResponse{Permissions: each(list, permissionMsg), Total: int64(total)}, nil
+	return &chabipb.ListPermissionsResponse{Permissions: each(list, permissionMsg), Total: int64(total)}, nil
 }
 
-func (a *api) DeletePermission(ctx context.Context, req *keyorapb.DeletePermissionRequest) (*keyorapb.DeletePermissionResponse, error) {
+func (a *api) DeletePermission(ctx context.Context, req *chabipb.DeletePermissionRequest) (*chabipb.DeletePermissionResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -43,10 +43,10 @@ func (a *api) DeletePermission(ctx context.Context, req *keyorapb.DeletePermissi
 	if err := a.svc.DeletePermission(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.DeletePermissionResponse{}, nil
+	return &chabipb.DeletePermissionResponse{}, nil
 }
 
-func (a *api) CreateRole(ctx context.Context, req *keyorapb.CreateRoleRequest) (*keyorapb.CreateRoleResponse, error) {
+func (a *api) CreateRole(ctx context.Context, req *chabipb.CreateRoleRequest) (*chabipb.CreateRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -55,10 +55,10 @@ func (a *api) CreateRole(ctx context.Context, req *keyorapb.CreateRoleRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.CreateRoleResponse{Role: roleMsg(r)}, nil
+	return &chabipb.CreateRoleResponse{Role: roleMsg(r)}, nil
 }
 
-func (a *api) ListRoles(ctx context.Context, req *keyorapb.ListRolesRequest) (*keyorapb.ListRolesResponse, error) {
+func (a *api) ListRoles(ctx context.Context, req *chabipb.ListRolesRequest) (*chabipb.ListRolesResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -70,10 +70,10 @@ func (a *api) ListRoles(ctx context.Context, req *keyorapb.ListRolesRequest) (*k
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListRolesResponse{Roles: each(list, roleMsg), Total: int64(total)}, nil
+	return &chabipb.ListRolesResponse{Roles: each(list, roleMsg), Total: int64(total)}, nil
 }
 
-func (a *api) GetRole(ctx context.Context, req *keyorapb.GetRoleRequest) (*keyorapb.GetRoleResponse, error) {
+func (a *api) GetRole(ctx context.Context, req *chabipb.GetRoleRequest) (*chabipb.GetRoleResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -81,10 +81,10 @@ func (a *api) GetRole(ctx context.Context, req *keyorapb.GetRoleRequest) (*keyor
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.GetRoleResponse{Role: roleMsg(r)}, nil
+	return &chabipb.GetRoleResponse{Role: roleMsg(r)}, nil
 }
 
-func (a *api) UpdateRole(ctx context.Context, req *keyorapb.UpdateRoleRequest) (*keyorapb.UpdateRoleResponse, error) {
+func (a *api) UpdateRole(ctx context.Context, req *chabipb.UpdateRoleRequest) (*chabipb.UpdateRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -93,10 +93,10 @@ func (a *api) UpdateRole(ctx context.Context, req *keyorapb.UpdateRoleRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UpdateRoleResponse{Role: roleMsg(r)}, nil
+	return &chabipb.UpdateRoleResponse{Role: roleMsg(r)}, nil
 }
 
-func (a *api) DeleteRole(ctx context.Context, req *keyorapb.DeleteRoleRequest) (*keyorapb.DeleteRoleResponse, error) {
+func (a *api) DeleteRole(ctx context.Context, req *chabipb.DeleteRoleRequest) (*chabipb.DeleteRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -104,10 +104,10 @@ func (a *api) DeleteRole(ctx context.Context, req *keyorapb.DeleteRoleRequest) (
 	if err := a.svc.DeleteRole(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.DeleteRoleResponse{}, nil
+	return &chabipb.DeleteRoleResponse{}, nil
 }
 
-func (a *api) SetRolePermissions(ctx context.Context, req *keyorapb.SetRolePermissionsRequest) (*keyorapb.SetRolePermissionsResponse, error) {
+func (a *api) SetRolePermissions(ctx context.Context, req *chabipb.SetRolePermissionsRequest) (*chabipb.SetRolePermissionsResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -116,5 +116,5 @@ func (a *api) SetRolePermissions(ctx context.Context, req *keyorapb.SetRolePermi
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.SetRolePermissionsResponse{Role: roleMsg(r)}, nil
+	return &chabipb.SetRolePermissionsResponse{Role: roleMsg(r)}, nil
 }

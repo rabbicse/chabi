@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
 )
 
 // This file implements the login protocol of the original auth tutorial so
@@ -25,7 +25,7 @@ import (
 // Its weakness is inherent and cannot be fixed without changing the protocol:
 // the stored verifier is all an attacker needs to compute a valid proof, so a
 // leaked credentials table is as good as a table of plaintext passwords. Use
-// it only for migration. What Keyora does improve around it: nothing secret is
+// it only for migration. What Chabi does improve around it: nothing secret is
 // logged, unknown users are indistinguishable from known ones, challenges and
 // login tokens are single use, accounts lock after repeated failures, and
 // every attempt is audited.
@@ -244,7 +244,7 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 	if err != nil {
 		return "", err
 	}
-	code := security.NewToken("kyc_")
+	code := security.NewToken("chc_")
 	if err := s.store.CreateAuthorizationCode(ctx, &domain.AuthorizationCode{
 		ID: security.NewID(), CodeHash: security.HashToken(code), TenantID: u.TenantID, ApplicationID: app.ID,
 		UserID: u.ID, SessionID: sess.ID, RedirectURI: req.RedirectURI, Scope: req.Scope,

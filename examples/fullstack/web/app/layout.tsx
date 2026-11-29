@@ -6,8 +6,8 @@ import { hasRole } from "@/lib/claims";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Keyora Notes",
-  description: "A full-stack example: Next.js and Go, signed in with Keyora.",
+  title: "Chabi Notes",
+  description: "A full-stack example: Next.js and Go, signed in with Chabi.",
   referrer: "strict-origin-when-cross-origin",
 };
 
@@ -21,7 +21,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body>
         <header className="topbar">
           <Link href="/" className="brand">
-            <span className="brand-mark" aria-hidden="true">K</span> Keyora Notes
+            <span className="brand-mark" aria-hidden="true">C</span> Chabi Notes
           </Link>
           <nav aria-label="Main">
             {viewer ? (
@@ -43,7 +43,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         </header>
         <main>{children}</main>
         <footer className="footer">
-          Example application for <a href="https://github.com/rabbicse/keyora">Keyora</a>. Tokens never reach this page&apos;s JavaScript.
+          Example application for <a href="https://github.com/rabbicse/chabi">Chabi</a>. Tokens never reach this page&apos;s JavaScript.
         </footer>
       </body>
     </html>

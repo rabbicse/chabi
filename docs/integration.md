@@ -1,23 +1,23 @@
 # Integration guide
 
-How to add Keyora to an application, in any language. For complete programs, see
+How to add Chabi to an application, in any language. For complete programs, see
 [`examples/`](../examples).
 
 ## The six steps
 
-1. **Run Keyora** — [README quick start](../README.md#quick-start).
+1. **Run Chabi** — [README quick start](../README.md#quick-start).
 2. **Create a tenant** (once per organisation or environment).
 3. **Register your application** and note its `client_id` and `client_secret`.
 4. **Configure your application** with four values (below).
-5. **Wire up sign-in**: your backend forwards credentials to Keyora and returns tokens.
+5. **Wire up sign-in**: your backend forwards credentials to Chabi and returns tokens.
 6. **Protect endpoints**: verify the access token and check permissions.
 
 ## What you configure
 
 | Setting | Value |
 |---|---|
-| Keyora URL | Where your application reaches Keyora, e.g. `https://id.example.com`. |
-| Issuer | Keyora's `KEYORA_ISSUER`. Usually the same as the URL. |
+| Chabi URL | Where your application reaches Chabi, e.g. `https://id.example.com`. |
+| Issuer | Chabi's `CHABI_ISSUER`. Usually the same as the URL. |
 | Client ID | From step 3. Not secret. |
 | Client secret | From step 3. **Server-side only.** Keep it in your secret store. |
 
@@ -25,16 +25,16 @@ How to add Keyora to an application, in any language. For complete programs, see
 
 | Operation | Where | Needs the client secret |
 |---|---|---|
-| Register, login, refresh, logout | Your server → Keyora | Yes (confidential apps) |
-| Password reset, email verification | Your server → Keyora | Request: yes. Confirm: no. |
+| Register, login, refresh, logout | Your server → Chabi | Yes (confidential apps) |
+| Password reset, email verification | Your server → Chabi | Request: yes. Confirm: no. |
 | Verify an access token | **Inside your application** | No |
 | Check roles and permissions | **Inside your application** | No |
-| Introspect a token (optional) | Your server → Keyora | Yes |
-| Manage users, roles, applications | Admin tooling → Keyora | Admin credential |
+| Introspect a token (optional) | Your server → Chabi | Yes |
+| Manage users, roles, applications | Admin tooling → Chabi | Admin credential |
 
 ## Step 5: sign-in
 
-Your backend exposes its own `/login` and forwards to Keyora with its credentials:
+Your backend exposes its own `/login` and forwards to Chabi with its credentials:
 
 ```http
 POST /api/v1/auth/login HTTP/1.1
@@ -51,7 +51,7 @@ Content-Type: application/json
     "access_token": "eyJhbGciOiJSUzI1NiIs…",
     "token_type": "Bearer",
     "expires_in": 900,
-    "refresh_token": "kyr_…",
+    "refresh_token": "chr_…",
     "refresh_expires_in": 2592000,
     "session_id": "c2a1…",
     "user": { "id": "8fa1…", "email": "ada@example.com", "name": "Ada", "email_verified": false }
@@ -96,7 +96,7 @@ to. Ones used in the examples:
 
 | Language | Library | Note |
 |---|---|---|
-| Go | `github.com/rabbicse/keyora/src/guard` | No dependencies. Handles JWKS caching and rotation. |
+| Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
 | Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS256"]`, `audience`, `issuer`. |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
@@ -105,20 +105,20 @@ to. Ones used in the examples:
 
 > When verifying **access tokens**, configure the JWKS URL, issuer and audience
 > explicitly, and reject tokens whose `token_use` claim is `id`: ID tokens are signed by
-> the same keys. OpenID Connect and OAuth client libraries can discover Keyora through
+> the same keys. OpenID Connect and OAuth client libraries can discover Chabi through
 > `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server`.
 
 ## Browser-only and mobile applications
 
 If there is no backend to hold a secret, register a **public** application and use the
 [authorization code flow with PKCE](authentication.md#authorization-code-flow-with-pkce):
-your app requests a one-time code from Keyora with the user's credentials and a PKCE
+your app requests a one-time code from Chabi with the user's credentials and a PKCE
 challenge, and exchanges the code for tokens. No client
 secret is involved. This is the recommended setup for single-page and mobile apps.
 
 ```sh
 curl -X POST localhost:8080/api/v1/tenants/$TENANT_ID/applications \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"name": "web-app", "type": "public",
        "redirect_uris": ["https://app.example.com/callback"],
        "allowed_origins": ["https://app.example.com"]}'
@@ -144,7 +144,7 @@ Rules that follow from having no secret:
 
 - **Never put a `client_secret` in frontend code, a mobile binary or a public
   repository.** Anything shipped to a user's device is public.
-- Keyora enforces `allowed_origins` on the server for requests that carry an `Origin`
+- Chabi enforces `allowed_origins` on the server for requests that carry an `Origin`
   header, and sets CORS headers only for those origins.
 - A public application cannot introspect tokens or use the client-credentials grant.
 - Tokens held in browser JavaScript are exposed to any XSS in the page. Prefer the
@@ -180,12 +180,12 @@ Every error has this shape; branch on `error.code`, never on `message`:
 | `401` from your own token check, token expired | Refresh once, then retry the request. |
 | `401 invalid_refresh_token` / `refresh_token_reused` | The session is gone. Send the user to sign in. |
 | `403 forbidden` | The user lacks the permission. Do not retry. |
-| `409 email_taken` | On registration: the account exists. Not returned when Keyora requires email verification; show "check your email" for every successful sign-up instead. |
+| `409 email_taken` | On registration: the account exists. Not returned when Chabi requires email verification; show "check your email" for every successful sign-up instead. |
 | `429 rate_limited` | Back off for `Retry-After` seconds. |
-| `5xx` or no response | Keyora is unavailable. Local token verification keeps working with cached keys; sign-in does not. |
+| `5xx` or no response | Chabi is unavailable. Local token verification keeps working with cached keys; sign-in does not. |
 
 Log `meta.request_id` (also in the `X-Request-ID` response header) with your own
-errors; it finds the matching line in Keyora's logs. You can send your own
-`X-Request-ID` and Keyora will use it.
+errors; it finds the matching line in Chabi's logs. You can send your own
+`X-Request-ID` and Chabi will use it.
 
 The full list of codes is in [api.md](api.md#error-codes).

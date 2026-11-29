@@ -13,7 +13,7 @@ FROM ruby:3.3-alpine
 
 COPY --from=build /usr/local/bundle /usr/local/bundle
 WORKDIR /app
-COPY Gemfile Gemfile.lock app.rb auth.rb keyora.rb ./
+COPY Gemfile Gemfile.lock app.rb auth.rb chabi.rb ./
 
 # APP_ENV=production turns off Sinatra's development-only behaviour, including
 # its restriction of the Host header to localhost.

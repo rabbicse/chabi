@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Exceptions\KeyoraAuthException;
-use App\Http\Middleware\KeyoraAuthenticate;
-use App\Services\KeyoraClient;
+use App\Exceptions\ChabiAuthException;
+use App\Http\Middleware\ChabiAuthenticate;
+use App\Services\ChabiClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -19,14 +19,14 @@ class NotesApiController extends Controller
 {
     private const NOTES_KEY = 'example.notes';
 
-    public function __construct(private readonly KeyoraClient $keyora) {}
+    public function __construct(private readonly ChabiClient $chabi) {}
 
     public function public(): JsonResponse
     {
         return response()->json(['message' => 'anyone can read this']);
     }
 
-    // --- Backend for a frontend: forwarded to Keyora with the client secret ---
+    // --- Backend for a frontend: forwarded to Chabi with the client secret ---
 
     public function register(Request $request): Response
     {
@@ -53,7 +53,7 @@ class NotesApiController extends Controller
     /** Any valid token. The answer comes from the token itself. */
     public function me(Request $request): JsonResponse
     {
-        return response()->json($this->identity($request->attributes->get(KeyoraAuthenticate::CLAIMS)));
+        return response()->json($this->identity($request->attributes->get(ChabiAuthenticate::CLAIMS)));
     }
 
     /**
@@ -64,12 +64,12 @@ class NotesApiController extends Controller
     {
         $token = $request->bearerToken();
         if ($token === null || $token === '') {
-            throw KeyoraAuthException::missingToken();
+            throw ChabiAuthException::missingToken();
         }
 
-        $live = $this->keyora->introspect($token);
+        $live = $this->chabi->introspect($token);
         if (($live['active'] ?? false) !== true) {
-            throw KeyoraAuthException::invalidToken('the access token is no longer active');
+            throw ChabiAuthException::invalidToken('the access token is no longer active');
         }
 
         return response()->json($this->identity($live));
@@ -87,7 +87,7 @@ class NotesApiController extends Controller
             return $this->error(400, 'validation_failed', 'text is required');
         }
 
-        $claims = $request->attributes->get(KeyoraAuthenticate::CLAIMS);
+        $claims = $request->attributes->get(ChabiAuthenticate::CLAIMS);
         $note = ['text' => $text, 'author' => (string) ($claims['email'] ?? '')];
 
         // The application's own data, kept in the cache to keep the example
@@ -104,7 +104,7 @@ class NotesApiController extends Controller
         return response()->json(['total_notes' => count($this->notes())]);
     }
 
-    /** Relays a JSON request to Keyora and unwraps the response envelope. */
+    /** Relays a JSON request to Chabi and unwraps the response envelope. */
     private function forward(Request $request, string $path): Response
     {
         $body = json_decode($request->getContent(), true);
@@ -112,10 +112,10 @@ class NotesApiController extends Controller
             return $this->error(400, 'invalid_json', 'request body must be a JSON object');
         }
 
-        $response = $this->keyora->post($path, $body);
+        $response = $this->chabi->post($path, $body);
 
         if ($response->status() >= 400) {
-            // Keyora's status and error code go back to the caller unchanged.
+            // Chabi's status and error code go back to the caller unchanged.
             return response()->json(['error' => $response->json('error') ?? [
                 'code' => 'identity_error',
                 'message' => 'the identity service returned an error',
@@ -137,15 +137,15 @@ class NotesApiController extends Controller
         return [
             'sub' => (string) ($claims['sub'] ?? ''),
             'email' => (string) ($claims['email'] ?? ''),
-            'roles' => KeyoraAuthenticate::stringList($claims, 'roles'),
-            'permissions' => KeyoraAuthenticate::stringList($claims, 'permissions'),
+            'roles' => ChabiAuthenticate::stringList($claims, 'roles'),
+            'permissions' => ChabiAuthenticate::stringList($claims, 'permissions'),
         ];
     }
 
     /** @return list<array{text: string, author: string}> */
     private function notes(): array
     {
-        return Cache::get(self::NOTES_KEY, [['text' => 'Welcome to Keyora', 'author' => 'system']]);
+        return Cache::get(self::NOTES_KEY, [['text' => 'Welcome to Chabi', 'author' => 'system']]);
     }
 
     private function error(int $status, string $code, string $message): JsonResponse

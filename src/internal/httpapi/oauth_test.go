@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 const (
@@ -101,7 +101,7 @@ func TestAuthorizationCodeFlowWithPKCE(t *testing.T) {
 	}
 	json.Unmarshal(az.Body.Data, &out)
 	out.RedirectURI, out.RedirectTo = az.get(t, "redirect_uri"), az.get(t, "redirect_to")
-	if !strings.HasPrefix(out.Code, "kyc_") || out.State != "xyz-state" || out.Iss != "https://id.test" ||
+	if !strings.HasPrefix(out.Code, "chc_") || out.State != "xyz-state" || out.Iss != "https://id.test" ||
 		out.RedirectURI != redirectURI || out.ExpiresIn != 60 {
 		t.Fatalf("authorization response: %s", az.Raw)
 	}
@@ -175,7 +175,7 @@ func TestPKCEVerifierIsEnforced(t *testing.T) {
 	bad("different redirect_uri", func(f url.Values) { f.Set("redirect_uri", redirectURI+"/other") })
 	bad("missing redirect_uri", func(f url.Values) { f.Del("redirect_uri") })
 
-	for _, code := range []string{"", "kyc_never-issued", strings.Repeat("x", 5000)} {
+	for _, code := range []string{"", "chc_never-issued", strings.Repeat("x", 5000)} {
 		if status, body := h.token(exchange(clientID, code), ""); status != 400 || body["error"] != "invalid_grant" {
 			t.Fatalf("code %.20q: %d %v", code, status, body)
 		}
@@ -326,7 +326,7 @@ func TestAuthorizeRequestValidation(t *testing.T) {
 		tc.mod(body)
 		if r := h.authorize(body); r.Status != tc.status || r.code() != tc.want {
 			t.Errorf("%s: got %d %q, want %d %q (%s)", name, r.Status, r.code(), tc.status, tc.want, r.Raw)
-		} else if tc.status != 200 && strings.Contains(r.Raw, "kyc_") {
+		} else if tc.status != 200 && strings.Contains(r.Raw, "chc_") {
 			t.Errorf("%s: a rejected request still returned a code", name)
 		}
 	}
@@ -353,7 +353,7 @@ func TestAuthorizeDefences(t *testing.T) {
 	}
 	raw, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 400 || !strings.Contains(string(raw), "unsupported_media_type") || strings.Contains(string(raw), "kyc_") {
+	if res.StatusCode != 400 || !strings.Contains(string(raw), "unsupported_media_type") || strings.Contains(string(raw), "chc_") {
 		t.Fatalf("form post: %d %s", res.StatusCode, raw)
 	}
 

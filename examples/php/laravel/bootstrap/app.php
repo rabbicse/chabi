@@ -1,8 +1,8 @@
 <?php
 
-use App\Http\Middleware\KeyoraAuthenticate;
-use App\Http\Middleware\KeyoraPermission;
-use App\Http\Middleware\KeyoraRole;
+use App\Http\Middleware\ChabiAuthenticate;
+use App\Http\Middleware\ChabiPermission;
+use App\Http\Middleware\ChabiRole;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -21,21 +21,21 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
-            'keyora.auth' => KeyoraAuthenticate::class,
-            'keyora.permission' => KeyoraPermission::class,
-            'keyora.role' => KeyoraRole::class,
+            'chabi.auth' => ChabiAuthenticate::class,
+            'chabi.permission' => ChabiPermission::class,
+            'chabi.role' => ChabiRole::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Every error is JSON in the shape {"error": {"code", "message"}}.
-        // KeyoraAuthException (401/403) and KeyoraUnavailableException (502)
+        // ChabiAuthException (401/403) and ChabiUnavailableException (502)
         // render themselves; the handlers below cover everything else.
         $error = fn (int $status, string $code, string $message) => response()->json(
             ['error' => ['code' => $code, 'message' => $message]],
             $status,
         );
 
-        // Keyora could not be reached.
+        // Chabi could not be reached.
         $exceptions->render(fn (ConnectionException $e, Request $request) => $error(
             502, 'identity_unavailable', 'the identity service is unavailable',
         ));

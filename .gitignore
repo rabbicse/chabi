@@ -33,7 +33,7 @@ go.work.sum
 # .idea/
 # .vscode/
 
-# Keyora local state
+# Chabi local state
 /bin/
 /data/
 /src/bin/
@@ -42,5 +42,5 @@ go.work.sum
 *.db-shm
 *.db-wal
 *.pem
-/src/cmd/keyora/keyora
-/examples/golang/pkce/keyora-pkce
+/src/cmd/chabi/chabi
+/examples/golang/pkce/chabi-pkce

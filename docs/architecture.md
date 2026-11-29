@@ -6,8 +6,8 @@
    package is confined to a separate Go module that the core never imports.
 2. **Identity logic does not know about HTTP or SQL.** It can be tested in memory and
    is served by three transports — REST, GraphQL and gRPC — that share it.
-3. **API only.** Keyora serves no pages, sets no cookies and never redirects a
-   browser. Every user interface belongs to the application; Keyora is the API behind it.
+3. **API only.** Chabi serves no pages, sets no cookies and never redirects a
+   browser. Every user interface belongs to the application; Chabi is the API behind it.
 4. **Tenant isolation is enforced at the lowest layer**, not by callers remembering to
    filter.
 5. **Pragmatic over layered.** One package per concern, interfaces only where there are
@@ -15,14 +15,14 @@
 
 ## Repository layout
 
-All Go code is under `src/`; the core module is `github.com/rabbicse/keyora/src`.
+All Go code is under `src/`; the core module is `github.com/rabbicse/chabi/src`.
 
 ```
-keyora/
+chabi/
 ├── src/
 │   ├── go.mod                    core module — zero dependencies
 │   ├── jwt/                      public: RS256 JWT + JWKS (sign, verify)
-│   ├── guard/                    public: verify Keyora tokens in a Go service (net/http middleware)
+│   ├── guard/                    public: verify Chabi tokens in a Go service (net/http middleware)
 │   ├── api/openapi.yaml          REST API description (embedded into the binary)
 │   ├── internal/
 │   │   ├── domain/               entities and the error vocabulary
@@ -40,8 +40,8 @@ keyora/
 │   │   └── server/               wiring, CLI, graceful shutdown
 │   ├── transport/
 │   │   ├── graphql/              GraphQL delivery — own module; schema.graphql is the contract
-│   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, keyorapb/ the generated code
-│   ├── cmd/keyora/               server binary — own module, links the database drivers and both transports
+│   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, chabipb/ the generated code
+│   ├── cmd/chabi/                server binary — own module, links the database drivers and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
@@ -59,11 +59,11 @@ needs third-party code lives in a module of its own:
 
 | Module | Imports | Why separate |
 |---|---|---|
-| `github.com/rabbicse/keyora/src` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
-| `…/keyora/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
-| `…/keyora/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `keyorapb` package is also what Go clients import. |
-| `…/keyora/src/cmd/keyora` | `pgx` (PostgreSQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
-| `…/keyora/src/adapters/gin` | Gin | Only for applications that already use Gin. |
+| `github.com/rabbicse/chabi/src` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
+| `…/chabi/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
+| `…/chabi/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `chabipb` package is also what Go clients import. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
+| `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
 in, so the server is built from a checkout (or installed from a release binary or
@@ -119,9 +119,9 @@ flowchart LR
   `invalid_credentials` is `error.code` in REST, `extensions.code` in GraphQL and the
   `ErrorInfo` reason in gRPC.
 - **The core does not import the other two.** `internal/server` accepts transports as
-  `server.Extension` values; `cmd/keyora` passes them in. GraphQL is mounted on the HTTP
+  `server.Extension` values; `cmd/chabi` passes them in. GraphQL is mounted on the HTTP
   listener behind the REST middleware; gRPC runs a listener of its own and is off until
-  `KEYORA_GRPC_ADDR` names an address.
+  `CHABI_GRPC_ADDR` names an address.
 
 ## Data model
 
@@ -176,7 +176,7 @@ on its own:
    that issued it.
 3. **Management API.** The tenant is in the path (`/api/v1/tenants/{tenant_id}/…`) and
    one function, `tenantAdmin`, decides access to it: the caller holds the root key, or
-   is a user of *that* tenant with the `keyora:admin` permission.
+   is a user of *that* tenant with the `chabi:admin` permission.
 
 The same email address in two tenants is two unrelated accounts with separate
 passwords.
@@ -198,7 +198,7 @@ There is a single `store.Store` interface, with these properties:
   PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. A new backend is done when the suite passes.
 
 Adding MySQL means: a dialect switch for placeholders and upsert syntax in `sqlstore`,
-a driver import in `cmd/keyora`, and a run of the suite.
+a driver import in `cmd/chabi`, and a run of the suite.
 
 ## Extension points
 

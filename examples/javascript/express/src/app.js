@@ -1,17 +1,17 @@
-// A notes API protected by Keyora.
+// A notes API protected by Chabi.
 //
 // The application plays two roles:
 //
 //   - Backend for a frontend: /register, /login, /refresh and /logout forward
-//     to Keyora with the application's client secret attached.
+//     to Chabi with the application's client secret attached.
 //   - Resource server: /me, /notes and /reports verify the access token
-//     locally against Keyora's JWKS and check permissions and roles.
+//     locally against Chabi's JWKS and check permissions and roles.
 
 import express from "express";
 
 import { bearerToken, createAuth } from "./auth.js";
 import { HttpError, identityUnavailable, invalidToken, missingToken } from "./errors.js";
-import { KeyoraClient, KeyoraUnavailableError } from "./keyora.js";
+import { ChabiClient, ChabiUnavailableError } from "./chabi.js";
 
 /** @param {unknown} value */
 function isJsonObject(value) {
@@ -38,18 +38,18 @@ function isBodyParserError(err) {
  * @returns {import("express").Express}
  */
 export function createApp(config) {
-  const keyora = new KeyoraClient(config);
+  const chabi = new ChabiClient(config);
   const { authenticate, requirePermission, requireRole } = createAuth(config);
   /** @type {{ text: string, author: string }[]} */
-  const notes = [{ text: "Welcome to Keyora", author: "system" }];
+  const notes = [{ text: "Welcome to Chabi", author: "system" }];
 
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "64kb" }));
 
-  // Relays a JSON request to Keyora and unwraps the response envelope:
+  // Relays a JSON request to Chabi and unwraps the response envelope:
   // `data` becomes the body on success, `error` is passed through unchanged,
-  // and the status code is Keyora's in both cases.
+  // and the status code is Chabi's in both cases.
   /**
    * @param {string} path
    * @returns {import("express").RequestHandler}
@@ -58,7 +58,7 @@ export function createApp(config) {
     if (!isJsonObject(req.body)) {
       throw new HttpError(400, "invalid_json", "request body must be JSON");
     }
-    const { status, body } = await keyora.post(path, req.body);
+    const { status, body } = await chabi.post(path, req.body);
     if (status >= 400) {
       res.status(status).json({ error: body.error });
     } else if (body.data === undefined) {
@@ -90,7 +90,7 @@ export function createApp(config) {
     if (!token) {
       throw missingToken();
     }
-    const live = await keyora.introspect(token);
+    const live = await chabi.introspect(token);
     if (!live.active) {
       throw invalidToken("the access token is no longer active");
     }
@@ -137,7 +137,7 @@ export function createApp(config) {
     let error;
     if (err instanceof HttpError) {
       error = err;
-    } else if (err instanceof KeyoraUnavailableError) {
+    } else if (err instanceof ChabiUnavailableError) {
       console.error(err);
       error = identityUnavailable();
     } else if (isBodyParserError(err)) {

@@ -3,8 +3,8 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 type clientFields struct {

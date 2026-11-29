@@ -1,3 +1,3 @@
-module github.com/rabbicse/keyora/src
+module github.com/rabbicse/chabi/src
 
 go 1.24

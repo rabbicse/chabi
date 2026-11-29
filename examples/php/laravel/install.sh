@@ -41,7 +41,7 @@ cat <<EOF
 
 Installed in $target
 
-Load the Keyora settings and start the application:
+Load the Chabi settings and start the application:
 
     set -a; . "$here/../../.env"; set +a
     cd "$target" && php artisan serve --port=\${PORT:-9009} --no-reload

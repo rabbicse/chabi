@@ -1,5 +1,5 @@
 """
-Keyora GraphQL API.
+Chabi GraphQL API.
 
 It offers the operations of the versioned REST API (/api/v1) over one
 endpoint, POST /graphql. Authentication is the same as for REST:
@@ -29,7 +29,7 @@ type Query {
   # ---- authentication ----
 
   """
-  Live state of an access token as Keyora sees it: revoked sessions, disabled
+  Live state of an access token as Chabi sees it: revoked sessions, disabled
   users and suspended tenants make a token inactive before it expires.
   Requires the credentials of a confidential application of the token's
   tenant. Rate limited.
@@ -265,7 +265,7 @@ input ApplicationInput {
   type: String
   "Exact redirect URIs the authorization code flow may return to."
   redirectUris: [String!]
-  "Browser origins that may call Keyora for this application."
+  "Browser origins that may call Chabi for this application."
   allowedOrigins: [String!]
   accessTokenTtlSeconds: Int
   refreshTokenTtlSeconds: Int

@@ -56,41 +56,41 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: keyora
-          POSTGRES_PASSWORD: keyora
-          POSTGRES_DB: keyora
+          POSTGRES_USER: chabi
+          POSTGRES_PASSWORD: chabi
+          POSTGRES_DB: chabi
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U keyora"
+          --health-cmd "pg_isready -U chabi"
           --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/chabi/go.sum
       - name: Vet
-        working-directory: src/cmd/keyora
+        working-directory: src/cmd/chabi
         run: go vet ./...
       - name: Start PgBouncer (transaction pooling, no prepared-statement support)
         run: |
           docker run -d --name pgbouncer --network host \
-            -e DATABASE_URL='postgres://keyora:keyora@127.0.0.1:5432/keyora' \
+            -e DATABASE_URL='postgres://chabi:chabi@127.0.0.1:5432/chabi' \
             -e LISTEN_PORT=6432 -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
             -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:v1.26.1-p0
           for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
           docker logs pgbouncer; exit 1
       - name: Test against SQLite, PostgreSQL and PgBouncer
-        working-directory: src/cmd/keyora
+        working-directory: src/cmd/chabi
         env:
-          KEYORA_TEST_POSTGRES_DSN: postgres://keyora:keyora@localhost:5432/keyora?sslmode=disable
-          KEYORA_TEST_PGBOUNCER_DSN: postgres://keyora:keyora@localhost:6432/keyora?sslmode=disable
+          CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
+          CHABI_TEST_PGBOUNCER_DSN: postgres://chabi:chabi@localhost:6432/chabi?sslmode=disable
         run: ../../../.github/scripts/go-test.sh -count=1 -race ./...
       - name: PostgreSQL tests were not skipped
-        working-directory: src/cmd/keyora
+        working-directory: src/cmd/chabi
         env:
-          KEYORA_TEST_POSTGRES_DSN: postgres://keyora:keyora@localhost:5432/keyora?sslmode=disable
+          CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
         run: |
           go test -count=1 -v -run TestPostgresConformance ./... | grep -q -- '--- PASS: TestPostgresConformance'
 
@@ -147,7 +147,7 @@ jobs:
         run: make -C src vuln
 
   examples:
-    # Runs each example against a real Keyora and checks it with the shared
+    # Runs each example against a real Chabi and checks it with the shared
     # contract script (examples/verify.py), including real token expiry.
     name: Example ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -180,13 +180,13 @@ jobs:
             install: dotnet build -c Release -warnaserror
             start: dotnet run -c Release --no-build
     env:
-      KEYORA_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/chabi/go.sum
       - if: matrix.runtime == 'node'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -199,12 +199,12 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
-      - name: Start Keyora
+      - name: Start Chabi
         run: |
           make -C src build
-          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > "$RUNNER_TEMP/chabi.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/keyora.log"; exit 1
+          cat "$RUNNER_TEMP/chabi.log"; exit 1
       - name: Create the example tenant and application
         run: ./examples/setup.sh
       - name: Install
@@ -221,30 +221,30 @@ jobs:
         run: python3 examples/verify.py http://localhost:${{ matrix.port }}
       - name: Logs
         if: failure()
-        run: cat "$RUNNER_TEMP/keyora.log" "$RUNNER_TEMP/example.log" || true
+        run: cat "$RUNNER_TEMP/chabi.log" "$RUNNER_TEMP/example.log" || true
 
   fullstack:
     # The Next.js + Go example end to end: a production build of the web app,
-    # the Go API and a real Keyora, driven by examples/fullstack/verify.py.
+    # the Go API and a real Chabi, driven by examples/fullstack/verify.py.
     name: Example full stack (Next.js + Go)
     runs-on: ubuntu-latest
     env:
-      KEYORA_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: src/cmd/keyora/go.sum
+          cache-dependency-path: src/cmd/chabi/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Start Keyora
+      - name: Start Chabi
         run: |
           make -C src build
-          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > "$RUNNER_TEMP/chabi.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/keyora.log"; exit 1
+          cat "$RUNNER_TEMP/chabi.log"; exit 1
       - name: Configure
         run: ./examples/setup.sh && ./examples/fullstack/configure.sh
       - name: Test and start the Go API
@@ -268,7 +268,7 @@ jobs:
         run: python3 examples/fullstack/verify.py http://localhost:3000
       - name: Logs
         if: failure()
-        run: cat "$RUNNER_TEMP/keyora.log" "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
+        run: cat "$RUNNER_TEMP/chabi.log" "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
 
   openapi:
     name: OpenAPI lint
@@ -286,16 +286,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
-        run: docker build --build-arg VERSION=ci -t keyora:ci src
+        run: docker build --build-arg VERSION=ci -t chabi:ci src
       - name: Start and wait for health
         run: |
-          docker run -d --name keyora -p 8080:8080 \
-            -e KEYORA_ADMIN_KEY=ci-admin-key-0123456789abcdef0123456789 keyora:ci
+          docker run -d --name chabi -p 8080:8080 \
+            -e CHABI_ADMIN_KEY=ci-admin-key-0123456789abcdef0123456789 chabi:ci
           for i in $(seq 1 30); do
-            [ "$(docker inspect -f '{{.State.Health.Status}}' keyora)" = "healthy" ] && break
+            [ "$(docker inspect -f '{{.State.Health.Status}}' chabi)" = "healthy" ] && break
             sleep 2
           done
-          docker inspect -f '{{.State.Health.Status}}' keyora | grep -q healthy || { docker logs keyora; exit 1; }
+          docker inspect -f '{{.State.Health.Status}}' chabi | grep -q healthy || { docker logs chabi; exit 1; }
       - name: Smoke test
         run: |
           curl -fsS http://localhost:8080/readyz

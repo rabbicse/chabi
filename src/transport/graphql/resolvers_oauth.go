@@ -5,8 +5,8 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 // OAuth 2.0: the fields REST serves under /api/v1/oauth/. Each one is rate

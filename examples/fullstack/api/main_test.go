@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/guard"
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/guard"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 const (
@@ -42,7 +42,7 @@ func newHarness(t *testing.T) *harness {
 	return &harness{t: t, api: securityHeaders(routes(g, newNoteStore())), signer: jwt.Signer{Key: key, KeyID: "k1"}}
 }
 
-// token mints an access token like Keyora's, for the given user and grants.
+// token mints an access token like Chabi's, for the given user and grants.
 func (h *harness) token(sub string, roles, perms []string, mod ...func(*jwt.Claims)) string {
 	c := jwt.Claims{Issuer: issuer, Subject: sub, Audience: jwt.Audience{audience}, Email: sub + "@example.com",
 		ExpiresAt: time.Now().Add(time.Minute).Unix(), TokenUse: jwt.UseAccess, Roles: roles, Permissions: perms}

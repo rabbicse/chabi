@@ -2,7 +2,7 @@
 
 ## Our commitment
 
-We want Keyora to be a project where anyone can take part without harassment,
+We want Chabi to be a project where anyone can take part without harassment,
 regardless of age, body size, disability, ethnicity, sex characteristics, gender
 identity and expression, level of experience, education, socio-economic status,
 nationality, personal appearance, race, religion, or sexual identity and orientation.

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Black-box check that an example application integrates Keyora correctly.
+"""Black-box check that an example application integrates Chabi correctly.
 
 Every server example in this directory exposes the same small HTTP contract
 (see examples/README.md). This script drives that contract against a running
-example and a running Keyora, so all languages are held to the same bar.
+example and a running Chabi, so all languages are held to the same bar.
 
     python3 examples/verify.py http://localhost:9001
     python3 examples/verify.py http://localhost:9001 --skip-expiry   # ~60s faster
@@ -30,15 +30,15 @@ if os.path.exists(env_path):
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             ENV[k] = v
-ENV.update({k: v for k, v in os.environ.items() if k.startswith("KEYORA_")})
+ENV.update({k: v for k, v in os.environ.items() if k.startswith("CHABI_")})
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 if len(args) != 1:
     sys.exit(__doc__)
 APP = args[0].rstrip("/")
 SKIP_EXPIRY = "--skip-expiry" in sys.argv
-# From the host, Keyora is always reachable here even if the example runs in a container.
-KEYORA = ENV.get("KEYORA_VERIFY_URL", ENV.get("KEYORA_URL", "http://localhost:8080")).replace("host.docker.internal", "localhost")
+# From the host, Chabi is always reachable here even if the example runs in a container.
+CHABI = ENV.get("CHABI_VERIFY_URL", ENV.get("CHABI_URL", "http://localhost:8080")).replace("host.docker.internal", "localhost")
 
 passed = failed = 0
 
@@ -84,8 +84,8 @@ def expect(name, result, status, code=None):
     return body
 
 
-def keyora_admin(method, path):
-    status, body = call(method, KEYORA + path, token=ENV["KEYORA_ADMIN_KEY"])
+def chabi_admin(method, path):
+    status, body = call(method, CHABI + path, token=ENV["CHABI_ADMIN_KEY"])
     if status >= 300:
         sys.exit(f"setup problem: {method} {path} -> {status} {body}")
 
@@ -102,29 +102,29 @@ def id_token_for(email, password):
     the ID token."""
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    redirect_uri = ENV["KEYORA_VERIFY_REDIRECT_URI"]
-    status, body = call("POST", KEYORA + "/api/v1/oauth/authorize", {
-        "client_id": ENV["KEYORA_CLIENT_ID"], "redirect_uri": redirect_uri, "response_type": "code",
+    redirect_uri = ENV["CHABI_VERIFY_REDIRECT_URI"]
+    status, body = call("POST", CHABI + "/api/v1/oauth/authorize", {
+        "client_id": ENV["CHABI_CLIENT_ID"], "redirect_uri": redirect_uri, "response_type": "code",
         "state": secrets.token_urlsafe(16), "scope": "openid email", "nonce": secrets.token_urlsafe(16),
         "code_challenge": challenge, "code_challenge_method": "S256", "email": email, "password": password})
     code = (body.get("data") or {}).get("code", "") if isinstance(body, dict) else ""
     if status != 200 or not code:
         sys.exit(f"setup problem: no authorization code: {status} {body}")
     form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
-                                   "code_verifier": verifier, "client_id": ENV["KEYORA_CLIENT_ID"],
-                                   "client_secret": ENV["KEYORA_CLIENT_SECRET"]}).encode()
-    with urllib.request.urlopen(urllib.request.Request(KEYORA + "/api/v1/oauth/token", data=form), timeout=20) as res:
+                                   "code_verifier": verifier, "client_id": ENV["CHABI_CLIENT_ID"],
+                                   "client_secret": ENV["CHABI_CLIENT_SECRET"]}).encode()
+    with urllib.request.urlopen(urllib.request.Request(CHABI + "/api/v1/oauth/token", data=form), timeout=20) as res:
         return json.loads(res.read()).get("id_token", "")
 
 
-for key in ("KEYORA_ADMIN_KEY", "KEYORA_TENANT_ID", "KEYORA_READER_ROLE_ID", "KEYORA_EDITOR_ROLE_ID", "KEYORA_OTHER_CLIENT_ID",
-            "KEYORA_CLIENT_ID", "KEYORA_CLIENT_SECRET", "KEYORA_VERIFY_REDIRECT_URI"):
+for key in ("CHABI_ADMIN_KEY", "CHABI_TENANT_ID", "CHABI_READER_ROLE_ID", "CHABI_EDITOR_ROLE_ID", "CHABI_OTHER_CLIENT_ID",
+            "CHABI_CLIENT_ID", "CHABI_CLIENT_SECRET", "CHABI_VERIFY_REDIRECT_URI"):
     if key not in ENV:
         sys.exit(f"{key} is missing: run examples/setup.sh first")
 
 email = f"user-{uuid.uuid4().hex[:12]}@example.com"
 password = "correct horse battery staple"
-print(f"Verifying {APP} against Keyora at {KEYORA}\n")
+print(f"Verifying {APP} against Chabi at {CHABI}\n")
 
 print("Public and unauthenticated access")
 expect("GET /public needs no token", call("GET", APP + "/public"), 200)
@@ -145,30 +145,30 @@ print("Token verification")
 me = expect("GET /me with a valid token", call("GET", APP + "/me", token=access), 200)
 check("  /me reports the token's subject and email", me.get("sub") == user_id and me.get("email") == email, json.dumps(me)[:200])
 expect("a token with a tampered signature is 401", call("GET", APP + "/me", token=tamper(access)), 401, "invalid_token")
-_, other = call("POST", KEYORA + "/api/v1/auth/register", {"email": email, "password": password},
-                basic=(ENV["KEYORA_OTHER_CLIENT_ID"], ENV["KEYORA_OTHER_CLIENT_SECRET"]))
-_, foreign = call("POST", KEYORA + "/api/v1/auth/login", {"email": email, "password": password},
-                  basic=(ENV["KEYORA_OTHER_CLIENT_ID"], ENV["KEYORA_OTHER_CLIENT_SECRET"]))
+_, other = call("POST", CHABI + "/api/v1/auth/register", {"email": email, "password": password},
+                basic=(ENV["CHABI_OTHER_CLIENT_ID"], ENV["CHABI_OTHER_CLIENT_SECRET"]))
+_, foreign = call("POST", CHABI + "/api/v1/auth/login", {"email": email, "password": password},
+                  basic=(ENV["CHABI_OTHER_CLIENT_ID"], ENV["CHABI_OTHER_CLIENT_SECRET"]))
 foreign_token = (foreign.get("data") or {}).get("access_token", "")
 if not foreign_token:
     sys.exit(f"setup problem: could not mint a token for the other application: {foreign}")
 expect("a token issued to another application (wrong audience) is 401", call("GET", APP + "/me", token=foreign_token), 401, "invalid_token")
 id_token = id_token_for(email, password)
 if not id_token:
-    sys.exit("setup problem: Keyora returned no ID token")
+    sys.exit("setup problem: Chabi returned no ID token")
 expect("an ID token is not accepted as an access token (token_use) is 401", call("GET", APP + "/me", token=id_token), 401, "invalid_token")
 
 print("Authorization")
 expect("GET /notes without the notes:read permission is 403", call("GET", APP + "/notes", token=access), 403, "forbidden")
-base = f"/api/v1/tenants/{ENV['KEYORA_TENANT_ID']}/users/{user_id}/roles/"
-keyora_admin("PUT", base + ENV["KEYORA_READER_ROLE_ID"])
+base = f"/api/v1/tenants/{ENV['CHABI_TENANT_ID']}/users/{user_id}/roles/"
+chabi_admin("PUT", base + ENV["CHABI_READER_ROLE_ID"])
 tokens = expect("POST /refresh rotates the tokens", call("POST", APP + "/refresh", {"refresh_token": refresh}), 200)
 first_refresh, access, refresh = refresh, tokens.get("access_token", ""), tokens.get("refresh_token", "")
 check("  refresh returns a different refresh token", bool(refresh) and refresh != first_refresh)
 expect("GET /notes with notes:read is 200", call("GET", APP + "/notes", token=access), 200)
 expect("POST /notes without notes:write is 403", call("POST", APP + "/notes", {"text": "hello"}, token=access), 403, "forbidden")
 expect("GET /reports without the editor role is 403", call("GET", APP + "/reports", token=access), 403, "forbidden")
-keyora_admin("PUT", base + ENV["KEYORA_EDITOR_ROLE_ID"])
+chabi_admin("PUT", base + ENV["CHABI_EDITOR_ROLE_ID"])
 tokens = expect("POST /refresh picks up the new role", call("POST", APP + "/refresh", {"refresh_token": refresh}), 200)
 access, refresh = tokens.get("access_token", ""), tokens.get("refresh_token", "")
 expect("POST /notes with notes:write is 201", call("POST", APP + "/notes", {"text": "hello"}, token=access), 201)

@@ -1,8 +1,8 @@
 {
-  "name": "keyora-fullstack-web",
+  "name": "chabi-fullstack-web",
   "private": true,
   "version": "0.1.0",
-  "description": "Next.js front end and backend-for-frontend for the Keyora full-stack example",
+  "description": "Next.js front end and backend-for-frontend for the Chabi full-stack example",
   "license": "GPL-3.0-only",
   "engines": {
     "node": ">=20.9"

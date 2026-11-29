@@ -17,8 +17,8 @@ set -a; . "$envfile"; set +a
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -n 1; }
 
 # A role between reader and editor: may write notes and delete their own.
-status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$KEYORA_URL/api/v1/tenants/$KEYORA_TENANT_ID/roles" \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY" -H "Content-Type: application/json" \
+status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$CHABI_URL/api/v1/tenants/$CHABI_TENANT_ID/roles" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{"name":"writer","description":"Write notes, delete own","permissions":["notes:read","notes:write"]}')"
 case "$status" in
   201) echo "created the writer role" ;;
@@ -28,9 +28,9 @@ esac
 
 umask 077 # both files hold the client secret
 cat > "$here/api/.env" <<ENV
-KEYORA_URL=$KEYORA_URL
-KEYORA_ISSUER=$KEYORA_ISSUER
-KEYORA_CLIENT_ID=$KEYORA_CLIENT_ID
+CHABI_URL=$CHABI_URL
+CHABI_ISSUER=$CHABI_ISSUER
+CHABI_CLIENT_ID=$CHABI_CLIENT_ID
 API_ADDR=127.0.0.1:9020
 ENV
 
@@ -41,9 +41,9 @@ if [ -f "$here/web/.env" ]; then
   [ -n "$old" ] && secret="$old"
 fi
 cat > "$here/web/.env" <<ENV
-KEYORA_URL=$KEYORA_URL
-KEYORA_CLIENT_ID=$KEYORA_CLIENT_ID
-KEYORA_CLIENT_SECRET=$KEYORA_CLIENT_SECRET
+CHABI_URL=$CHABI_URL
+CHABI_CLIENT_ID=$CHABI_CLIENT_ID
+CHABI_CLIENT_SECRET=$CHABI_CLIENT_SECRET
 API_URL=http://127.0.0.1:9020
 APP_ORIGIN=${APP_ORIGIN:-http://localhost:3000}
 SESSION_SECRET=$secret

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates keyorapb/ from proto/keyora/v1/*.proto.
+# Regenerates chabipb/ from proto/chabi/v1/*.proto.
 #
 # Needs protoc, protoc-gen-go and protoc-gen-go-grpc on PATH. The generated
 # files record the tool versions in their headers, so other versions produce a
@@ -15,10 +15,10 @@ for tool in protoc protoc-gen-go protoc-gen-go-grpc; do
 	fi
 done
 
-module=github.com/rabbicse/keyora/src/transport/grpc
+module=github.com/rabbicse/chabi/src/transport/grpc
 
 # Start clean so a deleted or renamed .proto leaves no stale Go file behind.
-rm -f keyorapb/*.pb.go
+rm -f chabipb/*.pb.go
 
 # require_unimplemented_servers=false: the server in this module must
 # implement every RPC, and the compiler checks that it does.
@@ -27,4 +27,4 @@ protoc \
 	--go_out=. --go_opt=module="$module" \
 	--go-grpc_out=. --go-grpc_opt=module="$module" \
 	--go-grpc_opt=require_unimplemented_servers=false \
-	proto/keyora/v1/*.proto
+	proto/chabi/v1/*.proto

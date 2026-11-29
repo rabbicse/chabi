@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/internal/store"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 var (
@@ -235,7 +235,7 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 		t.Fatal("reuse was not audited")
 	}
 
-	for _, bad := range []string{"", "kyr_unknown", first.AccessToken} {
+	for _, bad := range []string{"", "chr_unknown", first.AccessToken} {
 		_, err := w.Svc.Refresh(ctx, w.app, bad, meta)
 		wantErr(t, err, domain.ErrInvalidRefreshToken)
 	}
@@ -302,7 +302,7 @@ func TestLogout(t *testing.T) {
 	a, b := w.login("ada@example.com"), w.login("ada@example.com") // two devices
 	must(t, w.Svc.Logout(ctx, w.app, a.RefreshToken, meta))
 	must(t, w.Svc.Logout(ctx, w.app, a.RefreshToken, meta)) // idempotent
-	must(t, w.Svc.Logout(ctx, w.app, "kyr_never-issued", meta))
+	must(t, w.Svc.Logout(ctx, w.app, "chr_never-issued", meta))
 
 	_, err := w.Svc.Refresh(ctx, w.app, a.RefreshToken, meta)
 	if err == nil {
@@ -410,7 +410,7 @@ func TestRolesReachTokensAndIntrospection(t *testing.T) {
 
 	_, err = w.Svc.CreateRole(ctx, w.tenant.ID, "ghost", "", []string{"does:not-exist"}, meta)
 	wantField(t, err, "permissions")
-	if _, n, _ := w.Svc.ListRoles(ctx, w.tenant.ID, store.Page{Limit: 10}); n != 2 { // keyora-admin + editor
+	if _, n, _ := w.Svc.ListRoles(ctx, w.tenant.ID, store.Page{Limit: 10}); n != 2 { // chabi-admin + editor
 		t.Fatalf("a role with invalid permissions was left behind: %d roles", n)
 	}
 }
@@ -436,7 +436,7 @@ func TestReservedAdminObjectsAreProtected(t *testing.T) {
 			t.Errorf("%s: got %v, want forbidden", name, err)
 		}
 	}
-	_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "Keyora:root", "", meta)
+	_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "Chabi:root", "", meta)
 	wantField(t, err, "name")
 }
 
@@ -452,13 +452,13 @@ func TestEmailVerification(t *testing.T) {
 	wantErr(t, err, domain.ErrInvalidCredentials)
 
 	msg, ok := w.Mail.Last(u.Email)
-	if !ok || !strings.Contains(msg.Body, "https://app.test/verify?token=kyv_") {
+	if !ok || !strings.Contains(msg.Body, "https://app.test/verify?token=chv_") {
 		t.Fatalf("verification email missing or malformed: %+v", msg)
 	}
-	token := msg.Body[strings.Index(msg.Body, "kyv_"):]
+	token := msg.Body[strings.Index(msg.Body, "chv_"):]
 	token = strings.TrimSpace(token)
 
-	wantErr(t, w.Svc.ConfirmEmail(ctx, "kyv_wrong", meta), domain.ErrInvalidVerification)
+	wantErr(t, w.Svc.ConfirmEmail(ctx, "chv_wrong", meta), domain.ErrInvalidVerification)
 	must(t, w.Svc.ConfirmEmail(ctx, token, meta))
 	wantErr(t, w.Svc.ConfirmEmail(ctx, token, meta), domain.ErrInvalidVerification) // single use
 	w.login(u.Email)
@@ -476,7 +476,7 @@ func TestRegisterDoesNotRevealAccountsWhenVerificationIsRequired(t *testing.T) {
 	w := newWorld(t, func(o *service.Options) { o.RequireEmailVerification = true })
 	owner := w.register("ada@example.com")
 	msg, _ := w.Mail.Last(owner.Email)
-	must(t, w.Svc.ConfirmEmail(ctx, strings.TrimSpace(msg.Body[strings.Index(msg.Body, "kyv_"):]), meta))
+	must(t, w.Svc.ConfirmEmail(ctx, strings.TrimSpace(msg.Body[strings.Index(msg.Body, "chv_"):]), meta))
 
 	fresh, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "eve@example.com", Password: password, Name: "Eve"}, meta)
 	must(t, err)
@@ -502,7 +502,7 @@ func TestRegisterDoesNotRevealAccountsWhenVerificationIsRequired(t *testing.T) {
 	sent := len(w.Mail.Messages)
 	_, err = w.Svc.Register(ctx, w.app, service.RegisterInput{Email: pending.Email, Password: password}, meta)
 	must(t, err)
-	if last, _ := w.Mail.Last(pending.Email); len(w.Mail.Messages) != sent+1 || !strings.Contains(last.Body, "kyv_") {
+	if last, _ := w.Mail.Last(pending.Email); len(w.Mail.Messages) != sent+1 || !strings.Contains(last.Body, "chv_") {
 		t.Fatal("the unverified owner did not get a new verification email")
 	}
 
@@ -515,7 +515,7 @@ func TestVerificationTokenExpires(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")
 	msg, _ := w.Mail.Last(u.Email)
-	token := strings.TrimSpace(msg.Body[strings.Index(msg.Body, "kyv_"):])
+	token := strings.TrimSpace(msg.Body[strings.Index(msg.Body, "chv_"):])
 	w.Clock.Advance(25 * time.Hour)
 	wantErr(t, w.Svc.ConfirmEmail(ctx, token, meta), domain.ErrInvalidVerification)
 }
@@ -535,13 +535,13 @@ func TestPasswordReset(t *testing.T) {
 	}
 	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
 	msg, _ := w.Mail.Last(u.Email)
-	token := strings.TrimSpace(strings.SplitN(msg.Body[strings.Index(msg.Body, "kyp_"):], "\n", 2)[0])
+	token := strings.TrimSpace(strings.SplitN(msg.Body[strings.Index(msg.Body, "chp_"):], "\n", 2)[0])
 
 	// A rejected password must not burn the token.
 	wantField(t, w.Svc.ResetPassword(ctx, token, "short", meta), "password")
 	// A verification token is not a reset token.
 	vmsg := w.Mail.Messages[0]
-	vtoken := strings.TrimSpace(vmsg.Body[strings.Index(vmsg.Body, "kyv_"):])
+	vtoken := strings.TrimSpace(vmsg.Body[strings.Index(vmsg.Body, "chv_"):])
 	wantErr(t, w.Svc.ResetPassword(ctx, vtoken, "a brand new password", meta), domain.ErrInvalidVerification)
 
 	must(t, w.Svc.ResetPassword(ctx, token, "a brand new password", meta))
@@ -561,7 +561,7 @@ func TestPasswordReset(t *testing.T) {
 
 	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
 	msg, _ = w.Mail.Last(u.Email)
-	token = strings.TrimSpace(strings.SplitN(msg.Body[strings.Index(msg.Body, "kyp_"):], "\n", 2)[0])
+	token = strings.TrimSpace(strings.SplitN(msg.Body[strings.Index(msg.Body, "chp_"):], "\n", 2)[0])
 	w.Clock.Advance(61 * time.Minute)
 	wantErr(t, w.Svc.ResetPassword(ctx, token, "a brand new password", meta), domain.ErrInvalidVerification)
 }
@@ -593,7 +593,7 @@ func TestClientAuthentication(t *testing.T) {
 	}
 	must(t, auth(w.app.ClientID, w.secret, "", true))
 	for name, err := range map[string]error{
-		"wrong secret":   auth(w.app.ClientID, "kys_wrong", "", false),
+		"wrong secret":   auth(w.app.ClientID, "chs_wrong", "", false),
 		"empty secret":   auth(w.app.ClientID, "", "", false),
 		"unknown id":     auth("app_nope", w.secret, "", false),
 		"empty id":       auth("", "", "", false),
@@ -687,7 +687,7 @@ func TestTenantIsolation(t *testing.T) {
 		t.Fatal("a tenant administrator can manage another tenant")
 	}
 	if (&service.Principal{TenantID: w.tenant.ID, Permissions: []string{"orders:write"}}).CanManage(w.tenant.ID) {
-		t.Fatal("a user without keyora:admin can manage the tenant")
+		t.Fatal("a user without chabi:admin can manage the tenant")
 	}
 }
 

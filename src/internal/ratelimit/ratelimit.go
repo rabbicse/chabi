@@ -1,6 +1,6 @@
 // Package ratelimit is an in-memory token bucket limiter keyed by string.
 //
-// State is per process. Behind several Keyora instances each one enforces its
+// State is per process. Behind several Chabi instances each one enforces its
 // own budget, so the effective limit is the configured rate times the number
 // of instances; put a shared limiter at the proxy if that matters.
 package ratelimit

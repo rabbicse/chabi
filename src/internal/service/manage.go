@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // ---- tenants ----
@@ -159,7 +159,7 @@ func (s *Service) CreateApplication(ctx context.Context, tenantID string, in App
 	}
 	secret := ""
 	if typ == domain.AppConfidential {
-		secret = security.NewToken("kys_")
+		secret = security.NewToken("chs_")
 		a.ClientSecretHash = security.HashToken(secret)
 	}
 	if err := s.store.CreateApplication(ctx, a); err != nil {
@@ -222,7 +222,7 @@ func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id stri
 	if a.Type != domain.AppConfidential {
 		return nil, "", domain.E(domain.KindInvalid, "not_confidential", "public applications have no client secret")
 	}
-	secret := security.NewToken("kys_")
+	secret := security.NewToken("chs_")
 	a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.now()
 	if err := s.store.UpdateApplication(ctx, a); err != nil {
 		return nil, "", err
@@ -234,7 +234,7 @@ func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id stri
 // OriginsVersion changes every time an application is created, updated or
 // deleted through this service, whichever transport made the change. A cache
 // of AllowedOrigins reloads when it sees a new value. (Other instances of
-// Keyora are not notified; their caches expire on their own schedule.)
+// Chabi are not notified; their caches expire on their own schedule.)
 func (s *Service) OriginsVersion() uint64 { return s.originsVersion.Load() }
 
 // AllowedOrigins lists every origin registered on an active application.
@@ -331,8 +331,10 @@ func (s *Service) CreatePermission(ctx context.Context, tenantID, name, descript
 	if !nameRe.MatchString(name) {
 		return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
 	}
-	if strings.HasPrefix(strings.ToLower(name), "keyora:") {
-		return nil, domain.Invalid("name", "the keyora: prefix is reserved")
+	// chabi: is reserved for built-in permissions; keyora: was their prefix
+	// before the rename and stays reserved so no look-alike can be created.
+	if lower := strings.ToLower(name); strings.HasPrefix(lower, "chabi:") || strings.HasPrefix(lower, "keyora:") {
+		return nil, domain.Invalid("name", "the chabi: and keyora: prefixes are reserved")
 	}
 	description, err := validateText("description", description, 500)
 	if err != nil {
@@ -466,7 +468,7 @@ func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID strin
 		return nil, err
 	}
 	if r.Name == domain.RoleAdmin && !containsString(names, domain.PermissionAdmin) {
-		return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role must keep the keyora:admin permission")
+		return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role must keep the chabi:admin permission")
 	}
 	if err := s.setRolePermissions(ctx, tenantID, roleID, names); err != nil {
 		return nil, err

@@ -1,6 +1,6 @@
 # Roadmap
 
-What Keyora does not do yet, roughly in order of priority. Nothing here is promised
+What Chabi does not do yet, roughly in order of priority. Nothing here is promised
 for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 
 ## Next
@@ -9,10 +9,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   discovery). Still missing: `prompt` and `max_age`, `at_hash`, RP-initiated logout,
   and formal OpenID certification.
 - **Single sign-on.** Signing in to a second application in the same tenant without
-  asking for the password again, with single logout. Keyora is API only, so this is an
+  asking for the password again, with single logout. Chabi is API only, so this is an
   API feature: the authorization request accepts proof of an existing session.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
-  screen asks, Keyora records the answer.
+  screen asks, Chabi records the answer.
 - **Multi-factor authentication.** TOTP first (RFC 6238), then recovery codes.
 - **Passkeys / WebAuthn.**
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless

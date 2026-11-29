@@ -1,7 +1,7 @@
 // Package jwt is a deliberately small RS256-only JSON Web Token implementation
 // built on the Go standard library.
 //
-// It supports exactly what Keyora issues: compact JWS with RSASSA-PKCS1-v1_5
+// It supports exactly what Chabi issues: compact JWS with RSASSA-PKCS1-v1_5
 // and SHA-256. "none", HMAC and every other algorithm are rejected outright,
 // which removes the algorithm-confusion class of attacks by construction.
 package jwt
@@ -67,7 +67,7 @@ func (a Audience) Contains(aud string) bool {
 	return false
 }
 
-// Claims is the claim set of a Keyora access token.
+// Claims is the claim set of a Chabi access token.
 type Claims struct {
 	Issuer    string   `json:"iss"`
 	Subject   string   `json:"sub"`

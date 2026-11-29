@@ -1,4 +1,4 @@
-// A walkthrough of the Keyora HTTP API using nothing but Node's built-in
+// A walkthrough of the Chabi HTTP API using nothing but Node's built-in
 // `fetch` and `node:crypto`. It prints every request and response, verifies
 // the access token by hand, and exits non-zero if any step gives an
 // unexpected result.
@@ -13,10 +13,10 @@ import { constants, createPublicKey, randomBytes, verify as verifySignature, typ
 // Configuration
 // ---------------------------------------------------------------------------
 
-const KEYORA_URL = (process.env.KEYORA_URL || "http://localhost:8080").replace(/\/+$/, "");
-const ISSUER = process.env.KEYORA_ISSUER || KEYORA_URL;
-const CLIENT_ID = process.env.KEYORA_CLIENT_ID ?? "";
-const CLIENT_SECRET = process.env.KEYORA_CLIENT_SECRET ?? "";
+const CHABI_URL = (process.env.CHABI_URL || "http://localhost:8080").replace(/\/+$/, "");
+const ISSUER = process.env.CHABI_ISSUER || CHABI_URL;
+const CLIENT_ID = process.env.CHABI_CLIENT_ID ?? "";
+const CLIENT_SECRET = process.env.CHABI_CLIENT_SECRET ?? "";
 
 // ---------------------------------------------------------------------------
 // HTTP
@@ -26,9 +26,9 @@ type Json = Record<string, unknown>;
 
 interface ApiResponse {
   status: number;
-  /** The `data` member of Keyora's envelope (empty object when absent). */
+  /** The `data` member of Chabi's envelope (empty object when absent). */
   data: Json;
-  /** The `error.code` member of Keyora's envelope, if the call failed. */
+  /** The `error.code` member of Chabi's envelope, if the call failed. */
   errorCode: string | undefined;
   errorMessage: string | undefined;
 }
@@ -55,10 +55,10 @@ function redact(value: unknown): unknown {
 }
 
 /**
- * Calls Keyora and prints the exchange. Every /api/v1 answer is an envelope:
+ * Calls Chabi and prints the exchange. Every /api/v1 answer is an envelope:
  * {"data": ...} on success, {"error": {"code", "message"}} on failure.
  */
-async function keyora(method: "GET" | "POST", path: string, body?: Json, credentials?: Credentials): Promise<ApiResponse> {
+async function chabi(method: "GET" | "POST", path: string, body?: Json, credentials?: Credentials): Promise<ApiResponse> {
   const headers: Record<string, string> = { Accept: "application/json" };
   let auth = "";
   if (credentials && "basic" in credentials) {
@@ -76,14 +76,14 @@ async function keyora(method: "GET" | "POST", path: string, body?: Json, credent
 
   let res: Response;
   try {
-    res = await fetch(KEYORA_URL + path, {
+    res = await fetch(CHABI_URL + path, {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(10_000),
     });
   } catch (cause) {
-    throw new Error(`Keyora is not reachable at ${KEYORA_URL} (${method} ${path})`, { cause });
+    throw new Error(`Chabi is not reachable at ${CHABI_URL} (${method} ${path})`, { cause });
   }
 
   const text = await res.text();
@@ -139,16 +139,16 @@ class TokenError extends Error {
   }
 }
 
-/** Keyora's public keys by key ID. Fetched once and reused. */
+/** Chabi's public keys by key ID. Fetched once and reused. */
 const keyCache = new Map<string, KeyObject>();
 
 async function loadKeys(): Promise<void> {
   console.log("  > GET /.well-known/jwks.json");
   let res: Response;
   try {
-    res = await fetch(`${KEYORA_URL}/.well-known/jwks.json`, { signal: AbortSignal.timeout(10_000) });
+    res = await fetch(`${CHABI_URL}/.well-known/jwks.json`, { signal: AbortSignal.timeout(10_000) });
   } catch (cause) {
-    throw new Error(`Keyora is not reachable at ${KEYORA_URL} (GET /.well-known/jwks.json)`, { cause });
+    throw new Error(`Chabi is not reachable at ${CHABI_URL} (GET /.well-known/jwks.json)`, { cause });
   }
   if (!res.ok) throw new Error(`could not fetch the JWKS: status ${res.status}`);
   const jwks: unknown = await res.json();
@@ -165,7 +165,7 @@ async function loadKeys(): Promise<void> {
 
 /**
  * Returns the public key for a key ID. An unknown `kid` triggers one refetch,
- * because Keyora may have rotated its signing key since the last fetch.
+ * because Chabi may have rotated its signing key since the last fetch.
  */
 async function publicKey(kid: string): Promise<KeyObject> {
   let key = keyCache.get(kid);
@@ -226,11 +226,11 @@ async function verifyAccessToken(token: string, now: number = Math.floor(Date.no
     throw new TokenError("the token is not valid yet (nbf)");
   }
 
-  // 4. iss is this Keyora.
+  // 4. iss is this Chabi.
   if (claims.iss !== ISSUER) throw new TokenError(`unexpected issuer ${JSON.stringify(claims.iss)}, want "${ISSUER}"`);
 
   // 5. aud is this application. Without this check a token issued to any
-  //    other application on the same Keyora would be accepted here.
+  //    other application on the same Chabi would be accepted here.
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!audiences.includes(CLIENT_ID)) throw new TokenError(`unexpected audience ${JSON.stringify(claims.aud)}, want "${CLIENT_ID}"`);
 
@@ -267,9 +267,9 @@ function expectStatus(res: ApiResponse, status: number, errorCode?: string): voi
   const want = errorCode ? `${status} ${errorCode}` : `${status}`;
   const got = res.errorCode ? `${res.status} ${res.errorCode}` : `${res.status}`;
   if (res.status !== status || (errorCode !== undefined && res.errorCode !== errorCode)) {
-    throw new UnexpectedResult(`expected Keyora to answer ${want}, got ${got}`);
+    throw new UnexpectedResult(`expected Chabi to answer ${want}, got ${got}`);
   }
-  console.log(`  ok: Keyora answered ${got}`);
+  console.log(`  ok: Chabi answered ${got}`);
 }
 
 function str(data: Json, field: string): string {
@@ -302,9 +302,9 @@ function encodeSegment(value: Json): string {
 
 async function main(): Promise<void> {
   if (!CLIENT_ID || !CLIENT_SECRET) {
-    throw new Error("KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required. Run examples/setup.sh, then: set -a; . examples/.env; set +a");
+    throw new Error("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required. Run examples/setup.sh, then: set -a; . examples/.env; set +a");
   }
-  console.log(`Keyora at ${KEYORA_URL} (issuer ${ISSUER}), application ${CLIENT_ID}`);
+  console.log(`Chabi at ${CHABI_URL} (issuer ${ISSUER}), application ${CLIENT_ID}`);
 
   const app: Credentials = { basic: true };
   const email = `walkthrough-${randomBytes(6).toString("hex")}@example.com`;
@@ -312,12 +312,12 @@ async function main(): Promise<void> {
 
   step("Register a user");
   note("The application authenticates with its client_id and client_secret (HTTP Basic).");
-  const registered = await keyora("POST", "/api/v1/auth/register", { email, password, name: "Walkthrough User" }, app);
+  const registered = await chabi("POST", "/api/v1/auth/register", { email, password, name: "Walkthrough User" }, app);
   expectStatus(registered, 201);
   const userId = str(registered.data, "id");
 
   step("Log in");
-  const login = await keyora("POST", "/api/v1/auth/login", { email, password }, app);
+  const login = await chabi("POST", "/api/v1/auth/login", { email, password }, app);
   expectStatus(login, 200);
   const accessToken = str(login.data, "access_token");
   const firstRefreshToken = str(login.data, "refresh_token");
@@ -330,12 +330,12 @@ async function main(): Promise<void> {
   expect(claims.sub === userId, "sub is the ID of the user registered in step 1");
   expect(claims.email === email, "email is the address that logged in");
   await verifyAccessToken(accessToken);
-  note("A second verification used the cached key: no request to Keyora was made.");
+  note("A second verification used the cached key: no request to Chabi was made.");
 
-  step("Call a protected Keyora endpoint with the access token");
-  const me = await keyora("GET", "/api/v1/users/me", undefined, { bearer: accessToken });
+  step("Call a protected Chabi endpoint with the access token");
+  const me = await chabi("GET", "/api/v1/users/me", undefined, { bearer: accessToken });
   expectStatus(me, 200);
-  expect(me.data.id === userId && me.data.email === email, "Keyora returns the profile of the token's user");
+  expect(me.data.id === userId && me.data.email === email, "Chabi returns the profile of the token's user");
 
   step("Tampered tokens are rejected locally");
   const [headerB64, payloadB64, signatureB64] = accessToken.split(".") as [string, string, string];
@@ -358,7 +358,7 @@ async function main(): Promise<void> {
   }
 
   step("Refresh (token rotation)");
-  const refreshed = await keyora("POST", "/api/v1/auth/refresh", { refresh_token: firstRefreshToken }, app);
+  const refreshed = await chabi("POST", "/api/v1/auth/refresh", { refresh_token: firstRefreshToken }, app);
   expectStatus(refreshed, 200);
   const secondAccessToken = str(refreshed.data, "access_token");
   const secondRefreshToken = str(refreshed.data, "refresh_token");
@@ -368,29 +368,29 @@ async function main(): Promise<void> {
 
   step("Replay the old refresh token");
   note("A refresh token works once. Seeing it a second time means two parties hold it,");
-  note("so Keyora treats it as stolen and revokes the whole session.");
-  const replay = await keyora("POST", "/api/v1/auth/refresh", { refresh_token: firstRefreshToken }, app);
+  note("so Chabi treats it as stolen and revokes the whole session.");
+  const replay = await chabi("POST", "/api/v1/auth/refresh", { refresh_token: firstRefreshToken }, app);
   expectStatus(replay, 401, "refresh_token_reused");
   note("The session is revoked: the refresh token issued in step 6 no longer works either.");
-  const afterReuse = await keyora("POST", "/api/v1/auth/refresh", { refresh_token: secondRefreshToken }, app);
+  const afterReuse = await chabi("POST", "/api/v1/auth/refresh", { refresh_token: secondRefreshToken }, app);
   expectStatus(afterReuse, 401);
   note("The user has to log in again. Never retry a refresh with the same token.");
 
   step("Log in again");
-  const secondLogin = await keyora("POST", "/api/v1/auth/login", { email, password }, app);
+  const secondLogin = await chabi("POST", "/api/v1/auth/login", { email, password }, app);
   expectStatus(secondLogin, 200);
   const sessionAccessToken = str(secondLogin.data, "access_token");
   const sessionRefreshToken = str(secondLogin.data, "refresh_token");
-  const before = await keyora("POST", "/api/v1/auth/introspect", { token: sessionAccessToken }, app);
+  const before = await chabi("POST", "/api/v1/auth/introspect", { token: sessionAccessToken }, app);
   expectStatus(before, 200);
   expect(before.data.active === true, "introspection reports active:true while the session is open");
 
   step("Log out");
-  const logout = await keyora("POST", "/api/v1/auth/logout", { refresh_token: sessionRefreshToken }, app);
+  const logout = await chabi("POST", "/api/v1/auth/logout", { refresh_token: sessionRefreshToken }, app);
   expectStatus(logout, 204);
 
   step("Introspection sees the logout; local verification does not");
-  const after = await keyora("POST", "/api/v1/auth/introspect", { token: sessionAccessToken }, app);
+  const after = await chabi("POST", "/api/v1/auth/introspect", { token: sessionAccessToken }, app);
   expectStatus(after, 200);
   expect(after.data.active === false, "introspection reports active:false for the logged-out token");
   await verifyAccessToken(sessionAccessToken);
@@ -402,10 +402,10 @@ async function main(): Promise<void> {
   step("Handle an invalid token");
   const garbage = "this-is-not-a-token";
   await expectRejected(garbage, "a garbage token");
-  const garbageIntrospection = await keyora("POST", "/api/v1/auth/introspect", { token: garbage }, app);
+  const garbageIntrospection = await chabi("POST", "/api/v1/auth/introspect", { token: garbage }, app);
   expectStatus(garbageIntrospection, 200);
   expect(garbageIntrospection.data.active === false, "introspection answers 200 with active:false, not an error");
-  const garbageCall = await keyora("GET", "/api/v1/users/me", undefined, { bearer: garbage });
+  const garbageCall = await chabi("GET", "/api/v1/users/me", undefined, { bearer: garbage });
   expectStatus(garbageCall, 401, "invalid_token");
 
   console.log(`\nAll ${stepNumber} steps behaved as expected.`);

@@ -1,18 +1,18 @@
 # Tutorial compatibility and migration
 
-Keyora grew out of the
+Chabi grew out of the
 [auth-tutorial](https://github.com/rabbicse/go-projects/tree/main/projects/auth-tutorial).
 This page is for anyone who has clients written against that tutorial's API. It covers
 two things:
 
-1. **Compatibility mode** — Keyora can serve the tutorial's original endpoints, so
+1. **Compatibility mode** — Chabi can serve the tutorial's original endpoints, so
    existing clients keep working unchanged.
-2. **Migration** — how to move those clients and their users to Keyora's own API, step
+2. **Migration** — how to move those clients and their users to Chabi's own API, step
    by step.
 
 > **Compatibility mode is off by default and is meant for migration, not for new
 > work.** The tutorial's login protocol stores a *password-equivalent verifier*: anyone
-> who obtains it can log in as that user without knowing the password. Keyora cannot
+> who obtains it can log in as that user without knowing the password. Chabi cannot
 > fix that without changing the protocol, so it keeps the protocol only behind an
 > explicit switch.
 
@@ -20,23 +20,23 @@ two things:
 
 1. Create a tenant and a **confidential** application whose `redirect_uris` include
    the ones your clients use (see the [README quick start](../README.md#quick-start)).
-2. Start Keyora with:
+2. Start Chabi with:
 
    ```sh
-   KEYORA_LEGACY_TUTORIAL_API=true
-   KEYORA_LEGACY_TUTORIAL_CLIENT_ID=app_…     # that application's client_id
+   CHABI_LEGACY_TUTORIAL_API=true
+   CHABI_LEGACY_TUTORIAL_CLIENT_ID=app_…     # that application's client_id
    ```
 
-Legacy registrations and logins use that application's tenant. Keyora logs a warning
+Legacy registrations and logins use that application's tenant. Chabi logs a warning
 at startup while the mode is on.
 
-The tutorial hard-coded a client `client-123` / `secret`. Keyora generates client
+The tutorial hard-coded a client `client-123` / `secret`. Chabi generates client
 credentials, so update the client configuration to the generated `client_id` and
 `client_secret`.
 
 ## What is served
 
-| Tutorial endpoint | Behaviour in Keyora |
+| Tutorial endpoint | Behaviour in Chabi |
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `POST /users/register` `{username, email, salt, verifier}` | `201 {id, username}`; `409` if the username or email exists |
@@ -56,10 +56,10 @@ tutorial's flat `{"error": "…"}`.
 ### Verified against the tutorial's own tests
 
 The tutorial's test suite (`part-jwt/authorization-service/tests`), run unmodified
-against Keyora in compatibility mode together with the tutorial's own resource
+against Chabi in compatibility mode together with the tutorial's own resource
 service, gives **the same result as against the original tutorial server**:
 
-| Tutorial test | Original server | Keyora |
+| Tutorial test | Original server | Chabi |
 |---|---|---|
 | `Test_Full_Identity_Flow` (register → challenge → verify → authorize → token → protected resource → refresh) | pass | pass |
 | `Test_Registration_Flow` | pass | pass |
@@ -73,15 +73,15 @@ re-registers the fixed user `alice` that an earlier test already created.
 
 ## Deliberate differences
 
-Where matching the tutorial exactly would have meant keeping a vulnerability, Keyora
+Where matching the tutorial exactly would have meant keeping a vulnerability, Chabi
 differs. A well-behaved client does not notice any of these.
 
-| Tutorial | Keyora | Why |
+| Tutorial | Chabi | Why |
 |---|---|---|
 | `/login/challenge` answers `401 invalid user` for unknown usernames | Answers `200` with a stable fake salt and an unanswerable challenge | Stops username enumeration. The login still fails at `/login/verify`. |
 | A login token can be used any number of times for two minutes | Single use | A leaked token cannot be replayed. |
 | A challenge can be retried | One attempt per challenge | Limits guessing. |
-| No limit on failed logins | Account lockout and per-IP rate limiting, shared with the rest of Keyora | Brute-force protection. |
+| No limit on failed logins | Account lockout and per-IP rate limiting, shared with the rest of Chabi | Brute-force protection. |
 | Verifier, salt, challenge, expected proof and tokens are written to the log | Nothing secret is logged | — |
 | Introspection accepts the hard-coded pair `resource-server` / `secret` | Requires a real confidential application's credentials | No built-in credentials. |
 | Authorization codes last 5 minutes | 60 seconds, single use; a replay revokes the session | — |
@@ -93,26 +93,26 @@ differs. A well-behaved client does not notice any of these.
 Two limits of compatibility mode itself:
 
 - **Challenges and login tokens are kept in process memory** (two-minute lifetime), as
-  in the tutorial. With several Keyora instances, a login's three requests must reach
+  in the tutorial. With several Chabi instances, a login's three requests must reach
   the same instance; use sticky routing for these paths or run one instance during
   migration.
 - **Legacy codes carry no PKCE**, so they are issued only to confidential applications
   and redeemed only at `/token` with the client secret. They cannot be redeemed at
   `/api/v1/oauth/token`, and PKCE codes cannot be redeemed at `/token`.
 
-## Migrating to Keyora's API
+## Migrating to Chabi's API
 
 The goal is to end with compatibility mode switched off. Each step can be released on
 its own.
 
-### Step 1 — Run Keyora with compatibility mode
+### Step 1 — Run Chabi with compatibility mode
 
-Deploy Keyora where the tutorial server was, with the mode on, and point existing
+Deploy Chabi where the tutorial server was, with the mode on, and point existing
 clients at it with the new client credentials. Nothing else changes for them. Existing
 tutorial users have to register again: the tutorial kept users in memory, so there is
 nothing to import.
 
-An existing `secrets/keys` directory from the tutorial can be used as `KEYORA_KEYS_DIR`
+An existing `secrets/keys` directory from the tutorial can be used as `CHABI_KEYS_DIR`
 unchanged, so previously distributed public keys stay valid.
 
 ### Step 2 — Move resource servers to full token validation
@@ -126,7 +126,7 @@ g, _ := guard.New(guard.Config{Issuer: "https://id.example.com", Audience: clien
 mux.Handle("GET /protected", g.Middleware(handler))
 ```
 
-Access tokens issued through the legacy endpoints are ordinary Keyora tokens, so this
+Access tokens issued through the legacy endpoints are ordinary Chabi tokens, so this
 works before any client changes.
 
 ### Step 3 — Give every user a real password
@@ -139,7 +139,7 @@ curl -X POST https://id.example.com/api/v1/auth/password/forgot -u "$CLIENT_ID:$
   -H 'Content-Type: application/json' -d '{"email": "ada@example.com"}'
 # the user receives a token by email, then:
 curl -X POST https://id.example.com/api/v1/auth/password/reset \
-  -H 'Content-Type: application/json' -d '{"token": "kyp_…", "new_password": "…"}'
+  -H 'Content-Type: application/json' -d '{"token": "chp_…", "new_password": "…"}'
 ```
 
 After that the account works with both the legacy login and the new one. Prompt users
@@ -173,11 +173,11 @@ When the audit trail shows no more legacy sign-ins —
 
 ```sh
 curl "https://id.example.com/api/v1/tenants/$TENANT_ID/audit-events?type=user.login.succeeded" \
-  -H "Authorization: Bearer $KEYORA_ADMIN_KEY"
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY"
 # legacy sign-ins carry "metadata": {"flow": "legacy"}
 ```
 
-— remove `KEYORA_LEGACY_TUTORIAL_API` and restart. The legacy paths then answer `404`.
+— remove `CHABI_LEGACY_TUTORIAL_API` and restart. The legacy paths then answer `404`.
 The stored verifiers remain in the `legacy_credentials` table; delete them once you
 are sure you will not switch the mode back on:
 

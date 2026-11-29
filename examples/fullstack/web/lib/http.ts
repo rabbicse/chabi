@@ -1,7 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { config } from "./config";
-import { KeyoraError } from "./keyora";
+import { ChabiError } from "./chabi";
 
 /**
  * A 303 redirect to a path on this site. The target is built on APP_ORIGIN,
@@ -29,11 +29,11 @@ export function field(form: FormData, name: string, maxLength: number): string {
 }
 
 /**
- * Maps a Keyora error to one of the fixed message codes the pages know. Only
+ * Maps a Chabi error to one of the fixed message codes the pages know. Only
  * these codes ever reach a URL, so no server text is reflected into a page.
  */
 export function errorCode(err: unknown): string {
-  if (!(err instanceof KeyoraError)) return "unexpected";
+  if (!(err instanceof ChabiError)) return "unexpected";
   if (err.code === "validation_failed") {
     if ("password" in err.details) return "weak_password";
     if ("email" in err.details) return "invalid_email";

@@ -1,19 +1,19 @@
 # Security policy
 
-Keyora is identity infrastructure, so security reports get priority over everything
+Chabi is identity infrastructure, so security reports get priority over everything
 else.
 
 ## Reporting a vulnerability
 
 **Do not open a public issue.** Report privately through GitHub:
 
-**[Report a vulnerability](https://github.com/rabbicse/keyora/security/advisories/new)**
+**[Report a vulnerability](https://github.com/rabbicse/chabi/security/advisories/new)**
 (repository → Security → Advisories → Report a vulnerability)
 
 Please include:
 
 - what an attacker can do, and what they need to do it;
-- the Keyora version or commit, database, and relevant configuration;
+- the Chabi version or commit, database, and relevant configuration;
 - steps or a proof of concept — exact requests and responses are ideal;
 - any suggested fix.
 
@@ -31,11 +31,11 @@ volunteer-maintained project; these are targets, not a contractual commitment.
 
 ## Supported versions
 
-Keyora is pre-1.0. Security fixes are applied to the latest release only.
+Chabi is pre-1.0. Security fixes are applied to the latest release only.
 
 ## Scope
 
-In scope: the Keyora server, the `jwt` and `guard` packages, the Gin adapter, the
+In scope: the Chabi server, the `jwt` and `guard` packages, the Gin adapter, the
 container image, and the configuration examples in `deploy/`.
 
 Especially interesting:
@@ -60,5 +60,5 @@ Out of scope:
 
 ## Security model
 
-How Keyora is designed to resist attack, and where its limits are, is described in
-[docs/security.md](docs/security.md). Keyora has not yet had an independent audit.
+How Chabi is designed to resist attack, and where its limits are, is described in
+[docs/security.md](docs/security.md). Chabi has not yet had an independent audit.

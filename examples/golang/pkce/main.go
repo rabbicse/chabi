@@ -2,7 +2,7 @@
 //
 // This program plays the part of a public client, such as a mobile, desktop
 // or single-page app: it has no client secret, and PKCE is what stops a
-// stolen authorization code from being usable by anyone else. Keyora serves
+// stolen authorization code from being usable by anyone else. Chabi serves
 // no pages; the app collects the credentials in its own interface (here,
 // environment variables) and everything else is two JSON/form calls:
 //
@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/guard"
+	"github.com/rabbicse/chabi/src/guard"
 )
 
 func env(key, fallback string) string {
@@ -51,16 +51,16 @@ func randomString() string {
 }
 
 type client struct {
-	keyora   string
+	chabi    string
 	clientID string
 	http     *http.Client
 }
 
-// authorize asks Keyora for an authorization code. The answer is the Keyora
+// authorize asks Chabi for an authorization code. The answer is the Chabi
 // envelope: {"data": {...}} on success, {"error": {"code", "message"}} otherwise.
 func (c *client) authorize(ctx context.Context, body map[string]string) (status int, data map[string]any, errCode string, err error) {
 	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.keyora+"/api/v1/oauth/authorize", bytes.NewReader(raw))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.chabi+"/api/v1/oauth/authorize", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -83,7 +83,7 @@ func (c *client) authorize(ctx context.Context, body map[string]string) (status 
 // (form in, plain JSON out). A public client sends client_id and no secret.
 func (c *client) token(ctx context.Context, form url.Values) (status int, out map[string]any, err error) {
 	form.Set("client_id", c.clientID)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.keyora+"/api/v1/oauth/token", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.chabi+"/api/v1/oauth/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -102,7 +102,7 @@ func (c *client) send(ctx context.Context, method, path, bearer string, body any
 	} else {
 		rd = bytes.NewReader(nil)
 	}
-	req, _ := http.NewRequestWithContext(ctx, method, c.keyora+path, rd)
+	req, _ := http.NewRequestWithContext(ctx, method, c.chabi+path, rd)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -127,19 +127,19 @@ func short(s string) string {
 }
 
 func main() {
-	keyoraURL := env("KEYORA_URL", "http://localhost:8080")
-	issuer := env("KEYORA_ISSUER", keyoraURL)
-	clientID := os.Getenv("KEYORA_PKCE_CLIENT_ID")
-	redirectURI := env("KEYORA_PKCE_REDIRECT_URI", "com.example.keyora-pkce:/callback")
+	chabiURL := env("CHABI_URL", "http://localhost:8080")
+	issuer := env("CHABI_ISSUER", chabiURL)
+	clientID := os.Getenv("CHABI_PKCE_CLIENT_ID")
+	redirectURI := env("CHABI_PKCE_REDIRECT_URI", "com.example.chabi-pkce:/callback")
 	email := env("DEMO_EMAIL", "ada@example.com")
 	password := env("DEMO_PASSWORD", "correct horse battery")
 	if clientID == "" {
-		log.Fatal("KEYORA_PKCE_CLIENT_ID is required (run examples/setup.sh)")
+		log.Fatal("CHABI_PKCE_CLIENT_ID is required (run examples/setup.sh)")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c := &client{keyora: keyoraURL, clientID: clientID, http: &http.Client{Timeout: 10 * time.Second}}
-	g, err := guard.New(guard.Config{Issuer: issuer, Audience: clientID, JWKSURL: keyoraURL + "/.well-known/jwks.json"})
+	c := &client{chabi: chabiURL, clientID: clientID, http: &http.Client{Timeout: 10 * time.Second}}
+	g, err := guard.New(guard.Config{Issuer: issuer, Audience: clientID, JWKSURL: chabiURL + "/.well-known/jwks.json"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func main() {
 	fmt.Printf("3. token (authorization_code)  -> %d access_token=%s refresh_token=%s id_token=%v\n",
 		status, short(access), short(refresh), hasID)
 
-	// 4. The same code again: refused, and Keyora revokes the session it opened.
+	// 4. The same code again: refused, and Chabi revokes the session it opened.
 	//    (So this demo signs in once more afterwards.)
 	status, replay, _ := c.token(ctx, exchange)
 	fmt.Printf("4. token, same code again      -> %d %v\n", status, replay["error"])

@@ -1,4 +1,4 @@
-// Package graphqlapi exposes the Keyora service over GraphQL.
+// Package graphqlapi exposes the Chabi service over GraphQL.
 //
 // It is a second transport next to the REST API in internal/httpapi: the
 // same use cases, the same caller identification (access.Gate) and the same
@@ -11,7 +11,7 @@ import (
 	_ "embed"
 	"net/http"
 
-	"github.com/rabbicse/keyora/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/server"
 )
 
 // Schema is the GraphQL schema the handler serves, in schema definition
@@ -24,11 +24,11 @@ var Schema string
 // Route is the ServeMux pattern the extension mounts the handler on.
 const Route = "POST /graphql"
 
-// Extension links the GraphQL transport into a Keyora binary:
+// Extension links the GraphQL transport into a Chabi binary:
 //
 //	server.Main(os.Args[1:], version, os.Stdout, os.Stderr, graphqlapi.Extension())
 //
-// It serves Route on the HTTP listener unless KEYORA_GRAPHQL_ENABLED is false.
+// It serves Route on the HTTP listener unless CHABI_GRAPHQL_ENABLED is false.
 func Extension() server.Extension {
 	return server.Extension{
 		Name: "graphql",

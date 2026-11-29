@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { getViewer } from "@/lib/auth";
 import { field, redirectTo } from "@/lib/http";
-import { keyora } from "@/lib/keyora";
+import { chabi } from "@/lib/chabi";
 import { forgetSession } from "@/lib/refresh";
 import { sessionCookieName, sessionCookieOptions } from "@/lib/session";
 
@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
   const id = field(await request.formData(), "id", 64);
   if (!/^[0-9a-f-]{36}$/.test(id)) return redirectTo("/sessions", { error: "unexpected" });
   try {
-    await keyora.revokeSession(viewer.session.accessToken, id);
+    await chabi.revokeSession(viewer.session.accessToken, id);
     forgetSession(id);
   } catch {
     return redirectTo("/sessions", { error: "unexpected" });

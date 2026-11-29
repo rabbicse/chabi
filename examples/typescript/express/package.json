@@ -1,8 +1,8 @@
 {
-  "name": "keyora-example-express",
+  "name": "chabi-example-express",
   "version": "1.0.0",
   "private": true,
-  "description": "A notes API protected by Keyora, written with TypeScript and Express.",
+  "description": "A notes API protected by Chabi, written with TypeScript and Express.",
   "type": "module",
   "engines": {
     "node": ">=20"

@@ -1,8 +1,8 @@
-# Keyora gRPC transport
+# Chabi gRPC transport
 
-Go module `github.com/rabbicse/keyora/src/transport/grpc`, package `grpcapi`.
+Go module `github.com/rabbicse/chabi/src/transport/grpc`, package `grpcapi`.
 
-It serves the operations of Keyora's REST API (`/api/v1`) over gRPC, on a listener of
+It serves the operations of Chabi's REST API (`/api/v1`) over gRPC, on a listener of
 its own. It is a thin adapter: every RPC identifies the caller through
 `internal/access` and makes one call into `internal/service`. There are no business
 rules here.
@@ -20,41 +20,41 @@ required directly as well, for the `ErrorInfo` error detail; gRPC depends on it 
 
 | Path | Contents |
 |---|---|
-| `proto/keyora/v1/*.proto` | The API definition, package `keyora.v1`. The comments in these files are the API reference. |
-| `keyorapb/` | Go code generated from the proto files. Committed. Imports only gRPC and protobuf. |
+| `proto/chabi/v1/*.proto` | The API definition, package `chabi.v1`. The comments in these files are the API reference. |
+| `chabipb/` | Go code generated from the proto files. Committed. Imports only gRPC and protobuf. |
 | `*.go` | The server: `server.go` (options, health, reflection, listener), `interceptors.go`, `errors.go`, `caller.go` (credentials from metadata), `convert.go` (domain values to messages), and one file per service area. |
-| `generate.sh` | Regenerates `keyorapb/`. |
+| `generate.sh` | Regenerates `chabipb/`. |
 
 ## Linking it into a binary
 
 In the binary's `go.mod`:
 
 ```
-require github.com/rabbicse/keyora/src/transport/grpc v0.0.0
+require github.com/rabbicse/chabi/src/transport/grpc v0.0.0
 
-replace github.com/rabbicse/keyora/src/transport/grpc => ../../transport/grpc
+replace github.com/rabbicse/chabi/src/transport/grpc => ../../transport/grpc
 ```
 
 In its `main`:
 
 ```go
-import grpcapi "github.com/rabbicse/keyora/src/transport/grpc"
+import grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
 
 os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr, grpcapi.Extension()))
 ```
 
-`Extension()` listens on `KEYORA_GRPC_ADDR` and does nothing when that is empty.
+`Extension()` listens on `CHABI_GRPC_ADDR` and does nothing when that is empty.
 `NewServer(deps)` returns the configured `*grpc.Server` without a listener, for tests
 and for binaries that serve it themselves.
 
 ## Using the generated client from Go
 
-A client imports the generated package and nothing else from Keyora:
+A client imports the generated package and nothing else from Chabi:
 
 ```go
-import "github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+import "github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 
-auth := keyorapb.NewAuthServiceClient(conn)
+auth := chabipb.NewAuthServiceClient(conn)
 ```
 
 There is a complete example in [docs/grpc.md](../../../docs/grpc.md#a-go-client).

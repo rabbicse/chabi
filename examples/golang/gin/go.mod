@@ -1,11 +1,11 @@
-module example.com/keyora-gin
+module example.com/chabi-gin
 
 go 1.26.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/rabbicse/keyora/src v0.0.0
-	github.com/rabbicse/keyora/src/adapters/gin v0.0.0
+	github.com/rabbicse/chabi/src v0.0.0
+	github.com/rabbicse/chabi/src/adapters/gin v0.0.0
 )
 
 require (
@@ -43,6 +43,6 @@ require (
 // Inside this repository the example builds against the local source. In your
 // own project, delete these lines and `go get` both modules instead.
 replace (
-	github.com/rabbicse/keyora/src => ../../../src
-	github.com/rabbicse/keyora/src/adapters/gin => ../../../src/adapters/gin
+	github.com/rabbicse/chabi/src => ../../../src
+	github.com/rabbicse/chabi/src/adapters/gin => ../../../src/adapters/gin
 )

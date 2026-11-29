@@ -1,4 +1,4 @@
-// Package security contains Keyora's cryptographic building blocks. Everything
+// Package security contains Chabi's cryptographic building blocks. Everything
 // here is standard library only.
 package security
 

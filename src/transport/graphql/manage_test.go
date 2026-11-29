@@ -45,7 +45,7 @@ func TestManagementRoundTrip(t *testing.T) {
 	appID, cid, oldSecret := app.str("createApplication.application.id"), app.str("createApplication.application.clientId"), app.str("createApplication.clientSecret")
 	if app.str("createApplication.application.type") != "confidential" ||
 		app.num("createApplication.application.accessTokenTtlSeconds") != 300 || app.str("createApplication.application.redirectUris.0") != "https://api.test/cb" ||
-		len(app.at("createApplication.application.allowedOrigins").([]any)) != 0 || !strings.HasPrefix(oldSecret, "kys_") {
+		len(app.at("createApplication.application.allowedOrigins").([]any)) != 0 || !strings.HasPrefix(oldSecret, "chs_") {
 		t.Fatalf("createApplication: %s", app.Raw)
 	}
 	one := h.ok(root(`query($t: ID!, $id: ID!) { application(tenantId: $t, id: $id) { `+appFields+` } }`, M{"id": appID}))
@@ -139,7 +139,7 @@ func TestManagementRoundTrip(t *testing.T) {
 	h.fails(root(`mutation($t: ID!) { createPermission(tenantId: $t, name: "orders:read") { id } }`, nil), "name_taken")
 	h.fails(root(`mutation($t: ID!) { createPermission(tenantId: $t, name: "has spaces") { id } }`, nil), "validation_failed")
 	// The reserved permission namespace cannot be minted.
-	h.fails(root(`mutation($t: ID!) { createPermission(tenantId: $t, name: "keyora:super") { id } }`, nil), "validation_failed")
+	h.fails(root(`mutation($t: ID!) { createPermission(tenantId: $t, name: "chabi:super") { id } }`, nil), "validation_failed")
 	if r := h.ok(root(`query($t: ID!) { permissions(tenantId: $t) { items { name } total } }`, nil)); r.num("permissions.total") != 2 {
 		t.Fatalf("permissions: %s", r.Raw)
 	}

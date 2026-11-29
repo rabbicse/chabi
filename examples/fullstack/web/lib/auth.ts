@@ -20,7 +20,7 @@ export async function requireViewer(returnTo: string): Promise<Viewer> {
 }
 
 /**
- * Called when Keyora or the API answers 401 for the session's access token:
+ * Called when Chabi or the API answers 401 for the session's access token:
  * the session was revoked or the user disabled. A page cannot change cookies,
  * so this hands over to a route handler that clears a dead session.
  */

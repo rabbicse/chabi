@@ -26,7 +26,7 @@ export default async function SignUp({ searchParams }: Props) {
           <input name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={256} aria-describedby="pw-help" />
         </label>
         <p id="pw-help" className="muted small">
-          At least 8 characters. Keyora refuses passwords found in breach lists, so a long phrase works best.
+          At least 8 characters. Chabi refuses passwords found in breach lists, so a long phrase works best.
         </p>
         <button type="submit" className="button">Create account</button>
       </form>

@@ -15,14 +15,14 @@ final class TokenException extends RuntimeException
 }
 
 /**
- * Verifies Keyora access tokens (RS256 JWTs) with the openssl extension only.
+ * Verifies Chabi access tokens (RS256 JWTs) with the openssl extension only.
  *
  * All six checks are required: pinned algorithm, signature against the JWKS
  * key named by "kid", expiry, issuer, audience and token use.
  */
 final class Jwt
 {
-    /** Seconds of clock difference tolerated between this server and Keyora. */
+    /** Seconds of clock difference tolerated between this server and Chabi. */
     private const LEEWAY = 0;
 
     public function __construct(
@@ -97,13 +97,13 @@ final class Jwt
             throw new TokenException('invalid_token', 'the access token is not valid yet');
         }
 
-        // 4. Issuer: the token came from our Keyora.
+        // 4. Issuer: the token came from our Chabi.
         if (($claims['iss'] ?? null) !== $this->issuer) {
             throw new TokenException('invalid_token', 'the access token has the wrong issuer');
         }
 
         // 5. Audience: the token was issued to this application, not to
-        //    another one on the same Keyora. "aud" may be a string or a list.
+        //    another one on the same Chabi. "aud" may be a string or a list.
         $aud = $claims['aud'] ?? null;
         $audiences = is_array($aud) ? $aud : [$aud];
         if (!in_array($this->audience, $audiences, true)) {

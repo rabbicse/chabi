@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rabbicse/keyora/src/guard"
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/guard"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 func (h *harness) jwks() jwt.JWKS {
@@ -310,7 +310,7 @@ func TestTutorialCompatibilityHardening(t *testing.T) {
 	// ...until its owner sets one through password reset, which is the migration path.
 	h.expect(h.do("POST", "/api/v1/auth/password/forgot", c.clientID+":"+c.secret, M{"email": "ada@example.com"}), 202, "")
 	msg, _ := h.env.Mail.Last("ada@example.com")
-	reset := strings.Fields(msg.Body[strings.Index(msg.Body, "kyp_"):])[0]
+	reset := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
 	h.expect(h.do("POST", "/api/v1/auth/password/reset", "", M{"token": reset, "new_password": "a brand new password"}), 204, "")
 	h.expect(h.do("POST", "/api/v1/auth/login", c.clientID+":"+c.secret, M{"email": "ada@example.com", "password": "a brand new password"}), 200, "")
 

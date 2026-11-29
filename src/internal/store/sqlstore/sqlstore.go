@@ -1,6 +1,6 @@
 // Package sqlstore implements store.Store on database/sql for PostgreSQL and
 // SQLite. It imports no driver: the binary that opens the *sql.DB registers
-// one, which keeps third-party code out of the Keyora core module.
+// one, which keeps third-party code out of the Chabi core module.
 package sqlstore
 
 import (
@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 const (

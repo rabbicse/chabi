@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rabbicse/keyora/src/internal/config"
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/internal/server"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	graphqlapi "github.com/rabbicse/keyora/src/transport/graphql"
+	"github.com/rabbicse/chabi/src/internal/config"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
 // introspectionQuery is the full-schema query that client tooling sends,
@@ -361,7 +361,7 @@ func TestExtension(t *testing.T) {
 	if r := h.ok(h.gql(adminKey, `{ tenants { total } }`, nil)); r.num("tenants.total") != 0 {
 		t.Fatalf("mounted extension: %s", r.Raw)
 	}
-	// KEYORA_GRAPHQL_INTROSPECTION reaches the handler.
+	// CHABI_GRAPHQL_INTROSPECTION reaches the handler.
 	if r := h.gql("", `{ __schema { queryType { name } } }`, nil); r.at("__schema") != nil {
 		t.Fatalf("introspection should be off: %s", r.Raw)
 	}

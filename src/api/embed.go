@@ -3,7 +3,7 @@ package api
 
 import _ "embed"
 
-// OpenAPI is the OpenAPI 3 description of the Keyora REST API.
+// OpenAPI is the OpenAPI 3 description of the Chabi REST API.
 //
 //go:embed openapi.yaml
 var OpenAPI []byte

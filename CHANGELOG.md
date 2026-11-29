@@ -1,6 +1,7 @@
 # Changelog
 
-All notable changes to Keyora are recorded here. The format follows
+All notable changes to CHABI (চাবি) are recorded here. CHABI was called Keyora up to
+and including 0.2.0; the entries for those releases use the old name. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may contain
 breaking changes; they are marked **Breaking**.
@@ -10,7 +11,7 @@ breaking changes; they are marked **Breaking**.
 ### Added
 
 - **Full-stack example** (`examples/fullstack`): a Next.js (React) front end that is
-  also a backend for frontend, and a Go notes API, on Keyora. Tokens never reach the
+  also a backend for frontend, and a Go notes API, on Chabi. Tokens never reach the
   browser: the Next.js server signs in with the client secret and keeps them in an
   AES-256-GCM-sealed, httpOnly, SameSite cookie (`__Host-` and `Secure` over HTTPS). It
   covers sign-up, sign-in, transparent refresh (with concurrent refreshes merged so
@@ -22,7 +23,7 @@ breaking changes; they are marked **Breaking**.
 - **Getting started guide** (`docs/getting-started.md`): choosing an architecture,
   running the full-stack example, following a request through it, building your own
   app, and a go-live checklist.
-- **Security documentation**: a "security by design" summary of what Keyora's design
+- **Security documentation**: a "security by design" summary of what Chabi's design
   rules out and what it does not yet cover, a guide to securing browser applications
   (XSS, token storage, CSRF, CSP, cookies), and release verification.
 - **Signed releases with an SBOM.** The release workflow attaches an SPDX SBOM,
@@ -37,13 +38,34 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **Breaking: Keyora is now CHABI (চাবি)**, Bangla for "key". Everything that carried
+  the name was renamed: the binary and CLI (`chabi`), the container image
+  (`ghcr.io/rabbicse/chabi`), the repository and Go module
+  (`github.com/rabbicse/chabi/src`), the gRPC package (`chabi.v1`, Go package
+  `chabipb`) and error domain, the Gin adapter package (`chabigin`), Prometheus
+  metrics (`chabi_*`), the `WWW-Authenticate` realm, Compose services and volumes,
+  and the prefixes of new opaque tokens (`chr_`, `chs_`, `chc_`, `chv_`, `chp_`;
+  existing tokens and client secrets keep working). Upgrades are designed to need
+  no immediate action:
+  - **Settings are `CHABI_*`.** `KEYORA_*` names are still read when the `CHABI_`
+    name is not set, and logged as a warning at startup.
+  - **Migration `0004_rename_admin_to_chabi`** renames the built-in `keyora:admin`
+    permission and `keyora-admin` role to `chabi:admin` and `chabi-admin`. Tenant-made
+    permissions starting with `chabi:` and roles named `chabi-admin` are renamed to
+    `custom-…` first, so none of them can turn into the administrator permission.
+    `keyora:` stays reserved alongside `chabi:`.
+  - **SQLite:** when the DSN names `chabi.db` (the new default) and only a
+    `keyora.db` exists next to it, that file is used, with a warning.
+
+  A new brand identity (logo, colours, typography, voice; `docs/brand.md`) and a
+  step-by-step upgrade guide (`docs/migrating-from-keyora.md`) come with it.
 - **Breaking: the Go code moved to `src/`.** The core module path is now
-  `github.com/rabbicse/keyora/src`, so imports become
-  `github.com/rabbicse/keyora/src/guard`, `…/src/jwt`, `…/src/adapters/gin`,
+  `github.com/rabbicse/chabi/src`, so imports become
+  `github.com/rabbicse/chabi/src/guard`, `…/src/jwt`, `…/src/adapters/gin`,
   `…/src/transport/graphql` and `…/src/transport/grpc`. Module tags gain
-  the directory prefix (`src/v0.3.0`, `src/cmd/keyora/v0.3.0`, …); the plain `v0.3.0`
+  the directory prefix (`src/v0.3.0`, `src/cmd/chabi/v0.3.0`, …); the plain `v0.3.0`
   tag still names the release. Build from the repository root with
-  `make -C src build` (the binary is `src/bin/keyora`); `docker build src` builds the
+  `make -C src build` (the binary is `src/bin/chabi`); `docker build src` builds the
   image. The gRPC `go_package` changed accordingly and the generated code was
   regenerated. The repository root keeps the docs, examples, Compose files and
   `.env.example`.
@@ -56,16 +78,16 @@ breaking changes; they are marked **Breaking**.
   the `@` and a single repeated character. Applies to registration, password change,
   password reset and users created by administrators.
 - **Registration no longer reveals who has an account** when
-  `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`: a taken address gets the same `201`
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: a taken address gets the same `201`
   response as a new one (with a placeholder user that is not stored), and its owner
   receives an email, or a fresh verification email if the account is unverified. The
   attempt is audited as `user.register.duplicate`. Without required verification the
   behaviour is unchanged (`409 email_taken`).
-- **Signing keys can be encrypted at rest** with `KEYORA_KEYS_ENCRYPTION_KEY`
+- **Signing keys can be encrypted at rest** with `CHABI_KEYS_ENCRYPTION_KEY`
   (AES-256-GCM, PBKDF2-HMAC-SHA256 key derivation, per-file salt, `kid` bound as
   additional data). Existing plaintext keys are encrypted in place at the next start,
-  `keyora keygen` writes encrypted keys, and Keyora refuses to start if encrypted keys
-  are found without the secret. Without it, Keyora now warns at startup.
+  `chabi keygen` writes encrypted keys, and Chabi refuses to start if encrypted keys
+  are found without the secret. Without it, Chabi now warns at startup.
 
 ## [0.2.0] - 2026-11-28
 
@@ -175,6 +197,6 @@ code. See [docs/assessment.md](docs/assessment.md) for what was kept and replace
 - The server no longer depends on Gin or any JWT library; the core module has no
   third-party dependencies.
 
-[Unreleased]: https://github.com/rabbicse/keyora/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/rabbicse/keyora/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/rabbicse/keyora/releases/tag/v0.1.0
+[Unreleased]: https://github.com/rabbicse/chabi/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/rabbicse/chabi/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/rabbicse/chabi/releases/tag/v0.1.0

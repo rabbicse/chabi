@@ -1,8 +1,8 @@
-# Keyora developer tasks. Run `make help` for a list.
+# Chabi developer tasks. Run `make help` for a list.
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . transport/graphql transport/grpc cmd/keyora adapters/gin
+MODULES := . transport/graphql transport/grpc cmd/chabi adapters/gin
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
 .PHONY: help build run test test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
@@ -10,11 +10,11 @@ EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../exampl
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
 
-build: ## Build the server binary into src/bin/keyora
-	cd cmd/keyora && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o ../../bin/keyora .
+build: ## Build the server binary into src/bin/chabi
+	cd cmd/chabi && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o ../../bin/chabi .
 
 run: build ## Run the server with SQLite in ./data
-	./bin/keyora serve
+	./bin/chabi serve
 
 test: ## Run all tests in every module
 	@for m in $(MODULES); do echo "== $$m"; (cd $$m && go test -count=1 ./...) || exit 1; done
@@ -55,8 +55,8 @@ vuln: ## Scan every module for known vulnerabilities
 
 check: fmt-check vet check-deps test-race ## Everything CI runs, except Docker and OpenAPI lint
 
-docker: ## Build the container image keyora:$(VERSION)
-	docker build --build-arg VERSION=$(VERSION) -t keyora:$(VERSION) .
+docker: ## Build the container image chabi:$(VERSION)
+	docker build --build-arg VERSION=$(VERSION) -t chabi:$(VERSION) .
 
 clean: ## Remove build output
 	rm -rf bin coverage.out

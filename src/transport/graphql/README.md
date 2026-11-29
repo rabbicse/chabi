@@ -1,8 +1,8 @@
-# Keyora GraphQL transport
+# Chabi GraphQL transport
 
-Go module `github.com/rabbicse/keyora/src/transport/graphql`, package `graphqlapi`.
+Go module `github.com/rabbicse/chabi/src/transport/graphql`, package `graphqlapi`.
 
-It serves the operations of Keyora's REST API (`/api/v1`) as GraphQL on
+It serves the operations of Chabi's REST API (`/api/v1`) as GraphQL on
 `POST /graphql`. It is a thin adapter: every resolver identifies the caller
 through `internal/access` and makes one call into `internal/service`. There are
 no business rules here.
@@ -22,23 +22,23 @@ are compiled in or recorded in `go.sum`.
 In the binary's `go.mod`:
 
 ```
-require github.com/rabbicse/keyora/src/transport/graphql v0.0.0
+require github.com/rabbicse/chabi/src/transport/graphql v0.0.0
 
-replace github.com/rabbicse/keyora/src/transport/graphql => ../../transport/graphql
+replace github.com/rabbicse/chabi/src/transport/graphql => ../../transport/graphql
 ```
 
 In its `main.go`:
 
 ```go
-import graphqlapi "github.com/rabbicse/keyora/src/transport/graphql"
+import graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 
 os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr, graphqlapi.Extension()))
 ```
 
 `Extension()` mounts the handler at `POST /graphql` behind the REST middleware
 (request ID, security headers, CORS, panic recovery, metrics, access log). It
-mounts nothing when `KEYORA_GRAPHQL_ENABLED=false`, and passes
-`KEYORA_GRAPHQL_INTROSPECTION` to the handler.
+mounts nothing when `CHABI_GRAPHQL_ENABLED=false`, and passes
+`CHABI_GRAPHQL_INTROSPECTION` to the handler.
 
 To mount it yourself:
 

@@ -1,9 +1,9 @@
-# Reverse proxy for Keyora with automatic HTTPS.
-# Start Keyora with:
-#   KEYORA_ISSUER=https://id.example.com
-#   KEYORA_TRUST_PROXY_HEADERS=true
-#   KEYORA_HTTP_ADDR=127.0.0.1:8080
-#   KEYORA_GRPC_ADDR=127.0.0.1:9090      # only if you use the gRPC API
+# Reverse proxy for Chabi with automatic HTTPS.
+# Start Chabi with:
+#   CHABI_ISSUER=https://id.example.com
+#   CHABI_TRUST_PROXY_HEADERS=true
+#   CHABI_HTTP_ADDR=127.0.0.1:8080
+#   CHABI_GRPC_ADDR=127.0.0.1:9090      # only if you use the gRPC API
 
 id.example.com {
 	# Metrics are unauthenticated: answer 404 to the outside world.
@@ -21,8 +21,8 @@ id.example.com {
 	}
 }
 
-# gRPC API (optional). Keyora's gRPC listener is plaintext HTTP/2 (h2c); Caddy
-# terminates TLS and forwards. Remove this block if KEYORA_GRPC_ADDR is unset.
+# gRPC API (optional). Chabi's gRPC listener is plaintext HTTP/2 (h2c); Caddy
+# terminates TLS and forwards. Remove this block if CHABI_GRPC_ADDR is unset.
 id.example.com:8443 {
 	reverse_proxy h2c://127.0.0.1:9090 {
 		header_up X-Forwarded-For {remote_host}

@@ -3,8 +3,8 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // ApplicationService. The plain-text client secret appears in exactly two
@@ -12,7 +12,7 @@ import (
 
 // replacement turns an optional list of a partial update into the service's
 // form: nil leaves the stored list alone, anything else replaces it.
-func replacement(l *keyorapb.StringList) *[]string {
+func replacement(l *chabipb.StringList) *[]string {
 	if l == nil {
 		return nil
 	}
@@ -20,7 +20,7 @@ func replacement(l *keyorapb.StringList) *[]string {
 	return &values
 }
 
-func (a *api) CreateApplication(ctx context.Context, req *keyorapb.CreateApplicationRequest) (*keyorapb.CreateApplicationResponse, error) {
+func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicationRequest) (*chabipb.CreateApplicationResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -34,10 +34,10 @@ func (a *api) CreateApplication(ctx context.Context, req *keyorapb.CreateApplica
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.CreateApplicationResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
+	return &chabipb.CreateApplicationResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
 }
 
-func (a *api) ListApplications(ctx context.Context, req *keyorapb.ListApplicationsRequest) (*keyorapb.ListApplicationsResponse, error) {
+func (a *api) ListApplications(ctx context.Context, req *chabipb.ListApplicationsRequest) (*chabipb.ListApplicationsResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -49,10 +49,10 @@ func (a *api) ListApplications(ctx context.Context, req *keyorapb.ListApplicatio
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListApplicationsResponse{Applications: each(list, applicationMsg), Total: int64(total)}, nil
+	return &chabipb.ListApplicationsResponse{Applications: each(list, applicationMsg), Total: int64(total)}, nil
 }
 
-func (a *api) GetApplication(ctx context.Context, req *keyorapb.GetApplicationRequest) (*keyorapb.GetApplicationResponse, error) {
+func (a *api) GetApplication(ctx context.Context, req *chabipb.GetApplicationRequest) (*chabipb.GetApplicationResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -60,10 +60,10 @@ func (a *api) GetApplication(ctx context.Context, req *keyorapb.GetApplicationRe
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.GetApplicationResponse{Application: applicationMsg(app)}, nil
+	return &chabipb.GetApplicationResponse{Application: applicationMsg(app)}, nil
 }
 
-func (a *api) UpdateApplication(ctx context.Context, req *keyorapb.UpdateApplicationRequest) (*keyorapb.UpdateApplicationResponse, error) {
+func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicationRequest) (*chabipb.UpdateApplicationResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -75,10 +75,10 @@ func (a *api) UpdateApplication(ctx context.Context, req *keyorapb.UpdateApplica
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UpdateApplicationResponse{Application: applicationMsg(app)}, nil
+	return &chabipb.UpdateApplicationResponse{Application: applicationMsg(app)}, nil
 }
 
-func (a *api) DeleteApplication(ctx context.Context, req *keyorapb.DeleteApplicationRequest) (*keyorapb.DeleteApplicationResponse, error) {
+func (a *api) DeleteApplication(ctx context.Context, req *chabipb.DeleteApplicationRequest) (*chabipb.DeleteApplicationResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -86,10 +86,10 @@ func (a *api) DeleteApplication(ctx context.Context, req *keyorapb.DeleteApplica
 	if err := a.svc.DeleteApplication(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
 		return nil, err
 	}
-	return &keyorapb.DeleteApplicationResponse{}, nil
+	return &chabipb.DeleteApplicationResponse{}, nil
 }
 
-func (a *api) RotateApplicationSecret(ctx context.Context, req *keyorapb.RotateApplicationSecretRequest) (*keyorapb.RotateApplicationSecretResponse, error) {
+func (a *api) RotateApplicationSecret(ctx context.Context, req *chabipb.RotateApplicationSecretRequest) (*chabipb.RotateApplicationSecretResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -98,5 +98,5 @@ func (a *api) RotateApplicationSecret(ctx context.Context, req *keyorapb.RotateA
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.RotateApplicationSecretResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
+	return &chabipb.RotateApplicationSecretResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
 }

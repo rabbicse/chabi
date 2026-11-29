@@ -22,7 +22,7 @@ import urllib.parse
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000"
 HERE = os.path.dirname(os.path.abspath(__file__))
-COOKIE = "keyora-session"  # "__Host-keyora-session" when served over https
+COOKIE = "chabi-session"  # "__Host-chabi-session" when served over https
 RUN = str(int(time.time()))
 PASSWORD = "a long passphrase for the example"
 failures = []
@@ -32,7 +32,7 @@ def request(method, path, form=None, cookie=None, origin=BASE):
     """One request, no redirect following. Returns (status, headers, body)."""
     u = urllib.parse.urlsplit(BASE)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=15)
-    headers = {"User-Agent": "keyora-fullstack-verify"}
+    headers = {"User-Agent": "chabi-fullstack-verify"}
     body = None
     if form is not None:
         body = urllib.parse.urlencode(form)
@@ -230,7 +230,7 @@ statuses = [r[0] for r in results]
 new_cookies = [set_cookie(r[1]) for r in results]
 check("concurrent requests with an expiring cookie all succeed", statuses == [200] * 6, statuses)
 check("each gets a refreshed cookie", all(c and c[0] for c in new_cookies), new_cookies)
-# Had the six requests each spent the same refresh token, Keyora would have
+# Had the six requests each spent the same refresh token, Chabi would have
 # seen a reused token and revoked the session. Refreshing again proves it is alive.
 refreshed = new_cookies[-1][0] if new_cookies[-1] else ada_cookie
 time.sleep(3)
@@ -266,10 +266,10 @@ check("sign-out clears the cookie", set_cookie(hdrs) is not None and set_cookie(
 time.sleep(3)
 status, hdrs, _ = request("GET", "/dashboard", cookie=refreshed)
 # Depending on timing the dead session is caught by the refresh in proxy.ts
-# (straight to /signin) or by Keyora answering 401 to the page (via /auth/expired).
+# (straight to /signin) or by Chabi answering 401 to the page (via /auth/expired).
 if location(hdrs).path == "/auth/expired":
     status, hdrs, _ = request("GET", "/auth/expired", cookie=updated(refreshed, hdrs))
-check("a copy of the signed-out cookie is dead (Keyora revoked the session)",
+check("a copy of the signed-out cookie is dead (Chabi revoked the session)",
       status in (303, 307) and location(hdrs).path == "/signin" and set_cookie(hdrs) and set_cookie(hdrs)[0] == "",
       (status, header(hdrs, "location")))
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 func TestPasswordHashing(t *testing.T) {
@@ -56,7 +56,7 @@ func TestCommonPasswords(t *testing.T) {
 			t.Errorf("%q should be reported as common", p)
 		}
 	}
-	for _, p := range []string{"correct horse battery staple", "", "Tr0ub4dor&3-keyora", "pass word"} {
+	for _, p := range []string{"correct horse battery staple", "", "Tr0ub4dor&3-chabi", "pass word"} {
 		if IsCommonPassword(p) {
 			t.Errorf("%q should not be reported as common", p)
 		}
@@ -111,7 +111,7 @@ func TestRandomness(t *testing.T) {
 	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	seen := map[string]bool{}
 	for i := 0; i < 1000; i++ {
-		id, tok := NewID(), NewToken("kyr_")
+		id, tok := NewID(), NewToken("chr_")
 		if !uuid.MatchString(id) {
 			t.Fatalf("not a v4 UUID: %s", id)
 		}
@@ -213,7 +213,7 @@ func TestEncryptedKeys(t *testing.T) {
 	if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {
 		t.Fatalf("encrypted key permissions are %v, want 0600", info.Mode().Perm())
 	}
-	if !strings.Contains(string(data), "BEGIN KEYORA ENCRYPTED PRIVATE KEY") || strings.Contains(string(data), "BEGIN PRIVATE KEY") {
+	if !strings.Contains(string(data), "BEGIN CHABI ENCRYPTED PRIVATE KEY") || strings.Contains(string(data), "BEGIN PRIVATE KEY") {
 		t.Fatalf("the key was not written encrypted:\n%s", data)
 	}
 	block, _ := pem.Decode(data)

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rabbicse/keyora/src/internal/httpapi"
-	"github.com/rabbicse/keyora/src/internal/ratelimit"
-	"github.com/rabbicse/keyora/src/internal/store/memory"
-	"github.com/rabbicse/keyora/src/internal/testutil"
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 const (
@@ -284,8 +284,8 @@ func TestOperationalEndpoints(t *testing.T) {
 	h.do("GET", "/api/v1/tenants/some-id/users", "", nil)
 	m := h.do("GET", "/metrics", "", nil)
 	for _, want := range []string{
-		`keyora_http_requests_total{method="GET",route="/api/v1/tenants/{tenant_id}/users",status="401"} 1`,
-		`keyora_http_request_duration_seconds_count{method="GET",route="/livez"} 1`,
+		`chabi_http_requests_total{method="GET",route="/api/v1/tenants/{tenant_id}/users",status="401"} 1`,
+		`chabi_http_request_duration_seconds_count{method="GET",route="/livez"} 1`,
 	} {
 		if !strings.Contains(m.Raw, want) {
 			t.Errorf("metrics missing %s\n%s", want, m.Raw)
@@ -397,7 +397,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"GET", base + "/users/" + uid + "/roles", nil},
 		{"PUT", base + "/users/" + uid + "/roles/" + adminRole, nil}, // self-promotion
 		{"DELETE", base + "/users/" + uid + "/roles/" + adminRole, nil},
-		{"POST", base + "/roles", M{"name": "god", "permissions": []string{"keyora:admin"}}},
+		{"POST", base + "/roles", M{"name": "god", "permissions": []string{"chabi:admin"}}},
 		{"GET", base + "/roles", nil},
 		{"GET", base + "/roles/" + adminRole, nil},
 		{"PATCH", base + "/roles/" + adminRole, M{"description": "x"}},
@@ -435,15 +435,18 @@ func TestPrivilegeEscalation(t *testing.T) {
 	// Self-service cannot be used to change privileged fields.
 	h.expect(h.do("PATCH", "/api/v1/users/me", access, M{"name": "M", "status": "active"}), 400, "invalid_json")
 	h.expect(h.do("PATCH", "/api/v1/users/me", access, M{"name": "M", "email_verified": true}), 400, "invalid_json")
-	h.expect(h.do("PATCH", "/api/v1/users/me", access, M{"name": "M", "roles": []string{"keyora-admin"}}), 400, "invalid_json")
-	h.expect(h.do("POST", "/api/v1/auth/register", client, M{"email": "z@example.com", "password": password, "roles": []string{"keyora-admin"}}), 400, "invalid_json")
+	h.expect(h.do("PATCH", "/api/v1/users/me", access, M{"name": "M", "roles": []string{"chabi-admin"}}), 400, "invalid_json")
+	h.expect(h.do("POST", "/api/v1/auth/register", client, M{"email": "z@example.com", "password": password, "roles": []string{"chabi-admin"}}), 400, "invalid_json")
 	me := h.expect(h.do("GET", "/api/v1/users/me", access, nil), 200, "")
 	if !strings.Contains(me.Raw, `"roles":[]`) || !strings.Contains(me.Raw, `"email_verified":false`) {
 		t.Fatalf("user gained privileges: %s", me.Raw)
 	}
 
 	// The reserved permission cannot be minted or smuggled into a role by name.
-	h.expect(h.do("POST", base+"/permissions", adminKey, M{"name": "keyora:super"}), 400, "validation_failed")
+	h.expect(h.do("POST", base+"/permissions", adminKey, M{"name": "chabi:super"}), 400, "validation_failed")
+	// Nor under the prefix the built-ins had before the rename, in any case.
+	h.expect(h.do("POST", base+"/permissions", adminKey, M{"name": "keyora:admin"}), 400, "validation_failed")
+	h.expect(h.do("POST", base+"/permissions", adminKey, M{"name": "Keyora:Admin"}), 400, "validation_failed")
 
 	// Root key has no user identity and cannot act on /users/me.
 	h.expect(h.do("GET", "/api/v1/users/me", adminKey, nil), 403, "forbidden")
@@ -594,7 +597,7 @@ func TestProxyHeaderTrust(t *testing.T) {
 	tid, client := untrusted.tenant("acme")
 	untrusted.do("POST", "/api/v1/auth/register", client, M{"email": "a@example.com", "password": password}, spoof...)
 	if raw := events(untrusted, tid); !strings.Contains(raw, `"ip":"127.0.0.1"`) {
-		t.Fatalf("X-Forwarded-For was honoured without KEYORA_TRUST_PROXY_HEADERS: %s", raw)
+		t.Fatalf("X-Forwarded-For was honoured without CHABI_TRUST_PROXY_HEADERS: %s", raw)
 	}
 	trusted := newHarness(t, func(c *httpapi.Config) { c.TrustProxyHeaders = true })
 	tid, client = trusted.tenant("acme")
@@ -805,8 +808,8 @@ func TestEmailFlowsOverHTTP(t *testing.T) {
 		}
 		return strings.Fields(msg.Body[strings.Index(msg.Body, prefix):])[0]
 	}
-	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": "kyv_wrong"}), 400, "invalid_verification_token")
-	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": tokenFrom("kyv_")}), 204, "")
+	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": "chv_wrong"}), 400, "invalid_verification_token")
+	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": tokenFrom("chv_")}), 204, "")
 
 	// Identical answers for known and unknown addresses.
 	known := h.do("POST", "/api/v1/auth/password/forgot", client, M{"email": "ada@example.com"})
@@ -815,7 +818,7 @@ func TestEmailFlowsOverHTTP(t *testing.T) {
 		t.Fatalf("forgot-password reveals account existence: %d %q vs %d %q", known.Status, known.Raw, unknown.Status, unknown.Raw)
 	}
 	h.expect(h.do("POST", "/api/v1/auth/password/forgot", "", M{"email": "ada@example.com"}), 401, "invalid_client")
-	reset := tokenFrom("kyp_")
+	reset := tokenFrom("chp_")
 	h.expect(h.do("POST", "/api/v1/auth/password/reset", "", M{"token": reset, "new_password": "x"}), 400, "validation_failed")
 	h.expect(h.do("POST", "/api/v1/auth/password/reset", "", M{"token": reset, "new_password": "a brand new password"}), 204, "")
 	h.expect(h.do("POST", "/api/v1/auth/password/reset", "", M{"token": reset, "new_password": "another new password"}), 400, "invalid_verification_token")

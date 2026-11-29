@@ -1,9 +1,9 @@
 # Origins: assessment of the auth tutorial
 
-Keyora grew out of a three-part Go tutorial
+Chabi grew out of a three-part Go tutorial
 ([`go-projects/projects/auth-tutorial`](https://github.com/rabbicse/go-projects/tree/main/projects/auth-tutorial)):
 `part-login`, `part-oauth` and `part-jwt`. This document records what that code did,
-what was carried into Keyora, what was replaced, and why. `part-jwt` is the most
+what was carried into Chabi, what was replaced, and why. `part-jwt` is the most
 complete stage, so the assessment is of that one.
 
 ## What the tutorial implements
@@ -27,7 +27,7 @@ already running on `localhost:8080`; with no server they fail at the first reque
 
 ## What was kept
 
-| Tutorial | In Keyora | Notes |
+| Tutorial | In Chabi | Notes |
 |---|---|---|
 | Layering: domain, application, infrastructure, HTTP | `internal/domain`, `service`, `store`, `httpapi` | Same separation, fewer packages and interfaces. |
 | Key ring: directory of PEM files, file name is the `kid`, newest key signs, all keys published | `internal/security/keys.go` | Same design. Keys the tutorial's `keygen` wrote (PKCS#1) still load; a test covers it. |
@@ -47,14 +47,14 @@ already running on `localhost:8080`; with no server they fail at the first reque
 These are the reasons code was replaced rather than moved. Severity is for a real
 deployment; as teaching code some of these are understandable.
 
-| # | Finding | Where | Severity | What Keyora does |
+| # | Finding | Where | Severity | What Chabi does |
 |---|---|---|---|---|
 | 1 | **The stored password verifier is password-equivalent.** The client derives `Argon2(password, salt)` and registers it; login proves knowledge of that verifier with an HMAC over a challenge. The server stores the verifier as is, so anyone who reads the user table can compute valid login proofs without knowing any password. | `login_service.go`, `user_registration.go` | Critical | Passwords are sent over TLS and hashed server-side with salted PBKDF2-HMAC-SHA256. A database leak yields only slow hashes. |
 | 2 | **Secrets are written to the log**: password verifier, salt, challenge, expected proof, the full user struct, refresh tokens, authorization codes. | `login_service.go`, `token_service.go`, handlers | Critical | No credential or token is ever logged. The one deliberate exception, the development mailer, is labelled and warned about at startup. |
 | 3 | **Client secrets stored and compared in plaintext**; a hard-coded client `client-123` / `secret`; introspection guarded by hard-coded `resource-server` / `secret`. | `main.go`, `introspect_handler.go` | High | Secrets are 256-bit random values, shown once, stored as SHA-256 hashes. Nothing is hard-coded. |
 | 4 | **User enumeration.** `/login/challenge` answers `401 invalid user` for unknown usernames and returns the salt for known ones. | `login_handler.go` | Medium | Unknown user and wrong password are indistinguishable in response and in timing; password-reset and verification requests answer identically either way. |
 | 5 | **No brute-force protection, rate limiting or lockout.** | — | High | Per-IP rate limiting on credential endpoints and per-account lockout. |
-| 6 | **Authorization code flow without PKCE**, and the redirect is built by string concatenation without URL-encoding `state`. The login step also lived outside the browser, so the "authenticated user" at `/authorize` was a bearer token rather than someone at a sign-in page. | `oauth_handler.go` | High | Rebuilt: PKCE with S256 is mandatory for every client, the redirect is built with `net/url`, and the user's credentials travel in the authorization request itself (Keyora is API only and hosts no pages). |
+| 6 | **Authorization code flow without PKCE**, and the redirect is built by string concatenation without URL-encoding `state`. The login step also lived outside the browser, so the "authenticated user" at `/authorize` was a bearer token rather than someone at a sign-in page. | `oauth_handler.go` | High | Rebuilt: PKCE with S256 is mandatory for every client, the redirect is built with `net/url`, and the user's credentials travel in the authorization request itself (Chabi is API only and hosts no pages). |
 | 7 | **Login tokens are never consumed.** `MarkUsed` exists but nothing calls it; the token is valid for its full two minutes for any number of `/authorize` calls. | `login_token_service.go` | Medium | Every single-use token is consumed atomically. |
 | 8 | **Refresh rotation is not atomic and has no reuse detection.** `Get` then `Delete` are separate steps, so two concurrent refreshes with one token can both succeed; a replayed token is just "invalid". Rotation also drops the token's scopes. | `token_issuer.go`, `refresh_store.go` | High | One conditional `UPDATE` decides the winner; a replay revokes the session. Tested with concurrent callers on every backend. |
 | 9 | **Tokens stored in plaintext** (access, refresh and ID tokens as map keys/values). | `memory/` | Medium | Access tokens are not stored at all; refresh and verification tokens are stored as hashes. |
@@ -84,7 +84,7 @@ correctly git-ignored and are not in the repository's history.
 
 ## What was deliberately not carried over (yet)
 
-| Tutorial feature | Status in Keyora | Reason |
+| Tutorial feature | Status in Chabi | Reason |
 |---|---|---|
 | Challenge–response login | Replaced as the default; kept as an opt-in compatibility mode | Finding 1. A sound version of the idea is an augmented PAKE such as OPAQUE or SRP; that is a larger design than this release and is not on the near roadmap. |
 | ID tokens and `/.well-known/openid-configuration` | Kept, reworked | ID tokens are issued for the `openid` scope with `nonce` and a real `email_verified`; there is a userinfo endpoint; the discovery document lists only what exists. |
@@ -95,13 +95,13 @@ Clients written for the tutorial can keep working: see
 
 ## Compatibility with the tutorial
 
-Keyora's own API is new: paths, request bodies and the login protocol all changed,
+Chabi's own API is new: paths, request bodies and the login protocol all changed,
 because the login protocol itself was the main problem.
 
 The tutorial's API is still available as an **opt-in compatibility mode**
-(`KEYORA_LEGACY_TUTORIAL_API=true`), which serves the original endpoints and
+(`CHABI_LEGACY_TUTORIAL_API=true`), which serves the original endpoints and
 challenge-response login. The tutorial's own test suite gives the same results against
-Keyora in that mode as against the original server. It exists for migration; the
+Chabi in that mode as against the original server. It exists for migration; the
 steps are in [legacy-tutorial-api.md](legacy-tutorial-api.md).
 
-An existing `secrets/keys` directory can be used as `KEYORA_KEYS_DIR` unchanged.
+An existing `secrets/keys` directory can be used as `CHABI_KEYS_DIR` unchanged.

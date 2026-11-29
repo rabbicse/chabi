@@ -1,9 +1,9 @@
 # Security model
 
-What Keyora protects, how, and where its limits are. To report a vulnerability, see
+What Chabi protects, how, and where its limits are. To report a vulnerability, see
 [SECURITY.md](../SECURITY.md).
 
-> Keyora has not been independently audited. This document describes the design and
+> Chabi has not been independently audited. This document describes the design and
 > what the test suite checks; it is not a certification.
 
 - [Security by design](#security-by-design) · [What is stored](#what-is-stored-and-how)
@@ -17,17 +17,17 @@ What Keyora protects, how, and where its limits are. To report a vulnerability, 
 
 Most breaches of authentication systems are not broken cryptography. They are
 configuration mistakes, tokens in the wrong place, and features that were easy to
-misuse. Keyora's main defence is that many of those mistakes cannot be made with it:
+misuse. Chabi's main defence is that many of those mistakes cannot be made with it:
 
 | Design decision | The attack it removes |
 |---|---|
-| **No pages, no cookies, no redirects.** Keyora is a JSON API; the browser never talks to it with ambient credentials. | CSRF against the identity server, session fixation, clickjacking of a login page, open redirects through it, XSS in a hosted login page. There is no login page to attack. |
+| **No pages, no cookies, no redirects.** Chabi is a JSON API; the browser never talks to it with ambient credentials. | CSRF against the identity server, session fixation, clickjacking of a login page, open redirects through it, XSS in a hosted login page. There is no login page to attack. |
 | **RS256 only, verified before parsing, `alg` fixed by the verifier.** | `alg: none` and RS/HS algorithm-confusion forgeries; parser bugs reachable with unsigned input. |
 | **Asymmetric signing; services hold only public keys.** | A compromised API cannot mint tokens; there is no shared HMAC secret to leak. |
 | **Audience and `token_use` enforced**, and `guard` refuses to start without an audience. | Using a token issued to one app against another, and using an ID token as an access token. |
 | **Refresh tokens rotate and reuse revokes the session.** | A stolen refresh token works at most once, and its use is detected and audited. |
 | **Secrets stored as hashes only**; client secrets and tokens are 256-bit random. | A database dump yields no password, live token or client secret. |
-| **Signing keys can be encrypted at rest** (`KEYORA_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
+| **Signing keys can be encrypted at rest** (`CHABI_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
 | **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
@@ -36,7 +36,7 @@ misuse. Keyora's main defence is that many of those mistakes cannot be made with
 | **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
 | **Fails closed.** Missing `exp`, unknown `kid`, short keys, weak config values: rejected at load or at startup. | Silent downgrades through misconfiguration. |
 
-What Keyora does **not** give you yet, so you can plan around it:
+What Chabi does **not** give you yet, so you can plan around it:
 
 - **No multi-factor authentication or passkeys.** A password is the only factor
   ([roadmap](roadmap.md)).
@@ -62,7 +62,7 @@ What Keyora does **not** give you yet, so you can plan around it:
 | Email-verification and reset tokens | SHA-256 | Single use, expiring. |
 | Client secrets | SHA-256 | 256 random bits, shown once at creation or rotation. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
-| Signing keys | PEM files, mode `0600`, in `KEYORA_KEYS_DIR` | Encrypted with AES-256-GCM when `KEYORA_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Keyora warns at startup. |
+| Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Access tokens | Not stored | |
 
 With key encryption on, a copy of the key directory (a backup, a volume snapshot) is
@@ -77,7 +77,7 @@ sessions and audit events), so it still needs protecting.
 Following NIST SP 800-63B rather than composition rules ("one digit, one symbol"),
 which push people toward predictable patterns:
 
-- At least 8 characters (`KEYORA_PASSWORD_MIN_LENGTH`), at most 256 bytes, any
+- At least 8 characters (`CHABI_PASSWORD_MIN_LENGTH`), at most 256 bytes, any
   characters including spaces and emoji, never truncated.
 - **Breached and common passwords are refused.** About 46,000 entries of 8 or more
   characters from the NCSC list of the 100,000 passwords most seen in breaches are
@@ -109,7 +109,7 @@ so a memory-hard KDF can be added later without a forced password reset.
   refuses to be constructed without an expected audience.
 - **Refresh tokens rotate and are single use**, decided by one atomic database update.
   Reuse revokes the session.
-- **Revocation.** Keyora's own endpoints and introspection check the session, user and
+- **Revocation.** Chabi's own endpoints and introspection check the session, user and
   tenant on every call. Offline verifiers learn of a revocation when the token expires.
 
 ## OAuth 2.0 authorization code flow
@@ -120,7 +120,7 @@ the 2012 baseline:
 | Measure | Detail |
 |---|---|
 | PKCE is mandatory | For every application, confidential ones included. Only `S256`; `plain` is refused. |
-| Exact redirect matching | `redirect_uri` must equal a registered URI character for character. No wildcards, no prefix matching. On a mismatch Keyora answers with a JSON error and builds no redirect, so it cannot be used as an open redirector. |
+| Exact redirect matching | `redirect_uri` must equal a registered URI character for character. No wildcards, no prefix matching. On a mismatch Chabi answers with a JSON error and builds no redirect, so it cannot be used as an open redirector. |
 | Codes are single use | One atomic database update decides the winner among concurrent redemptions. |
 | Replay revokes | A code presented twice revokes the session and tokens issued from it. |
 | Short lifetime | 60 seconds. |
@@ -129,11 +129,11 @@ the 2012 baseline:
 | One failure, no retries | A wrong verifier or redirect URI spends the code. Every failure answers `invalid_grant` without saying which check failed. |
 | No implicit flow | `response_type=token` is rejected; tokens never appear in a URL. |
 | Issuer in the response | The redirect carries `iss` (RFC 9207) so clients can detect mix-up attacks. |
-| No page, no cookie, no redirect | Keyora serves no pages and never redirects a browser. The code is requested with a JSON call that reads and sets no cookie, so there is no ambient credential for another site to ride on, and an HTML form on another site cannot produce the request (`Content-Type` must be `application/json`). |
+| No page, no cookie, no redirect | Chabi serves no pages and never redirects a browser. The code is requested with a JSON call that reads and sets no cookie, so there is no ambient credential for another site to ride on, and an HTML form on another site cannot produce the request (`Content-Type` must be `application/json`). |
 | Browser origin | A browser may request a code only from an origin in the application's `allowed_origins`. |
 | Same defences as login | The authorization request shares the per-IP rate limit and the account lockout with the login API, and does not reveal whether the email or the password was wrong. |
 
-ID tokens are marked `token_use: id` and are refused as access tokens by Keyora and by
+ID tokens are marked `token_use: id` and are refused as access tokens by Chabi and by
 the `guard` package; other verifiers should check that claim.
 
 Limits to know: there is no consent screen (every application in a tenant is
@@ -146,12 +146,12 @@ password.
 |---|---|
 | Rate limiting | Per-IP token bucket on `/api/v1/auth/*` and `/api/v1/oauth/*`. |
 | Account lockout | After N consecutive failures, for a fixed period. |
-| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
+| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
 | SQL injection | Every value is a bound parameter; no user input is concatenated into SQL. `LIKE` wildcards in filters are escaped. |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, restrictive CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and HSTS when the issuer is `https`. |
 | CORS | Exact-match origin allow-list; credentials mode never enabled. Public applications are also checked server-side against their allowed origins. |
-| CSRF | The JSON API uses no cookies: tokens travel in the `Authorization` header, which browsers do not attach automatically. Keyora sets no cookies anywhere. |
+| CSRF | The JSON API uses no cookies: tokens travel in the `Authorization` header, which browsers do not attach automatically. Chabi sets no cookies anywhere. |
 | Error bodies | Internal errors are logged with the request ID and reported as an opaque `internal_error`. |
 | Logs | Never contain passwords, tokens or secrets — except the development mailer (below). |
 | Timeouts | Read, header, write and idle timeouts on the server; header size capped. |
@@ -185,7 +185,7 @@ These are decisions, with their cost stated.
 - **A locked or disabled account is acknowledged.** `account_locked` reveals that the
   address has an account; `account_disabled` is only shown after a correct password.
   Registration reveals whether an address is taken (`409 email_taken`) unless
-  `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`, which moves that answer to the owner's
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, which moves that answer to the owner's
   inbox. Without required verification there is no inbox to move it to.
 - **Roles in tokens are a snapshot.** A removed role keeps working offline until the
   next refresh. Shorten the access-token lifetime, or introspect.
@@ -195,8 +195,8 @@ These are decisions, with their cost stated.
   effective limit is multiplied; it also resets on restart. Add a shared limit at the
   proxy for stricter control.
 - **`/metrics` is unauthenticated.** Restrict it at the proxy or disable it.
-- **The development mailer logs tokens.** `KEYORA_MAILER=log` writes verification and
-  reset tokens to the log so the flows can be exercised without SMTP. Keyora warns at
+- **The development mailer logs tokens.** `CHABI_MAILER=log` writes verification and
+  reset tokens to the log so the flows can be exercised without SMTP. Chabi warns at
   startup; never use it in production.
 - **The root admin key is a single shared secret** with no expiry and no per-person
   attribution. Use tenant administrators for routine work.
@@ -209,7 +209,7 @@ These are decisions, with their cost stated.
 
 ## Tutorial compatibility mode
 
-`KEYORA_LEGACY_TUTORIAL_API=true` serves the original tutorial's challenge-response
+`CHABI_LEGACY_TUTORIAL_API=true` serves the original tutorial's challenge-response
 login. Its stored verifiers are password-equivalent — a copy of the
 `legacy_credentials` table is enough to log in as those users — so the statement above
 that a database copy yields no usable credential does **not** hold for accounts created
@@ -218,7 +218,7 @@ through it. It is off by default, warns at startup, and is for migration only. S
 
 ## Building a secure browser app
 
-Keyora never runs in the browser, but the application in front of it usually does,
+Chabi never runs in the browser, but the application in front of it usually does,
 and that is where most token theft happens. These are the defences that matter, in
 order. The [full-stack example](../examples/fullstack) implements all of them and its
 end-to-end checks test each one.
@@ -265,7 +265,7 @@ from its own pages:
   browsers.
 
 An app that sends tokens in the `Authorization` header instead of cookies (an SPA, or
-a mobile app) is not exposed to CSRF, which is why Keyora's own API is not.
+a mobile app) is not exposed to CSRF, which is why Chabi's own API is not.
 
 ### Cookie settings
 
@@ -280,12 +280,12 @@ server-side secret.
 - **HTTPS everywhere** with HSTS; `Secure` cookies are dropped over plain HTTP.
 - **Refresh in one place** and merge concurrent refreshes, or rotation's reuse
   detection will sign users out (and teach them to ignore it).
-- **Sign out through Keyora** (`/api/v1/auth/logout`) so the session dies on the
+- **Sign out through Chabi** (`/api/v1/auth/logout`) so the session dies on the
   server, not just in one browser.
 - **Authorize on the server.** Hiding a button is presentation; the API checks the
   permission on every request.
 - **Short access tokens** (minutes). The refresh token carries the session.
-- **Client IP addresses.** Behind a BFF, forward the client address so Keyora's rate
+- **Client IP addresses.** Behind a BFF, forward the client address so Chabi's rate
   limit and session records see users rather than your server; see the
   [example](../examples/fullstack/README.md#client-ip-addresses).
 - **Dependencies:** lock files committed, automated updates, and no secrets in
@@ -302,31 +302,31 @@ in the public Sigstore transparency log, so there is no long-lived signing key t
 steal.
 
 ```sh
-# Binaries: was this archive built by Keyora's release workflow from this repository?
-gh attestation verify keyora_v0.3.0_linux_amd64.tar.gz --repo rabbicse/keyora
+# Binaries: was this archive built by Chabi's release workflow from this repository?
+gh attestation verify chabi_v0.3.0_linux_amd64.tar.gz --repo rabbicse/chabi
 
 # Container image
-gh attestation verify oci://ghcr.io/rabbicse/keyora:0.3.0 --repo rabbicse/keyora
-cosign verify ghcr.io/rabbicse/keyora:0.3.0 \
-  --certificate-identity-regexp '^https://github.com/rabbicse/keyora/\.github/workflows/release\.yml@refs/tags/v' \
+gh attestation verify oci://ghcr.io/rabbicse/chabi:0.3.0 --repo rabbicse/chabi
+cosign verify ghcr.io/rabbicse/chabi:0.3.0 \
+  --certificate-identity-regexp '^https://github.com/rabbicse/chabi/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The SBOM (`keyora_<version>.spdx.json`) is attached to each GitHub release.
+The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 
 ## Hardening checklist
 
-- [ ] Leave `KEYORA_LEGACY_TUTORIAL_API` off, or turn it off as soon as migration is done.
-- [ ] Serve Keyora only over HTTPS; set `KEYORA_ISSUER` to the `https://` URL.
-- [ ] Set `KEYORA_ADMIN_KEY` from a secret manager; rotate it by restarting with a new value.
-- [ ] `KEYORA_MAILER=smtp`.
+- [ ] Leave `CHABI_LEGACY_TUTORIAL_API` off, or turn it off as soon as migration is done.
+- [ ] Serve Chabi only over HTTPS; set `CHABI_ISSUER` to the `https://` URL.
+- [ ] Set `CHABI_ADMIN_KEY` from a secret manager; rotate it by restarting with a new value.
+- [ ] `CHABI_MAILER=smtp`.
 - [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) and a dedicated database user.
-- [ ] Mount `KEYORA_KEYS_DIR` from a volume only Keyora can read; back it up.
-- [ ] Set `KEYORA_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
+- [ ] Mount `CHABI_KEYS_DIR` from a volume only Chabi can read; back it up.
+- [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.
-- [ ] `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
+- [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
-- [ ] Set `KEYORA_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
+- [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.
 - [ ] Keep access-token lifetimes short (the default is 15 minutes).

@@ -10,7 +10,7 @@ try {
 }
 
 const server = createApp(config).listen(config.port, () => {
-  console.log(`notes API listening on :${config.port} (Keyora at ${config.keyoraUrl})`);
+  console.log(`notes API listening on :${config.port} (Chabi at ${config.chabiUrl})`);
 });
 
 server.on("error", (err) => {

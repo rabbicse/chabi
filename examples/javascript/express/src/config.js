@@ -2,7 +2,7 @@
 
 /**
  * @typedef {object} Config
- * @property {string} keyoraUrl    Where this application reaches Keyora.
+ * @property {string} chabiUrl    Where this application reaches Chabi.
  * @property {string} issuer       The `iss` claim required in access tokens.
  * @property {string} clientId     The application's client ID, and the required `aud`.
  * @property {string} clientSecret The application's secret. Server-side only.
@@ -14,21 +14,21 @@
  * @returns {Config}
  */
 export function loadConfig(env = process.env) {
-  const keyoraUrl = (env.KEYORA_URL || "http://localhost:8080").replace(/\/+$/, "");
-  const clientId = env.KEYORA_CLIENT_ID ?? "";
-  const clientSecret = env.KEYORA_CLIENT_SECRET ?? "";
+  const chabiUrl = (env.CHABI_URL || "http://localhost:8080").replace(/\/+$/, "");
+  const clientId = env.CHABI_CLIENT_ID ?? "";
+  const clientSecret = env.CHABI_CLIENT_SECRET ?? "";
   if (!clientId || !clientSecret) {
-    throw new Error("KEYORA_CLIENT_ID and KEYORA_CLIENT_SECRET are required (run examples/setup.sh and load examples/.env)");
+    throw new Error("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh and load examples/.env)");
   }
   const port = Number(env.PORT || 9010);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`PORT must be a port number, got "${env.PORT}"`);
   }
   return {
-    keyoraUrl,
-    // The issuer differs from the URL only when Keyora is reached on an
+    chabiUrl,
+    // The issuer differs from the URL only when Chabi is reached on an
     // internal address, for example from inside a container.
-    issuer: env.KEYORA_ISSUER || keyoraUrl,
+    issuer: env.CHABI_ISSUER || chabiUrl,
     clientId,
     clientSecret,
     port,

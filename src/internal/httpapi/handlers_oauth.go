@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 // This file implements the OAuth 2.0 endpoints:
@@ -16,13 +16,13 @@ import (
 //     client_credentials grants);
 //   - authorization server metadata (RFC 8414).
 //
-// Keyora is API only. It serves no page and never redirects a browser: the
+// Chabi is API only. It serves no page and never redirects a browser: the
 // application collects the user's credentials in its own interface and
 // obtains the authorization code with one JSON call
 // (POST /api/v1/oauth/authorize).
 //
 // The token and metadata endpoints speak the RFCs' wire formats rather than
-// the Keyora envelope so that standard OAuth client libraries can redeem
+// the Chabi envelope so that standard OAuth client libraries can redeem
 // codes and refresh tokens unchanged.
 
 // authorize issues an authorization code to the application's own sign-in
@@ -72,7 +72,7 @@ func (a *API) userinfo(w http.ResponseWriter, r *http.Request) error {
 }
 
 // oidcDiscovery is the OpenID Provider configuration document. It lists only
-// what Keyora implements: the authorization code flow, RS256 ID tokens, and
+// what Chabi implements: the authorization code flow, RS256 ID tokens, and
 // the openid, email and profile scopes.
 func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 	iss := a.svc.Issuer()
@@ -127,7 +127,7 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Pragma", "no-cache")
 	fail := func(status int, code, desc string) error {
 		if status == http.StatusUnauthorized {
-			w.Header().Set("WWW-Authenticate", `Basic realm="keyora"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="chabi"`)
 		}
 		writeJSON(w, status, map[string]string{"error": code, "error_description": desc})
 		return nil

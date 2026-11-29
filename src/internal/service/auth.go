@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/mailer"
-	"github.com/rabbicse/keyora/src/internal/security"
-	"github.com/rabbicse/keyora/src/jwt"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 // Tokens is what a successful sign-in or refresh returns.
@@ -25,7 +25,7 @@ type Tokens struct {
 	IDToken string `json:"id_token,omitempty"`
 }
 
-// Principal is an authenticated caller of Keyora's own API.
+// Principal is an authenticated caller of Chabi's own API.
 type Principal struct {
 	Root        bool
 	UserID      string
@@ -52,7 +52,7 @@ func (p *Principal) CanManage(tenantID string) bool {
 	return false
 }
 
-// Introspection is the live state of a token as seen by Keyora.
+// Introspection is the live state of a token as seen by Chabi.
 type Introspection struct {
 	Active      bool     `json:"active"`
 	Subject     string   `json:"sub,omitempty"`
@@ -315,7 +315,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 	if err != nil {
 		return nil, err
 	}
-	refresh := security.NewToken("kyr_")
+	refresh := security.NewToken("chr_")
 	if err := s.store.CreateRefreshToken(ctx, &domain.RefreshToken{ID: security.NewID(), SessionID: sess.ID,
 		TokenHash: security.HashToken(refresh), CreatedAt: now, ExpiresAt: sess.ExpiresAt}); err != nil {
 		return nil, err
@@ -486,7 +486,7 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, bo
 	return u, ok, err
 }
 
-// Authenticate resolves an access token into a Principal for Keyora's own
+// Authenticate resolves an access token into a Principal for Chabi's own
 // API. Roles and permissions are read from the store, not the token, so
 // revoking a session or a role takes effect immediately here.
 func (s *Service) Authenticate(ctx context.Context, accessToken string) (*Principal, error) {
@@ -581,7 +581,7 @@ func (s *Service) newVerificationToken(ctx context.Context, u *domain.User, purp
 }
 
 func (s *Service) sendVerification(ctx context.Context, u *domain.User) {
-	token, err := s.newVerificationToken(ctx, u, domain.PurposeEmailVerification, "kyv_", s.opt.EmailTokenTTL)
+	token, err := s.newVerificationToken(ctx, u, domain.PurposeEmailVerification, "chv_", s.opt.EmailTokenTTL)
 	if err != nil {
 		s.log.Error("verification token not created", "user_id", u.ID, "error", err)
 		return
@@ -652,7 +652,7 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if u.Status != domain.StatusActive {
 		return nil
 	}
-	token, err := s.newVerificationToken(ctx, u, domain.PurposePasswordReset, "kyp_", s.opt.ResetTokenTTL)
+	token, err := s.newVerificationToken(ctx, u, domain.PurposePasswordReset, "chp_", s.opt.ResetTokenTTL)
 	if err != nil {
 		return err
 	}

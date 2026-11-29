@@ -1,15 +1,15 @@
-//! A notes API protected by Keyora, written with axum.
+//! A notes API protected by Chabi, written with axum.
 //!
 //! The application plays two roles:
 //!
 //!   - Backend for a frontend: /register, /login, /refresh and /logout forward
-//!     to Keyora with the application's client secret attached.
+//!     to Chabi with the application's client secret attached.
 //!   - Resource server: /me, /notes and /reports verify the access token
-//!     locally against Keyora's JWKS and check permissions and roles.
+//!     locally against Chabi's JWKS and check permissions and roles.
 
 mod auth;
 mod error;
-mod keyora;
+mod chabi;
 
 use std::env;
 use std::process::ExitCode;
@@ -27,11 +27,11 @@ use serde_json::{json, Map, Value};
 
 use auth::{bearer_token, require_permission, require_role};
 use error::ApiError;
-use keyora::{Claims, Config, Keyora};
+use chabi::{Claims, Config, Chabi};
 
 pub struct AppState {
-    keyora: Keyora,
-    /// The application's own data. Unrelated to Keyora.
+    chabi: Chabi,
+    /// The application's own data. Unrelated to Chabi.
     notes: Mutex<Vec<Note>>,
 }
 
@@ -53,8 +53,8 @@ async fn main() -> ExitCode {
         }
     };
     let state = Arc::new(AppState {
-        keyora: Keyora::new(config),
-        notes: Mutex::new(vec![Note { text: "Welcome to Keyora".into(), author: "system".into() }]),
+        chabi: Chabi::new(config),
+        notes: Mutex::new(vec![Note { text: "Welcome to Chabi".into(), author: "system".into() }]),
     });
 
     let app = Router::new()
@@ -119,15 +119,15 @@ fn status(code: u16) -> StatusCode {
     StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY)
 }
 
-// --- Forwarded to Keyora -----------------------------------------------------
+// --- Forwarded to Chabi -----------------------------------------------------
 
-/// Relay the JSON request to Keyora and unwrap its `{data|error, meta}` envelope.
+/// Relay the JSON request to Chabi and unwrap its `{data|error, meta}` envelope.
 ///
-/// Keyora validates the fields; its status and error code are passed through unchanged.
+/// Chabi validates the fields; its status and error code are passed through unchanged.
 async fn forward(state: &AppState, path: &str, body: &Bytes) -> Result<Response, ApiError> {
     let body = Value::Object(json_object(body)?);
-    let (code, envelope) = state.keyora.post(path, &body).await.map_err(|e| {
-        eprintln!("keyora call failed: {e}");
+    let (code, envelope) = state.chabi.post(path, &body).await.map_err(|e| {
+        eprintln!("chabi call failed: {e}");
         ApiError::identity_unavailable()
     })?;
     let mut envelope = envelope.unwrap_or_default();
@@ -172,8 +172,8 @@ async fn me(claims: Claims) -> Json<Claims> {
 /// Remote introspection: one network call per request, but it sees logouts and
 /// role changes immediately.
 async fn me_live(State(state): App, parts: Parts) -> Result<Json<Value>, ApiError> {
-    let live = state.keyora.introspect(bearer_token(&parts)?).await.map_err(|e| {
-        eprintln!("keyora call failed: {e}");
+    let live = state.chabi.introspect(bearer_token(&parts)?).await.map_err(|e| {
+        eprintln!("chabi call failed: {e}");
         ApiError::identity_unavailable()
     })?;
     if !live.active {

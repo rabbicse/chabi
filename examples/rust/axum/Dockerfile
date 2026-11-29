@@ -18,7 +18,7 @@ RUN touch src/main.rs && cargo build --release --locked
 # Runtime stage: the binary and nothing else. No shell, no package manager.
 # TLS root certificates are compiled into the binary (webpki-roots).
 FROM scratch
-COPY --from=build /app/target/release/keyora-example-axum /keyora-example-axum
+COPY --from=build /app/target/release/chabi-example-axum /chabi-example-axum
 
 # Inside a container the server must listen on all interfaces to be reachable
 # through a published port.
@@ -28,4 +28,4 @@ ENV HOST=0.0.0.0 \
 # An unprivileged numeric user ("nobody"); scratch has no /etc/passwd to name one.
 USER 65534:65534
 EXPOSE 9011
-ENTRYPOINT ["/keyora-example-axum"]
+ENTRYPOINT ["/chabi-example-axum"]

@@ -1,11 +1,11 @@
 name: Bug report
-description: Something in Keyora does not behave as documented
+description: Something in Chabi does not behave as documented
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        **Do not report security vulnerabilities here.** Follow [SECURITY.md](https://github.com/rabbicse/keyora/blob/master/SECURITY.md) instead.
+        **Do not report security vulnerabilities here.** Follow [SECURITY.md](https://github.com/rabbicse/chabi/blob/master/SECURITY.md) instead.
   - type: textarea
     id: what
     attributes:
@@ -24,8 +24,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Keyora version
-      description: Output of `keyora version`, or the commit hash.
+      label: Chabi version
+      description: Output of `chabi version`, or the commit hash.
     validations:
       required: true
   - type: dropdown

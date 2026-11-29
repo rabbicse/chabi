@@ -3,13 +3,13 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/keyora/src/internal/service"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // TenantService: root only, except reading your own tenant.
 
-func (a *api) CreateTenant(ctx context.Context, req *keyorapb.CreateTenantRequest) (*keyorapb.CreateTenantResponse, error) {
+func (a *api) CreateTenant(ctx context.Context, req *chabipb.CreateTenantRequest) (*chabipb.CreateTenantResponse, error) {
 	m, err := a.root(ctx)
 	if err != nil {
 		return nil, err
@@ -19,10 +19,10 @@ func (a *api) CreateTenant(ctx context.Context, req *keyorapb.CreateTenantReques
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.CreateTenantResponse{Tenant: tenantMsg(t)}, nil
+	return &chabipb.CreateTenantResponse{Tenant: tenantMsg(t)}, nil
 }
 
-func (a *api) ListTenants(ctx context.Context, req *keyorapb.ListTenantsRequest) (*keyorapb.ListTenantsResponse, error) {
+func (a *api) ListTenants(ctx context.Context, req *chabipb.ListTenantsRequest) (*chabipb.ListTenantsResponse, error) {
 	if _, err := a.root(ctx); err != nil {
 		return nil, err
 	}
@@ -34,10 +34,10 @@ func (a *api) ListTenants(ctx context.Context, req *keyorapb.ListTenantsRequest)
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.ListTenantsResponse{Tenants: each(list, tenantMsg), Total: int64(total)}, nil
+	return &chabipb.ListTenantsResponse{Tenants: each(list, tenantMsg), Total: int64(total)}, nil
 }
 
-func (a *api) GetTenant(ctx context.Context, req *keyorapb.GetTenantRequest) (*keyorapb.GetTenantResponse, error) {
+func (a *api) GetTenant(ctx context.Context, req *chabipb.GetTenantRequest) (*chabipb.GetTenantResponse, error) {
 	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -45,10 +45,10 @@ func (a *api) GetTenant(ctx context.Context, req *keyorapb.GetTenantRequest) (*k
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.GetTenantResponse{Tenant: tenantMsg(t)}, nil
+	return &chabipb.GetTenantResponse{Tenant: tenantMsg(t)}, nil
 }
 
-func (a *api) UpdateTenant(ctx context.Context, req *keyorapb.UpdateTenantRequest) (*keyorapb.UpdateTenantResponse, error) {
+func (a *api) UpdateTenant(ctx context.Context, req *chabipb.UpdateTenantRequest) (*chabipb.UpdateTenantResponse, error) {
 	m, err := a.root(ctx)
 	if err != nil {
 		return nil, err
@@ -57,5 +57,5 @@ func (a *api) UpdateTenant(ctx context.Context, req *keyorapb.UpdateTenantReques
 	if err != nil {
 		return nil, err
 	}
-	return &keyorapb.UpdateTenantResponse{Tenant: tenantMsg(t)}, nil
+	return &chabipb.UpdateTenantResponse{Tenant: tenantMsg(t)}, nil
 }

@@ -1,7 +1,7 @@
 // Local access-token verification and the authorization middleware built on it.
 //
-// No request to Keyora is made per call: the token's signature is checked
-// against Keyora's public keys (JWKS), which are fetched once and cached.
+// No request to Chabi is made per call: the token's signature is checked
+// against Chabi's public keys (JWKS), which are fetched once and cached.
 
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
 
@@ -29,7 +29,7 @@ function stringArray(value) {
 }
 
 /**
- * True when verification failed because Keyora's key set could not be loaded
+ * True when verification failed because Chabi's key set could not be loaded
  * (network error, timeout, non-200 answer, malformed JWKS) rather than
  * because of anything in the token.
  * @param {unknown} err
@@ -44,13 +44,13 @@ function isJwksFetchFailure(err) {
 }
 
 /**
- * @param {{ keyoraUrl: string, issuer: string, clientId: string }} config
+ * @param {{ chabiUrl: string, issuer: string, clientId: string }} config
  */
 export function createAuth(config) {
   // Fetched on first use and cached. When a token names a key ID (`kid`) that
   // is not in the cache, the set is fetched again (at most once per
-  // `cooldownDuration`), so key rotation in Keyora needs no restart here.
-  const jwks = createRemoteJWKSet(new URL(`${config.keyoraUrl}/.well-known/jwks.json`), {
+  // `cooldownDuration`), so key rotation in Chabi needs no restart here.
+  const jwks = createRemoteJWKSet(new URL(`${config.chabiUrl}/.well-known/jwks.json`), {
     cacheMaxAge: 5 * 60_000,
     cooldownDuration: 30_000,
     timeoutDuration: 5_000,
@@ -96,7 +96,7 @@ export function createAuth(config) {
         next(tokenExpired());
       } else if (isJwksFetchFailure(err)) {
         // The keys could not be fetched: that is our problem, not the caller's.
-        console.error("could not load Keyora's JWKS:", err);
+        console.error("could not load Chabi's JWKS:", err);
         next(identityUnavailable());
       } else {
         // Bad signature, wrong issuer or audience, unknown key, malformed

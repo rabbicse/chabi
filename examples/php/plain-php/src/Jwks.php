@@ -3,33 +3,33 @@
 declare(strict_types=1);
 
 /**
- * Keyora's public signing keys (JWKS), cached between requests.
+ * Chabi's public signing keys (JWKS), cached between requests.
  *
  * PHP shares no memory between requests, so the key set is kept in APCu when
  * that extension is loaded and in a file under the system temp directory
  * otherwise. Keys are refetched when the cache is older than TTL seconds, or
- * when a token names a "kid" the cache does not have (Keyora rotated its key).
+ * when a token names a "kid" the cache does not have (Chabi rotated its key).
  */
 final class Jwks
 {
     /** Seconds a fetched key set is trusted without asking again. */
     private const TTL = 300;
     /** Minimum seconds between refetches triggered by unknown key IDs, so
-     *  that tokens with made-up kids cannot be used to hammer Keyora. */
+     *  that tokens with made-up kids cannot be used to hammer Chabi. */
     private const MIN_REFETCH_INTERVAL = 10;
 
     private readonly string $cacheKey;
 
     public function __construct(private readonly string $url)
     {
-        $this->cacheKey = 'keyora_jwks_' . hash('sha256', $url);
+        $this->cacheKey = 'chabi_jwks_' . hash('sha256', $url);
     }
 
     /**
-     * Returns the RS256 signing key with this ID, or null if Keyora has none.
+     * Returns the RS256 signing key with this ID, or null if Chabi has none.
      *
      * @return array<string, mixed>|null
-     * @throws RuntimeException when no key set is cached and Keyora cannot be reached
+     * @throws RuntimeException when no key set is cached and Chabi cannot be reached
      */
     public function find(string $kid): ?array
     {
@@ -46,10 +46,10 @@ final class Jwks
         try {
             $keys = $this->fetch();
         } catch (RuntimeException $e) {
-            // Keyora is unreachable. Keep working with the keys we already
+            // Chabi is unreachable. Keep working with the keys we already
             // have rather than rejecting every request.
             if ($cached !== null) {
-                error_log('keyora: ' . $e->getMessage() . '; using cached keys');
+                error_log('chabi: ' . $e->getMessage() . '; using cached keys');
                 return self::pick($cached['keys'], $kid);
             }
             throw $e;

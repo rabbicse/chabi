@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rabbicse/keyora/src/internal/domain"
-	"github.com/rabbicse/keyora/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 const maxBodyBytes = 1 << 20
@@ -89,7 +89,7 @@ func (a *API) respondError(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusRequestEntityTooLarge
 	}
 	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="keyora"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="chabi"`)
 	}
 	if secs := de.Details["retry_after_seconds"]; secs != "" {
 		w.Header().Set("Retry-After", secs)

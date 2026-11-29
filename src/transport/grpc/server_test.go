@@ -19,20 +19,20 @@ import (
 	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
 
-	grpcapi "github.com/rabbicse/keyora/src/transport/grpc"
-	"github.com/rabbicse/keyora/src/transport/grpc/keyorapb"
+	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 func TestHealthService(t *testing.T) {
 	h := newHarness(t, nil)
 	health := healthpb.NewHealthClient(h.conn)
-	for _, service := range []string{"", "keyora.v1.AuthService", "keyora.v1.AuditService", "grpc.health.v1.Health"} {
+	for _, service := range []string{"", "chabi.v1.AuthService", "chabi.v1.AuditService", "grpc.health.v1.Health"} {
 		res := must(health.Check(h.ctx(), &healthpb.HealthCheckRequest{Service: service}))(t)
 		if res.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 			t.Errorf("health of %q: %v", service, res.GetStatus())
 		}
 	}
-	if _, err := health.Check(h.ctx(), &healthpb.HealthCheckRequest{Service: "keyora.v1.NoSuchService"}); status.Code(err) != codes.NotFound {
+	if _, err := health.Check(h.ctx(), &healthpb.HealthCheckRequest{Service: "chabi.v1.NoSuchService"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("health of an unknown service: %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestRequestID(t *testing.T) {
 	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	call := func(ctx context.Context) (id string, err error) {
 		var header metadata.MD
-		_, err = h.account.GetMe(ctx, &keyorapb.GetMeRequest{}, grpc.Header(&header))
+		_, err = h.account.GetMe(ctx, &chabipb.GetMeRequest{}, grpc.Header(&header))
 		if v := header.Get("x-request-id"); len(v) == 1 {
 			id = v[0]
 		}
@@ -117,11 +117,11 @@ func TestRequestID(t *testing.T) {
 	// Successful calls carry it too, and it reaches the audit trail.
 	var header metadata.MD
 	tn := must(h.tenants.CreateTenant(h.ctx("authorization", "Bearer "+adminKey, "x-request-id", "trace-ok"),
-		&keyorapb.CreateTenantRequest{Slug: "acme", Name: "Acme"}, grpc.Header(&header)))(t)
+		&chabipb.CreateTenantRequest{Slug: "acme", Name: "Acme"}, grpc.Header(&header)))(t)
 	if got := header.Get("x-request-id"); len(got) != 1 || got[0] != "trace-ok" {
 		t.Fatalf("request id of a successful call: %v", got)
 	}
-	events := must(h.audit.ListAuditEvents(h.root(), &keyorapb.ListAuditEventsRequest{TenantId: tn.GetTenant().GetId(), Type: "tenant.created"}))(t)
+	events := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tn.GetTenant().GetId(), Type: "tenant.created"}))(t)
 	if len(events.GetEvents()) != 1 || events.GetEvents()[0].GetRequestId() != "trace-ok" {
 		t.Fatalf("audit event: %v", events)
 	}
@@ -130,26 +130,26 @@ func TestRequestID(t *testing.T) {
 func TestAccessLog(t *testing.T) {
 	h := newHarness(t, nil)
 	_, c := h.tenant("acme")
-	must(h.auth.Register(h.basic(c), &keyorapb.RegisterRequest{Email: "ada@example.com", Password: password}))(t)
+	must(h.auth.Register(h.basic(c), &chabipb.RegisterRequest{Email: "ada@example.com", Password: password}))(t)
 	login := must(h.auth.Login(h.ctx("authorization", basicValue(c), "x-request-id", "trace-login"),
-		&keyorapb.LoginRequest{Email: "ada@example.com", Password: password}))(t)
+		&chabipb.LoginRequest{Email: "ada@example.com", Password: password}))(t)
 	_, err := h.auth.Login(h.ctx("authorization", basicValue(c), "x-request-id", "trace-bad"),
-		&keyorapb.LoginRequest{Email: "ada@example.com", Password: "a wrong password"})
+		&chabipb.LoginRequest{Email: "ada@example.com", Password: "a wrong password"})
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
-	must(h.account.GetMe(h.bearer(login.GetTokens().GetAccessToken()), &keyorapb.GetMeRequest{}))(t)
+	must(h.account.GetMe(h.bearer(login.GetTokens().GetAccessToken()), &chabipb.GetMeRequest{}))(t)
 
 	byID := map[string]map[string]any{}
 	for _, rec := range h.logs.records(t, "grpc request") {
 		byID[rec["request_id"].(string)] = rec
 	}
 	ok, bad := byID["trace-login"], byID["trace-bad"]
-	if ok["method"] != "/keyora.v1.AuthService/Login" || ok["code"] != "OK" || ok["ip"] != "bufconn" || ok["level"] != "INFO" {
+	if ok["method"] != "/chabi.v1.AuthService/Login" || ok["code"] != "OK" || ok["ip"] != "bufconn" || ok["level"] != "INFO" {
 		t.Fatalf("log record of the login: %v", ok)
 	}
 	if _, timed := ok["duration_ms"].(float64); !timed {
 		t.Fatalf("log record has no duration: %v", ok)
 	}
-	if bad["method"] != "/keyora.v1.AuthService/Login" || bad["code"] != "Unauthenticated" {
+	if bad["method"] != "/chabi.v1.AuthService/Login" || bad["code"] != "Unauthenticated" {
 		t.Fatalf("log record of the failed login: %v", bad)
 	}
 	// Nothing secret is ever logged.
@@ -176,8 +176,8 @@ func TestClientAddress(t *testing.T) {
 		for _, v := range forwarded {
 			kv = append(kv, "x-forwarded-for", v)
 		}
-		must(h.auth.Register(h.ctx(kv...), &keyorapb.RegisterRequest{Email: "a@example.com", Password: password}))(t)
-		events := must(h.audit.ListAuditEvents(h.root(), &keyorapb.ListAuditEventsRequest{TenantId: tid, Type: "user.registered"}))(t)
+		must(h.auth.Register(h.ctx(kv...), &chabipb.RegisterRequest{Email: "a@example.com", Password: password}))(t)
+		events := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Type: "user.registered"}))(t)
 		return events.GetEvents()[0].GetIp()
 	}
 	// The peer address of the in-memory test connection is "bufconn".
@@ -202,14 +202,14 @@ func TestMessageSizeLimit(t *testing.T) {
 	h := newHarness(t, nil)
 	tid, c := h.tenant("acme")
 	// Just under 1 MiB reaches the service, which rejects the name.
-	_, err := h.auth.Register(h.basic(c), &keyorapb.RegisterRequest{Email: "a@example.com", Password: password, Name: strings.Repeat("x", 1<<20-1024)})
+	_, err := h.auth.Register(h.basic(c), &chabipb.RegisterRequest{Email: "a@example.com", Password: password, Name: strings.Repeat("x", 1<<20-1024)})
 	expect(t, err, codes.InvalidArgument, "validation_failed")
 	// Over 1 MiB is refused by the server before any handler runs.
-	_, err = h.auth.Register(h.basic(c), &keyorapb.RegisterRequest{Email: "b@example.com", Password: password, Name: strings.Repeat("x", 1<<20+1)})
+	_, err = h.auth.Register(h.basic(c), &chabipb.RegisterRequest{Email: "b@example.com", Password: password, Name: strings.Repeat("x", 1<<20+1)})
 	if status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "larger than max") {
 		t.Fatalf("oversized message: %v", err)
 	}
-	if list := must(h.users.ListUsers(h.root(), &keyorapb.ListUsersRequest{TenantId: tid}))(t); list.GetTotal() != 0 {
+	if list := must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tid}))(t); list.GetTotal() != 0 {
 		t.Fatalf("a refused request created a user: %v", list)
 	}
 }
@@ -298,10 +298,10 @@ func TestExtensionServesAndStopsGracefully(t *testing.T) {
 	}
 	tid, c := h.tenant("acme")
 	_, tok := h.user(c, "ada@example.com")
-	if me := must(h.account.GetMe(h.bearer(tok.GetAccessToken()), &keyorapb.GetMeRequest{}))(t); me.GetUser().GetTenantId() != tid {
+	if me := must(h.account.GetMe(h.bearer(tok.GetAccessToken()), &chabipb.GetMeRequest{}))(t); me.GetUser().GetTenantId() != tid {
 		t.Fatalf("profile: %v", me)
 	}
-	if sessions := must(h.account.ListMySessions(h.bearer(tok.GetAccessToken()), &keyorapb.ListMySessionsRequest{}))(t); sessions.GetSessions()[0].GetIp() != "127.0.0.1" {
+	if sessions := must(h.account.ListMySessions(h.bearer(tok.GetAccessToken()), &chabipb.ListMySessionsRequest{}))(t); sessions.GetSessions()[0].GetIp() != "127.0.0.1" {
 		t.Fatalf("the peer address was not recorded: %v", sessions)
 	}
 
@@ -309,7 +309,7 @@ func TestExtensionServesAndStopsGracefully(t *testing.T) {
 	st.mode.Store("wait")
 	inFlight := make(chan error, 1)
 	go func() {
-		_, err := h.tenants.ListTenants(h.root(), &keyorapb.ListTenantsRequest{})
+		_, err := h.tenants.ListTenants(h.root(), &chabipb.ListTenantsRequest{})
 		inFlight <- err
 	}()
 	<-st.entered
@@ -330,7 +330,7 @@ func TestExtensionServesAndStopsGracefully(t *testing.T) {
 	// The listener is gone.
 	ctx, cancel := context.WithTimeout(h.ctx(), 2*time.Second)
 	defer cancel()
-	if _, err := h.tenants.ListTenants(ctx, &keyorapb.ListTenantsRequest{}); status.Code(err) != codes.Unavailable && status.Code(err) != codes.DeadlineExceeded {
+	if _, err := h.tenants.ListTenants(ctx, &chabipb.ListTenantsRequest{}); status.Code(err) != codes.Unavailable && status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("call after shutdown: %v", err)
 	}
 }
@@ -350,7 +350,7 @@ func TestExtensionShutdownIsBounded(t *testing.T) {
 	st.mode.Store("wait")
 	inFlight := make(chan error, 1)
 	go func() {
-		_, err := h.tenants.ListTenants(h.root(), &keyorapb.ListTenantsRequest{})
+		_, err := h.tenants.ListTenants(h.root(), &chabipb.ListTenantsRequest{})
 		inFlight <- err
 	}()
 	<-st.entered
@@ -370,10 +370,10 @@ func TestExtensionShutdownIsBounded(t *testing.T) {
 	}
 }
 
-// TestGeneratedPackageIsSelfContained keeps keyorapb importable by clients:
+// TestGeneratedPackageIsSelfContained keeps chabipb importable by clients:
 // nothing but the standard library, gRPC and protobuf.
 func TestGeneratedPackageIsSelfContained(t *testing.T) {
-	files, err := filepath.Glob("keyorapb/*.go")
+	files, err := filepath.Glob("chabipb/*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no generated files: %v", err)
 	}
@@ -394,9 +394,9 @@ func TestGeneratedPackageIsSelfContained(t *testing.T) {
 
 func TestMetadataSizeLimit(t *testing.T) {
 	h := newHarness(t, nil)
-	_, err := h.account.GetMe(h.ctx("authorization", "Bearer "+strings.Repeat("x", 32<<10)), &keyorapb.GetMeRequest{})
+	_, err := h.account.GetMe(h.ctx("authorization", "Bearer "+strings.Repeat("x", 32<<10)), &chabipb.GetMeRequest{})
 	expect(t, err, codes.Unauthenticated, "invalid_token")
-	_, err = h.account.GetMe(h.ctx("authorization", "Bearer "+strings.Repeat("x", 100<<10)), &keyorapb.GetMeRequest{})
+	_, err = h.account.GetMe(h.ctx("authorization", "Bearer "+strings.Repeat("x", 100<<10)), &chabipb.GetMeRequest{})
 	// The server announces its limit and the client library refuses to send
 	// more; either way no handler sees the call.
 	if err == nil || errorInfo(err) != nil {

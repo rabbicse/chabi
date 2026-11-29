@@ -1,9 +1,9 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { keyora, KeyoraError } from "./keyora";
+import { chabi, ChabiError } from "./chabi";
 import { sessionFromTokens, type Session } from "./session";
 
-// Keyora rotates refresh tokens and treats a second use of one as theft: it
+// Chabi rotates refresh tokens and treats a second use of one as theft: it
 // revokes the whole session. A browser often sends several requests at once
 // (a page and its prefetches), all carrying the same expiring cookie, so
 // without care they would race to refresh and sign the user out.
@@ -21,9 +21,9 @@ const recent = new Map<string, Entry>();
 const REMEMBER_MS = 30_000;
 
 /**
- * Returns the refreshed session, null when Keyora refused the refresh token
+ * Returns the refreshed session, null when Chabi refused the refresh token
  * (expired, revoked or reused: the user must sign in again), and throws when
- * Keyora could not be reached (keep the current session and try later).
+ * Chabi could not be reached (keep the current session and try later).
  */
 export function refreshSession(current: Session): Promise<Session | null> {
   const now = Date.now();
@@ -33,10 +33,10 @@ export function refreshSession(current: Session): Promise<Session | null> {
   const hit = recent.get(key);
   if (hit) return hit.result;
 
-  const result = keyora.refresh(current.refreshToken).then(
+  const result = chabi.refresh(current.refreshToken).then(
     (tokens) => sessionFromTokens(tokens),
     (err) => {
-      if (err instanceof KeyoraError && err.status >= 400 && err.status < 500 && err.status !== 429) return null;
+      if (err instanceof ChabiError && err.status >= 400 && err.status < 500 && err.status !== 429) return null;
       recent.delete(key); // a transient failure must not be remembered
       throw err;
     },
@@ -46,7 +46,7 @@ export function refreshSession(current: Session): Promise<Session | null> {
 }
 
 /**
- * Drops remembered refreshes of a Keyora session. Called on sign-out and when
+ * Drops remembered refreshes of a Chabi session. Called on sign-out and when
  * a session is revoked: otherwise a copy of the cookie from just before the
  * sign-out could still collect the rotated tokens from memory for a few seconds.
  */
