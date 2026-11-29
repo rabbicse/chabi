@@ -61,6 +61,13 @@ the layout; [docs/testing.md](docs/testing.md) explains the tests.
 - CI must pass. A maintainer reviews; expect questions on anything touching
   authentication, tokens or tenant isolation.
 
+## Workflows
+
+GitHub Actions in `.github/workflows` are pinned to full commit SHAs, with the release
+in a trailing comment (`uses: actions/checkout@<sha> # v7.0.1`), so a moved or
+compromised tag cannot change what CI runs. Dependabot updates both the SHA and the
+comment. When adding an action, pin it the same way.
+
 ## Versioning and releases
 
 Keyora follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions

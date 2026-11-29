@@ -21,8 +21,8 @@ jobs:
       matrix:
         go: ["1.24.x", "stable"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
           cache: false
@@ -40,7 +40,7 @@ jobs:
         run: |
           go test -run '^$' -fuzz FuzzVerify -fuzztime 20s ./jwt/
           go test -run '^$' -fuzz FuzzPasswordVerify -fuzztime 20s ./internal/security/
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.go == 'stable'
         with:
           name: coverage
@@ -62,8 +62,8 @@ jobs:
           --health-cmd "pg_isready -U keyora"
           --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: cmd/keyora/go.sum
@@ -75,7 +75,7 @@ jobs:
           docker run -d --name pgbouncer --network host \
             -e DATABASE_URL='postgres://keyora:keyora@127.0.0.1:5432/keyora' \
             -e LISTEN_PORT=6432 -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
-            -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:latest
+            -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:v1.26.1-p0
           for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
           docker logs pgbouncer; exit 1
       - name: Test against SQLite, PostgreSQL and PgBouncer
@@ -101,8 +101,8 @@ jobs:
           - { name: GraphQL, dir: transport/graphql }
           - { name: gRPC, dir: transport/grpc }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: ${{ matrix.transport.dir }}/go.sum
@@ -117,8 +117,8 @@ jobs:
     name: Gin adapter and Go examples
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: adapters/gin/go.sum
@@ -135,8 +135,8 @@ jobs:
     name: Vulnerability scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
@@ -179,21 +179,21 @@ jobs:
     env:
       KEYORA_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: cmd/keyora/go.sum
       - if: matrix.runtime == 'node'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - if: matrix.runtime == 'python'
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - if: matrix.runtime == 'dotnet'
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - name: Start Keyora
@@ -224,8 +224,8 @@ jobs:
     name: OpenAPI lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - run: make lint-openapi
@@ -234,7 +234,7 @@ jobs:
     name: Container image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
         run: docker build --build-arg VERSION=ci -t keyora:ci .
       - name: Start and wait for health
