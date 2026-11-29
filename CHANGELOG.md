@@ -7,6 +7,30 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+### Added
+
+- **Full-stack example** (`examples/fullstack`): a Next.js (React) front end that is
+  also a backend for frontend, and a Go notes API, on Keyora. Tokens never reach the
+  browser: the Next.js server signs in with the client secret and keeps them in an
+  AES-256-GCM-sealed, httpOnly, SameSite cookie (`__Host-` and `Secure` over HTTPS). It
+  covers sign-up, sign-in, transparent refresh (with concurrent refreshes merged so
+  rotation's reuse detection does not sign users out), sign-out, session listing and
+  revocation, and permission-, role- and ownership-based authorization in the API,
+  with a per-request nonce CSP, Origin-checked forms and no open redirects.
+  `verify.py` runs 53 end-to-end checks; a new CI job runs them against a production
+  build.
+- **Getting started guide** (`docs/getting-started.md`): choosing an architecture,
+  running the full-stack example, following a request through it, building your own
+  app, and a go-live checklist.
+- **Security documentation**: a "security by design" summary of what Keyora's design
+  rules out and what it does not yet cover, a guide to securing browser applications
+  (XSS, token storage, CSRF, CSP, cookies), and release verification.
+- **Signed releases with an SBOM.** The release workflow attaches an SPDX SBOM,
+  creates Sigstore-signed build-provenance attestations for every archive and the
+  checksum file and SBOM attestations for the archives, signs the container image with
+  cosign (keyless), and stores provenance and SBOM attestations with the image.
+  Verify with `gh attestation verify` or `cosign verify` (see `docs/security.md`).
+
 ### Security
 
 - **Common and breached passwords are refused.** About 46,000 passwords of 8 or more

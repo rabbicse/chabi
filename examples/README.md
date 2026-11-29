@@ -7,8 +7,15 @@ in different languages, so you can read the one closest to your stack.
 None of them needs Go. Keyora is reached over HTTP; the only thing an application has
 to do in its own language is call a few REST endpoints and verify an RS256 JWT.
 
+**Building a web app?** Start with [`fullstack`](fullstack): a Next.js front end and
+backend for frontend, a Go API, and Keyora, with tokens kept out of the browser
+entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end checks
+(`fullstack/verify.py`); the walkthrough is in
+[docs/getting-started.md](../docs/getting-started.md).
+
 | Example | Stack | Port |
 |---|---|---|
+| [`fullstack`](fullstack) | Next.js (React) BFF + Go API, httpOnly sessions, roles | 3000 (web), 9020 (API) |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `keyoragin` adapter | 9002 |
 | [`golang/pkce`](golang/pkce) | Go client: authorization code flow with PKCE, as a public app | – |

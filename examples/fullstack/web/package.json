@@ -1,0 +1,28 @@
+{
+  "name": "keyora-fullstack-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Next.js front end and backend-for-frontend for the Keyora full-stack example",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=20.9"
+  },
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -15,6 +15,8 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   screen asks, Keyora records the answer.
 - **Multi-factor authentication.** TOTP first (RFC 6238), then recovery codes.
 - **Passkeys / WebAuthn.**
+- **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
+  without the client's key.
 
 ## After that
 
@@ -38,7 +40,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 
 - An independent security review before 1.0.
 - Load testing with published numbers.
-- Signed release artifacts and an SBOM.
 
 ## Explicitly not planned
 

@@ -1,0 +1,29 @@
+import "server-only";
+
+// Server-side settings. None of these names start with NEXT_PUBLIC_, so Next.js
+// never inlines them into code sent to the browser. They are read per call
+// rather than at import time so `next build` works without them.
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set; run examples/fullstack/configure.sh`);
+  return value;
+}
+
+export function config() {
+  const sessionSecret = required("SESSION_SECRET");
+  if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
+  const appOrigin = new URL(process.env.APP_ORIGIN ?? "http://localhost:3000").origin;
+  return {
+    keyoraUrl: (process.env.KEYORA_URL ?? "http://localhost:8080").replace(/\/+$/, ""),
+    clientId: required("KEYORA_CLIENT_ID"),
+    clientSecret: required("KEYORA_CLIENT_SECRET"),
+    apiUrl: (process.env.API_URL ?? "http://127.0.0.1:9020").replace(/\/+$/, ""),
+    appOrigin,
+    sessionSecret,
+    // Secure cookies need HTTPS. Plain http is only for local development.
+    secureCookies: appOrigin.startsWith("https://"),
+    // Refresh the access token when it has less than this many seconds left.
+    refreshLeewaySeconds: Number(process.env.SESSION_REFRESH_LEEWAY_SECONDS ?? 30),
+  };
+}

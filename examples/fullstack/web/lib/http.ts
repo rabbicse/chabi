@@ -1,0 +1,44 @@
+import "server-only";
+import { NextResponse } from "next/server";
+import { config } from "./config";
+import { KeyoraError } from "./keyora";
+
+/**
+ * A 303 redirect to a path on this site. The target is built on APP_ORIGIN,
+ * never on the request's Host header, which the client controls.
+ */
+export function redirectTo(path: string, params: Record<string, string | undefined> = {}): NextResponse {
+  const url = new URL(path, config().appOrigin);
+  for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+  return NextResponse.redirect(url, 303);
+}
+
+/**
+ * Accepts a post-sign-in destination only if it is a path on this site.
+ * "//evil.example" and "/\evil.example" are protocol-relative URLs to another
+ * host in browsers, so they are refused along with absolute URLs.
+ */
+export function safeReturnPath(value: unknown, fallback = "/dashboard"): string {
+  if (typeof value !== "string" || !/^\/(?![/\\])/.test(value) || /[\u0000-\u001f]/.test(value)) return fallback;
+  return value;
+}
+
+export function field(form: FormData, name: string, maxLength: number): string {
+  const v = form.get(name);
+  return typeof v === "string" ? v.slice(0, maxLength) : "";
+}
+
+/**
+ * Maps a Keyora error to one of the fixed message codes the pages know. Only
+ * these codes ever reach a URL, so no server text is reflected into a page.
+ */
+export function errorCode(err: unknown): string {
+  if (!(err instanceof KeyoraError)) return "unexpected";
+  if (err.code === "validation_failed") {
+    if ("password" in err.details) return "weak_password";
+    if ("email" in err.details) return "invalid_email";
+    if ("name" in err.details) return "invalid_name";
+  }
+  const known = ["invalid_credentials", "account_locked", "account_disabled", "email_not_verified", "email_taken", "rate_limited", "unavailable"];
+  return known.includes(err.code) ? err.code : "unexpected";
+}

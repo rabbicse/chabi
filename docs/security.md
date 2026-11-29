@@ -6,6 +6,53 @@ What Keyora protects, how, and where its limits are. To report a vulnerability, 
 > Keyora has not been independently audited. This document describes the design and
 > what the test suite checks; it is not a certification.
 
+- [Security by design](#security-by-design) · [What is stored](#what-is-stored-and-how)
+  · [Tokens](#tokens) · [OAuth](#oauth-20-authorization-code-flow) ·
+  [Request handling](#request-handling) · [Known trade-offs](#known-trade-offs)
+- [Building a secure browser app](#building-a-secure-browser-app) (XSS, CSRF, token
+  storage, CSP) · [Verifying a release](#verifying-a-release) ·
+  [Hardening checklist](#hardening-checklist)
+
+## Security by design
+
+Most breaches of authentication systems are not broken cryptography. They are
+configuration mistakes, tokens in the wrong place, and features that were easy to
+misuse. Keyora's main defence is that many of those mistakes cannot be made with it:
+
+| Design decision | The attack it removes |
+|---|---|
+| **No pages, no cookies, no redirects.** Keyora is a JSON API; the browser never talks to it with ambient credentials. | CSRF against the identity server, session fixation, clickjacking of a login page, open redirects through it, XSS in a hosted login page. There is no login page to attack. |
+| **RS256 only, verified before parsing, `alg` fixed by the verifier.** | `alg: none` and RS/HS algorithm-confusion forgeries; parser bugs reachable with unsigned input. |
+| **Asymmetric signing; services hold only public keys.** | A compromised API cannot mint tokens; there is no shared HMAC secret to leak. |
+| **Audience and `token_use` enforced**, and `guard` refuses to start without an audience. | Using a token issued to one app against another, and using an ID token as an access token. |
+| **Refresh tokens rotate and reuse revokes the session.** | A stolen refresh token works at most once, and its use is detected and audited. |
+| **Secrets stored as hashes only**; client secrets and tokens are 256-bit random. | A database dump yields no password, live token or client secret. |
+| **Signing keys can be encrypted at rest** (`KEYORA_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
+| **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
+| **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
+| **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
+| **Rate limit and lockout on every credential path** (REST, GraphQL, gRPC, OAuth share one gate). | Brute force through whichever transport was forgotten. |
+| **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
+| **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
+| **Fails closed.** Missing `exp`, unknown `kid`, short keys, weak config values: rejected at load or at startup. | Silent downgrades through misconfiguration. |
+
+What Keyora does **not** give you yet, so you can plan around it:
+
+- **No multi-factor authentication or passkeys.** A password is the only factor
+  ([roadmap](roadmap.md)).
+- **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
+  a stolen access token works until it expires. Keep lifetimes short and keep tokens
+  out of browsers (see below).
+- **Offline verification means delayed revocation.** A revoked session's access token
+  verifies until it expires; use introspection where that matters.
+- **The rate limiter is per process**, and the root admin key is a single shared
+  secret. See [known trade-offs](#known-trade-offs).
+- **Safe defaults that need turning on**: email verification (and with it
+  registration privacy) and signing-key encryption are off by default so a first run
+  needs no mail server or extra secret. The [hardening checklist](#hardening-checklist)
+  lists them.
+- **No independent audit yet.**
+
 ## What is stored, and how
 
 | Secret | At rest | Notes |
@@ -154,6 +201,11 @@ These are decisions, with their cost stated.
 - **The root admin key is a single shared secret** with no expiry and no per-person
   attribution. Use tenant administrators for routine work.
 - **No MFA yet.** A password is the only factor.
+- **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
+  access token is usable by whoever holds it until it expires.
+- **The password blocklist is a fixed list** of about 46,000 entries compiled into the
+  binary, not a live breach database. It stops the most common passwords, not every
+  breached one.
 
 ## Tutorial compatibility mode
 
@@ -164,6 +216,104 @@ that a database copy yields no usable credential does **not** hold for accounts 
 through it. It is off by default, warns at startup, and is for migration only. See
 [legacy-tutorial-api.md](legacy-tutorial-api.md).
 
+## Building a secure browser app
+
+Keyora never runs in the browser, but the application in front of it usually does,
+and that is where most token theft happens. These are the defences that matter, in
+order. The [full-stack example](../examples/fullstack) implements all of them and its
+end-to-end checks test each one.
+
+### Keep tokens out of JavaScript
+
+Cross-site scripting (XSS) is the most common web vulnerability, and any token that
+JavaScript can read, XSS can steal and send elsewhere.
+
+| Where the browser keeps the token | XSS can steal it? | Notes |
+|---|---|---|
+| `localStorage` / `sessionStorage` | **Yes**, and it persists | Avoid. |
+| A cookie readable by JavaScript | **Yes** | Avoid. |
+| JavaScript memory only (SPA with PKCE) | Can be used while the page is open; harder to exfiltrate | Acceptable for SPAs with no server. Re-authenticate or use a refresh token on reload. |
+| **Nowhere: a backend for frontend** keeps tokens server-side, the browser holds an `HttpOnly` encrypted session cookie | **No** | Recommended. XSS can still act as the user while the page is open, but cannot take the tokens away. |
+
+### Stop XSS from running
+
+- **Escape by default.** Use a framework that escapes output (React, Vue, Angular,
+  server templates) and avoid its escape hatches (`dangerouslySetInnerHTML`, `v-html`,
+  `|safe`). If you must render HTML from users, sanitise it with a maintained
+  sanitiser.
+- **Content-Security-Policy with a nonce**, new for every response:
+  `script-src 'self' 'nonce-…' 'strict-dynamic'; object-src 'none'; base-uri 'none';
+  frame-ancestors 'none'; form-action 'self'`. Injected `<script>` tags, inline event
+  handlers and `javascript:` URLs then do not run. Avoid `'unsafe-inline'` for
+  scripts.
+- **Never reflect text from the URL.** Map error codes to fixed messages instead of
+  printing a `?message=` parameter.
+- **Validate URLs you render or redirect to.** Only `https:` links; only relative
+  paths (not `//host` or `/\host`) for post-login redirects.
+- **`X-Content-Type-Options: nosniff`** so uploads and API responses are never
+  interpreted as scripts.
+
+### Stop cross-site request forgery
+
+Cookies are sent automatically, so any app that uses them must make sure requests come
+from its own pages:
+
+- `SameSite=Lax` (or `Strict`) on the session cookie.
+- Every state change is a `POST`, `PUT`, `PATCH` or `DELETE`, sign-out included.
+- Check `Origin` (or `Sec-Fetch-Site`) against your own origin on those requests, or
+  use a synchronizer token. `SameSite` alone does not cover subdomains or older
+  browsers.
+
+An app that sends tokens in the `Authorization` header instead of cookies (an SPA, or
+a mobile app) is not exposed to CSRF, which is why Keyora's own API is not.
+
+### Cookie settings
+
+`HttpOnly; Secure; SameSite=Lax; Path=/`, a `__Host-` name prefix (which forbids
+`Domain` and requires `Secure`, so sibling subdomains cannot plant or overwrite it),
+and contents encrypted with an authenticated cipher such as AES-GCM under a
+server-side secret.
+
+### Everything else
+
+- **Clickjacking:** `frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+- **HTTPS everywhere** with HSTS; `Secure` cookies are dropped over plain HTTP.
+- **Refresh in one place** and merge concurrent refreshes, or rotation's reuse
+  detection will sign users out (and teach them to ignore it).
+- **Sign out through Keyora** (`/api/v1/auth/logout`) so the session dies on the
+  server, not just in one browser.
+- **Authorize on the server.** Hiding a button is presentation; the API checks the
+  permission on every request.
+- **Short access tokens** (minutes). The refresh token carries the session.
+- **Client IP addresses.** Behind a BFF, forward the client address so Keyora's rate
+  limit and session records see users rather than your server; see the
+  [example](../examples/fullstack/README.md#client-ip-addresses).
+- **Dependencies:** lock files committed, automated updates, and no secrets in
+  anything bundled for the browser (in Next.js, nothing secret may start with
+  `NEXT_PUBLIC_`).
+
+## Verifying a release
+
+From the first release after 0.2.0, every archive, the `SHA256SUMS` file and the SPDX
+SBOM carry a signed build-provenance attestation, the archives also carry a signed
+SBOM attestation, and the container image is signed with cosign. All signatures are
+keyless: they are made with the release workflow's own GitHub identity and recorded
+in the public Sigstore transparency log, so there is no long-lived signing key to
+steal.
+
+```sh
+# Binaries: was this archive built by Keyora's release workflow from this repository?
+gh attestation verify keyora_v0.3.0_linux_amd64.tar.gz --repo rabbicse/keyora
+
+# Container image
+gh attestation verify oci://ghcr.io/rabbicse/keyora:0.3.0 --repo rabbicse/keyora
+cosign verify ghcr.io/rabbicse/keyora:0.3.0 \
+  --certificate-identity-regexp '^https://github.com/rabbicse/keyora/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The SBOM (`keyora_<version>.spdx.json`) is attached to each GitHub release.
+
 ## Hardening checklist
 
 - [ ] Leave `KEYORA_LEGACY_TUTORIAL_API` off, or turn it off as soon as migration is done.
@@ -172,6 +322,10 @@ through it. It is off by default, warns at startup, and is for migration only. S
 - [ ] `KEYORA_MAILER=smtp`.
 - [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) and a dedicated database user.
 - [ ] Mount `KEYORA_KEYS_DIR` from a volume only Keyora can read; back it up.
+- [ ] Set `KEYORA_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
+      keys) so key files and their backups are encrypted.
+- [ ] `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
+      and registration stops revealing which addresses have accounts.
 - [ ] Set `KEYORA_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.

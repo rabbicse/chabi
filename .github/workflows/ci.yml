@@ -220,6 +220,54 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/keyora.log" "$RUNNER_TEMP/example.log" || true
 
+  fullstack:
+    # The Next.js + Go example end to end: a production build of the web app,
+    # the Go API and a real Keyora, driven by examples/fullstack/verify.py.
+    name: Example full stack (Next.js + Go)
+    runs-on: ubuntu-latest
+    env:
+      KEYORA_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: cmd/keyora/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Start Keyora
+        run: |
+          make build
+          KEYORA_DB_DRIVER=memory KEYORA_KEYS_DIR="$RUNNER_TEMP/keys" ./bin/keyora serve > "$RUNNER_TEMP/keyora.log" 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/keyora.log"; exit 1
+      - name: Configure
+        run: ./examples/setup.sh && ./examples/fullstack/configure.sh
+      - name: Test and start the Go API
+        working-directory: examples/fullstack/api
+        run: |
+          go vet ./... && go test -race -count=1 ./...
+          go build -o "$RUNNER_TEMP/notes-api" .
+          set -a; . ../.env; set +a
+          "$RUNNER_TEMP/notes-api" > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -fs 127.0.0.1:9020/healthz >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/api.log"; exit 1
+      - name: Type-check, build and start the web app
+        working-directory: examples/fullstack/web
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          SESSION_REFRESH_LEEWAY_SECONDS=58 npm start > "$RUNNER_TEMP/web.log" 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:3000/ >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/web.log"; exit 1
+      - name: Verify the flows end to end
+        run: python3 examples/fullstack/verify.py http://localhost:3000
+      - name: Logs
+        if: failure()
+        run: cat "$RUNNER_TEMP/keyora.log" "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
+
   openapi:
     name: OpenAPI lint
     runs-on: ubuntu-latest

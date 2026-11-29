@@ -1,0 +1,237 @@
+# Getting started
+
+This guide gets a complete application running on Keyora in about ten minutes, then
+shows how to build your own. It assumes you know how to run a Go program and a Node.js
+app; it does not assume you know OAuth.
+
+- [1. What you are building](#1-what-you-are-building)
+- [2. Pick the shape of your app](#2-pick-the-shape-of-your-app)
+- [3. Run the full-stack example](#3-run-the-full-stack-example)
+- [4. Follow one request through the system](#4-follow-one-request-through-the-system)
+- [5. Build your own app](#5-build-your-own-app)
+- [6. Before you go live](#6-before-you-go-live)
+- [Troubleshooting](#troubleshooting)
+
+## 1. What you are building
+
+Keyora is an identity server with no user interface. Your app keeps its own sign-up
+and sign-in screens, and Keyora does the security-critical work behind them:
+
+| Keyora does | Your app does |
+|---|---|
+| Stores accounts and password hashes, refuses breached passwords | Shows the forms |
+| Issues short-lived **access tokens** (signed JWTs) and **refresh tokens** | Keeps the tokens somewhere safe |
+| Rotates refresh tokens and detects stolen ones | Refreshes before the access token expires |
+| Holds **roles** and **permissions** and puts them in each token | Checks them before doing anything |
+| Publishes its public keys (JWKS) | Verifies tokens locally with those keys |
+
+Three words you will see everywhere:
+
+- **Tenant**: an isolated set of users, roles and applications (one per customer
+  organisation, or just one for your whole product).
+- **Application**: a program that talks to Keyora. It has a `client_id`, and a
+  `client_secret` if it runs on a server.
+- **Access token**: proof of who the user is and what they may do, valid for minutes.
+  Your API checks it on every request.
+
+## 2. Pick the shape of your app
+
+| Your app | Use | Why | Example |
+|---|---|---|---|
+| **Web app with a server** (Next.js, Remix, Rails, Django, Laravel, ASP.NET…) | **Backend for frontend (BFF)**: the server signs in with the client secret and keeps the tokens in an encrypted httpOnly cookie | Tokens never reach the browser, so a cross-site scripting bug cannot steal them. This is the most secure option for browsers. | [`examples/fullstack`](../examples/fullstack) |
+| **Single-page app with no server of its own** | Authorization code with PKCE, as a public application; keep the access token in memory | There is nowhere safe to keep a secret. Accept that XSS can use the token while the page is open, and harden the page (see [security.md](security.md#building-a-secure-browser-app)). | [README: PKCE](../README.md#apps-without-a-secret-authorization-code-with-pkce) |
+| **Mobile or desktop app** | Authorization code with PKCE, public application; refresh token in the OS keychain | Same reason, with better storage than a browser. | [`examples/golang/pkce`](../examples/golang/pkce) |
+| **API or microservice** | Verify access tokens with Keyora's JWKS; never handle passwords | Stateless, no network call per request. | Any API example under [`examples/`](../examples) |
+| **Service calling another service** (no user) | Client credentials grant | The service is the identity. | [authentication.md](authentication.md) |
+
+If in doubt, build a BFF. The rest of this guide does.
+
+## 3. Run the full-stack example
+
+The example is a notes app: a Next.js front end that is also the BFF, a Go API that
+enforces permissions, and Keyora.
+
+**You need:** Go 1.24 or newer, Node.js 20.9 or newer, `curl`, `openssl`, and Python 3
+if you want to run the checks.
+
+```sh
+git clone https://github.com/rabbicse/keyora.git && cd keyora
+```
+
+**Start Keyora.** The admin key is the root credential for the management API; the
+in-memory database forgets everything on restart, which is what you want for now.
+
+```sh
+export KEYORA_ADMIN_KEY=$(openssl rand -hex 24)
+make build && KEYORA_DB_DRIVER=memory ./bin/keyora serve &
+```
+
+**Create the tenant, application, permissions and roles.** `setup.sh` creates a
+tenant, a confidential application, the permissions `notes:read` and `notes:write`,
+and the roles `reader` and `editor`, and writes the IDs and the client secret to
+`examples/.env`. `configure.sh` adds a `writer` role and writes the settings for the
+two apps.
+
+```sh
+./examples/setup.sh
+./examples/fullstack/configure.sh
+```
+
+**Start the Go API and the web app** in two more terminals:
+
+```sh
+cd examples/fullstack/api && set -a && . ../.env && set +a && go run .
+```
+```sh
+cd examples/fullstack/web && npm install && npm run dev
+```
+
+**Use it.** Open <http://localhost:3000> and create an account. You are signed in, but
+the dashboard says the notes API refused you with `403`: you are **authenticated**
+(Keyora knows who you are) but not **authorized** (you have no role). Give yourself
+one:
+
+```sh
+./examples/fullstack/grant-role.sh you@example.com writer
+```
+
+Reload the dashboard within half a minute: the app refreshes your access token in the
+background, the new token carries the `writer` role, and the notes appear. Try
+`editor` for the Reports page, open the Sessions page in two browsers and sign one
+out, or add a note containing `<script>`.
+
+**Check it.** With the web app built for production, `verify.py` runs 53 end-to-end
+checks, the same ones CI runs:
+
+```sh
+cd examples/fullstack/web && npm run build && SESSION_REFRESH_LEEWAY_SECONDS=58 npm start &
+python3 examples/fullstack/verify.py http://localhost:3000
+```
+
+## 4. Follow one request through the system
+
+What happens when you press **Add** on the dashboard:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant W as Next.js server (BFF)
+    participant K as Keyora
+    participant A as Go notes API
+    B->>W: POST /notes/create (form) + session cookie
+    Note over W: proxy.ts: Origin must be this site (CSRF)
+    W->>W: open the sealed cookie
+    alt access token about to expire
+        W->>K: POST /api/v1/auth/refresh (client secret, refresh token)
+        K-->>W: new access + refresh token (old one now invalid)
+    end
+    W->>A: POST /api/notes  Authorization: Bearer <access token>
+    Note over A: guard verifies signature (JWKS), exp, iss, aud, token_use
+    Note over A: requires permission notes:write
+    A-->>W: 201 Created
+    W-->>B: 303 redirect to /dashboard (+ updated cookie)
+```
+
+The browser only ever sees HTML and an opaque cookie. Where each piece lives:
+
+| Step | File |
+|---|---|
+| Form | [`web/app/dashboard/page.tsx`](../examples/fullstack/web/app/dashboard/page.tsx) |
+| CSRF check, CSP nonce, refresh | [`web/proxy.ts`](../examples/fullstack/web/proxy.ts) |
+| Cookie sealing | [`web/lib/session.ts`](../examples/fullstack/web/lib/session.ts) |
+| Calls to Keyora | [`web/lib/keyora.ts`](../examples/fullstack/web/lib/keyora.ts) |
+| Route handler | [`web/app/notes/create/route.ts`](../examples/fullstack/web/app/notes/create/route.ts) |
+| Token verification and rules | [`api/main.go`](../examples/fullstack/api/main.go) |
+
+Sign-in is the same shape: the form posts the email and password to the Next.js
+server, which calls `POST /api/v1/auth/login` with the client secret and puts the
+returned tokens in the cookie.
+
+## 5. Build your own app
+
+Steps for any stack, with the example as the reference implementation.
+
+### Set up Keyora
+
+1. **Create a tenant and a confidential application** for your web app (the
+   [README walkthrough](../README.md#getting-started) shows each call, or use
+   `examples/setup.sh` as a template). Keep the `client_secret` in your server's
+   secret store.
+2. **Define permissions for what users can do** (`invoices:read`, `invoices:approve`)
+   and **roles that bundle them** (`accountant`). Check permissions in code, not role
+   names, so you can reshape roles without a deploy.
+3. **Decide who grants roles.** A tenant administrator (a user with Keyora's
+   `keyora:admin` permission) can manage roles with their own token; your back office
+   can use that.
+
+### Your web server (the BFF)
+
+4. **Sign-in and sign-up endpoints** that forward to Keyora's `/api/v1/auth/login`
+   and `/api/v1/auth/register` with HTTP Basic client authentication.
+5. **Store the tokens in one cookie** that is `HttpOnly`, `Secure`, `SameSite=Lax`,
+   `Path=/`, named with the `__Host-` prefix, and encrypted with an authenticated
+   cipher (AES-GCM) under a server secret. Never put a token in `localStorage`, in a
+   readable cookie, or in a URL.
+6. **Refresh before expiry**, centrally (middleware), and **merge concurrent
+   refreshes** of the same token, or Keyora's reuse detection will sign users out.
+7. **Protect state changes from CSRF**: use `POST` for every action including
+   sign-out, and check that `Origin` equals your site.
+8. **Sign out by calling Keyora's `/api/v1/auth/logout`** with the refresh token, then
+   clear the cookie. Clearing the cookie alone leaves the session alive.
+9. **Treat a `401` from Keyora or your API as "session over"**: clear the cookie and
+   send the user to sign in.
+
+### Your API
+
+10. **Verify every token** with Keyora's JWKS: signature, `exp`, `iss`, `aud` (your
+    application's `client_id`) and `token_use: access`. In Go, `guard.New` does all of
+    it; other languages are in [`examples/`](../examples).
+11. **Check a permission on every endpoint**, and ownership where it applies (only the
+    author may delete a note).
+12. **Never trust the front end's checks.** Hiding a button is user experience; the
+    API decides.
+
+### Your pages
+
+13. **Render user data as text.** React, Vue, Angular and server templates escape by
+    default; avoid `dangerouslySetInnerHTML`, `v-html`, `|safe` and their relatives,
+    or sanitise first.
+14. **Send a strict Content-Security-Policy** with a per-request nonce; see
+    [security.md](security.md#building-a-secure-browser-app) for the full list of
+    browser defences and why each matters.
+
+## 6. Before you go live
+
+For Keyora (details in [deployment.md](deployment.md)):
+
+- [ ] HTTPS everywhere; `KEYORA_ISSUER` is the public `https://` URL.
+- [ ] PostgreSQL (or SQLite for one instance) instead of `memory`.
+- [ ] `KEYORA_ADMIN_KEY` and `KEYORA_KEYS_ENCRYPTION_KEY` from a secret store, each
+      generated with `openssl rand`.
+- [ ] `KEYORA_REQUIRE_EMAIL_VERIFICATION=true` and `KEYORA_MAILER=smtp`.
+- [ ] Keyora on a private network if only your BFF calls it; then
+      `KEYORA_TRUST_PROXY_HEADERS=true` so rate limits see real client addresses.
+- [ ] `/metrics` not reachable from the internet; signing keys backed up.
+
+For your app:
+
+- [ ] Cookie flags as in step 5, and `APP_ORIGIN`/your site origin set to the `https://`
+      URL.
+- [ ] Session secret from a secret store; different in every environment.
+- [ ] Access-token lifetime of a few minutes; the refresh token does the rest.
+- [ ] CSP, `X-Frame-Options`/`frame-ancestors`, `nosniff` and HSTS on every response.
+- [ ] Dependencies watched (Dependabot or similar), and the API's authorization rules
+      covered by tests like [`api/main_test.go`](../examples/fullstack/api/main_test.go).
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `KEYORA_CLIENT_ID is not set` | Run `examples/setup.sh`, then `examples/fullstack/configure.sh`. |
+| Notes say `403` after granting a role | The role reaches the token at the next refresh; reload after up to 30 seconds, or sign out and in. |
+| Sign-in says "Too many attempts" | Keyora's per-IP rate limit. Behind a BFF every request comes from the server; see [Client IP addresses](../examples/fullstack/README.md#client-ip-addresses). |
+| Signed out right after signing in, in production | `APP_ORIGIN` does not match the address in the browser, or the site is not on HTTPS while `APP_ORIGIN` is `https://` (the `Secure` cookie is then dropped). |
+| `Cross-site request refused` | A form was posted from another origin, or a proxy strips the `Origin` header. |
+| Everyone signed out after a deploy | `SESSION_SECRET` changed, or several web servers have different secrets. |
+| `invalid_client` from Keyora | Wrong client secret, or the application was deleted or its secret rotated. |

@@ -22,7 +22,8 @@
 
 <p align="center">
   <a href="#try-it-in-one-minute">Try it</a>
-  &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
+  &nbsp;·&nbsp; <a href="docs/getting-started.md">Getting started</a>
+  &nbsp;·&nbsp; <a href="examples/fullstack">Full-stack example</a>
   &nbsp;·&nbsp; <a href="docs/integration.md">Integration guide</a>
   &nbsp;·&nbsp; <a href="api/openapi.yaml">REST reference</a>
   &nbsp;·&nbsp; <a href="docs/graphql.md">GraphQL</a>
@@ -62,7 +63,9 @@ It implements three open standards and nothing proprietary:
 - [Try it in one minute](#try-it-in-one-minute)
 - [What makes Keyora different](#what-makes-keyora-different) · [Who it is for](#who-it-is-for) · [How it compares](#how-it-compares)
 - [Features](#features) · [How it fits together](#how-it-fits-together)
-- [Getting started](#getting-started) — eleven steps from nothing to a protected API
+- [**Getting started guide**](docs/getting-started.md): pick your architecture, run a
+  complete Next.js + Go app on Keyora, then build your own
+- [API walkthrough](#getting-started): eleven `curl` steps from nothing to a protected API
 - [Apps without a secret: authorization code with PKCE](#apps-without-a-secret-authorization-code-with-pkce)
 - [One core, three APIs: REST, GraphQL, gRPC](#one-core-three-apis-rest-graphql-grpc)
 - [Examples in your language](#examples-in-your-language)
@@ -131,14 +134,16 @@ explains every call, and adds roles, permissions, refresh and sign-out.
 - **Small enough to read.** The core uses only the Go standard library, and a build
   check keeps it that way. It ships as one static binary or a small distroless image,
   with SQLite built in and PostgreSQL when you need it.
-- **Secure by default.** PKCE is mandatory, refresh tokens rotate and detect theft,
-  secrets are stored only as hashes, tenants cannot see each other, and the same checks
-  guard all three APIs.
+- **Secure by design.** No login page, cookies or redirects to attack; RS256 only;
+  PKCE mandatory; refresh tokens rotate and detect theft; breached passwords refused;
+  secrets stored only as hashes and signing keys encrypted at rest on request; tenants
+  cannot see each other; the same checks guard all three APIs. Releases are signed
+  and ship an SBOM. [What that protects against, and what it does not](docs/security.md#security-by-design).
 - **Multi-tenant from day one.** Isolated tenants, each with its own users, roles and
   applications. One Keyora can serve every customer of a SaaS product.
-- **Works with your stack.** Fifteen example integrations in Go, JavaScript,
-  TypeScript, Python, Java, .NET, PHP, Rust and Ruby, all checked by one verification
-  script. Nobody needs Go.
+- **Works with your stack.** A [full-stack Next.js + Go app](examples/fullstack) and
+  fifteen API integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Rust
+  and Ruby, all checked end to end in CI. Nobody needs Go.
 
 ## Who it is for
 
@@ -260,6 +265,10 @@ flowchart LR
    new pair.
 
 ## Getting started
+
+> **New to Keyora?** The [getting started guide](docs/getting-started.md) runs a
+> complete web app (Next.js front end, Go API, Keyora) in about ten minutes and
+> explains how to build your own. The walkthrough below shows the raw API calls.
 
 This walk-through takes you from nothing to an API that only signed-in users with the
 right permission can call. Every command was run against a real Keyora; the responses
@@ -701,6 +710,13 @@ TLS-terminating proxy ([`deploy/`](deploy) has nginx and Caddy examples for each
 
 ## Examples in your language
 
+**Full stack: [Next.js + Go](examples/fullstack).** A React front end whose Next.js
+server is a backend for frontend: it signs users in with the client secret and keeps
+their tokens in an encrypted, httpOnly cookie, so the browser's JavaScript never sees
+one. A Go API enforces permissions and roles. It shows sign-up, sign-in, transparent
+refresh, sign-out, session management and role-based pages, with a nonce-based CSP,
+CSRF protection and no open redirects, and 53 end-to-end checks run it in CI.
+
 Every API example is the same small notes service, and all of them are checked by one
 script, [`examples/verify.py`](examples/verify.py), which runs 35 checks against a
 live Keyora: sign-up, sign-in, tampered and wrong-audience tokens, ID tokens, roles and
@@ -738,10 +754,14 @@ Start with [examples/README.md](examples/README.md).
    with `KEYORA_DB_PGBOUNCER=true`. SQLite suits a single instance.
 3. **Keep secrets out of the image.** Generate `KEYORA_ADMIN_KEY` with
    `openssl rand -hex 32` and inject it from your secret store.
-4. **Back up the signing keys** in `KEYORA_KEYS_DIR`. Losing them invalidates every
-   issued token; leaking them lets anyone mint tokens. Rotate with `keyora keygen`.
-5. **Send real email** with `KEYORA_MAILER=smtp`. The default `log` mailer writes
-   verification and reset tokens to the log, which is only for development.
+4. **Protect the signing keys** in `KEYORA_KEYS_DIR`. Back them up, and set
+   `KEYORA_KEYS_ENCRYPTION_KEY` so the files and their backups are encrypted. Losing
+   them invalidates every issued token; leaking them lets anyone mint tokens. Rotate
+   with `keyora keygen`.
+5. **Send real email** with `KEYORA_MAILER=smtp`, and require verified addresses
+   with `KEYORA_REQUIRE_EMAIL_VERIFICATION=true` (this also stops registration from
+   revealing who has an account). The default `log` mailer writes verification and
+   reset tokens to the log, which is only for development.
 6. **Keep `/metrics` private** and scrape it from inside your network.
 7. **Decide on gRPC.** Leave `KEYORA_GRPC_ADDR` empty if you do not use it; otherwise
    proxy it like the HTTP listener.
@@ -774,6 +794,7 @@ All settings: [docs/configuration.md](docs/configuration.md).
 
 | Guide | What it covers |
 |---|---|
+| [Getting started](docs/getting-started.md) | Choosing an architecture, running the full-stack example, building your own app, a go-live checklist |
 | [Integration](docs/integration.md) | Adding Keyora to an application, step by step |
 | [Authentication](docs/authentication.md) | Sign-in flows, tokens, sessions, refresh rotation, PKCE, OpenID Connect |
 | [Authorization](docs/authorization.md) | Roles, permissions, applications, tenant administration |
@@ -781,7 +802,7 @@ All settings: [docs/configuration.md](docs/configuration.md).
 | [GraphQL](docs/graphql.md) | Endpoint, authentication, errors, limits, examples |
 | [gRPC](docs/grpc.md) | Services, metadata, error model, generating clients |
 | [Architecture](docs/architecture.md) | Code layout, the three transports, data model, storage adapters |
-| [Security model](docs/security.md) | What Keyora defends against and the trade-offs it makes |
+| [Security model](docs/security.md) | What Keyora defends against, the trade-offs it makes, securing browser apps (XSS, CSRF, CSP), verifying releases |
 | [Configuration](docs/configuration.md) | Every setting |
 | [Deployment](docs/deployment.md) | Production setup, reverse proxy, PgBouncer, backups, key rotation |
 | [Testing](docs/testing.md) | How the project is tested and how to run it |
@@ -814,6 +835,30 @@ dependency of the core:
 The core builds with Go 1.24+; the other modules need Go 1.26+.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Repository layout
+
+Keyora follows the standard Go project layout rather than a `src/` directory. In Go,
+the directory *is* the import path: `jwt/` and `guard/` sit at the root because
+applications import them as `github.com/rabbicse/keyora/jwt` and
+`github.com/rabbicse/keyora/guard`, and `internal/` is a compiler-enforced boundary
+that keeps everything else private to Keyora.
+
+```
+.                  core module: go.mod, Makefile, Dockerfile
+├── jwt/ guard/    public Go packages (token verification for your services)
+├── internal/      the identity server itself (service, storage, REST, config, security)
+├── transport/     GraphQL and gRPC, each its own module
+├── cmd/keyora/    the server binary (its own module, with the database drivers)
+├── adapters/gin/  Gin middleware (its own module)
+├── api/           OpenAPI description
+├── examples/      the full-stack app and the per-language integrations
+├── deploy/        Compose files, nginx and Caddy configuration
+└── docs/          guides
+```
+
+[docs/architecture.md](docs/architecture.md#repository-layout) describes every
+package.
+
 ## Community and support
 
 - **Star the repository** if Keyora is useful to you. It is the simplest way to help
@@ -834,7 +879,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Security
 
 Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md),
-not in public issues.
+not in public issues. [docs/security.md](docs/security.md) describes the threat model,
+the defences and their limits, and how to verify that a release was built by this
+repository's workflow.
 
 ## License
 
