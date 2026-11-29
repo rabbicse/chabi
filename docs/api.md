@@ -118,7 +118,7 @@ authorization endpoint serves HTML or redirects.
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
-| `email_taken` | 409 | A user with this email exists in the tenant |
+| `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `KEYORA_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
 | `name_taken` | 409 | An application, role or permission with this name exists in the tenant |
 | `account_locked` | 423 | Too many failed sign-ins |

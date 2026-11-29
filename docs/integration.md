@@ -180,7 +180,7 @@ Every error has this shape; branch on `error.code`, never on `message`:
 | `401` from your own token check, token expired | Refresh once, then retry the request. |
 | `401 invalid_refresh_token` / `refresh_token_reused` | The session is gone. Send the user to sign in. |
 | `403 forbidden` | The user lacks the permission. Do not retry. |
-| `409 email_taken` | On registration: the account exists. |
+| `409 email_taken` | On registration: the account exists. Not returned when Keyora requires email verification; show "check your email" for every successful sign-up instead. |
 | `429 rate_limited` | Back off for `Retry-After` seconds. |
 | `5xx` or no response | Keyora is unavailable. Local token verification keeps working with cached keys; sign-in does not. |
 

@@ -762,6 +762,8 @@ every one with its default; these matter first:
 | `KEYORA_DB_DSN` | `file:./data/keyora.db` | Database location |
 | `KEYORA_DB_PGBOUNCER` | `false` | `true` when PostgreSQL is reached through PgBouncer |
 | `KEYORA_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
+| `KEYORA_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
+| `KEYORA_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
 | `KEYORA_MAILER` | `log` | `smtp` to send real email; `log` prints tokens to the log |
 | `KEYORA_GRAPHQL_ENABLED` | `true` | Serve GraphQL at `POST /graphql` |
 | `KEYORA_GRPC_ADDR` | *(empty)*; `:9090` in the image | gRPC listen address; empty disables it |

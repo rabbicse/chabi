@@ -15,12 +15,30 @@ What Keyora protects, how, and where its limits are. To report a vulnerability, 
 | Email-verification and reset tokens | SHA-256 | Single use, expiring. |
 | Client secrets | SHA-256 | 256 random bits, shown once at creation or rotation. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
-| Signing keys | PEM files, mode `0600`, in `KEYORA_KEYS_DIR` | Not encrypted at rest; protect the directory. |
+| Signing keys | PEM files, mode `0600`, in `KEYORA_KEYS_DIR` | Encrypted with AES-256-GCM when `KEYORA_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Keyora warns at startup. |
 | Access tokens | Not stored | |
+
+With key encryption on, a copy of the key directory (a backup, a volume snapshot) is
+useless without the secret, which lives in your secrets manager instead of on disk.
 
 A copy of the database therefore yields no usable credential: no password, no live
 token, no client secret. It does yield personal data (emails, names, IP addresses in
 sessions and audit events), so it still needs protecting.
+
+### Password policy
+
+Following NIST SP 800-63B rather than composition rules ("one digit, one symbol"),
+which push people toward predictable patterns:
+
+- At least 8 characters (`KEYORA_PASSWORD_MIN_LENGTH`), at most 256 bytes, any
+  characters including spaces and emoji, never truncated.
+- **Breached and common passwords are refused.** About 46,000 entries of 8 or more
+  characters from the NCSC list of the 100,000 passwords most seen in breaches are
+  compiled into the binary and compared case-insensitively. The check is local: no
+  password, hash or hash prefix leaves the server.
+- The email address, its part before the `@`, and a single repeated character are
+  refused.
+- No forced periodic rotation, no hints, no knowledge-based questions.
 
 ### Why PBKDF2 and not Argon2 or bcrypt
 
@@ -81,7 +99,7 @@ password.
 |---|---|
 | Rate limiting | Per-IP token bucket on `/api/v1/auth/*` and `/api/v1/oauth/*`. |
 | Account lockout | After N consecutive failures, for a fixed period. |
-| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. |
+| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
 | SQL injection | Every value is a bound parameter; no user input is concatenated into SQL. `LIKE` wildcards in filters are escaped. |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, restrictive CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and HSTS when the issuer is `https`. |
@@ -119,7 +137,9 @@ These are decisions, with their cost stated.
   leaves accounts open to distributed guessing.
 - **A locked or disabled account is acknowledged.** `account_locked` reveals that the
   address has an account; `account_disabled` is only shown after a correct password.
-  Registration necessarily reveals whether an address is taken.
+  Registration reveals whether an address is taken (`409 email_taken`) unless
+  `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`, which moves that answer to the owner's
+  inbox. Without required verification there is no inbox to move it to.
 - **Roles in tokens are a snapshot.** A removed role keeps working offline until the
   next refresh. Shorten the access-token lifetime, or introspect.
 - **Refresh reuse detection has false positives.** A client that retries a refresh

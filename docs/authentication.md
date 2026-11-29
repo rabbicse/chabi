@@ -324,6 +324,10 @@ keyora keygen        # writes <timestamp>.pem
 # restart Keyora (all instances)
 ```
 
+Set `KEYORA_KEYS_ENCRYPTION_KEY` to keep the key files encrypted (AES-256-GCM, with a
+PBKDF2-derived key and the `kid` bound to each file); `keyora keygen` then writes
+encrypted keys too, and existing plaintext keys are encrypted at the next start.
+
 Tokens signed by the old key keep verifying because its public half stays published.
 Delete an old key file only after the longest access-token lifetime has passed since
 the rotation. See [deployment.md](deployment.md#signing-keys).

@@ -143,10 +143,13 @@ func TestRegistrationValidation(t *testing.T) {
 		_, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: email, Password: password}, meta)
 		wantField(t, err, "email")
 	}
-	for _, pw := range []string{"", "short", "1234567", strings.Repeat("x", 300), "new@example.com"} {
+	for _, pw := range []string{"", "short", "1234567", strings.Repeat("x", 300), "new@example.com",
+		"zzzzzzzzzzzz", "Password1", "12345678", "QwertyUIOP"} {
 		_, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "new@example.com", Password: pw}, meta)
 		wantField(t, err, "password")
 	}
+	_, err = w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "grace.hopper@example.com", Password: "Grace.Hopper"}, meta)
+	wantField(t, err, "password")
 	_, err = w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "new@example.com", Password: password, Name: "bad\x00name"}, meta)
 	wantField(t, err, "name")
 }
@@ -467,6 +470,45 @@ func TestEmailVerification(t *testing.T) {
 	if len(w.Mail.Messages) != sent {
 		t.Fatal("verification email sent when none was due")
 	}
+}
+
+func TestRegisterDoesNotRevealAccountsWhenVerificationIsRequired(t *testing.T) {
+	w := newWorld(t, func(o *service.Options) { o.RequireEmailVerification = true })
+	owner := w.register("ada@example.com")
+	msg, _ := w.Mail.Last(owner.Email)
+	must(t, w.Svc.ConfirmEmail(ctx, strings.TrimSpace(msg.Body[strings.Index(msg.Body, "kyv_"):]), meta))
+
+	fresh, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "eve@example.com", Password: password, Name: "Eve"}, meta)
+	must(t, err)
+	dup, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "ADA@example.com", Password: "another password", Name: "Eve"}, meta)
+	must(t, err)
+	if dup.ID == owner.ID || dup.Email != "ada@example.com" || dup.Name != "Eve" || dup.EmailVerified != fresh.EmailVerified || dup.Status != fresh.Status {
+		t.Fatalf("the duplicate registration is distinguishable from a new one: %+v vs %+v", dup, fresh)
+	}
+	if _, err := w.Store.GetUser(ctx, w.tenant.ID, dup.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("the placeholder user was stored")
+	}
+	if last, _ := w.Mail.Last(owner.Email); !strings.Contains(last.Subject, "already have an account") {
+		t.Fatalf("the owner was not told about the attempt: %+v", last)
+	}
+	// The original password still works; the attempt changed nothing.
+	w.login(owner.Email)
+	if w.events("user.register.duplicate") != 1 {
+		t.Fatal("the duplicate registration was not audited")
+	}
+
+	// An unverified owner gets a fresh verification email instead.
+	pending := w.register("grace@example.com")
+	sent := len(w.Mail.Messages)
+	_, err = w.Svc.Register(ctx, w.app, service.RegisterInput{Email: pending.Email, Password: password}, meta)
+	must(t, err)
+	if last, _ := w.Mail.Last(pending.Email); len(w.Mail.Messages) != sent+1 || !strings.Contains(last.Body, "kyv_") {
+		t.Fatal("the unverified owner did not get a new verification email")
+	}
+
+	// Validation errors still come first, so they cannot tell the cases apart either.
+	_, err = w.Svc.Register(ctx, w.app, service.RegisterInput{Email: owner.Email, Password: "short"}, meta)
+	wantField(t, err, "password")
 }
 
 func TestVerificationTokenExpires(t *testing.T) {

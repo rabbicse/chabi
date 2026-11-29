@@ -179,8 +179,21 @@ func (s *Service) validatePassword(password, email string) error {
 		return domain.Invalid("password", "must be at most "+itoa(security.MaxPasswordBytes)+" bytes")
 	case email != "" && strings.EqualFold(password, email):
 		return domain.Invalid("password", "must not be the same as the email address")
+	case email != "" && strings.EqualFold(password, email[:max(strings.LastIndexByte(email, '@'), 0)]):
+		return domain.Invalid("password", "must not be the same as the email address")
+	case repeatsOneCharacter(password):
+		return domain.Invalid("password", "must not repeat a single character")
+	case security.IsCommonPassword(password):
+		return domain.Invalid("password", "is too common; it appears on lists of breached passwords")
 	}
 	return nil
+}
+
+func repeatsOneCharacter(s string) bool {
+	for _, r := range s {
+		return strings.Trim(s, string(r)) == ""
+	}
+	return false
 }
 
 func validateDisplayName(field, v string, required bool) (string, error) {

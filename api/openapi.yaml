@@ -166,7 +166,17 @@ paths:
       tags: [Authentication]
       operationId: register
       summary: Register a user
-      description: Creates a user in the calling application's tenant and sends a verification email.
+      description: |
+        Creates a user in the calling application's tenant and sends a verification email.
+
+        When the server requires email verification (`KEYORA_REQUIRE_EMAIL_VERIFICATION=true`),
+        registering an address that already has an account returns the same `201` response
+        with a placeholder user that is not stored, and the owner of the address is emailed
+        instead, so the endpoint does not reveal which addresses are registered. Otherwise
+        the conflict is reported as `409 email_taken`.
+
+        Passwords on the built-in list of common and breached passwords are refused with
+        `400 validation_failed` on the `password` field.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true

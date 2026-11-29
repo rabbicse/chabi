@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,6 +47,28 @@ func TestPasswordHashing(t *testing.T) {
 	}
 	if ok, _ := h.Verify(strings.Repeat("x", MaxPasswordBytes+1), a); ok {
 		t.Fatal("oversized password verified")
+	}
+}
+
+func TestCommonPasswords(t *testing.T) {
+	for _, p := range []string{"password", "PASSWORD1", "12345678", "qwertyuiop", "iloveyou", "Sunshine1"} {
+		if !IsCommonPassword(p) {
+			t.Errorf("%q should be reported as common", p)
+		}
+	}
+	for _, p := range []string{"correct horse battery staple", "", "Tr0ub4dor&3-keyora", "pass word"} {
+		if IsCommonPassword(p) {
+			t.Errorf("%q should not be reported as common", p)
+		}
+	}
+	list := commonList()
+	if len(list) < 40_000 {
+		t.Fatalf("the embedded list has %d entries; expected the full list", len(list))
+	}
+	for i, p := range list {
+		if len(p) < 8 || p != strings.ToLower(p) || strings.TrimSpace(p) != p || (i > 0 && list[i-1] >= p) {
+			t.Fatalf("entry %d (%q) breaks the list format: 8+ chars, lowercase, trimmed, sorted, unique", i, p)
+		}
 	}
 }
 
@@ -172,5 +195,90 @@ func TestKeyLoadingRejectsBadInput(t *testing.T) {
 	ring, err := LoadKeyRing(dir)
 	if err != nil || ring.ActiveKeyID() != "2026-02-07T17-33-16" {
 		t.Fatalf("legacy PKCS#1 key not loaded: %v", err)
+	}
+}
+
+func TestEncryptedKeys(t *testing.T) {
+	const secret = "a-key-encryption-secret-of-32-chars-or-more"
+	dir := filepath.Join(t.TempDir(), "keys")
+	enc := KeyDir{Path: dir, Secret: secret, iterations: 1000}
+
+	ring, created, err := enc.LoadOrCreate(2048)
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	kid := ring.ActiveKeyID()
+	file := filepath.Join(dir, kid+".pem")
+	data, _ := os.ReadFile(file)
+	if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {
+		t.Fatalf("encrypted key permissions are %v, want 0600", info.Mode().Perm())
+	}
+	if !strings.Contains(string(data), "BEGIN KEYORA ENCRYPTED PRIVATE KEY") || strings.Contains(string(data), "BEGIN PRIVATE KEY") {
+		t.Fatalf("the key was not written encrypted:\n%s", data)
+	}
+	block, _ := pem.Decode(data)
+	if _, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		t.Fatal("the encrypted bytes parse as a plaintext key")
+	}
+	again, err := enc.Load()
+	if err != nil || again.JWKS().Keys[0].N != ring.JWKS().Keys[0].N {
+		t.Fatalf("the encrypted key did not round-trip: %v", err)
+	}
+
+	// Without the secret, or with the wrong one, it does not load.
+	if _, err := LoadKeyRing(dir); !errors.Is(err, ErrKeySecretRequired) {
+		t.Fatalf("loaded an encrypted key without a secret: %v", err)
+	}
+	if _, err := (KeyDir{Path: dir, Secret: secret + "x"}).Load(); err == nil || !strings.Contains(err.Error(), "cannot decrypt") {
+		t.Fatalf("loaded with the wrong secret: %v", err)
+	}
+	// The key ID is bound to the ciphertext: a renamed file is rejected.
+	moved := t.TempDir()
+	os.WriteFile(filepath.Join(moved, "29990101T000000Z.pem"), data, 0o600)
+	if _, err := (KeyDir{Path: moved, Secret: secret}).Load(); err == nil {
+		t.Fatal("a renamed encrypted key loaded under another key ID")
+	}
+	// A flipped ciphertext byte is detected.
+	tampered := t.TempDir()
+	block.Bytes[len(block.Bytes)-1] ^= 1
+	os.WriteFile(filepath.Join(tampered, kid+".pem"), pem.EncodeToMemory(block), 0o600)
+	if _, err := (KeyDir{Path: tampered, Secret: secret}).Load(); err == nil {
+		t.Fatal("a tampered encrypted key loaded")
+	}
+}
+
+func TestEncryptExistingKeys(t *testing.T) {
+	const secret = "a-key-encryption-secret-of-32-chars-or-more"
+	dir := t.TempDir()
+	first, _ := GenerateKeyFile(dir, 2048, time.Now())
+	second, _ := GenerateKeyFile(dir, 2048, time.Now().Add(time.Hour))
+	plain, _ := LoadKeyRing(dir)
+	if n, err := (KeyDir{Path: dir}).EncryptExisting(); n != 0 || err != nil {
+		t.Fatalf("encrypted without a secret: n=%d err=%v", n, err)
+	}
+
+	enc := KeyDir{Path: dir, Secret: secret, iterations: 1000}
+	n, err := enc.EncryptExisting()
+	if n != 2 || err != nil {
+		t.Fatalf("n=%d err=%v, want both keys encrypted", n, err)
+	}
+	if n, err := enc.EncryptExisting(); n != 0 || err != nil {
+		t.Fatalf("second run converted %d files (err %v); it must be idempotent", n, err)
+	}
+	for _, kid := range []string{first, second} {
+		data, _ := os.ReadFile(filepath.Join(dir, kid+".pem"))
+		if !strings.Contains(string(data), encryptedKeyType) {
+			t.Fatalf("%s is still plaintext", kid)
+		}
+		if info, _ := os.Stat(filepath.Join(dir, kid+".pem")); info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s permissions are %v after encryption", kid, info.Mode().Perm())
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(left) != 0 {
+		t.Fatalf("temporary files left behind: %v", left)
+	}
+	ring, err := enc.Load()
+	if err != nil || ring.ActiveKeyID() != second || len(ring.JWKS().Keys) != 2 || ring.JWKS().Keys[0].N != plain.JWKS().Keys[0].N {
+		t.Fatalf("keys changed during encryption: %v", err)
 	}
 }

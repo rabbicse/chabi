@@ -22,6 +22,7 @@ type Config struct {
 	DBPgBouncer       bool
 	AutoMigrate       bool
 	KeysDir           string
+	KeysEncryptionKey string
 	RSABits           int
 	AdminKey          string
 
@@ -86,6 +87,7 @@ func load(get func(string) string) (*Config, error) {
 		DBPgBouncer:       l.bool("KEYORA_DB_PGBOUNCER", false),
 		AutoMigrate:       l.bool("KEYORA_AUTO_MIGRATE", true),
 		KeysDir:           l.str("KEYORA_KEYS_DIR", "./data/keys"),
+		KeysEncryptionKey: l.str("KEYORA_KEYS_ENCRYPTION_KEY", ""),
 		RSABits:           l.int("KEYORA_RSA_BITS", 3072),
 		AdminKey:          l.str("KEYORA_ADMIN_KEY", ""),
 
@@ -155,6 +157,9 @@ func (c *Config) validate() []error {
 	}
 	if c.AdminKey != "" && len(c.AdminKey) < 32 {
 		bad("KEYORA_ADMIN_KEY must be at least 32 characters")
+	}
+	if c.KeysEncryptionKey != "" && len(c.KeysEncryptionKey) < 32 {
+		bad("KEYORA_KEYS_ENCRYPTION_KEY must be at least 32 characters")
 	}
 	if c.RSABits < 2048 {
 		bad("KEYORA_RSA_BITS must be at least 2048")

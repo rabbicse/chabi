@@ -115,12 +115,12 @@ func Main(args []string, version string, stdout, stderr io.Writer, exts ...Exten
 
 	switch cmd {
 	case "keygen":
-		kid, err := security.GenerateKeyFile(cfg.KeysDir, cfg.RSABits, time.Now())
+		kid, err := keyDir(cfg).Generate(cfg.RSABits, time.Now())
 		if err != nil {
 			log.Error("key generation failed", "error", err)
 			return 1
 		}
-		log.Info("signing key generated; restart Keyora to start signing with it", "kid", kid, "dir", cfg.KeysDir)
+		log.Info("signing key generated; restart Keyora to start signing with it", "kid", kid, "dir", cfg.KeysDir, "encrypted", cfg.KeysEncryptionKey != "")
 		return 0
 	case "migrate":
 		st, err := openStore(ctx, cfg, log, true)
@@ -237,6 +237,10 @@ func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceM
 	return st, nil
 }
 
+func keyDir(cfg *config.Config) security.KeyDir {
+	return security.KeyDir{Path: cfg.KeysDir, Secret: cfg.KeysEncryptionKey}
+}
+
 // Run starts the server and blocks until ctx is cancelled, then shuts down gracefully.
 func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logger, exts ...Extension) error {
 	st, err := openStore(ctx, cfg, log, false)
@@ -245,12 +249,21 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	}
 	defer st.Close()
 
-	keys, created, err := security.LoadOrCreateKeyRing(cfg.KeysDir, cfg.RSABits)
+	kd := keyDir(cfg)
+	if n, err := kd.EncryptExisting(); err != nil {
+		return fmt.Errorf("encrypt signing keys in %s: %w", cfg.KeysDir, err)
+	} else if n > 0 {
+		log.Info("encrypted existing signing keys at rest", "dir", cfg.KeysDir, "count", n)
+	}
+	keys, created, err := kd.LoadOrCreate(cfg.RSABits)
 	if err != nil {
 		return fmt.Errorf("load signing keys from %s: %w", cfg.KeysDir, err)
 	}
 	if created {
 		log.Info("generated the first signing key", "dir", cfg.KeysDir, "kid", keys.ActiveKeyID())
+	}
+	if cfg.KeysEncryptionKey == "" {
+		log.Warn("signing keys are stored unencrypted; set KEYORA_KEYS_ENCRYPTION_KEY to encrypt them at rest")
 	}
 
 	var mail mailer.Mailer = mailer.Log{Logger: log}

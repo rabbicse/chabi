@@ -36,6 +36,7 @@ is for experiments and tests only.
 |---|---|---|
 | `KEYORA_KEYS_DIR` | `./data/keys` | Directory of RSA private keys (`*.pem`). A first key is generated if it is empty. |
 | `KEYORA_RSA_BITS` | `3072` | Size of generated keys. Minimum 2048. |
+| `KEYORA_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts signing keys at rest (AES-256-GCM, key derived with PBKDF2-HMAC-SHA256). At least 32 characters; generate one with `openssl rand -base64 32` and keep it in your secrets manager, not next to the keys. When set, unencrypted keys found at startup are encrypted in place. Once keys are encrypted Keyora will not start without it. |
 
 ## Tokens and sessions
 
@@ -69,7 +70,7 @@ application through the API.
 | `KEYORA_SMTP_PORT` | `587` | STARTTLS is used when the server offers it. |
 | `KEYORA_SMTP_USERNAME` / `KEYORA_SMTP_PASSWORD` | | Optional PLAIN auth. |
 | `KEYORA_SMTP_FROM` | | Required for `smtp`. |
-| `KEYORA_REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the address is verified. |
+| `KEYORA_REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the address is verified. Also makes registration stop revealing which addresses have accounts: registering a taken address answers like a new sign-up and emails the owner. Recommended for production. |
 | `KEYORA_EMAIL_VERIFICATION_URL` | | Link template containing `{token}`. Empty: the email carries the bare token. |
 | `KEYORA_PASSWORD_RESET_URL` | | Same, for password reset. |
 

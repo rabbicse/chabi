@@ -7,6 +7,25 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+### Security
+
+- **Common and breached passwords are refused.** About 46,000 passwords of 8 or more
+  characters from the NCSC list of the 100,000 most seen in breaches are compiled in
+  and checked locally (NIST SP 800-63B); so are the part of the email address before
+  the `@` and a single repeated character. Applies to registration, password change,
+  password reset and users created by administrators.
+- **Registration no longer reveals who has an account** when
+  `KEYORA_REQUIRE_EMAIL_VERIFICATION=true`: a taken address gets the same `201`
+  response as a new one (with a placeholder user that is not stored), and its owner
+  receives an email, or a fresh verification email if the account is unverified. The
+  attempt is audited as `user.register.duplicate`. Without required verification the
+  behaviour is unchanged (`409 email_taken`).
+- **Signing keys can be encrypted at rest** with `KEYORA_KEYS_ENCRYPTION_KEY`
+  (AES-256-GCM, PBKDF2-HMAC-SHA256 key derivation, per-file salt, `kid` bound as
+  additional data). Existing plaintext keys are encrypted in place at the next start,
+  `keyora keygen` writes encrypted keys, and Keyora refuses to start if encrypted keys
+  are found without the secret. Without it, Keyora now warns at startup.
+
 ## [0.2.0] - 2026-11-28
 
 ### Changed

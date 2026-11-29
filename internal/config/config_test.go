@@ -46,6 +46,7 @@ func TestOverrides(t *testing.T) {
 func TestValidation(t *testing.T) {
 	cases := map[string]map[string]string{
 		"KEYORA_ADMIN_KEY":           {"KEYORA_ADMIN_KEY": "short"},
+		"KEYORA_KEYS_ENCRYPTION_KEY": {"KEYORA_KEYS_ENCRYPTION_KEY": "short"},
 		"KEYORA_ISSUER":              {"KEYORA_ISSUER": "id.example.com"},
 		"KEYORA_DB_DRIVER":           {"KEYORA_DB_DRIVER": "oracle"},
 		"KEYORA_DB_DSN":              {"KEYORA_DB_DRIVER": "postgres"},

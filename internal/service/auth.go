@@ -122,8 +122,19 @@ type RegisterInput struct {
 }
 
 // Register creates a user in the application's tenant.
+//
+// When email verification is required, registering an address that already
+// has an account answers exactly like a new registration, so the endpoint
+// cannot be used to find out who has an account. The owner of the address is
+// told by email instead, and the returned user is a placeholder that is never
+// stored. Without required verification the caller learns of the conflict
+// (ErrEmailTaken): an unverified address proves nothing about its owner, so
+// there is no inbox to move the answer to.
 func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
 	u, err := s.createUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
+	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
+		return s.registerTaken(ctx, app, in, m)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +142,33 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
 	s.sendVerification(ctx, u)
 	return u, nil
+}
+
+// registerTaken handles a registration for an address that has an account.
+// The input was fully validated (and the password hashed) by createUser
+// before the conflict was found, so the work done matches a real sign-up.
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
+	email, _ := normalizeEmail(in.Email)
+	name, _ := validateDisplayName("name", in.Name, false)
+	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, email)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case existing.Status != domain.StatusActive:
+		// Suspended accounts get nothing; the response is still the same.
+	case !existing.EmailVerified:
+		s.sendVerification(ctx, existing)
+	default:
+		body := "Someone tried to create an account with this email address, but you already have one.\n\n" +
+			"If it was you, sign in instead, or reset your password if you have forgotten it.\n" +
+			"If it was not you, you can ignore this email; nothing has changed.\n"
+		s.deliver(ctx, mailer.Message{To: existing.Email, Subject: "You already have an account", Body: body})
+	}
+	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
+	now := s.now()
+	return &domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: email, Name: name,
+		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
