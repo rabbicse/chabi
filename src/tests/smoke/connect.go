@@ -72,20 +72,34 @@ func NewHTTPClient() *http.Client {
 	}
 }
 
-// DialGRPC opens a gRPC connection to addr (host:port) with the same rules:
-// no proxy, no DNS for local names, plain text to a local address, verified
-// TLS to a remote one unless allowInsecure is set. The connection is made on
-// the first call, which carries the caller's deadline.
-func DialGRPC(addr string, allowInsecure bool) (*grpc.ClientConn, error) {
+// grpcTarget is how every gRPC connection is made: the target, with a
+// "passthrough:///" prefix so the name is never resolved, and the options for
+// no proxy, plain text to a local address or verified TLS to a remote one
+// (unless allowInsecure is set), and dialling with dial. DialGRPC and the
+// disposable journeys both use it, so the rules exist once.
+func grpcTarget(addr string, allowInsecure bool) (string, []grpc.DialOption, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, errors.New("the gRPC address must be host:port")
+		return "", nil, errors.New("the gRPC address must be host:port")
 	}
 	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	if isLocalHost(host) || allowInsecure {
 		creds = insecure.NewCredentials()
 	}
-	return grpc.NewClient("passthrough:///"+addr,
+	return "passthrough:///" + addr, []grpc.DialOption{
 		grpc.WithTransportCredentials(creds), grpc.WithNoProxy(), grpc.WithContextDialer(
-			func(ctx context.Context, a string) (net.Conn, error) { return dial(ctx, "tcp", a) }))
+			func(ctx context.Context, a string) (net.Conn, error) { return dial(ctx, "tcp", a) }),
+	}, nil
+}
+
+// DialGRPC opens a gRPC connection to addr (host:port) with the same rules:
+// no proxy, no DNS for local names, plain text to a local address, verified
+// TLS to a remote one unless allowInsecure is set. The connection is made on
+// the first call, which carries the caller's deadline.
+func DialGRPC(addr string, allowInsecure bool) (*grpc.ClientConn, error) {
+	target, opts, err := grpcTarget(addr, allowInsecure)
+	if err != nil {
+		return nil, err
+	}
+	return grpc.NewClient(target, opts...)
 }

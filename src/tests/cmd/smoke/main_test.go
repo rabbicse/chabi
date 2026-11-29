@@ -61,7 +61,7 @@ func TestRunExitCodes(t *testing.T) {
 		{"bad timeout", base(good, "-timeout", "0s"), 2, "timeout"},
 		{"userinfo", base("https://user:pass@id.example.com"), 2, ""},
 		{"grpc needs an address", []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test"}, 2, "gRPC address is required"},
-		{"disposable", base(good, "-disposable"), 2, "disposable mode is not available"},
+		{"disposable runs the journeys", base(good, "-disposable"), 1, "journey:rest: failed at: admin creates tenant"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,6 +80,20 @@ func TestRunExitCodes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The admin key comes only from the environment: without it, -disposable is
+// invalid input, and nothing is checked.
+func TestRunDisposableNeedsTheAdminKey(t *testing.T) {
+	good := serve(t, 200, "")
+	var out, errOut bytes.Buffer
+	args := []string{"-url", good, "-version", "v1", "-issuer", "https://issuer.test", "-grpc=false", "-disposable"}
+	if code := run(args, func(string) string { return "" }, &out, &errOut); code != 2 {
+		t.Fatalf("exit code %d, want 2\nstdout: %s\nstderr: %s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "disposable mode needs the admin key") || out.Len() != 0 {
+		t.Errorf("unexpected output\nstdout: %s\nstderr: %s", out.String(), errOut.String())
 	}
 }
 

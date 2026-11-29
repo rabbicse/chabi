@@ -1,5 +1,7 @@
 // Package smoke checks a running CHABI from the outside, with only its
-// network APIs. The read-only run sends no credentials and changes nothing.
+// network APIs. A read-only run sends no credentials and changes nothing. A
+// disposable run also runs the journeys against a throwaway local server, with
+// its admin key.
 package smoke
 
 import (

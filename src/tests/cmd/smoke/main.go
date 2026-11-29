@@ -67,10 +67,6 @@ func runContext(ctx context.Context, args []string, getenv func(string) string, 
 		fmt.Fprintln(errOut, "invalid input: unexpected arguments")
 		return 2
 	}
-	if o.Disposable {
-		fmt.Fprintln(errOut, "invalid input: disposable mode is not available")
-		return 2
-	}
 	o.AdminKey = getenv("CHABI_SMOKE_ADMIN_KEY")
 	if err := o.Validate(); err != nil {
 		fmt.Fprintln(errOut, "invalid input:", err)

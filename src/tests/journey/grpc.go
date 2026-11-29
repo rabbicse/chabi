@@ -15,9 +15,11 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// GRPC runs the journey through the gRPC API, in plain text and without a proxy.
+// GRPC runs the journey through the gRPC API, in plain text and without a
+// proxy, then with t.GRPCDialOptions.
 func GRPC(ctx context.Context, t Target) error {
-	conn, err := grpc.NewClient(t.GRPCAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy())
+	opts := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy()}, t.GRPCDialOptions...)
+	conn, err := grpc.NewClient(t.GRPCAddr, opts...)
 	if err != nil {
 		return errors.New("cannot dial the gRPC address")
 	}

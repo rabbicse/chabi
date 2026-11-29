@@ -29,6 +29,7 @@ type request struct {
 	Method, Path string
 	HasAuth      bool
 	Body         string
+	Auth         string // the Authorization header, as received
 }
 
 // fake is a CHABI look-alike. Overrides replace a route, keyed "METHOD path".
@@ -90,8 +91,9 @@ func startFake(t *testing.T, overrides map[string]http.HandlerFunc, start func(h
 	f := &fake{}
 	f.Server = start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		r.Body = io.NopCloser(bytes.NewReader(body)) // so a route can read it again
 		f.mu.Lock()
-		f.seen = append(f.seen, request{r.Method, r.URL.Path, r.Header.Get("Authorization") != "", string(body)})
+		f.seen = append(f.seen, request{r.Method, r.URL.Path, r.Header.Get("Authorization") != "", string(body), r.Header.Get("Authorization")})
 		f.mu.Unlock()
 		if h, ok := routes[r.Method+" "+r.URL.Path]; ok {
 			h(w, r)

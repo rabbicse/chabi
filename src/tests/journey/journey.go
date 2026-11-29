@@ -14,12 +14,19 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+
+	"google.golang.org/grpc"
 )
 
 // Target is a running CHABI.
 type Target struct {
 	HTTPURL, GRPCAddr, AdminKey string
 	HTTP                        *http.Client
+	// GRPCDialOptions are added after the gRPC journey's own defaults (plain
+	// text, no proxy), so a caller can set how the connection is made.
+	// GRPCAddr is passed to grpc.NewClient as it is, so it may name a
+	// resolver, such as "passthrough:///host:port".
+	GRPCDialOptions []grpc.DialOption
 }
 
 func (t Target) httpClient() *http.Client {
@@ -42,6 +49,19 @@ const adminRole = "chabi-admin"
 type application struct{ clientID, secret string }
 
 type tokens struct{ access, refresh string }
+
+// StepError says which step of the journey failed. Step is one of the fixed
+// step names in run. Err can hold text from the server, such as an error code
+// or what net/http quotes of a malformed response, so a caller that shows a
+// failure to a person should show only Step.
+type StepError struct {
+	Step string
+	Err  error
+}
+
+func (e *StepError) Error() string { return e.Step + ": " + e.Err.Error() }
+
+func (e *StepError) Unwrap() error { return e.Err }
 
 // apiError is an error the API itself answered with: a status (an HTTP status
 // or a gRPC code) and the documented error code. It never carries a message
@@ -110,7 +130,7 @@ func run(ctx context.Context, prefix string, d driver) error {
 
 	step := func(name string, err error) error {
 		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return &StepError{Step: name, Err: err}
 		}
 		return nil
 	}
@@ -137,7 +157,7 @@ func run(ctx context.Context, prefix string, d driver) error {
 		return err
 	}
 	if got != email {
-		return errors.New("user reads own profile: the profile shows another email address")
+		return &StepError{Step: "user reads own profile", Err: errors.New("the profile shows another email address")}
 	}
 
 	// 2. A plain user may not list the tenant's users.
@@ -162,7 +182,7 @@ func run(ctx context.Context, prefix string, d driver) error {
 		return err
 	}
 	if !slices.Contains(emails, email) {
-		return errors.New("user lists users with the role: the list does not contain the user")
+		return &StepError{Step: "user lists users with the role", Err: errors.New("the list does not contain the user")}
 	}
 
 	// 4. Without the role, the next refreshed token may not.

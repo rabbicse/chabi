@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/rabbicse/chabi/src/tests/journey"
+
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 )
@@ -17,10 +19,16 @@ import (
 // maxBody limits what is read from any one response.
 const maxBody = 1 << 20
 
-// Run checks the server without sending a credential or changing anything,
-// and prints "ok <check>" for each check that passes. It stops at the first
-// failure. One timeout covers the whole run. Errors name only the check and a
-// fixed reason or a status code, never text from the server or a URL.
+// Run checks the server and prints "ok <check>" for each check that passes. It
+// stops at the first failure. One timeout covers the whole run. Errors name
+// only the check and a fixed reason, a status code or a journey step, never
+// text from the server or a URL.
+//
+// In read-only mode it sends no credential and changes nothing. With
+// Disposable set, it then runs the journeys against the throwaway server with
+// its admin key: REST, then GraphQL and gRPC if they are enabled. They start
+// only after every read-only check has passed, and use the same timeout, HTTP
+// client and gRPC connection rules.
 func Run(ctx context.Context, o Options, out io.Writer) error {
 	if err := o.Validate(); err != nil {
 		return err
@@ -57,6 +65,35 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintln(out, "ok", c.name)
+	}
+	if !o.Disposable {
+		return nil
+	}
+	target, err := journeyTarget(base, client, o)
+	if err != nil {
+		return err
+	}
+	journeys := []struct {
+		name string
+		run  func(context.Context, journey.Target) error
+	}{{"journey:rest", journey.REST}}
+	if o.GraphQL {
+		journeys = append(journeys, struct {
+			name string
+			run  func(context.Context, journey.Target) error
+		}{"journey:graphql", journey.GraphQL})
+	}
+	if o.GRPC {
+		journeys = append(journeys, struct {
+			name string
+			run  func(context.Context, journey.Target) error
+		}{"journey:grpc", journey.GRPC})
+	}
+	for _, j := range journeys {
+		if err := runJourney(ctx, j.name, j.run, target); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "ok", j.name)
 	}
 	return nil
 }
@@ -218,4 +255,36 @@ func checkGRPC(ctx context.Context, o Options) error {
 		return fmt.Errorf("grpc: status %s", res.GetStatus())
 	}
 	return nil
+}
+
+// journeyTarget is what the disposable journeys are given: the same trimmed
+// base URL and HTTP client as the read-only checks, and the same gRPC target
+// and options as DialGRPC. It carries the admin key.
+func journeyTarget(base string, client *http.Client, o Options) (journey.Target, error) {
+	t := journey.Target{HTTPURL: base, HTTP: client, AdminKey: o.AdminKey}
+	if o.GRPC {
+		target, opts, err := grpcTarget(o.GRPCAddr, o.AllowInsecure)
+		if err != nil {
+			return t, errors.New("grpc: cannot dial the address")
+		}
+		t.GRPCAddr, t.GRPCDialOptions = target, opts
+	}
+	return t, nil
+}
+
+// runJourney runs one journey and names only the step that failed. It never
+// returns, wraps or prints the journey's error: its text can come from the
+// server, which can repeat the admin key in an error code or in a malformed
+// response.
+func runJourney(ctx context.Context, name string, fn func(context.Context, journey.Target) error, t journey.Target) error {
+	err := fn(ctx, t)
+	if err == nil {
+		return nil
+	}
+	reason := "failed"
+	var step *journey.StepError
+	if errors.As(err, &step) {
+		reason = "failed at: " + step.Step
+	}
+	return failed(ctx, name, reason)
 }
