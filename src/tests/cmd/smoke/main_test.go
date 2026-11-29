@@ -89,3 +89,70 @@ func TestRunReadsNothingSecretFromFlags(t *testing.T) {
 		t.Fatalf("exit code %d, want 2: the admin key must not be a flag", code)
 	}
 }
+
+// The flag package echoes a rejected argument, which can be a URL with a
+// password or an admin key. No parsing error may show any argument.
+func TestRunPrintsNoArgumentValue(t *testing.T) {
+	const m = "SECRET-MARKER"
+	env := func(k string) string {
+		if k == "CHABI_SMOKE_ADMIN_KEY" {
+			return m + "-ENV"
+		}
+		return ""
+	}
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"invalid boolean", []string{"-grpc=" + m}},
+		{"address given to a switch", []string{"-grpc=id.example.com:9090" + m}},
+		{"invalid boolean for graphql", []string{"-graphql=" + m}},
+		{"value given to disposable", []string{"-disposable=" + m}},
+		{"invalid duration", []string{"-timeout=" + m}},
+		{"invalid duration in the next argument", []string{"-timeout", "https://user:" + m + "@id.example.com"}},
+		{"missing value", []string{"-url"}},
+		{"malformed argument", []string{"---" + m}},
+		{"unknown flag", []string{"-" + m}},
+		{"unknown flag with value", []string{"-" + m + "=" + m}},
+		{"positional argument", []string{m}},
+		{"positional argument hides later flags", []string{m, "-url", "http://127.0.0.1:1"}},
+		{"admin key as flag", []string{"-admin-key", m}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if code := run(tc.args, env, &out, &errOut); code != 2 {
+				t.Fatalf("exit code %d, want 2", code)
+			}
+			if errOut.Len() == 0 {
+				t.Error("no message for the operator")
+			}
+			if strings.Contains(out.String()+errOut.String(), m) {
+				t.Fatalf("an argument or secret was printed:\nstdout: %s\nstderr: %s", out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunHelpPrintsOnlyFixedText(t *testing.T) {
+	const m = "SECRET-MARKER"
+	env := func(string) string { return m }
+	for _, flagName := range []string{"-h", "-help", "--help"} {
+		t.Run(flagName, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if code := run([]string{flagName}, env, &out, &errOut); code != 0 {
+				t.Fatalf("exit code %d, want 0", code)
+			}
+			if !strings.Contains(out.String(), "-url") || !strings.Contains(out.String(), "CHABI_SMOKE_ADMIN_KEY") {
+				t.Errorf("the usage lacks the flags:\n%s", out.String())
+			}
+			if strings.Contains(out.String()+errOut.String(), m) {
+				t.Fatal("the help shows an environment value")
+			}
+		})
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-h", "-url=" + m}, env, &out, &errOut); strings.Contains(out.String()+errOut.String(), m) {
+		t.Fatalf("exit %d: the help shows an argument", code)
+	}
+}

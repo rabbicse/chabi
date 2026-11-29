@@ -27,17 +27,23 @@ func isLocalHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// dialContext is the final dial step of every connection. Tests replace it to
+// see which addresses are really dialled.
+var dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
 // dial connects to addr. The name localhost is dialled as 127.0.0.1 and then
 // ::1 without asking DNS, so a resolver can never point it elsewhere.
 func dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	var d net.Dialer
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host != "localhost" {
-		return d.DialContext(ctx, network, addr)
+		return dialContext(ctx, network, addr)
 	}
 	var last error
 	for _, ip := range []string{"127.0.0.1", "::1"} {
-		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip, port))
+		conn, err := dialContext(ctx, network, net.JoinHostPort(ip, port))
 		if err == nil {
 			return conn, nil
 		}
@@ -48,14 +54,19 @@ func dial(ctx context.Context, network, addr string) (net.Conn, error) {
 
 // NewHTTPClient returns a client that uses no proxy, never follows a redirect
 // (the 3xx response is returned as it is, so nothing is sent to another
-// host), and connects with dial. It has no timeout of its own: the caller's
+// host), keeps no connection alive, and connects with dial. It has no timeout of its own: the caller's
 // context carries the deadline.
 func NewHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
-			Proxy:           nil,
-			DialContext:     dial,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			Proxy:       nil,
+			DialContext: dial,
+			// A reused connection could carry bytes the server sends after a
+			// response, and net/http logs those, with the server's text, to
+			// the standard logger. A fresh connection per request has no
+			// idle channel to log from.
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

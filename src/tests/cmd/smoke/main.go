@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +29,9 @@ func run(args []string, getenv func(string) string, out, errOut io.Writer) int {
 func runContext(ctx context.Context, args []string, getenv func(string) string, out, errOut io.Writer) int {
 	var o smoke.Options
 	fs := flag.NewFlagSet("smoke", flag.ContinueOnError)
-	fs.SetOutput(errOut)
+	// The parser echoes the rejected argument, which can be a URL or a key,
+	// so its own output is dropped and only fixed text is printed.
+	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.HTTPURL, "url", "", "base URL of the server")
 	fs.StringVar(&o.GRPCAddr, "grpc-addr", "", "gRPC host:port")
 	fs.StringVar(&o.Version, "version", "", "version the server must report")
@@ -39,6 +42,11 @@ func runContext(ctx context.Context, args []string, getenv func(string) string, 
 	fs.BoolVar(&o.Disposable, "disposable", false, "run the journeys against a throwaway server")
 	fs.DurationVar(&o.Timeout, "timeout", 60*time.Second, "time limit for the whole run")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			usage(fs, out)
+			return 0
+		}
+		fmt.Fprintln(errOut, "invalid input: invalid flags (see -h)")
 		return 2
 	}
 	if fs.NArg() > 0 {
@@ -59,4 +67,13 @@ func runContext(ctx context.Context, args []string, getenv func(string) string, 
 		return 1
 	}
 	return 0
+}
+
+// usage prints the flags with their fixed descriptions and defaults.
+func usage(fs *flag.FlagSet, out io.Writer) {
+	fmt.Fprintln(out, "usage: smoke -url URL -version V -issuer ISSUER [flags]")
+	fmt.Fprintln(out, "the admin key, for disposable mode, comes only from CHABI_SMOKE_ADMIN_KEY")
+	fs.VisitAll(func(f *flag.Flag) {
+		fmt.Fprintf(out, "  -%s (default %q)\n    %s\n", f.Name, f.DefValue, f.Usage)
+	})
 }

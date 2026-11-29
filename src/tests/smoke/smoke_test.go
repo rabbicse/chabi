@@ -72,12 +72,23 @@ func healthyRoutes() map[string]http.HandlerFunc {
 
 func newFake(t *testing.T, overrides map[string]http.HandlerFunc) *fake {
 	t.Helper()
+	return startFake(t, overrides, httptest.NewServer)
+}
+
+// newTLSFake is a fake served over HTTPS with a certificate nobody trusts.
+func newTLSFake(t *testing.T) *fake {
+	t.Helper()
+	return startFake(t, nil, httptest.NewTLSServer)
+}
+
+func startFake(t *testing.T, overrides map[string]http.HandlerFunc, start func(http.Handler) *httptest.Server) *fake {
+	t.Helper()
 	routes := healthyRoutes()
 	for k, v := range overrides {
 		routes[k] = v
 	}
 	f := &fake{}
-	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.Server = start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 		f.mu.Lock()
 		f.seen = append(f.seen, request{r.Method, r.URL.Path, r.Header.Get("Authorization") != "", string(body)})
