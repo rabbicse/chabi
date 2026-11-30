@@ -12,6 +12,7 @@ import (
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
 
+	_ "github.com/go-sql-driver/mysql" // registers the "mysql" driver
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver (PostgreSQL)
 	_ "modernc.org/sqlite"             // registers the "sqlite" driver (pure Go, no cgo)
 )

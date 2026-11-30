@@ -206,7 +206,7 @@ Steps for any stack, with the example as the reference implementation.
 For Chabi (details in [deployment.md](deployment.md)):
 
 - [ ] HTTPS everywhere; `CHABI_ISSUER` is the public `https://` URL.
-- [ ] PostgreSQL (or SQLite for one instance) instead of `memory`.
+- [ ] PostgreSQL or MySQL (or SQLite for one instance) instead of `memory`.
 - [ ] `CHABI_ADMIN_KEY` and `CHABI_KEYS_ENCRYPTION_KEY` from a secret store, each
       generated with `openssl rand`.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true` and `CHABI_MAILER=smtp`.

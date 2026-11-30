@@ -1,5 +1,5 @@
-// Package sqlstore implements store.Store on database/sql for PostgreSQL and
-// SQLite. It imports no driver: the binary that opens the *sql.DB registers
+// Package sqlstore implements store.Store on database/sql for PostgreSQL,
+// MySQL and SQLite. It imports no driver: the binary that opens the *sql.DB registers
 // one, which keeps third-party code out of the Chabi core module.
 package sqlstore
 
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,21 +22,26 @@ import (
 
 const (
 	DialectPostgres = "postgres"
+	DialectMySQL    = "mysql"
 	DialectSQLite   = "sqlite"
 )
 
 type Store struct {
 	db       *sql.DB
 	postgres bool
+	mysql    bool
 }
 
 var _ store.Store = (*Store)(nil)
 
-// New wraps an open database. dialect is DialectPostgres or DialectSQLite.
+// New wraps an open database. dialect is one of the Dialect constants. A MySQL
+// connection must report matched rather than changed rows (clientFoundRows in
+// go-sql-driver/mysql): the store treats an update that affects no rows as a
+// missing record.
 func New(db *sql.DB, dialect string) (*Store, error) {
 	switch dialect {
-	case DialectPostgres, DialectSQLite:
-		return &Store{db: db, postgres: dialect == DialectPostgres}, nil
+	case DialectPostgres, DialectMySQL, DialectSQLite:
+		return &Store{db: db, postgres: dialect == DialectPostgres, mysql: dialect == DialectMySQL}, nil
 	}
 	return nil, fmt.Errorf("sqlstore: unsupported dialect %q", dialect)
 }
@@ -100,7 +106,9 @@ func placeholders(n int) string {
 }
 
 func likeContains(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	// "!" is the escape character because MySQL, unlike the others, treats a
+	// backslash inside a string literal as an escape.
+	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 	return "%" + r.Replace(strings.ToLower(v)) + "%"
 }
 
@@ -125,6 +133,14 @@ func mapErr(err error) error {
 		}
 	}
 	msg := err.Error()
+	switch mysqlErrorNumber(msg) {
+	case "1062": // duplicate key
+		return domain.ErrConflict
+	case "1452": // foreign key has no parent row
+		return domain.ErrNotFound
+	case "1366": // e.g. invalid UTF-8
+		return domain.ErrUnstorable
+	}
 	switch {
 	case strings.Contains(msg, "UNIQUE constraint failed"):
 		return domain.ErrConflict
@@ -134,13 +150,57 @@ func mapErr(err error) error {
 	return err
 }
 
-func (s *Store) exec(ctx context.Context, query string, args ...any) (int64, error) {
-	res, err := s.db.ExecContext(ctx, s.q(query), args...)
-	if err != nil {
-		return 0, mapErr(err)
+// mysqlErrorNumber returns the number at the start of a go-sql-driver/mysql
+// error ("Error 1062 (23000): ..."), or "". Only the start is read: the rest
+// can contain values sent by users.
+func mysqlErrorNumber(msg string) string {
+	rest, ok := strings.CutPrefix(msg, "Error ")
+	if !ok {
+		return ""
 	}
-	n, err := res.RowsAffected()
-	return n, err
+	n, _, ok := strings.Cut(rest, " (")
+	if !ok {
+		return ""
+	}
+	return n
+}
+
+// maxAttempts limits how often work that MySQL rolled back to break a deadlock
+// is tried again.
+const maxAttempts = 5
+
+// retryDeadlock runs fn again if MySQL chose it as a deadlock victim. InnoDB
+// has then rolled back all of its changes, so running it again is safe. fn
+// must return the driver's error, not one from mapErr.
+func retryDeadlock(ctx context.Context, fn func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := fn()
+		if err == nil || mysqlErrorNumber(err.Error()) != "1213" || attempt == maxAttempts || ctx.Err() != nil {
+			return err
+		}
+		// A short random wait keeps the same transactions from colliding again.
+		select {
+		case <-time.After(time.Duration(rand.Int64N(int64(attempt) * int64(10*time.Millisecond)))):
+		case <-ctx.Done():
+			return err
+		}
+	}
+}
+
+func (s *Store) execResult(ctx context.Context, query string, args ...any) (res sql.Result, err error) {
+	err = retryDeadlock(ctx, func() error {
+		res, err = s.db.ExecContext(ctx, s.q(query), args...)
+		return err
+	})
+	return res, mapErr(err)
+}
+
+func (s *Store) exec(ctx context.Context, query string, args ...any) (int64, error) {
+	res, err := s.execResult(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // execOne runs a statement that must touch exactly one row.
@@ -322,7 +382,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, tenantID, email string) (*do
 func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, p store.Page) ([]*domain.User, int, error) {
 	where, args := "tenant_id = ?", []any{tenantID}
 	if f.Email != "" {
-		where += ` AND email LIKE ? ESCAPE '\'`
+		where += ` AND email LIKE ? ESCAPE '!'`
 		args = append(args, likeContains(f.Email))
 	}
 	if f.Status != "" {
@@ -343,6 +403,22 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 }
 
 func (s *Store) IncrementFailedLogins(ctx context.Context, tenantID, userID string) (int, error) {
+	if s.mysql {
+		// MySQL has no RETURNING. LAST_INSERT_ID(expr) sends back the value
+		// this update wrote, so concurrent failures each get their own count.
+		res, err := s.execResult(ctx,
+			"UPDATE users SET failed_logins = LAST_INSERT_ID(failed_logins + 1) WHERE tenant_id = ? AND id = ?", tenantID, userID)
+		if err != nil {
+			return 0, err
+		}
+		if rows, err := res.RowsAffected(); err != nil {
+			return 0, err
+		} else if rows == 0 {
+			return 0, domain.ErrNotFound
+		}
+		n, err := res.LastInsertId()
+		return int(n), err
+	}
 	var n int
 	err := s.db.QueryRowContext(ctx,
 		s.q("UPDATE users SET failed_logins = failed_logins + 1 WHERE tenant_id = ? AND id = ? RETURNING failed_logins"),
@@ -471,7 +547,12 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	return mapErr(retryDeadlock(ctx, func() error { return s.setRolePermissions(ctx, tenantID, roleID, names) }))
+}
 
+// setRolePermissions makes one attempt, in one transaction. It returns driver
+// errors unchanged so that its caller can recognise a deadlock.
+func (s *Store) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -480,7 +561,7 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 
 	var found string
 	if err := tx.QueryRowContext(ctx, s.q("SELECT id FROM roles WHERE tenant_id = ? AND id = ?"), tenantID, roleID).Scan(&found); err != nil {
-		return mapErr(err)
+		return err
 	}
 	var ids []string
 	if len(names) > 0 {
@@ -490,7 +571,7 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 		}
 		rows, err := tx.QueryContext(ctx, s.q("SELECT id FROM permissions WHERE tenant_id = ? AND name IN ("+placeholders(len(names))+")"), args...)
 		if err != nil {
-			return mapErr(err)
+			return err
 		}
 		for rows.Next() {
 			var id string
@@ -508,11 +589,11 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 		}
 	}
 	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM role_permissions WHERE role_id = ?"), roleID); err != nil {
-		return mapErr(err)
+		return err
 	}
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, s.q("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)"), roleID, id); err != nil {
-			return mapErr(err)
+			return err
 		}
 	}
 	return tx.Commit()

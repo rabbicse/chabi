@@ -183,12 +183,12 @@ func (c *Config) validate() []error {
 	}
 	switch c.DBDriver {
 	case "memory", "sqlite":
-	case "postgres":
+	case "postgres", "mysql":
 		if c.DBDSN == "" {
-			bad("CHABI_DB_DSN is required when CHABI_DB_DRIVER=postgres")
+			bad("CHABI_DB_DSN is required when CHABI_DB_DRIVER=%s", c.DBDriver)
 		}
 	default:
-		bad("CHABI_DB_DRIVER must be one of memory, sqlite, postgres")
+		bad("CHABI_DB_DRIVER must be one of memory, sqlite, postgres, mysql")
 	}
 	if c.AdminKey != "" && len(c.AdminKey) < 32 {
 		bad("CHABI_ADMIN_KEY must be at least 32 characters")

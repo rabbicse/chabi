@@ -26,15 +26,16 @@ test-unit: ## Unit tests: core packages, the Gin adapter and the SMTP protocol t
 	go test -count=1 -race $(UNIT_PKGS)
 	cd adapters/gin && go test -count=1 -race ./...
 
-test-integration: ## Memory store, cmd/chabi and the two-instance test; needs PostgreSQL and PgBouncer DSNs
+test-integration: ## Memory store, cmd/chabi and the two-instance test; needs PostgreSQL, PgBouncer and MySQL DSNs
 	@missing=""; \
 	[ -n "$$CHABI_TEST_POSTGRES_DSN" ] || missing="$$missing CHABI_TEST_POSTGRES_DSN"; \
 	[ -n "$$CHABI_TEST_PGBOUNCER_DSN" ] || missing="$$missing CHABI_TEST_PGBOUNCER_DSN"; \
+	[ -n "$$CHABI_TEST_MYSQL_DSN" ] || missing="$$missing CHABI_TEST_MYSQL_DSN"; \
 	if [ -n "$$missing" ]; then echo "test-integration: set$$missing first (see docs/testing.md)" >&2; exit 2; fi; \
 	export CHABI_TEST_REQUIRE_SERVICES=1; \
 	go test -count=1 -race ./internal/store/memory/ && \
 	(cd cmd/chabi && go test -count=1 -race ./...) && \
-	(cd tests && go test -count=1 -race -run '^TestInstancesShareState$$' ./e2e/)
+	(cd tests && go test -count=1 -race -run '^TestInstancesShareState(MySQL)?$$' ./e2e/)
 
 test-functional: ## HTTP API, GraphQL and gRPC tests (-race)
 	go test -count=1 -race ./internal/httpapi/

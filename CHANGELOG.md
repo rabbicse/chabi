@@ -10,6 +10,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **MySQL** (`CHABI_DB_DRIVER=mysql`), version 8.0.17 or later, as a main database that
+  several instances can share. MariaDB is not supported. It passes the same storage tests
+  as the other databases, compares text exactly, enforces every foreign key, and retries
+  deadlocks. Chabi always sets the connection options it depends on, whatever the DSN
+  says. See `docs/deployment.md` and `deploy/docker-compose.mysql.yml`.
 - **Design documentation** (`docs/design/`): an end-to-end system design, a C4 model, a
   high-level design and a low-level design, all with diagrams. The README is shorter and
   links to them. Its step-by-step API guide is now `docs/walkthrough.md`. In that guide,

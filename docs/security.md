@@ -332,7 +332,7 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Serve Chabi only over HTTPS; set `CHABI_ISSUER` to the `https://` URL.
 - [ ] Set `CHABI_ADMIN_KEY` from a secret manager; rotate it by restarting with a new value.
 - [ ] `CHABI_MAILER=smtp`.
-- [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) and a dedicated database user.
+- [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) or MySQL with TLS (`tls=true`), and a dedicated database user.
 - [ ] Mount `CHABI_KEYS_DIR` from a volume only Chabi can read; back it up.
 - [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.

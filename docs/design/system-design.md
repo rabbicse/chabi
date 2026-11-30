@@ -351,7 +351,7 @@ refreshes and other work use the same CPU, and the database may be the limit ins
 Registering an address hashes its password once; changing a password needs two hashes.
 No load test results have been published, so test your own setup.
 
-**Adding instances** needs PostgreSQL, and every instance must have the same:
+**Adding instances** needs PostgreSQL or MySQL, and every instance must have the same:
 
 - database and signing keys
 - `CHABI_ISSUER`, `CHABI_ADMIN_KEY` and, if set, `CHABI_KEYS_ENCRYPTION_KEY`

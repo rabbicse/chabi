@@ -37,6 +37,7 @@ import (
 // binary is expected to have registered, and to the SQL dialect.
 var sqlDrivers = map[string][2]string{
 	"postgres": {"pgx", sqlstore.DialectPostgres},
+	"mysql":    {"mysql", sqlstore.DialectMySQL},
 	"sqlite":   {"sqlite", sqlstore.DialectSQLite},
 }
 
@@ -190,6 +191,23 @@ func PgBouncerDSN(dsn string) string {
 	return dsn + " " + opt // keyword/value form
 }
 
+// MySQLDSN adds the settings Chabi relies on to a go-sql-driver/mysql DSN
+// (user:password@tcp(host:3306)/database). They go last, so they replace any
+// the DSN already has:
+//   - clientFoundRows: an update that changes nothing still finds its row.
+//   - interpolateParams=false: values are always sent as bound parameters.
+//   - multiStatements=false: a query can only ever be one statement.
+//   - sql_mode TRADITIONAL: a value that does not fit is an error, and is
+//     never silently shortened.
+func MySQLDSN(dsn string) string {
+	sep := "?"
+	// A password may contain "?" or "/", so look only after the last "/".
+	if strings.Contains(dsn[strings.LastIndexByte(dsn, '/')+1:], "?") {
+		sep = "&"
+	}
+	return dsn + sep + "clientFoundRows=true&interpolateParams=false&multiStatements=false&sql_mode=%27TRADITIONAL%27"
+}
+
 func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceMigrate bool) (store.Store, error) {
 	if cfg.DBDriver == "memory" {
 		log.Warn("using the in-memory store: all data is lost on exit; not for production")
@@ -209,6 +227,9 @@ func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceM
 		dsn = PgBouncerDSN(dsn)
 		log.Info("PostgreSQL through a connection pooler: server-side prepared statements are disabled")
 	}
+	if cfg.DBDriver == "mysql" {
+		dsn = MySQLDSN(dsn)
+	}
 	db, err := sql.Open(drv[0], dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database (is the %q driver compiled into this binary?): %w", drv[0], err)
@@ -216,7 +237,7 @@ func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceM
 	db.SetMaxOpenConns(cfg.DBMaxOpenConns)
 	db.SetMaxIdleConns(cfg.DBMaxIdleConns)
 	db.SetConnMaxLifetime(cfg.DBConnMaxLifetime)
-	if strings.Contains(dsn, "memory") {
+	if cfg.DBDriver == "sqlite" && strings.Contains(dsn, "memory") {
 		db.SetMaxOpenConns(1) // each SQLite in-memory connection is its own database
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

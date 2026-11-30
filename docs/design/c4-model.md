@@ -64,7 +64,7 @@ flowchart TB
 
     subgraph sys["Chabi"]
         server["Chabi server<br/>[Container: one static Go binary]<br/>:8080 REST, GraphQL, JWKS, health, metrics<br/>:9090 gRPC (optional)"]:::focus
-        db[("Database<br/>[Container: PostgreSQL or SQLite]<br/>Everything except signing keys")]:::part
+        db[("Database<br/>[Container: PostgreSQL,<br/>MySQL or SQLite]<br/>Everything except signing keys")]:::part
         keys[("Signing keys<br/>[Container: directory of PEM files]<br/>RSA private keys,<br/>optionally encrypted")]:::part
     end
 
@@ -88,7 +88,7 @@ flowchart TB
 | Container | Technology | Holds | If it is lost |
 |---|---|---|---|
 | Chabi server | One static Go binary, built without cgo | Short-lived state only ([list](lld.md#9-state-and-concurrency)) | Start another one |
-| Database | PostgreSQL, or SQLite in the server's process. An in-memory store exists for development | Tenants, users, hashes, sessions, roles, audit events | Restore a backup. This is the source of truth |
+| Database | PostgreSQL or MySQL, or SQLite in the server's process. An in-memory store exists for development | Tenants, users, hashes, sessions, roles, audit events | Restore a backup. This is the source of truth |
 | Signing keys | RSA private keys, one PEM file each | The power to create tokens | Issued access tokens stop verifying. Sessions survive, so clients can refresh |
 
 SQLite is a library inside the server process. It is shown separately because its file
@@ -118,7 +118,7 @@ flowchart TB
         jwt["JWT<br/>[jwt, public package]<br/>Sign and verify, JWKS"]:::part
         mail["Mailer<br/>[internal/mailer]<br/>SMTP, or the log"]:::part
         store["Store interface<br/>[internal/store]<br/>52 methods"]:::part
-        sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL and SQLite,<br/>migrations"]:::part
+        sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL, MySQL, SQLite<br/>and migrations"]:::part
         mem["Memory store<br/>[store/memory]<br/>Development and tests"]:::part
     end
 

@@ -5,14 +5,16 @@
 For experiments there is also an in-memory store (`CHABI_DB_DRIVER=memory`), which
 loses everything on exit.
 
-| | SQLite | PostgreSQL (direct or through PgBouncer) |
+| | SQLite | PostgreSQL (direct or through PgBouncer) or MySQL |
 |---|---|---|
 | Moving parts | One binary, one data directory | Chabi plus a database server |
 | Instances | Exactly one | One or more behind a load balancer |
-| Backups | Copy a file | Your existing Postgres tooling |
+| Backups | Copy a file | Your existing database tooling |
 | Fits | Small and medium installations, internal tools, edge | Anything needing redundancy or more than one instance |
 
-Both use the same schema and pass the same storage test suite.
+All three have the same tables and pass the same storage test suite. MySQL has its own
+migration files, because its SQL differs. Chabi cannot move data from one database to
+another.
 
 ## Running it
 
@@ -97,7 +99,7 @@ gRPC.
 
 ## Several instances
 
-With PostgreSQL you can run any number of instances. They must share:
+With PostgreSQL or MySQL you can run any number of instances. They must share:
 
 - the database;
 - **the same signing keys** — distribute `CHABI_KEYS_DIR` to every instance (a
@@ -106,8 +108,37 @@ With PostgreSQL you can run any number of instances. They must share:
   own;
 - the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`.
 
-Migrations take a PostgreSQL advisory lock, so instances starting together do not race.
+Migrations take a lock in the database, so instances starting together do not race.
 The rate limiter is per instance.
+
+## MySQL
+
+Chabi needs **MySQL 8.0.17 or later** and is tested on 8.4. **MariaDB does not work:** it
+does not have the `utf8mb4_0900_bin` collation that Chabi's tables use. Create an empty
+database and a user for Chabi:
+
+```sql
+CREATE DATABASE chabi;
+CREATE USER 'chabi'@'%' IDENTIFIED BY '…' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON chabi.* TO 'chabi'@'%';
+```
+
+```sh
+CHABI_DB_DRIVER=mysql
+CHABI_DB_DSN='chabi:…@tcp(mysql.internal:3306)/chabi?tls=true'
+```
+
+`tls=true` encrypts the connection and checks the server's certificate against the
+system's trusted authorities. Without a `tls` option, the connection is not encrypted.
+[`deploy/docker-compose.mysql.yml`](../deploy/docker-compose.mysql.yml) is a local example
+without TLS.
+
+- **Send every query to one primary server.** Reading from a replica, or writing to more
+  than one server, can let a used token or revoked session be accepted again.
+- **Back up before upgrading.** MySQL saves each schema change as it happens, so a failed
+  migration can leave some changes in place. Fix the cause and start Chabi again, and it
+  will continue from that migration.
+- **Deadlocks** are retried up to four times. After that, the request fails.
 
 ## PostgreSQL behind PgBouncer
 
@@ -231,6 +262,13 @@ pg_restore --clean --if-exists --dbname="$DATABASE_URL" chabi-2026-11-23.dump
 ```
 
 Use continuous archiving for point-in-time recovery if you need it.
+
+**MySQL.**
+
+```sh
+mysqldump --single-transaction --no-tablespaces --result-file=chabi-$(date +%F).sql chabi
+mysql chabi < chabi-2026-11-23.sql
+```
 
 **Restore.** Stop Chabi, restore the database and the keys directory, start Chabi.
 Sessions created after the backup are gone, so those users sign in again. If you

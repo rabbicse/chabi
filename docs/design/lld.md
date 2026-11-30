@@ -583,11 +583,19 @@ between them.
 
 ### Database differences
 
-| | PostgreSQL | SQLite |
-|---|---|---|
-| Placeholders | `?` is changed to `$1`, `$2`, … | `?` |
-| Migration lock | `pg_advisory_xact_lock` | Write transactions start with `BEGIN IMMEDIATE` (`_txlock=immediate`) |
-| Connection settings | With `CHABI_DB_PGBOUNCER=true`, `default_query_exec_mode=exec` unless the DSN sets a mode | Foreign keys on, 5 s busy timeout, WAL mode. **Skipped if the DSN contains `_pragma=`** |
+| | PostgreSQL | MySQL | SQLite |
+|---|---|---|---|
+| Placeholders | `?` is changed to `$1`, `$2`, … | `?` | `?` |
+| Migration files | `migrations/` | `migrations_mysql/` | `migrations/` |
+| Migration lock | `pg_advisory_xact_lock` | `GET_LOCK` on one connection, with a name for each database | Write transactions start with `BEGIN IMMEDIATE` (`_txlock=immediate`) |
+| If a migration fails | Everything is rolled back | Finished schema changes stay. The next run starts that file again, so every statement in it must be safe to repeat | Everything is rolled back |
+| Failed sign-in count | `UPDATE … RETURNING` | `LAST_INSERT_ID(expr)`, read from the same update | `UPDATE … RETURNING` |
+| Text comparison | Exact | Exact, because every table uses `utf8mb4_0900_bin` | Exact |
+| Deadlocks | Returned as errors | The single statement, or the whole `SetRolePermissions` transaction, is tried up to 5 times, with short random waits | Only one writer at a time |
+| Connection settings | With `CHABI_DB_PGBOUNCER=true`, `default_query_exec_mode=exec` unless the DSN sets a mode | Always `clientFoundRows=true`, `interpolateParams=false`, `multiStatements=false` and `sql_mode='TRADITIONAL'` | Foreign keys on, 5 s busy timeout, WAL mode. **Skipped if the DSN contains `_pragma=`** |
+
+**MySQL must count matched rows, not changed rows** (`clientFoundRows`). Otherwise, an
+update that changes nothing would look as if its row did not exist.
 
 `sqlstore` detects duplicate and missing rows without importing a database driver.
 
@@ -702,11 +710,11 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | Test | What it covers |
 |---|---|
 | Unit and component | Packages, with the real service and memory store where possible |
-| `storetest` | The same storage rules for memory, SQLite, PostgreSQL, and PostgreSQL through PgBouncer |
+| `storetest` | The same storage rules for memory, SQLite, MySQL, PostgreSQL, and PostgreSQL through PgBouncer |
 | Fuzz | The JWT parser and stored password hash parser |
-| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL |
+| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL or MySQL |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |
 
-Running everything needs PostgreSQL, PgBouncer and other tools. The
+Running everything needs PostgreSQL, PgBouncer, MySQL and other tools. The
 [testing guide](../testing.md) explains each test and where it runs.

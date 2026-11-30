@@ -23,7 +23,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Social and external identity providers** (sign in with an upstream OAuth/OIDC provider).
 - **Memory-hard password hashing** (Argon2id) as an opt-in, via a build that accepts
   the dependency.
-- **MySQL** support in the SQL store.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can
   carry authority of their own.
 - **Token revocation endpoint** (RFC 7009) and RFC 7662-format introspection alongside

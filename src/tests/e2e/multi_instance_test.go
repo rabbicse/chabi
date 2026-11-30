@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -38,8 +39,8 @@ const sharedIssuer = "https://id.e2e.test"
 // TestInstancesShareState starts two servers on one PostgreSQL schema, one
 // signing-key directory and one issuer, and checks that they act as one. Its
 // own database failures have fixed text, so the DSN never reaches them. A
-// server's log can hold connection details, so startProcess withholds it when
-// the driver is postgres (see failureLog).
+// server's log can hold connection details, so startProcess withholds it (see
+// failureLog).
 func TestInstancesShareState(t *testing.T) {
 	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 
@@ -81,6 +82,48 @@ func TestInstancesShareState(t *testing.T) {
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
 	}
 	a := startProcess(t, env) // A migrates the schema and creates the keys first
+	b := startProcess(t, env)
+	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+}
+
+// TestInstancesShareStateMySQL is TestInstancesShareState on MySQL, with a
+// database of its own.
+func TestInstancesShareStateMySQL(t *testing.T) {
+	cfg, err := mysql.ParseDSN(serviceDSN(t, "CHABI_TEST_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal("CHABI_TEST_MYSQL_DSN is not a valid DSN")
+	}
+	admin, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal("cannot open the MySQL connection")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	name := "chabi_e2e_" + randomHex(t, 6) // lower-case hex and underscores only: safe in SQL
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
+		admin.Close()
+		t.Fatal("cannot create the test database")
+	}
+	// Registered before either server starts, so it runs after both have stopped.
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_, err := admin.ExecContext(cctx, "DROP DATABASE "+name)
+		admin.Close()
+		if err != nil {
+			t.Error("cannot drop the test database")
+		}
+	})
+
+	cfg.DBName = name
+	env := map[string]string{
+		"CHABI_DB_DRIVER": "mysql",
+		"CHABI_DB_DSN":    cfg.FormatDSN(),
+		"CHABI_KEYS_DIR":  t.TempDir(),
+		"CHABI_ISSUER":    sharedIssuer,
+		"CHABI_ADMIN_KEY": randomHex(t, 24),
+	}
+	a := startProcess(t, env) // A migrates the database and creates the keys first
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 }

@@ -60,7 +60,7 @@ not been published. These are the qualities the design supports:
 |---|---|---|
 | Security | Secure defaults, checks shared by every API, only hashes of passwords and tokens stored | No independent audit. [Legacy mode](../legacy-tutorial-api.md) is weaker |
 | Speed | Services check tokens locally, without calling Chabi | Each sign-in hashes a password, which uses a lot of CPU on purpose |
-| Scaling | With PostgreSQL, any instance can serve any request | Some state is [kept per process](lld.md#9-state-and-concurrency) |
+| Scaling | With PostgreSQL or MySQL, any instance can serve any request | Some state is [kept per process](lld.md#9-state-and-concurrency) |
 | Availability | Services can use cached keys while Chabi is down | Sign-in needs Chabi and its database. See [failures](system-design.md#7-what-happens-when-something-fails) |
 | Portability | One static binary, or a small container image | SQLite supports one instance only |
 | Maintainability | Core with no dependencies, one storage test suite for every store | – |
@@ -73,7 +73,7 @@ not been published. These are the qualities the design supports:
 | The core module may use only the Go standard library. `make check-deps` enforces this | Database drivers, GraphQL and gRPC are in separate modules. Passwords use PBKDF2, because the standard library does not include Argon2 |
 | No cgo | SQLite uses a pure-Go driver |
 | API only | Chabi serves no pages, sets no cookies and never redirects a browser |
-| One SQL schema for PostgreSQL and SQLite | Times are stored as Unix milliseconds, and lists as JSON text |
+| The same tables on PostgreSQL, MySQL and SQLite | Times are stored as Unix milliseconds, and lists as JSON text |
 | PgBouncer in transaction pooling mode must work | Nothing depends on the state of a database connection. Migrations use a transaction-level lock |
 
 ## 4. Architecture
@@ -224,7 +224,7 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 |---|---|---|
 | Rate limits are separate on each instance | Add a shared limit at the proxy | [Yes](../roadmap.md) |
 | No shared cache, such as Redis | Use local token checks. Scale the database | No |
-| Only PostgreSQL and SQLite can store data permanently | Use PostgreSQL for more than one instance | [MySQL](../roadmap.md) |
+| Only PostgreSQL, MySQL and SQLite can store data permanently | Use PostgreSQL or MySQL for more than one instance | No |
 | Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |

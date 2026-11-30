@@ -41,7 +41,7 @@ chabi/
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── memory/           in-memory adapter
-│   │   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer) and SQLite adapter + migrations
+│   │   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer), MySQL and SQLite adapter + migrations
 │   │   │   └── storetest/        conformance suite every implementation must pass
 │   │   ├── access/               who is calling: shared by every transport
 │   │   ├── httpapi/              REST delivery: routing, middleware, envelope, metrics
@@ -73,7 +73,7 @@ needs third-party code lives in a module of its own:
 | `github.com/rabbicse/chabi/src` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
 | `…/chabi/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
 | `…/chabi/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `chabipb` package is also what Go clients import. |
-| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
@@ -96,7 +96,7 @@ flowchart TD
     S --> ST[store.Store]
     S --> K[security.KeyRing<br/>sign / verify]
     S --> ML[mailer]
-    ST --> DB[(SQLite / PostgreSQL / memory)]
+    ST --> DB[(SQLite / PostgreSQL / MySQL / memory)]
     S -->|domain.Error| H
     H --> E[envelope: data or error, plus meta.request_id]
 ```

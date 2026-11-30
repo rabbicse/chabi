@@ -9,7 +9,7 @@ described in [SECURITY.md](SECURITY.md).
 ## Getting set up
 
 You need Go 1.26 or newer (the core module itself needs only 1.24) and, optionally,
-Docker for the PostgreSQL tests and Node.js for the OpenAPI lint.
+Docker for the PostgreSQL and MySQL tests and Node.js for the OpenAPI lint.
 
 ```sh
 git clone https://github.com/rabbicse/chabi && cd chabi
@@ -26,7 +26,7 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 | Command | Runs | Needs |
 |---|---|---|
 | `make test-unit` | Core packages and the Gin adapter | Go |
-| `make test-integration` | Memory store, `cmd/chabi` and the two-server test, with services required | Go, PostgreSQL and PgBouncer (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`) |
+| `make test-integration` | Memory store, `cmd/chabi` and the two-server test, with services required | Go, PostgreSQL, PgBouncer and MySQL (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN`) |
 | `make test-functional` | REST, GraphQL and gRPC | Go |
 | `make test-e2e` | Smoke packages and tests against real server processes | Go |
 | `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci` and `npx playwright install chromium` in `examples/fullstack/e2e`, the example running on `localhost:3000` |
@@ -57,7 +57,9 @@ explains how to run each level yourself.
   when the rule is removed — try it.
 - **Storage changes** go through `src/internal/store/storetest` so every backend must pass
   them, and come with a **new numbered migration**. Migrations that have shipped are
-  never edited. Keep the SQL portable between SQLite and PostgreSQL.
+  never edited. Keep the SQL in `migrations/` portable between SQLite and
+  PostgreSQL, and add the same change to `migrations_mysql/`, where every statement must be
+  safe to run again.
 - **API changes** are reflected in `src/api/openapi.yaml` (a test fails otherwise) and in
   `docs/`. Within `/api/v1`, changes are additive.
 - **Formatting and vet**: `gofmt`, `go vet`. Nothing else is required; please do not

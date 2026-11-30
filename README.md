@@ -77,7 +77,7 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 | **Local token checks** | Services check signed tokens with cached public keys and read the user's roles and permissions from them. |
 | **One core, three APIs** | REST, GraphQL and gRPC share the same rules, credentials and error codes. |
 | **Built for multiple tenants** | Each tenant has its own users, roles, applications and audit events. |
-| **Simple to run** | One static binary or a small container, with SQLite built in. Use PostgreSQL to run several instances. |
+| **Simple to run** | One static binary or a small container, with SQLite built in. Use PostgreSQL or MySQL to run several instances. |
 | **Small, auditable core** | The core uses only the Go standard library, and `make check` fails if it gains a dependency. |
 
 ### How it compares
@@ -136,7 +136,7 @@ are [planned](docs/roadmap.md), but not built yet.**
 **APIs and storage**
 - REST with an OpenAPI description
 - GraphQL (`POST /graphql`) and gRPC with published `.proto` files
-- In-memory, SQLite, or PostgreSQL (also through PgBouncer)
+- In-memory, SQLite, MySQL, or PostgreSQL (also through PgBouncer)
 - Built-in migrations
 
 </td>
@@ -173,7 +173,7 @@ flowchart TB
         apis --> core
     end
 
-    db[("PostgreSQL<br/>or SQLite")]:::part
+    db[("PostgreSQL, MySQL<br/>or SQLite")]:::part
     keys[("Signing keys")]:::part
 
     user --> app
@@ -199,7 +199,7 @@ Inside, Chabi is a **modular monolith**: one process with a clear job for each l
 | **APIs** | REST, GraphQL and gRPC, with no business rules |
 | **Access gate** | Identifying callers, enforcing tenant access and limiting credential requests. All three APIs share it |
 | **Identity service** | Every use case, policy and audit event |
-| **Storage** | One interface for the PostgreSQL, SQLite and in-memory stores, all checked by one shared test suite |
+| **Storage** | One interface for the PostgreSQL, MySQL, SQLite and in-memory stores, all checked by one shared test suite |
 
 **Design documents**
 
@@ -375,12 +375,12 @@ public issue.
 
 ## Deployment
 
-| | SQLite | PostgreSQL |
+| | SQLite | PostgreSQL or MySQL |
 |---|---|---|
 | **Use it for** | Development, internal tools and small installations | Several instances, or when you need redundancy |
 | **Instances** | Exactly one | One or more. They must share the database, signing keys and settings |
-| **Connection** | Built in | Direct, or through PgBouncer |
-| **Example** | [SQLite](deploy/docker-compose.sqlite.yml) | [PostgreSQL](docker-compose.yml) or [with PgBouncer](deploy/docker-compose.pgbouncer.yml) |
+| **Connection** | Built in | Direct. PostgreSQL also works through PgBouncer. MySQL must be 8.0.17 or later, not MariaDB |
+| **Example** | [SQLite](deploy/docker-compose.sqlite.yml) | [PostgreSQL](docker-compose.yml), [with PgBouncer](deploy/docker-compose.pgbouncer.yml) or [MySQL](deploy/docker-compose.mysql.yml) |
 
 The Compose files are starting points. Review their passwords, TLS settings and ports
 before using them in production.
@@ -416,7 +416,7 @@ Chabi uses environment variables. These are the main ones:
 |---|---|---|
 | `CHABI_ADMIN_KEY` | *(unset)* | Root management credential, at least 32 characters |
 | `CHABI_ISSUER` | `http://localhost:8080` | Public URL of Chabi; the issuer of every token |
-| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, or `memory` (development only) |
+| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, `mysql`, or `memory` (development only) |
 | `CHABI_DB_DSN` | `file:./data/chabi.db` | Database location |
 | `CHABI_DB_PGBOUNCER` | `false` | `true` when PostgreSQL is reached through PgBouncer |
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
@@ -475,9 +475,9 @@ are separate so that the core has no third-party dependencies:
 | Core: identity logic, REST, `jwt`, `guard` | `/src` | **none** |
 | GraphQL transport | `/src/transport/graphql` | a GraphQL engine |
 | gRPC transport and Go client (`chabipb`) | `/src/transport/grpc` | gRPC, Protocol Buffers |
-| Server binary | `/src/cmd/chabi` | PostgreSQL and SQLite drivers, the two transports |
+| Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, the two transports |
 | Gin adapter | `/src/adapters/gin` | Gin |
-| Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, a PostgreSQL driver |
+| Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, PostgreSQL and MySQL drivers |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), the [repository layout](docs/architecture.md#repository-layout)
 and the [testing guide](docs/testing.md).

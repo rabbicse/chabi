@@ -1,0 +1,47 @@
+# Chabi -> MySQL.
+#
+#   export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+#   docker compose -f deploy/docker-compose.mysql.yml up -d --build
+services:
+  chabi:
+    build: ../src
+    image: chabi:dev
+    ports:
+      - "8080:8080" # REST and GraphQL
+      - "9090:9090" # gRPC
+    environment:
+      CHABI_ADMIN_KEY: ${CHABI_ADMIN_KEY:?set CHABI_ADMIN_KEY, for example with openssl rand -hex 32}
+      CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
+      CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
+      CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
+      CHABI_DB_DRIVER: mysql
+      CHABI_DB_DSN: chabi:${MYSQL_PASSWORD:-chabi-dev-password}@tcp(mysql:3306)/chabi
+      CHABI_LOG_FORMAT: ${CHABI_LOG_FORMAT:-json}
+    volumes:
+      - chabi-keys:/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: chabi
+      MYSQL_USER: chabi
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-chabi-dev-password}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - chabi-mysql:/var/lib/mysql
+    healthcheck:
+      # Over TCP: the image's temporary first-run server only uses a socket.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h127.0.0.1 -uchabi chabi -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  # Signing keys. Losing this volume invalidates every issued access token.
+  chabi-keys:
+  chabi-mysql:

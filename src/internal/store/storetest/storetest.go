@@ -91,6 +91,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"TenantIsolation":      testIsolation,
 		"CascadeAndExpiry":     testCascade,
 		"HostileInputIsStored": testHostileInput,
+		"NoOpUpdates":          testNoOpUpdates,
+		"ExactTextMatching":    testExactText,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -202,6 +204,16 @@ func testUsers(t *testing.T, f fixture) {
 	if total != 1 {
 		t.Fatalf("status filter total=%d", total)
 	}
+	// Characters that are special in a LIKE pattern must still be found.
+	special := f.user(tn.ID, `a_b%c!d\e@example.com`)
+	for _, part := range []string{"a_b", "b%c", "c!d", `d\e`, `_b%c!d\`} {
+		_, total, err := f.st.ListUsers(ctx, tn.ID, store.UserFilter{Email: part}, store.Page{Limit: 10})
+		must(t, err)
+		if total != 1 {
+			t.Fatalf("filter %q found %d users, want 1", part, total)
+		}
+	}
+	must(t, f.st.DeleteUser(ctx, tn.ID, special.ID))
 	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
 	_, err = f.st.GetUser(ctx, tn.ID, u.ID)
 	wantErr(t, err, domain.ErrNotFound)
@@ -628,5 +640,63 @@ func testHostileInput(t *testing.T, f fixture) {
 	}
 	if _, total, _ := f.st.ListUsers(ctx, tn.ID, store.UserFilter{}, store.Page{Limit: 100}); total != 6 {
 		t.Fatalf("users table damaged: total=%d", total)
+	}
+}
+
+// testNoOpUpdates checks that writing the values a row already has succeeds.
+// Some databases report such an update as affecting no rows, which must not be
+// mistaken for a missing row.
+func testNoOpUpdates(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u, a := f.user(tn.ID, "ada@example.com"), f.app(tn.ID, "web")
+	s := f.session(u, a)
+	role := &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "editor", CreatedAt: ts(0), UpdatedAt: ts(0)}
+	must(t, f.st.CreateRole(ctx, role))
+	for range 2 {
+		must(t, f.st.UpdateTenant(ctx, tn))
+		must(t, f.st.UpdateApplication(ctx, a))
+		must(t, f.st.UpdateUser(ctx, u))
+		must(t, f.st.UpdateRole(ctx, role))
+		must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
+		must(t, f.st.LockUser(ctx, tn.ID, u.ID, ts(time.Hour)))
+		must(t, f.st.TouchSession(ctx, s.ID, ts(0), ts(time.Hour)))
+		must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
+	}
+	for range 2 {
+		must(t, f.st.RevokeSession(ctx, s.ID, ts(time.Minute)))
+	}
+}
+
+// testExactText checks that text is compared byte for byte. A database that
+// ignores case, accents or trailing spaces could find one user by another's
+// email address, or accept a value that is not the one stored.
+func testExactText(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	emails := []string{"jose@example.com", "Jose@example.com", "jos\u00e9@example.com", "jose\u0301@example.com", "jose@example.com "}
+	ids := map[string]string{}
+	for _, e := range emails {
+		ids[e] = f.user(tn.ID, e).ID
+	}
+	for _, e := range emails {
+		got, err := f.st.GetUserByEmail(ctx, tn.ID, e)
+		must(t, err)
+		if got.ID != ids[e] || got.Email != e {
+			t.Fatalf("looking up %q found %q", e, got.Email)
+		}
+	}
+
+	a := f.app(tn.ID, "web")
+	s := f.session(&domain.User{ID: ids[emails[0]], TenantID: tn.ID}, a)
+	must(t, f.st.CreateRefreshToken(ctx, &domain.RefreshToken{ID: security.NewID(), SessionID: s.ID, TokenHash: "AbC", CreatedAt: ts(0), ExpiresAt: ts(time.Hour)}))
+	for _, h := range []string{"abc", "ABC", "AbC ", "\u00c1bC"} {
+		_, _, err := f.st.ConsumeRefreshToken(ctx, h, ts(time.Minute))
+		wantErr(t, err, domain.ErrNotFound)
+	}
+	for _, id := range []string{a.ClientID + " ", "APP_" + a.ClientID[4:]} {
+		_, err := f.st.GetApplicationByClientID(ctx, id)
+		wantErr(t, err, domain.ErrNotFound)
+	}
+	for i, name := range []string{"orders:read", "Orders:read"} {
+		must(t, f.st.CreatePermission(ctx, &domain.Permission{ID: fmt.Sprintf("p%d", i), TenantID: tn.ID, Name: name, CreatedAt: ts(0)}))
 	}
 }

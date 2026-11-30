@@ -76,6 +76,14 @@ func TestValidation(t *testing.T) {
 			t.Errorf("%v: got error %v, want one mentioning %s", vars, err, want)
 		}
 	}
+	for _, driver := range []string{"postgres", "mysql"} {
+		if _, err := load(env(map[string]string{"CHABI_DB_DRIVER": driver})); err == nil || !strings.Contains(err.Error(), "CHABI_DB_DRIVER="+driver) {
+			t.Errorf("%s without a DSN: got error %v", driver, err)
+		}
+		if _, err := load(env(map[string]string{"CHABI_DB_DRIVER": driver, "CHABI_DB_DSN": "dsn"})); err != nil {
+			t.Errorf("%s with a DSN: %v", driver, err)
+		}
+	}
 	// Every problem is reported at once, not one per restart.
 	_, err := load(env(map[string]string{"CHABI_ADMIN_KEY": "short", "CHABI_RSA_BITS": "512"}))
 	if err == nil || strings.Count(err.Error(), "\n") < 1 {

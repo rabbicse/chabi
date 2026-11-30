@@ -23,8 +23,8 @@ name is not set, and Chabi logs a warning listing them. See
 
 | Variable | Default | Description |
 |---|---|---|
-| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres` or `memory`. |
-| `CHABI_DB_DSN` | `file:./data/chabi.db` | Required for `postgres`, e.g. `postgres://user:pass@host:5432/chabi?sslmode=verify-full`. |
+| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, `mysql` or `memory`. |
+| `CHABI_DB_DSN` | `file:./data/chabi.db` | Required for `postgres`, e.g. `postgres://user:pass@host:5432/chabi?sslmode=verify-full`, and for `mysql`, e.g. `user:pass@tcp(host:3306)/chabi?tls=true`. |
 | `CHABI_DB_MAX_OPEN_CONNS` | `20` | |
 | `CHABI_DB_MAX_IDLE_CONNS` | `5` | |
 | `CHABI_DB_CONN_MAX_LIFETIME` | `30m` | |
@@ -32,7 +32,9 @@ name is not set, and Chabi logs a warning listing them. See
 | `CHABI_AUTO_MIGRATE` | `true` | Apply pending migrations at startup. With `false`, run `chabi migrate` before starting a new version. |
 
 For SQLite, Chabi adds the pragmas it relies on (foreign keys, WAL, a busy timeout)
-unless the DSN already sets `_pragma`. `memory` keeps everything in process memory and
+unless the DSN already sets `_pragma`. For MySQL, it always sets `clientFoundRows=true`,
+`interpolateParams=false`, `multiStatements=false` and `sql_mode='TRADITIONAL'`, even if
+the DSN has other values. `memory` keeps everything in process memory and
 is for experiments and tests only.
 
 ## Signing keys

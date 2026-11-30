@@ -3,6 +3,7 @@ module github.com/rabbicse/chabi/src/cmd/chabi
 go 1.26.0
 
 require (
+	github.com/go-sql-driver/mysql v1.10.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbicse/chabi/src v0.0.0
 	github.com/rabbicse/chabi/src/transport/graphql v0.0.0
@@ -12,6 +13,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/graph-gophers/graphql-go v1.11.1 // indirect
