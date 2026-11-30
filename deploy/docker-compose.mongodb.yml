@@ -1,0 +1,63 @@
+# Chabi -> MongoDB, as a replica set with one member.
+#
+#   export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+#   docker compose -f deploy/docker-compose.mongodb.yml up -d --build
+#
+# One member is enough for transactions but cannot take over from itself. In
+# production, use at least three. See docs/deployment.md.
+services:
+  chabi:
+    build: ../src
+    image: chabi:dev
+    ports:
+      - "8080:8080" # REST and GraphQL
+      - "9090:9090" # gRPC
+    environment:
+      CHABI_ADMIN_KEY: ${CHABI_ADMIN_KEY:?set CHABI_ADMIN_KEY, for example with openssl rand -hex 32}
+      CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
+      CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
+      CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
+      CHABI_DB_DRIVER: mongodb
+      # The password is part of a URL, so use only letters and digits in it, or
+      # percent-encode it here.
+      CHABI_DB_DSN: mongodb://chabi:${MONGO_PASSWORD:-chabi-dev-password}@mongodb:27017/chabi?replicaSet=rs0
+      CHABI_LOG_FORMAT: ${CHABI_LOG_FORMAT:-json}
+    volumes:
+      - chabi-keys:/data
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-chabi-dev-root-password}
+      CHABI_MONGO_PASSWORD: ${MONGO_PASSWORD:-chabi-dev-password}
+    # A replica set with passwords needs a key that its members share. This one
+    # has a single member, so a new random key at each start is enough.
+    command:
+      - bash
+      - -c
+      - |
+        umask 077
+        head -c 512 /dev/urandom | base64 -w0 > /tmp/keyfile
+        chown mongodb:mongodb /tmp/keyfile
+        exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/keyfile --bind_ip_all
+    volumes:
+      - chabi-mongodb:/data/db
+      - ./mongodb/create-user.js:/docker-entrypoint-initdb.d/create-user.js:ro
+      - ./mongodb/healthcheck.js:/healthcheck.js:ro
+    healthcheck:
+      # On the first start, this also creates the replica set.
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--file", "/healthcheck.js"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  # Signing keys. Losing this volume invalidates every issued access token.
+  chabi-keys:
+  chabi-mongodb:

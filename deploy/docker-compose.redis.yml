@@ -5,6 +5,7 @@
 #   export CHABI_REDIS_SECRET="$(openssl rand -hex 32)"
 #   docker compose -f docker-compose.yml -f deploy/docker-compose.redis.yml up -d --build       # PostgreSQL
 #   docker compose -f deploy/docker-compose.mysql.yml -f deploy/docker-compose.redis.yml up -d --build
+#   docker compose -f deploy/docker-compose.mongodb.yml -f deploy/docker-compose.redis.yml up -d --build
 services:
   chabi:
     environment:

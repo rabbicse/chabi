@@ -96,7 +96,7 @@ func TestRedisWithEachDatabase(t *testing.T) {
 	for _, db := range []struct {
 		name string
 		env  func(*testing.T) map[string]string
-	}{{"postgres", postgresEnv}, {"mysql", mysqlEnv}} {
+	}{{"postgres", postgresEnv}, {"mysql", mysqlEnv}, {"mongodb", mongoEnv}} {
 		for _, mode := range []string{"cache-aside", "write-through"} {
 			t.Run(db.name+"/"+mode, func(t *testing.T) {
 				env := db.env(t)

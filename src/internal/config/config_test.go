@@ -84,6 +84,18 @@ func TestValidation(t *testing.T) {
 			t.Errorf("%s with a DSN: %v", driver, err)
 		}
 	}
+	for dsn, ok := range map[string]bool{
+		"mongodb://a,b/chabi?replicaSet=rs0": true, "mongodb+srv://u:hunter2@a/chabi": true,
+		"": false, "u:hunter2@tcp(a:3306)/chabi": false, "postgres://u:hunter2@a/chabi": false,
+	} {
+		_, err := load(env(map[string]string{"CHABI_DB_DRIVER": "mongodb", "CHABI_DB_DSN": dsn}))
+		if (err == nil) != ok {
+			t.Errorf("mongodb with DSN %q: got error %v", dsn, err)
+		}
+		if err != nil && (!strings.Contains(err.Error(), "CHABI_DB_DSN") || strings.Contains(err.Error(), "hunter2")) {
+			t.Errorf("mongodb with DSN %q: unhelpful or unsafe error %v", dsn, err)
+		}
+	}
 	redis := map[string]string{"CHABI_REDIS_URL": "rediss://:password-in-url@redis.example:6380/0", "CHABI_REDIS_SECRET": strings.Repeat("s", 32)}
 	for _, c := range []struct{ key, value, want string }{
 		{"CHABI_REDIS_URL", "http://redis.example", "CHABI_REDIS_URL"},

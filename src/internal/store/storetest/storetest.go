@@ -93,6 +93,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"HostileInputIsStored": testHostileInput,
 		"NoOpUpdates":          testNoOpUpdates,
 		"ExactTextMatching":    testExactText,
+		"RecreatedNames":       testRecreatedNames,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -664,6 +665,42 @@ func testNoOpUpdates(t *testing.T, f fixture) {
 	}
 	for range 2 {
 		must(t, f.st.RevokeSession(ctx, s.ID, ts(time.Minute)))
+	}
+}
+
+// testRecreatedNames checks that deleting a permission or role takes it away
+// for good. A new one with the same name must not be granted to whoever had
+// the old one.
+func testRecreatedNames(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u := f.user(tn.ID, "ada@example.com")
+	perm := func() *domain.Permission {
+		p := &domain.Permission{ID: security.NewID(), TenantID: tn.ID, Name: "orders:read", CreatedAt: ts(0)}
+		must(t, f.st.CreatePermission(ctx, p))
+		return p
+	}
+	role := func() *domain.Role {
+		r := &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "editor", CreatedAt: ts(0), UpdatedAt: ts(0)}
+		must(t, f.st.CreateRole(ctx, r))
+		return r
+	}
+	p, r := perm(), role()
+	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}))
+	must(t, f.st.AssignRole(ctx, tn.ID, u.ID, r.ID, ts(0)))
+
+	must(t, f.st.DeletePermission(ctx, tn.ID, p.ID))
+	p = perm()
+	if got, err := f.st.GetRole(ctx, tn.ID, r.ID); err != nil || len(got.Permissions) != 0 {
+		t.Fatalf("a recreated permission was granted to a role: %+v, %v", got, err)
+	}
+	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}))
+	must(t, f.st.DeleteRole(ctx, tn.ID, r.ID))
+	r = role()
+	if roles, err := f.st.ListUserRoles(ctx, tn.ID, u.ID); err != nil || len(roles) != 0 {
+		t.Fatalf("a recreated role was assigned to a user: %+v, %v", roles, err)
+	}
+	if got, err := f.st.GetRole(ctx, tn.ID, r.ID); err != nil || len(got.Permissions) != 0 {
+		t.Fatalf("a recreated role got the old role's permissions: %+v, %v", got, err)
 	}
 }
 

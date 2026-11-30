@@ -17,6 +17,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // serviceDSN returns the DSN in environment variable name. When it is unset the
@@ -134,6 +136,48 @@ func mysqlEnv(t *testing.T) map[string]string {
 	return map[string]string{
 		"CHABI_DB_DRIVER": "mysql",
 		"CHABI_DB_DSN":    cfg.FormatDSN(),
+		"CHABI_KEYS_DIR":  t.TempDir(),
+		"CHABI_ISSUER":    sharedIssuer,
+		"CHABI_ADMIN_KEY": randomHex(t, 24),
+	}
+}
+
+// TestInstancesShareStateMongoDB is TestInstancesShareState on MongoDB, with a
+// database of its own.
+func TestInstancesShareStateMongoDB(t *testing.T) {
+	env := mongoEnv(t)
+	a := startProcess(t, env) // A creates the indexes and the keys first
+	env["CHABI_AUTO_MIGRATE"] = "false"
+	b := startProcess(t, env) // B checks that the indexes exist
+	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+}
+
+// mongoEnv returns the settings of servers that share a new database.
+func mongoEnv(t *testing.T) map[string]string {
+	t.Helper()
+	dsn := serviceDSN(t, "CHABI_TEST_MONGODB_DSN")
+	base, query, _ := strings.Cut(dsn, "?")
+	slash := strings.LastIndexByte(base, '/')
+	if slash < len("mongodb://") {
+		t.Fatal("CHABI_TEST_MONGODB_DSN has no database name")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(dsn))
+	if err != nil {
+		t.Fatal("CHABI_TEST_MONGODB_DSN is not a valid connection string")
+	}
+	name := "chabi_e2e_" + randomHex(t, 6)
+	// Registered before either server starts, so it runs after both have stopped.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if client.Database(name).Drop(ctx) != nil {
+			t.Error("cannot drop the test database")
+		}
+		_ = client.Disconnect(ctx)
+	})
+	return map[string]string{
+		"CHABI_DB_DRIVER": "mongodb",
+		"CHABI_DB_DSN":    base[:slash+1] + name + "?" + query,
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),

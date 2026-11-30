@@ -207,8 +207,13 @@ func (c *Config) validate() []error {
 		if c.DBDSN == "" {
 			bad("CHABI_DB_DSN is required when CHABI_DB_DRIVER=%s", c.DBDriver)
 		}
+	case "mongodb":
+		// The DSN may contain a password, so never include it in a message.
+		if !strings.HasPrefix(c.DBDSN, "mongodb://") && !strings.HasPrefix(c.DBDSN, "mongodb+srv://") {
+			bad("CHABI_DB_DSN must start with mongodb:// or mongodb+srv:// when CHABI_DB_DRIVER=mongodb")
+		}
 	default:
-		bad("CHABI_DB_DRIVER must be one of memory, sqlite, postgres, mysql")
+		bad("CHABI_DB_DRIVER must be one of memory, sqlite, postgres, mysql, mongodb")
 	}
 	if c.RedisURL != "" {
 		// The URL may contain a password, so never include it or url.Parse's

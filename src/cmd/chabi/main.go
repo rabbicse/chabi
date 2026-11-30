@@ -1,8 +1,8 @@
 // Command chabi is the Chabi server.
 //
 // It lives in its own Go module so that the third-party code it links — the
-// database drivers, the Redis client and the GraphQL and gRPC transports — stays out of the
-// dependency-free core module.
+// database drivers, the Redis client and the GraphQL and gRPC transports —
+// stays out of the dependency-free core module.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 
 	rediscache "github.com/rabbicse/chabi/src/cache/redis"
 	"github.com/rabbicse/chabi/src/internal/server"
+	mongostore "github.com/rabbicse/chabi/src/store/mongodb"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
 
@@ -23,7 +24,8 @@ var version = "dev"
 
 func main() {
 	// REST is built in. GraphQL is mounted on the HTTP listener; gRPC runs
-	// its own listener when CHABI_GRPC_ADDR is set. Redis is used when
-	// CHABI_REDIS_URL is set.
-	os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr, graphqlapi.Extension(), grpcapi.Extension(), rediscache.Extension()))
+	// its own listener when CHABI_GRPC_ADDR is set. MongoDB is used when
+	// CHABI_DB_DRIVER is mongodb, and Redis when CHABI_REDIS_URL is set.
+	os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr,
+		graphqlapi.Extension(), grpcapi.Extension(), mongostore.Extension(), rediscache.Extension()))
 }

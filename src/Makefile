@@ -2,7 +2,7 @@
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . cache/redis transport/graphql transport/grpc cmd/chabi adapters/gin tests
+MODULES := . cache/redis store/mongodb transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
 .PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
@@ -23,22 +23,24 @@ test: ## Run all tests in every module
 UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/service/... ./internal/store/cached/... ./jwt/... ./guard/...
 
 # End-to-end tests that need a database server or Redis.
-SERVICE_E2E := ^Test(InstancesShareState(MySQL)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$
+SERVICE_E2E := ^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$
 
 test-unit: ## Unit tests: core packages, the Gin adapter and the SMTP protocol test (-race)
 	go test -count=1 -race $(UNIT_PKGS)
 	cd adapters/gin && go test -count=1 -race ./...
 
-test-integration: ## Memory store, Redis, cmd/chabi and the two-instance tests; needs PostgreSQL, PgBouncer, MySQL and Redis
+test-integration: ## Memory store, Redis, MongoDB, cmd/chabi and the two-instance tests; needs PostgreSQL, PgBouncer, MySQL, MongoDB and Redis
 	@missing=""; \
 	[ -n "$$CHABI_TEST_POSTGRES_DSN" ] || missing="$$missing CHABI_TEST_POSTGRES_DSN"; \
 	[ -n "$$CHABI_TEST_PGBOUNCER_DSN" ] || missing="$$missing CHABI_TEST_PGBOUNCER_DSN"; \
 	[ -n "$$CHABI_TEST_MYSQL_DSN" ] || missing="$$missing CHABI_TEST_MYSQL_DSN"; \
+	[ -n "$$CHABI_TEST_MONGODB_DSN" ] || missing="$$missing CHABI_TEST_MONGODB_DSN"; \
 	[ -n "$$CHABI_TEST_REDIS_URL" ] || missing="$$missing CHABI_TEST_REDIS_URL"; \
 	if [ -n "$$missing" ]; then echo "test-integration: set$$missing first (see docs/testing.md)" >&2; exit 2; fi; \
 	export CHABI_TEST_REQUIRE_SERVICES=1; \
 	go test -count=1 -race ./internal/store/memory/ && \
 	(cd cache/redis && go test -count=1 -race ./...) && \
+	(cd store/mongodb && go test -count=1 -race ./...) && \
 	(cd cmd/chabi && go test -count=1 -race ./...) && \
 	(cd tests && go test -count=1 -race -run '$(SERVICE_E2E)' ./e2e/)
 

@@ -1,0 +1,186 @@
+package mongostore
+
+import (
+	"time"
+	"unicode/utf8"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+)
+
+// These types have the same fields as the domain types, so Go can convert one
+// to the other. Adding a field to only one of them does not compile.
+
+type tenantDoc struct {
+	ID        string    `bson:"_id"`
+	Slug      string    `bson:"slug"`
+	Name      string    `bson:"name"`
+	Status    string    `bson:"status"`
+	CreatedAt time.Time `bson:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at"`
+}
+
+type applicationDoc struct {
+	ID               string    `bson:"_id"`
+	TenantID         string    `bson:"tenant_id"`
+	Name             string    `bson:"name"`
+	Type             string    `bson:"type"`
+	ClientID         string    `bson:"client_id"`
+	ClientSecretHash string    `bson:"client_secret_hash"`
+	RedirectURIs     []string  `bson:"redirect_uris"`
+	AllowedOrigins   []string  `bson:"allowed_origins"`
+	AccessTokenTTL   int64     `bson:"access_token_ttl"`
+	RefreshTokenTTL  int64     `bson:"refresh_token_ttl"`
+	Status           string    `bson:"status"`
+	CreatedAt        time.Time `bson:"created_at"`
+	UpdatedAt        time.Time `bson:"updated_at"`
+}
+
+// userDoc leaves out "roles", a list of {role_id, created_at}. Only AssignRole,
+// UnassignRole, DeleteRole and ListUserRoles use it.
+type userDoc struct {
+	ID            string     `bson:"_id"`
+	TenantID      string     `bson:"tenant_id"`
+	Email         string     `bson:"email"`
+	Name          string     `bson:"name"`
+	PasswordHash  string     `bson:"password_hash"`
+	Status        string     `bson:"status"`
+	EmailVerified bool       `bson:"email_verified"`
+	FailedLogins  int        `bson:"failed_logins"`
+	LockedUntil   *time.Time `bson:"locked_until"`
+	LastLoginAt   *time.Time `bson:"last_login_at"`
+	CreatedAt     time.Time  `bson:"created_at"`
+	UpdatedAt     time.Time  `bson:"updated_at"`
+}
+
+type permissionDoc struct {
+	ID          string    `bson:"_id"`
+	TenantID    string    `bson:"tenant_id"`
+	Name        string    `bson:"name"`
+	Description string    `bson:"description"`
+	CreatedAt   time.Time `bson:"created_at"`
+}
+
+// roleDoc stores the IDs of its permissions. Their names are looked up when the
+// role is read, so a deleted permission is gone from every role at once, and a
+// new one with the same name is not granted by mistake.
+type roleDoc struct {
+	ID            string    `bson:"_id"`
+	TenantID      string    `bson:"tenant_id"`
+	Name          string    `bson:"name"`
+	Description   string    `bson:"description"`
+	PermissionIDs []string  `bson:"permission_ids"`
+	CreatedAt     time.Time `bson:"created_at"`
+	UpdatedAt     time.Time `bson:"updated_at"`
+}
+
+type sessionDoc struct {
+	ID            string     `bson:"_id"`
+	TenantID      string     `bson:"tenant_id"`
+	UserID        string     `bson:"user_id"`
+	ApplicationID string     `bson:"application_id"`
+	IP            string     `bson:"ip"`
+	UserAgent     string     `bson:"user_agent"`
+	CreatedAt     time.Time  `bson:"created_at"`
+	LastUsedAt    time.Time  `bson:"last_used_at"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+	RevokedAt     *time.Time `bson:"revoked_at"`
+}
+
+type refreshTokenDoc struct {
+	ID        string     `bson:"_id"`
+	SessionID string     `bson:"session_id"`
+	TokenHash string     `bson:"token_hash"`
+	CreatedAt time.Time  `bson:"created_at"`
+	ExpiresAt time.Time  `bson:"expires_at"`
+	UsedAt    *time.Time `bson:"used_at"`
+}
+
+type verificationTokenDoc struct {
+	ID        string     `bson:"_id"`
+	TenantID  string     `bson:"tenant_id"`
+	UserID    string     `bson:"user_id"`
+	Purpose   string     `bson:"purpose"`
+	TokenHash string     `bson:"token_hash"`
+	CreatedAt time.Time  `bson:"created_at"`
+	ExpiresAt time.Time  `bson:"expires_at"`
+	UsedAt    *time.Time `bson:"used_at"`
+}
+
+type codeDoc struct {
+	ID            string     `bson:"_id"`
+	CodeHash      string     `bson:"code_hash"`
+	TenantID      string     `bson:"tenant_id"`
+	ApplicationID string     `bson:"application_id"`
+	UserID        string     `bson:"user_id"`
+	SessionID     string     `bson:"session_id"`
+	RedirectURI   string     `bson:"redirect_uri"`
+	CodeChallenge string     `bson:"code_challenge"`
+	Scope         string     `bson:"scope"`
+	Nonce         string     `bson:"nonce"`
+	CreatedAt     time.Time  `bson:"created_at"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+	UsedAt        *time.Time `bson:"used_at"`
+}
+
+// legacyCredentialDoc is keyed by user, so each user has at most one.
+type legacyCredentialDoc struct {
+	UserID    string    `bson:"_id"`
+	TenantID  string    `bson:"tenant_id"`
+	Username  string    `bson:"username"`
+	Salt      []byte    `bson:"salt"`
+	Verifier  []byte    `bson:"verifier"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+type auditEventDoc struct {
+	ID        string            `bson:"_id"`
+	TenantID  string            `bson:"tenant_id"`
+	Type      string            `bson:"type"`
+	ActorType string            `bson:"actor_type"`
+	ActorID   string            `bson:"actor_id"`
+	TargetID  string            `bson:"target_id"`
+	IP        string            `bson:"ip"`
+	UserAgent string            `bson:"user_agent"`
+	RequestID string            `bson:"request_id"`
+	Metadata  map[string]string `bson:"metadata"`
+	CreatedAt time.Time         `bson:"created_at"`
+}
+
+// encode turns v into BSON. Neither the driver nor the server refuses invalid
+// UTF-8, so it returns domain.ErrUnstorable for it, as the SQL databases do.
+func encode(v any) (bson.Raw, error) {
+	raw, err := bson.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if !validText(raw) {
+		return nil, domain.ErrUnstorable
+	}
+	return raw, nil
+}
+
+func validText(doc bson.Raw) bool {
+	elems, err := doc.Elements()
+	if err != nil {
+		return false
+	}
+	for _, e := range elems {
+		if !utf8.ValidString(e.Key()) {
+			return false
+		}
+		v := e.Value()
+		switch v.Type {
+		case bson.TypeString:
+			if !utf8.ValidString(v.StringValue()) {
+				return false
+			}
+		case bson.TypeEmbeddedDocument, bson.TypeArray:
+			if !validText(bson.Raw(v.Value)) {
+				return false
+			}
+		}
+	}
+	return true
+}

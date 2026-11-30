@@ -67,12 +67,24 @@ type Deps struct {
 	Version string
 }
 
-// Extension links one more transport or shared cache into a Chabi binary. The
-// core module speaks REST with the standard library alone. Anything that needs
-// third-party code (GraphQL, gRPC, Redis) lives in a module of its own and is
-// handed to Main by the binary that wants it.
+// Database is a store that an Extension provides.
+type Database interface {
+	store.Store
+	// Migrate prepares the database, or updates it, and returns the names of
+	// what it added. It must be safe to run from several instances at once.
+	Migrate(ctx context.Context) ([]string, error)
+	// CheckSchema fails if the database still needs Migrate. Chabi calls it
+	// when it starts with CHABI_AUTO_MIGRATE=false.
+	CheckSchema(ctx context.Context) error
+}
+
+// Extension links one more transport, database or shared cache into a Chabi
+// binary. The core module speaks REST with the standard library alone. Anything
+// that needs third-party code (GraphQL, gRPC, MongoDB, Redis) lives in a module
+// of its own and is handed to Main by the binary that wants it.
 type Extension struct {
-	// Name appears in logs ("graphql", "grpc").
+	// Name appears in logs ("graphql", "grpc"). An extension with a Database
+	// is used when CHABI_DB_DRIVER is its name.
 	Name string
 	// HTTP returns handlers to mount on the HTTP listener, keyed by ServeMux
 	// pattern ("POST /graphql"). They run behind the REST API's middleware.
@@ -82,6 +94,9 @@ type Extension struct {
 	// then shuts down gracefully. It returns nil at once when the extension
 	// is switched off by configuration.
 	Serve func(ctx context.Context, d Deps) error
+	// Database connects to the database at CHABI_DB_DSN. Its errors must not
+	// include the DSN, which may contain a password.
+	Database func(ctx context.Context, cfg *config.Config) (Database, error)
 	// Cache opens the shared server at CHABI_REDIS_URL. It must not need the
 	// server to be running. Its errors must not include the URL, which may
 	// contain a password.
@@ -137,7 +152,7 @@ func Main(args []string, version string, stdout, stderr io.Writer, exts ...Exten
 		log.Info("signing key generated; restart Chabi to start signing with it", "kid", kid, "dir", cfg.KeysDir, "encrypted", cfg.KeysEncryptionKey != "")
 		return 0
 	case "migrate":
-		st, err := openStore(ctx, cfg, log, true)
+		st, err := openStore(ctx, cfg, log, true, exts)
 		if err != nil {
 			log.Error("migration failed", "error", err)
 			return 1
@@ -213,12 +228,15 @@ func MySQLDSN(dsn string) string {
 	return dsn + sep + "clientFoundRows=true&interpolateParams=false&multiStatements=false&sql_mode=%27TRADITIONAL%27"
 }
 
-func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceMigrate bool) (store.Store, error) {
+func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceMigrate bool, exts []Extension) (store.Store, error) {
 	if cfg.DBDriver == "memory" {
 		log.Warn("using the in-memory store: all data is lost on exit; not for production")
 		return memory.New(), nil
 	}
-	drv := sqlDrivers[cfg.DBDriver]
+	drv, ok := sqlDrivers[cfg.DBDriver]
+	if !ok {
+		return openExtensionStore(ctx, cfg, log, forceMigrate, exts)
+	}
 	dsn := cfg.DBDSN
 	if cfg.DBDriver == "sqlite" {
 		if path, ok := strings.CutPrefix(strings.SplitN(dsn, "?", 2)[0], "file:"); ok && !strings.Contains(dsn, "memory") {
@@ -245,7 +263,7 @@ func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceM
 	if cfg.DBDriver == "sqlite" && strings.Contains(dsn, "memory") {
 		db.SetMaxOpenConns(1) // each SQLite in-memory connection is its own database
 	}
-	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		db.Close()
@@ -257,16 +275,57 @@ func openStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceM
 		return nil, err
 	}
 	if cfg.AutoMigrate || forceMigrate {
-		applied, err := st.Migrate(ctx)
-		if err != nil {
+		if err := migrate(ctx, st, log); err != nil {
 			db.Close()
 			return nil, err
 		}
-		if len(applied) > 0 {
-			log.Info("database migrations applied", "versions", applied)
-		} else {
-			log.Info("database schema is up to date")
+	}
+	return st, nil
+}
+
+// connectTimeout limits how long startup waits for the database to answer.
+const connectTimeout = 10 * time.Second
+
+func migrate(ctx context.Context, st interface {
+	Migrate(context.Context) ([]string, error)
+}, log *slog.Logger) error {
+	applied, err := st.Migrate(ctx)
+	if err != nil {
+		return err
+	}
+	if len(applied) > 0 {
+		log.Info("database migrations applied", "versions", applied)
+	} else {
+		log.Info("database schema is up to date")
+	}
+	return nil
+}
+
+// openExtensionStore opens a database that an extension provides.
+func openExtensionStore(ctx context.Context, cfg *config.Config, log *slog.Logger, forceMigrate bool, exts []Extension) (store.Store, error) {
+	var open func(context.Context, *config.Config) (Database, error)
+	for _, ext := range exts {
+		if ext.Database != nil && ext.Name == cfg.DBDriver {
+			open = ext.Database
 		}
+	}
+	if open == nil {
+		return nil, fmt.Errorf("CHABI_DB_DRIVER=%s, but this binary was built without support for it", cfg.DBDriver)
+	}
+	openCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	st, err := open(openCtx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.AutoMigrate || forceMigrate {
+		err = migrate(ctx, st, log)
+	} else {
+		err = st.CheckSchema(ctx)
+	}
+	if err != nil {
+		st.Close()
+		return nil, err
 	}
 	return st, nil
 }
@@ -277,7 +336,7 @@ func keyDir(cfg *config.Config) security.KeyDir {
 
 // Run starts the server and blocks until ctx is cancelled, then shuts down gracefully.
 func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logger, exts ...Extension) error {
-	st, err := openStore(ctx, cfg, log, false)
+	st, err := openStore(ctx, cfg, log, false, exts)
 	if err != nil {
 		return err
 	}
