@@ -306,7 +306,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 	if err != nil {
 		return nil, err
 	}
-	access, err := s.keys.Signer().Sign(jwt.Claims{
+	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TenantID: u.TenantID, ClientID: app.ClientID,
@@ -550,7 +550,7 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 // application itself. It carries no user, roles or refresh token.
 func (s *Service) ClientCredentials(ctx context.Context, app *domain.Application, m Meta) (*Tokens, error) {
 	now := s.now()
-	access, err := s.keys.Signer().Sign(jwt.Claims{
+	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: app.ClientID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,

@@ -22,7 +22,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | Design decision | The attack it removes |
 |---|---|
 | **No pages, no cookies, no redirects.** Chabi is a JSON API; the browser never talks to it with ambient credentials. | CSRF against the identity server, session fixation, clickjacking of a login page, open redirects through it, XSS in a hosted login page. There is no login page to attack. |
-| **RS256 only, verified before parsing, `alg` fixed by the verifier.** | `alg: none` and RS/HS algorithm-confusion forgeries; parser bugs reachable with unsigned input. |
+| **RS256, RS384 and RS512 only, verified before parsing, each key ID tied to one `alg`.** | `alg: none` and RS/HS algorithm-confusion forgeries; parser bugs reachable with unsigned input. |
 | **Asymmetric signing; services hold only public keys.** | A compromised API cannot mint tokens; there is no shared HMAC secret to leak. |
 | **Audience and `token_use` enforced**, and `guard` refuses to start without an audience. | Using a token issued to one app against another, and using an ID token as an access token. |
 | **Refresh tokens rotate and reuse revokes the session.** | A stolen refresh token works at most once, and its use is detected and audited. |
@@ -51,6 +51,15 @@ What Chabi does **not** give you yet, so you can plan around it:
   registration privacy) and signing-key encryption are off by default so a first run
   needs no mail server or extra secret. The [hardening checklist](#hardening-checklist)
   lists them.
+- **One RSA key serves three algorithms.** [RFC 8725](https://www.rfc-editor.org/rfc/rfc8725#section-3.1)
+  says each key must be used with exactly one algorithm. Chabi enforces that for each
+  key ID, but the key IDs for RS256, RS384 and RS512 share one RSA key. The signature
+  covers the name of its hash, so a signature made for one does not verify as another
+  (this is tested). Sharing the key means changing the algorithm needs no new key files.
+- **Choosing another ID token algorithm departs from OpenID Connect**, which requires
+  RS256. With `CHABI_ID_TOKEN_ALG` set to RS384 or RS512, clients that accept only
+  RS256 cannot sign users in. Likewise, with access tokens on RS512 Chabi does not
+  claim to follow the JWT access token profile (RFC 9068).
 - **No independent audit yet.**
 
 ## What is stored, and how
@@ -98,8 +107,11 @@ so a memory-hard KDF can be added later without a forced password reset.
 
 ## Tokens
 
-- **RS256 only.** The verifier rejects every other `alg`, including `none` and HMAC,
-  before looking at a key — the algorithm-confusion attack has nothing to grab.
+- **RS256, RS384 and RS512 only.** The verifier rejects every other `alg`, including
+  `none` and HMAC, before looking at a key — the algorithm-confusion attack has nothing
+  to grab. `guard.Config.Algorithms` and `jwt.Validation.Algorithms` can narrow the list.
+- **Each key ID means one algorithm.** The JWKS lists every key once per algorithm,
+  under a different `kid`, and the verifier refuses a `kid` used with any other `alg`.
 - **Signature first.** Claims are parsed only after the signature verifies.
 - **Strict parsing.** Exactly three segments, strict unpadded base64url, a 16 KiB size
   cap. The parser is fuzzed.

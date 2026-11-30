@@ -57,7 +57,7 @@ function isJwksFetchFailure(err: unknown): boolean {
   );
 }
 
-export function createAuth(config: Pick<Config, "chabiUrl" | "issuer" | "clientId">): Auth {
+export function createAuth(config: Pick<Config, "chabiUrl" | "issuer" | "accessTokenAlg" | "clientId">): Auth {
   // Fetched on first use and cached. When a token names a key ID (`kid`) that
   // is not in the cache, the set is fetched again (at most once per
   // `cooldownDuration`), so key rotation in Chabi needs no restart here.
@@ -76,7 +76,7 @@ export function createAuth(config: Pick<Config, "chabiUrl" | "issuer" | "clientI
     try {
       // The first five checks from examples/README.md happen in this call:
       const { payload } = await jwtVerify(token, jwks, {
-        algorithms: ["RS256"], // 1. the algorithm is pinned, not taken from the token
+        algorithms: [config.accessTokenAlg], // 1. the algorithm is pinned, not taken from the token
         //                        2. the signature is verified with the JWKS key matching `kid`
         issuer: config.issuer, // 4. iss
         audience: config.clientId, // 5. aud: tokens issued to other applications are refused

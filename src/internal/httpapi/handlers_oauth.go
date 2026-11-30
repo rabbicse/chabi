@@ -72,8 +72,8 @@ func (a *API) userinfo(w http.ResponseWriter, r *http.Request) error {
 }
 
 // oidcDiscovery is the OpenID Provider configuration document. It lists only
-// what Chabi implements: the authorization code flow, RS256 ID tokens, and
-// the openid, email and profile scopes.
+// what Chabi implements: the authorization code flow, ID tokens signed with
+// the configured algorithm, and the openid, email and profile scopes.
 func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 	iss := a.svc.Issuer()
 	w.Header().Set("Cache-Control", "public, max-age=300")
@@ -88,7 +88,7 @@ func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 		"response_modes_supported":                       []string{"query"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token", "client_credentials"},
 		"subject_types_supported":                        []string{"public"},
-		"id_token_signing_alg_values_supported":          []string{"RS256"},
+		"id_token_signing_alg_values_supported":          []string{string(a.svc.IDTokenAlg())},
 		"scopes_supported":                               []string{"openid", "email", "profile"},
 		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified", "name"},
 		"code_challenge_methods_supported":               []string{"S256"},

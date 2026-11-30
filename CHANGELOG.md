@@ -55,6 +55,21 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **Breaking: access tokens are signed with RS512 by default.** They were always RS256.
+  `CHABI_ACCESS_TOKEN_ALG` chooses RS256, RS384 or RS512. Services that accept only
+  RS256, including Go services on the 0.2.0 `guard` or `jwt` package, refuse the new
+  tokens. Set it to `RS256` before upgrading, then follow "Changing the signing
+  algorithm" in `docs/deployment.md`. ID tokens stay on RS256, which OpenID Connect
+  requires; `CHABI_ID_TOKEN_ALG` changes them, and the discovery document lists the
+  algorithm in use. The JWKS now lists each key once per algorithm: RS256 keeps the
+  key's plain ID, so existing tokens keep working, and the others add `-rs384` or
+  `-rs512`. A key ID is refused with any algorithm but its own. The example
+  applications accept only `CHABI_ACCESS_TOKEN_ALG` (RS512 by default).
+- **Breaking (Go API):** `jwt.KeyFunc` also receives the token's algorithm. A
+  `jwt.Signer` with no `Algorithm`, and `jwt.PublicJWK`, use RS512. New:
+  `jwt.Algorithm`, `jwt.Signer.Algorithm`, `jwt.Validation.Algorithms` and
+  `guard.Config.Algorithms`. By default `guard` accepts all three algorithms, each only
+  with a key published for it.
 - **Breaking: Keyora is now CHABI (চাবি)**, Bangla for "key". Everything that carried
   the name was renamed: the binary and CLI (`chabi`), the container image
   (`ghcr.io/rabbicse/chabi`), the repository and Go module

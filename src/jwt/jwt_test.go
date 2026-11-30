@@ -20,7 +20,9 @@ var (
 	now         = time.Unix(1_900_000_000, 0)
 )
 
-func keys(kid string) (*rsa.PublicKey, bool) {
+// keys resolves k1 for every supported algorithm, so these tests exercise
+// Verify's own checks; alg_test.go covers keys bound to one algorithm.
+func keys(kid string, _ Algorithm) (*rsa.PublicKey, bool) {
 	if kid == "k1" {
 		return &testKey.PublicKey, true
 	}
@@ -108,7 +110,10 @@ func TestVerifyRejects(t *testing.T) {
 		{"alg none", forge(map[string]any{"alg": "none", "kid": "k1"}, valid(), func(string) []byte { return []byte("x") }), check(), ErrAlgorithm},
 		{"alg none empty signature", strings.TrimRight(forge(map[string]any{"alg": "none", "kid": "k1"}, valid(), func(string) []byte { return nil }), "."), check(), ErrMalformed},
 		{"alg HS256 confusion", hs256, check(), ErrAlgorithm},
-		{"alg RS512", forge(map[string]any{"alg": "RS512", "kid": "k1"}, valid(), rs256(testKey)), check(), ErrAlgorithm},
+		{"alg PS512", forge(map[string]any{"alg": "PS512", "kid": "k1"}, valid(), rs256(testKey)), check(), ErrAlgorithm},
+		{"alg ES256", forge(map[string]any{"alg": "ES256", "kid": "k1"}, valid(), rs256(testKey)), check(), ErrAlgorithm},
+		{"alg missing", forge(map[string]any{"kid": "k1"}, valid(), rs256(testKey)), check(), ErrAlgorithm},
+		{"alg RS512 over an RS256 signature", forge(map[string]any{"alg": "RS512", "kid": "k1"}, valid(), rs256(testKey)), check(), ErrSignature},
 		{"alg lowercase", forge(map[string]any{"alg": "rs256", "kid": "k1"}, valid(), rs256(testKey)), check(), ErrAlgorithm},
 		{"signed by another key", forge(map[string]any{"alg": "RS256", "kid": "k1"}, valid(), rs256(otherKey)), check(), ErrSignature},
 		{"unknown kid", forge(map[string]any{"alg": "RS256", "kid": "k2"}, valid(), rs256(testKey)), check(), ErrUnknownKey},
@@ -194,7 +199,7 @@ func TestJWKS(t *testing.T) {
 		}
 	}
 	enc := JWK{Kty: "RSA", Use: "enc", Kid: "e1", N: set.Keys[0].N, E: set.Keys[0].E}
-	if _, ok := (JWKS{Keys: []JWK{enc}}).KeyFunc()("e1"); ok {
+	if _, ok := (JWKS{Keys: []JWK{enc}}).KeyFunc()("e1", DefaultAlgorithm); ok {
 		t.Fatal("encryption key offered for signature verification")
 	}
 }

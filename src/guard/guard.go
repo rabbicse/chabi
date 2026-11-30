@@ -42,6 +42,11 @@ type Config struct {
 	CacheTTL time.Duration
 	// Leeway tolerates clock skew between this service and Chabi.
 	Leeway time.Duration
+	// Algorithms limits which signing algorithms are accepted. Empty accepts
+	// RS256, RS384 and RS512, each only with a key Chabi publishes for it, so
+	// CHABI_ACCESS_TOKEN_ALG can change without changing this service. To pin
+	// one, list it: []jwt.Algorithm{jwt.RS512}.
+	Algorithms []jwt.Algorithm
 }
 
 // minRefetch bounds how often an unknown key ID may trigger a JWKS fetch, so
@@ -60,6 +65,11 @@ type Guard struct {
 func New(cfg Config) (*Guard, error) {
 	if cfg.Issuer == "" || cfg.Audience == "" {
 		return nil, errors.New("guard: Issuer and Audience are required")
+	}
+	for _, alg := range cfg.Algorithms {
+		if !alg.Supported() {
+			return nil, fmt.Errorf("guard: Algorithms lists unsupported algorithm %q", alg)
+		}
 	}
 	cfg.Issuer = strings.TrimRight(cfg.Issuer, "/")
 	if cfg.JWKSURL == "" {
@@ -94,14 +104,15 @@ func (g *Guard) fetch(ctx context.Context) (jwt.KeyFunc, error) {
 	return set.KeyFunc(), nil
 }
 
-// key resolves a key ID, refreshing the cached set when it is stale or when
-// the ID is unknown (which is what a key rotation looks like).
-func (g *Guard) key(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
+// key resolves a key ID for one algorithm, refreshing the cached set when it
+// is stale or when the pair is unknown (which is what a key rotation or an
+// algorithm change looks like).
+func (g *Guard) key(ctx context.Context, kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	age := g.now().Sub(g.fetched)
 	if g.keys != nil && age < g.cfg.CacheTTL {
-		if k, ok := g.keys(kid); ok || age < minRefetch {
+		if k, ok := g.keys(kid, alg); ok || age < minRefetch {
 			return k, ok
 		}
 	}
@@ -115,13 +126,14 @@ func (g *Guard) key(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
 		// On a failed refresh keep serving the last known keys: an outage
 		// of Chabi should not take every dependent service down with it.
 	}
-	return g.keys(kid)
+	return g.keys(kid, alg)
 }
 
 // Verify checks the signature, expiry, issuer and audience of an access token.
 func (g *Guard) Verify(ctx context.Context, token string) (*jwt.Claims, error) {
-	c, err := jwt.Verify(token, func(kid string) (*rsa.PublicKey, bool) { return g.key(ctx, kid) },
-		jwt.Validation{Issuer: g.cfg.Issuer, Audience: g.cfg.Audience, Now: g.now, Leeway: g.cfg.Leeway})
+	c, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) { return g.key(ctx, kid, alg) },
+		jwt.Validation{Issuer: g.cfg.Issuer, Audience: g.cfg.Audience, Now: g.now, Leeway: g.cfg.Leeway,
+			Algorithms: g.cfg.Algorithms})
 	if err != nil {
 		return nil, err
 	}

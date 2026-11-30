@@ -8,6 +8,8 @@ import jwt
 
 CHABI_URL = os.environ.get("CHABI_URL", "http://localhost:8080").rstrip("/")
 ISSUER = os.environ.get("CHABI_ISSUER") or CHABI_URL
+# The only signing algorithm accepted. Must equal Chabi's CHABI_ACCESS_TOKEN_ALG.
+ACCESS_TOKEN_ALG = os.environ.get("CHABI_ACCESS_TOKEN_ALG") or "RS512"
 CLIENT_ID = os.environ.get("CHABI_CLIENT_ID", "")
 CLIENT_SECRET = os.environ.get("CHABI_CLIENT_SECRET", "")
 
@@ -15,6 +17,9 @@ log = logging.getLogger("chabi")
 
 if not CLIENT_ID or not CLIENT_SECRET:
     sys.exit("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh)")
+# Only these three, so a typo can never enable "none" or an HMAC algorithm.
+if ACCESS_TOKEN_ALG not in ("RS256", "RS384", "RS512"):
+    sys.exit("CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512")
 
 
 class ChabiUnavailable(Exception):
@@ -73,14 +78,14 @@ def verify_token(token: str) -> dict:
     """Verify an access token and return its claims.
 
     All six checks from examples/README.md happen here:
-    algorithm pinned to RS256, signature, exp, iss, aud and token_use.
+    algorithm pinned to ACCESS_TOKEN_ALG, signature, exp, iss, aud and token_use.
     """
     try:
         key = _jwks.get_signing_key_from_jwt(token)  # picks the key by the token's `kid`
         claims = jwt.decode(
             token,
             key.key,
-            algorithms=["RS256"],  # never trust the algorithm named in the token
+            algorithms=[ACCESS_TOKEN_ALG],  # never trust the algorithm named in the token
             issuer=ISSUER,
             audience=CLIENT_ID,  # refuse tokens issued to other applications
             options={"require": ["exp", "iss", "aud"]},

@@ -231,6 +231,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Start Chabi
+        # ID tokens use the access token algorithm here, so that only an
+        # example's token_use check can refuse one. With the default (RS256)
+        # its algorithm check would, and verify.py would prove nothing.
+        env:
+          CHABI_ID_TOKEN_ALG: RS512
         run: |
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &

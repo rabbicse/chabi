@@ -25,7 +25,7 @@ import (
 // MinRSABits is the smallest signing key Chabi will load or generate.
 const MinRSABits = 2048
 
-// Key is one RSA signing key. Its ID is published as the JWT "kid".
+// Key is one RSA signing key. Its ID is the base of the JWT "kid"; see publishedKeyID.
 type Key struct {
 	ID      string
 	Private *rsa.PrivateKey
@@ -34,21 +34,49 @@ type Key struct {
 // KeyRing holds every loaded signing key. The key with the lexicographically
 // greatest ID signs new tokens; all keys stay published in the JWKS so tokens
 // signed before a rotation keep verifying until they expire.
+//
+// Every key is published once per supported algorithm, each time under its own
+// key ID. A key ID therefore always means one algorithm, and the published set
+// does not depend on which algorithms are configured: changing one needs no
+// new key, earlier tokens keep verifying, and instances that are configured
+// differently during a rollout accept each other's tokens.
 type KeyRing struct {
-	keys   map[string]*Key
-	active *Key
+	keys      map[string]*Key
+	published map[string]publishedKey // by published key ID
+	active    *Key
+}
+
+type publishedKey struct {
+	key *Key
+	alg jwt.Algorithm
+}
+
+// publishedKeyID is the "kid" of a key when used with alg. RS256 keeps the
+// plain ID, which is what tokens carried before the algorithm was configurable.
+func publishedKeyID(id string, alg jwt.Algorithm) string {
+	if alg == jwt.RS256 {
+		return id
+	}
+	return id + "-" + strings.ToLower(string(alg))
 }
 
 func NewKeyRing(keys ...*Key) (*KeyRing, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("security: no signing keys")
 	}
-	r := &KeyRing{keys: make(map[string]*Key, len(keys))}
+	r := &KeyRing{keys: make(map[string]*Key, len(keys)), published: map[string]publishedKey{}}
 	for _, k := range keys {
 		if k.Private.N.BitLen() < MinRSABits {
 			return nil, fmt.Errorf("security: key %q is shorter than %d bits", k.ID, MinRSABits)
 		}
 		r.keys[k.ID] = k
+		for _, alg := range jwt.Algorithms() {
+			kid := publishedKeyID(k.ID, alg)
+			if _, taken := r.published[kid]; taken {
+				return nil, fmt.Errorf("security: key ID %q is ambiguous; rename one of the key files that produce it", kid)
+			}
+			r.published[kid] = publishedKey{key: k, alg: alg}
+		}
 		if r.active == nil || k.ID > r.active.ID {
 			r.active = k
 		}
@@ -56,33 +84,40 @@ func NewKeyRing(keys ...*Key) (*KeyRing, error) {
 	return r, nil
 }
 
-// Signer returns a signer for the active key.
-func (r *KeyRing) Signer() jwt.Signer {
-	return jwt.Signer{Key: r.active.Private, KeyID: r.active.ID}
+// Signer returns a signer for the active key and the given algorithm.
+func (r *KeyRing) Signer(alg jwt.Algorithm) jwt.Signer {
+	return jwt.Signer{Key: r.active.Private, KeyID: publishedKeyID(r.active.ID, alg), Algorithm: alg}
 }
 
-// ActiveKeyID returns the ID of the key used for new tokens.
+// ActiveKeyID returns the ID of the key used for new tokens, without the
+// algorithm suffix a token's "kid" may carry.
 func (r *KeyRing) ActiveKeyID() string { return r.active.ID }
 
-// PublicKey resolves a key ID; it satisfies jwt.KeyFunc.
-func (r *KeyRing) PublicKey(kid string) (*rsa.PublicKey, bool) {
-	k, ok := r.keys[kid]
-	if !ok {
+// PublicKey resolves a published key ID for the one algorithm it is bound to;
+// it satisfies jwt.KeyFunc.
+func (r *KeyRing) PublicKey(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
+	p, ok := r.published[kid]
+	if !ok || p.alg != alg {
 		return nil, false
 	}
-	return &k.Private.PublicKey, true
+	return &p.key.Private.PublicKey, true
 }
 
-// JWKS returns the public half of every key, in stable order.
+// JWKS returns the public half of every key for every supported algorithm, in
+// stable order.
 func (r *KeyRing) JWKS() jwt.JWKS {
 	ids := make([]string, 0, len(r.keys))
 	for id := range r.keys {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	set := jwt.JWKS{Keys: make([]jwt.JWK, 0, len(ids))}
+	set := jwt.JWKS{Keys: make([]jwt.JWK, 0, len(r.published))}
 	for _, id := range ids {
-		set.Keys = append(set.Keys, jwt.PublicJWK(id, &r.keys[id].Private.PublicKey))
+		for _, alg := range jwt.Algorithms() {
+			jwk := jwt.PublicJWK(publishedKeyID(id, alg), &r.keys[id].Private.PublicKey)
+			jwk.Alg = string(alg)
+			set.Keys = append(set.Keys, jwk)
+		}
 	}
 	return set
 }

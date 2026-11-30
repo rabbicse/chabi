@@ -56,6 +56,7 @@ cat > "$OUT" <<ENV
 # Written by examples/setup.sh. Contains secrets: do not commit.
 CHABI_URL=$CHABI_URL
 CHABI_ISSUER=${CHABI_ISSUER:-$CHABI_URL}
+CHABI_ACCESS_TOKEN_ALG=${CHABI_ACCESS_TOKEN_ALG:-RS512}
 CHABI_CLIENT_ID=$CLIENT_ID
 CHABI_CLIENT_SECRET=$CLIENT_SECRET
 # Public application used by examples/golang/pkce.

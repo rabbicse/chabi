@@ -58,7 +58,7 @@ It implements three open standards and nothing proprietary:
 | Standard | What Chabi uses it for |
 |---|---|
 | [OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749) | Authorization code flow with PKCE, refresh tokens, client credentials |
-| [JSON Web Token (JWT)](https://datatracker.ietf.org/doc/html/rfc7519) | RS256-signed access tokens any service can verify offline |
+| [JSON Web Token (JWT)](https://datatracker.ietf.org/doc/html/rfc7519) | Signed access tokens (RS512 by default) any service can verify offline |
 | [OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html) | ID tokens, userinfo and discovery on top of the OAuth flow |
 
 > **Status: early (pre-release).** Everything described here is implemented and
@@ -138,13 +138,13 @@ explains every call, and adds roles, permissions, refresh and sign-out.
 - **One core, three APIs.** REST, GraphQL and gRPC are thin layers over one identity
   core. They accept the same credentials and return the same error codes, and a token
   issued through one works on all three.
-- **No call to Chabi per request.** Access tokens are RS256-signed JWTs that carry the
+- **No call to Chabi per request.** Access tokens are RSA-signed JWTs that carry the
   user's roles and permissions. Your services fetch the public keys once and decide
   locally.
 - **Small enough to read.** The core uses only the Go standard library, and a build
   check keeps it that way. It ships as one static binary or a small distroless image,
   with SQLite built in and PostgreSQL when you need it.
-- **Secure by design.** No login page, cookies or redirects to attack; RS256 only;
+- **Secure by design.** No login page, cookies or redirects to attack; RSA signatures only;
   PKCE mandatory; refresh tokens rotate and detect theft; breached passwords refused;
   secrets stored only as hashes and signing keys encrypted at rest on request; tenants
   cannot see each other; the same checks guard all three APIs. Releases from
@@ -196,7 +196,7 @@ are on the [roadmap](docs/roadmap.md) but not built yet.
 - Brute-force lockout, account disable, admin unlock
 
 **Tokens and sessions**
-- RS256 access tokens with a JWKS endpoint
+- RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
 - Rotating refresh tokens with reuse detection
 - Per-device sessions you can list and revoke
 - Live token introspection
@@ -280,7 +280,7 @@ flowchart LR
 |---|---|
 | Language | Go. The core module builds with Go 1.24+ and uses only the standard library; a build check fails if it gains a dependency |
 | HTTP | `net/http` and the standard `ServeMux`. No web framework; an optional [Gin adapter](src/adapters/gin) for Gin users |
-| Tokens | RS256 JWTs and a JWKS endpoint, implemented in [`src/jwt`](src/jwt) on the standard crypto packages |
+| Tokens | RS256, RS384 and RS512 JWTs and a JWKS endpoint, implemented in [`src/jwt`](src/jwt) on the standard crypto packages |
 | Passwords | PBKDF2-SHA256 (600,000 iterations by default), a built-in breached-password list |
 | Storage | In-memory, SQLite (pure Go, no cgo) or PostgreSQL, directly or through PgBouncer; built-in migrations |
 | Other APIs | GraphQL and gRPC, each in its own Go module so their dependencies never reach the core |
@@ -512,8 +512,8 @@ mux.Handle("GET /orders",
     g.Middleware(guard.RequirePermission("orders:read")(http.HandlerFunc(listOrders))))
 ```
 
-In any other language, use a standard JWT library and check five things: the RS256
-signature against the JWKS, `exp`, `iss`, `aud` (your client ID) and
+In any other language, use a standard JWT library and check five things: the
+signature against the JWKS (RS512, or your `CHABI_ACCESS_TOKEN_ALG`), `exp`, `iss`, `aud` (your client ID) and
 `token_use == "access"`. The [examples](#examples-in-your-language) show exactly that
 for each language. To read the signed-in user's own profile from Chabi:
 
@@ -781,7 +781,7 @@ Start with [examples/README.md](examples/README.md).
 - **Secrets are stored only as hashes.** Passwords (PBKDF2), client secrets and refresh
   tokens (SHA-256) are never stored or logged in plain text. Signing keys can be
   encrypted at rest.
-- **Tokens that are hard to misuse.** RS256 only, no `alg: none` or HMAC; short-lived
+- **Tokens that are hard to misuse.** RS256, RS384 and RS512 only, no `alg: none` or HMAC; short-lived
   access tokens; refresh tokens that rotate on every use and revoke the session when a
   stolen one is replayed; PKCE with `S256` only.
 - **Fail closed, everywhere.** The same authorization checks run behind REST, GraphQL
@@ -833,6 +833,8 @@ every one with its default; these matter first:
 | `CHABI_DB_PGBOUNCER` | `false` | `true` when PostgreSQL is reached through PgBouncer |
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
+| `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
+| `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
 | `CHABI_MAILER` | `log` | `smtp` to send real email; `log` prints tokens to the log |
 | `CHABI_GRAPHQL_ENABLED` | `true` | Serve GraphQL at `POST /graphql` |

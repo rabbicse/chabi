@@ -12,6 +12,10 @@ return [
     // reaches Chabi on an internal address, such as from inside a container.
     'issuer' => env('CHABI_ISSUER') ?: $url,
 
+    // The only signing algorithm accepted in access tokens: RS256, RS384 or
+    // RS512. Must equal Chabi's own CHABI_ACCESS_TOKEN_ALG setting.
+    'access_token_alg' => env('CHABI_ACCESS_TOKEN_ALG') ?: 'RS512',
+
     // The application's client ID. Also the "aud" value required in tokens.
     'client_id' => env('CHABI_CLIENT_ID'),
 

@@ -48,6 +48,7 @@ application itself, so load `examples/.env` into your shell before starting it.
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where this application reaches Chabi, for API calls and for the JWKS (`$CHABI_URL/.well-known/jwks.json`). |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` claim to require in access tokens. Must equal the `CHABI_ISSUER` that Chabi itself runs with. Set it when the application reaches Chabi on a different address than the public one, for example from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | | The application's client ID. Also the `aud` claim to require in access tokens. |
 | `CHABI_CLIENT_SECRET` | yes | | The application's secret. Server-side only. |
 | `PORT` | no | `9003` | Port to listen on. |
@@ -128,7 +129,7 @@ curl -s -X POST http://localhost:9003/login \
 `200 OK`:
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_YkV21W2o...","refresh_expires_in":2591999,"session_id":"f964c699-d8ca-4b11-b1d4-9c6d2ffec919","user":{"id":"e5429897-87ec-4483-9c10-f542b33075d4","email":"ada@example.com","name":"Ada Lovelace","status":"active","...":"..."}}
+{"access_token":"eyJhbGciOiJSUzUxMiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_YkV21W2o...","refresh_expires_in":2591999,"session_id":"f964c699-d8ca-4b11-b1d4-9c6d2ffec919","user":{"id":"e5429897-87ec-4483-9c10-f542b33075d4","email":"ada@example.com","name":"Ada Lovelace","status":"active","...":"..."}}
 ```
 
 Keep the two tokens in shell variables for the next requests:
@@ -197,7 +198,7 @@ curl -s -X POST http://localhost:9003/refresh \
 ```
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_-sheZRhk...","refresh_expires_in":2591999,"session_id":"f964c699-d8ca-4b11-b1d4-9c6d2ffec919"}
+{"access_token":"eyJhbGciOiJSUzUxMiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_-sheZRhk...","refresh_expires_in":2591999,"session_id":"f964c699-d8ca-4b11-b1d4-9c6d2ffec919"}
 ```
 
 Store **both** new tokens in `ACCESS` and `REFRESH`. A refresh token works once: sending
@@ -302,7 +303,7 @@ secret.
 `/me`, `/notes` and `/reports` make no request to Chabi. The `authenticate` middleware
 in [`src/auth.ts`](src/auth.ts) calls `jwtVerify` from `jose`, which checks:
 
-1. the algorithm is RS256 (`algorithms: ["RS256"]`, never the algorithm the token names);
+1. the algorithm is `CHABI_ACCESS_TOKEN_ALG` (`algorithms: [config.accessTokenAlg]`, never the algorithm the token names);
 2. the signature, against the key in Chabi's JWKS whose `kid` matches the token's;
 3. `exp` is in the future;
 4. `iss` equals `CHABI_ISSUER`;

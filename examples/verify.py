@@ -96,6 +96,12 @@ def tamper(token):
     return ".".join([head, payload, sig[:10] + flipped + sig[11:]])
 
 
+def alg_of(token):
+    """Reads the algorithm from a token's header, without verifying anything."""
+    head = token.split(".")[0]
+    return json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4))).get("alg")
+
+
 def id_token_for(email, password):
     """Runs the authorization code flow with PKCE (scope=openid) as the example
     application, entirely through the API, and returns
@@ -157,6 +163,9 @@ id_token = id_token_for(email, password)
 if not id_token:
     sys.exit("setup problem: Chabi returned no ID token")
 expect("an ID token is not accepted as an access token (token_use) is 401", call("GET", APP + "/me", token=id_token), 401, "invalid_token")
+if alg_of(id_token) != alg_of(access):
+    print(f"        note: the ID token is {alg_of(id_token)} and access tokens are {alg_of(access)}, so the algorithm alone may have\n"
+          f"        refused it. To test token_use itself, start Chabi with CHABI_ID_TOKEN_ALG={alg_of(access)}.")
 
 print("Authorization")
 expect("GET /notes without the notes:read permission is 403", call("GET", APP + "/notes", token=access), 403, "forbidden")

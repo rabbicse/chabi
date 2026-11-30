@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace ChabiNotes;
 
 /// <summary>Settings read from the environment in Program.cs.</summary>
-public sealed record ChabiSettings(string Url, string Issuer, string ClientId, string ClientSecret)
+public sealed record ChabiSettings(string Url, string Issuer, string AccessTokenAlg, string ClientId, string ClientSecret)
 {
     public string JwksUrl => Url + "/.well-known/jwks.json";
 }

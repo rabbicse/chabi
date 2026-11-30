@@ -291,7 +291,7 @@ curl -s localhost:8080/graphql -u "$CLIENT_ID:$CLIENT_SECRET" -H "Content-Type: 
   "data": {
     "login": {
       "tokens": {
-        "accessToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6...",
+        "accessToken": "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6...",
         "tokenType": "Bearer",
         "expiresIn": 900,
         "refreshToken": "chr_1g57LV7o87D3knGU...",
@@ -451,7 +451,7 @@ curl -s localhost:8080/graphql -H "Content-Type: application/json" \
 {
   "data": {
     "token": {
-      "accessToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6...",
+      "accessToken": "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6...",
       "tokenType": "Bearer",
       "expiresIn": 900,
       "refreshToken": "chr_xJDxGrhlzJd2aztC...",

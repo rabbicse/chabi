@@ -4,7 +4,7 @@ A small notes API protected by Chabi, written with Laravel. It shows the two thi
 application has to do:
 
 - call Chabi's REST API from the server (register, login, refresh, logout, introspection);
-- verify the access token (an RS256 JWT) locally and check its roles and permissions,
+- verify the access token (a signed JWT) locally and check its roles and permissions,
   here as route middleware.
 
 This directory does not contain a whole Laravel application. A fresh Laravel skeleton is
@@ -68,6 +68,7 @@ file of the assembled application).
 |---|---|---|
 | `CHABI_URL` | `http://localhost:8080` | Where this application reaches Chabi (API calls and JWKS). |
 | `CHABI_ISSUER` | value of `CHABI_URL` | The `iss` value required in tokens. Must equal Chabi's own issuer setting. |
+| `CHABI_ACCESS_TOKEN_ALG` | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | none, required | The application's client ID. Also the `aud` value required in tokens. |
 | `CHABI_CLIENT_SECRET` | none, required | The application's secret. Server-side only. |
 | `PORT` | `9009` | Port to listen on (used by the Docker image; with a local PHP you pass `--port`). |
@@ -258,8 +259,8 @@ have no server at all, register a `public` application in Chabi instead.
 **Checks made locally.** The middleware does not call Chabi per request.
 `ChabiTokenVerifier` checks:
 
-1. The header's `alg` must be exactly `RS256`, and every key is bound to `RS256` when
-   the JWKS is parsed (`JWK::parseKeySet`). The token does not get to choose.
+1. The header's `alg` must be exactly `CHABI_ACCESS_TOKEN_ALG`, and every key is bound to
+   that algorithm when the JWKS is parsed (`JWK::parseKeySet`). The token does not get to choose.
 2. The signature must verify against the JWKS key whose `kid` matches (`JWT::decode`).
 3. `exp` must be present and in the future (`JWT::decode`, which also checks `nbf`).
 4. `iss` must equal `CHABI_ISSUER`.

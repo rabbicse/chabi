@@ -13,6 +13,8 @@ services:
     environment:
       CHABI_ADMIN_KEY: ${CHABI_ADMIN_KEY:?set CHABI_ADMIN_KEY, for example with openssl rand -hex 32}
       CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
+      CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
+      CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
     volumes:
       - chabi-data:/data
     restart: unless-stopped

@@ -31,7 +31,7 @@ already running on `localhost:8080`; with no server they fail at the first reque
 |---|---|---|
 | Layering: domain, application, infrastructure, HTTP | `internal/domain`, `service`, `store`, `httpapi` | Same separation, fewer packages and interfaces. |
 | Key ring: directory of PEM files, file name is the `kid`, newest key signs, all keys published | `internal/security/keys.go` | Same design. Keys the tutorial's `keygen` wrote (PKCS#1) still load; a test covers it. |
-| RS256 access tokens with `iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti` | `jwt` package, `service/auth.go` | Same claims, plus `sid`, `tid`, `roles`, `permissions`. |
+| RS256 access tokens with `iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti` | `jwt` package, `service/auth.go` | RS512 by default for access tokens, RS256 for ID tokens, both configurable. Same claims, plus `sid`, `tid`, `roles`, `permissions`. |
 | JWKS endpoint at `/.well-known/jwks.json` | Same path | |
 | Opaque refresh tokens with rotation | `service.Refresh` | Now hashed at rest, atomic, with reuse detection. |
 | Introspection for resource servers | `POST /api/v1/auth/introspect` | Now checks live session and user state. |

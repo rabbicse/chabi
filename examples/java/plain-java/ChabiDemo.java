@@ -28,8 +28,8 @@ import java.util.UUID;
  * introspection. Each step prints what it sent and what came back. The exit code is 0
  * when every step behaved as expected and 1 otherwise.
  *
- * Configuration comes from the environment: CHABI_URL, CHABI_ISSUER, CHABI_CLIENT_ID,
- * CHABI_CLIENT_SECRET (see README.md).
+ * Configuration comes from the environment: CHABI_URL, CHABI_ISSUER,
+ * CHABI_ACCESS_TOKEN_ALG, CHABI_CLIENT_ID, CHABI_CLIENT_SECRET (see README.md).
  *
  * The file has three parts: the walkthrough (main), JWT verification (verifyAccessToken),
  * and a minimal JSON reader and writer (class Json), because the JDK has none.
@@ -38,6 +38,11 @@ public class ChabiDemo {
 
     static final String CHABI_URL = env("CHABI_URL", "http://localhost:8080").replaceAll("/+$", "");
     static final String ISSUER = env("CHABI_ISSUER", CHABI_URL);
+    /** The only signing algorithm accepted. Must equal Chabi's CHABI_ACCESS_TOKEN_ALG. */
+    static final String ACCESS_TOKEN_ALG = env("CHABI_ACCESS_TOKEN_ALG", "RS512");
+    /** The JDK's names for the three algorithms Chabi can use. Nothing else is accepted. */
+    static final Map<String, String> JDK_ALGORITHMS = Map.of(
+            "RS256", "SHA256withRSA", "RS384", "SHA384withRSA", "RS512", "SHA512withRSA");
     static final String CLIENT_ID = env("CHABI_CLIENT_ID", "");
     static final String CLIENT_SECRET = env("CHABI_CLIENT_SECRET", "");
 
@@ -49,6 +54,10 @@ public class ChabiDemo {
         if (CLIENT_ID.isEmpty() || CLIENT_SECRET.isEmpty()) {
             System.err.println("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required.");
             System.err.println("Run examples/setup.sh, then: set -a; . examples/.env; set +a");
+            System.exit(2);
+        }
+        if (!JDK_ALGORITHMS.containsKey(ACCESS_TOKEN_ALG)) {
+            System.err.println("CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512.");
             System.exit(2);
         }
         try {
@@ -91,7 +100,7 @@ public class ChabiDemo {
         check(res.status == 200, "200 OK", res);
         String accessToken = Json.string(res.data(), "access_token");
         String refreshToken = Json.string(res.data(), "refresh_token");
-        System.out.println("  access_token:  " + shorten(accessToken) + "  (RS256 JWT, expires in "
+        System.out.println("  access_token:  " + shorten(accessToken) + "  (" + ACCESS_TOKEN_ALG + " JWT, expires in "
                 + res.data().get("expires_in") + "s)");
         System.out.println("  refresh_token: " + shorten(refreshToken) + "  (opaque, single use)");
 
@@ -212,8 +221,8 @@ public class ChabiDemo {
         // 1. The algorithm is pinned. The header is attacker-controlled input: a verifier that
         //    used whatever algorithm it names could be talked into "none" or into HMAC with
         //    the public key as the secret.
-        if (!"RS256".equals(header.get("alg"))) {
-            throw new TokenRejected("unsupported_algorithm", "alg must be RS256, found " + Json.write(header.get("alg")));
+        if (!ACCESS_TOKEN_ALG.equals(header.get("alg"))) {
+            throw new TokenRejected("unsupported_algorithm", "alg must be " + ACCESS_TOKEN_ALG + ", found " + Json.write(header.get("alg")));
         }
 
         // 2. The signature verifies against the JWKS key named by the header's kid. What is
@@ -222,7 +231,7 @@ public class ChabiDemo {
             throw new TokenRejected("unknown_key", "the token header has no kid");
         }
         RSAPublicKey key = signingKey(kid);
-        Signature verifier = Signature.getInstance("SHA256withRSA");
+        Signature verifier = Signature.getInstance(JDK_ALGORITHMS.get(ACCESS_TOKEN_ALG));
         verifier.initVerify(key);
         verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
         boolean signatureValid;
@@ -297,6 +306,11 @@ public class ChabiDemo {
         for (Object entry : Json.asList(Json.asObject(Json.parse(response.body())).get("keys"))) {
             Map<String, Object> jwk = Json.asObject(entry);
             if (!"RSA".equals(jwk.get("kty")) || !(jwk.get("kid") instanceof String kid)) {
+                continue;
+            }
+            // Chabi publishes each key once per algorithm, under different key IDs.
+            // A key published for another algorithm must not verify this one.
+            if (jwk.get("alg") != null && !ACCESS_TOKEN_ALG.equals(jwk.get("alg"))) {
                 continue;
             }
             // n (modulus) and e (exponent) are unsigned big-endian integers in base64url.

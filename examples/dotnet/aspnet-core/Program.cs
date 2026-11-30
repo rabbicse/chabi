@@ -18,10 +18,17 @@ static string Env(string key, string fallback = "") =>
     Environment.GetEnvironmentVariable(key) is { Length: > 0 } value ? value : fallback;
 
 var chabiUrl = Env("CHABI_URL", "http://localhost:8080").TrimEnd('/');
-var chabi = new ChabiSettings(chabiUrl, Env("CHABI_ISSUER", chabiUrl), Env("CHABI_CLIENT_ID"), Env("CHABI_CLIENT_SECRET"));
+var chabi = new ChabiSettings(chabiUrl, Env("CHABI_ISSUER", chabiUrl),
+    Env("CHABI_ACCESS_TOKEN_ALG", "RS512"), Env("CHABI_CLIENT_ID"), Env("CHABI_CLIENT_SECRET"));
 if (chabi.ClientId == "" || chabi.ClientSecret == "")
 {
     Console.Error.WriteLine("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh, then load examples/.env)");
+    return 1;
+}
+// Only these three, so a typo can never enable another kind of algorithm.
+if (chabi.AccessTokenAlg is not ("RS256" or "RS384" or "RS512"))
+{
+    Console.Error.WriteLine("CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512");
     return 1;
 }
 

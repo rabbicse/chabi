@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 type Config struct {
@@ -26,6 +28,11 @@ type Config struct {
 	KeysEncryptionKey string
 	RSABits           int
 	AdminKey          string
+
+	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
+	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
+	AccessTokenAlg jwt.Algorithm
+	IDTokenAlg     jwt.Algorithm
 
 	AccessTokenTTL           time.Duration
 	RefreshTokenTTL          time.Duration
@@ -110,6 +117,9 @@ func load(get func(string) string) (*Config, error) {
 		RSABits:           l.int("CHABI_RSA_BITS", 3072),
 		AdminKey:          l.str("CHABI_ADMIN_KEY", ""),
 
+		AccessTokenAlg: jwt.Algorithm(strings.ToUpper(l.str("CHABI_ACCESS_TOKEN_ALG", string(jwt.DefaultAlgorithm)))),
+		IDTokenAlg:     jwt.Algorithm(strings.ToUpper(l.str("CHABI_ID_TOKEN_ALG", string(jwt.RS256)))),
+
 		AccessTokenTTL:           l.dur("CHABI_ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL:          l.dur("CHABI_REFRESH_TOKEN_TTL", 30*24*time.Hour),
 		PasswordMinLength:        l.int("CHABI_PASSWORD_MIN_LENGTH", 8),
@@ -188,6 +198,12 @@ func (c *Config) validate() []error {
 	}
 	if c.RSABits < 2048 {
 		bad("CHABI_RSA_BITS must be at least 2048")
+	}
+	if !c.AccessTokenAlg.Supported() {
+		bad("CHABI_ACCESS_TOKEN_ALG must be one of RS256, RS384, RS512")
+	}
+	if !c.IDTokenAlg.Supported() {
+		bad("CHABI_ID_TOKEN_ALG must be one of RS256, RS384, RS512")
 	}
 	if c.AccessTokenTTL < time.Minute || c.AccessTokenTTL > 24*time.Hour {
 		bad("CHABI_ACCESS_TOKEN_TTL must be between 1m and 24h")

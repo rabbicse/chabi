@@ -1,15 +1,15 @@
-// Package jwt is a deliberately small RS256-only JSON Web Token implementation
-// built on the Go standard library.
+// Package jwt is a deliberately small JSON Web Token implementation built on
+// the Go standard library.
 //
 // It supports exactly what Chabi issues: compact JWS with RSASSA-PKCS1-v1_5
-// and SHA-256. "none", HMAC and every other algorithm are rejected outright,
-// which removes the algorithm-confusion class of attacks by construction.
+// and SHA-256, SHA-384 or SHA-512 (RS256, RS384 and RS512, the default).
+// "none", HMAC and every other algorithm are rejected outright, which removes
+// the algorithm-confusion class of attacks by construction. A key published
+// for one algorithm never verifies another.
 package jwt
 
 import (
-	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,8 +19,6 @@ import (
 
 // MaxTokenBytes bounds the size of a token Verify will look at.
 const MaxTokenBytes = 16 * 1024
-
-const algRS256 = "RS256"
 
 var (
 	ErrMalformed   = errors.New("jwt: malformed token")
@@ -124,10 +122,13 @@ type header struct {
 	Kid string `json:"kid"`
 }
 
-// Signer signs tokens with one RSA key.
+// Signer signs tokens with one RSA key and one algorithm.
 type Signer struct {
 	Key   *rsa.PrivateKey
 	KeyID string
+	// Algorithm defaults to DefaultAlgorithm (RS512). The key must be
+	// published for the same algorithm; see PublicJWK.
+	Algorithm Algorithm
 }
 
 var b64 = base64.RawURLEncoding
@@ -137,7 +138,15 @@ func (s Signer) Sign(c Claims) (string, error) {
 	if s.Key == nil || s.KeyID == "" {
 		return "", errors.New("jwt: signer needs a key and key id")
 	}
-	h, err := json.Marshal(header{Alg: algRS256, Typ: "JWT", Kid: s.KeyID})
+	alg := s.Algorithm
+	if alg == "" {
+		alg = DefaultAlgorithm
+	}
+	hash, ok := alg.hash()
+	if !ok {
+		return "", ErrAlgorithm
+	}
+	h, err := json.Marshal(header{Alg: string(alg), Typ: "JWT", Kid: s.KeyID})
 	if err != nil {
 		return "", err
 	}
@@ -146,16 +155,17 @@ func (s Signer) Sign(c Claims) (string, error) {
 		return "", err
 	}
 	input := b64.EncodeToString(h) + "." + b64.EncodeToString(p)
-	sum := sha256.Sum256([]byte(input))
-	sig, err := rsa.SignPKCS1v15(nil, s.Key, crypto.SHA256, sum[:])
+	sig, err := rsa.SignPKCS1v15(nil, s.Key, hash, digest(hash, input))
 	if err != nil {
 		return "", err
 	}
 	return input + "." + b64.EncodeToString(sig), nil
 }
 
-// KeyFunc resolves a key ID to a public key.
-type KeyFunc func(kid string) (*rsa.PublicKey, bool)
+// KeyFunc resolves a key ID to the public key that may verify alg. It must
+// return false when the key is bound to a different algorithm. Verify only
+// calls it with a supported algorithm that its Validation allows.
+type KeyFunc func(kid string, alg Algorithm) (*rsa.PublicKey, bool)
 
 // Validation describes what a token must satisfy beyond a valid signature.
 // Empty Issuer or Audience skips that check; expiry is always enforced.
@@ -164,6 +174,22 @@ type Validation struct {
 	Audience string
 	Now      func() time.Time
 	Leeway   time.Duration
+	// Algorithms limits which algorithms are accepted. Empty accepts every
+	// supported one, so a verifier keeps working when the issuer moves from
+	// one to another. Listing an unsupported algorithm does not enable it.
+	Algorithms []Algorithm
+}
+
+func (v Validation) allows(alg Algorithm) bool {
+	if len(v.Algorithms) == 0 {
+		return true
+	}
+	for _, a := range v.Algorithms {
+		if a == alg {
+			return true
+		}
+	}
+	return false
 }
 
 // Verify checks the signature first and only then trusts and validates the claims.
@@ -183,10 +209,12 @@ func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
 	if err := json.Unmarshal(hb, &h); err != nil {
 		return nil, ErrMalformed
 	}
-	if h.Alg != algRS256 {
+	alg := Algorithm(h.Alg)
+	hash, ok := alg.hash()
+	if !ok || !v.allows(alg) {
 		return nil, ErrAlgorithm
 	}
-	pub, ok := keys(h.Kid)
+	pub, ok := keys(h.Kid, alg)
 	if !ok || pub == nil {
 		return nil, ErrUnknownKey
 	}
@@ -194,8 +222,7 @@ func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
 	if err != nil {
 		return nil, ErrMalformed
 	}
-	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err != nil {
+	if err := rsa.VerifyPKCS1v15(pub, hash, digest(hash, parts[0]+"."+parts[1]), sig); err != nil {
 		return nil, ErrSignature
 	}
 	pb, err := b64.Strict().DecodeString(parts[1])

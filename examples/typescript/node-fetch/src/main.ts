@@ -15,6 +15,11 @@ import { constants, createPublicKey, randomBytes, verify as verifySignature, typ
 
 const CHABI_URL = (process.env.CHABI_URL || "http://localhost:8080").replace(/\/+$/, "");
 const ISSUER = process.env.CHABI_ISSUER || CHABI_URL;
+// The only signing algorithm accepted. Must equal Chabi's CHABI_ACCESS_TOKEN_ALG.
+const ACCESS_TOKEN_ALG = process.env.CHABI_ACCESS_TOKEN_ALG || "RS512";
+// The hash of each algorithm Chabi can use. Nothing else is accepted, so a typo
+// can never enable "none" or an HMAC algorithm.
+const HASH = new Map([["RS256", "sha256"], ["RS384", "sha384"], ["RS512", "sha512"]]).get(ACCESS_TOKEN_ALG) ?? "";
 const CLIENT_ID = process.env.CHABI_CLIENT_ID ?? "";
 const CLIENT_SECRET = process.env.CHABI_CLIENT_SECRET ?? "";
 
@@ -158,6 +163,9 @@ async function loadKeys(): Promise<void> {
     // Only RSA signing keys are of interest.
     if (!isObject(jwk) || jwk.kty !== "RSA" || typeof jwk.kid !== "string") continue;
     if (jwk.use !== undefined && jwk.use !== "sig") continue;
+    // Chabi publishes each key once per algorithm, under different key IDs. A
+    // key published for another algorithm must not verify this one.
+    if (jwk.alg !== undefined && jwk.alg !== ACCESS_TOKEN_ALG) continue;
     keyCache.set(jwk.kid, createPublicKey({ key: jwk, format: "jwk" }));
   }
   console.log(`  < ${res.status} ${keyCache.size} RSA key(s): ${[...keyCache.keys()].map((k) => `kid=${k}`).join(", ")}`);
@@ -201,19 +209,19 @@ async function verifyAccessToken(token: string, now: number = Math.floor(Date.no
   const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
   const header = decodeSegment(headerB64, "header");
 
-  // 1. The algorithm is pinned to RS256. The header is attacker-controlled:
+  // 1. The algorithm is pinned to ACCESS_TOKEN_ALG. The header is attacker-controlled:
   //    accepting whatever it names allows "none" and HMAC-with-the-public-key
   //    forgeries.
-  if (header.alg !== "RS256") throw new TokenError(`unexpected algorithm ${JSON.stringify(header.alg)}, only RS256 is accepted`);
+  if (header.alg !== ACCESS_TOKEN_ALG) throw new TokenError(`unexpected algorithm ${JSON.stringify(header.alg)}, only ${ACCESS_TOKEN_ALG} is accepted`);
   if (typeof header.kid !== "string" || header.kid === "") throw new TokenError("the header has no kid");
 
-  // 2. The signature (RSASSA-PKCS1-v1_5 with SHA-256) over "<header>.<payload>"
+  // 2. The signature (RSASSA-PKCS1-v1_5 with the SHA-2 hash of that algorithm) over "<header>.<payload>"
   //    verifies against the JWKS key whose kid matches.
   if (!BASE64URL.test(signatureB64)) throw new TokenError("the signature is not base64url");
   const key = await publicKey(header.kid);
   const signed = Buffer.from(`${headerB64}.${payloadB64}`, "ascii");
   const signature = Buffer.from(signatureB64, "base64url");
-  const valid = verifySignature("sha256", signed, { key, padding: constants.RSA_PKCS1_PADDING }, signature);
+  const valid = verifySignature(HASH, signed, { key, padding: constants.RSA_PKCS1_PADDING }, signature);
   if (!valid) throw new TokenError("the signature does not verify");
 
   // Only now is the payload trustworthy enough to read.
@@ -304,6 +312,7 @@ async function main(): Promise<void> {
   if (!CLIENT_ID || !CLIENT_SECRET) {
     throw new Error("CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required. Run examples/setup.sh, then: set -a; . examples/.env; set +a");
   }
+  if (!HASH) throw new Error("CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512");
   console.log(`Chabi at ${CHABI_URL} (issuer ${ISSUER}), application ${CLIENT_ID}`);
 
   const app: Credentials = { basic: true };
@@ -321,10 +330,10 @@ async function main(): Promise<void> {
   expectStatus(login, 200);
   const accessToken = str(login.data, "access_token");
   const firstRefreshToken = str(login.data, "refresh_token");
-  note(`The access token is an RS256 JWT valid for ${String(login.data.expires_in)}s; the refresh token is opaque and single-use.`);
+  note(`The access token is an ${ACCESS_TOKEN_ALG} JWT valid for ${String(login.data.expires_in)}s; the refresh token is opaque and single-use.`);
 
   step("Verify the access token locally");
-  note("Checks: alg is RS256, signature against the JWKS key named by kid, exp, iss, aud, token_use.");
+  note(`Checks: alg is ${ACCESS_TOKEN_ALG}, signature against the JWKS key named by kid, exp, iss, aud, token_use.`);
   const claims = await verifyAccessToken(accessToken);
   console.log("  claims: " + JSON.stringify(claims, null, 2).replace(/\n/g, "\n  "));
   expect(claims.sub === userId, "sub is the ID of the user registered in step 1");

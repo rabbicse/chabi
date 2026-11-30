@@ -62,7 +62,7 @@ Output of a real run:
 ```
 1. authorize, wrong password   -> 401 invalid_credentials
 2. authorize                   -> 200 code=chc_4aj9jTFk9p-U... expires_in=60
-3. token (authorization_code)  -> 200 access_token=eyJhbGciOiJSUzI1... refresh_token=chr_jiQQUugk1agu... id_token=true
+3. token (authorization_code)  -> 200 access_token=eyJhbGciOiJSUzUx... refresh_token=chr_jiQQUugk1agu... id_token=true
 4. token, same code again      -> 400 invalid_grant
 5. verify locally              -> sub=af237240-5e9b-4b... email=ada@example.com
 6. userinfo                    -> 200 email=ada@example.com

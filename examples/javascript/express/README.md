@@ -54,6 +54,7 @@ load `examples/.env` into your shell before starting it.
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where this application reaches Chabi, for API calls and for the JWKS (`$CHABI_URL/.well-known/jwks.json`). |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` claim to require in access tokens. Must equal the `CHABI_ISSUER` Chabi runs with. Set it when this application reaches Chabi on a different address than the public one, for example from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | | The application's client ID. Also the `aud` claim to require in access tokens. |
 | `CHABI_CLIENT_SECRET` | yes | | The application's secret. Server-side only. |
 | `PORT` | no | `9010` | Port to listen on. |
@@ -143,7 +144,7 @@ curl -s -X POST http://localhost:9010/login \
 `user`:
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_...","refresh_expires_in":2591999,"session_id":"...","user":{"id":"ce14f0a3-...","email":"grace@example.com",...}}
+{"access_token":"eyJhbGciOiJSUzUxMiIsInR5cCI6Ik...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_...","refresh_expires_in":2591999,"session_id":"...","user":{"id":"ce14f0a3-...","email":"grace@example.com",...}}
 ```
 
 Keep the two tokens in shell variables for the next requests:
@@ -279,7 +280,7 @@ endpoints exist: the browser talks to your server, and your server talks to Chab
 `/me`, `/notes` and `/reports` make no request to Chabi. The `authenticate` middleware
 in [`src/auth.js`](src/auth.js) calls `jwtVerify` from `jose`, which checks:
 
-1. the algorithm is RS256 (`algorithms: ["RS256"]`, never the one the token names);
+1. the algorithm is `CHABI_ACCESS_TOKEN_ALG` (`algorithms: [config.accessTokenAlg]`, never the one the token names);
 2. the signature, against the key in Chabi's JWKS whose `kid` matches the token's;
 3. `exp` is in the future;
 4. `iss` equals `CHABI_ISSUER`;

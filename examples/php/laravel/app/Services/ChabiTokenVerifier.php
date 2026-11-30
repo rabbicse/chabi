@@ -10,10 +10,11 @@ use Firebase\JWT\JWT;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use LogicException;
 use Throwable;
 
 /**
- * Verifies Chabi access tokens (RS256 JWTs) locally, with firebase/php-jwt.
+ * Verifies Chabi access tokens (JWTs) locally, with firebase/php-jwt.
  *
  * All six checks are required: pinned algorithm, signature against the JWKS
  * key named by "kid", expiry, issuer, audience and token use. php-jwt does
@@ -21,7 +22,9 @@ use Throwable;
  */
 class ChabiTokenVerifier
 {
-    private const ALGORITHM = 'RS256';
+    /** The algorithms Chabi can use. Nothing else can be configured, so a typo
+     *  can never enable "none" or an HMAC algorithm. */
+    private const ALGORITHMS = ['RS256', 'RS384', 'RS512'];
 
     private const CACHE_KEY = 'chabi.jwks';
 
@@ -40,7 +43,7 @@ class ChabiTokenVerifier
         // Read the header (unverified) only to pin the algorithm and to
         // know which key to look up.
         $header = $this->header($token);
-        if (($header['alg'] ?? null) !== self::ALGORITHM) {
+        if (($header['alg'] ?? null) !== $this->algorithm()) {
             throw ChabiAuthException::invalidToken('the access token uses an unsupported algorithm');
         }
         $kid = $header['kid'] ?? null;
@@ -54,7 +57,7 @@ class ChabiTokenVerifier
         }
 
         try {
-            // Every Key in $keys is bound to RS256, and php-jwt refuses a
+            // Every Key in $keys is bound to that algorithm, and php-jwt refuses a
             // token whose "alg" differs from its key's algorithm. decode()
             // verifies the signature, then "nbf", "iat" and "exp".
             JWT::$leeway = (int) config('chabi.leeway', 0);
@@ -91,6 +94,23 @@ class ChabiTokenVerifier
         return $claims;
     }
 
+    /** The one algorithm this application accepts. */
+    private function algorithm(): string
+    {
+        $algorithm = config('chabi.access_token_alg');
+        if (! in_array($algorithm, self::ALGORITHMS, true)) {
+            throw new LogicException('CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512');
+        }
+
+        return $algorithm;
+    }
+
+    /** The cached keys are filtered by algorithm, so each one has its own entry. */
+    private function cacheKey(): string
+    {
+        return self::CACHE_KEY.'.'.$this->algorithm();
+    }
+
     /** @return array<string, mixed> */
     private function header(string $token): array
     {
@@ -120,7 +140,7 @@ class ChabiTokenVerifier
      */
     private function keysFor(string $kid): array
     {
-        $cached = Cache::get(self::CACHE_KEY);
+        $cached = Cache::get($this->cacheKey());
 
         if (is_array($cached)) {
             $knowsKey = collect($cached['keys'])->contains(fn ($key) => ($key['kid'] ?? null) === $kid);
@@ -130,7 +150,7 @@ class ChabiTokenVerifier
         }
 
         $keys = $this->fetch();
-        Cache::put(self::CACHE_KEY, ['fetched_at' => time(), 'keys' => $keys], (int) config('chabi.jwks_ttl', 300));
+        Cache::put($this->cacheKey(), ['fetched_at' => time(), 'keys' => $keys], (int) config('chabi.jwks_ttl', 300));
 
         return $this->parse($keys);
     }
@@ -153,15 +173,17 @@ class ChabiTokenVerifier
             throw new ChabiUnavailableException("unexpected JWKS response from {$url} (status {$response->status()})");
         }
 
-        // Keep only RSA keys published for RS256 signatures. Without this
-        // filter, a key that declares another "alg" would be bound to that
+        // Keep only RSA keys published for our algorithm. Chabi publishes
+        // each key once per algorithm, under different key IDs. Without this filter, a key that declares another "alg" would be bound to that
         // algorithm by JWK::parseKeySet.
+        $algorithm = $this->algorithm();
+
         return collect($response->json('keys'))
             ->filter(fn ($key) => is_array($key)
                 && ($key['kty'] ?? null) === 'RSA'
                 && is_string($key['kid'] ?? null)
                 && ($key['use'] ?? 'sig') === 'sig'
-                && ($key['alg'] ?? self::ALGORITHM) === self::ALGORITHM)
+                && ($key['alg'] ?? $algorithm) === $algorithm)
             ->values()
             ->all();
     }
@@ -177,10 +199,10 @@ class ChabiTokenVerifier
         }
 
         try {
-            return JWK::parseKeySet(['keys' => $keys], self::ALGORITHM);
+            return JWK::parseKeySet(['keys' => $keys], $this->algorithm());
         } catch (Throwable $e) {
             Log::error('chabi: the JWKS could not be parsed: '.$e->getMessage());
-            Cache::forget(self::CACHE_KEY);
+            Cache::forget($this->cacheKey());
 
             throw new ChabiUnavailableException('the JWKS could not be parsed', previous: $e);
         }

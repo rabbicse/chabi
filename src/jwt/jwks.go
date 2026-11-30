@@ -21,10 +21,12 @@ type JWKS struct {
 	Keys []JWK `json:"keys"`
 }
 
-// PublicJWK encodes an RSA public key as a signing JWK.
+// PublicJWK encodes an RSA public key as a JWK for DefaultAlgorithm. Set the
+// result's Alg field to publish the key for another algorithm, under a key ID
+// of its own.
 func PublicJWK(kid string, pub *rsa.PublicKey) JWK {
 	return JWK{
-		Kty: "RSA", Use: "sig", Alg: algRS256, Kid: kid,
+		Kty: "RSA", Use: "sig", Alg: string(DefaultAlgorithm), Kid: kid,
 		N: b64.EncodeToString(pub.N.Bytes()),
 		E: b64.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
 	}
@@ -54,19 +56,28 @@ func (k JWK) RSAPublicKey() (*rsa.PublicKey, error) {
 	return &rsa.PublicKey{N: n, E: e}, nil
 }
 
-// KeyFunc returns a resolver over the usable signing keys in the set.
+// KeyFunc returns a resolver over the usable signing keys in the set. A key
+// with an "alg" verifies only that algorithm; one without verifies any
+// supported algorithm.
 func (s JWKS) KeyFunc() KeyFunc {
-	keys := make(map[string]*rsa.PublicKey, len(s.Keys))
+	type id struct {
+		kid string
+		alg Algorithm
+	}
+	keys := make(map[id]*rsa.PublicKey, len(s.Keys))
 	for _, k := range s.Keys {
 		if k.Use != "" && k.Use != "sig" {
 			continue
 		}
 		if pub, err := k.RSAPublicKey(); err == nil {
-			keys[k.Kid] = pub
+			keys[id{k.Kid, Algorithm(k.Alg)}] = pub
 		}
 	}
-	return func(kid string) (*rsa.PublicKey, bool) {
-		pub, ok := keys[kid]
+	return func(kid string, alg Algorithm) (*rsa.PublicKey, bool) {
+		if pub, ok := keys[id{kid, alg}]; ok {
+			return pub, true
+		}
+		pub, ok := keys[id{kid, ""}]
 		return pub, ok
 	}
 }

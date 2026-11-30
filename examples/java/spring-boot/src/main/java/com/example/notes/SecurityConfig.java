@@ -125,7 +125,7 @@ public class SecurityConfig {
      * examples/README.md are configured here:
      *
      * <ol>
-     *   <li>algorithm pinned to RS256, whatever the token's header claims;</li>
+     *   <li>algorithm pinned to the configured one (RS512 by default), whatever the token's header claims;</li>
      *   <li>signature, against the JWKS key whose {@code kid} matches (Nimbus fetches the
      *       key set on first use, caches it, and refetches on an unknown {@code kid});</li>
      *   <li>{@code exp} in the future;</li>
@@ -141,7 +141,7 @@ public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(ChabiProperties chabi) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(chabi.jwkSetUri())
-                .jwsAlgorithm(SignatureAlgorithm.RS256)
+                .jwsAlgorithm(SignatureAlgorithm.from(chabi.accessTokenAlg()))
                 .build();
         // setJwtValidator replaces Spring's defaults, so every claim check is listed here.
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(

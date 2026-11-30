@@ -38,8 +38,11 @@ func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *do
 	if hasScope(ac.Scope, "profile") {
 		c.Name = u.Name
 	}
-	return s.keys.Signer().Sign(c)
+	return s.keys.Signer(s.opt.IDTokenAlg).Sign(c)
 }
+
+// IDTokenAlg is the algorithm that signs ID tokens.
+func (s *Service) IDTokenAlg() jwt.Algorithm { return s.opt.IDTokenAlg }
 
 // UserInfo is the OpenID Connect userinfo response.
 type UserInfo struct {

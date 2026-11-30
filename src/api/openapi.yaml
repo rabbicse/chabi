@@ -140,7 +140,7 @@ paths:
       summary: OpenID Provider configuration
       description: |
         OpenID Connect discovery document. Chabi implements the authorization code flow
-        with PKCE, RS256 ID tokens with `nonce`, the `openid`, `email` and `profile`
+        with PKCE, signed ID tokens (RS256 by default) with `nonce`, the `openid`, `email` and `profile`
         scopes and the userinfo endpoint. It has not been through OpenID certification.
       security: []
       responses:
@@ -212,7 +212,7 @@ paths:
       operationId: login
       summary: Sign in with email and password
       description: |
-        Opens a session and returns an access token (RS256 JWT) and a single-use refresh token.
+        Opens a session and returns an access token (a signed JWT, RS512 by default) and a single-use refresh token.
 
         Unknown email and wrong password are indistinguishable (`401 invalid_credentials`).
         After `CHABI_MAX_FAILED_LOGINS` consecutive failures the account is locked and
@@ -1521,7 +1521,7 @@ components:
     Tokens:
       type: object
       properties:
-        access_token: { type: string, description: RS256 JWT. Verify it with the JWKS. }
+        access_token: { type: string, description: "Signed JWT (RS512 by default). Verify it with the JWKS." }
         token_type: { type: string, enum: [Bearer] }
         expires_in: { type: integer, description: Access token lifetime in seconds., example: 900 }
         refresh_token: { type: string, description: Opaque and single use., example: chr_... }
@@ -1582,7 +1582,7 @@ components:
             properties:
               kty: { type: string, enum: [RSA] }
               use: { type: string, enum: [sig] }
-              alg: { type: string, enum: [RS256] }
+              alg: { type: string, enum: [RS256, RS384, RS512], description: The only algorithm this key ID may be used with. }
               kid: { type: string }
               n: { type: string }
               e: { type: string }

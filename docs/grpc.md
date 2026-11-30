@@ -403,7 +403,7 @@ program's environment, it prints:
 
 ```
 signed in as ada@example.com, session 5192f563-acb6-4b4b-8bb1-35b73901b21c
-Bearer token, valid for 900 seconds: eyJhbGciOiJSUzI1...
+Bearer token, valid for 900 seconds: eyJhbGciOiJSUzUx...
 profile: Ada Lovelace <ada@example.com>, status active, roles []
 request id: 8e7d48c8-ab08-4bb2-ac71-135e404732f8
 Unauthenticated: invalid email or password (reason=invalid_credentials domain=chabi request_id=93d32b7d-4892-412f-8941-d302b923f2c9)

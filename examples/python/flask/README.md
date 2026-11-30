@@ -34,6 +34,7 @@ files itself; load `examples/.env` in your shell (see below).
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where this example reaches Chabi (API calls and JWKS). |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` value tokens must carry. Set it when Chabi's public issuer differs from the address this example uses to reach it, for example from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | – | The application's client ID. Also the `aud` value tokens must carry. |
 | `CHABI_CLIENT_SECRET` | yes | – | The application's secret. Server side only. |
 | `PORT` | no | `9005` | Port to listen on (used by `python app.py`; `flask run` takes `--port`). |
@@ -213,7 +214,7 @@ or `{"error": ..., "meta": ...}`; the example returns the `data` object on succe
 **Checks done locally.** `/me`, `/notes` and `/reports` never call Chabi per request.
 `chabi.verify_token` fetches Chabi's public keys once from
 `/.well-known/jwks.json` (cached by `jwt.PyJWKClient`) and then checks, for every
-request: the algorithm is RS256, the signature is valid, `exp` is in the future, `iss`
+request: the algorithm is `CHABI_ACCESS_TOKEN_ALG`, the signature is valid, `exp` is in the future, `iss`
 equals `CHABI_ISSUER`, `aud` equals `CHABI_CLIENT_ID` and `token_use` equals `access`
 (an OIDC ID token has the same issuer and audience, and is not an API credential). A token that fails only
 the expiry check gets `401 token_expired`, which tells the client to refresh; anything

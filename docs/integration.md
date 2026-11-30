@@ -48,7 +48,7 @@ Content-Type: application/json
 ```json
 {
   "data": {
-    "access_token": "eyJhbGciOiJSUzI1NiIs…",
+    "access_token": "eyJhbGciOiJSUzUxMiIs…",
     "token_type": "Bearer",
     "expires_in": 900,
     "refresh_token": "chr_…",
@@ -79,7 +79,8 @@ On every request to a protected endpoint:
 
 1. Read the token from `Authorization: Bearer <token>`. None → `401`.
 2. Verify it:
-   - algorithm is **RS256** (pin it; do not trust the token's own `alg`),
+   - algorithm is **RS512**, or whatever `CHABI_ACCESS_TOKEN_ALG` is (pin it; do not
+     trust the token's own `alg`),
    - signature against the JWKS key with the token's `kid`,
    - `exp` in the future,
    - `iss` equals your issuer,
@@ -98,7 +99,7 @@ to. Ones used in the examples:
 |---|---|---|
 | Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
-| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS256"]`, `audience`, `issuer`. |
+| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | Supply the JWKS keys yourself; lower `ClockSkew` from its 5-minute default. |
 | PHP | `firebase/php-jwt` | Check `iss` and `aud` yourself; the library does not. |

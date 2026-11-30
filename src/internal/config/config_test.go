@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -16,6 +18,10 @@ func TestDefaults(t *testing.T) {
 	if c.HTTPAddr != ":8080" || c.DBDriver != "sqlite" || c.DBDSN != "file:./data/chabi.db" ||
 		c.AccessTokenTTL != 15*time.Minute || c.PBKDF2Iterations != 600_000 || !c.AutoMigrate || c.AdminKey != "" {
 		t.Fatalf("unexpected defaults: %+v", c)
+	}
+	// ID tokens stay on RS256, which OpenID Connect clients expect.
+	if c.AccessTokenAlg != jwt.RS512 || c.IDTokenAlg != jwt.RS256 {
+		t.Fatalf("unexpected default algorithms: access %q, ID %q", c.AccessTokenAlg, c.IDTokenAlg)
 	}
 	// GraphQL shares the HTTP listener, so it is on; gRPC needs a port of its
 	// own, so it stays off until one is named.
@@ -31,12 +37,16 @@ func TestOverrides(t *testing.T) {
 		"CHABI_TRUST_PROXY_HEADERS": "true", "CHABI_ADMIN_KEY": strings.Repeat("k", 32),
 		"CHABI_GRAPHQL_ENABLED": "false", "CHABI_GRAPHQL_INTROSPECTION": "false",
 		"CHABI_GRPC_ADDR": ":9090", "CHABI_GRPC_REFLECTION": "false",
+		"CHABI_ACCESS_TOKEN_ALG": "RS384", "CHABI_ID_TOKEN_ALG": "rs512",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.GraphQLEnabled || c.GraphQLIntrospection || c.GRPCAddr != ":9090" || c.GRPCReflection {
 		t.Fatalf("transport overrides not applied: %+v", c)
+	}
+	if c.AccessTokenAlg != jwt.RS384 || c.IDTokenAlg != jwt.RS512 {
+		t.Fatalf("algorithm overrides not applied: access %q, ID %q", c.AccessTokenAlg, c.IDTokenAlg)
 	}
 	if c.Issuer != "https://id.example.com" || c.AccessTokenTTL != 5*time.Minute || len(c.CORSAllowedOrigins) != 2 || !c.TrustProxyHeaders {
 		t.Fatalf("overrides not applied: %+v", c)
@@ -55,6 +65,8 @@ func TestValidation(t *testing.T) {
 		"CHABI_RSA_BITS":            {"CHABI_RSA_BITS": "1024"},
 		"CHABI_ACCESS_TOKEN_TTL":    {"CHABI_ACCESS_TOKEN_TTL": "soon"},
 		"CHABI_REFRESH_TOKEN_TTL":   {"CHABI_REFRESH_TOKEN_TTL": "1m"},
+		"CHABI_ACCESS_TOKEN_ALG":    {"CHABI_ACCESS_TOKEN_ALG": "HS256"},
+		"CHABI_ID_TOKEN_ALG":        {"CHABI_ID_TOKEN_ALG": "none"},
 		"CHABI_SMTP_HOST":           {"CHABI_MAILER": "smtp"},
 		"CHABI_AUTO_MIGRATE":        {"CHABI_AUTO_MIGRATE": "maybe"},
 		"{token}":                   {"CHABI_PASSWORD_RESET_URL": "https://app.test/reset"},

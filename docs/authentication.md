@@ -6,7 +6,7 @@ How users sign in, what tokens Chabi issues, and how those tokens live and die.
 
 | Thing | What it is | Lifetime (default) | Where it lives |
 |---|---|---|---|
-| **Access token** | RS256-signed JWT. Proves who the user is to your APIs. | 15 minutes | Client memory. Not stored by Chabi. |
+| **Access token** | Signed JWT (RS512 by default). Proves who the user is to your APIs. | 15 minutes | Client memory. Not stored by Chabi. |
 | **Refresh token** | Opaque random string (`chr_…`). Exchanged for new tokens. Single use. | 30 days, sliding | Client secure storage. Chabi stores its SHA-256. |
 | **Session** | One sign-in on one device. Owns a chain of refresh tokens. | Until revoked or unused for the refresh lifetime | Chabi's database. |
 
@@ -82,8 +82,10 @@ Possible outcomes:
 | `tid` | Tenant ID. |
 | `roles`, `permissions` | A snapshot taken when the token was issued. |
 
-The header carries `alg: RS256` and a `kid` naming the signing key. Public keys are at
-`GET /.well-known/jwks.json`.
+The header carries `alg` (`RS512` unless
+[`CHABI_ACCESS_TOKEN_ALG`](configuration.md#signing-algorithms) says otherwise) and a
+`kid` naming the signing key. Public keys are at `GET /.well-known/jwks.json`. Each key
+is listed once per algorithm, under a different `kid` each time.
 
 ## Refresh
 
@@ -292,6 +294,11 @@ carry `"access"`), no roles and no permissions; Chabi and the `guard` package re
 it wherever an access token is expected. If you verify tokens with another library,
 check `token_use` too, because both kinds are signed by the same keys for the same
 audience.
+
+ID tokens are signed with RS256 by default, even though access tokens use RS512:
+OpenID Connect requires RS256, and it is the only algorithm many client libraries accept
+unless told otherwise. [`CHABI_ID_TOKEN_ALG`](configuration.md#signing-algorithms)
+changes it, and the discovery document then lists only the algorithm you chose.
 
 Chabi implements the authorization code flow of OpenID Connect Core; it has not been
 through OpenID certification.

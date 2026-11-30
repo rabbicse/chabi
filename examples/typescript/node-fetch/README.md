@@ -44,6 +44,7 @@ so load `examples/.env` into your shell first.
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where the script reaches Chabi, for API calls and for the JWKS. |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` claim to require in access tokens. Must equal the `CHABI_ISSUER` that Chabi itself runs with. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | | The application's client ID. Also the `aud` claim to require in access tokens. |
 | `CHABI_CLIENT_SECRET` | yes | | The application's secret. |
 
@@ -127,14 +128,14 @@ Chabi at http://localhost:8080 (issuer http://localhost:8080), application app_b
 2. Log in
   > POST /api/v1/auth/login  [Authorization: Basic client_id:client_secret]
     {"email":"walkthrough-1a8158c6f443@example.com","password":"***"}
-  < 200 {"access_token":"eyJhbGciOiJSUzI1...(1124 chars)","token_type":"Bearer","expires_in":60,"refresh_token":"chr_IxXlMDWBWU4C...(47 chars)","refresh_expires_in":2591999,"session_id":"5cdd6709-...","user":{...}}
+  < 200 {"access_token":"eyJhbGciOiJSUzUx...(1160 chars)","token_type":"Bearer","expires_in":60,"refresh_token":"chr_IxXlMDWBWU4C...(47 chars)","refresh_expires_in":2591999,"session_id":"5cdd6709-...","user":{...}}
   ok: Chabi answered 200
-  The access token is an RS256 JWT valid for 60s; the refresh token is opaque and single-use.
+  The access token is an RS512 JWT valid for 60s; the refresh token is opaque and single-use.
 
 3. Verify the access token locally
-  Checks: alg is RS256, signature against the JWKS key named by kid, exp, iss, aud, token_use.
+  Checks: alg is RS512, signature against the JWKS key named by kid, exp, iss, aud, token_use.
   > GET /.well-known/jwks.json
-  < 200 1 RSA key(s): kid=20261123T150337Z
+  < 200 1 RSA key(s): kid=20261123T150337Z-rs512
   claims: {
     "iss": "http://localhost:8080",
     "sub": "e4e8f834-2389-416d-a96d-f6cab81813c8",
@@ -162,7 +163,7 @@ Chabi at http://localhost:8080 (issuer http://localhost:8080), application app_b
   a) Payload edited to add an admin role, original signature kept:
   ok: the edited token is rejected locally: the signature does not verify
   b) Header changed to "alg":"none" and the signature removed:
-  ok: the unsigned token is rejected locally: unexpected algorithm "none", only RS256 is accepted
+  ok: the unsigned token is rejected locally: unexpected algorithm "none", only RS512 is accepted
   c) One character of the signature changed:
   ok: the token with a damaged signature is rejected locally: the signature does not verify
   d) The genuine token, checked as if the clock were two hours ahead:
@@ -171,7 +172,7 @@ Chabi at http://localhost:8080 (issuer http://localhost:8080), application app_b
 6. Refresh (token rotation)
   > POST /api/v1/auth/refresh  [Authorization: Basic client_id:client_secret]
     {"refresh_token":"chr_IxXlMDWBWU4C...(47 chars)"}
-  < 200 {"access_token":"eyJhbGciOiJSUzI1...(1124 chars)","token_type":"Bearer","expires_in":60,"refresh_token":"chr_GfC154UJkGGh...(47 chars)","refresh_expires_in":2591999,"session_id":"5cdd6709-..."}
+  < 200 {"access_token":"eyJhbGciOiJSUzUx...(1160 chars)","token_type":"Bearer","expires_in":60,"refresh_token":"chr_GfC154UJkGGh...(47 chars)","refresh_expires_in":2591999,"session_id":"5cdd6709-..."}
   ok: Chabi answered 200
   ok: a new refresh token was issued; the old one is now spent
   ok: the new access token verifies locally
@@ -193,10 +194,10 @@ Chabi at http://localhost:8080 (issuer http://localhost:8080), application app_b
 8. Log in again
   > POST /api/v1/auth/login  [Authorization: Basic client_id:client_secret]
     {"email":"walkthrough-1a8158c6f443@example.com","password":"***"}
-  < 200 {"access_token":"eyJhbGciOiJSUzI1...(1124 chars)",...}
+  < 200 {"access_token":"eyJhbGciOiJSUzUx...(1160 chars)",...}
   ok: Chabi answered 200
   > POST /api/v1/auth/introspect  [Authorization: Basic client_id:client_secret]
-    {"token":"eyJhbGciOiJSUzI1...(1124 chars)"}
+    {"token":"eyJhbGciOiJSUzUx...(1160 chars)"}
   < 200 {"active":true,"sub":"e4e8f834-2389-416d-a96d-f6cab81813c8","tid":"9276cb35-...","client_id":"app_ba6ba87721084f8db75a7cf017cc6b63","sid":"8a3504d8-...","email":"walkthrough-1a8158c6f443@example.com","iss":"http://localhost:8080","exp":1795446765,"iat":1795446705}
   ok: Chabi answered 200
   ok: introspection reports active:true while the session is open
@@ -209,7 +210,7 @@ Chabi at http://localhost:8080 (issuer http://localhost:8080), application app_b
 
 10. Introspection sees the logout; local verification does not
   > POST /api/v1/auth/introspect  [Authorization: Basic client_id:client_secret]
-    {"token":"eyJhbGciOiJSUzI1...(1124 chars)"}
+    {"token":"eyJhbGciOiJSUzUx...(1160 chars)"}
   < 200 {"active":false}
   ok: Chabi answered 200
   ok: introspection reports active:false for the logged-out token
@@ -267,11 +268,11 @@ your server, which then calls Chabi, as the [Express example](../express) does.
 keys are cached. It performs these checks, in this order:
 
 1. Split the token into header, payload and signature, and decode the header.
-2. Require `alg` to be exactly `RS256`. The header is written by whoever made the token,
+2. Require `alg` to be exactly `CHABI_ACCESS_TOKEN_ALG`. The header is written by whoever made the token,
    so the algorithm is never taken from it. This is what rejects `"alg":"none"`.
 3. Look up the public key whose `kid` equals the header's `kid` in the JWKS. An unknown
    `kid` triggers one refetch, in case Chabi rotated its key.
-4. Verify the RSASSA-PKCS1-v1_5 SHA-256 signature over the ASCII bytes of
+4. Verify the RSASSA-PKCS1-v1_5 signature (SHA-512 for RS512) over the ASCII bytes of
    `<header>.<payload>` with `crypto.verify`, using a key built with
    `crypto.createPublicKey({ key: jwk, format: "jwk" })`.
 5. Only then decode the payload, and require `exp` to be in the future (and `nbf`, if

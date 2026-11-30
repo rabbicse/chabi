@@ -6,7 +6,7 @@ different languages, so you can read the one closest to your stack. There are al
 [mobile apps](#mobile-apps) for Android, iOS and Flutter.
 
 None of them needs Go. Chabi is reached over HTTP; the only thing an application has
-to do in its own language is call a few REST endpoints and verify an RS256 JWT.
+to do in its own language is call a few REST endpoints and verify a signed JWT.
 
 **Building a web app?** Start with [`fullstack`](fullstack): a Next.js front end and
 backend for frontend, a Go API, and Chabi, with tokens kept out of the browser
@@ -124,6 +124,7 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
 |---|---|
 | `CHABI_URL` | Where the example reaches Chabi (API calls and JWKS). |
 | `CHABI_ISSUER` | The `iss` value to require in tokens. Equals Chabi's `CHABI_ISSUER`; defaults to `CHABI_URL`. They differ when the example reaches Chabi on an internal address, such as from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | The only signing algorithm to accept: `RS256`, `RS384` or `RS512` (the default). Must equal Chabi's own setting. Examples that verify tokens refuse any other value. The Go examples do not read it: `guard` accepts all three, each only with a key published for it. |
 | `CHABI_CLIENT_ID` | The application's client ID. Also the `aud` value to require in tokens. |
 | `CHABI_CLIENT_SECRET` | The application's secret. Server-side only. |
 | `PORT` | Port the example listens on. |
@@ -151,7 +152,8 @@ passed through unchanged; the examples add `missing_token`, `invalid_token`,
 
 Whatever library you use, all six checks are required:
 
-1. The algorithm is **RS256** — pin it; never accept the algorithm named by the token.
+1. The algorithm is the one your Chabi signs access tokens with (**RS512** by default,
+   see `CHABI_ACCESS_TOKEN_ALG`) — pin it; never accept the algorithm named by the token.
 2. The **signature** verifies against the key from the JWKS whose `kid` matches.
 3. **`exp`** is in the future.
 4. **`iss`** equals your Chabi issuer.
@@ -162,8 +164,8 @@ Skipping the audience check is the most common mistake: without it, a token issu
 any other application on the same Chabi is accepted by yours.
 
 The `token_use` check is the one a JWT library will not do for you. An OIDC ID token
-(`token_use: "id"`) is signed with the same key and has the same issuer and audience as
-an access token, so the first five checks all pass. It says who signed in; it is not a
+(`token_use: "id"`) has the same issuer and audience as an access token, and Chabi can
+sign both with the same algorithm and key. The first five checks then all pass. It says who signed in; it is not a
 credential for your API. Refuse any token whose `token_use` is missing or not `"access"`.
 
 ## Local verification or introspection?

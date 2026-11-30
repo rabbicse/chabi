@@ -46,6 +46,7 @@ files itself; load `examples/.env` in your shell, or pass it to Docker with `--e
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where this example reaches Chabi (API calls and JWKS). |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` value tokens must carry. Set it when Chabi's public issuer differs from the address this example uses to reach it, for example from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | – | The application's client ID. Also the `aud` value tokens must carry. |
 | `CHABI_CLIENT_SECRET` | yes | – | The application's secret. Server side only. |
 | `PORT` | no | `9012` | Port to listen on. |
@@ -243,8 +244,8 @@ on failure. `/me/live` calls `POST /api/v1/auth/introspect` and answers
 **Checks done locally.** `/me`, `/notes` and `/reports` never call Chabi per request.
 `Chabi.verify_token` hands the token to `JWT.decode`, which checks:
 
-1. The algorithm is RS256. It is pinned with `algorithms: ["RS256"]`; the token does
-   not get to choose.
+1. The algorithm is `CHABI_ACCESS_TOKEN_ALG`. It is pinned with
+   `algorithms: [ACCESS_TOKEN_ALG]`; the token does not get to choose.
 2. The signature verifies against the JWKS key whose `kid` matches the token's header.
 3. `exp` is in the future.
 4. `iss` equals `CHABI_ISSUER`.

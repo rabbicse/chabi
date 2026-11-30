@@ -165,6 +165,25 @@ If a key is compromised: generate a new one, **delete** the compromised file, re
 Tokens signed with it stop verifying as soon as verifiers refresh their JWKS cache
 (up to five minutes with the default cache headers).
 
+### Changing the signing algorithm
+
+A service that accepts only the old algorithm refuses tokens signed with the new one, so
+update the services first. **Upgrading from 0.2.0 or earlier is such a change:** those
+versions always use RS256, and access tokens now default to RS512. Their `guard` and
+`jwt` packages accept only RS256.
+
+1. Before upgrading, set `CHABI_ACCESS_TOKEN_ALG=RS256`. Upgrade every Chabi instance.
+   Older instances refuse RS512 tokens, so do not switch while any are still running.
+2. Make every service that verifies access tokens accept both algorithms, for example
+   `["RS256", "RS512"]`. Go services need this version of `guard` or `jwt`, which accept
+   both by default.
+3. Set `CHABI_ACCESS_TOKEN_ALG=RS512` (or remove it) and restart every instance. At this
+   version, instances accept each other's tokens even while their settings differ.
+4. When your longest access-token lifetime has passed, remove RS256 from your services.
+
+To keep RS256, stop after step 1. ID tokens have their own setting,
+`CHABI_ID_TOKEN_ALG`, which still defaults to RS256.
+
 ## Secrets
 
 | Secret | Where it should live |

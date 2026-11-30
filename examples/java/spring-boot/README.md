@@ -7,8 +7,8 @@ It does two things:
 
 - It forwards `/register`, `/login`, `/refresh` and `/logout` to Chabi, adding the
   application's client secret on the way.
-- It protects `/me`, `/notes` and `/reports` by verifying Chabi's access token (an RS256
-  JWT) locally and checking the permissions and roles inside it.
+- It protects `/me`, `/notes` and `/reports` by verifying Chabi's access token (a
+  signed JWT) locally and checking the permissions and roles inside it.
 
 It implements the same HTTP contract as every other server example; see
 [`examples/README.md`](../../README.md).
@@ -44,6 +44,7 @@ All settings come from environment variables (mapped in
 |---|---|---|
 | `CHABI_URL` | `http://localhost:8080` | Where this application reaches Chabi, for API calls and for the JWKS. |
 | `CHABI_ISSUER` | value of `CHABI_URL` | The `iss` value required in access tokens. Must equal the `CHABI_ISSUER` that Chabi itself runs with. |
+| `CHABI_ACCESS_TOKEN_ALG` | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | none, required | The application's client ID. Also the `aud` value required in access tokens. |
 | `CHABI_CLIENT_SECRET` | none, required | The application's secret. Server-side only. |
 | `PORT` | `9006` | Port the example listens on. |
@@ -117,7 +118,7 @@ curl -s -X POST http://localhost:9006/login \
 ```
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_-Q0h2kfkhGYm4ZP4...","refresh_expires_in":2591999,"session_id":"0c87503e-d436-41db-982d-7c1427893d6c","user":{"id":"19355cc0-...","email":"ada@example.com", ...}}
+{"access_token":"eyJhbGciOiJSUzUxMiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_-Q0h2kfkhGYm4ZP4...","refresh_expires_in":2591999,"session_id":"0c87503e-d436-41db-982d-7c1427893d6c","user":{"id":"19355cc0-...","email":"ada@example.com", ...}}
 ```
 
 Put the two tokens in shell variables for the next requests:
@@ -185,7 +186,7 @@ curl -s -X POST http://localhost:9006/refresh \
 ```
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_cZ72K-uWNrEXUsfv...","refresh_expires_in":2592000,"session_id":"0c87503e-d436-41db-982d-7c1427893d6c"}
+{"access_token":"eyJhbGciOiJSUzUxMiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_cZ72K-uWNrEXUsfv...","refresh_expires_in":2592000,"session_id":"0c87503e-d436-41db-982d-7c1427893d6c"}
 ```
 
 Update `ACCESS` and `REFRESH` with the new values. A refresh token works once: sending the
@@ -256,7 +257,7 @@ request. [`SecurityConfig`](src/main/java/com/example/notes/SecurityConfig.java)
 `NimbusJwtDecoder` from Chabi's JWKS URL (`CHABI_URL/.well-known/jwks.json`); the key set
 is fetched on first use and cached. For every request the decoder checks:
 
-1. the algorithm is RS256 (pinned in code, not taken from the token);
+1. the algorithm is `CHABI_ACCESS_TOKEN_ALG` (pinned by configuration, not taken from the token);
 2. the signature, against the JWKS key whose `kid` matches;
 3. `exp` is in the future;
 4. `iss` equals `CHABI_ISSUER`;

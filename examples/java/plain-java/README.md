@@ -27,6 +27,7 @@ Settings come from environment variables.
 |---|---|---|
 | `CHABI_URL` | `http://localhost:8080` | Where the program reaches Chabi, for API calls and for the JWKS. |
 | `CHABI_ISSUER` | value of `CHABI_URL` | The `iss` value required in access tokens. Must equal the `CHABI_ISSUER` that Chabi itself runs with. |
+| `CHABI_ACCESS_TOKEN_ALG` | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | none, required | The application's client ID. Also the `aud` value required in access tokens. |
 | `CHABI_CLIENT_SECRET` | none, required | The application's secret. |
 
@@ -66,11 +67,11 @@ Chabi at http://localhost:8080, issuer http://localhost:8080, application app_ba
 2. Log in with email and password
   POST /api/v1/auth/login
   ok    200 OK
-  access_token:  eyJhbGciOiJSUzI1NiIsInR5... (1115 chars)  (RS256 JWT, expires in 60s)
+  access_token:  eyJhbGciOiJSUzUxMiIsInR5... (1151 chars)  (RS512 JWT, expires in 60s)
   refresh_token: chr_zM8joOx_kvMnjSGvGUEm... (47 chars)  (opaque, single use)
 
 3. Verify the access token locally (no call to Chabi except fetching the JWKS once)
-  fetched JWKS: 1 key(s), kid [20261123T150337Z]
+  fetched JWKS: 1 key(s), kid [20261123T150337Z-rs512]
   signature, exp, iss, aud and token_use are all valid. Claims:
     iss:         "http://localhost:8080"
     aud:         "app_ba6ba87721084f8db75a7cf017cc6b63"
@@ -95,7 +96,7 @@ Chabi at http://localhost:8080, issuer http://localhost:8080, application app_ba
   POST /api/v1/auth/refresh
   ok    200 OK
   ok    the refresh token changed: the old one is now spent
-  new access_token verifies locally: eyJhbGciOiJSUzI1NiIsInR5... (1115 chars)
+  new access_token verifies locally: eyJhbGciOiJSUzUxMiIsInR5... (1151 chars)
 
 7. Replay the OLD refresh token
   POST /api/v1/auth/refresh
@@ -151,7 +152,7 @@ Chabi wraps every `/api/v1` response in an envelope. Success carries `data`, fai
 carries `error`, and both carry `meta`:
 
 ```json
-{"data":{"access_token":"eyJhbGciOiJSUzI1NiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_...","refresh_expires_in":2592000,"session_id":"...","user":{"id":"...","email":"demo-f5b3825a-ffb@example.com"}},"meta":{"request_id":"..."}}
+{"data":{"access_token":"eyJhbGciOiJSUzUxMiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_...","refresh_expires_in":2592000,"session_id":"...","user":{"id":"...","email":"demo-f5b3825a-ffb@example.com"}},"meta":{"request_id":"..."}}
 ```
 
 ```json
@@ -174,11 +175,12 @@ can act as your application.
 what a JWT library would do, in this order:
 
 1. Split the token into header, payload and signature, and base64url-decode them.
-2. Require the header's `alg` to be exactly `RS256`. The algorithm is fixed by the
-   program and never chosen by the token.
+2. Require the header's `alg` to be exactly `CHABI_ACCESS_TOKEN_ALG`. The algorithm is fixed
+   by your configuration and never chosen by the token.
 3. Find the key in the JWKS whose `kid` equals the header's `kid`, and build an
    `RSAPublicKey` from its `n` and `e` values with `RSAPublicKeySpec`.
-4. Verify the signature over `header.payload` with `Signature.getInstance("SHA256withRSA")`.
+4. Verify the signature over `header.payload` with the matching JDK algorithm, such as
+   `Signature.getInstance("SHA512withRSA")` for RS512.
 5. Only after the signature holds, check the claims: `exp` is in the future, `iss` equals
    `CHABI_ISSUER`, `aud` equals `CHABI_CLIENT_ID`, and `token_use` equals `access`. The
    last one refuses OIDC ID tokens, which have the same issuer and audience as access tokens.

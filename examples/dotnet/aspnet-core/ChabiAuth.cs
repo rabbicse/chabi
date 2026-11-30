@@ -48,7 +48,7 @@ public static class ChabiAuth
                 // The first five checks: algorithm, signature, expiry, issuer, audience.
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
-                    ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+                    ValidAlgorithms = [chabi.AccessTokenAlg],
                     ValidateIssuerSigningKey = true,
                     RequireSignedTokens = true,
                     ValidateLifetime = true,

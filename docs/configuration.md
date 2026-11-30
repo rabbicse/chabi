@@ -43,6 +43,19 @@ is for experiments and tests only.
 | `CHABI_RSA_BITS` | `3072` | Size of generated keys. Minimum 2048. |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts signing keys at rest (AES-256-GCM, key derived with PBKDF2-HMAC-SHA256). At least 32 characters; generate one with `openssl rand -base64 32` and keep it in your secrets manager, not next to the keys. When set, unencrypted keys found at startup are encrypted in place. Once keys are encrypted Chabi will not start without it. |
 
+### Signing algorithms
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512`. Services that verify tokens must accept it. |
+| `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512`. OpenID Connect requires RS256; with another value, clients that accept only RS256 cannot sign users in. |
+
+Any other value stops Chabi at startup. All three use the same RSA keys, so a change
+needs no new key, and tokens issued before it keep working with Chabi and the `guard`
+package. The JWKS always lists every key for all three algorithms: the RS256 entry has
+the key's plain ID, and the others add `-rs384` or `-rs512`. To change the algorithm
+without downtime, see [Changing the signing algorithm](deployment.md#changing-the-signing-algorithm).
+
 ## Tokens and sessions
 
 | Variable | Default | Description |

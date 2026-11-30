@@ -17,11 +17,17 @@ import (
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 // Options tunes policy. Zero values fall back to safe defaults.
 type Options struct {
-	Issuer                   string
+	Issuer string
+	// AccessTokenAlg defaults to RS512. IDTokenAlg defaults to RS256, which
+	// OpenID Connect requires providers to support.
+	AccessTokenAlg jwt.Algorithm
+	IDTokenAlg     jwt.Algorithm
+
 	AccessTokenTTL           time.Duration
 	RefreshTokenTTL          time.Duration
 	PasswordMinLength        int
@@ -66,6 +72,15 @@ type Service struct {
 func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options, log *slog.Logger) (*Service, error) {
 	if opt.Issuer == "" {
 		return nil, errors.New("service: issuer is required")
+	}
+	if opt.AccessTokenAlg == "" {
+		opt.AccessTokenAlg = jwt.DefaultAlgorithm
+	}
+	if opt.IDTokenAlg == "" {
+		opt.IDTokenAlg = jwt.RS256
+	}
+	if !opt.AccessTokenAlg.Supported() || !opt.IDTokenAlg.Supported() {
+		return nil, errors.New("service: unsupported token signing algorithm")
 	}
 	def := func(d *time.Duration, v time.Duration) {
 		if *d <= 0 {

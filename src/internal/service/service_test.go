@@ -429,7 +429,7 @@ func TestAuthenticateRejectsForgedAndStaleTokens(t *testing.T) {
 	sign := func(mod func(*jwt.Claims)) string {
 		c := *w.claims(tok.AccessToken)
 		mod(&c)
-		s, _ := w.Svc.Keys().Signer().Sign(c)
+		s, _ := w.Svc.Keys().Signer(jwt.DefaultAlgorithm).Sign(c)
 		return s
 	}
 	parts := strings.Split(tok.AccessToken, ".")

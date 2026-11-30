@@ -52,6 +52,7 @@ to `examples/.env`.
 |---|---|---|---|
 | `CHABI_URL` | no | `http://localhost:8080` | Where this application reaches Chabi (API calls and JWKS). |
 | `CHABI_ISSUER` | no | value of `CHABI_URL` | The `iss` value tokens must carry. Set it when the application reaches Chabi on a different address than the one Chabi puts in its tokens, for example from inside a container. |
+| `CHABI_ACCESS_TOKEN_ALG` | no | `RS512` | The only signing algorithm accepted in access tokens: `RS256`, `RS384` or `RS512`. Must equal Chabi's own setting. |
 | `CHABI_CLIENT_ID` | yes | – | The application's client ID. Also the `aud` value tokens must carry. |
 | `CHABI_CLIENT_SECRET` | yes | – | The application's secret. Server-side only. |
 | `PORT` | no | `9007` | Port to listen on. |
@@ -123,7 +124,7 @@ curl -X POST http://localhost:9007/login \
 `200`:
 
 ```json
-{"access_token":"eyJhbGciOiJSUzI1NiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_tgOE1C4hGVBv...","refresh_expires_in":2591999,"session_id":"56da0bdb-...","user":{"id":"71897357-...","email":"demo@example.com", "...": "..."}}
+{"access_token":"eyJhbGciOiJSUzUxMiIs...","token_type":"Bearer","expires_in":60,"refresh_token":"chr_tgOE1C4hGVBv...","refresh_expires_in":2591999,"session_id":"56da0bdb-...","user":{"id":"71897357-...","email":"demo@example.com", "...": "..."}}
 ```
 
 A wrong password gives `401`:
@@ -136,7 +137,7 @@ Keep the tokens for the next requests. The access token set up by `setup.sh` liv
 seconds, so refresh it (below) if a request answers `token_expired`.
 
 ```sh
-ACCESS=eyJhbGciOiJSUzI1NiIs...
+ACCESS=eyJhbGciOiJSUzUxMiIs...
 REFRESH=chr_tgOE1C4hGVBv...
 ```
 
@@ -256,7 +257,7 @@ application in Chabi instead, which has no secret.
 **Checks done locally.** `/me`, `/notes` and `/reports` make no call to Chabi per
 request. `Microsoft.AspNetCore.Authentication.JwtBearer` verifies the access token:
 
-1. the algorithm is RS256 (`ValidAlgorithms`), whatever the token's header claims;
+1. the algorithm is `CHABI_ACCESS_TOKEN_ALG` (`ValidAlgorithms`), whatever the token's header claims;
 2. the signature matches the Chabi key with the token's `kid`;
 3. `exp` is in the future, with no tolerance (`ClockSkew = TimeSpan.Zero`);
 4. `iss` equals `CHABI_ISSUER`;

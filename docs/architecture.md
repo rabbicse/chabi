@@ -21,7 +21,7 @@ All Go code is under `src/`; the core module is `github.com/rabbicse/chabi/src`.
 chabi/
 ├── src/
 │   ├── go.mod                    core module — zero dependencies
-│   ├── jwt/                      public: RS256 JWT + JWKS (sign, verify)
+│   ├── jwt/                      public: RS256/384/512 JWT + JWKS (sign, verify)
 │   ├── guard/                    public: verify Chabi tokens in a Go service (net/http middleware)
 │   ├── api/openapi.yaml          REST API description (embedded into the binary)
 │   ├── internal/

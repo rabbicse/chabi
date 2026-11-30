@@ -12,12 +12,16 @@ module Chabi
   # The `iss` tokens must carry. Differs from URL when Chabi is reached on an
   # internal address, for example from inside a container.
   ISSUER = ENV["CHABI_ISSUER"].to_s.empty? ? URL : ENV["CHABI_ISSUER"]
+  # The only signing algorithm accepted. Must equal Chabi's CHABI_ACCESS_TOKEN_ALG.
+  ACCESS_TOKEN_ALG = ENV["CHABI_ACCESS_TOKEN_ALG"].to_s.empty? ? "RS512" : ENV["CHABI_ACCESS_TOKEN_ALG"]
   CLIENT_ID = ENV["CHABI_CLIENT_ID"].to_s
   CLIENT_SECRET = ENV["CHABI_CLIENT_SECRET"].to_s
 
   if CLIENT_ID.empty? || CLIENT_SECRET.empty?
     abort "CHABI_CLIENT_ID and CHABI_CLIENT_SECRET are required (run examples/setup.sh)"
   end
+  # Only these three, so a typo can never enable "none" or an HMAC algorithm.
+  abort "CHABI_ACCESS_TOKEN_ALG must be RS256, RS384 or RS512" unless %w[RS256 RS384 RS512].include?(ACCESS_TOKEN_ALG)
 
   LOG = Logger.new($stderr, progname: "chabi")
 
@@ -105,7 +109,7 @@ module Chabi
       raise Unavailable, "JWKS request answered #{res.code}" unless res.code == "200"
 
       keys = JSON.parse(res.body).fetch("keys")
-      # Only RSA signing keys are of interest: the algorithm is pinned to RS256.
+      # Only RSA signing keys are of interest: the algorithm is pinned.
       @keys = keys.select { |k| k["kty"] == "RSA" && k.fetch("use", "sig") == "sig" }
       @fetched_at = now
     rescue Unavailable, KeyError, *NETWORK_ERRORS => e
@@ -122,11 +126,11 @@ module Chabi
   # Verify an access token and return its claims.
   #
   # The five checks from examples/README.md happen in JWT.decode: algorithm
-  # pinned to RS256, signature, exp, iss and aud. The sixth, token_use, follows it.
+  # pinned to ACCESS_TOKEN_ALG, signature, exp, iss and aud. The sixth, token_use, follows it.
   def verify_token(token)
     claims, = JWT.decode(
       token, nil, true,
-      algorithms: ["RS256"],      # never trust the algorithm named in the token
+      algorithms: [ACCESS_TOKEN_ALG], # never trust the algorithm named in the token
       jwks: Jwks.method(:call),   # picks the key by the token's `kid`
       iss: ISSUER, verify_iss: true,
       aud: CLIENT_ID, verify_aud: true, # refuse tokens issued to other applications

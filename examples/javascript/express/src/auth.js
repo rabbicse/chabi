@@ -44,7 +44,7 @@ function isJwksFetchFailure(err) {
 }
 
 /**
- * @param {{ chabiUrl: string, issuer: string, clientId: string }} config
+ * @param {{ chabiUrl: string, issuer: string, accessTokenAlg: string, clientId: string }} config
  */
 export function createAuth(config) {
   // Fetched on first use and cached. When a token names a key ID (`kid`) that
@@ -69,7 +69,7 @@ export function createAuth(config) {
     try {
       // The first five checks from examples/README.md happen in this call:
       const { payload } = await jwtVerify(token, jwks, {
-        algorithms: ["RS256"], // 1. the algorithm is pinned, not taken from the token
+        algorithms: [config.accessTokenAlg], // 1. the algorithm is pinned, not taken from the token
         //                        2. the signature is verified with the JWKS key matching `kid`
         issuer: config.issuer, // 4. iss
         audience: config.clientId, // 5. aud: tokens issued to other applications are refused

@@ -73,11 +73,18 @@ func exchange(clientID, code string) url.Values {
 // pkceSetup creates a tenant with a public SPA and a registered user.
 func pkceSetup(t *testing.T) (h *harness, tenantID, clientID string) {
 	h = newHarness(t, nil)
-	tenantID, backend := h.tenant("acme")
+	tenantID, _, clientID = spaSetup(h)
+	return h, tenantID, clientID
+}
+
+// spaSetup is pkceSetup on an existing harness. It also returns the
+// credentials of the tenant's confidential application.
+func spaSetup(h *harness) (tenantID, backend, clientID string) {
+	tenantID, backend = h.tenant("acme")
 	spa := h.expect(h.do("POST", "/api/v1/tenants/"+tenantID+"/applications", adminKey,
 		M{"name": "Acme <SPA>", "type": "public", "redirect_uris": []string{redirectURI}, "allowed_origins": []string{"https://app.example.com"}}), 201, "")
 	h.expect(h.do("POST", "/api/v1/auth/register", backend, M{"email": "ada@example.com", "password": password}), 201, "")
-	return h, tenantID, spa.get(t, "client_id")
+	return tenantID, backend, spa.get(h.t, "client_id")
 }
 
 // signIn obtains an authorization code for ada.

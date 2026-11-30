@@ -139,7 +139,7 @@ func TestKeyRingLifecycle(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("private key permissions are %v, want 0600", info.Mode().Perm())
 	}
-	oldToken, _ := ring.Signer().Sign(jwt.Claims{Subject: "u", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	oldToken, _ := ring.Signer(jwt.DefaultAlgorithm).Sign(jwt.Claims{Subject: "u", ExpiresAt: time.Now().Add(time.Hour).Unix()})
 
 	// Rotation: a newer key becomes active, the old one keeps verifying.
 	later := time.Now().Add(time.Hour)
@@ -158,13 +158,13 @@ func TestKeyRingLifecycle(t *testing.T) {
 	if ring.ActiveKeyID() != second || second <= first {
 		t.Fatalf("active=%s, want the newest key %s", ring.ActiveKeyID(), second)
 	}
-	if len(ring.JWKS().Keys) != 2 {
-		t.Fatal("JWKS must publish every loaded key")
+	if len(ring.JWKS().Keys) != 2*len(jwt.Algorithms()) {
+		t.Fatal("JWKS must publish every loaded key for every algorithm")
 	}
 	if _, err := jwt.Verify(oldToken, ring.PublicKey, jwt.Validation{}); err != nil {
 		t.Fatalf("token signed before rotation no longer verifies: %v", err)
 	}
-	newToken, _ := ring.Signer().Sign(jwt.Claims{Subject: "u", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	newToken, _ := ring.Signer(jwt.DefaultAlgorithm).Sign(jwt.Claims{Subject: "u", ExpiresAt: time.Now().Add(time.Hour).Unix()})
 	if _, err := jwt.Verify(newToken, ring.JWKS().KeyFunc(), jwt.Validation{}); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestEncryptExistingKeys(t *testing.T) {
 		t.Fatalf("temporary files left behind: %v", left)
 	}
 	ring, err := enc.Load()
-	if err != nil || ring.ActiveKeyID() != second || len(ring.JWKS().Keys) != 2 || ring.JWKS().Keys[0].N != plain.JWKS().Keys[0].N {
+	if err != nil || ring.ActiveKeyID() != second || len(ring.JWKS().Keys) != 2*len(jwt.Algorithms()) || ring.JWKS().Keys[0].N != plain.JWKS().Keys[0].N {
 		t.Fatalf("keys changed during encryption: %v", err)
 	}
 }
