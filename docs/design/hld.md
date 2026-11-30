@@ -226,7 +226,6 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | No shared cache, such as Redis | Use local token checks. Scale the database | No |
 | Only PostgreSQL and SQLite can store data permanently | Use PostgreSQL for more than one instance | [MySQL](../roadmap.md) |
 | Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
-| **If the keys endpoint hangs, `guard` checks tokens one at a time** ([details](system-design.md#if-chabi-hangs)) | Set a short timeout in `guard`'s `HTTPClient` | No |
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
 | One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |

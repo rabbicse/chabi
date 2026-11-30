@@ -107,6 +107,17 @@ breaking changes; they are marked **Breaking**.
   regenerated. The repository root keeps the docs, examples, Compose files and
   `.env.example`.
 
+### Fixed
+
+- **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch
+  public keys while holding a lock, so if the keys endpoint accepted connections but never
+  answered, each request waited its turn for the full timeout. Requests now share one
+  fetch, which runs without the lock. Tokens whose keys are cached and fresh never wait.
+  If the cached keys are old, checks wait up to 1 second from the start of the fetch, then
+  use the old key. After a failed fetch, `guard` waits 30 seconds before trying again
+  (unless it has no keys yet). One cancelled request no longer stops the fetch for the
+  others, and every fetch has a time limit.
+
 ### Removed
 
 - The Rust (axum) and plain PHP examples. Laravel remains the PHP example.

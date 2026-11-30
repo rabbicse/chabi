@@ -301,7 +301,7 @@ tenant. The [security model](../security.md) covers the threats in detail.
 | **One instance stops** | Other instances can serve its clients. Its rate limits, unfinished emails and unfinished legacy sign-ins are lost | Use at least two instances, and send traffic only to those where `/readyz` succeeds |
 | **The database is down** | Sign-in, refresh and management fail. `/readyz` returns `503`; `/livez` and the keys endpoint still work. **gRPC still reports itself healthy** | Use `/readyz` for readiness checks, even for gRPC. Make the database highly available |
 | **Chabi is down and refuses connections** | Nobody can sign in or refresh. Services with usable cached keys keep accepting tokens until they expire. `guard` keeps using the keys it has, but a service that has never fetched them rejects every token | Run several instances |
-| **Chabi hangs** | Services that use `guard` can slow down badly. [See below](#if-chabi-hangs) | Set short timeouts |
+| **Chabi hangs** | Sign-in and refresh wait until the client times out. Services that use `guard` keep accepting tokens with cached keys, with short waits. [See below](#if-chabi-hangs) | Set timeouts in your clients. Check how other JWT libraries behave |
 | **A refresh fails after its token was marked as used** | The client may not get a new token. Retrying the old one revokes the session, so the user must sign in again | Keep the database reliable. Do not retry refreshes automatically |
 | **Email is down** | Sign-in still works if the address is already verified, or verification is not required. The failure is logged, but the email is not retried | Monitor for errors. Users can ask for another email |
 | **An audit event cannot be saved** | The operation can still succeed. The error is logged | Alert on `audit event not recorded` in the logs |
@@ -316,30 +316,17 @@ emails being sent in the background.
 
 ### If Chabi hangs
 
-**This is a known limit of the Go `guard` package.** When its cached keys are too old,
-`guard` fetches new ones while holding a lock. If the keys endpoint accepts connections
-but never answers, each waiting request tries the fetch again, one after another. Each
-attempt can take the full timeout (5 seconds by default) before `guard` uses its old
-keys.
+A keys endpoint that accepts connections but never answers is harder to handle than one
+that refuses them. In Go services that use `guard`:
 
-In a test with a valid token and a keys endpoint that hung, four requests sent together
-all passed, but took about 5, 10, 15 and 20 seconds. If the endpoint refuses connections
-straight away, each attempt fails quickly.
+| Token's key | What happens |
+|---|---|
+| Cached and fresh | The check does not wait |
+| Cached, but older than `CacheTTL` | Checks wait up to 1 second from the start of each refresh, then use the old key. Refreshes are at least 30 seconds apart |
+| Not cached | The check waits for the refresh, up to the `HTTPClient` timeout (5 seconds by default). If the key is still missing, the token is rejected |
 
-**Until this is fixed, use a short timeout.** Requests will still wait for each other,
-but each one waits for less time:
-
-```go
-guard.New(guard.Config{
-    Issuer:     issuer,
-    Audience:   clientID,
-    HTTPClient: &http.Client{Timeout: 500 * time.Millisecond},
-})
-```
-
-Choose a timeout your network can reliably meet. If the first fetch times out, the
-service has no keys and rejects tokens. In other languages, check how your JWT library
-behaves when a key fetch hangs.
+All waiting checks share one refresh. See [how guard caches keys](lld.md#8-checking-tokens-with-guard).
+In other languages, check how your JWT library behaves when a key fetch hangs.
 
 ## 8. Scaling
 

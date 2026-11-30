@@ -36,7 +36,8 @@ type Config struct {
 	// JWKSURL defaults to Issuer + "/.well-known/jwks.json". Set it when the
 	// service reaches Chabi on an internal address that differs from the issuer.
 	JWKSURL string
-	// HTTPClient defaults to a client with a 5 second timeout.
+	// HTTPClient defaults to a client with a 5 second timeout. If its Timeout
+	// is zero, each JWKS request is still limited to 5 seconds.
 	HTTPClient *http.Client
 	// CacheTTL is how long keys are cached. Default 5 minutes.
 	CacheTTL time.Duration
@@ -49,17 +50,36 @@ type Config struct {
 	Algorithms []jwt.Algorithm
 }
 
-// minRefetch bounds how often an unknown key ID may trigger a JWKS fetch, so
-// tokens with made-up key IDs cannot be used to hammer Chabi.
-const minRefetch = 30 * time.Second
+const (
+	// minRefetch is the shortest time between JWKS fetches once there are
+	// keys, whether the last one succeeded or not. Tokens with made-up key IDs
+	// cannot be used to hammer Chabi, and an outage is not retried on every
+	// request.
+	minRefetch = 30 * time.Second
+
+	// staleWait is how long after a refresh starts a request waits for it
+	// before using an old key it already has.
+	staleWait = time.Second
+
+	defaultTimeout = 5 * time.Second
+)
 
 type Guard struct {
 	cfg Config
+	now func() time.Time
 
-	mu      sync.Mutex
-	keys    jwt.KeyFunc
-	fetched time.Time
-	now     func() time.Time
+	// mu protects the fields below. It is never held during a fetch.
+	mu        sync.Mutex
+	keys      jwt.KeyFunc
+	fetched   time.Time // when keys were fetched
+	attempted time.Time // when the last fetch ended, even if it failed
+	current   *refresh  // the fetch in progress, or nil
+}
+
+// refresh is one JWKS fetch, shared by every request that needs it.
+type refresh struct {
+	done  chan struct{} // closed when the fetch has ended
+	brief chan struct{} // closed staleWait after the fetch started
 }
 
 func New(cfg Config) (*Guard, error) {
@@ -76,7 +96,7 @@ func New(cfg Config) (*Guard, error) {
 		cfg.JWKSURL = cfg.Issuer + "/.well-known/jwks.json"
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
+		cfg.HTTPClient = &http.Client{Timeout: defaultTimeout}
 	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = 5 * time.Minute
@@ -107,26 +127,80 @@ func (g *Guard) fetch(ctx context.Context) (jwt.KeyFunc, error) {
 // key resolves a key ID for one algorithm, refreshing the cached set when it
 // is stale or when the pair is unknown (which is what a key rotation or an
 // algorithm change looks like).
+//
+// If a refresh fails or is slow, a key that is already known keeps working: an
+// outage of Chabi should not take every dependent service down with it.
 func (g *Guard) key(ctx context.Context, kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	age := g.now().Sub(g.fetched)
-	if g.keys != nil && age < g.cfg.CacheTTL {
-		if k, ok := g.keys(kid, alg); ok || age < minRefetch {
-			return k, ok
-		}
+	old, known, r := g.lookup(ctx, kid, alg)
+	if r == nil {
+		return old, known
 	}
-	if g.keys == nil || age >= minRefetch {
-		fresh, err := g.fetch(ctx)
-		if err == nil {
-			g.keys, g.fetched = fresh, g.now()
-		} else if g.keys == nil {
+	if known {
+		select {
+		case <-r.done:
+		case <-r.brief:
+			return old, true
+		case <-ctx.Done():
+			return old, true
+		}
+	} else {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
 			return nil, false
 		}
-		// On a failed refresh keep serving the last known keys: an outage
-		// of Chabi should not take every dependent service down with it.
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.keys == nil {
+		return nil, false
 	}
 	return g.keys(kid, alg)
+}
+
+// lookup returns the cached key, if there is one, and the refresh to wait for,
+// if one is needed. It starts that refresh unless one is already running.
+func (g *Guard) lookup(ctx context.Context, kid string, alg jwt.Algorithm) (k *rsa.PublicKey, known bool, r *refresh) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if g.keys != nil {
+		k, known = g.keys(kid, alg)
+		if known && now.Sub(g.fetched) < g.cfg.CacheTTL {
+			return k, true, nil
+		}
+	}
+	if g.current == nil && (g.keys == nil || now.Sub(g.attempted) >= minRefetch) {
+		g.current = g.startRefresh(ctx)
+	}
+	return k, known, g.current
+}
+
+// startRefresh fetches the keys in the background. The caller must hold g.mu.
+// The fetch keeps the values of ctx but not its cancellation, because other
+// requests may be waiting for it, so it needs a time limit of its own.
+func (g *Guard) startRefresh(ctx context.Context) *refresh {
+	r := &refresh{done: make(chan struct{}), brief: make(chan struct{})}
+	limit := g.cfg.HTTPClient.Timeout
+	if limit <= 0 {
+		limit = defaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	timer := time.AfterFunc(staleWait, func() { close(r.brief) })
+	go func() {
+		defer cancel()
+		defer timer.Stop()
+		fresh, err := g.fetch(ctx)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.attempted = g.now()
+		if err == nil {
+			g.keys, g.fetched = fresh, g.attempted
+		}
+		g.current = nil
+		close(r.done)
+	}()
+	return r
 }
 
 // Verify checks the signature, expiry, issuer and audience of an access token.

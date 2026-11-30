@@ -605,26 +605,32 @@ because Chabi's own APIs apply these changes immediately.
 
 ```mermaid
 flowchart TB
-    A["Take the lock"] --> B{"Are there keys younger<br/>than CacheTTL?"}
-    B -->|yes| C{"Key found, or were they<br/>fetched under 30 s ago?"}
-    C -->|yes| H["Return the result:<br/>key found or not found"]
-    C -->|no| D
-    B -->|no| D{"No keys, or were they<br/>fetched at least 30 s ago?"}
-    D -->|no| H
-    D -->|yes| E["Fetch the keys,<br/>still holding the lock"]
-    E -->|success| G["Save the keys<br/>and the time"] --> H
-    E -->|"failed, has old keys"| H
-    E -->|"failed, has no keys"| J["Reject the token"]
+    A{"Key cached, and the cache<br/>younger than CacheTTL?"}
+    A -->|yes| H["Use the cached key"]
+    A -->|no| B{"Is a refresh running?"}
+    B -->|yes| W{"Is the key cached,<br/>but old?"}
+    B -->|no| C{"No keys yet, or 30 s<br/>since the last attempt?"}
+    C -->|no| L["Use the old key,<br/>or reject the token"]
+    C -->|yes| E["Start one refresh<br/>in the background"] --> W
+    W -->|yes| S["Wait up to 1 s from<br/>the start of the refresh"]
+    W -->|no| F["Wait for the refresh,<br/>or until the request<br/>is cancelled"]
+    S --> R["Use the new keys if they<br/>arrived, or else the old key"]
+    F --> N["Use the key if it was<br/>found, or reject the token"]
 ```
 
-By default, the cache lasts 5 minutes. The 30-second minimum between successful fetches
-stops tokens with made-up key IDs from causing constant requests. If a fetch fails,
-`guard` keeps using its old keys.
+By default, the cache lasts 5 minutes. Three rules keep a slow or failing Chabi from
+slowing down the services that use `guard`:
 
-> **Known problem:** a failed fetch does not update the fetch time, and fetching holds
-> the lock. Once the keys need fetching again, a hung keys endpoint makes requests wait
-> one after another, each for up to the HTTP timeout. See
-> [If Chabi hangs](system-design.md#if-chabi-hangs).
+- **Requests share one refresh, and the lock is not held while it runs.** A request whose
+  key is cached and fresh never waits for it.
+- **Once there are keys, refreshes are at least 30 seconds apart, even after a failure.**
+  This also stops tokens with made-up key IDs from causing constant requests. If a
+  refresh fails, a new key can take up to 30 seconds longer to be accepted.
+- **Cancelling a request does not cancel the refresh, so each refresh has its own time
+  limit.** This is the `HTTPClient` timeout, or 5 seconds if it has none.
+
+Until the first fetch succeeds, there are no keys, so every token is rejected. During
+that time, the next request tries again as soon as a fetch fails.
 
 ## 9. State and concurrency
 
