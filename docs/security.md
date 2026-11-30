@@ -45,8 +45,8 @@ What Chabi does **not** give you yet, so you can plan around it:
   out of browsers (see below).
 - **Offline verification means delayed revocation.** A revoked session's access token
   verifies until it expires; use introspection where that matters.
-- **The rate limiter is per process**, and the root admin key is a single shared
-  secret. See [known trade-offs](#known-trade-offs).
+- **Each instance has its own rate limit** unless Redis shares it, and the root admin
+  key is a single shared secret. See [known trade-offs](#known-trade-offs).
 - **Safe defaults that need turning on**: email verification (and with it
   registration privacy) and signing-key encryption are off by default so a first run
   needs no mail server or extra secret. The [hardening checklist](#hardening-checklist)
@@ -72,6 +72,8 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Client secrets | SHA-256 | 256 random bits, shown once at creation or rotation. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
+| Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
+| Client addresses for shared rate limits, if Redis is on | HMAC-SHA256 in Redis key names | Shared limits are not encrypted or protected from changes. |
 | Access tokens | Not stored | |
 
 With key encryption on, a copy of the key directory (a backup, a volume snapshot) is
@@ -156,7 +158,7 @@ password.
 
 | Defence | Detail |
 |---|---|
-| Rate limiting | Per-IP token bucket on `/api/v1/auth/*` and `/api/v1/oauth/*`. |
+| Rate limiting | Per-IP token bucket on `/api/v1/auth/*` and `/api/v1/oauth/*`, for each instance or, with Redis, all of them together. |
 | Account lockout | After N consecutive failures, for a fixed period. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
@@ -203,9 +205,14 @@ These are decisions, with their cost stated.
   next refresh. Shorten the access-token lifetime, or introspect.
 - **Refresh reuse detection has false positives.** A client that retries a refresh
   after a lost response is indistinguishable from an attacker and loses its session.
-- **The rate limiter is per process and in memory.** With several instances the
-  effective limit is multiplied; it also resets on restart. Add a shared limit at the
-  proxy for stricter control.
+- **Without Redis, the rate limiter is per process and in memory.** With several
+  instances the effective limit is multiplied; it also resets on restart. Use
+  [Redis](deployment.md#redis) or a limit at the proxy to share it. If Redis fails, each
+  instance goes back to its own limit.
+- **Cached application and tenant records can be out of date in rare cases.** If Redis
+  fails during a change, an instance may still accept a disabled application or old
+  client secret for up to `CHABI_CACHE_TTL`, plus any clock difference. See
+  [when this can happen](deployment.md#if-redis-fails). Caching is off without Redis.
 - **`/metrics` is unauthenticated.** Restrict it at the proxy or disable it.
 - **The development mailer logs tokens.** `CHABI_MAILER=log` writes verification and
   reset tokens to the log so the flows can be exercised without SMTP. Chabi warns at
@@ -333,6 +340,8 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Set `CHABI_ADMIN_KEY` from a secret manager; rotate it by restarting with a new value.
 - [ ] `CHABI_MAILER=smtp`.
 - [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) or MySQL with TLS (`tls=true`), and a dedicated database user.
+- [ ] If you use Redis: TLS (`rediss://`), a password, a private network, and
+      `CHABI_REDIS_SECRET` from a secret manager.
 - [ ] Mount `CHABI_KEYS_DIR` from a volume only Chabi can read; back it up.
 - [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.

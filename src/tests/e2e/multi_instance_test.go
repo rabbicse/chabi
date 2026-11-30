@@ -42,6 +42,15 @@ const sharedIssuer = "https://id.e2e.test"
 // server's log can hold connection details, so startProcess withholds it (see
 // failureLog).
 func TestInstancesShareState(t *testing.T) {
+	env := postgresEnv(t)
+	a := startProcess(t, env) // A migrates the schema and creates the keys first
+	b := startProcess(t, env)
+	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+}
+
+// postgresEnv returns the settings of servers that share a new schema.
+func postgresEnv(t *testing.T) map[string]string {
+	t.Helper()
 	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 
 	schema := "chabi_e2e_" + randomHex(t, 6) // lower-case hex and underscores only: safe in SQL
@@ -74,21 +83,27 @@ func TestInstancesShareState(t *testing.T) {
 	if strings.Contains(dsn, "?") {
 		sep = "&"
 	}
-	env := map[string]string{
+	return map[string]string{
 		"CHABI_DB_DRIVER": "postgres",
 		"CHABI_DB_DSN":    dsn + sep + "search_path=" + schema,
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
 	}
-	a := startProcess(t, env) // A migrates the schema and creates the keys first
-	b := startProcess(t, env)
-	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // TestInstancesShareStateMySQL is TestInstancesShareState on MySQL, with a
 // database of its own.
 func TestInstancesShareStateMySQL(t *testing.T) {
+	env := mysqlEnv(t)
+	a := startProcess(t, env) // A migrates the database and creates the keys first
+	b := startProcess(t, env)
+	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+}
+
+// mysqlEnv returns the settings of servers that share a new database.
+func mysqlEnv(t *testing.T) map[string]string {
+	t.Helper()
 	cfg, err := mysql.ParseDSN(serviceDSN(t, "CHABI_TEST_MYSQL_DSN"))
 	if err != nil {
 		t.Fatal("CHABI_TEST_MYSQL_DSN is not a valid DSN")
@@ -116,16 +131,13 @@ func TestInstancesShareStateMySQL(t *testing.T) {
 	})
 
 	cfg.DBName = name
-	env := map[string]string{
+	return map[string]string{
 		"CHABI_DB_DRIVER": "mysql",
 		"CHABI_DB_DSN":    cfg.FormatDSN(),
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
 	}
-	a := startProcess(t, env) // A migrates the database and creates the keys first
-	b := startProcess(t, env)
-	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // instance is one server under test, named for failure messages.

@@ -77,7 +77,7 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 | **Local token checks** | Services check signed tokens with cached public keys and read the user's roles and permissions from them. |
 | **One core, three APIs** | REST, GraphQL and gRPC share the same rules, credentials and error codes. |
 | **Built for multiple tenants** | Each tenant has its own users, roles, applications and audit events. |
-| **Simple to run** | One static binary or a small container, with SQLite built in. Use PostgreSQL or MySQL to run several instances. |
+| **Simple to run** | One static binary or a small container, with SQLite built in. Use PostgreSQL or MySQL to run several instances, and add Redis if you need it. |
 | **Small, auditable core** | The core uses only the Go standard library, and `make check` fails if it gains a dependency. |
 
 ### How it compares
@@ -137,6 +137,7 @@ are [planned](docs/roadmap.md), but not built yet.**
 - REST with an OpenAPI description
 - GraphQL (`POST /graphql`) and gRPC with published `.proto` files
 - In-memory, SQLite, MySQL, or PostgreSQL (also through PgBouncer)
+- Optional Redis cache: cache-aside or write-through
 - Built-in migrations
 
 </td>
@@ -144,7 +145,7 @@ are [planned](docs/roadmap.md), but not built yet.**
 
 **Operations**
 - JSON logs, request IDs, Prometheus metrics, health probes
-- Rate limiting, CORS, security headers
+- Rate limiting (shared across instances with Redis), CORS, security headers
 - Audit trail of every security event
 - Graceful shutdown, non-root container
 
@@ -382,6 +383,11 @@ public issue.
 | **Connection** | Built in | Direct. PostgreSQL also works through PgBouncer. MySQL must be 8.0.17 or later, not MariaDB |
 | **Example** | [SQLite](deploy/docker-compose.sqlite.yml) | [PostgreSQL](docker-compose.yml), [with PgBouncer](deploy/docker-compose.pgbouncer.yml) or [MySQL](deploy/docker-compose.mysql.yml) |
 
+**Redis is optional** and works with any of these databases. It caches two sign-in
+lookups and shares rate limits between instances. If it fails, Chabi keeps working.
+[Add it with Compose](deploy/docker-compose.redis.yml), but first read
+[how it works and its limits](docs/deployment.md#redis).
+
 The Compose files are starting points. Review their passwords, TLS settings and ports
 before using them in production.
 
@@ -403,7 +409,7 @@ accept only RS256 will reject. [Follow these steps](docs/deployment.md#changing-
 before you upgrade, and the [rename guide](docs/migrating-from-keyora.md) if you use
 Keyora names.
 
-The [deployment guide](docs/deployment.md) covers several instances, PgBouncer, backups,
+The [deployment guide](docs/deployment.md) covers several instances, Redis, PgBouncer, backups,
 key changes and monitoring. The system design covers
 [failures](docs/design/system-design.md#7-what-happens-when-something-fails) and
 [scaling](docs/design/system-design.md#8-scaling).
@@ -419,6 +425,7 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, `mysql`, or `memory` (development only) |
 | `CHABI_DB_DSN` | `file:./data/chabi.db` | Database location |
 | `CHABI_DB_PGBOUNCER` | `false` | `true` when PostgreSQL is reached through PgBouncer |
+| `CHABI_REDIS_URL` | *(unset)* | Turns on Redis; needs `CHABI_REDIS_SECRET` |
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |

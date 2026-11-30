@@ -28,20 +28,21 @@ flowchart TB
     B --> C["Run migrations, unless CHABI_AUTO_MIGRATE=false"]
     C --> D["Encrypt unencrypted keys, if an encryption secret is set"]
     D --> E["Load the keys, or create the first one"]
-    E --> F["Create the mailer, service, gate and REST API"]
+    E --> R["Create the mailer. If Redis is set up, ping it once.<br/>A failure is logged, and startup continues"]
+    R --> F["Create the service, gate and REST API"]
     F --> G["Add extension routes, such as POST /graphql"]
     G --> H["Start the HTTP listener, cleanup and extension listeners"]
     H --> I["Run until a signal or failure"]
     I -->|"SIGINT, SIGTERM or an<br/>extension failed"| J["Stop HTTP and gRPC, each with<br/>up to CHABI_SHUTDOWN_TIMEOUT"]
     I -->|"HTTP listener failed"| Y["Return the error, exit 1"]
     J --> K["Close the database"]
-    B & C & D & E & F & G & H -.->|error| Y
+    B & C & D & E & R & F & G & H -.->|"other errors"| Y
 ```
 
 The in-memory store skips opening a database and running migrations. An extension can
-provide HTTP routes (GraphQL), its own listener (gRPC), or both. If one fails, the
-server shuts down and returns its error. It does not keep running with only some of its
-APIs.
+provide HTTP routes (GraphQL), its own listener (gRPC) or a shared cache (Redis). If a
+listener fails, the server shuts down and returns its error. It does not keep running
+with only some of its APIs. Redis is different: Chabi keeps running without it.
 
 Expired records are removed every hour. The first cleanup runs an hour after startup.
 
@@ -602,10 +603,57 @@ update that changes nothing would look as if its row did not exist.
 ### Adding another store
 
 Implement every method in `store.Store`, then pass `storetest.Run`. **The operations
-above must stay atomic across instances**, and the tenant checks must remain. A cache
-must never decide whether a token or code is used, or count failed sign-ins. Any caching
-of sessions, users or roles would also need rules for how out of date that data can be,
-because Chabi's own APIs apply these changes immediately.
+above must stay atomic across instances**, and the tenant checks must remain.
+
+### Shared cache
+
+`cached.Store` adds an optional cache to any store. **Only the application found by its
+client ID and the tenant found by its ID are cached,** and only `Lookup` reads those
+copies. `cached.Store`'s other methods always read the database. The service uses
+`Lookup` to identify the calling application and check its tenant, and never saves a
+record it got this way. A cache must never decide whether a token or code is used, or
+count failed sign-ins.
+
+Each cached record also has a **fence**, a value that changes with every write. It stops
+a slow reader from caching a record that has since changed:
+
+```mermaid
+sequenceDiagram
+    participant R as Reader
+    participant C as Redis
+    participant W as Writer
+    participant D as Database
+    R->>C: Read: no copy, and fence f1
+    R->>D: Load the old record
+    W->>C: Begin: delete the copy, set the fence to "writing"
+    W->>D: Save the change
+    W->>C: End: set the fence to f2 (write-through also adds the new copy)
+    R->>C: Cache the old record, if the fence is still f1
+    C-->>R: The fence is now f2, so nothing is cached
+```
+
+Each Redis step is one Lua script or one `MGET`, so it is atomic.
+
+| Case | What happens |
+|---|---|
+| **Two writes overlap** | Neither leaves a copy, because the database may apply them in either order. The record is not cached for 30 seconds |
+| **A write may or may not have been saved,** for example after a timeout | If Redis was told about the write, the record is not cached until the fence expires, 30 seconds after the write began. Otherwise, see the next row |
+| **Redis could not be told about a write** | Chabi tries every 500 ms to remove the copy, until it can or any old copy has expired |
+| **Redis fails and comes back** | Each instance that noticed ignores copies made before Redis next answered it |
+| **Redis is full** | The scripts delete first, which Redis still allows. The rest of the script can then run |
+| **Many requests need an uncached record** | Each instance runs one load at a time for it. A request shares only a load that starts after the request arrives, so it never misses a change that has already finished |
+| **An instance runs a different version** | Key names include the record's version. A test fails if a record's fields change but its version does not |
+
+Loads have a 5-second limit and writes 10 seconds, so both finish before a 30-second
+fence expires. Each copy is encrypted with AES-256-GCM, tied to its key name, and carries
+the times it was loaded and expires. Chabi checks these itself and does not rely on
+Redis to remove old copies.
+
+`cache.Guard` wraps the Redis client. It limits each call to 250 ms, stops after three
+failures in a row, and checks again every 2 seconds. **Removing a copy is always tried,**
+even while other calls are stopped or after the client has disconnected, because other
+instances may still be using that copy. A success counts as recovery only if its call
+began after the latest failure.
 
 ## 8. Checking tokens with guard
 
@@ -646,7 +694,8 @@ Everything that Chabi keeps in memory:
 
 | State | Where | Protected by | With several instances | After a restart |
 |---|---|---|---|---|
-| Rate limits | `ratelimit.Limiter` | Mutex | Separate on each instance. All three APIs on an instance share them | Reset |
+| Rate limits | `ratelimit.Limiter`, and Redis if set up | Mutex, and one atomic script in Redis | Separate on each instance, unless Redis shares them. All three APIs on an instance share its limit | Local limits reset. Shared limits stay in Redis |
+| Redis status, and copies still to be removed | `cache.Guard`, `cached.Store` | Mutex | Separate on each instance | Lost. Copies expire by themselves |
 | Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
 | Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
 | HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
@@ -659,6 +708,10 @@ The in-memory store, for development, also loses all its data.
 The rate limiter adds tokens over time, up to the burst size. At most once a minute, it
 removes addresses that have been idle long enough to have a full allowance again. This
 limits memory by how many addresses were active recently, not by a fixed number.
+
+With Redis, a request must pass its instance's own limit and then the shared one. This
+keeps a flood from one address away from Redis. If Redis cannot answer, the local result
+is used. Redis's clock times the shared limit, so the servers' clocks do not affect it.
 
 Two reads or writes in different transactions can be affected by a change in between.
 For example, a session revoked **during** a refresh can still result in one new access
@@ -679,6 +732,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Password length | 8 characters to 256 bytes (the minimum can be raised) |
 | Account lock | 15 min after 5 failures |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
+| Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
+| Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
 | Request size | 1 MiB for HTTP and gRPC; 64 KiB limit for HTTP and gRPC headers |
 | GraphQL | 16 KiB query, depth 16, 2,000 fields, 4 resolvers at once (fixed) |
 | HTTP timeouts | Headers 5 s (fixed), read 15 s, write 30 s, idle 120 s |
@@ -710,11 +765,12 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | Test | What it covers |
 |---|---|
 | Unit and component | Packages, with the real service and memory store where possible |
-| `storetest` | The same storage rules for memory, SQLite, MySQL, PostgreSQL, and PostgreSQL through PgBouncer |
+| `storetest` | The same storage rules for memory, SQLite, MySQL, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
+| `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
-| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL or MySQL |
+| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL or MySQL, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |
 
-Running everything needs PostgreSQL, PgBouncer, MySQL and other tools. The
+Running everything needs PostgreSQL, PgBouncer, MySQL, Redis and other tools. The
 [testing guide](../testing.md) explains each test and where it runs.

@@ -40,6 +40,7 @@ chabi/
 │   │   ├── security/             password hashing, random tokens, signing key ring
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
+│   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
 │   │   │   ├── memory/           in-memory adapter
 │   │   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer), MySQL and SQLite adapter + migrations
 │   │   │   └── storetest/        conformance suite every implementation must pass
@@ -47,12 +48,15 @@ chabi/
 │   │   ├── httpapi/              REST delivery: routing, middleware, envelope, metrics
 │   │   ├── config/               environment configuration
 │   │   ├── mailer/               SMTP and development mailers
-│   │   ├── ratelimit/            token-bucket limiter
+│   │   ├── cache/                what Chabi needs from a shared server: encryption, time limits, outages
+│   │   │   └── cachetest/        conformance suite for cache backends, and an in-memory one for tests
+│   │   ├── ratelimit/            token-bucket limiter, per instance or shared
 │   │   └── server/               wiring, CLI, graceful shutdown
 │   ├── transport/
 │   │   ├── graphql/              GraphQL delivery — own module; schema.graphql is the contract
 │   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, chabipb/ the generated code
-│   ├── cmd/chabi/                server binary — own module, links the database drivers and both transports
+│   ├── cache/redis/              Redis cache and shared rate limits — own module
+│   ├── cmd/chabi/                server binary — own module, links the database drivers, Redis and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
@@ -73,7 +77,8 @@ needs third-party code lives in a module of its own:
 | `github.com/rabbicse/chabi/src` | standard library only | The library others import and audit. `make check-deps` fails the build if it ever gains a dependency. |
 | `…/chabi/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
 | `…/chabi/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `chabipb` package is also what Go clients import. |
-| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports to the server. |
+| `…/chabi/src/cache/redis` | `go-redis` | Cached lookups and shared rate limits. A binary that does not want them does not link it. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, Redis | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports and Redis to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
@@ -202,14 +207,18 @@ There is a single `store.Store` interface, with these properties:
 
 - **Atomic operations are methods, not transactions handed to callers.**
   `ConsumeRefreshToken` is one conditional `UPDATE`; `IncrementFailedLogins` is one
-  `UPDATE … RETURNING`. Callers cannot get the locking wrong because they never see it.
+  atomic `UPDATE` that also returns the new count. Callers cannot get the locking wrong because they never see it.
 - **No driver types leak.** `sqlstore` maps driver errors to `domain.ErrNotFound` /
-  `ErrConflict` by SQLSTATE or message, without importing a driver.
-- **One conformance suite** (`storetest`) runs against the memory store, SQLite,
-  PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. A new backend is done when the suite passes.
+  `ErrConflict` by SQLSTATE, error number or message, without importing a driver.
+- **One conformance suite** (`storetest`) runs against the memory store, SQLite, MySQL,
+  PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. It also runs
+  with the cache in both modes. A new backend must pass it.
 
-Adding MySQL means: a dialect switch for placeholders and upsert syntax in `sqlstore`,
-a driver import in `cmd/chabi`, and a run of the suite.
+**Cached reads are kept apart.** `cached.Store` can add a cache to any store, but its own
+methods always read the database. Only its `Lookup` uses the cache, and the service uses
+that only to identify the calling application and its tenant. This stops management code
+from changing an old copy and saving it. See the
+[low-level design](design/lld.md#shared-cache).
 
 ## Extension points
 
@@ -220,5 +229,4 @@ The pieces that planned features plug into already exist:
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
 | Social / external identity providers | A second credential type next to the password on `User` |
 | MFA, passkeys | A step between password verification and `issueTokens` in `service.Login` |
-| MySQL | `sqlstore` dialects |
 | Webhooks, SIEM export | `service.audit`, the single place every security event passes through |

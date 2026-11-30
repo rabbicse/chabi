@@ -22,6 +22,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/api"
 	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/cache"
 	"github.com/rabbicse/chabi/src/internal/config"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/mailer"
@@ -66,10 +67,10 @@ type Deps struct {
 	Version string
 }
 
-// Extension links one more transport into a Chabi binary. The core module
-// speaks REST with the standard library alone; transports that need
-// third-party code (GraphQL, gRPC) live in modules of their own and are
-// handed to Main by the binary that wants them.
+// Extension links one more transport or shared cache into a Chabi binary. The
+// core module speaks REST with the standard library alone. Anything that needs
+// third-party code (GraphQL, gRPC, Redis) lives in a module of its own and is
+// handed to Main by the binary that wants it.
 type Extension struct {
 	// Name appears in logs ("graphql", "grpc").
 	Name string
@@ -81,6 +82,10 @@ type Extension struct {
 	// then shuts down gracefully. It returns nil at once when the extension
 	// is switched off by configuration.
 	Serve func(ctx context.Context, d Deps) error
+	// Cache opens the shared server at CHABI_REDIS_URL. It must not need the
+	// server to be running. Its errors must not include the URL, which may
+	// contain a password.
+	Cache func(url string) (cache.Backend, error)
 }
 
 // Main is the entry point shared by every Chabi binary. It returns the
@@ -302,7 +307,15 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		log.Warn("using the log mailer: verification and reset tokens are written to the log; set CHABI_MAILER=smtp in production")
 	}
 
-	svc, err := service.New(st, keys, mail, service.Options{
+	local := ratelimit.New(cfg.RateLimitPerMinute, cfg.RateLimitBurst)
+	shared, err := openShared(ctx, cfg, st, local, log, exts)
+	if err != nil {
+		return err
+	}
+	defer shared.close()
+
+	svc, err := service.New(shared.store, keys, mail, service.Options{
+		Lookup: shared.lookup,
 		Issuer: cfg.Issuer, AccessTokenAlg: cfg.AccessTokenAlg, IDTokenAlg: cfg.IDTokenAlg,
 		AccessTokenTTL: cfg.AccessTokenTTL, RefreshTokenTTL: cfg.RefreshTokenTTL,
 		PasswordMinLength: cfg.PasswordMinLength, PBKDF2Iterations: cfg.PBKDF2Iterations,
@@ -325,7 +338,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	}
 	handler := httpapi.New(svc, httpapi.Config{
 		AdminKey: cfg.AdminKey, TrustProxyHeaders: cfg.TrustProxyHeaders, CORSAllowedOrigins: cfg.CORSAllowedOrigins,
-		Limiter: ratelimit.New(cfg.RateLimitPerMinute, cfg.RateLimitBurst), MetricsEnabled: cfg.MetricsEnabled,
+		Limiter: shared.limiter, MetricsEnabled: cfg.MetricsEnabled, ExtraMetrics: shared.metrics,
 		HSTS: strings.HasPrefix(cfg.Issuer, "https://"), Version: version, OpenAPI: api.OpenAPI,
 		LegacyClientID: legacyClient,
 	}, log)

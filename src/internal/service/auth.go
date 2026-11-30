@@ -10,6 +10,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -74,7 +75,7 @@ func (s *Service) AuthenticateClient(ctx context.Context, clientID, secret, orig
 	if clientID == "" {
 		return nil, domain.ErrInvalidClient
 	}
-	app, err := s.store.GetApplicationByClientID(ctx, clientID)
+	app, err := s.lookup.GetApplicationByClientID(ctx, clientID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, domain.ErrInvalidClient
 	}
@@ -84,7 +85,7 @@ func (s *Service) AuthenticateClient(ctx context.Context, clientID, secret, orig
 	if app.Status != domain.StatusActive {
 		return nil, domain.ErrInvalidClient
 	}
-	if ok, err := s.tenantActive(ctx, app.TenantID); err != nil {
+	if ok, err := tenantActive(ctx, s.lookup, app.TenantID); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, domain.ErrInvalidClient
@@ -104,8 +105,10 @@ func (s *Service) AuthenticateClient(ctx context.Context, clientID, secret, orig
 	return app, nil
 }
 
-func (s *Service) tenantActive(ctx context.Context, tenantID string) (bool, error) {
-	t, err := s.store.GetTenant(ctx, tenantID)
+// tenantActive takes the source to read: s.lookup when an application signs
+// in, or s.store when a change must apply at once, such as to users' tokens.
+func tenantActive(ctx context.Context, from store.Lookup, tenantID string) (bool, error) {
+	t, err := from.GetTenant(ctx, tenantID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return false, nil
 	}
@@ -482,7 +485,7 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, bo
 	if u.Status != domain.StatusActive {
 		return nil, false, nil
 	}
-	ok, err := s.tenantActive(ctx, c.TenantID)
+	ok, err := tenantActive(ctx, s.store, c.TenantID)
 	return u, ok, err
 }
 

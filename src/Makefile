@@ -2,7 +2,7 @@
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . transport/graphql transport/grpc cmd/chabi adapters/gin tests
+MODULES := . cache/redis transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
 .PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
@@ -20,30 +20,35 @@ test: ## Run all tests in every module
 	@for m in $(MODULES); do echo "== $$m"; (cd $$m && go test -count=1 ./...) || exit 1; done
 
 # The test levels are described in ../docs/testing.md.
-UNIT_PKGS := ./internal/access/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/service/... ./jwt/... ./guard/...
+UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/service/... ./internal/store/cached/... ./jwt/... ./guard/...
+
+# End-to-end tests that need a database server or Redis.
+SERVICE_E2E := ^Test(InstancesShareState(MySQL)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$
 
 test-unit: ## Unit tests: core packages, the Gin adapter and the SMTP protocol test (-race)
 	go test -count=1 -race $(UNIT_PKGS)
 	cd adapters/gin && go test -count=1 -race ./...
 
-test-integration: ## Memory store, cmd/chabi and the two-instance test; needs PostgreSQL, PgBouncer and MySQL DSNs
+test-integration: ## Memory store, Redis, cmd/chabi and the two-instance tests; needs PostgreSQL, PgBouncer, MySQL and Redis
 	@missing=""; \
 	[ -n "$$CHABI_TEST_POSTGRES_DSN" ] || missing="$$missing CHABI_TEST_POSTGRES_DSN"; \
 	[ -n "$$CHABI_TEST_PGBOUNCER_DSN" ] || missing="$$missing CHABI_TEST_PGBOUNCER_DSN"; \
 	[ -n "$$CHABI_TEST_MYSQL_DSN" ] || missing="$$missing CHABI_TEST_MYSQL_DSN"; \
+	[ -n "$$CHABI_TEST_REDIS_URL" ] || missing="$$missing CHABI_TEST_REDIS_URL"; \
 	if [ -n "$$missing" ]; then echo "test-integration: set$$missing first (see docs/testing.md)" >&2; exit 2; fi; \
 	export CHABI_TEST_REQUIRE_SERVICES=1; \
 	go test -count=1 -race ./internal/store/memory/ && \
+	(cd cache/redis && go test -count=1 -race ./...) && \
 	(cd cmd/chabi && go test -count=1 -race ./...) && \
-	(cd tests && go test -count=1 -race -run '^TestInstancesShareState(MySQL)?$$' ./e2e/)
+	(cd tests && go test -count=1 -race -run '$(SERVICE_E2E)' ./e2e/)
 
 test-functional: ## HTTP API, GraphQL and gRPC tests (-race)
 	go test -count=1 -race ./internal/httpapi/
 	cd transport/graphql && go test -count=1 -race ./...
 	cd transport/grpc && go test -count=1 -race ./...
 
-test-e2e: ## Smoke packages and end-to-end tests against real processes (everything in tests/ but the two-instance test)
-	cd tests && go test -count=1 -race -skip '^TestInstancesShareState$$' ./...
+test-e2e: ## Smoke packages and end-to-end tests against real processes (everything in tests/ that needs no database server or Redis)
+	cd tests && go test -count=1 -race -skip '$(SERVICE_E2E)' ./...
 
 test-browser: ## Browser tests of the full-stack example (needs Node.js, npm ci and the app on localhost:3000)
 	@if ! command -v node >/dev/null 2>&1; then echo "test-browser: Node.js is not installed" >&2; exit 2; fi; \

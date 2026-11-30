@@ -50,7 +50,7 @@ jobs:
           path: src/coverage.out
 
   server:
-    name: Server binary (SQLite + PostgreSQL + PgBouncer + MySQL)
+    name: Server binary (SQLite + PostgreSQL + PgBouncer + MySQL + Redis)
     runs-on: ubuntu-latest
     env:
       # A database test that would be skipped fails instead. The values are
@@ -59,7 +59,15 @@ jobs:
       CHABI_TEST_POSTGRES_DSN: postgres://chabi:chabi@localhost:5432/chabi?sslmode=disable
       CHABI_TEST_PGBOUNCER_DSN: postgres://chabi:chabi@localhost:6432/chabi?sslmode=disable
       CHABI_TEST_MYSQL_DSN: root:chabi@tcp(127.0.0.1:3306)/chabi
+      CHABI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     services:
+      redis:
+        image: redis:8.4.8@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
       mysql:
         image: mysql:8.4.13@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
         env:
@@ -89,10 +97,12 @@ jobs:
           go-version: stable
           cache-dependency-path: |
             src/cmd/chabi/go.sum
+            src/cache/redis/go.sum
             src/tests/go.sum
       - name: Vet
-        working-directory: src/cmd/chabi
-        run: go vet ./...
+        run: |
+          (cd src/cmd/chabi && go vet ./...)
+          (cd src/cache/redis && go vet ./...)
       - name: Start PgBouncer (transaction pooling, no prepared-statement support)
         run: |
           docker run -d --name pgbouncer --network host \
@@ -101,20 +111,25 @@ jobs:
             -e MAX_PREPARED_STATEMENTS=0 edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
           for _ in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && exit 0; sleep 1; done
           docker logs pgbouncer; exit 1
-      - name: Test against SQLite, PostgreSQL, PgBouncer and MySQL, and run two servers on one database
+      - name: Test against SQLite, PostgreSQL, PgBouncer, MySQL and Redis, and run two servers on one database
         # Both runs use the same PostgreSQL service, so they run one after the
         # other. pipefail keeps a failing go test from being hidden by tee.
         run: |
           set -eo pipefail
           log="$RUNNER_TEMP/server-tests.log"
           (cd src/cmd/chabi && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee "$log"
-          (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^TestInstancesShareState(MySQL)?$' ./e2e/) | tee -a "$log"
+          (cd src/cache/redis && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
+          (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
           .github/scripts/require-passed.sh "$log" \
             TestPostgresConformance TestPgBouncerConformance \
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
-            TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks
+            TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
+            TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
+            TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
+            TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
+            TestRateLimitIsSharedThroughRedis TestStartsWhileRedisIsDown
       - name: Remove PgBouncer
         if: always()
         run: docker rm -f pgbouncer

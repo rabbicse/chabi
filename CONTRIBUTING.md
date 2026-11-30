@@ -26,15 +26,15 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 | Command | Runs | Needs |
 |---|---|---|
 | `make test-unit` | Core packages and the Gin adapter | Go |
-| `make test-integration` | Memory store, `cmd/chabi` and the two-server test, with services required | Go, PostgreSQL, PgBouncer and MySQL (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN`) |
+| `make test-integration` | Memory store, Redis, `cmd/chabi`, and the two-server and Redis end-to-end tests, with services required | Go, PostgreSQL, PgBouncer, MySQL and Redis (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN`, `CHABI_TEST_REDIS_URL`) |
 | `make test-functional` | REST, GraphQL and gRPC | Go |
 | `make test-e2e` | Smoke packages and tests against real server processes | Go |
 | `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci` and `npx playwright install chromium` in `examples/fullstack/e2e`, the example running on `localhost:3000` |
 | `make smoke` | The smoke command against a running server | Go, `SMOKE_URL`, `SMOKE_VERSION`, `SMOKE_ISSUER` and `SMOKE_GRPC_ADDR` (not needed with `SMOKE_ARGS=-grpc=false`) |
 
 `make check` runs the format check, vet, the zero-dependency check and every test in every
-module with `-race`. It needs no Docker, browser or database, so tests that need PostgreSQL
-or PgBouncer are skipped when their DSNs are unset. It does not run the fuzzers, the OpenAPI
+module with `-race`. It needs no Docker, browser or database, so tests that need PostgreSQL,
+PgBouncer, MySQL or Redis are skipped when their variables are unset. It does not run the fuzzers, the OpenAPI
 lint, the vulnerability scan, the example checks, the browser tests or the container smoke
 test. CI runs those; the CI table in
 [docs/testing.md](docs/testing.md#what-ci-requires) lists them, and the same document

@@ -7,22 +7,27 @@ package access
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
-	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
+// Limiter decides whether a key may proceed and, if not, how long to wait.
+type Limiter interface {
+	Allow(key string) (ok bool, wait time.Duration)
+}
+
 type Gate struct {
 	svc          *service.Service
 	adminKeyHash string
-	limiter      *ratelimit.Limiter
+	limiter      Limiter
 }
 
 // New builds a Gate. An empty adminKey disables root access; a nil limiter
 // disables throttling.
-func New(svc *service.Service, adminKey string, limiter *ratelimit.Limiter) *Gate {
+func New(svc *service.Service, adminKey string, limiter Limiter) *Gate {
 	g := &Gate{svc: svc, limiter: limiter}
 	if adminKey != "" {
 		g.adminKeyHash = security.HashToken(adminKey)
@@ -98,6 +103,9 @@ func (g *Gate) Client(ctx context.Context, clientID, secret, origin string, requ
 // credentials (sign-in, registration, token and code requests). Transports
 // call it before any such operation; all of them share one budget per address.
 func (g *Gate) Throttle(ip string) error {
+	if g.limiter == nil {
+		return nil
+	}
 	ok, wait := g.limiter.Allow(ip)
 	if ok {
 		return nil

@@ -37,6 +37,19 @@ unless the DSN already sets `_pragma`. For MySQL, it always sets `clientFoundRow
 the DSN has other values. `memory` keeps everything in process memory and
 is for experiments and tests only.
 
+## Redis
+
+Optional, and works with any database. See [Redis](deployment.md#redis) before turning
+it on.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHABI_REDIS_URL` | *(empty)* | Turns Redis on, e.g. `rediss://user:password@host:6379/0`. `rediss://` uses TLS; `redis://` does not. |
+| `CHABI_REDIS_SECRET` | *(empty)* | Encrypts cached records and hides the names of Redis keys. Required with `CHABI_REDIS_URL`, at least 32 characters, and the same on every instance. |
+| `CHABI_CACHE_MODE` | `cache-aside` with Redis, otherwise `off` | `off`, `cache-aside` or `write-through`. Must be `off` without Redis or with `CHABI_DB_DRIVER=memory`. |
+| `CHABI_CACHE_TTL` | `30s` | The longest a cached copy can be used, from `1s` to `5m`. |
+| `CHABI_RATE_LIMIT_SHARED` | `true` with Redis, otherwise `false` | Applies the rate limit to all instances together. Needs Redis. |
+
 ## Signing keys
 
 | Variable | Default | Description |
@@ -76,7 +89,7 @@ application through the API.
 | `CHABI_PBKDF2_ITERATIONS` | `600000` | Minimum 100,000. Raising it upgrades hashes as users sign in. |
 | `CHABI_MAX_FAILED_LOGINS` | `5` | Consecutive failures before lockout. |
 | `CHABI_LOCKOUT_DURATION` | `15m` | |
-| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP on auth endpoints. `0` disables. |
+| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP on auth endpoints. Each instance has its own limit unless [Redis](#redis) shares it. `0` disables. |
 | `CHABI_RATE_LIMIT_BURST` | `20` | |
 | `CHABI_TRUST_PROXY_HEADERS` | `false` | Take the client IP from the right-most `X-Forwarded-For` entry. Enable only behind your own proxy. |
 | `CHABI_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated extra origins. Application origins are allowed automatically. |

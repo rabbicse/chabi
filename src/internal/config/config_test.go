@@ -84,6 +84,36 @@ func TestValidation(t *testing.T) {
 			t.Errorf("%s with a DSN: %v", driver, err)
 		}
 	}
+	redis := map[string]string{"CHABI_REDIS_URL": "rediss://:password-in-url@redis.example:6380/0", "CHABI_REDIS_SECRET": strings.Repeat("s", 32)}
+	for _, c := range []struct{ key, value, want string }{
+		{"CHABI_REDIS_URL", "http://redis.example", "CHABI_REDIS_URL"},
+		{"CHABI_REDIS_URL", "redis://", "CHABI_REDIS_URL"},
+		{"CHABI_REDIS_URL", "redis://:password-in-url@bad host", "CHABI_REDIS_URL"},
+		{"CHABI_REDIS_SECRET", "", "CHABI_REDIS_SECRET"},
+		{"CHABI_REDIS_SECRET", "short", "CHABI_REDIS_SECRET"},
+		{"CHABI_CACHE_MODE", "write-behind", "CHABI_CACHE_MODE"},
+		{"CHABI_CACHE_TTL", "0s", "CHABI_CACHE_TTL"},
+		{"CHABI_CACHE_TTL", "10m", "CHABI_CACHE_TTL"},
+		// Each server has its own in-memory data, so they cannot share copies.
+		{"CHABI_DB_DRIVER", "memory", "CHABI_CACHE_MODE"},
+	} {
+		vars := map[string]string{"CHABI_CACHE_MODE": "cache-aside"}
+		for k, v := range redis {
+			vars[k] = v
+		}
+		vars[c.key] = c.value
+		_, err := load(env(vars))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s=%q: got error %v, want one mentioning %s", c.key, c.value, err, c.want)
+		} else if strings.Contains(err.Error(), "password-in-url") {
+			t.Errorf("%s=%q: the error shows the password", c.key, c.value)
+		}
+	}
+	for key, value := range map[string]string{"CHABI_CACHE_MODE": "write-through", "CHABI_RATE_LIMIT_SHARED": "true"} {
+		if _, err := load(env(map[string]string{key: value})); err == nil || !strings.Contains(err.Error(), "CHABI_REDIS_URL") {
+			t.Errorf("%s=%s without Redis: got error %v", key, value, err)
+		}
+	}
 	// Every problem is reported at once, not one per restart.
 	_, err := load(env(map[string]string{"CHABI_ADMIN_KEY": "short", "CHABI_RSA_BITS": "512"}))
 	if err == nil || strings.Count(err.Error(), "\n") < 1 {
@@ -161,5 +191,21 @@ func TestLegacySQLiteFile(t *testing.T) {
 	c, _ = load(env(map[string]string{"CHABI_DB_DSN": "file:/data/other.db"}))
 	if c.DBDSN != "file:/data/other.db" {
 		t.Fatalf("other file: %q", c.DBDSN)
+	}
+}
+
+func TestRedisDefaults(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil || c.RedisURL != "" || c.CacheMode != "off" || c.RateLimitShared {
+		t.Fatalf("without Redis: %q %q %v %v", c.RedisURL, c.CacheMode, c.RateLimitShared, err)
+	}
+	vars := map[string]string{"CHABI_REDIS_URL": "redis://redis:6379/0", "CHABI_REDIS_SECRET": strings.Repeat("s", 32)}
+	c, err = load(env(vars))
+	if err != nil || c.CacheMode != "cache-aside" || c.CacheTTL != 30*time.Second || !c.RateLimitShared {
+		t.Fatalf("with Redis: %+v, %v", c, err)
+	}
+	vars["CHABI_DB_DRIVER"] = "memory"
+	if c, err = load(env(vars)); err != nil || c.CacheMode != "off" || !c.RateLimitShared {
+		t.Fatalf("with Redis and the memory store: %+v, %v", c, err)
 	}
 }

@@ -30,6 +30,14 @@ type AuditFilter struct {
 	ActorID string
 }
 
+// Lookup holds the reads that sign-in makes on almost every request. It may
+// return a cached copy that is slightly out of date, so never change a record
+// from a Lookup and write it back: that could undo someone else's change.
+type Lookup interface {
+	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
+	GetApplicationByClientID(ctx context.Context, clientID string) (*domain.Application, error)
+}
+
 // Store is the single persistence port. Every tenant-owned read and write takes
 // the tenant ID so isolation is enforced at the lowest layer, not by callers
 // remembering to filter. Methods return domain.ErrNotFound / domain.ErrConflict.

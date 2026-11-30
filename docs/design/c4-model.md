@@ -66,6 +66,7 @@ flowchart TB
         server["Chabi server<br/>[Container: one static Go binary]<br/>:8080 REST, GraphQL, JWKS, health, metrics<br/>:9090 gRPC (optional)"]:::focus
         db[("Database<br/>[Container: PostgreSQL,<br/>MySQL or SQLite]<br/>Everything except signing keys")]:::part
         keys[("Signing keys<br/>[Container: directory of PEM files]<br/>RSA private keys,<br/>optionally encrypted")]:::part
+        redis[("Redis<br/>[Container, optional]<br/>Encrypted copies and<br/>shared rate limits")]:::part
     end
 
     smtp["Email relay<br/>[External system]"]:::ext
@@ -76,6 +77,7 @@ flowchart TB
     proxy -- "HTTP to :8080,<br/>plaintext HTTP/2 to :9090" --> server
     server -- "SQL, directly<br/>or through PgBouncer" --> db
     server -- "reads at startup,<br/>creates the first key" --> keys
+    server -. "RESP, over TLS<br/>with rediss://" .-> redis
     server -. "SMTP" .-> smtp
 
     style sys fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
@@ -89,6 +91,7 @@ flowchart TB
 |---|---|---|---|
 | Chabi server | One static Go binary, built without cgo | Short-lived state only ([list](lld.md#9-state-and-concurrency)) | Start another one |
 | Database | PostgreSQL or MySQL, or SQLite in the server's process. An in-memory store exists for development | Tenants, users, hashes, sessions, roles, audit events | Restore a backup. This is the source of truth |
+| Redis (optional) | One server, or a managed service with one address | Encrypted copies of applications and tenants, and shared rate limits. Never the only copy of important data | Chabi [works without it](../deployment.md#if-redis-fails) |
 | Signing keys | RSA private keys, one PEM file each | The power to create tokens | Issued access tokens stop verifying. Sessions survive, so clients can refresh |
 
 SQLite is a library inside the server process. It is shown separately because its file
@@ -111,7 +114,7 @@ flowchart TB
         end
 
         gate["Access gate<br/>[internal/access]<br/>Who is calling?<br/>Which tenant may<br/>they manage?"]:::part
-        limit["Rate limiter<br/>[internal/ratelimit]<br/>In memory, per address"]:::part
+        limit["Rate limiter<br/>[internal/ratelimit]<br/>Per address, in memory"]:::part
         svc["Identity service<br/>[internal/service]<br/>All use cases and policy"]:::focus
 
         sec["Security<br/>[internal/security]<br/>Passwords, random tokens,<br/>signing keys"]:::part
@@ -159,6 +162,9 @@ flowchart TB
   interceptors for the same jobs.
 - **All three APIs use the same gate, rate limiter and service.** A check added there
   applies to all of them.
+- **Redis is optional and not shown.** `store/cached` sits between the service and the
+  store. It and the shared rate limiter use `internal/cache`, which calls `cache/redis`,
+  a Go module of its own. See the [shared cache](lld.md#shared-cache).
 - **Not shown:** `internal/server` connects the components at startup,
   `internal/config` reads the settings, and `internal/domain` holds the shared types and
   errors.
@@ -174,14 +180,20 @@ flowchart TB
     cmd["cmd/chabi"]:::ext --> server["internal/server"]:::part
     cmd --> gql["transport/graphql"]:::ext
     cmd --> grpc["transport/grpc"]:::ext
+    cmd --> redis["cache/redis"]:::ext
     gql --> server
     grpc --> server
+    redis --> server
+    redis --> cache["internal/cache"]:::part
+    server --> cached["store/cached"]:::part
+    cached --> cache
+    cached --> store
     server --> httpapi["internal/httpapi"]:::part
     server --> sqlstore["store/sqlstore"]:::part
     server --> memory["store/memory"]:::part
     httpapi --> access["internal/access"]:::part
     access --> service["internal/service"]:::focus
-    access --> ratelimit["internal/ratelimit"]:::part
+    server --> ratelimit["internal/ratelimit"]:::part
     service --> store["internal/store"]:::part
     service --> security["internal/security"]:::part
     service --> mailer["internal/mailer"]:::part
@@ -199,7 +211,7 @@ flowchart TB
 
 Light boxes and the service are in the core module, which uses only the Go standard
 library. Grey boxes are in separate modules that may use third-party packages. The core
-never imports them: `cmd/chabi` passes the GraphQL and gRPC transports to the server as
+never imports them: `cmd/chabi` passes GraphQL, gRPC and Redis to the server as
 `server.Extension` values.
 
 ## Level 4: code
@@ -316,7 +328,7 @@ flowchart LR
 ### Several servers with PostgreSQL
 
 Every instance handles every kind of request. They share the database, the signing keys
-and their settings. PgBouncer is optional.
+and their settings. PgBouncer and Redis are optional.
 
 ```mermaid
 flowchart TB
@@ -329,6 +341,7 @@ flowchart TB
         pgb["PgBouncer<br/>[Optional, transaction pooling]"]:::ext
         pg[("PostgreSQL")]:::part
         secret[("Shared signing keys<br/>[Read-only secret mount]")]:::part
+        rds[("Redis<br/>[Optional]")]:::part
         prom["Monitoring<br/>[Scrapes each instance]"]:::ext
     end
 
@@ -338,6 +351,8 @@ flowchart TB
     a -- "SQL" --> pgb
     b -- "SQL" --> pgb
     pgb --> pg
+    a -.-> rds
+    b -.-> rds
     a -- "reads at startup" --> secret
     b -- "reads at startup" --> secret
     prom -. "/metrics" .-> a
@@ -356,6 +371,6 @@ A read-only mount must also already hold keys in their final form: with
 which needs write access.
 
 This diagram shows how Chabi can be run. Chabi does not provide high availability for
-PostgreSQL or the load balancer; that depends on how you run them. See
+PostgreSQL, Redis or the load balancer; that depends on how you run them. See
 [deployment](../deployment.md#several-instances) and
 [what happens when something fails](system-design.md#7-what-happens-when-something-fails).

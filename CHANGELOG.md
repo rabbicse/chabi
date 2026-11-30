@@ -10,6 +10,19 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Redis (optional)**, with any database. `CHABI_REDIS_URL` and `CHABI_REDIS_SECRET`
+  turn on two features:
+  - **Cached lookups** of the calling application and its tenant, in `cache-aside` or
+    `write-through` mode (`CHABI_CACHE_MODE`). Users, sessions, roles, tokens and codes
+    are never cached. Copies are encrypted, and a finished change applies to every
+    instance at once while Redis is working.
+  - **Rate limits shared by all instances** (`CHABI_RATE_LIMIT_SHARED`).
+
+  Chabi keeps working if Redis fails. The rate limit stays on, and old copies are
+  ignored or removed, except in rare cases where one can be used until it expires. There
+  are new Redis metrics and `deploy/docker-compose.redis.yml`. Redis Cluster and Sentinel
+  are not supported. See `docs/deployment.md`. The Redis client is in its own module, so
+  the core still has no dependencies.
 - **MySQL** (`CHABI_DB_DRIVER=mysql`), version 8.0.17 or later, as a main database that
   several instances can share. MariaDB is not supported. It passes the same storage tests
   as the other databases, compares text exactly, enforces every foreign key, and retries

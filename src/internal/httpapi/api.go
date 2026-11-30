@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/domain"
-	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
@@ -20,11 +20,14 @@ type Config struct {
 	AdminKey           string
 	TrustProxyHeaders  bool
 	CORSAllowedOrigins []string
-	Limiter            *ratelimit.Limiter
+	Limiter            access.Limiter
 	MetricsEnabled     bool
-	HSTS               bool
-	Version            string
-	OpenAPI            []byte
+	// ExtraMetrics writes more metrics, in the Prometheus text format, after
+	// the API's own. It may be nil.
+	ExtraMetrics func(io.Writer)
+	HSTS         bool
+	Version      string
+	OpenAPI      []byte
 	// LegacyClientID, when set, enables the tutorial-compatibility API. It
 	// names the application whose tenant legacy registrations and logins use.
 	LegacyClientID string
@@ -90,7 +93,13 @@ func (a *API) routes() {
 	a.handle("GET /readyz", a.readyz)
 	a.handle("GET /healthz", a.readyz)
 	if a.cfg.MetricsEnabled {
-		a.handle("GET /metrics", func(w http.ResponseWriter, _ *http.Request) error { a.metrics.write(w); return nil })
+		a.handle("GET /metrics", func(w http.ResponseWriter, _ *http.Request) error {
+			a.metrics.write(w)
+			if a.cfg.ExtraMetrics != nil {
+				a.cfg.ExtraMetrics(w)
+			}
+			return nil
+		})
 	}
 	a.handle("GET /.well-known/jwks.json", a.jwks)
 	a.handle("GET /api/v1/openapi.yaml", a.openapi)

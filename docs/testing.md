@@ -30,11 +30,12 @@ make -C src lint-openapi  # validate api/openapi.yaml (needs Node.js)
 make -C src vuln          # govulncheck on every module
 ```
 
-### Integration tests: PostgreSQL, PgBouncer and MySQL
+### Integration tests: PostgreSQL, PgBouncer, MySQL and Redis
 
 `make test-integration` stops at once, naming each variable that is not set, unless
-`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN` and `CHABI_TEST_MYSQL_DSN` are all
-set. To run the databases locally, use the same pinned images as CI:
+`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN` and
+`CHABI_TEST_REDIS_URL` are all set. To run the services locally, use the same pinned
+images as CI:
 
 ```sh
 docker run -d --name chabi-test-pg -p 127.0.0.1:55432:5432 \
@@ -52,16 +53,22 @@ docker run -d --name chabi-test-mysql -p 127.0.0.1:53306:3306 \
   mysql:8.4.13@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
 until docker exec chabi-test-mysql mysqladmin -h127.0.0.1 -uroot -pchabi ping --silent; do sleep 1; done
 
+docker run -d --name chabi-test-redis -p 127.0.0.1:56379:6379 \
+  redis:8.4.8@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb
+
 export CHABI_TEST_POSTGRES_DSN='postgres://chabi:chabi@127.0.0.1:55432/chabi?sslmode=disable'
 export CHABI_TEST_PGBOUNCER_DSN='postgres://chabi:chabi@127.0.0.1:56432/chabi?sslmode=disable'
 export CHABI_TEST_MYSQL_DSN='root:chabi@tcp(127.0.0.1:53306)/chabi'
+export CHABI_TEST_REDIS_URL='redis://127.0.0.1:56379/0'
 make -C src test-integration
 ```
 
 The passwords above are throwaway values for containers on your own machine. Each
 direct PostgreSQL test creates and drops its own schema, and `TestInstancesShareState` does
 the same, so those leave nothing behind. The MySQL tests create and drop their own
-databases, so their user needs permission to do that. The PgBouncer tests share one schema, which they
+databases, so their user needs permission to do that. The Redis tests use their own
+keys, which all expire. One of them briefly sets the server's memory limit to 1 byte, so
+**never run them on a Redis server that anything else uses**. The PgBouncer tests share one schema, which they
 empty between subtests; they leave its migrated, empty tables in the database. Plain
 `go test` in `src/cmd/chabi` also works with any of the variables set, or none; the tests
 that need a missing service are then skipped, and without `CHABI_TEST_REQUIRE_SERVICES=1`
@@ -69,7 +76,7 @@ a skipped test looks like a pass, so check the `go test -v` output for `SKIP`. W
 are done:
 
 ```sh
-docker rm -f chabi-test-pg chabi-test-pgb chabi-test-mysql && docker network rm chabi-test-net
+docker rm -f chabi-test-pg chabi-test-pgb chabi-test-mysql chabi-test-redis && docker network rm chabi-test-net
 ```
 
 ### End-to-end tests
@@ -98,6 +105,16 @@ database and key directory.
   and `CHABI_TEST_MYSQL_DSN`. The first needs `CHABI_TEST_POSTGRES_DSN`. Both
   run in `make test-integration`, not in `make test-e2e`. Without its variable, each is
   skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`.
+- **The Redis tests** also need `CHABI_TEST_REDIS_URL`, and run and are skipped in the
+  same way. They reach Redis through a proxy that the test can cut off.
+  - `TestRedisWithEachDatabase` runs two servers on PostgreSQL and on MySQL, in both
+    cache modes. First it runs all the checks above. Then it disables the application,
+    suspends the tenant and changes the client secret. Both servers must apply each
+    change at once: with Redis working, after it stops, and after it comes back.
+  - `TestRateLimitIsSharedThroughRedis` checks that two servers share one limit, and
+    that each uses its own when Redis stops.
+  - `TestStartsWhileRedisIsDown` checks that a server can start without Redis and use it
+    later.
 
 ### Browser tests
 
@@ -211,7 +228,7 @@ this page does not record them.
 | Job | What it requires |
 |---|---|
 | Core | Formatting, the zero-dependency check, vet, all core tests with `-race` and coverage, and a short fuzz of the token and password parsers. |
-| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer and MySQL started from images pinned by version and digest, `go test -v` of `cmd/chabi`, then the two-server tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL` and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`) (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer container is always removed. |
+| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer, MySQL and Redis started from images pinned by version and digest, `go test -v` of `cmd/chabi` and `cache/redis`, then the two-server and Redis end-to-end tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL`, the Redis tests (`TestRedisConformance`, `TestRedisKeysExpire`, `TestRedisFrozenThenRecovers`, `TestFullRedisStillClearsOldCopies`, `TestRateLimitIsSharedThroughRedis`, `TestStartsWhileRedisIsDown`, and `TestRedisWithEachDatabase` on each database in each mode) and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`) (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer container is always removed. |
 | GraphQL and gRPC transport | Vet and tests with `-race` for each module. |
 | Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
@@ -237,6 +254,7 @@ Locations are relative to `src/`, except the browser tests.
 | JWT | `jwt/` | Round trip; rejection of `alg: none`, HS256 key confusion, other algorithms, wrong key, unknown `kid`, tampered payload or signature, expiry, not-before, issuer, audience, malformed and oversized tokens; JWKS encoding; refusal of weak keys. Fuzzed. |
 | Cryptography | `internal/security/` | Hashing, salts, work-factor upgrade, malformed hashes, key generation, rotation, file permissions, refusal to overwrite keys. Fuzzed. |
 | Storage contract | `internal/store/storetest/` | One suite run against the memory store, SQLite, MySQL, PostgreSQL, and PostgreSQL through PgBouncer in transaction mode: CRUD, constraints, pagination, filters, atomic counters, single-use tokens and codes under concurrency, cascades, expiry purge, tenant isolation, and injection payloads stored inertly. |
+| Shared cache | `internal/cache/`, `internal/store/cached/`, `cache/redis/` | Encryption, and refusal of forged, moved or expired copies; changes seen at once by every instance; slow readers, overlapping writes and writes that may not have been saved; failed, frozen, full and returning servers; limits on database load; expiry of every key. `cachetest` runs the same rules against real Redis and an in-memory version. |
 | Use cases | `internal/service/` | Registration, login, enumeration resistance, lockout and recovery, refresh rotation, reuse detection, concurrent refresh, logout, forged and stale tokens, introspection, RBAC, email verification, password reset and change, client authentication, tenant suspension and isolation. |
 | HTTP API | `internal/httpapi/` | Full flows over real HTTP; the envelope and headers; malformed JSON, unknown fields, oversized and deeply nested bodies; injection payloads; privilege escalation against every management endpoint; cross-tenant access; CORS; rate limiting; proxy header trust; metrics. |
 | OAuth 2.0 | `internal/httpapi/oauth_test.go` | Authorization code flow with PKCE: the JSON authorization request, verifier enforcement, single use, replay revocation, expiry, client and tenant binding, redirect-URI validation, browser-origin checks, refusal of form posts, enumeration resistance and lockout, and that no endpoint serves markup, sets a cookie or redirects. |
@@ -247,7 +265,7 @@ Locations are relative to `src/`, except the browser tests.
 | Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, graceful shutdown, and the CLI commands. |
 | Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
 | Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |
-| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema or MySQL database. |
+| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema or MySQL database, with and without Redis. |
 | Browser | `../examples/fullstack/e2e/` | The full-stack example in Chromium: sign-up, sign-in, notes, sign-out, and a session that page JavaScript cannot read. |
 
 ## Which test covers which feature

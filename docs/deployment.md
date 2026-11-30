@@ -109,7 +109,91 @@ With PostgreSQL or MySQL you can run any number of instances. They must share:
 - the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`.
 
 Migrations take a lock in the database, so instances starting together do not race.
-The rate limiter is per instance.
+Each instance has its own rate limit, unless [Redis](#redis) shares it.
+
+## Redis
+
+Redis is optional and works with any database. It does two jobs, and you can turn off
+either one:
+
+| Job | Setting | What it does |
+|---|---|---|
+| **Cached lookups** | `CHABI_CACHE_MODE` | Keeps the application and its tenant, which Chabi looks up on almost every sign-in |
+| **Shared rate limits** | `CHABI_RATE_LIMIT_SHARED` | Counts each client address across all instances |
+
+```sh
+CHABI_REDIS_URL='rediss://chabi:…@redis.internal:6379/0'
+CHABI_REDIS_SECRET="$(openssl rand -hex 32)"   # the same on every instance
+```
+
+[`deploy/docker-compose.redis.yml`](../deploy/docker-compose.redis.yml) adds Redis to
+the PostgreSQL or MySQL stack for local use. It does not use TLS.
+
+**The database stays the source of truth.** Users, sessions, roles, tokens, codes and
+failed sign-in counts are never cached, so Redis never holds the only copy of anything
+important. Managing records, checking users' tokens and checking the token sent for
+introspection always use the database. Only identifying the calling application can use
+the cache.
+
+### Choosing a cache mode
+
+Both modes save to the database first, and both remove the old copy before doing so. If
+Redis is working, a finished change applies to every instance straight away.
+
+| Mode | After a change | Choose it if |
+|---|---|---|
+| `cache-aside` (default) | The next lookup reads the database and caches the record | You are not sure |
+| `write-through` | Chabi reads the saved record back and caches it before replying | You want the next lookup to be cached too. Each change does a little more work |
+
+There is no write-behind mode. It would confirm changes before they reach the database,
+so a failure could lose them.
+
+### If Redis fails
+
+- **Chabi keeps working, and starts without Redis.** `/readyz` does not check Redis.
+- **Lookups read the database.** Each instance loads a given record at most once at a
+  time, however many requests need it. The database must be able to handle this extra
+  work.
+- **The rate limit stays on.** Each instance uses its own limit, which also counts
+  requests made before the failure.
+- **Waits are short.** A call to Redis takes at most 250 ms. After three failures in a
+  row, an instance stops using Redis. It tries again every 2 seconds, and starts using
+  Redis again when it answers.
+- **A change saved during the failure is not undone by it.** After any failed call, an
+  instance ignores copies made before Redis next answered it. An instance that could
+  not remove an old copy keeps trying until it can, or until the copy has expired.
+
+**In rare cases, an instance can use an old copy for up to `CHABI_CACHE_TTL`,** plus any
+difference between the servers' clocks. It could then still accept a disabled
+application or an old client secret. All of these must be true: Redis failed during the
+change, the instance that made it has not yet removed the copy (for example, because it
+stopped or still cannot reach Redis), and another instance noticed no failure. Losing
+recent Redis data can have the same effect, such as when a replica takes over. Use a
+short time, or `CHABI_CACHE_MODE=off`, if you cannot accept this. Keep the servers'
+clocks in sync.
+
+### Running Redis
+
+- **Use one address that always reaches the primary server,** such as a single server
+  or a managed service. Redis Cluster, Sentinel and reading from replicas are not
+  supported. Chabi is tested with Redis 8.4.
+- **Keep it private.** Use TLS, a password, and a Redis user of its own. That user needs
+  `PING`, `MGET`, `EVAL` and `EVALSHA`, plus the commands the scripts use: `GET`, `SET`,
+  `DEL`, `HMGET`, `HSET`, `PEXPIRE` and `TIME`. A database other than 0 also needs
+  `SELECT`.
+- **Set `maxmemory-policy noeviction`.** When Redis is full, Chabi can still remove old
+  copies and otherwise works without it. Other policies may remove the records that
+  stop old copies from being stored. Every key expires, so persistence is not needed.
+- **Protect `CHABI_REDIS_SECRET`.** Cached records are encrypted with it, so access to
+  Redis alone is not enough to read or forge one. But someone who can write to Redis can
+  delete records, reset shared rate limits, or put back a copy until it expires.
+- **To change the secret,** briefly stop every instance, then start them all with the
+  new one. While instances use different secrets, a change made through one does not
+  remove the others' copies, and they do not share rate limits. Do the same when you
+  change `CHABI_REDIS_URL`, `CHABI_CACHE_MODE` or `CHABI_CACHE_TTL`.
+- **Give each Chabi deployment its own secret,** even if they use the same Redis.
+- **After restoring a database backup,** wait for `CHABI_CACHE_TTL` before starting
+  Chabi, or delete its keys from Redis.
 
 ## MySQL
 
@@ -221,6 +305,7 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 |---|---|
 | `CHABI_ADMIN_KEY` | Secret manager or orchestrator secret, injected as an environment variable. |
 | Database password (in `CHABI_DB_DSN`) | Same. |
+| Redis password (in `CHABI_REDIS_URL`) and `CHABI_REDIS_SECRET` | Same. |
 | `CHABI_SMTP_PASSWORD` | Same. |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
@@ -282,11 +367,14 @@ credential. Test a restore before you need one.
 
 - **Probes:** `/livez` (process up), `/readyz` (database reachable).
 - **Metrics** at `/metrics`: `chabi_http_requests_total{method,route,status}`,
-  `chabi_http_request_duration_seconds` (histogram), `chabi_uptime_seconds`.
+  `chabi_http_request_duration_seconds` (histogram), `chabi_uptime_seconds`. With Redis,
+  also `chabi_redis_available` (1 or 0), `chabi_redis_failures_total`,
+  `chabi_cache_lookups_total{result}` (`hit` or `miss`) and
+  `chabi_rate_limit_local_total`, the requests allowed by an instance's own limit alone.
 - **Logs:** one JSON line per request with `request_id`, `route`, `status`,
   `duration_ms`, `ip`.
 
-Worth alerting on: 5xx rate, `/readyz` failing, a rise in `401`/`423`/`429` on
+Worth alerting on: 5xx rate, `/readyz` failing, `chabi_redis_available` at 0, a rise in `401`/`423`/`429` on
 `/api/v1/auth/login` (credential stuffing), and the audit events
 `token.reuse_detected` and `user.locked`.
 

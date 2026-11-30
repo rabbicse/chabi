@@ -4,6 +4,9 @@ updates:
     directory: /src/cmd/chabi
     schedule: { interval: weekly }
   - package-ecosystem: gomod
+    directory: /src/cache/redis
+    schedule: { interval: weekly }
+  - package-ecosystem: gomod
     directory: /src/transport/graphql
     schedule: { interval: weekly }
   - package-ecosystem: gomod

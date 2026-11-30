@@ -43,7 +43,7 @@ type AuthorizeRequest struct {
 // exact string comparison. If this fails the user must NOT be redirected: the
 // redirect target itself is what could not be trusted.
 func (s *Service) AuthorizeClient(ctx context.Context, req AuthorizeRequest) (*domain.Application, error) {
-	app, err := s.store.GetApplicationByClientID(ctx, req.ClientID)
+	app, err := s.lookup.GetApplicationByClientID(ctx, req.ClientID)
 	if errors.Is(err, domain.ErrNotFound) || req.ClientID == "" {
 		return nil, domain.ErrInvalidClient
 	}
@@ -53,7 +53,7 @@ func (s *Service) AuthorizeClient(ctx context.Context, req AuthorizeRequest) (*d
 	if app.Status != domain.StatusActive {
 		return nil, domain.ErrInvalidClient
 	}
-	if ok, err := s.tenantActive(ctx, app.TenantID); err != nil {
+	if ok, err := tenantActive(ctx, s.lookup, app.TenantID); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, domain.ErrInvalidClient
@@ -67,7 +67,7 @@ func (s *Service) AuthorizeClient(ctx context.Context, req AuthorizeRequest) (*d
 // AuthorizeClientID resolves an active application of an active tenant by
 // client ID without checking any redirect URI.
 func (s *Service) AuthorizeClientID(ctx context.Context, clientID string) (*domain.Application, error) {
-	app, err := s.store.GetApplicationByClientID(ctx, clientID)
+	app, err := s.lookup.GetApplicationByClientID(ctx, clientID)
 	if errors.Is(err, domain.ErrNotFound) || clientID == "" {
 		return nil, domain.ErrInvalidClient
 	}
@@ -77,7 +77,7 @@ func (s *Service) AuthorizeClientID(ctx context.Context, clientID string) (*doma
 	if app.Status != domain.StatusActive {
 		return nil, domain.ErrInvalidClient
 	}
-	if ok, err := s.tenantActive(ctx, app.TenantID); err != nil {
+	if ok, err := tenantActive(ctx, s.lookup, app.TenantID); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, domain.ErrInvalidClient

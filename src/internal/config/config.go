@@ -24,6 +24,17 @@ type Config struct {
 	DBConnMaxLifetime time.Duration
 	DBPgBouncer       bool
 	AutoMigrate       bool
+
+	// RedisURL turns on the shared server. RedisSecret encrypts what Chabi
+	// stores there, and every instance must use the same one.
+	RedisURL    string
+	RedisSecret string
+	// CacheMode is off, cache-aside or write-through.
+	CacheMode string
+	CacheTTL  time.Duration
+	// RateLimitShared applies the rate limit across all instances.
+	RateLimitShared bool
+
 	KeysDir           string
 	KeysEncryptionKey string
 	RSABits           int
@@ -112,6 +123,9 @@ func load(get func(string) string) (*Config, error) {
 		DBConnMaxLifetime: l.dur("CHABI_DB_CONN_MAX_LIFETIME", 30*time.Minute),
 		DBPgBouncer:       l.bool("CHABI_DB_PGBOUNCER", false),
 		AutoMigrate:       l.bool("CHABI_AUTO_MIGRATE", true),
+		RedisURL:          l.str("CHABI_REDIS_URL", ""),
+		RedisSecret:       l.str("CHABI_REDIS_SECRET", ""),
+		CacheTTL:          l.dur("CHABI_CACHE_TTL", 30*time.Second),
 		KeysDir:           l.str("CHABI_KEYS_DIR", "./data/keys"),
 		KeysEncryptionKey: l.str("CHABI_KEYS_ENCRYPTION_KEY", ""),
 		RSABits:           l.int("CHABI_RSA_BITS", 3072),
@@ -158,6 +172,12 @@ func load(get func(string) string) (*Config, error) {
 		IdleTimeout:     l.dur("CHABI_HTTP_IDLE_TIMEOUT", 120*time.Second),
 		ShutdownTimeout: l.dur("CHABI_SHUTDOWN_TIMEOUT", 20*time.Second),
 	}
+	cacheMode := "off"
+	if c.RedisURL != "" && c.DBDriver != "memory" {
+		cacheMode = "cache-aside"
+	}
+	c.CacheMode = l.str("CHABI_CACHE_MODE", cacheMode)
+	c.RateLimitShared = l.bool("CHABI_RATE_LIMIT_SHARED", c.RedisURL != "")
 	if c.DBDSN == "" && c.DBDriver == "sqlite" {
 		c.DBDSN = "file:./data/chabi.db"
 	}
@@ -189,6 +209,30 @@ func (c *Config) validate() []error {
 		}
 	default:
 		bad("CHABI_DB_DRIVER must be one of memory, sqlite, postgres, mysql")
+	}
+	if c.RedisURL != "" {
+		// The URL may contain a password, so never include it or url.Parse's
+		// error in a message.
+		if u, err := url.Parse(c.RedisURL); err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" {
+			bad("CHABI_REDIS_URL must look like redis://host:6379/0, or rediss:// for TLS")
+		}
+		if len(c.RedisSecret) < 32 {
+			bad("CHABI_REDIS_SECRET must be at least 32 characters when CHABI_REDIS_URL is set")
+		}
+	} else if c.CacheMode != "off" || c.RateLimitShared {
+		bad("CHABI_CACHE_MODE and CHABI_RATE_LIMIT_SHARED need CHABI_REDIS_URL")
+	}
+	switch c.CacheMode {
+	case "off":
+	case "cache-aside", "write-through":
+		if c.DBDriver == "memory" {
+			bad("CHABI_CACHE_MODE must be off when CHABI_DB_DRIVER=memory")
+		}
+	default:
+		bad("CHABI_CACHE_MODE must be off, cache-aside or write-through")
+	}
+	if c.CacheTTL < time.Second || c.CacheTTL > 5*time.Minute {
+		bad("CHABI_CACHE_TTL must be between 1s and 5m")
 	}
 	if c.AdminKey != "" && len(c.AdminKey) < 32 {
 		bad("CHABI_ADMIN_KEY must be at least 32 characters")

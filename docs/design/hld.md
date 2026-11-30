@@ -60,8 +60,8 @@ not been published. These are the qualities the design supports:
 |---|---|---|
 | Security | Secure defaults, checks shared by every API, only hashes of passwords and tokens stored | No independent audit. [Legacy mode](../legacy-tutorial-api.md) is weaker |
 | Speed | Services check tokens locally, without calling Chabi | Each sign-in hashes a password, which uses a lot of CPU on purpose |
-| Scaling | With PostgreSQL or MySQL, any instance can serve any request | Some state is [kept per process](lld.md#9-state-and-concurrency) |
-| Availability | Services can use cached keys while Chabi is down | Sign-in needs Chabi and its database. See [failures](system-design.md#7-what-happens-when-something-fails) |
+| Scaling | With PostgreSQL or MySQL, any instance can serve any request. Redis can share rate limits and cache some lookups | Some state is [kept per process](lld.md#9-state-and-concurrency) |
+| Availability | Services can use cached keys while Chabi is down, and Chabi works without Redis if it fails | Sign-in needs Chabi and its database. See [failures](system-design.md#7-what-happens-when-something-fails) |
 | Portability | One static binary, or a small container image | SQLite supports one instance only |
 | Maintainability | Core with no dependencies, one storage test suite for every store | – |
 | Monitoring | JSON logs with request IDs, HTTP metrics, health checks, audit events | Metrics do not include gRPC. There is no tracing |
@@ -158,6 +158,8 @@ erDiagram
 | Sessions, refresh and verification tokens, authorization codes | Database | Removed by an hourly cleanup, once they have been expired for at least 24 hours |
 | Audit events | Database | **No automatic removal.** Plan for the table to grow |
 | Signing keys | Files | Until an operator deletes them |
+| Optional encrypted copies of applications and tenants | Redis | 30 seconds by default, up to 5 minutes |
+| Optional shared rate limits | Redis | Until an idle limit is full again, plus 1 second |
 
 The [LLD](lld.md#7-data-design) has the full schema.
 
@@ -187,7 +189,7 @@ only at startup, so changing them needs a restart.
 | Signal | Contents |
 |---|---|
 | Logs | JSON by default, or text. One line for each HTTP and gRPC request, with a request ID. They leave out request bodies and credentials, except that the development mailer logs tokens |
-| Metrics | HTTP request counts and durations by route, and uptime. GraphQL counts as one route, and gRPC is not included |
+| Metrics | HTTP request counts and durations by route, and uptime. With Redis, also its status, failures, cache results and requests checked only by the local limit. GraphQL counts as one route, and gRPC is not included |
 | Health | `/livez`: the process is running. `/readyz`: the database responds within 2 seconds. The gRPC health service reports on the gRPC server only, **not the database** |
 | Audit | Security events for each tenant, available through all three APIs |
 
@@ -214,7 +216,10 @@ backup. Changing the token algorithm needs its
 | D10 | ID tokens use RS256 by default | OpenID Connect requires providers to support it | Access and ID tokens use different defaults |
 | D11 | One RSA key for all three algorithms, each with its own key ID | Changing the algorithm does not need a new key file | Sharing a key does not fully follow RFC 8725. See the [security model](../security.md#security-by-design) |
 | D12 | Audit writes are best effort | If writing an audit event fails, the operation can still succeed | Audit events can be lost |
-| D13 | Rate limits are kept in memory | No extra service to run | Each instance has its own limit, which resets on restart |
+| D13 | Rate limits are kept in memory. Redis can share them | Chabi does not need Redis. If it fails, the limit stays on | Without Redis, each instance has its own limit, which resets on restart |
+| D14 | Only applications and tenants are cached, and only to identify the calling application | These are read on almost every sign-in, and rarely change. Checks on users and sessions always use the database | Most of Chabi's reads still go to the database |
+| D15 | Cached copies are removed before each change, and each has its own expiry time | Finished changes apply straight away. If Redis fails, copies can be used only for a limited time | In rare cases, [an old copy can be used](../deployment.md#if-redis-fails) until it expires |
+| D16 | No write-behind caching | A confirmed change is always in the database | Each change waits for the database |
 
 ## 9. Known limits
 
@@ -222,8 +227,9 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 
 | Limit | What you can do now | On the roadmap? |
 |---|---|---|
-| Rate limits are separate on each instance | Add a shared limit at the proxy | [Yes](../roadmap.md) |
-| No shared cache, such as Redis | Use local token checks. Scale the database | No |
+| Without Redis, rate limits are separate on each instance | Use [Redis](../deployment.md#redis) or a limit at the proxy | No |
+| Redis Cluster and Sentinel are not supported | Use one server, or a managed service with one address | No |
+| Sessions, users and roles are never cached | Use local token checks. Scale the database | No |
 | Only PostgreSQL, MySQL and SQLite can store data permanently | Use PostgreSQL or MySQL for more than one instance | No |
 | Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |

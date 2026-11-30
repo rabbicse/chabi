@@ -27,7 +27,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   carry authority of their own.
 - **Token revocation endpoint** (RFC 7009) and RFC 7662-format introspection alongside
   the current enveloped one.
-- **Shared rate-limit state** for multi-instance deployments.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
 - **Webhooks and audit export** for SIEM integration.
 - **`Idempotency-Key`** support on creation endpoints.

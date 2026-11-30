@@ -231,6 +231,11 @@ lost.** Chabi may already have used the first token, so a retry would look like 
 | Change a user's roles | Immediately | When the client gets a new access token. Services accept the old one until it expires |
 | Replace a leaked signing key | After **every** Chabi instance restarts without it | After that, when the service fetches the keys again |
 
+**An application's own sign-in** also uses its settings and its tenant's status. Changes
+to these apply straight away, unless the cache is on and Redis fails during the change.
+In rare cases, [an old copy can then be used](../deployment.md#if-redis-fails) for up to
+`CHABI_CACHE_TTL` (30 seconds by default).
+
 This timing is for user tokens. A client credentials token has no session. Introspection
 reports it as active while its application is active, and Chabi's user and management
 APIs never accept it.
@@ -300,6 +305,7 @@ tenant. The [security model](../security.md) covers the threats in detail.
 |---|---|---|
 | **One instance stops** | Other instances can serve its clients. Its rate limits, unfinished emails and unfinished legacy sign-ins are lost | Use at least two instances, and send traffic only to those where `/readyz` succeeds |
 | **The database is down** | Sign-in, refresh and management fail. `/readyz` returns `503`; `/livez` and the keys endpoint still work. **gRPC still reports itself healthy** | Use `/readyz` for readiness checks, even for gRPC. Make the database highly available |
+| **Redis is down, slow or full** | If you use it, Chabi works without it: lookups read the database, and each instance uses its own rate limit. `/readyz` still succeeds. [See the details](../deployment.md#if-redis-fails) | Alert on `chabi_redis_available` at 0. Make sure the database can handle the extra reads |
 | **Chabi is down and refuses connections** | Nobody can sign in or refresh. Services with usable cached keys keep accepting tokens until they expire. `guard` keeps using the keys it has, but a service that has never fetched them rejects every token | Run several instances |
 | **Chabi hangs** | Sign-in and refresh wait until the client times out. Services that use `guard` keep accepting tokens with cached keys, with short waits. [See below](#if-chabi-hangs) | Set timeouts in your clients. Check how other JWT libraries behave |
 | **A refresh fails after its token was marked as used** | The client may not get a new token. Retrying the old one revokes the session, so the user must sign in again | Keep the database reliable. Do not retry refreshes automatically |
@@ -308,7 +314,7 @@ tenant. The [security model](../security.md) covers the threats in detail.
 | **The key files are lost** | Running instances keep their keys in memory. With an empty, writable directory, the next start creates a new key. With no other copy, tokens signed by the old keys stop working once services refresh their keys. Sessions survive, so clients can refresh | Back up the keys, and keep the encryption secret somewhere else. **Alert if a new key is unexpectedly created** |
 | **Instances have different keys** | A token from one instance may be rejected by another. Services may reject it too, depending on which instance gave them the keys | Give every instance the same keys before its first start |
 | **A migration fails** | It is rolled back, and Chabi does not start | Read the log, and back up before every upgrade |
-| **Too many sign-ins** | Password hashing uses up the CPU. Limits apply to each address and each instance, so requests from many addresses can still get through | Add instances, and a shared limit at the proxy |
+| **Too many sign-ins** | Password hashing uses up the CPU. Limits apply to each address, so requests from many addresses can still get through. Without Redis, each instance also has its own limit | Add instances, share the limits with Redis, and add protection at the proxy |
 
 When stopping normally, Chabi stops accepting new requests and gives current ones up to
 `CHABI_SHUTDOWN_TIMEOUT` (20 seconds by default) to finish. It does not wait for
@@ -336,6 +342,7 @@ In other languages, check how your JWT library behaves when a key fetch hangs.
 | Signing in and registering | **Chabi's CPU**: at least one password hash for each attempt that reaches the check | Add CPU cores or Chabi instances |
 | Refreshing tokens | The database, plus one RSA signature | Make the database faster, then add Chabi CPU |
 | Chabi's own authenticated APIs | Several database reads for each user request | Make the database faster |
+| Identifying the calling application | Two database reads, unless they are cached | Add [Redis](../deployment.md#redis) |
 | Writing audit events | Database writes and storage | Archive old events |
 
 **Estimate sign-in capacity** by measuring how long one password hash takes on your
@@ -355,13 +362,15 @@ No load test results have been published, so test your own setup.
 
 - database and signing keys
 - `CHABI_ISSUER`, `CHABI_ADMIN_KEY` and, if set, `CHABI_KEYS_ENCRYPTION_KEY`
+- Redis settings, if you use Redis, including `CHABI_REDIS_SECRET`
 - policy settings, such as password and lockout rules. Token algorithms may differ
   briefly during a [planned change](../deployment.md#changing-the-signing-algorithm)
 
-Any instance can then handle any standard request. Three things are still separate on
-each instance:
+Any instance can then handle any standard request. Three things can still be separate
+on each instance:
 
-- **Rate limits:** with *N* instances, one address may get up to *N* times the limit.
+- **Rate limits:** without Redis, *N* instances may allow one address up to *N* times the
+  limit. With Redis, they share one limit unless Redis fails.
 - **Browser origins:** each instance caches the allowed list, so a change made on
   another instance can take up to 30 seconds to reach its general CORS check. Separate
   checks for public applications use the database every time.

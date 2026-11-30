@@ -22,6 +22,11 @@ import (
 
 // Options tunes policy. Zero values fall back to safe defaults.
 type Options struct {
+	// Lookup finds the calling application and its tenant when an application
+	// signs in. It may return copies that are slightly out of date. Everything
+	// else reads the main database. The default is the store itself.
+	Lookup store.Lookup
+
 	Issuer string
 	// AccessTokenAlg defaults to RS512. IDTokenAlg defaults to RS256, which
 	// OpenID Connect requires providers to support.
@@ -55,6 +60,7 @@ type Meta struct {
 
 type Service struct {
 	store  store.Store
+	lookup store.Lookup
 	keys   *security.KeyRing
 	hasher security.PasswordHasher
 	mail   mailer.Mailer
@@ -101,10 +107,13 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	if opt.Clock == nil {
 		opt.Clock = time.Now
 	}
+	if opt.Lookup == nil {
+		opt.Lookup = st
+	}
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Service{store: st, keys: keys, mail: mail, opt: opt, log: log, legacy: newLegacyState(),
+	s := &Service{store: st, lookup: opt.Lookup, keys: keys, mail: mail, opt: opt, log: log, legacy: newLegacyState(),
 		hasher: security.PasswordHasher{Iterations: opt.PBKDF2Iterations}}
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {
