@@ -1,0 +1,234 @@
+# High-level design
+
+What each part of Chabi is responsible for, and why it is designed that way. The
+[C4 model](c4-model.md) has the diagrams, and the [low-level design](lld.md) explains
+how each part works inside.
+
+1. [Goals and non-goals](#1-goals-and-non-goals)
+2. [Requirements](#2-requirements)
+3. [Constraints](#3-constraints)
+4. [Architecture](#4-architecture)
+5. [Interfaces](#5-interfaces)
+6. [Data](#6-data)
+7. [Cross-cutting concerns](#7-cross-cutting-concerns)
+8. [Design decisions](#8-design-decisions)
+9. [Known limits](#9-known-limits)
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Provide identity for your own applications: accounts, sign-in, sessions, tokens,
+  roles and tenants.
+- Let each application keep its own sign-in screens.
+- Let services authorise requests without calling Chabi each time.
+- Keep each customer organisation's data separate in one installation.
+- Stay small enough to read, audit and run.
+
+**Non-goals**
+
+- **Hosted pages.** Chabi has no login or consent screens, so it cannot offer "Sign in
+  with *your company*" to third-party apps.
+- **HMAC-signed tokens.** A service that can check tokens must not be able to create
+  them.
+- **The OAuth implicit and password grants.** Chabi's own sign-in endpoints take
+  passwords, but its OAuth token endpoint does not.
+
+Single sign-on, social login, multi-factor authentication and passkeys are
+[planned](../roadmap.md), but not built.
+
+## 2. Requirements
+
+### What it does
+
+| Area | Features |
+|---|---|
+| Accounts | Register, sign in, sign out, edit the profile, change or reset the password, verify the email address |
+| Sessions | List and revoke sessions, rotate refresh tokens, detect a reused one |
+| Tokens | RSA-signed access tokens, public keys (JWKS), introspection |
+| OAuth 2.0 | Authorization code with mandatory PKCE, refresh token and client credentials grants |
+| OpenID Connect | ID tokens, userinfo and discovery. [Partial](../roadmap.md) and not certified |
+| Authorization | Roles and permissions per tenant, included in user access tokens |
+| Management | Tenants, applications, users, roles, permissions, sessions and audit events |
+
+### How well it does it
+
+Chabi has **no published performance or availability targets**, because load tests have
+not been published. These are the qualities the design supports:
+
+| Quality | How the design supports it | Limit |
+|---|---|---|
+| Security | Secure defaults, checks shared by every API, only hashes of passwords and tokens stored | No independent audit. [Legacy mode](../legacy-tutorial-api.md) is weaker |
+| Speed | Services check tokens locally, without calling Chabi | Each sign-in hashes a password, which uses a lot of CPU on purpose |
+| Scaling | With PostgreSQL, any instance can serve any request | Some state is [kept per process](lld.md#9-state-and-concurrency) |
+| Availability | Services can use cached keys while Chabi is down | Sign-in needs Chabi and its database. See [failures](system-design.md#7-what-happens-when-something-fails) |
+| Portability | One static binary, or a small container image | SQLite supports one instance only |
+| Maintainability | Core with no dependencies, one storage test suite for every store | – |
+| Monitoring | JSON logs with request IDs, HTTP metrics, health checks, audit events | Metrics do not include gRPC. There is no tracing |
+
+## 3. Constraints
+
+| Constraint | Effect on the design |
+|---|---|
+| The core module may use only the Go standard library. `make check-deps` enforces this | Database drivers, GraphQL and gRPC are in separate modules. Passwords use PBKDF2, because the standard library does not include Argon2 |
+| No cgo | SQLite uses a pure-Go driver |
+| API only | Chabi serves no pages, sets no cookies and never redirects a browser |
+| One SQL schema for PostgreSQL and SQLite | Times are stored as Unix milliseconds, and lists as JSON text |
+| PgBouncer in transaction pooling mode must work | Nothing depends on the state of a database connection. Migrations use a transaction-level lock |
+
+## 4. Architecture
+
+Chabi is a **modular monolith**: one process with clear boundaries inside it, built as
+ports and adapters.
+
+| Layer | Packages | Responsible for | Does not |
+|---|---|---|---|
+| Delivery | `httpapi`, `transport/graphql`, `transport/grpc` | Reading and writing each protocol, logging, limiting request size | Make business decisions |
+| Access | `access`, `ratelimit` | Identifying callers, protecting tenant boundaries in the management API, limiting credential requests | Read a protocol, such as HTTP headers |
+| Service | `service` | Every use case and policy, writing audit events | Know about HTTP or SQL |
+| Ports | `store`, `mailer` | The storage and email interfaces (`mailer` also contains the implementations) | – |
+| Storage adapters | `sqlstore`, `memory` | Storing data, atomic operations | Make policy decisions |
+| Security tools | `security`, `jwt` | Passwords, random tokens, signing keys and JWTs | Access the database |
+| Startup | `server`, `config`, `cmd/chabi` | Reading settings, connecting the parts, starting and stopping | – |
+
+A request passes through delivery, then the access layer if it needs one, and then the
+service, which calls storage, email and the security tools. Errors come back as
+`domain.Error` values, and each API translates them for its own protocol. Any other
+error is logged, and the client sees only `internal_error`.
+
+## 5. Interfaces
+
+| Interface | Address | Contract | Used by |
+|---|---|---|---|
+| REST | `:8080/api/v1/*` | [OpenAPI](../../src/api/openapi.yaml) | Apps, administrators |
+| OAuth 2.0 and OpenID Connect | `:8080/api/v1/oauth/*`, `/.well-known/*` | [Authentication guide](../authentication.md) | OAuth and OIDC clients |
+| GraphQL | `:8080/graphql` | [`schema.graphql`](../../src/transport/graphql/schema.graphql) | Apps, administrators |
+| gRPC | `CHABI_GRPC_ADDR` | [`chabi/v1` protos](../../src/transport/grpc/proto/chabi/v1) | Apps, administrators |
+| Public keys (JWKS) | `:8080/.well-known/jwks.json` | RFC 7517 | Services that check tokens |
+| Health and metrics | `:8080/livez`, `/readyz`, `/metrics` | JSON, and Prometheus text format | Orchestrators, monitoring |
+| Go libraries | `guard`, `jwt`, `adapters/gin` | Go API | Go services |
+
+The authorization endpoint accepts a JSON `POST` and returns the code as JSON. It never
+redirects, so a library that opens a browser at that endpoint cannot run that step. The
+token endpoint uses the standard OAuth format, so libraries can exchange codes and
+refresh tokens.
+
+### Who can call what
+
+| Caller | Proves who it is with | Can |
+|---|---|---|
+| Confidential application | Client ID and secret | Sign users in, introspect tokens, use client credentials |
+| Public application | Client ID. Browser requests must also come from an allowed origin. The authorization code flow adds PKCE | Sign users in |
+| User | Access token | Manage their own account and sessions |
+| Tenant administrator | Access token of a user with the `chabi:admin` permission | Manage **their own** tenant |
+| Root administrator | `CHABI_ADMIN_KEY` | Create and manage every tenant |
+
+A public application's client ID is not a secret. Scripts can imitate a browser's
+`Origin` header, so checking it only protects users in real browsers.
+
+## 6. Data
+
+```mermaid
+erDiagram
+    TENANT ||--o{ APPLICATION : has
+    TENANT ||--o{ USER : has
+    TENANT ||--o{ ROLE : has
+    TENANT ||--o{ PERMISSION : has
+    TENANT ||--o{ AUDIT_EVENT : records
+    USER }o--o{ ROLE : "is given"
+    ROLE }o--o{ PERMISSION : grants
+    USER ||--o{ SESSION : "signs in to"
+    APPLICATION ||--o{ SESSION : opens
+    SESSION ||--o{ REFRESH_TOKEN : rotates
+    SESSION ||--o{ AUTHORIZATION_CODE : "is opened for"
+    USER ||--o{ VERIFICATION_TOKEN : receives
+```
+
+- **Users belong to a tenant, not to one application.** Any application in the tenant
+  can sign them in, but there is no single sign-on between applications yet.
+- **A session is one sign-in.** It belongs to one user and one application, and its
+  refresh tokens rotate.
+- **Access tokens are not stored.** They carry a session ID, which Chabi can check.
+  Client credentials tokens have no session.
+- **Audit events belong to one tenant.**
+
+| Data | Where | How long |
+|---|---|---|
+| Tenants, applications, users, roles, permissions | Database | Until deleted. The API can suspend a tenant, but cannot delete it |
+| Sessions, refresh and verification tokens, authorization codes | Database | Removed by an hourly cleanup, once they have been expired for at least 24 hours |
+| Audit events | Database | **No automatic removal.** Plan for the table to grow |
+| Signing keys | Files | Until an operator deletes them |
+
+The [LLD](lld.md#7-data-design) has the full schema.
+
+## 7. Cross-cutting concerns
+
+### Security
+
+The [security model](../security.md) is the main reference. At this level, it relies on
+these boundaries:
+
+- **The app collects the password, and Chabi checks it.** The app must protect the
+  password while it handles it, and send it over HTTPS.
+- **Only Chabi can sign tokens.** Services need only public keys.
+- **Tenant boundaries are checked in more than one place:** management access, token
+  checks and storage queries.
+- **The proxy terminates TLS.** Chabi uses plain HTTP and plaintext gRPC, so its ports
+  must not be reachable from the internet.
+
+### Configuration
+
+All settings are `CHABI_*` environment variables, checked together at startup. If any
+are invalid, Chabi lists them all and does not start. Settings and signing keys are read
+only at startup, so changing them needs a restart.
+
+### Monitoring
+
+| Signal | Contents |
+|---|---|
+| Logs | JSON by default, or text. One line for each HTTP and gRPC request, with a request ID. They leave out request bodies and credentials, except that the development mailer logs tokens |
+| Metrics | HTTP request counts and durations by route, and uptime. GraphQL counts as one route, and gRPC is not included |
+| Health | `/livez`: the process is running. `/readyz`: the database responds within 2 seconds. The gRPC health service reports on the gRPC server only, **not the database** |
+| Audit | Security events for each tenant, available through all three APIs |
+
+### Upgrades
+
+Database migrations are built into the binary and only move forward. They run at startup
+unless `CHABI_AUTO_MIGRATE=false`. Going back after a migration means restoring a
+backup. Changing the token algorithm needs its
+[own upgrade steps](../deployment.md#changing-the-signing-algorithm).
+
+## 8. Design decisions
+
+| # | Decision | Why | What it costs |
+|---|---|---|---|
+| D1 | API only, with no hosted pages | Apps control their screens, and Chabi has no login page to attack | No third-party sign-in. Every app handles passwords |
+| D2 | Signed access tokens, checked locally | Services do not need Chabi for each request | Services may accept a revoked token until it expires |
+| D3 | Single-use refresh tokens. Reusing one revokes the session | A stolen token can be detected | If a client loses the response and retries, its session is revoked |
+| D4 | PKCE with `S256` for every app | Protects against stolen authorization codes | Clients without PKCE cannot use the flow |
+| D5 | The core uses only the standard library | Less third-party code to trust | More code to maintain. Passwords use PBKDF2, which is not memory-hard |
+| D6 | One service behind REST, GraphQL and gRPC | Security rules cannot differ between APIs | Each feature needs three API mappings |
+| D7 | One `Store` interface, with atomic operations as methods | Callers cannot get the locking wrong | Each new store must implement every method |
+| D8 | The database is the source of truth | Chabi's own checks see revocations immediately | Chabi reads the database on each authenticated API request |
+| D9 | Access tokens use RS512 by default (RS256 and RS384 also available) | A stronger default hash | Upgrading breaks services that accept only RS256. The RSA key size, not the hash, usually limits the strength |
+| D10 | ID tokens use RS256 by default | OpenID Connect requires providers to support it | Access and ID tokens use different defaults |
+| D11 | One RSA key for all three algorithms, each with its own key ID | Changing the algorithm does not need a new key file | Sharing a key does not fully follow RFC 8725. See the [security model](../security.md#security-by-design) |
+| D12 | Audit writes are best effort | If writing an audit event fails, the operation can still succeed | Audit events can be lost |
+| D13 | Rate limits are kept in memory | No extra service to run | Each instance has its own limit, which resets on restart |
+
+## 9. Known limits
+
+Most are also explained in the [security model](../security.md#known-trade-offs).
+
+| Limit | What you can do now | On the roadmap? |
+|---|---|---|
+| Rate limits are separate on each instance | Add a shared limit at the proxy | [Yes](../roadmap.md) |
+| No shared cache, such as Redis | Use local token checks. Scale the database | No |
+| Only PostgreSQL and SQLite can store data permanently | Use PostgreSQL for more than one instance | [MySQL](../roadmap.md) |
+| Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
+| **If the keys endpoint hangs, `guard` checks tokens one at a time** ([details](system-design.md#if-chabi-hangs)) | Set a short timeout in `guard`'s `HTTPClient` | No |
+| Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
+| Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
+| One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |
+| Passwords are the only way for users to prove who they are | – | [MFA and passkeys](../roadmap.md) |
+| No published load test results | Test on your own hardware | [Yes](../roadmap.md) |

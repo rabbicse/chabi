@@ -10,6 +10,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Design documentation** (`docs/design/`): an end-to-end system design, a C4 model, a
+  high-level design and a low-level design, all with diagrams. The README is shorter and
+  links to them. Its step-by-step API guide is now `docs/walkthrough.md`. In that guide,
+  the GraphQL profile example now works after the sign-out step, and the administrator
+  role has its correct name, `chabi-admin`.
 - **Test levels and a smoke command.** `make test-unit`, `test-integration`,
   `test-functional`, `test-e2e`, `test-browser` and `smoke` run each level of the tests
   (`docs/testing.md`). A new Go module, `src/tests`, holds a smoke command and end-to-end

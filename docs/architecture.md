@@ -1,5 +1,16 @@
 # Architecture
 
+How the code is organised, and why. For diagrams and a fuller explanation, see the
+[design documentation](design/README.md):
+
+- [System design](design/system-design.md): the whole system end to end, failures and
+  scaling
+- [C4 model](design/c4-model.md): context, container, component, code and deployment
+  diagrams
+- [High-level design](design/hld.md): responsibilities, decisions and limits
+- [Low-level design](design/lld.md): algorithms, lifecycles, the full schema and
+  concurrency
+
 ## Design goals
 
 1. **The core depends on nothing but the Go standard library.** Every third-party

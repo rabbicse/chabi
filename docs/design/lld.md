@@ -1,0 +1,706 @@
+# Low-level design
+
+How Chabi works inside, for people changing or reviewing the code. Start with the
+[C4 model](c4-model.md) and the [high-level design](hld.md). Paths are relative to
+[`src/`](../../src).
+
+1. [Startup and shutdown](#1-startup-and-shutdown)
+2. [Request handling](#2-request-handling)
+3. [Identifying callers](#3-identifying-callers)
+4. [Errors](#4-errors)
+5. [Core flows](#5-core-flows)
+6. [Tokens and keys](#6-tokens-and-keys)
+7. [Data design](#7-data-design)
+8. [Checking tokens with guard](#8-checking-tokens-with-guard)
+9. [State and concurrency](#9-state-and-concurrency)
+10. [Limits and defaults](#10-limits-and-defaults)
+11. [Audit events](#11-audit-events)
+12. [Tests](#12-tests)
+
+## 1. Startup and shutdown
+
+`server.Main` runs the command. For `serve`, it calls `server.Run`:
+
+```mermaid
+flowchart TB
+    A["Read and check all settings"] -->|invalid| X["List every error, exit 2"]
+    A --> B["Open the database, ping it (10 s limit)"]
+    B --> C["Run migrations, unless CHABI_AUTO_MIGRATE=false"]
+    C --> D["Encrypt unencrypted keys, if an encryption secret is set"]
+    D --> E["Load the keys, or create the first one"]
+    E --> F["Create the mailer, service, gate and REST API"]
+    F --> G["Add extension routes, such as POST /graphql"]
+    G --> H["Start the HTTP listener, cleanup and extension listeners"]
+    H --> I["Run until a signal or failure"]
+    I -->|"SIGINT, SIGTERM or an<br/>extension failed"| J["Stop HTTP and gRPC, each with<br/>up to CHABI_SHUTDOWN_TIMEOUT"]
+    I -->|"HTTP listener failed"| Y["Return the error, exit 1"]
+    J --> K["Close the database"]
+    B & C & D & E & F & G & H -.->|error| Y
+```
+
+The in-memory store skips opening a database and running migrations. An extension can
+provide HTTP routes (GraphQL), its own listener (gRPC), or both. If one fails, the
+server shuts down and returns its error. It does not keep running with only some of its
+APIs.
+
+Expired records are removed every hour. The first cleanup runs an hour after startup.
+
+## 2. Request handling
+
+### HTTP
+
+`API.ServeHTTP` in `internal/httpapi/middleware.go` contains **all the middleware**.
+Keeping it in one function makes the order, which matters for security, easy to check.
+
+```mermaid
+flowchart TB
+    A["Set the request ID and client IP"] --> B["Set security headers"]
+    B --> C["Find the route"]
+    C --> D["Set up panic recovery, metrics and logging<br/>(these run when the request ends)"]
+    D --> E{"CORS preflight?"}
+    E -->|yes| P["204"]
+    E -->|no| F{"Route found?"}
+    F -->|no| N["404 or 405, in the standard format"]
+    F -->|yes| G{"Auth, OAuth<br/>or legacy path?"}
+    G -->|yes| L{"Rate limit OK?"}
+    L -->|no| R["429 with Retry-After"]
+    L -->|yes| H["Run the handler"]
+    G -->|no| H
+    H --> Q["Standard, OAuth or OIDC response"]
+```
+
+- **Request ID:** uses the client's `X-Request-ID` if it matches
+  `[A-Za-z0-9._-]{1,64}`. Otherwise, Chabi creates a UUID.
+- **Client IP:** the connection's address. With `CHABI_TRUST_PROXY_HEADERS=true`, it
+  uses the **last** entry in the **last** `X-Forwarded-For` header, if that is a valid
+  IP address. Clients can fake the earlier entries.
+- **JSON requests:** REST handlers that read JSON reject unknown fields, extra data,
+  other content types (if one is set) and bodies over 1 MiB. Some legacy endpoints
+  follow different rules.
+- **GraphQL:** runs behind this middleware, but **the rate limit is checked for each
+  credential field**, so aliases cannot be used to make extra password guesses.
+
+### gRPC
+
+gRPC has a separate listener and five interceptors, in this order:
+
+| # | Interceptor | What it does |
+|---|---|---|
+| 1 | `identifyCall` | Sets the request ID and client IP |
+| 2 | `accessLog` | Writes one log line for each call |
+| 3 | `recoverPanic` | Turns a panic into `internal_error` |
+| 4 | `statusErrors` | Turns a `domain.Error` into a gRPC status |
+| 5 | `throttle` | Limits requests to `AuthService` and `OAuthService` |
+
+All calls are unary, so there is no streaming. The gRPC health service says `SERVING`
+until shutdown begins, and **does not check the database**.
+
+## 3. Identifying callers
+
+Each API reads the credentials. `access.Gate` makes the decisions:
+
+```mermaid
+flowchart TB
+    T["Bearer token"] --> A{"Empty?"}
+    A -->|yes| U["unauthenticated"]
+    A -->|no| B{"Matches the admin key?<br/>(compare hashes in constant time)"}
+    B -->|yes| R["Root caller"]
+    B -->|no| C["Service.Authenticate"]
+    C --> D{"Valid signature, issuer<br/>and expiry, and not an ID token?"}
+    D -->|no| I["invalid_token"]
+    D -->|yes| E{"Session active, and its user and<br/>tenant match the token?<br/>Are the user and tenant active?"}
+    E -->|no| I
+    E -->|yes| F["Read current roles<br/>and permissions"]
+    F --> P["User caller"]
+```
+
+| Method | Accepts |
+|---|---|
+| `Principal` | The root key or a user |
+| `User` | A user only |
+| `Root` | The root key only |
+| `TenantAdmin` | The root key, or a user with `chabi:admin` **in that tenant** |
+| `Client` | An application |
+
+`Authenticate` **does not trust the roles in the token.** It reads current roles and
+permissions from the database, and that is why changes to them apply immediately in
+Chabi's own APIs. It does not check `aud`, so user tokens from any application work with
+Chabi itself. Other services must check `aud`.
+
+## 4. Errors
+
+Use cases return a `*domain.Error` with a `Kind`, a fixed `Code`, a message and optional
+details. Any other error is logged. Except for cancelled or timed-out gRPC calls, the
+client only sees `internal_error`.
+
+| Kind | HTTP status | gRPC status |
+|---|---|---|
+| `KindInvalid` | 400 | `InvalidArgument` |
+| `KindUnauthenticated` | 401 | `Unauthenticated` |
+| `KindForbidden` | 403 | `PermissionDenied` |
+| `KindNotFound` | 404 | `NotFound` |
+| `KindConflict` | 409 | `AlreadyExists` |
+| `KindLocked` | 423 | `FailedPrecondition` |
+| `KindRateLimited` | 429 | `ResourceExhausted` |
+| `KindInternal` | 500 | `Internal` |
+
+- **REST** returns `error.code`. A body that is too large gets 413 instead of 400.
+- **GraphQL** returns `extensions.code`, with HTTP status 200 for errors during
+  execution.
+- **gRPC** returns the code as the `ErrorInfo` reason.
+- **The OAuth token endpoint** uses OAuth's error format. Every unusable code or refresh
+  token returns `invalid_grant`, without saying which check failed.
+
+## 5. Core flows
+
+### 5.1 Checking a password
+
+Both sign-in flows use `verifyCredentials`. Only the legacy login has its own checks.
+
+```mermaid
+flowchart TB
+    A["Find the user by email<br/>in the application's tenant"] --> B{"Found?"}
+    B -->|no| C["Check a dummy hash,<br/>so it takes similar time"]
+    C --> D["invalid_credentials"]
+    B -->|yes| E{"Locked?"}
+    E -->|"yes, still locked"| F["account_locked,<br/>without checking the password"]
+    E -->|"yes, but the lock expired"| G["Reset the failure count"] --> H
+    E -->|no| H{"Password correct?"}
+    H -->|no| I["Add 1 to failed_logins (atomic)"]
+    I --> J{"Limit reached?"}
+    J -->|yes| K["Lock until now + LockoutDuration"] --> D
+    J -->|no| D
+    H -->|yes| L{"Account active?"}
+    L -->|no| M["account_disabled"]
+    L -->|yes| N{"Email verified, if required?"}
+    N -->|no| O["email_not_verified"]
+    N -->|yes| P["Update the hash if it uses<br/>too few iterations"]
+    P --> Q["Reset the failure count,<br/>record the sign-in time"]
+    Q --> S["Continue signing in"]
+```
+
+Only someone who knows the correct password can see `account_disabled` or
+`email_not_verified`. The attempt that triggers a lock still returns
+`invalid_credentials`, and later attempts return `account_locked`. A locked account also
+answers faster, because its password is not checked. Failed attempts from before a lock
+do not carry over once it expires.
+
+### 5.2 Authorization code with PKCE
+
+`AuthorizeWithPassword` creates a session and a code that is valid for 60 seconds. The
+code is linked to the app, redirect URI, code challenge, scope and nonce. `exchangeCode`
+then checks, in this order:
+
+```mermaid
+flowchart TB
+    A["Mark the code as used (atomic)"] --> B{"Found?"}
+    B -->|no| X["invalid_grant"]
+    B -->|yes| C{"Issued to this app?"}
+    C -->|no| X
+    C -->|yes| D{"Already used?"}
+    D -->|yes| R["Revoke its session<br/>Record code.reuse_detected"] --> X
+    D -->|no| E{"Not expired, and do the<br/>redirect URI and verifier match?"}
+    E -->|no| S["Revoke its session<br/>(best effort)"] --> X
+    E -->|yes| F{"Are the session and<br/>user still active?"}
+    F -->|no| X
+    F -->|yes| G["Issue access and refresh tokens"]
+    G --> H["Add an ID token,<br/>if the scope has openid"]
+```
+
+The code is marked as used **before** the other checks. After a failure it cannot be
+tried again, even if **the wrong application** used it. The legacy flow issues codes
+without a challenge. Each flow rejects the other's codes.
+
+### 5.3 Refreshing tokens
+
+```mermaid
+flowchart TB
+    A["Mark the token as used (atomic)"] --> B{"Token and session found?"}
+    B -->|no| X["invalid_refresh_token"]
+    B -->|yes| C{"Session opened by this app?"}
+    C -->|no| X
+    C -->|yes| D{"Already used?"}
+    D -->|yes| R["Revoke the session<br/>Record token.reuse_detected"]
+    R --> Y["refresh_token_reused"]
+    D -->|no| E{"Are the token and<br/>session active?"}
+    E -->|no| X
+    E -->|yes| F{"User found?"}
+    F -->|no| X
+    F -->|yes| G{"User active?"}
+    G -->|no| H["Revoke the session<br/>(best effort)"] --> Z["account_disabled"]
+    G -->|yes| I["Extend the session by the<br/>app's refresh-token lifetime"]
+    I --> J["Read current roles,<br/>issue new tokens"]
+```
+
+The OAuth token endpoint returns all of these errors as `invalid_grant`. When changing
+this code, remember:
+
+- **These steps are not one database transaction.** If a later step fails, the old token
+  has been used, but the client may not have a new one. Retrying it then revokes the
+  session.
+- **The token is marked as used before the app is checked.** If the wrong app sends it,
+  it is still used up. When the right app sends it later, Chabi sees it as reused and
+  revokes the session.
+- **Each refresh extends the session,** so a session has no maximum age.
+
+### 5.4 Lifecycles
+
+**Session**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: sign in
+    Active --> Active: refresh extends expires_at
+    Active --> Revoked: sign-out, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
+    Active --> Expired: expires_at passes
+    Expired --> [*]: removed after 24 hours or more
+    Revoked --> [*]: removed 24 hours or more after expires_at
+```
+
+Changing a password keeps the current session and revokes the rest. Deleting a user
+deletes all their sessions.
+
+**Refresh token.** A used token is kept until cleanup, so Chabi can detect reuse:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unused: issued
+    Unused --> Used: refreshed
+    Unused --> Expired: expires_at passes
+    Used --> Used: used again, so the session is revoked
+    Used --> [*]: removed 24 hours or more after expires_at
+    Expired --> [*]: removed after 24 hours or more
+```
+
+Only the right application can trigger reuse detection. Signing out or revoking a
+session does not change its tokens, but they stop working because the session is
+checked too. Tokens are deleted along with their session.
+
+**Account lock**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open
+    Open --> Open: wrong password adds 1, success resets to 0
+    Open --> Locked: CHABI_MAX_FAILED_LOGINS reached (default 5)
+    Locked --> Open: first sign-in after CHABI_LOCKOUT_DURATION<br/>(default 15 min)
+    Locked --> Open: admin unlock or password reset
+```
+
+### 5.5 Email
+
+Verification and password reset emails use single-use tokens, which last 24 hours and 1
+hour by default. Chabi stores only their hashes. Emails are sent in the background, so
+how long sending takes does not reveal whether an account exists. **There is no queue or
+retry.** Background emails get a context with a 30-second limit, but the SMTP mailer
+does not use it, so a slow mail server can keep a background task running for longer.
+
+## 6. Tokens and keys
+
+### Claims
+
+| Claim | Access token | ID token | Meaning |
+|---|:-:|:-:|---|
+| `iss` | ✓ | ✓ | `CHABI_ISSUER` |
+| `sub` | ✓ | ✓ | User ID. For client credentials, the client ID |
+| `aud` | ✓ | ✓ | The application's client ID |
+| `exp`, `iat` | ✓ | ✓ | When it expires and was issued |
+| `nbf` | ✓ | – | When it becomes valid, which is the same as `iat` |
+| `jti` | ✓ | ✓ | Unique ID |
+| `sid` | Users only | ✓ | Session ID |
+| `tid`, `client_id` | ✓ | – | Tenant ID and client ID |
+| `roles`, `permissions` | Users only, if any | – | Their values when the token was issued |
+| `email` | Users only | With the `email` scope | Email address |
+| `email_verified` | – | With the `email` scope | Whether the email address is verified |
+| `name` | – | With the `profile` scope | Display name, if set |
+| `nonce`, `auth_time` | – | ✓ (`nonce` only if sent) | The request's nonce, and when the user signed in |
+| `token_use` | `access` | `id` | Which kind of token it is |
+
+### Verifying tokens
+
+`jwt.Verify` trusts claims **only after the signature passes**:
+
+1. Reject tokens over 16 KiB, or without exactly three non-empty parts.
+2. Decode the header. The algorithm must be supported **and** allowed.
+3. Find the key for that key ID **and** algorithm.
+4. Verify the signature.
+5. Read the claims. Check `exp` (required) and `nbf` (if present), then `iss` and `aud`
+   if an expected value was set.
+
+`Algorithm.hash` is the **only** place that matches algorithm names to hash functions. An
+algorithm that is not there cannot sign or verify anything.
+
+### Signing keys
+
+Each `*.pem` file in `CHABI_KEYS_DIR` holds one RSA private key, and its filename is the
+key's base ID. Keys created by Chabi use a UTC time, such as `20261128T021315Z`.
+
+- **The key whose ID sorts last signs new tokens.** The others still verify tokens.
+- **The public key list (JWKS) includes each key three times**, with a different ID for
+  each algorithm:
+
+  | Algorithm | Key ID |
+  |---|---|
+  | RS256 | `20261128T021315Z` |
+  | RS384 | `20261128T021315Z-rs384` |
+  | RS512 | `20261128T021315Z-rs512` |
+
+- Chabi and the Go packages reject a listed key ID used with another algorithm. The
+  list does not depend on the algorithm settings, so changing them needs no new key.
+- Chabi does not start if two key IDs clash, or if a key is shorter than 2048 bits.
+
+With `CHABI_KEYS_ENCRYPTION_KEY` set, the files use AES-256-GCM. Each file has its own
+random salt and an encryption key derived with PBKDF2-HMAC-SHA256 (600,000 iterations
+for new files). The base ID is included as authenticated data, so **a renamed encrypted
+file cannot be decrypted**. At startup, unencrypted files are encrypted and replaced one
+at a time with an atomic rename.
+
+### Other secrets
+
+| Secret | Format | Stored as |
+|---|---|---|
+| Password | – | `pbkdf2-sha256$i=<iterations>$<salt>$<hash>` |
+| Client secret | `chs_` + 256 random bits | SHA-256 |
+| Refresh token | `chr_` + 256 random bits | SHA-256 |
+| Authorization code | `chc_` + 256 random bits | SHA-256 |
+| Email verification token | `chv_` + 256 random bits | SHA-256 |
+| Password reset token | `chp_` + 256 random bits | SHA-256 |
+
+A fast hash is safe for random 256-bit values, because there are too many to guess.
+**Passwords are much easier to guess**, so they need the slow hash. Legacy sign-in also
+stores salts and [password-equivalent verifiers](../legacy-tutorial-api.md), so a
+database copy is enough to sign in as its users.
+
+## 7. Data design
+
+### Schema
+
+`schema_migrations`, which records the applied migrations, is not shown. Times are Unix
+milliseconds. `PK` is a primary key, `FK` a foreign key and `UK` a unique column. Rules
+that cover two columns are listed below.
+
+**Tenants, accounts and access**
+
+```mermaid
+erDiagram
+    tenants ||--o{ applications : ""
+    tenants ||--o{ users : ""
+    tenants ||--o{ roles : ""
+    tenants ||--o{ permissions : ""
+    tenants ||--o{ audit_events : ""
+    tenants ||--o{ legacy_credentials : ""
+    users ||--o{ user_roles : ""
+    roles ||--o{ user_roles : ""
+    roles ||--o{ role_permissions : ""
+    permissions ||--o{ role_permissions : ""
+    users ||--o| legacy_credentials : ""
+
+    tenants {
+        text id PK
+        text slug UK
+        text name
+        text status
+        bigint created_at
+        bigint updated_at
+    }
+    applications {
+        text id PK
+        text tenant_id FK
+        text name
+        text type
+        text client_id UK
+        text client_secret_hash
+        text redirect_uris "JSON"
+        text allowed_origins "JSON"
+        bigint access_token_ttl "seconds"
+        bigint refresh_token_ttl "seconds"
+        text status
+        bigint created_at
+        bigint updated_at
+    }
+    users {
+        text id PK
+        text tenant_id FK
+        text email
+        text name
+        text password_hash
+        text status
+        boolean email_verified
+        integer failed_logins
+        bigint locked_until "nullable"
+        bigint last_login_at "nullable"
+        bigint created_at
+        bigint updated_at
+    }
+    roles {
+        text id PK
+        text tenant_id FK
+        text name
+        text description
+        bigint created_at
+        bigint updated_at
+    }
+    permissions {
+        text id PK
+        text tenant_id FK
+        text name
+        text description
+        bigint created_at
+    }
+    user_roles {
+        text user_id PK, FK
+        text role_id PK, FK
+        bigint created_at
+    }
+    role_permissions {
+        text role_id PK, FK
+        text permission_id PK, FK
+    }
+    audit_events {
+        text id PK
+        text tenant_id FK
+        text type
+        text actor_type
+        text actor_id
+        text target_id
+        text ip
+        text user_agent
+        text request_id
+        text metadata "JSON"
+        bigint created_at
+    }
+    legacy_credentials {
+        text user_id PK, FK
+        text tenant_id FK
+        text username
+        text salt
+        text verifier
+        bigint created_at
+    }
+```
+
+**Sessions and single-use tokens.** The columns of `tenants`, `users` and `applications`
+are in the first diagram.
+
+```mermaid
+erDiagram
+    tenants ||--o{ sessions : ""
+    tenants ||--o{ authorization_codes : ""
+    tenants ||--o{ verification_tokens : ""
+    users ||--o{ sessions : ""
+    applications ||--o{ sessions : ""
+    sessions ||--o{ refresh_tokens : ""
+    sessions ||--o{ authorization_codes : ""
+    users ||--o{ authorization_codes : ""
+    applications ||--o{ authorization_codes : ""
+    users ||--o{ verification_tokens : ""
+
+    sessions {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text application_id FK
+        text ip
+        text user_agent
+        bigint created_at
+        bigint last_used_at
+        bigint expires_at
+        bigint revoked_at "nullable"
+    }
+    refresh_tokens {
+        text id PK
+        text session_id FK
+        text token_hash UK
+        bigint created_at
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+    authorization_codes {
+        text id PK
+        text code_hash UK
+        text tenant_id FK
+        text application_id FK
+        text user_id FK
+        text session_id FK
+        text redirect_uri
+        text code_challenge
+        text scope
+        text nonce
+        bigint created_at
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+    verification_tokens {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text purpose
+        text token_hash UK
+        bigint created_at
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+```
+
+**Within each tenant, these are unique:** application, role and permission names, user
+email addresses, and legacy usernames.
+
+**Every foreign key deletes related rows automatically** (`ON DELETE CASCADE`). Audit
+events do not have foreign keys to the people or items they mention, so they remain
+after those are deleted.
+
+| Index | Columns |
+|---|---|
+| `idx_users_tenant_created` | `users (tenant_id, created_at)` |
+| `idx_user_roles_role` | `user_roles (role_id)` |
+| `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
+| `idx_refresh_tokens_session`, `idx_refresh_tokens_expires` | `refresh_tokens (session_id)`, `(expires_at)` |
+| `idx_verification_tokens_expires` | `verification_tokens (expires_at)` |
+| `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
+| `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
+
+Primary keys and unique rules have indexes too.
+
+### Atomic operations
+
+The database decides these in a single `UPDATE`, so two instances can never both win:
+
+| Method | How |
+|---|---|
+| `ConsumeRefreshToken` | `UPDATE … SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`. If no row changes and the token exists, it was already used |
+| `ConsumeAuthorizationCode` | The same, using `code_hash` |
+| `ConsumeVerificationToken` | Also checks the purpose and expiry in the `WHERE` clause |
+| `IncrementFailedLogins` | `UPDATE … SET failed_logins = failed_logins + 1 … RETURNING failed_logins` |
+| `RevokeSession` | `SET revoked_at = COALESCE(revoked_at, ?)`, which keeps the first time |
+
+After a consume method's `UPDATE`, it reads the row with a separate query. The memory
+store uses a lock for the same result.
+
+`SetRolePermissions` and all pending migrations each use a database transaction. **Most
+use cases that write more than once do not.** For example, if creating a tenant fails
+partway through, the tenant can exist without its admin permission, role or the link
+between them.
+
+### Database differences
+
+| | PostgreSQL | SQLite |
+|---|---|---|
+| Placeholders | `?` is changed to `$1`, `$2`, … | `?` |
+| Migration lock | `pg_advisory_xact_lock` | Write transactions start with `BEGIN IMMEDIATE` (`_txlock=immediate`) |
+| Connection settings | With `CHABI_DB_PGBOUNCER=true`, `default_query_exec_mode=exec` unless the DSN sets a mode | Foreign keys on, 5 s busy timeout, WAL mode. **Skipped if the DSN contains `_pragma=`** |
+
+`sqlstore` detects duplicate and missing rows without importing a database driver.
+
+### Adding another store
+
+Implement every method in `store.Store`, then pass `storetest.Run`. **The operations
+above must stay atomic across instances**, and the tenant checks must remain. A cache
+must never decide whether a token or code is used, or count failed sign-ins. Any caching
+of sessions, users or roles would also need rules for how out of date that data can be,
+because Chabi's own APIs apply these changes immediately.
+
+## 8. Checking tokens with guard
+
+`guard` keeps Chabi's public keys in memory:
+
+```mermaid
+flowchart TB
+    A["Take the lock"] --> B{"Are there keys younger<br/>than CacheTTL?"}
+    B -->|yes| C{"Key found, or were they<br/>fetched under 30 s ago?"}
+    C -->|yes| H["Return the result:<br/>key found or not found"]
+    C -->|no| D
+    B -->|no| D{"No keys, or were they<br/>fetched at least 30 s ago?"}
+    D -->|no| H
+    D -->|yes| E["Fetch the keys,<br/>still holding the lock"]
+    E -->|success| G["Save the keys<br/>and the time"] --> H
+    E -->|"failed, has old keys"| H
+    E -->|"failed, has no keys"| J["Reject the token"]
+```
+
+By default, the cache lasts 5 minutes. The 30-second minimum between successful fetches
+stops tokens with made-up key IDs from causing constant requests. If a fetch fails,
+`guard` keeps using its old keys.
+
+> **Known problem:** a failed fetch does not update the fetch time, and fetching holds
+> the lock. Once the keys need fetching again, a hung keys endpoint makes requests wait
+> one after another, each for up to the HTTP timeout. See
+> [If Chabi hangs](system-design.md#if-chabi-hangs).
+
+## 9. State and concurrency
+
+Everything that Chabi keeps in memory:
+
+| State | Where | Protected by | With several instances | After a restart |
+|---|---|---|---|---|
+| Rate limits | `ratelimit.Limiter` | Mutex | Separate on each instance. All three APIs on an instance share them | Reset |
+| Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
+| Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
+| HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
+| Legacy challenges and login tokens (2 min) | `service.legacyState` | Mutex | **Must return to the same instance** | Lost |
+| Emails being sent | Background goroutines | – | Separate | Lost |
+| Dummy password hash | `Service.dummyHash` | Never changes after startup | Separate, with no effect | Created again |
+
+The in-memory store, for development, also loses all its data.
+
+The rate limiter adds tokens over time, up to the burst size. At most once a minute, it
+removes addresses that have been idle long enough to have a full allowance again. This
+limits memory by how many addresses were active recently, not by a fixed number.
+
+Two reads or writes in different transactions can be affected by a change in between.
+For example, a session revoked **during** a refresh can still result in one new access
+token. It fails Chabi's own checks, but services that check tokens locally accept it
+until it expires. The new refresh token does not work, because the session is revoked.
+
+## 10. Limits and defaults
+
+[Configuration](../configuration.md) lists every setting. These affect the design most:
+
+| What | Default |
+|---|---|
+| Access token lifetime | 15 min (1 min to 24 h). Can be set for each app |
+| Refresh token and session lifetime | 30 days. Can be set for each app, and each refresh extends it |
+| Authorization code lifetime | 60 s (fixed) |
+| RSA key size | 3072 bits (minimum 2048) |
+| Password hashing | PBKDF2-HMAC-SHA256, 600,000 iterations (minimum 100,000) |
+| Password length | 8 characters to 256 bytes (the minimum can be raised) |
+| Account lock | 15 min after 5 failures |
+| Rate limit for each address | 60 a minute, with bursts of up to 20 |
+| Request size | 1 MiB for HTTP and gRPC; 64 KiB limit for HTTP and gRPC headers |
+| GraphQL | 16 KiB query, depth 16, 2,000 fields, 4 resolvers at once (fixed) |
+| HTTP timeouts | Headers 5 s (fixed), read 15 s, write 30 s, idle 120 s |
+| Database connections | 20 open, 5 idle, for up to 30 min each |
+| Results per page | 20 (maximum 100) |
+| How long the keys endpoint can be cached | 5 min (`Cache-Control: public, max-age=300`) |
+
+## 11. Audit events
+
+| Area | Events |
+|---|---|
+| Accounts | `user.registered`, `user.register.duplicate`, `user.created`, `user.updated`, `user.deleted` |
+| Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
+| Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified` |
+| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
+| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
+| Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
+
+**The bold events can mean that a token or code was stolen.** A client retrying a
+request can also cause them. Not every failed attempt creates an event. For example, a
+wrong PKCE verifier does not.
+
+An event includes its time, tenant, type and caller. It can also include the affected
+item, IP address, user agent, request ID and extra details. Cancelling a request does
+not cancel its audit write. If the write fails, Chabi logs the error and continues.
+
+## 12. Tests
+
+| Test | What it covers |
+|---|---|
+| Unit and component | Packages, with the real service and memory store where possible |
+| `storetest` | The same storage rules for memory, SQLite, PostgreSQL, and PostgreSQL through PgBouncer |
+| Fuzz | The JWT parser and stored password hash parser |
+| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL |
+| Smoke (`tests/cmd/smoke`) | A running Chabi server |
+| Examples and full stack | Real clients, including a browser |
+
+Running everything needs PostgreSQL, PgBouncer and other tools. The
+[testing guide](../testing.md) explains each test and where it runs.

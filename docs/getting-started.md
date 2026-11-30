@@ -39,7 +39,7 @@ Three words you will see everywhere:
 | Your app | Use | Why | Example |
 |---|---|---|---|
 | **Web app with a server** (Next.js, Remix, Rails, Django, Laravel, ASP.NET…) | **Backend for frontend (BFF)**: the server signs in with the client secret and keeps the tokens in an encrypted httpOnly cookie | Tokens never reach the browser, so a cross-site scripting bug cannot steal them. This is the most secure option for browsers. | [`examples/fullstack`](../examples/fullstack) |
-| **Single-page app with no server of its own** | Authorization code with PKCE, as a public application; keep the access token in memory | There is nowhere safe to keep a secret. Accept that XSS can use the token while the page is open, and harden the page (see [security.md](security.md#building-a-secure-browser-app)). | [README: PKCE](../README.md#apps-without-a-secret-authorization-code-with-pkce) |
+| **Single-page app with no server of its own** | Authorization code with PKCE, as a public application; keep the access token in memory | There is nowhere safe to keep a secret. Accept that XSS can use the token while the page is open, and harden the page (see [security.md](security.md#building-a-secure-browser-app)). | [API walkthrough: PKCE](walkthrough.md#apps-without-a-secret-authorization-code-with-pkce) |
 | **Mobile or desktop app** | Authorization code with PKCE, public application; refresh token in the OS keychain | Same reason, with better storage than a browser. | [Android](../examples/kotlin/android), [iOS](../examples/swift/ios), [Flutter](../examples/dart/flutter), [command line](../examples/golang/pkce) |
 | **API or microservice** | Verify access tokens with Chabi's JWKS; never handle passwords | Stateless, no network call per request. | Any API example under [`examples/`](../examples) |
 | **Service calling another service** (no user) | Client credentials grant | The service is the identity. | [authentication.md](authentication.md) |
@@ -155,7 +155,7 @@ Steps for any stack, with the example as the reference implementation.
 ### Set up Chabi
 
 1. **Create a tenant and a confidential application** for your web app (the
-   [README walkthrough](../README.md#getting-started) shows each call, or use
+   [API walkthrough](walkthrough.md) shows each call, or use
    `examples/setup.sh` as a template). Keep the `client_secret` in your server's
    secret store.
 2. **Define permissions for what users can do** (`invoices:read`, `invoices:approve`)
