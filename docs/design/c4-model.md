@@ -3,6 +3,10 @@
 Chabi at four levels of detail, each zooming in on part of the one before, followed by
 how it is deployed. See the [notation](README.md#notation).
 
+**New to Chabi?** Start with [Chabi in pictures](visual-guide.md).
+It has simpler
+pictures of levels 1 to 3.
+
 - [Level 1: system context](#level-1-system-context)
 - [Level 2: containers](#level-2-containers)
 - [Level 3: components](#level-3-components)
@@ -19,8 +23,8 @@ flowchart TB
     admin["Administrator<br/>[Person]<br/>Manages tenants, apps,<br/>users and roles"]:::person
 
     subgraph yours["Your systems"]
-        app["Your application<br/>[Software system]<br/>Web, mobile, desktop<br/>or CLI. Owns the<br/>sign-in screens"]:::ext
-        api["Your API or service<br/>[Software system]<br/>Checks access tokens locally"]:::ext
+        app["Your application<br/>[Software system]<br/>Web, mobile, desktop<br/>or CLI. Owns the<br/>sign-in screens"]:::app
+        api["Your API or service<br/>[Software system]<br/>Checks access tokens locally"]:::app
     end
 
     chabi["Chabi<br/>[Software system]<br/>Accounts, sign-in,<br/>sessions, tokens, roles,<br/>tenants and audit"]:::focus
@@ -37,9 +41,11 @@ flowchart TB
     mon -. "scrapes /metrics, collects logs" .-> chabi
 
     style yours fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 - **Users never deal with Chabi directly.** Your application collects the password and
@@ -57,16 +63,16 @@ listener; gRPC has its own.
 
 ```mermaid
 flowchart TB
-    app["Your application<br/>[External system]"]:::ext
-    api["Your API or service<br/>[External system]<br/>Go services can use guard"]:::ext
+    app["Your application<br/>[External system]"]:::app
+    api["Your API or service<br/>[External system]<br/>Go services can use guard"]:::app
     admin["Administrator<br/>[Person]"]:::person
     proxy["Reverse proxy<br/>[External system: nginx, Caddy, …]<br/>Terminates TLS"]:::ext
 
     subgraph sys["Chabi"]
         server["Chabi server<br/>[Container: one static Go binary]<br/>:8080 REST, GraphQL, JWKS, health, metrics<br/>:9090 gRPC (optional)"]:::focus
-        db[("Database<br/>[Container: PostgreSQL,<br/>MySQL, MongoDB<br/>or SQLite]<br/>Everything except signing keys")]:::part
-        keys[("Signing keys<br/>[Container: directory of PEM files]<br/>RSA private keys,<br/>optionally encrypted")]:::part
-        redis[("Redis<br/>[Container, optional]<br/>Encrypted copies and<br/>shared rate limits")]:::part
+        db[("Database<br/>[Container: PostgreSQL,<br/>MySQL, MongoDB<br/>or SQLite]<br/>Everything except signing keys")]:::data
+        keys[("Signing keys<br/>[Container: directory of PEM files]<br/>RSA private keys,<br/>optionally encrypted")]:::secret
+        redis[("Redis<br/>[Container, optional]<br/>Encrypted copies and<br/>shared rate limits")]:::data
     end
 
     smtp["Email relay<br/>[External system]"]:::ext
@@ -81,10 +87,13 @@ flowchart TB
     server -. "SMTP" .-> smtp
 
     style sys fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 | Container | Technology | Holds | If it is lost |
@@ -117,17 +126,17 @@ flowchart TB
         limit["Rate limiter<br/>[internal/ratelimit]<br/>Per address, in memory"]:::part
         svc["Identity service<br/>[internal/service]<br/>All use cases and policy"]:::focus
 
-        sec["Security<br/>[internal/security]<br/>Passwords, random tokens,<br/>signing keys"]:::part
+        sec["Security<br/>[internal/security]<br/>Passwords, random tokens,<br/>signing keys, MFA codes"]:::part
         jwt["JWT<br/>[jwt, public package]<br/>Sign and verify, JWKS"]:::part
         mail["Mailer<br/>[internal/mailer]<br/>SMTP, or the log"]:::part
-        store["Store interface<br/>[internal/store]<br/>52 methods"]:::part
+        store["Store interface<br/>[internal/store]<br/>56 methods"]:::part
         sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL, MySQL, SQLite<br/>and migrations"]:::part
         mongo["MongoDB store<br/>[store/mongodb]<br/>Own Go module"]:::part
         mem["Memory store<br/>[store/memory]<br/>Development and tests"]:::part
     end
 
-    db[("Database")]:::ext
-    files[("Key files")]:::ext
+    db[("Database")]:::data
+    files[("Key files")]:::secret
     smtp["Email relay"]:::ext
 
     http --> rest
@@ -156,9 +165,12 @@ flowchart TB
 
     style proc fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
     style delivery fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 - **GraphQL requests pass through the REST middleware.** gRPC has its own chain of
@@ -210,12 +222,12 @@ flowchart TB
     guard["guard"]:::part --> jwt
     gin["adapters/gin"]:::ext --> guard
 
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
-Light boxes and the service are in the core module, which uses only the Go standard
+Blue boxes are in the core module, which uses only the Go standard
 library. Grey boxes are in separate modules that may use third-party packages. The core
 never imports them: `cmd/chabi` passes GraphQL, gRPC, MongoDB and Redis to the server as
 `server.Extension` values.
@@ -239,13 +251,15 @@ classDiagram
     class Service {
         +Register()
         +Login()
-        +AuthorizeWithPassword()
+        +LoginMFA()
+        +AuthorizeUser()
         +ExchangeCode()
         +Refresh()
         +Logout()
         +Authenticate()
         +Introspect()
         -verifyCredentials()
+        -completeMFA()
         -issueTokens()
         -audit()
     }
@@ -255,6 +269,7 @@ classDiagram
         +ConsumeAuthorizationCode()
         +ConsumeVerificationToken()
         +IncrementFailedLogins()
+        +UpdateMFA()
         +RevokeSession()
         +AppendAuditEvent()
     }
@@ -302,6 +317,19 @@ classDiagram
     Store <|.. MemoryStore
     Mailer <|.. SMTP
     Mailer <|.. Log
+    style Gate fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Service fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Store fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style KeyRing fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style PasswordHasher fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Mailer fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Limiter fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Extension fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Principal fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style SQLStore fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style MemoryStore fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style SMTP fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    style Log fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
 ```
 
 `SQLStore` and `MemoryStore` stand for `sqlstore.Store` and `memory.Store`.
@@ -319,16 +347,17 @@ flowchart LR
     subgraph host["One host"]
         proxy["Reverse proxy<br/>[TLS]"]:::ext
         server["Chabi<br/>[Process or container]"]:::focus
-        vol[("Data volume<br/>chabi.db and keys/")]:::part
+        vol[("Data volume<br/>chabi.db and keys/")]:::data
     end
     client -- "HTTPS, or gRPC over TLS" --> proxy
     proxy -- "HTTP, or HTTP/2" --> server
     server --> vol
 
     style host fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 ### Several servers with PostgreSQL
@@ -345,9 +374,9 @@ flowchart TB
         a["Chabi instance A<br/>[Process or container]"]:::focus
         b["Chabi instance B<br/>[Process or container]"]:::focus
         pgb["PgBouncer<br/>[Optional, transaction pooling]"]:::ext
-        pg[("PostgreSQL")]:::part
-        secret[("Shared signing keys<br/>[Read-only secret mount]")]:::part
-        rds[("Redis<br/>[Optional]")]:::part
+        pg[("PostgreSQL")]:::data
+        secret[("Shared signing keys<br/>[Read-only secret mount]")]:::secret
+        rds[("Redis<br/>[Optional]")]:::data
         prom["Monitoring<br/>[Scrapes each instance]"]:::ext
     end
 
@@ -365,9 +394,11 @@ flowchart TB
     prom -. "/metrics" .-> b
 
     style net fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 **Create the keys before the first start.** Chabi generates a key when its directory is

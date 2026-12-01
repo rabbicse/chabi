@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Chabi: signing in with MFA",
+    "output": "docs/design/archify/sign-in-with-mfa.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User",
+      "sublabel": "Has an authenticator"
+    },
+    {
+      "id": "app",
+      "type": "frontend",
+      "label": "Your app",
+      "sublabel": "Own sign-in screen"
+    },
+    {
+      "id": "chabi",
+      "type": "backend",
+      "label": "Chabi",
+      "sublabel": "Any instance"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Database",
+      "sublabel": "Shared by all"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 332,
+      "label": "Step 1: password"
+    },
+    {
+      "from": 342,
+      "to": 524,
+      "label": "Step 2: code"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "user",
+      "to": "app",
+      "y": 160,
+      "label": "email + password",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "app",
+      "to": "chabi",
+      "y": 192,
+      "label": "POST /auth/login",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m3",
+      "from": "chabi",
+      "to": "db",
+      "y": 224,
+      "label": "read the user and MFA",
+      "variant": "default"
+    },
+    {
+      "id": "m4",
+      "from": "db",
+      "to": "chabi",
+      "y": 256,
+      "label": "user + MFA record",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "chabi",
+      "to": "app",
+      "y": 288,
+      "label": "401 mfa_required + mfa_token",
+      "variant": "security"
+    },
+    {
+      "id": "m6",
+      "from": "app",
+      "to": "user",
+      "y": 320,
+      "label": "ask for a code",
+      "variant": "return"
+    },
+    {
+      "id": "m7",
+      "from": "user",
+      "to": "app",
+      "y": 352,
+      "label": "app or recovery code",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "app",
+      "to": "chabi",
+      "y": 384,
+      "label": "POST /auth/login/mfa",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m9",
+      "from": "chabi",
+      "to": "db",
+      "y": 416,
+      "label": "count the guess",
+      "variant": "security"
+    },
+    {
+      "id": "m10",
+      "from": "chabi",
+      "to": "db",
+      "y": 448,
+      "label": "use up the code",
+      "variant": "security"
+    },
+    {
+      "id": "m11",
+      "from": "chabi",
+      "to": "db",
+      "y": 480,
+      "label": "save the session",
+      "variant": "default"
+    },
+    {
+      "id": "m12",
+      "from": "chabi",
+      "to": "app",
+      "y": 512,
+      "label": "access + refresh tokens",
+      "variant": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "What the password proves",
+      "items": [
+        "The right password is not enough on its own",
+        "Chabi opens no session until step 2 succeeds",
+        "The mfa_token lasts 5 minutes and is not stored"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Stopping guesses",
+      "items": [
+        "Each guess is counted before it is checked",
+        "Too many wrong codes lock MFA",
+        "Each lock lasts longer, up to 24 hours by default"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Using a code once",
+      "items": [
+        "App codes change every 30 seconds",
+        "Each app or recovery code works only once",
+        "This still holds when several instances share a database"
+      ]
+    }
+  ]
+}

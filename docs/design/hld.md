@@ -4,6 +4,8 @@ What each part of Chabi is responsible for, and why it is designed that way. The
 [C4 model](c4-model.md) has the diagrams, and the [low-level design](lld.md) explains
 how each part works inside.
 
+**New to Chabi?** Start with [Chabi in pictures](visual-guide.md).
+
 1. [Goals and non-goals](#1-goals-and-non-goals)
 2. [Requirements](#2-requirements)
 3. [Constraints](#3-constraints)
@@ -34,8 +36,7 @@ how each part works inside.
 - **The OAuth implicit and password grants.** Chabi's own sign-in endpoints take
   passwords, but its OAuth token endpoint does not.
 
-Single sign-on, social login, multi-factor authentication and passkeys are
-[planned](../roadmap.md), but not built.
+Single sign-on, social login and passkeys are [planned](../roadmap.md), but not built.
 
 ## 2. Requirements
 
@@ -44,6 +45,7 @@ Single sign-on, social login, multi-factor authentication and passkeys are
 | Area | Features |
 |---|---|
 | Accounts | Register, sign in, sign out, edit the profile, change or reset the password, verify the email address |
+| Multi-factor authentication (MFA) | Optional for each user: authenticator app codes (TOTP) and recovery codes. Administrators can reset it |
 | Sessions | List and revoke sessions, rotate refresh tokens, detect a reused one |
 | Tokens | RSA-signed access tokens, public keys (JWKS), introspection |
 | OAuth 2.0 | Authorization code with mandatory PKCE, refresh token and client credentials grants |
@@ -81,13 +83,15 @@ not been published. These are the qualities the design supports:
 Chabi is a **modular monolith**: one process with clear boundaries inside it, built as
 ports and adapters.
 
+[![A request enters through REST, GraphQL or gRPC. If the caller must be checked, it goes through the access layer first. The service layer makes every decision, and uses storage, email and security tools.](diagrams/hld-layers.drawio.svg)](diagrams/hld-layers.drawio.svg)
+
 | Layer | Packages | Responsible for | Does not |
 |---|---|---|---|
 | Delivery | `httpapi`, `transport/graphql`, `transport/grpc` | Reading and writing each protocol, logging, limiting request size | Make business decisions |
 | Access | `access`, `ratelimit` | Identifying callers, protecting tenant boundaries in the management API, limiting credential requests | Read a protocol, such as HTTP headers |
 | Service | `service` | Every use case and policy, writing audit events | Know about HTTP or databases |
 | Ports | `store`, `mailer` | The storage and email interfaces (`mailer` also contains the implementations) | – |
-| Storage adapters | `sqlstore`, `memory` | Storing data, atomic operations | Make policy decisions |
+| Storage adapters | `sqlstore`, `memory`, `store/mongodb` | Storing data, atomic operations | Make policy decisions |
 | Security tools | `security`, `jwt` | Passwords, random tokens, signing keys and JWTs | Access the database |
 | Startup | `server`, `config`, `cmd/chabi` | Reading settings, connecting the parts, starting and stopping | – |
 
@@ -128,6 +132,10 @@ A public application's client ID is not a secret. Scripts can imitate a browser'
 
 ## 6. Data
 
+[![The database holds tenants, apps, users, roles, sessions, MFA records and audit events. Files and settings hold the signing keys, admin key and MFA key. Redis is optional and holds encrypted copies and rate limits.](diagrams/hld-data.drawio.svg)](diagrams/hld-data.drawio.svg)
+
+How the stored records relate to each other:
+
 ```mermaid
 erDiagram
     TENANT ||--o{ APPLICATION : has
@@ -137,6 +145,7 @@ erDiagram
     TENANT ||--o{ AUDIT_EVENT : records
     USER }o--o{ ROLE : "is given"
     ROLE }o--o{ PERMISSION : grants
+    USER ||--o| MFA : "can turn on"
     USER ||--o{ SESSION : "signs in to"
     APPLICATION ||--o{ SESSION : opens
     SESSION ||--o{ REFRESH_TOKEN : rotates
@@ -155,6 +164,7 @@ erDiagram
 | Data | Where | How long |
 |---|---|---|
 | Tenants, applications, users, roles, permissions | Database | Until deleted. The API can suspend a tenant, but cannot delete it |
+| MFA: encrypted app secrets, hashes of recovery codes, and the count of wrong codes | Database | Until MFA is turned off or the user is deleted. A setup that was never finished stays until the user starts again or is deleted |
 | Sessions, refresh and verification tokens, authorization codes | Database | Removed by an hourly cleanup, once they have been expired for at least 24 hours |
 | Audit events | Database | **No automatic removal.** Plan for the table to grow |
 | Signing keys | Files | Until an operator deletes them |
@@ -221,6 +231,9 @@ backup. Changing the token algorithm needs its
 | D15 | Cached copies are removed before each change, and each has its own expiry time | Finished changes apply straight away. If Redis fails, copies can be used only for a limited time | In rare cases, [an old copy can be used](../deployment.md#if-redis-fails) until it expires |
 | D16 | No write-behind caching | A confirmed change is always in the database | Each change waits for the database |
 | D17 | On MongoDB, only deletes use transactions | In tests, cancelled sign-ins that used transactions blocked the same user's next sign-ins | Ending all of a user's sessions can [stop partway](lld.md#mongodb). Repeating it finishes |
+| D18 | The `mfa_token` is encrypted and not stored. Each code can be used only once, and the database decides who used it first | Any instance can finish a sign-in, and there is nothing extra to clean up | An `mfa_token` can be tried again until it expires. Each success still needs an unused code |
+| D19 | Each MFA guess is saved before it is checked, and locks get longer | Sending many guesses at once gives no extra tries | Someone who knows the password can keep MFA locked |
+| D20 | Without the right `CHABI_MFA_KEY`, sign-in fails for users with MFA | It can never be skipped by mistake | Losing the key means resetting MFA for those users. It cannot be changed while anyone uses MFA |
 
 ## 9. Known limits
 
@@ -237,5 +250,6 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
 | One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |
-| Passwords are the only way for users to prove who they are | – | [MFA and passkeys](../roadmap.md) |
+| Authenticator app codes can be phished, and tenants cannot require MFA | Ask users to turn on MFA | [Passkeys, and more MFA features](../roadmap.md) |
+| `CHABI_MFA_KEY` cannot be changed while anyone uses MFA | Keep it safe, and [back it up](../deployment.md#the-mfa-key) | [Yes](../roadmap.md) |
 | No published load test results | Test on your own hardware | [Yes](../roadmap.md) |

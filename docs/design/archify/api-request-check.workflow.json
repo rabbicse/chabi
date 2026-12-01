@@ -1,0 +1,208 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How your API checks a request",
+    "legend": {
+      "mode": "hidden"
+    },
+    "output": "docs/design/archify/api-request-check.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "lanes": [
+    {
+      "id": "caller",
+      "label": "Client"
+    },
+    {
+      "id": "api",
+      "label": "Your API"
+    },
+    {
+      "id": "result",
+      "label": "Request refused",
+      "variant": "exception"
+    },
+    {
+      "id": "chabi",
+      "label": "Chabi"
+    }
+  ],
+  "mainPath": [
+    "request",
+    "token",
+    "claims",
+    "permission",
+    "work",
+    "ok"
+  ],
+  "nodes": [
+    {
+      "id": "request",
+      "lane": "caller",
+      "col": 0,
+      "type": "frontend",
+      "label": "Send a request",
+      "sublabel": "With an access token"
+    },
+    {
+      "id": "ok",
+      "lane": "caller",
+      "col": 5,
+      "type": "frontend",
+      "label": "Get the result",
+      "sublabel": "200"
+    },
+    {
+      "id": "token",
+      "lane": "api",
+      "col": 1,
+      "type": "security",
+      "label": "Check signature",
+      "sublabel": "Algorithm, key ID, key"
+    },
+    {
+      "id": "claims",
+      "lane": "api",
+      "col": 2,
+      "type": "security",
+      "label": "Check the claims",
+      "sublabel": "Time, issuer, app, type"
+    },
+    {
+      "id": "permission",
+      "lane": "api",
+      "col": 3,
+      "type": "security",
+      "label": "Check permission",
+      "sublabel": "For this action"
+    },
+    {
+      "id": "work",
+      "lane": "api",
+      "col": 4,
+      "type": "backend",
+      "label": "Do the work",
+      "sublabel": "Allowed"
+    },
+    {
+      "id": "r401",
+      "lane": "result",
+      "col": 2,
+      "type": "security",
+      "label": "401",
+      "sublabel": "Token not valid"
+    },
+    {
+      "id": "r403",
+      "lane": "result",
+      "col": 3,
+      "type": "security",
+      "label": "403",
+      "sublabel": "No permission"
+    },
+    {
+      "id": "jwks",
+      "lane": "chabi",
+      "col": 1,
+      "type": "backend",
+      "label": "Public keys",
+      "sublabel": "Fetched, then cached"
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-token",
+      "from": "request",
+      "to": "token"
+    },
+    {
+      "id": "token-claims",
+      "from": "token",
+      "to": "claims",
+      "label": "valid",
+      "variant": "emphasis"
+    },
+    {
+      "id": "claims-permission",
+      "from": "claims",
+      "to": "permission",
+      "label": "valid",
+      "variant": "emphasis"
+    },
+    {
+      "id": "permission-work",
+      "from": "permission",
+      "to": "work",
+      "label": "allowed",
+      "variant": "emphasis"
+    },
+    {
+      "id": "work-ok",
+      "from": "work",
+      "to": "ok"
+    },
+    {
+      "id": "token-r401",
+      "from": "token",
+      "to": "r401",
+      "label": "not valid",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "claims-r401",
+      "from": "claims",
+      "to": "r401",
+      "label": "not valid",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "permission-r403",
+      "from": "permission",
+      "to": "r403",
+      "label": "not allowed",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "jwks-token",
+      "from": "jwks",
+      "to": "token",
+      "label": "if needed",
+      "variant": "dashed",
+      "role": "async"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Why it is fast",
+      "items": [
+        "Your API caches the public keys",
+        "It does not call Chabi for each request",
+        "Public keys can check tokens but cannot create them"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Check every claim",
+      "items": [
+        "exp, and nbf if present: is it valid now?",
+        "iss and aud: is it from your Chabi and for your app?",
+        "token_use: is it an access token?"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "After sign-out",
+      "items": [
+        "A token checked this way works until it expires",
+        "Access tokens last 15 minutes by default",
+        "Introspection shows a revoked session at once"
+      ]
+    }
+  ]
+}

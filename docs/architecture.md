@@ -3,6 +3,7 @@
 How the code is organised, and why. For diagrams and a fuller explanation, see the
 [design documentation](design/README.md):
 
+- [Chabi in pictures](design/visual-guide.md): for anyone new to Chabi
 - [System design](design/system-design.md): the whole system end to end, failures and
   scaling
 - [C4 model](design/c4-model.md): context, container, component, code and deployment
@@ -96,16 +97,22 @@ is far more risk than pinned, widely reviewed drivers.
 
 ```mermaid
 flowchart TD
-    R[HTTP request] --> M[httpapi.ServeHTTP<br/>request ID · security headers · panic recovery<br/>CORS · rate limit · access log · metrics]
-    M --> H[Handler<br/>decode JSON strictly · identify caller]
+    R["HTTP request"]:::ext --> M["httpapi.ServeHTTP<br/>request ID · security headers · panic recovery<br/>CORS · rate limit · access log · metrics"]:::part
+    M --> H["Handler<br/>decode JSON strictly · identify caller"]:::part
     H -->|application credentials| S
-    H -->|bearer token → Principal| S[service<br/>validation · policy · audit]
-    S --> ST[store.Store]
-    S --> K[security.KeyRing<br/>sign / verify]
-    S --> ML[mailer]
-    ST --> DB[(SQLite / PostgreSQL / MySQL / MongoDB / memory)]
+    H -->|bearer token → Principal| S["service<br/>validation · policy · audit"]:::focus
+    S --> ST["store.Store"]:::part
+    S --> K["security.KeyRing<br/>sign / verify"]:::secret
+    S --> ML["mailer"]:::part
+    ST --> DB[("SQLite / PostgreSQL / MySQL / MongoDB / memory")]:::data
     S -->|domain.Error| H
-    H --> E[envelope: data or error, plus meta.request_id]
+    H --> E["envelope: data or error, plus meta.request_id"]:::part
+
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 - `httpapi` contains no business rules. It turns HTTP into calls on `service` and
@@ -120,10 +127,13 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    REST["REST<br/>internal/httpapi<br/>/api/v1/*"] --> G
-    GQL["GraphQL<br/>transport/graphql<br/>POST /graphql"] --> G
-    GRPC["gRPC<br/>transport/grpc<br/>own listener"] --> G
-    G["access.Gate<br/>bearer token or admin key → Principal<br/>application credentials · tenant boundary · credential rate limit"] --> S[service]
+    REST["REST<br/>internal/httpapi<br/>/api/v1/*"]:::part --> G
+    GQL["GraphQL<br/>transport/graphql<br/>POST /graphql"]:::part --> G
+    GRPC["gRPC<br/>transport/grpc<br/>own listener"]:::part --> G
+    G["access.Gate<br/>bearer token or admin key → Principal<br/>application credentials · tenant boundary · credential rate limit"]:::part --> S["service"]:::focus
+
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
 ```
 
 - Every operation of the versioned REST API exists in all three transports. They
@@ -231,5 +241,5 @@ The pieces that planned features plug into already exist:
 |---|---|
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
 | Social / external identity providers | A second credential type next to the password on `User` |
-| MFA, passkeys | A step between password verification and `issueTokens` in `service.Login` |
+| Passkeys | The second step that follows the password in `verifyCredentials`, as `service/mfa.go` does for TOTP |
 | Webhooks, SIEM export | `service.audit`, the single place every security event passes through |

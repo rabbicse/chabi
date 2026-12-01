@@ -28,6 +28,9 @@ breaking changes; they are marked **Breaking**.
     same reason, do not go back to an older version while anyone uses MFA.
   - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and there
     are no passkeys. See `docs/security.md` for the other limits.
+- **A beginner's guide, [Chabi in pictures](docs/design/visual-guide.md),** with 13
+  pictures that can be edited in draw.io. There are also editable draw.io copies of every
+  Mermaid diagram, and the flowcharts use the same colours as the pictures.
 - **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
   share, with or without Redis. It needs a replica set; standalone servers and sharded
   clusters are refused. It passes the same storage tests as the other databases, and is

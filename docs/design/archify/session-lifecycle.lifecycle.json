@@ -1,0 +1,110 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "The life of a Chabi session",
+    "output": "docs/design/archify/session-lifecycle.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "mainPath": [
+    "signin",
+    "active",
+    "expired",
+    "removed"
+  ],
+  "states": [
+    {
+      "id": "signin",
+      "type": "start",
+      "label": "Signed in",
+      "sublabel": "All steps passed"
+    },
+    {
+      "id": "active",
+      "type": "active",
+      "label": "Active",
+      "sublabel": "Can be refreshed"
+    },
+    {
+      "id": "expired",
+      "type": "waiting",
+      "label": "Expired",
+      "sublabel": "Not refreshed in time"
+    },
+    {
+      "id": "removed",
+      "type": "neutral",
+      "label": "Removed",
+      "sublabel": "Cleaned up"
+    },
+    {
+      "id": "revoked",
+      "type": "failure",
+      "label": "Revoked",
+      "sublabel": "Ended early"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "signin-active",
+      "from": "signin",
+      "to": "active",
+      "label": "session opens"
+    },
+    {
+      "id": "active-expired",
+      "from": "active",
+      "to": "expired",
+      "label": "time runs out"
+    },
+    {
+      "id": "expired-removed",
+      "from": "expired",
+      "to": "removed",
+      "label": "24 h or more"
+    },
+    {
+      "id": "active-revoked",
+      "from": "active",
+      "to": "revoked",
+      "label": "ended early",
+      "variant": "security"
+    },
+    {
+      "id": "revoked-removed",
+      "from": "revoked",
+      "to": "removed",
+      "label": "after expiry + 24 h"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Staying signed in",
+      "items": [
+        "Each refresh extends the session",
+        "Each refresh token works only once",
+        "A session has no maximum age"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "What ends it early",
+      "items": [
+        "Signing out, or someone revoking it",
+        "Reusing an old refresh token",
+        "A password reset, or disabling the user"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Changing a password",
+      "items": [
+        "The current session stays open",
+        "All the user's other sessions are revoked",
+        "Deleting a user deletes all their sessions"
+      ]
+    }
+  ]
+}

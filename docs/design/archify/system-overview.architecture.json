@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "layout": {
+    "mode": "auto"
+  },
+  "meta": {
+    "title": "Chabi: the whole system",
+    "output": "docs/design/archify/system-overview.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Browser",
+      "sublabel": "Session cookie, no tokens"
+    },
+    {
+      "id": "mobile",
+      "type": "frontend",
+      "label": "Mobile app",
+      "sublabel": "Public app, PKCE"
+    },
+    {
+      "id": "bff",
+      "type": "external",
+      "label": "Your web backend",
+      "sublabel": "Holds secret and tokens"
+    },
+    {
+      "id": "api",
+      "type": "external",
+      "label": "Your API",
+      "sublabel": "Checks every token"
+    },
+    {
+      "id": "appdb",
+      "type": "database",
+      "label": "Your data",
+      "sublabel": "Your own database"
+    },
+    {
+      "id": "chabi",
+      "type": "backend",
+      "label": "Chabi server",
+      "sublabel": "One or more instances"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Chabi database",
+      "sublabel": "Source of truth"
+    },
+    {
+      "id": "keys",
+      "type": "security",
+      "label": "Signing keys",
+      "sublabel": "Private RSA keys"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Chabi",
+      "wraps": [
+        "chabi",
+        "db",
+        "keys"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "browser-bff",
+      "from": "browser",
+      "to": "bff",
+      "label": "HTTPS + cookie",
+      "variant": "emphasis"
+    },
+    {
+      "id": "bff-chabi",
+      "from": "bff",
+      "to": "chabi",
+      "label": "sign in, refresh",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mobile-chabi",
+      "from": "mobile",
+      "to": "chabi",
+      "label": "sign in with PKCE",
+      "variant": "emphasis"
+    },
+    {
+      "id": "bff-api",
+      "from": "bff",
+      "to": "api",
+      "label": "access token"
+    },
+    {
+      "id": "mobile-api",
+      "from": "mobile",
+      "to": "api",
+      "label": "access token"
+    },
+    {
+      "id": "api-chabi",
+      "from": "api",
+      "to": "chabi",
+      "label": "public keys, cached",
+      "variant": "dashed"
+    },
+    {
+      "id": "api-appdb",
+      "from": "api",
+      "to": "appdb"
+    },
+    {
+      "id": "chabi-db",
+      "from": "chabi",
+      "to": "db",
+      "label": "read and save"
+    },
+    {
+      "id": "chabi-keys",
+      "from": "chabi",
+      "to": "keys",
+      "label": "load at startup",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Your apps",
+      "items": [
+        "Your app has its own sign-in screens",
+        "A web backend keeps tokens out of browser JavaScript",
+        "Mobile apps use PKCE because they cannot keep a secret"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Chabi",
+      "items": [
+        "Checks who is signing in and creates tokens",
+        "Keeps users, sessions and roles in its database",
+        "Keeps its private signing keys outside the database"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Your API",
+      "items": [
+        "Checks each token with a cached public key",
+        "Does not need to call Chabi for each request",
+        "Sees a revoked session when the token expires, or at once with introspection"
+      ]
+    }
+  ]
+}

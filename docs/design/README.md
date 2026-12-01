@@ -6,13 +6,14 @@ the [roadmap](../roadmap.md), and is called planned wherever it is mentioned her
 
 | Document | Answers | Read it if you |
 |---|---|---|
+| **[Chabi in pictures](visual-guide.md)** | What does Chabi do, and how does it work, in plain language? | **Are new to Chabi** |
 | [System design](system-design.md) | How does everything work together, end to end? What happens when something fails? How does it scale? | Are evaluating Chabi, or will run it |
 | [C4 model](c4-model.md) | What are the parts, and how do they connect? | Want the picture first |
 | [High-level design (HLD)](hld.md) | What is each part responsible for, and why was it designed this way? | Are reviewing the architecture |
 | [Low-level design (LLD)](lld.md) | How exactly does each part work: algorithms, states, schema, concurrency? | Are changing the code |
 
-**Reading order:** system design → C4 → HLD → LLD. Each one goes into more detail than
-the last.
+**Reading order:** Chabi in pictures → system design → C4 → HLD → LLD. Each one goes into
+more detail than the last.
 
 Related documents: [architecture](../architecture.md) (repository layout and Go
 modules), [security model](../security.md) (threats, defences and trade-offs),
@@ -21,8 +22,9 @@ modules), [security model](../security.md) (threats, defences and trade-offs),
 
 ## Notation
 
-Diagrams are [Mermaid](https://mermaid.js.org/) source inside the Markdown, so they are
-reviewed and versioned with the code. GitHub draws them.
+There are two kinds of diagram. The pictures are [draw.io](https://www.drawio.com/)
+files. The more detailed diagrams are [Mermaid](https://mermaid.js.org/) source inside the
+Markdown, and GitHub draws them. Both are reviewed and versioned with the code.
 
 Structure diagrams follow the [C4 model](https://c4model.com/). Each box names its type
 in square brackets, so colour is never the only way to tell them apart:
@@ -32,26 +34,65 @@ flowchart LR
     p["Person<br/>[Person]"]:::person
     s["Chabi<br/>[Software system]"]:::focus
     c["Part of Chabi<br/>[Container or component]"]:::part
-    d[("Data<br/>[Data store]")]:::part
+    d[("Data<br/>[Data store]")]:::data
     e["Something else<br/>[External system]"]:::ext
-    p -- "uses [protocol]" --> s
+    a["Your app or API<br/>[Software system]"]:::app
+    k[("Secrets<br/>[Data store]")]:::secret
+    p -- "uses [protocol]" --> a --> s
     s --> c --> d
+    c --> k
     s -. "optional or occasional" .-> e
 
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
+
+In flowcharts, light blue is a step, orange is a question, green is success, and rose is
+an error or a security check. Mermaid sequence and database diagrams do not use these
+colours for each kind of thing. In the package diagram, grey marks separate Go modules.
 
 An arrow points from the side that starts the interaction to the side that answers.
 
 In C4, a *container* is something that runs or stores data, such as a process or a
 database. It does not mean a Docker container.
 
+## Editing the diagrams
+
+Use the [draw.io desktop app](https://github.com/jgraph/drawio-desktop/releases) or
+[app.diagrams.net](https://app.diagrams.net/).
+
+| File | What it is | Shown in the docs |
+|---|---|---|
+| [`diagrams/*.drawio.svg`](diagrams) | The 13 pictures. Each file is both the picture and the diagram you edit | Yes |
+| [`diagrams/mermaid-diagrams.drawio`](diagrams/mermaid-diagrams.drawio) | An editable copy of all 41 Mermaid diagrams, one per page | **No.** The docs show the Mermaid source |
+
+**To change a picture:**
+
+1. Open its `.drawio.svg` file in draw.io and edit it.
+2. Save it with the same name, as an **editable SVG**. If you export it instead, choose
+   SVG and include a copy of the diagram. **Without that copy, nobody can edit the file
+   again.**
+3. Look at it on a light and a dark background. Keep the white background and the
+   colours above.
+4. If the meaning changed, update the alt text and any Mermaid diagram of the same thing.
+
+**To change a Mermaid diagram,** edit its source in the Markdown. Changing
+`mermaid-diagrams.drawio` does not change the docs. It is a copy, and **nothing updates it
+automatically**, so make the same change there or it will be out of date. If the two
+differ, the Mermaid source is right.
+
+Do not put real passwords, keys, addresses or customer names in a diagram. Anyone who can
+read the file can read everything in it, including hidden layers and other pages.
+
 ## Keeping these documents correct
 
-Update them in the same pull request as the code:
+Update them in the same pull request as the code. **If a diagram shows what you changed,
+update it and its draw.io copy too:**
 
 | If you change | Update |
 |---|---|

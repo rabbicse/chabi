@@ -3,6 +3,8 @@
 How a complete system built on Chabi works, from a user signing in to a service
 allowing a request. It also covers what happens when something fails, and how to scale.
 
+**New to Chabi?** Start with [Chabi in pictures](visual-guide.md).
+
 1. [The whole system](#1-the-whole-system)
 2. [Setting up](#2-setting-up)
 3. [Signing in](#3-signing-in)
@@ -23,14 +25,14 @@ flowchart TB
     browser["Browser<br/>[Client]<br/>Holds a session cookie,<br/>no tokens in JavaScript"]:::person
     mobile["Mobile app<br/>[Public application]<br/>Uses PKCE, keeps tokens<br/>in secure storage"]:::person
 
-    bff["Your web backend (BFF)<br/>[Confidential application]<br/>Holds the client<br/>secret and tokens"]:::ext
-    api["Your API<br/>Checks the token and<br/>permissions each time"]:::ext
-    appdb[("Your data")]:::ext
+    bff["Your web backend (BFF)<br/>[Confidential application]<br/>Holds the client<br/>secret and tokens"]:::app
+    api["Your API<br/>Checks the token and<br/>permissions each time"]:::app
+    appdb[("Your data")]:::data
 
     subgraph chabisys["Chabi"]
         chabi["Chabi server<br/>[One or more instances]"]:::focus
-        db[("Database<br/>[Source of truth]")]:::part
-        keys[("Signing keys")]:::part
+        db[("Database<br/>[Source of truth]")]:::data
+        keys[("Signing keys")]:::secret
     end
 
     browser -- "Step 1: HTTPS, with a cookie" --> bff
@@ -44,10 +46,12 @@ flowchart TB
     chabi --> keys
 
     style chabisys fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
 To keep the picture simple, TLS proxies are left out. The
@@ -71,9 +75,10 @@ There are two kinds of traffic:
 An administrator does this once for each tenant, using any of the three APIs.
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
-    actor Op as Root administrator
+    participant Op as Root administrator
     participant C as Chabi
     participant App as Your application
 
@@ -94,9 +99,10 @@ The [API walkthrough](../walkthrough.md) has every command.
 ### Web app with a backend
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
-    actor U as User
+    participant U as User
     participant B as Browser
     participant W as Web backend (BFF)
     participant C as Chabi
@@ -114,6 +120,11 @@ sequenceDiagram
     Note over B,W: JavaScript in the browser never sees the tokens
 ```
 
+For a user with [MFA](../authentication.md#multi-factor-authentication), the first call
+returns `mfa_required` and an `mfa_token` instead. The backend keeps the `mfa_token`, asks
+for a code, and finishes with `POST /api/v1/auth/login/mfa`. Any instance can handle that
+call. Chabi opens a session only after the second step succeeds.
+
 ### Mobile app
 
 The app makes two API calls without opening a browser. It creates a new PKCE verifier
@@ -121,9 +132,10 @@ for each sign-in and sends only its hash first. A stolen code cannot be used wit
 verifier.
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
-    actor U as User
+    participant U as User
     participant A as Mobile app
     participant C as Chabi
     participant D as Database
@@ -143,9 +155,22 @@ sequenceDiagram
     A->>A: Save the refresh token in secure storage
 ```
 
+### With a second step (MFA)
+
+If the user has turned on MFA, both ways of signing in need a second request:
+
+[![In step 1, the user's password is checked and Chabi replies mfa_required with an mfa_token. In step 2, the app sends that token with the user's code, and Chabi signs the user in.](diagrams/sign-in-with-mfa.drawio.svg)](diagrams/sign-in-with-mfa.drawio.svg)
+
+The picture shows direct sign-in. With PKCE, the app sends the second step to
+`/api/v1/oauth/authorize` and gets an authorization code instead of tokens. Chabi opens the
+session when it issues the code. See
+[authentication](../authentication.md#multi-factor-authentication) and
+[how codes are checked](lld.md#53-the-second-step-mfa).
+
 ## 4. Calling an API
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
     participant X as Client or web backend
@@ -194,12 +219,13 @@ Access tokens last 15 minutes by default. Before one expires, the client exchang
 refresh token for a new pair.
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
     participant X as Client
     participant C as Chabi
     participant D as Database
-    actor T as Attacker
+    participant T as Attacker
 
     X->>C: Refresh with token R1
     C->>D: Mark R1 as used, if it is unused
@@ -224,6 +250,7 @@ lost.** Chabi may already have used the first token, so a retry would look like 
 
 | Change | Chabi's own APIs and introspection | Services checking tokens locally |
 |---|---|---|
+| Turn on MFA (ends the user's other sessions) | Immediately | When the access token expires |
 | Sign out or revoke a session | Immediately | When the access token expires |
 | Reset a password (ends every session) or change it (ends the others) | Immediately | When the access token expires |
 | Disable a user | Immediately | When the access token expires |
@@ -255,12 +282,12 @@ flowchart TB
         proxy["TLS proxy<br/>[Sets the client's<br/>IP address]"]:::ext
     end
     subgraph private["Trusted"]
-        bff["Web backend<br/>[Client secret]"]:::ext
+        bff["Web backend<br/>[Client secret]"]:::app
         chabi["Chabi<br/>[Admin key and<br/>private signing keys]"]:::focus
-        db[("Database<br/>[Personal data<br/>and hashes]")]:::part
+        db[("Database<br/>[Personal data<br/>and hashes]")]:::data
     end
     subgraph services["Partly trusted"]
-        api["API<br/>[Public keys only]"]:::ext
+        api["API<br/>[Public keys only]"]:::app
     end
 
     dev -- "A" --> proxy
@@ -276,10 +303,12 @@ flowchart TB
     style edge fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
     style private fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
     style services fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
 ```
 
 | Boundary | Main risks | Protection |
@@ -310,6 +339,8 @@ tenant. The [security model](../security.md) covers the threats in detail.
 | **Chabi hangs** | Sign-in and refresh wait until the client times out. Services that use `guard` keep accepting tokens with cached keys, with short waits. [See below](#if-chabi-hangs) | Set timeouts in your clients. Check how other JWT libraries behave |
 | **A refresh fails after its token was marked as used** | The client may not get a new token. Retrying the old one revokes the session, so the user must sign in again | Keep the database reliable. Do not retry refreshes automatically |
 | **Email is down** | Sign-in still works if the address is already verified, or verification is not required. The failure is logged, but the email is not retried | Monitor for errors. Users can ask for another email |
+| **`CHABI_MFA_KEY` is missing or wrong** | Users who have MFA cannot sign in. Chabi never falls back to only the password. Other users and open sessions are not affected | Put the right key back. If it is lost, [reset those users' MFA](../deployment.md#the-mfa-key) |
+| **A server's clock is wrong** | Right authenticator app codes may be refused. Recovery codes still work, unless the clock is also wrong enough to break `mfa_token`s or locks | Keep every server's clock accurate |
 | **An audit event cannot be saved** | The operation can still succeed. The error is logged | Alert on `audit event not recorded` in the logs |
 | **The key files are lost** | Running instances keep their keys in memory. With an empty, writable directory, the next start creates a new key. With no other copy, tokens signed by the old keys stop working once services refresh their keys. Sessions survive, so clients can refresh | Back up the keys, and keep the encryption secret somewhere else. **Alert if a new key is unexpectedly created** |
 | **Instances have different keys** | A token from one instance may be rejected by another. Services may reject it too, depending on which instance gave them the keys | Give every instance the same keys before its first start |
@@ -335,6 +366,8 @@ All waiting checks share one refresh. See [how guard caches keys](lld.md#8-check
 In other languages, check how your JWT library behaves when a key fetch hangs.
 
 ## 8. Scaling
+
+[![Clients connect through a load balancer to two Chabi instances. Both use PostgreSQL through an optional PgBouncer, the same signing keys, and Redis if it is enabled.](diagrams/production-deployment.drawio.svg)](diagrams/production-deployment.drawio.svg)
 
 | Work | Limited by | To handle more |
 |---|---|---|
@@ -362,6 +395,7 @@ No load test results have been published, so test your own setup.
 
 - database and signing keys
 - `CHABI_ISSUER`, `CHABI_ADMIN_KEY` and, if set, `CHABI_KEYS_ENCRYPTION_KEY`
+- `CHABI_MFA_KEY`, if you use MFA, and accurate clocks
 - Redis settings, if you use Redis, including `CHABI_REDIS_SECRET`
 - policy settings, such as password and lockout rules. Token algorithms may differ
   briefly during a [planned change](../deployment.md#changing-the-signing-algorithm)

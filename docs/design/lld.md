@@ -4,6 +4,8 @@ How Chabi works inside, for people changing or reviewing the code. Start with th
 [C4 model](c4-model.md) and the [high-level design](hld.md). Paths are relative to
 [`src/`](../../src).
 
+For simpler pictures of the main flows, see [Chabi in pictures](visual-guide.md).
+
 1. [Startup and shutdown](#1-startup-and-shutdown)
 2. [Request handling](#2-request-handling)
 3. [Identifying callers](#3-identifying-callers)
@@ -23,20 +25,23 @@ How Chabi works inside, for people changing or reviewing the code. Start with th
 
 ```mermaid
 flowchart TB
-    A["Read and check all settings"] -->|invalid| X["List every error, exit 2"]
-    A --> B["Open the database, ping it (10 s limit)"]
-    B --> C["Run migrations, unless CHABI_AUTO_MIGRATE=false"]
-    C --> D["Encrypt unencrypted keys, if an encryption secret is set"]
-    D --> E["Load the keys, or create the first one"]
-    E --> R["Create the mailer. If Redis is set up, ping it once.<br/>A failure is logged, and startup continues"]
-    R --> F["Create the service, gate and REST API"]
-    F --> G["Add extension routes, such as POST /graphql"]
-    G --> H["Start the HTTP listener, cleanup and extension listeners"]
-    H --> I["Run until a signal or failure"]
-    I -->|"SIGINT, SIGTERM or an<br/>extension failed"| J["Stop HTTP and gRPC, each with<br/>up to CHABI_SHUTDOWN_TIMEOUT"]
-    I -->|"HTTP listener failed"| Y["Return the error, exit 1"]
-    J --> K["Close the database"]
+    A["Read and check all settings"]:::part -->|invalid| X["List every error, exit 2"]:::secret
+    A --> B["Open the database, ping it (10 s limit)"]:::part
+    B --> C["Run migrations, unless CHABI_AUTO_MIGRATE=false"]:::part
+    C --> D["Encrypt unencrypted keys, if an encryption secret is set"]:::part
+    D --> E["Load the keys, or create the first one"]:::part
+    E --> R["Create the mailer. If Redis is set up, ping it once.<br/>A failure is logged, and startup continues"]:::part
+    R --> F["Create the service, gate and REST API"]:::part
+    F --> G["Add extension routes, such as POST /graphql"]:::part
+    G --> H["Start the HTTP listener, cleanup and extension listeners"]:::part
+    H --> I["Run until a signal or failure"]:::part
+    I -->|"SIGINT, SIGTERM or an<br/>extension failed"| J["Stop HTTP and gRPC, each with<br/>up to CHABI_SHUTDOWN_TIMEOUT"]:::part
+    I -->|"HTTP listener failed"| Y["Return the error, exit 1"]:::secret
+    J --> K["Close the database"]:::part
     B & C & D & E & R & F & G & H -.->|"other errors"| Y
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
 The in-memory store skips opening a database and running migrations. With
@@ -57,19 +62,23 @@ Keeping it in one function makes the order, which matters for security, easy to 
 
 ```mermaid
 flowchart TB
-    A["Set the request ID and client IP"] --> B["Set security headers"]
-    B --> C["Find the route"]
-    C --> D["Set up panic recovery, metrics and logging<br/>(these run when the request ends)"]
-    D --> E{"CORS preflight?"}
-    E -->|yes| P["204"]
-    E -->|no| F{"Route found?"}
-    F -->|no| N["404 or 405, in the standard format"]
-    F -->|yes| G{"Auth, OAuth<br/>or legacy path?"}
-    G -->|yes| L{"Rate limit OK?"}
-    L -->|no| R["429 with Retry-After"]
-    L -->|yes| H["Run the handler"]
+    A["Set the request ID and client IP"]:::part --> B["Set security headers"]:::part
+    B --> C["Find the route"]:::part
+    C --> D["Set up panic recovery, metrics and logging<br/>(these run when the request ends)"]:::part
+    D --> E{"CORS preflight?"}:::ask
+    E -->|yes| P["204"]:::part
+    E -->|no| F{"Route found?"}:::ask
+    F -->|no| N["404 or 405, in the standard format"]:::secret
+    F -->|yes| G{"Rate-limited<br/>path?"}:::ask
+    G -->|yes| L{"Rate limit OK?"}:::ask
+    L -->|no| R["429 with Retry-After"]:::secret
+    L -->|yes| H["Run the handler"]:::part
     G -->|no| H
-    H --> Q["Standard, OAuth or OIDC response"]
+    H --> Q["Standard, OAuth or OIDC response"]:::part
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
 - **Request ID:** uses the client's `X-Request-ID` if it matches
@@ -77,6 +86,9 @@ flowchart TB
 - **Client IP:** the connection's address. With `CHABI_TRUST_PROXY_HEADERS=true`, it
   uses the **last** entry in the **last** `X-Forwarded-For` header, if that is a valid
   IP address. Clients can fake the earlier entries.
+- **Rate-limited paths:** `/api/v1/auth/*`, `/api/v1/oauth/*`,
+  `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*` and, if the legacy API is on, its
+  endpoints except `GET /health`.
 - **JSON requests:** REST handlers that read JSON reject unknown fields, extra data,
   other content types (if one is set) and bodies over 1 MiB. Some legacy endpoints
   follow different rules.
@@ -104,17 +116,22 @@ Each API reads the credentials. `access.Gate` makes the decisions:
 
 ```mermaid
 flowchart TB
-    T["Bearer token"] --> A{"Empty?"}
-    A -->|yes| U["unauthenticated"]
-    A -->|no| B{"Matches the admin key?<br/>(compare hashes in constant time)"}
-    B -->|yes| R["Root caller"]
-    B -->|no| C["Service.Authenticate"]
-    C --> D{"Valid signature, issuer<br/>and expiry, and not an ID token?"}
-    D -->|no| I["invalid_token"]
-    D -->|yes| E{"Session active, and its user and<br/>tenant match the token?<br/>Are the user and tenant active?"}
+    T["Bearer token"]:::part --> A{"Empty?"}:::ask
+    A -->|yes| U["unauthenticated"]:::secret
+    A -->|no| B{"Matches the admin key?<br/>(compare hashes in constant time)"}:::ask
+    B -->|yes| R["Root caller"]:::part
+    B -->|no| C["Service.Authenticate"]:::part
+    C --> D{"Valid signature, issuer<br/>and expiry, and not an ID token?"}:::ask
+    D -->|no| I["invalid_token"]:::secret
+    D -->|yes| E{"Session active, and its user and<br/>tenant match the token?<br/>Are the user and tenant active?"}:::ask
     E -->|no| I
-    E -->|yes| F["Read current roles<br/>and permissions"]
-    F --> P["User caller"]
+    E -->|yes| F["Read current roles<br/>and permissions"]:::data
+    F --> P["User caller"]:::part
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
 | Method | Accepts |
@@ -158,32 +175,41 @@ client only sees `internal_error`.
 
 ### 5.1 Checking a password
 
-Both sign-in flows use `verifyCredentials`. Only the legacy login has its own checks.
+Both sign-in flows use `verifyCredentials`. Only the legacy login has its own checks, and
+it refuses users who have MFA. Password and MFA changes use `confirmPassword`, which
+shares the failure count and lock.
 
 ```mermaid
 flowchart TB
-    A["Find the user by email<br/>in the application's tenant"] --> B{"Found?"}
-    B -->|no| C["Check a dummy hash,<br/>so it takes similar time"]
-    C --> D["invalid_credentials"]
-    B -->|yes| E{"Locked?"}
-    E -->|"yes, still locked"| F["account_locked,<br/>without checking the password"]
-    E -->|"yes, but the lock expired"| G["Reset the failure count"] --> H
-    E -->|no| H{"Password correct?"}
-    H -->|no| I["Add 1 to failed_logins (atomic)"]
-    I --> J{"Limit reached?"}
-    J -->|yes| K["Lock until now + LockoutDuration"] --> D
+    A["Find the user by email<br/>in the application's tenant"]:::part --> B{"Found?"}:::ask
+    B -->|no| C["Check a dummy hash,<br/>so it takes similar time"]:::part
+    C --> D["invalid_credentials"]:::secret
+    B -->|yes| E{"Locked?"}:::ask
+    E -->|"yes, still locked"| F["account_locked,<br/>without checking the password"]:::secret
+    E -->|"yes, but the lock expired"| G["Reset the failure count"]:::part --> H
+    E -->|no| H{"Password correct?"}:::ask
+    H -->|no| I["Add 1 to failed_logins (atomic)"]:::part
+    I --> J{"Limit reached?"}:::ask
+    J -->|yes| K["Lock until now + LockoutDuration"]:::part --> D
     J -->|no| D
-    H -->|yes| L{"Account active?"}
-    L -->|no| M["account_disabled"]
-    L -->|yes| N{"Email verified, if required?"}
-    N -->|no| O["email_not_verified"]
-    N -->|yes| P["Update the hash if it uses<br/>too few iterations"]
-    P --> Q["Reset the failure count,<br/>record the sign-in time"]
-    Q --> S["Continue signing in"]
+    H -->|yes| L{"Account active?"}:::ask
+    L -->|no| M["account_disabled"]:::secret
+    L -->|yes| N{"Email verified, if required?"}:::ask
+    N -->|no| O["email_not_verified"]:::secret
+    N -->|yes| P["Update the hash if it uses<br/>too few iterations"]:::part
+    P --> T{"MFA turned on?"}:::ask
+    T -->|yes| V["Reset the failure count"]:::part --> W["mfa_required,<br/>with an mfa_token"]:::secret
+    T -->|no| Q["Reset the failure count,<br/>record the sign-in time"]:::part
+    Q --> S["Continue signing in"]:::data
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
-Only someone who knows the correct password can see `account_disabled` or
-`email_not_verified`. The attempt that triggers a lock still returns
+Only someone who knows the correct password can see `account_disabled`,
+`email_not_verified` or `mfa_required`. The attempt that triggers a lock still returns
 `invalid_credentials`, and later attempts return `account_locked`. A locked account also
 answers faster, because its password is not checked. Failed attempts from before a lock
 do not carry over once it expires.
@@ -196,43 +222,102 @@ then checks, in this order:
 
 ```mermaid
 flowchart TB
-    A["Mark the code as used (atomic)"] --> B{"Found?"}
-    B -->|no| X["invalid_grant"]
-    B -->|yes| C{"Issued to this app?"}
+    A["Mark the code as used (atomic)"]:::part --> B{"Found?"}:::ask
+    B -->|no| X["invalid_grant"]:::secret
+    B -->|yes| C{"Issued to this app?"}:::ask
     C -->|no| X
-    C -->|yes| D{"Already used?"}
-    D -->|yes| R["Revoke its session<br/>Record code.reuse_detected"] --> X
-    D -->|no| E{"Not expired, and do the<br/>redirect URI and verifier match?"}
-    E -->|no| S["Revoke its session<br/>(best effort)"] --> X
-    E -->|yes| F{"Are the session and<br/>user still active?"}
+    C -->|yes| D{"Already used?"}:::ask
+    D -->|yes| R["Revoke its session<br/>Record code.reuse_detected"]:::secret --> X
+    D -->|no| E{"Not expired, and do the<br/>redirect URI and verifier match?"}:::ask
+    E -->|no| S["Revoke its session<br/>(best effort)"]:::secret --> X
+    E -->|yes| F{"Are the session and<br/>user still active?"}:::ask
     F -->|no| X
-    F -->|yes| G["Issue access and refresh tokens"]
-    G --> H["Add an ID token,<br/>if the scope has openid"]
+    F -->|yes| G["Issue access and refresh tokens"]:::data
+    G --> H["Add an ID token,<br/>if the scope has openid"]:::data
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
 The code is marked as used **before** the other checks. After a failure it cannot be
 tried again, even if **the wrong application** used it. The legacy flow issues codes
 without a challenge. Each flow rejects the other's codes.
 
-### 5.3 Refreshing tokens
+### 5.3 The second step (MFA)
+
+`LoginMFA` and `AuthorizeWithMFA` both use `completeMFA`. For the authorization endpoint,
+`AuthorizeUser` chooses the step from the fields it receives, and refuses a mix. The
+second step checks the whole authorization request and the origin again.
 
 ```mermaid
 flowchart TB
-    A["Mark the token as used (atomic)"] --> B{"Token and session found?"}
-    B -->|no| X["invalid_refresh_token"]
-    B -->|yes| C{"Session opened by this app?"}
+    A["Decrypt the mfa_token"]:::part --> B{"Same application, not expired,<br/>user active, and the same<br/>password and MFA record?"}:::ask
+    B -->|no| X["invalid_mfa_token"]:::secret
+    B -->|yes| S{"Can the TOTP secret<br/>be decrypted?"}:::ask
+    S -->|no| I["internal_error.<br/>No guess is counted"]:::secret
+    S -->|yes| C{"Is MFA locked?"}:::ask
+    C -->|yes| L["account_locked"]:::secret
+    C -->|no| D["Save failures + 1, and a lock<br/>if the limit is reached"]:::part
+    D --> E{"Is it a newer app code,<br/>or an unused recovery code?"}:::ask
+    E -->|no| F["invalid_mfa_code"]:::secret
+    E -->|yes| G["Use up the code and clear the<br/>failures and lock, in one update"]:::part
+    G --> H["Open the session"]:::data
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
+```
+
+- **Every update must match the version that was read.** If another request changed the
+  record first, Chabi reads it again and repeats the checks, up to 10 times, and then
+  returns `mfa_busy`. This lets only one request use a code. The record's ID must match
+  too, so a request cannot change MFA that has since been set up again.
+- **The guess is saved before it is checked.** Otherwise, requests sent at the same time
+  could all be checked before any was counted. The guess that triggers the lock is still
+  checked, and later ones are refused.
+- **The count does not reset when a lock ends.** Lock number *n* lasts
+  `CHABI_LOCKOUT_DURATION` × 2^(*n* − 1), up to 24 hours (or `CHABI_LOCKOUT_DURATION`, if
+  that is longer).
+- **The `mfa_token` is AES-256-GCM ciphertext** tied to the application. It contains the
+  tenant, user and MFA record IDs, a MAC of the password hash, and its expiry time. A new
+  password or MFA record makes it stop working.
+- **App codes** use HMAC-SHA-1, six digits and 30-second steps, because authenticator apps
+  reliably support only these. SHA-1's known collision attacks do not affect HMAC. Chabi
+  accepts one step either side, but only if it is later than the last step used.
+
+**Turning MFA on** (`BeginTOTP`, then `ConfirmTOTP`) replaces any unfinished setup, and
+uses up the code that confirms it. It then ends the user's other sessions. If that fails,
+Chabi logs the error and still returns the recovery codes, because they cannot be shown
+again. `RegenerateRecoveryCodes` and `DisableMFA` check a code in the same way as signing
+in, and make their change in the same update that uses it up.
+
+### 5.4 Refreshing tokens
+
+```mermaid
+flowchart TB
+    A["Mark the token as used (atomic)"]:::part --> B{"Token and session found?"}:::ask
+    B -->|no| X["invalid_refresh_token"]:::secret
+    B -->|yes| C{"Session opened by this app?"}:::ask
     C -->|no| X
-    C -->|yes| D{"Already used?"}
-    D -->|yes| R["Revoke the session<br/>Record token.reuse_detected"]
-    R --> Y["refresh_token_reused"]
-    D -->|no| E{"Are the token and<br/>session active?"}
+    C -->|yes| D{"Already used?"}:::ask
+    D -->|yes| R["Revoke the session<br/>Record token.reuse_detected"]:::secret
+    R --> Y["refresh_token_reused"]:::secret
+    D -->|no| E{"Are the token and<br/>session active?"}:::ask
     E -->|no| X
-    E -->|yes| F{"User found?"}
+    E -->|yes| F{"User found?"}:::ask
     F -->|no| X
-    F -->|yes| G{"User active?"}
-    G -->|no| H["Revoke the session<br/>(best effort)"] --> Z["account_disabled"]
-    G -->|yes| I["Extend the session by the<br/>app's refresh-token lifetime"]
-    I --> J["Read current roles,<br/>issue new tokens"]
+    F -->|yes| G{"User active?"}:::ask
+    G -->|no| H["Revoke the session<br/>(best effort)"]:::secret --> Z["account_disabled"]:::secret
+    G -->|yes| I["Extend the session by the<br/>app's refresh-token lifetime"]:::part
+    I --> J["Read current roles,<br/>issue new tokens"]:::data
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
 The OAuth token endpoint returns all of these errors as `invalid_grant`. When changing
@@ -246,7 +331,7 @@ this code, remember:
   revokes the session.
 - **Each refresh extends the session,** so a session has no maximum age.
 
-### 5.4 Lifecycles
+### 5.5 Lifecycles
 
 **Session**
 
@@ -258,6 +343,13 @@ stateDiagram-v2
     Active --> Expired: expires_at passes
     Expired --> [*]: removed after 24 hours or more
     Revoked --> [*]: removed 24 hours or more after expires_at
+
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
+    class Active data
+    class Revoked secret
+    class Expired ext
 ```
 
 Changing a password keeps the current session and revokes the rest. Deleting a user
@@ -273,6 +365,13 @@ stateDiagram-v2
     Used --> Used: used again, so the session is revoked
     Used --> [*]: removed 24 hours or more after expires_at
     Expired --> [*]: removed after 24 hours or more
+
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef ext fill:#F1F5F9,stroke:#475569,stroke-width:2px,color:#14171C
+    class Unused data
+    class Used part
+    class Expired ext
 ```
 
 Only the right application can trigger reuse detection. Signing out or revoking a
@@ -288,9 +387,16 @@ stateDiagram-v2
     Open --> Locked: CHABI_MAX_FAILED_LOGINS reached (default 5)
     Locked --> Open: first sign-in after CHABI_LOCKOUT_DURATION<br/>(default 15 min)
     Locked --> Open: admin unlock or password reset
+
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    class Open data
+    class Locked secret
 ```
 
-### 5.5 Email
+This lock is for wrong passwords. Wrong MFA codes have [their own](#53-the-second-step-mfa).
+
+### 5.6 Email
 
 Verification and password reset emails use single-use tokens, which last 24 hours and 1
 hour by default. Chabi stores only their hashes. Emails are sent in the background, so
@@ -368,6 +474,12 @@ at a time with an atomic rename.
 | Authorization code | `chc_` + 256 random bits | SHA-256 |
 | Email verification token | `chv_` + 256 random bits | SHA-256 |
 | Password reset token | `chp_` + 256 random bits | SHA-256 |
+| Authenticator app secret | 160 random bits, in base32 | AES-256-GCM, tied to its tenant, user and MFA record |
+| Recovery code | 80 random bits, as `XXXX-XXXX-XXXX-XXXX` | HMAC-SHA256, tied to its user and MFA record |
+| `mfa_token` | AES-256-GCM ciphertext | Not stored |
+
+The last three use separate encryption and MAC keys, both derived from `CHABI_MFA_KEY`.
+Without that key, a database copy cannot be used to check guesses at recovery codes.
 
 A fast hash is safe for random 256-bit values, because there are too many to guess.
 **Passwords are much easier to guess**, so they need the slow hash. Legacy sign-in also
@@ -393,11 +505,13 @@ erDiagram
     tenants ||--o{ permissions : ""
     tenants ||--o{ audit_events : ""
     tenants ||--o{ legacy_credentials : ""
+    tenants ||--o{ user_mfa : ""
     users ||--o{ user_roles : ""
     roles ||--o{ user_roles : ""
     roles ||--o{ role_permissions : ""
     permissions ||--o{ role_permissions : ""
     users ||--o| legacy_credentials : ""
+    users ||--o| user_mfa : ""
 
     tenants {
         text id PK
@@ -480,6 +594,19 @@ erDiagram
         text salt
         text verifier
         bigint created_at
+    }
+    user_mfa {
+        text user_id PK, FK
+        text tenant_id FK
+        text id
+        bigint version
+        text totp_secret "encrypted"
+        bigint last_step
+        text recovery_hashes "JSON"
+        bigint failures
+        bigint locked_until "nullable"
+        bigint created_at
+        bigint confirmed_at "nullable: MFA is off"
     }
 ```
 
@@ -577,6 +704,8 @@ is how the SQL stores do it:
 | `ConsumeVerificationToken` | Also checks the purpose and expiry in the `WHERE` clause |
 | `IncrementFailedLogins` | `UPDATE … SET failed_logins = failed_logins + 1 … RETURNING failed_logins` |
 | `RevokeSession` | `SET revoked_at = COALESCE(revoked_at, ?)`, which keeps the first time |
+| `CreateMFA` | The primary key allows one record for each user, and the user must be in the tenant |
+| `UpdateMFA`, `DeleteMFA` | The `WHERE` clause needs the same user, tenant, ID and version. An update adds 1 to the version. If no row matches, they return `ErrConflict` |
 
 After a consume method's `UPDATE`, it reads the row with a separate query. MongoDB uses
 one conditional update of one record, and the memory store uses a lock, for the same
@@ -611,13 +740,14 @@ update that changes nothing would look as if its row did not exist.
 
 `store/mongodb` is a module with its own store, because MongoDB does not work through
 `database/sql`. Each table becomes a collection, with three differences: each user
-contains their role assignments, each role contains its permission IDs, and there is no
-`schema_migrations`. The schema is a list of indexes in `schema.go`.
+contains their role assignments and MFA record, each role contains its permission IDs,
+and there is no `schema_migrations`. The schema is a list of indexes in `schema.go`.
 
 MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
 parent**. A parent can be a user, application or session:
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant S as Sign-in
     participant M as MongoDB
@@ -690,6 +820,7 @@ Each cached record also has a **fence**, a value that changes with every write. 
 a slow reader from caching a record that has since changed:
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant R as Reader
     participant C as Redis
@@ -733,17 +864,20 @@ began after the latest failure.
 
 ```mermaid
 flowchart TB
-    A{"Key cached, and the cache<br/>younger than CacheTTL?"}
-    A -->|yes| H["Use the cached key"]
-    A -->|no| B{"Is a refresh running?"}
-    B -->|yes| W{"Is the key cached,<br/>but old?"}
-    B -->|no| C{"No keys yet, or 30 s<br/>since the last attempt?"}
-    C -->|no| L["Use the old key,<br/>or reject the token"]
-    C -->|yes| E["Start one refresh<br/>in the background"] --> W
-    W -->|yes| S["Wait up to 1 s from<br/>the start of the refresh"]
-    W -->|no| F["Wait for the refresh,<br/>or until the request<br/>is cancelled"]
-    S --> R["Use the new keys if they<br/>arrived, or else the old key"]
-    F --> N["Use the key if it was<br/>found, or reject the token"]
+    A{"Key cached, and the cache<br/>younger than CacheTTL?"}:::ask
+    A -->|yes| H["Use the cached key"]:::part
+    A -->|no| B{"Is a refresh running?"}:::ask
+    B -->|yes| W{"Is the key cached,<br/>but old?"}:::ask
+    B -->|no| C{"No keys yet, or 30 s<br/>since the last attempt?"}:::ask
+    C -->|no| L["Use the old key,<br/>or reject the token"]:::part
+    C -->|yes| E["Start one refresh<br/>in the background"]:::part --> W
+    W -->|yes| S["Wait up to 1 s from<br/>the start of the refresh"]:::part
+    W -->|no| F["Wait for the refresh,<br/>or until the request<br/>is cancelled"]:::part
+    S --> R["Use the new keys if they<br/>arrived, or else the old key"]:::part
+    F --> N["Use the key if it was<br/>found, or reject the token"]:::part
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
 By default, the cache lasts 5 minutes. Three rules keep a slow or failing Chabi from
@@ -802,7 +936,10 @@ until it expires. The new refresh token does not work, because the session is re
 | RSA key size | 3072 bits (minimum 2048) |
 | Password hashing | PBKDF2-HMAC-SHA256, 600,000 iterations (minimum 100,000) |
 | Password length | 8 characters to 256 bytes (the minimum can be raised) |
-| Account lock | 15 min after 5 failures |
+| Account lock | 15 min after 5 wrong passwords |
+| MFA lock | 15 min after 5 wrong codes, doubling after every 5 more, up to 24 h |
+| `mfa_token` lifetime, and time to finish MFA setup | 5 min and 10 min (fixed) |
+| Recovery codes | 10 for each user (fixed) |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
@@ -820,12 +957,14 @@ until it expires. The new refresh token does not work, because the session is re
 | Accounts | `user.registered`, `user.register.duplicate`, `user.created`, `user.updated`, `user.deleted` |
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified` |
+| MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
-**The bold events can mean that a token or code was stolen.** A client retrying a
-request can also cause them. Not every failed attempt creates an event. For example, a
+**The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
+needs the right password first, so it can mean that someone else knows it. Mistakes and
+retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
 
 An event includes its time, tenant, type and caller. It can also include the affected

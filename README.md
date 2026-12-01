@@ -95,8 +95,8 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 
 Chabi signs people in to **your own** applications. Choose something else if you need
 other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on, social login, multi-factor authentication and passkeys
-are [planned](docs/roadmap.md), but not built yet.**
+consent screen. **Single sign-on, social login and passkeys are
+[planned](docs/roadmap.md), but not built yet.**
 
 ## Features
 
@@ -107,6 +107,7 @@ are [planned](docs/roadmap.md), but not built yet.**
 **Identity**
 - Registration, login, profile, password change
 - Email verification and password reset
+- Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
 - Brute-force lockout, account disable, admin unlock
 
 **Tokens and sessions**
@@ -164,8 +165,8 @@ flowchart TB
     admin["Administrator<br/>[Person]"]:::person
 
     subgraph yours["Your systems"]
-        app["Your application<br/>Any language,<br/>your own screens"]:::ext
-        api["Your API<br/>Checks tokens locally"]:::ext
+        app["Your application<br/>Any language,<br/>your own screens"]:::app
+        api["Your API<br/>Checks tokens locally"]:::app
     end
 
     subgraph chabi["Chabi: one Go binary"]
@@ -174,8 +175,8 @@ flowchart TB
         apis --> core
     end
 
-    db[("PostgreSQL, MySQL,<br/>MongoDB or SQLite")]:::part
-    keys[("Signing keys")]:::part
+    db[("PostgreSQL, MySQL,<br/>MongoDB or SQLite")]:::data
+    keys[("Signing keys")]:::secret
 
     user --> app
     app -- "sign in, refresh, sign out" --> apis
@@ -187,10 +188,13 @@ flowchart TB
 
     style yours fill:none,stroke:#A3AAB8,stroke-dasharray:5 5
     style chabi fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
-    classDef person fill:#14171C,stroke:#A3AAB8,color:#FFFFFF
-    classDef focus fill:#14171C,stroke:#0A84FF,stroke-width:3px,color:#FFFFFF
-    classDef part fill:#F6F4EF,stroke:#007AFF,stroke-width:2px,color:#14171C
-    classDef ext fill:#5A6272,stroke:#A3AAB8,color:#FFFFFF
+
+    classDef person fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#14171C
+    classDef app fill:#CCFBF1,stroke:#0F766E,stroke-width:2px,color:#14171C
+    classDef focus fill:#0A5FD9,stroke:#083E8C,stroke-width:3px,color:#FFFFFF
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
 Inside, Chabi is a **modular monolith**: one process with a clear job for each layer.
@@ -206,6 +210,7 @@ Inside, Chabi is a **modular monolith**: one process with a clear job for each l
 
 | Document | Covers |
 |---|---|
+| **[Chabi in pictures](docs/design/visual-guide.md)** | **New to Chabi? Start here.** How it works, in pictures and plain language |
 | [System design](docs/design/system-design.md) | The whole system end to end: sign-in, API calls, trust boundaries, failures and scaling |
 | [C4 model](docs/design/c4-model.md) | Context, container, component, code and deployment diagrams |
 | [High-level design (HLD)](docs/design/hld.md) | Requirements, responsibilities, interfaces, data, design decisions and known limits |
@@ -399,7 +404,9 @@ Before going live:
 2. **Pass on the client's IP address.** Make the proxy overwrite `X-Forwarded-For`, and
    only then set `CHABI_TRUST_PROXY_HEADERS=true`.
 3. **Protect your secrets.** Keep `CHABI_ADMIN_KEY` in a secret manager. Back up the
-   signing keys, and encrypt them with `CHABI_KEYS_ENCRYPTION_KEY`.
+   signing keys, and encrypt them with `CHABI_KEYS_ENCRYPTION_KEY`. To offer two-step
+   sign-in, set `CHABI_MFA_KEY` and back it up too. **It cannot be changed while anyone
+   uses two-step sign-in.**
 4. **Use real email.** Set `CHABI_MAILER=smtp`, because the default mailer writes tokens
    to the log. Consider `CHABI_REQUIRE_EMAIL_VERIFICATION=true`.
 5. **Keep `/metrics` private**, and turn gRPC off if you do not use it.
@@ -428,6 +435,7 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_REDIS_URL` | *(unset)* | Turns on Redis; needs `CHABI_REDIS_SECRET` |
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
+| `CHABI_MFA_KEY` | *(unset)* | Turns on two-step sign-in; at least 32 characters. [Do not change or lose it](docs/deployment.md#the-mfa-key) |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
@@ -442,7 +450,7 @@ See [every setting](docs/configuration.md), or copy [`.env.example`](.env.exampl
 | | |
 |---|---|
 | **Learn** | [Getting started](docs/getting-started.md) · [API walkthrough](docs/walkthrough.md) · [Integration](docs/integration.md) · [Examples](examples/README.md) |
-| **Design** | [System design](docs/design/system-design.md) · [C4 model](docs/design/c4-model.md) · [HLD](docs/design/hld.md) · [LLD](docs/design/lld.md) · [Code layout](docs/architecture.md) |
+| **Design** | [Chabi in pictures](docs/design/visual-guide.md) · [System design](docs/design/system-design.md) · [C4 model](docs/design/c4-model.md) · [HLD](docs/design/hld.md) · [LLD](docs/design/lld.md) · [Code layout](docs/architecture.md) |
 | **Identity** | [Authentication](docs/authentication.md) · [Authorization](docs/authorization.md) |
 | **APIs** | [REST](docs/api.md) ([OpenAPI](src/api/openapi.yaml)) · [GraphQL](docs/graphql.md) · [gRPC](docs/grpc.md) |
 | **Operate** | [Deployment](docs/deployment.md) · [Configuration](docs/configuration.md) · [Security model](docs/security.md) |
@@ -455,9 +463,9 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 
 | Status | What |
 |---|---|
-| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
+| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no `prompt`, `max_age`, `at_hash` or RP-initiated logout, and no certification |
-| **Planned** | Single sign-on across applications, multi-factor authentication (TOTP), passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
+| **Planned** | Single sign-on across applications, passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 

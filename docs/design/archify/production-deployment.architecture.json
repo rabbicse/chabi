@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "layout": {
+    "mode": "auto"
+  },
+  "meta": {
+    "title": "Chabi in production, with PostgreSQL",
+    "output": "docs/design/archify/production-deployment.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "components": [
+    {
+      "id": "clients",
+      "type": "external",
+      "label": "Clients",
+      "sublabel": "Apps, backends and admins"
+    },
+    {
+      "id": "lb",
+      "type": "cloud",
+      "label": "Load balancer",
+      "sublabel": "Ends TLS"
+    },
+    {
+      "id": "a",
+      "type": "backend",
+      "label": "Chabi A",
+      "sublabel": "Any request"
+    },
+    {
+      "id": "b",
+      "type": "backend",
+      "label": "Chabi B",
+      "sublabel": "Any request"
+    },
+    {
+      "id": "pgb",
+      "type": "cloud",
+      "label": "PgBouncer",
+      "sublabel": "Optional"
+    },
+    {
+      "id": "pg",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "Source of truth"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "Optional cache + limits"
+    },
+    {
+      "id": "keys",
+      "type": "security",
+      "label": "Shared signing keys",
+      "sublabel": "Read-only mount"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Private network",
+      "wraps": [
+        "a",
+        "b",
+        "pgb",
+        "pg",
+        "redis",
+        "keys"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "clients-lb",
+      "from": "clients",
+      "to": "lb",
+      "label": "HTTPS / gRPC + TLS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lb-a",
+      "from": "lb",
+      "to": "a",
+      "label": "HTTP"
+    },
+    {
+      "id": "lb-b",
+      "from": "lb",
+      "to": "b",
+      "label": "HTTP"
+    },
+    {
+      "id": "a-pgb",
+      "from": "a",
+      "to": "pgb",
+      "label": "SQL"
+    },
+    {
+      "id": "b-pgb",
+      "from": "b",
+      "to": "pgb",
+      "label": "SQL"
+    },
+    {
+      "id": "pgb-pg",
+      "from": "pgb",
+      "to": "pg",
+      "label": "SQL"
+    },
+    {
+      "id": "a-redis",
+      "from": "a",
+      "to": "redis",
+      "label": "if enabled",
+      "variant": "dashed"
+    },
+    {
+      "id": "b-redis",
+      "from": "b",
+      "to": "redis",
+      "label": "if enabled",
+      "variant": "dashed"
+    },
+    {
+      "id": "a-keys",
+      "from": "a",
+      "to": "keys",
+      "label": "at startup",
+      "variant": "security"
+    },
+    {
+      "id": "b-keys",
+      "from": "b",
+      "to": "keys",
+      "label": "at startup",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Every instance needs",
+      "items": [
+        "The same database and signing keys",
+        "The same issuer and admin key",
+        "The same CHABI_MFA_KEY, if you use MFA"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "If something stops",
+      "items": [
+        "One instance: another can take over",
+        "Redis: Chabi reads the database, and each instance uses its own rate limits",
+        "Database: sign-in and refresh fail until it is back"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "You provide",
+      "items": [
+        "A highly available PostgreSQL setup",
+        "A load balancer that checks /readyz",
+        "Accurate clocks and tested backups"
+      ]
+    }
+  ]
+}
