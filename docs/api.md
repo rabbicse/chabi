@@ -167,7 +167,7 @@ There is no `Idempotency-Key` header support.
 
 ## Rate limits and CORS
 
-`/api/v1/auth/*`, `/api/v1/oauth/*` and
+`/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password` and
 `/api/v1/users/me/mfa/*` are limited per client IP; a `429` carries `Retry-After`.
 `GET /api/v1/users/me/mfa` is not limited. If the legacy API is on, its endpoints are
 limited too, except `GET /health`. Chabi does not limit other endpoints.

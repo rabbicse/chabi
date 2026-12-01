@@ -202,12 +202,12 @@ it and try again.
 Two independent layers:
 
 - **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
-  and on `/api/v1/users/me/mfa/*`, where users change
-  their MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
+  and on `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, where users change
+  their password and MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
   `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
-  account. Wrong passwords count when signing in and changing
+  account. Wrong passwords count when signing in, changing the password and changing
   MFA settings. The right password or an administrator's unlock resets the count.
 
 Wrong MFA codes have [their own count](#wrong-codes).

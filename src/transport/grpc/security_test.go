@@ -335,9 +335,9 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	if len(credential) != 13 {
 		t.Fatalf("AuthService and OAuthService have %d RPCs, want 13", len(credential))
 	}
-	// So are the account RPCs that take a password or an MFA code.
+	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
-		"DisableMFA": true}
+		"DisableMFA": true, "ChangePassword": true}
 	var unlimited []protoreflect.MethodDescriptor
 	for _, m := range methodsOf(accountFiles) {
 		if account[m.Name()] {

@@ -299,10 +299,11 @@ func TestMFALockOverHTTP(t *testing.T) {
 
 // Every request that takes a password or an MFA code is rate limited, and the
 // limit applies before anything is checked.
-func TestMFAIsRateLimited(t *testing.T) {
+func TestMFAAndPasswordChangesAreRateLimited(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/auth/login/mfa", "/api/v1/oauth/authorize",
 		mfaPath + "/totp", mfaPath + "/totp/confirm", mfaPath + "/recovery-codes", mfaPath + "/disable",
+		"/api/v1/users/me/password",
 	} {
 		h := newMFAHarness(t, func(c *httpapi.Config) { c.Limiter = ratelimit.New(1, 4) })
 		limited := false

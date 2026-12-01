@@ -322,9 +322,9 @@ func (s *Service) MFAStatus(ctx context.Context, p *Principal) (*MFAStatus, erro
 	return &MFAStatus{Enabled: true, EnabledAt: rec.ConfirmedAt, RecoveryCodesLeft: len(rec.RecoveryHashes)}, nil
 }
 
-// confirmPassword checks the caller's password again before an MFA change, so
-// a stolen access token is not enough. Wrong guesses count towards the same
-// lock as sign-in.
+// confirmPassword checks the caller's password again before a password or MFA
+// change, so a stolen access token is not enough. Wrong guesses count towards
+// the same lock as sign-in.
 func (s *Service) confirmPassword(ctx context.Context, p *Principal, password string, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {

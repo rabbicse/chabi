@@ -159,7 +159,7 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 
 Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
 requests that take credentials, like the REST routes under `/api/v1/auth` and
-`/api/v1/oauth`. So do `BeginTOTP`, `ConfirmTOTP`,
+`/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
 `RegenerateRecoveryCodes` and `DisableMFA` of `AccountService`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. Chabi does not limit the other RPCs.

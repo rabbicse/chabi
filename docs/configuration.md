@@ -99,7 +99,7 @@ application through the API.
 | `CHABI_PBKDF2_ITERATIONS` | `600000` | Minimum 100,000. Raising it upgrades hashes as users sign in. |
 | `CHABI_MAX_FAILED_LOGINS` | `5` | Consecutive failures before lockout. |
 | `CHABI_LOCKOUT_DURATION` | `15m` | |
-| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP, on sign-in and token endpoints, and on MFA changes. Each instance has its own limit unless [Redis](#redis) shares it. `0` disables. |
+| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP, on sign-in and token endpoints, and on password and MFA changes. Each instance has its own limit unless [Redis](#redis) shares it. `0` disables. |
 | `CHABI_RATE_LIMIT_BURST` | `20` | |
 | `CHABI_TRUST_PROXY_HEADERS` | `false` | Take the client IP from the right-most `X-Forwarded-For` entry. Enable only behind your own proxy. |
 | `CHABI_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated extra origins. Application origins are allowed automatically. |

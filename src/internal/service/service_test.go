@@ -685,6 +685,50 @@ func TestChangePassword(t *testing.T) {
 	wantErr(t, err, domain.ErrInvalidToken)
 }
 
+// Wrong passwords here count towards the same lock as at sign-in. Otherwise,
+// someone with a stolen access token could keep guessing the password.
+func TestChangePasswordLocksTheAccount(t *testing.T) {
+	w := newWorld(t, nil) // MaxFailedLogins: 3, LockoutDuration: 10m
+	u := w.register("ada@example.com")
+	p, err := w.Svc.Authenticate(ctx, w.login(u.Email).AccessToken)
+	must(t, err)
+	change := func(current string) error {
+		return w.Svc.ChangePassword(ctx, p, current, "a brand new password", meta)
+	}
+
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	for range 2 {
+		err := change("not my password")
+		wantErr(t, err, domain.ErrInvalidCredentials)
+		if !strings.Contains(err.Error(), "current password is incorrect") {
+			t.Errorf("the error does not say which password is wrong: %v", err)
+		}
+	}
+	if n := w.events("user.login.failed"); n != 3 {
+		t.Errorf("%d wrong passwords were audited, want 3", n)
+	}
+	if n := w.events("user.locked"); n != 1 {
+		t.Errorf("the lock was audited %d times, want 1", n)
+	}
+	// While locked, even the right password is refused, here and at sign-in.
+	wantErr(t, change(password), domain.ErrAccountLocked)
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrAccountLocked)
+
+	// Counting starts again after the lock, and the right password clears it.
+	w.Clock.Advance(11 * time.Minute)
+	wantErr(t, change("not my password"), domain.ErrInvalidCredentials)
+	must(t, change(password))
+	got, err := w.Store.GetUser(ctx, w.tenant.ID, u.ID)
+	must(t, err)
+	if got.FailedLogins != 0 || got.LockedUntil != nil {
+		t.Errorf("the right password did not clear the count: %+v", got)
+	}
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrInvalidCredentials)
+}
+
 func TestClientAuthentication(t *testing.T) {
 	w := newWorld(t, nil)
 	auth := func(id, secret, origin string, confidential bool) error {

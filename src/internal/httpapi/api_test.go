@@ -595,6 +595,21 @@ func TestBruteForceOverHTTP(t *testing.T) {
 	h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": password}), 200, "")
 }
 
+func TestChangePasswordLocksTheAccount(t *testing.T) {
+	h := newHarness(t, nil)
+	_, client := h.tenant("acme")
+	_, access, _ := h.user(client, "ada@example.com")
+	change := func(current string) response {
+		return h.do("POST", "/api/v1/users/me/password", access, M{"current_password": current, "new_password": "a brand new password"})
+	}
+	for range 3 {
+		h.expect(change("wrong"), 401, "invalid_credentials")
+	}
+	if r := h.expect(change(password), 423, "account_locked"); r.Header.Get("Retry-After") == "" {
+		t.Error("the answer does not say when to try again")
+	}
+}
+
 func TestRateLimiting(t *testing.T) {
 	h := newHarness(t, func(c *httpapi.Config) { c.Limiter = ratelimit.New(60, 5) })
 	_, client := h.tenant("acme")

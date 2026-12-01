@@ -185,7 +185,7 @@ The fields that take credentials are rate limited per client address, with the b
 set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
-`authorize`, `token`, `userinfo`, `beginTotp`, `confirmTotp`,
+`authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes` and `disableMfa`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats

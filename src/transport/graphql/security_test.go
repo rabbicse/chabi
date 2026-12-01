@@ -334,7 +334,7 @@ func TestAliasedLoginsAreThrottledPerField(t *testing.T) {
 }
 
 // Every field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
-// /api/v1/users/me/mfa/ is rate limited. The limit
+// /api/v1/users/me/mfa/ is rate limited, and so is changePassword. The limit
 // is checked before anything else: before the application or the user is
 // identified, and before arguments are looked at.
 func TestEveryCredentialFieldIsThrottled(t *testing.T) {
@@ -346,6 +346,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { confirmTotp(mfaCode: "000000") }`,
 		`mutation { regenerateRecoveryCodes(password: "p", mfaCode: "000000") }`,
 		`mutation { disableMfa(password: "p", mfaCode: "000000") }`,
+		`mutation { changePassword(currentPassword: "p", newPassword: "q") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
 		`mutation { logout(refreshToken: "x") }`,
@@ -381,7 +382,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
 	credential := []string{"register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
 		"forgotPassword", "resetPassword", "authorize", "token", "userinfo",
-		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa"}
+		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)

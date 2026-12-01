@@ -169,6 +169,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Security
 
+- **Changing a password is now rate limited and uses the account lock,** in REST, GraphQL
+  and gRPC. Before, someone with a stolen access token could keep guessing the user's
+  current password. Wrong guesses now count towards the same lock as at sign-in, and are
+  audited. Apps can now get `423 account_locked` and `429 rate_limited` when a user
+  changes their password, or the same errors in GraphQL and gRPC.
 - **Common and breached passwords are refused.** About 46,000 passwords of 8 or more
   characters from the NCSC list of the 100,000 most seen in breaches are compiled in
   and checked locally (NIST SP 800-63B); so are the part of the email address before

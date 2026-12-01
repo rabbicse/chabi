@@ -11,6 +11,7 @@ import (
 // they are rate limited before the user is identified.
 
 // throttledUser applies the credential rate limit, then identifies the user.
+// changePassword uses it too.
 func (r *resolver) throttledUser(ctx context.Context) (*service.Principal, service.Meta, error) {
 	if _, err := r.throttled(ctx); err != nil {
 		return nil, service.Meta{}, err

@@ -748,13 +748,15 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 }
 
 // ChangePassword changes the caller's password and revokes their other sessions.
+// Wrong passwords count towards the same lock as at sign-in, so a stolen access
+// token cannot be used to keep guessing.
 func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, next string, m Meta) error {
-	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	u, err := s.confirmPassword(ctx, p, current, m)
+	if errors.Is(err, domain.ErrInvalidCredentials) {
+		return domain.E(domain.KindUnauthenticated, "invalid_credentials", "current password is incorrect")
+	}
 	if err != nil {
 		return err
-	}
-	if ok, _ := s.hasher.Verify(current, u.PasswordHash); !ok {
-		return domain.E(domain.KindUnauthenticated, "invalid_credentials", "current password is incorrect")
 	}
 	if err := s.setPassword(ctx, u, next, false); err != nil {
 		return err

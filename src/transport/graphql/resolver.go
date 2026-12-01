@@ -27,7 +27,7 @@ type resolver struct {
 
 // throttled applies the credential rate limit and returns the caller. Every
 // field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
-// /api/v1/users/me/mfa/ starts with it. It runs once per
+// /api/v1/users/me/mfa/, and changePassword, starts with it. It runs once per
 // field, so a document that repeats such a field under many aliases spends one
 // unit of the caller's budget for each.
 func (r *resolver) throttled(ctx context.Context) (*caller, error) {

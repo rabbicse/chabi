@@ -32,7 +32,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
 | **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
 | **Optional second step: a TOTP or recovery code.** There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
-| **Rate limit and lockout on every sign-in path, and on MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
+| **Rate limit and lockout on every sign-in path, and on password and MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
 | **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
 | **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
 | **Fails closed.** Missing `exp`, unknown `kid`, short keys, weak config values: rejected at load or at startup. | Silent downgrades through misconfiguration. |
@@ -210,8 +210,8 @@ password.
 
 | Defence | Detail |
 |---|---|
-| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
-| Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in and changing MFA settings share the count. |
+| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
+| Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in, changing the password and changing MFA settings share the count. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
 | SQL or MongoDB injection | SQL values are always bound parameters, and `LIKE` wildcards in filters are escaped. MongoDB queries treat user input only as text, never as an operator or a field name. |

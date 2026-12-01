@@ -128,10 +128,11 @@ var credentialServices = []string{
 	"/" + chabipb.OAuthService_ServiceDesc.ServiceName + "/",
 }
 
-// credentialMethods are the RPCs of other services that take a password or an
-// MFA code: the ones that correspond to the REST routes below
-// /api/v1/users/me/mfa/.
+// credentialMethods are the RPCs of other services that take the current
+// password or an MFA code. They correspond to REST's
+// /api/v1/users/me/password and the routes below /api/v1/users/me/mfa/.
 var credentialMethods = map[string]bool{
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ChangePassword":          true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmTOTP":             true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RegenerateRecoveryCodes": true,

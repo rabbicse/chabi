@@ -17,7 +17,7 @@ info:
     | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
-    **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*` and
+    **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password` and
     `/api/v1/users/me/mfa/*` are limited per client IP and answer `429 rate_limited` with a
     `Retry-After` header.
   license:
@@ -687,7 +687,11 @@ paths:
       tags: [Self-service]
       operationId: changePassword
       summary: Change your password
-      description: Revokes every other session of the user; the calling session stays signed in.
+      description: |
+        Revokes every other session of the user; the calling session stays signed in.
+
+        Wrong current passwords count towards the same account lock as wrong passwords
+        at sign-in. This route is rate limited.
       security: [{ userToken: [] }]
       requestBody:
         required: true
@@ -704,6 +708,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/mfa:
     get:
       tags: [Self-service]
