@@ -8,7 +8,7 @@ them all.
 
 | Level | Command | Needs | What it runs |
 |---|---|---|---|
-| Unit | `make test-unit` | Go | The core packages `access`, `config`, `domain`, `mailer`, `ratelimit`, `security`, `service`, `jwt` and `guard`, and the Gin adapter, all with `-race`. It includes the SMTP protocol test (`TestSMTPDelivery`), which talks to a small SMTP server inside the test. |
+| Unit | `make test-unit` | Go | The core packages `access`, `cache`, `config`, `domain`, `mailer`, `ratelimit`, `security`, `server`, `service`, `store/cached`, `jwt` and `guard`, and the Gin adapter, all with `-race`. It includes the SMTP protocol test (`TestSMTPDelivery`), which talks to a small SMTP server inside the test. |
 | Integration | `make test-integration` | Go, PostgreSQL, PgBouncer, MySQL, MongoDB, Redis | The memory store, the Redis and MongoDB modules, all of `cmd/chabi` (SQLite, PostgreSQL, PgBouncer and MySQL conformance, MySQL migrations, schema and deadlocks, the admin-rename migration, SMTP delivery through the real server), and the two-server and Redis end-to-end tests. Sets `CHABI_TEST_REQUIRE_SERVICES=1`, so a test that would be skipped fails. |
 | Functional | `make test-functional` | Go | `internal/httpapi` (REST) and the GraphQL and gRPC modules. |
 | End to end | `make test-e2e` | Go | Every package in `src/tests` except the two-server and Redis tests: the smoke library and command, and the end-to-end tests that build and start real CHABI processes. |

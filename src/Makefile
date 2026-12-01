@@ -20,7 +20,7 @@ test: ## Run all tests in every module
 	@for m in $(MODULES); do echo "== $$m"; (cd $$m && go test -count=1 ./...) || exit 1; done
 
 # The test levels are described in ../docs/testing.md.
-UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/service/... ./internal/store/cached/... ./jwt/... ./guard/...
+UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./internal/domain/... ./internal/mailer/... ./internal/ratelimit/... ./internal/security/... ./internal/server/... ./internal/service/... ./internal/store/cached/... ./jwt/... ./guard/...
 
 # End-to-end tests that need a database server or Redis.
 SERVICE_E2E := ^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$

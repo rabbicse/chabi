@@ -422,6 +422,12 @@ func testVerificationTokens(t *testing.T, f fixture) {
 	wantErr(t, err, domain.ErrNotFound) // single use
 	_, err = f.st.ConsumeVerificationToken(ctx, "expired", domain.PurposePasswordReset, ts(2*time.Minute))
 	wantErr(t, err, domain.ErrNotFound)
+
+	// Deleting a user deletes their tokens.
+	mk("unused", ts(time.Hour))
+	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
+	_, err = f.st.ConsumeVerificationToken(ctx, "unused", domain.PurposePasswordReset, ts(2*time.Minute))
+	wantErr(t, err, domain.ErrNotFound)
 }
 
 func testAuthorizationCodes(t *testing.T, f fixture) {

@@ -356,8 +356,8 @@ func TestMongoDeletesAreAllOrNothing(t *testing.T) {
 	if checks < 3 || commits == 0 {
 		t.Errorf("only %d steps and %d commits were checked", checks, commits)
 	}
-	if n := count(t, st.legacyCredentials, bson.D{}); n != 0 {
-		t.Errorf("%d credentials are left", n)
+	if c, v := count(t, st.legacyCredentials, bson.D{}), count(t, st.verificationTokens, bson.D{}); c != 0 || v != 0 {
+		t.Errorf("%d credentials and %d verification tokens are left", c, v)
 	}
 }
 
@@ -511,6 +511,15 @@ func TestMongoCancelledDelete(t *testing.T) {
 	}
 	if err := st.DeleteApplication(ctx, p.tenant.ID, p.app.ID); err == nil {
 		t.Error("a delete started although its request was already cancelled")
+	}
+	// The request can also be cancelled after its records are closed, just
+	// before the transaction. Then the transaction must not start.
+	err := st.transact(ctx, func(context.Context) error {
+		t.Error("a transaction started although its request was already cancelled")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
 	}
 }
 
