@@ -17,6 +17,7 @@ services:
       CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
       CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
       CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
+      CHABI_MFA_KEY: ${CHABI_MFA_KEY:-}
       CHABI_DB_DRIVER: postgres
       CHABI_DB_DSN: postgres://chabi:${POSTGRES_PASSWORD:-chabi-dev-password}@postgres:5432/chabi?sslmode=disable
       CHABI_LOG_FORMAT: ${CHABI_LOG_FORMAT:-json}

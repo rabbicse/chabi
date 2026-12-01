@@ -63,7 +63,9 @@ service OAuthService {
 }
 
 // AuthorizeRequest is an OAuth 2.0 authorization request together with the
-// user's credentials.
+// user's credentials: either email and password or, to finish signing in a
+// user who has MFA, mfa_token and mfa_code. Mixing them is refused with
+// INVALID_ARGUMENT, reason "invalid_request".
 message AuthorizeRequest {
   string client_id = 1;
   // Must exactly match one of the application's registered redirect URIs.
@@ -83,6 +85,11 @@ message AuthorizeRequest {
   string code_challenge_method = 8;
   string email = 9;
   string password = 10;
+  // From the error metadata of the first call, which failed with the reason
+  // "mfa_required".
+  string mfa_token = 11;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 12;
 }
 
 message AuthorizeResponse {

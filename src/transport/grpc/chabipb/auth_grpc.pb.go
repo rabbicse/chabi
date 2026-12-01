@@ -27,7 +27,20 @@ type AuthServiceClient interface {
 	// (UNAUTHENTICATED, reason "invalid_credentials"). Repeated failures lock
 	// the account for a while (FAILED_PRECONDITION, reason "account_locked",
 	// with "retry_after_seconds" in the error metadata).
+	//
+	// If the user has multi-factor authentication (MFA) turned on, the right
+	// password opens no session. The call fails with UNAUTHENTICATED, reason
+	// "mfa_required", and the error metadata holds "mfa_token" and its lifetime
+	// in seconds ("expires_in"). Finish with LoginMFA.
 	Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error)
+	// LoginMFA finishes signing in with a code from the authenticator app or a
+	// recovery code. Use the same application's credentials as for Login.
+	//
+	// A wrong code (reason "invalid_mfa_code") can be followed by another try
+	// with the same mfa_token until it expires. Each code works only once.
+	// Repeated wrong codes lock the user's MFA, for longer each time
+	// (FAILED_PRECONDITION, reason "account_locked").
+	LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -81,6 +94,15 @@ func (c *authServiceClient) Register(ctx context.Context, in *RegisterRequest, o
 func (c *authServiceClient) Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error) {
 	out := new(LoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/Login", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error) {
+	out := new(LoginMFAResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/LoginMFA", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +185,20 @@ type AuthServiceServer interface {
 	// (UNAUTHENTICATED, reason "invalid_credentials"). Repeated failures lock
 	// the account for a while (FAILED_PRECONDITION, reason "account_locked",
 	// with "retry_after_seconds" in the error metadata).
+	//
+	// If the user has multi-factor authentication (MFA) turned on, the right
+	// password opens no session. The call fails with UNAUTHENTICATED, reason
+	// "mfa_required", and the error metadata holds "mfa_token" and its lifetime
+	// in seconds ("expires_in"). Finish with LoginMFA.
 	Login(context.Context, *LoginRequest) (*LoginResponse, error)
+	// LoginMFA finishes signing in with a code from the authenticator app or a
+	// recovery code. Use the same application's credentials as for Login.
+	//
+	// A wrong code (reason "invalid_mfa_code") can be followed by another try
+	// with the same mfa_token until it expires. Each code works only once.
+	// Repeated wrong codes lock the user's MFA, for longer each time
+	// (FAILED_PRECONDITION, reason "account_locked").
+	LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -206,6 +241,9 @@ func (UnimplementedAuthServiceServer) Register(context.Context, *RegisterRequest
 }
 func (UnimplementedAuthServiceServer) Login(context.Context, *LoginRequest) (*LoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Login not implemented")
+}
+func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method LoginMFA not implemented")
 }
 func (UnimplementedAuthServiceServer) Refresh(context.Context, *RefreshRequest) (*RefreshResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Refresh not implemented")
@@ -272,6 +310,24 @@ func _AuthService_Login_Handler(srv interface{}, ctx context.Context, dec func(i
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).Login(ctx, req.(*LoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_LoginMFA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LoginMFARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).LoginMFA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/LoginMFA",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).LoginMFA(ctx, req.(*LoginMFARequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -416,6 +472,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Login",
 			Handler:    _AuthService_Login_Handler,
+		},
+		{
+			MethodName: "LoginMFA",
+			Handler:    _AuthService_LoginMFA_Handler,
 		},
 		{
 			MethodName: "Refresh",

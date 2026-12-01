@@ -42,8 +42,12 @@ type Options struct {
 	RequireEmailVerification bool
 	EmailVerificationURL     string
 	PasswordResetURL         string
-	EmailTokenTTL            time.Duration
-	ResetTokenTTL            time.Duration
+	// MFAKey encrypts MFA data. Without it, nobody can set up MFA, and users
+	// who already have it cannot sign in. Every instance needs the same key,
+	// and it must not change while anyone uses MFA.
+	MFAKey        string
+	EmailTokenTTL time.Duration
+	ResetTokenTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.
 	SynchronousMail bool
 	Clock           func() time.Time
@@ -65,6 +69,7 @@ type Service struct {
 	hasher security.PasswordHasher
 	mail   mailer.Mailer
 	opt    Options
+	vault  *security.Vault // nil if MFAKey is not set
 	log    *slog.Logger
 	// dummyHash is verified against when a login names an unknown user, so
 	// both paths cost one PBKDF2 computation and do not differ in timing.
@@ -115,6 +120,13 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	}
 	s := &Service{store: st, lookup: opt.Lookup, keys: keys, mail: mail, opt: opt, log: log, legacy: newLegacyState(),
 		hasher: security.PasswordHasher{Iterations: opt.PBKDF2Iterations}}
+	if opt.MFAKey != "" {
+		v, err := security.NewVault(opt.MFAKey)
+		if err != nil {
+			return nil, err
+		}
+		s.vault = v
+	}
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {
 		return nil, err

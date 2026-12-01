@@ -113,6 +113,7 @@ python3 examples/fullstack/verify.py http://localhost:3000
 What happens when you press **Add** on the dashboard:
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     autonumber
     participant B as Browser
@@ -208,7 +209,8 @@ For Chabi (details in [deployment.md](deployment.md)):
 - [ ] HTTPS everywhere; `CHABI_ISSUER` is the public `https://` URL.
 - [ ] PostgreSQL, MySQL or MongoDB (or SQLite for one instance) instead of `memory`.
 - [ ] `CHABI_ADMIN_KEY` and `CHABI_KEYS_ENCRYPTION_KEY` from a secret store, each
-      generated with `openssl rand`.
+      generated with `openssl rand`. `CHABI_MFA_KEY` too, if users can turn on
+      [two-step sign-in](authentication.md#multi-factor-authentication).
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true` and `CHABI_MAILER=smtp`.
 - [ ] Chabi on a private network if only your BFF calls it; then
       `CHABI_TRUST_PROXY_HEADERS=true` so rate limits see real client addresses.

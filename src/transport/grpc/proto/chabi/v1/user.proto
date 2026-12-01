@@ -34,9 +34,14 @@ service UserService {
   // DeleteUser removes a user.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse);
 
-  // UnlockUser clears the lock placed on an account after too many failed
-  // sign-ins.
+  // UnlockUser clears the locks that follow too many wrong passwords or MFA
+  // codes.
   rpc UnlockUser(UnlockUserRequest) returns (UnlockUserResponse);
+
+  // ResetUserMFA turns MFA off for a user who has lost both their
+  // authenticator app and their recovery codes. Check who is asking first.
+  // The user's sessions stay open.
+  rpc ResetUserMFA(ResetUserMFARequest) returns (ResetUserMFAResponse);
 
   // ListUserRoles lists the roles assigned to a user.
   rpc ListUserRoles(ListUserRolesRequest) returns (ListUserRolesResponse);
@@ -121,6 +126,13 @@ message UnlockUserRequest {
 message UnlockUserResponse {
   User user = 1;
 }
+
+message ResetUserMFARequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message ResetUserMFAResponse {}
 
 message ListUserRolesRequest {
   string tenant_id = 1;

@@ -51,11 +51,11 @@ Credentials travel in HTTP headers, exactly as for REST.
 
 | Fields | Credential |
 |---|---|
-| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo` | `Authorization: Bearer <access token>` |
+| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` replace the email and password. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -183,8 +183,10 @@ queries.
 
 The fields that take credentials are rate limited per client address, with the budget
 set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
-`login`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`,
-`confirmEmail`, `forgotPassword`, `resetPassword`, `authorize`, `token` and `userinfo`.
+`login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
+`requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
+`authorize`, `token`, `userinfo`, `beginTotp`, `confirmTotp`,
+`regenerateRecoveryCodes` and `disableMfa`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
@@ -202,7 +204,8 @@ Once it is spent, the remaining fields fail without looking at their arguments:
 }
 ```
 
-The account lockout after repeated wrong passwords applies as well, as it does for REST.
+The lockouts after repeated wrong passwords or MFA codes apply as well, as they do for
+REST.
 
 ## Examples
 
@@ -327,6 +330,32 @@ curl -s localhost:8080/graphql -H "Content-Type: application/json" \
   }
 }
 ```
+
+### Sign in with MFA
+
+For a user with [MFA](authentication.md#multi-factor-authentication), `login` and
+`authorize` fail with `mfa_required`. The `mfa_token` is in `extensions.details`:
+
+```json
+{ "code": "mfa_required", "details": { "mfa_token": "…", "expires_in": "300" } }
+```
+
+Send it with a code, and the same application's credentials:
+
+```graphql
+mutation {
+  loginMfa(mfaToken: "…", mfaCode: "123456") {
+    tokens { accessToken refreshToken }
+    user { id }
+  }
+}
+```
+
+For `authorize`, send the same input again, with `mfaToken` and `mfaCode` in place of
+`email` and `password`.
+
+Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
+`regenerateRecoveryCodes` and `disableMfa`. Administrators use `resetUserMfa`.
 
 ### Read the signed-in user
 

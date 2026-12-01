@@ -37,8 +37,10 @@ type Config struct {
 
 	KeysDir           string
 	KeysEncryptionKey string
-	RSABits           int
-	AdminKey          string
+	// MFAKey protects MFA data. Empty means nobody can set up MFA.
+	MFAKey   string
+	RSABits  int
+	AdminKey string
 
 	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
 	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
@@ -128,6 +130,7 @@ func load(get func(string) string) (*Config, error) {
 		CacheTTL:          l.dur("CHABI_CACHE_TTL", 30*time.Second),
 		KeysDir:           l.str("CHABI_KEYS_DIR", "./data/keys"),
 		KeysEncryptionKey: l.str("CHABI_KEYS_ENCRYPTION_KEY", ""),
+		MFAKey:            l.str("CHABI_MFA_KEY", ""),
 		RSABits:           l.int("CHABI_RSA_BITS", 3072),
 		AdminKey:          l.str("CHABI_ADMIN_KEY", ""),
 
@@ -244,6 +247,9 @@ func (c *Config) validate() []error {
 	}
 	if c.KeysEncryptionKey != "" && len(c.KeysEncryptionKey) < 32 {
 		bad("CHABI_KEYS_ENCRYPTION_KEY must be at least 32 characters")
+	}
+	if c.MFAKey != "" && len(c.MFAKey) < 32 {
+		bad("CHABI_MFA_KEY must be at least 32 characters")
 	}
 	if c.RSABits < 2048 {
 		bad("CHABI_RSA_BITS must be at least 2048")

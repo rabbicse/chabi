@@ -151,6 +151,17 @@ type loginResult struct {
 	User   *user
 }
 
+type mfaStatus struct {
+	Enabled           bool
+	EnabledAt         *graphql.Time
+	RecoveryCodesLeft int32
+}
+
+type totpSetup struct {
+	Secret, OtpauthURI string
+	ExpiresIn          int32
+}
+
 type tokenIntrospection struct {
 	Active              bool
 	Subject, TenantID   *graphql.ID

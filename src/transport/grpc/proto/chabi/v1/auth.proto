@@ -35,7 +35,21 @@ service AuthService {
   // (UNAUTHENTICATED, reason "invalid_credentials"). Repeated failures lock
   // the account for a while (FAILED_PRECONDITION, reason "account_locked",
   // with "retry_after_seconds" in the error metadata).
+  //
+  // If the user has multi-factor authentication (MFA) turned on, the right
+  // password opens no session. The call fails with UNAUTHENTICATED, reason
+  // "mfa_required", and the error metadata holds "mfa_token" and its lifetime
+  // in seconds ("expires_in"). Finish with LoginMFA.
   rpc Login(LoginRequest) returns (LoginResponse);
+
+  // LoginMFA finishes signing in with a code from the authenticator app or a
+  // recovery code. Use the same application's credentials as for Login.
+  //
+  // A wrong code (reason "invalid_mfa_code") can be followed by another try
+  // with the same mfa_token until it expires. Each code works only once.
+  // Repeated wrong codes lock the user's MFA, for longer each time
+  // (FAILED_PRECONDITION, reason "account_locked").
+  rpc LoginMFA(LoginMFARequest) returns (LoginMFAResponse);
 
   // Refresh exchanges a refresh token for a new access token and a new
   // refresh token. Each refresh token works once: presenting one a second
@@ -99,6 +113,21 @@ message LoginRequest {
 }
 
 message LoginResponse {
+  Tokens tokens = 1;
+  User user = 2;
+}
+
+message LoginMFARequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // From the error metadata of Login.
+  string mfa_token = 3;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 4;
+}
+
+message LoginMFAResponse {
   Tokens tokens = 1;
   User user = 2;
 }

@@ -37,8 +37,11 @@ type applicationDoc struct {
 	UpdatedAt        time.Time `bson:"updated_at"`
 }
 
-// userDoc leaves out "roles", a list of {role_id, created_at}. Only AssignRole,
-// UnassignRole, DeleteRole and ListUserRoles use it.
+// userDoc leaves out two fields that user updates never touch:
+//   - "roles", a list of {role_id, created_at}. Only AssignRole, UnassignRole,
+//     DeleteRole and ListUserRoles use it.
+//   - "mfa", an mfaDoc. Only the MFA methods use it. Keeping it inside the user
+//     means it can never outlive them.
 type userDoc struct {
 	ID            string     `bson:"_id"`
 	TenantID      string     `bson:"tenant_id"`
@@ -52,6 +55,18 @@ type userDoc struct {
 	LastLoginAt   *time.Time `bson:"last_login_at"`
 	CreatedAt     time.Time  `bson:"created_at"`
 	UpdatedAt     time.Time  `bson:"updated_at"`
+}
+
+type mfaDoc struct {
+	ID             string     `bson:"id"`
+	Version        int64      `bson:"version"`
+	TOTPSecret     string     `bson:"totp_secret"`
+	LastStep       int64      `bson:"last_step"`
+	RecoveryHashes []string   `bson:"recovery_hashes"`
+	Failures       int        `bson:"failures"`
+	LockedUntil    *time.Time `bson:"locked_until"`
+	CreatedAt      time.Time  `bson:"created_at"`
+	ConfirmedAt    *time.Time `bson:"confirmed_at"`
 }
 
 type permissionDoc struct {

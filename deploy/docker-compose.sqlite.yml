@@ -15,6 +15,7 @@ services:
       CHABI_ISSUER: ${CHABI_ISSUER:-http://localhost:8080}
       CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
       CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
+      CHABI_MFA_KEY: ${CHABI_MFA_KEY:-}
     volumes:
       - chabi-data:/data
     restart: unless-stopped

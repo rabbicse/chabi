@@ -16,7 +16,8 @@ type authorizeInput struct {
 	ClientID, RedirectURI              string
 	ResponseType, State, Scope, Nonce  *string
 	CodeChallenge, CodeChallengeMethod string
-	Email, Password                    string
+	Email, Password                    *string
+	MfaToken, MfaCode                  *string
 }
 
 // Authorize checks the user's credentials and issues an authorization code.
@@ -28,11 +29,12 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 		return nil, err
 	}
 	in := args.Input
-	res, err := r.svc.AuthorizeWithPassword(ctx, service.AuthorizeRequest{
+	res, err := r.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: in.ClientID, RedirectURI: in.RedirectURI, ResponseType: deref(in.ResponseType),
 		State: deref(in.State), Scope: deref(in.Scope), Nonce: deref(in.Nonce),
 		CodeChallenge: in.CodeChallenge, CodeChallengeMethod: in.CodeChallengeMethod,
-	}, in.Email, in.Password, c.origin, c.meta)
+	}, service.SignInInput{Email: deref(in.Email), Password: deref(in.Password),
+		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode)}, c.origin, c.meta)
 	if err != nil {
 		return nil, err
 	}

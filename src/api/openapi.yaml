@@ -17,8 +17,9 @@ info:
     | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
-    **Rate limiting.** `/api/v1/auth/*` and `/api/v1/oauth/*` are limited per client IP and
-    answer `429 rate_limited` with a `Retry-After` header.
+    **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*` and
+    `/api/v1/users/me/mfa/*` are limited per client IP and answer `429 rate_limited` with a
+    `Retry-After` header.
   license:
     name: GPL-3.0
     url: https://www.gnu.org/licenses/gpl-3.0.html
@@ -217,6 +218,11 @@ paths:
         Unknown email and wrong password are indistinguishable (`401 invalid_credentials`).
         After `CHABI_MAX_FAILED_LOGINS` consecutive failures the account is locked and
         answers `423 account_locked` with `Retry-After` until the lock expires.
+
+        If the user has turned on multi-factor authentication (MFA), the right password
+        opens no session. It answers `401 mfa_required`, with an `mfa_token` and its
+        lifetime in seconds (`expires_in`) in `error.details`. Finish signing in with
+        `POST /api/v1/auth/login/mfa`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -248,6 +254,59 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/login/mfa:
+    post:
+      tags: [Authentication]
+      operationId: loginMFA
+      summary: Finish signing in with a code
+      description: |
+        The second step for users who have turned on multi-factor authentication (MFA).
+        Send the `mfa_token` from the `401 mfa_required` answer to
+        `POST /api/v1/auth/login`, using the same application's credentials.
+
+        A wrong code answers `401 invalid_mfa_code`. The same `mfa_token` can be tried
+        again until it expires, but each code works only once. An expired `mfa_token`,
+        or one that cannot be used for another reason, answers `401 invalid_mfa_token`:
+        start again with the password.
+
+        Wrong codes are counted separately from wrong passwords. After every
+        `CHABI_MAX_FAILED_LOGINS` wrong codes the user's MFA is locked
+        (`423 account_locked`), each time for twice as long as before, up to 24 hours
+        (or `CHABI_LOCKOUT_DURATION`, if that is longer).
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [mfa_token, mfa_code]
+                  properties:
+                    mfa_token: { type: string }
+                    mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/Tokens"
+                      - type: object
+                        properties:
+                          user: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/refresh:
@@ -448,6 +507,11 @@ paths:
         it and the token request must repeat it. `redirect_to` in the answer is
         `redirect_uri` with `code`, `state` and `iss` (RFC 9207) appended, for
         applications that hand the code to a separate callback.
+
+        If the user has turned on MFA, a request with the right `email` and `password`
+        answers `401 mfa_required`, as at `POST /api/v1/auth/login`. Send the
+        authorization request again with `mfa_token` and `mfa_code` in place of `email`
+        and `password`. A request that mixes them answers `400 invalid_request`.
       security: []
       requestBody:
         required: true
@@ -455,7 +519,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [client_id, redirect_uri, code_challenge, code_challenge_method, email, password]
+              description: Send either `email` and `password`, or `mfa_token` and `mfa_code`.
+              required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
                 redirect_uri:
@@ -469,6 +534,8 @@ paths:
                 code_challenge_method: { type: string, enum: [S256] }
                 email: { type: string, format: email }
                 password: { type: string, format: password }
+                mfa_token: { type: string }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
       responses:
         "200":
           description: Authorization code
@@ -482,7 +549,8 @@ paths:
         "400":
           description: |
             `invalid_client`, `invalid_redirect_uri`, `invalid_request` (PKCE missing or
-            malformed), `unsupported_response_type`, or a malformed body.
+            malformed, or the two sign-in steps mixed), `unsupported_response_type`, or a
+            malformed body.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -636,6 +704,153 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/users/me/mfa:
+    get:
+      tags: [Self-service]
+      operationId: getMyMFA
+      summary: Whether MFA is on, and how many recovery codes are left
+      security: [{ userToken: [] }]
+      responses:
+        "200":
+          description: MFA status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/MFAStatus" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/users/me/mfa/totp:
+    post:
+      tags: [Self-service]
+      operationId: beginTOTP
+      summary: Start setting up an authenticator app
+      description: |
+        Returns a new secret, once. Show `otpauth_uri` as a QR code, then confirm with a
+        code from the app within 10 minutes. MFA stays off until then. Calling this
+        again replaces the earlier secret.
+
+        Answers `403 mfa_unavailable` if the server has no `CHABI_MFA_KEY`.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: The new secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TOTPSetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/totp/confirm:
+    post:
+      tags: [Self-service]
+      operationId: confirmTOTP
+      summary: Turn MFA on
+      description: |
+        Needs a code from the authenticator app. Returns ten recovery codes, once. Ends
+        the user's other sessions; the calling session stays signed in. Access tokens
+        of the ended sessions still pass offline checks until they expire.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfa_code]
+              properties:
+                mfa_code: { $ref: "#/components/schemas/TOTPCode" }
+      responses:
+        "200":
+          description: MFA is on
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/RecoveryCodes" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/recovery-codes:
+    post:
+      tags: [Self-service]
+      operationId: regenerateRecoveryCodes
+      summary: Replace your recovery codes
+      description: The old codes stop working. The new ones are returned once.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, mfa_code]
+              properties:
+                password: { type: string, format: password }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "200":
+          description: New recovery codes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/RecoveryCodes" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/disable:
+    post:
+      tags: [Self-service]
+      operationId: disableMFA
+      summary: Turn MFA off
+      description: Deletes the secret and the recovery codes.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, mfa_code]
+              properties:
+                password: { type: string, format: password }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "204": { description: MFA is off }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/sessions:
     get:
       tags: [Self-service]
@@ -1012,12 +1227,33 @@ paths:
       tags: [Users]
       operationId: unlockUser
       summary: Clear a brute-force lockout
+      description: Clears the locks and counts for both wrong passwords and wrong MFA codes.
       security: [{ adminKey: [] }, { userToken: [] }]
       responses:
         "200": { $ref: "#/components/responses/User" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/users/{id}/mfa:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    delete:
+      tags: [Users]
+      operationId: resetUserMFA
+      summary: Turn off MFA for a user
+      description: |
+        For a user who has lost both their authenticator app and their recovery codes.
+        Check who is asking first. The password alone is then enough to sign in until
+        the user turns MFA on again. The user's sessions stay open, and they get an
+        email about the change.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: MFA is off }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
   /api/v1/tenants/{tenant_id}/users/{id}/roles:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -1391,7 +1627,8 @@ components:
     Unauthorized:
       description: |
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
-        `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`.
+        `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
+        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1403,7 +1640,7 @@ components:
     Forbidden:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
-        `account_disabled`, `email_not_verified`, `reserved`.
+        `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1417,8 +1654,16 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    MFAConflict:
+      description: |
+        The request does not fit the user's MFA state. Codes: `mfa_already_enabled`,
+        `mfa_not_enabled`, `mfa_not_started` (no setup is waiting, or it expired), or
+        `mfa_busy` (other requests kept changing the record; try again).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Locked:
-      description: The account is temporarily locked (`account_locked`).
+      description: The account, or its MFA, is temporarily locked (`account_locked`).
       headers:
         Retry-After: { schema: { type: integer }, description: Seconds until the lock expires. }
       content:
@@ -1540,6 +1785,38 @@ components:
           description: "`redirect_uri` with `code`, `state` and `iss` appended."
         expires_in: { type: integer, example: 60 }
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
+    MFACode:
+      type: string
+      description: |
+        A six-digit code from the authenticator app, or a recovery code. Case, spaces and
+        dashes do not matter in a recovery code. Each code works only once.
+      example: "123456"
+    TOTPCode:
+      type: string
+      description: A six-digit code from the authenticator app. It works only once.
+      example: "123456"
+    MFAStatus:
+      type: object
+      required: [enabled, recovery_codes_left]
+      properties:
+        enabled: { type: boolean }
+        enabled_at: { type: string, format: date-time, description: Present when MFA is on. }
+        recovery_codes_left: { type: integer }
+    TOTPSetup:
+      type: object
+      required: [secret, otpauth_uri, expires_in]
+      properties:
+        secret: { type: string, description: "The secret in base32, for typing into the app." }
+        otpauth_uri: { type: string, description: The address to show as a QR code. It contains the secret. }
+        expires_in: { type: integer, example: 600, description: Seconds left to confirm the setup. }
+    RecoveryCodes:
+      type: object
+      required: [recovery_codes]
+      properties:
+        recovery_codes:
+          type: array
+          description: Ten codes in the form `XXXX-XXXX-XXXX-XXXX`. Chabi stores only their keyed hashes.
+          items: { type: string }
     AccessTokenClaims:
       type: object
       description: Payload of the access token JWT (documentation only; not an API response).

@@ -72,6 +72,15 @@ package. The JWKS always lists every key for all three algorithms: the RS256 ent
 the key's plain ID, and the others add `-rs384` or `-rs512`. To change the algorithm
 without downtime, see [Changing the signing algorithm](deployment.md#changing-the-signing-algorithm).
 
+## Multi-factor authentication
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHABI_MFA_KEY` | *(unset)* | Encrypts authenticator app secrets and `mfa_token`s, and is used to hash recovery codes. At least 32 random characters; generate one with `openssl rand -base64 32`. Every instance needs the same value. Without it, nobody can turn MFA on, **and users who already have it cannot sign in**. It [cannot be changed](deployment.md#the-mfa-key) while anyone uses MFA. |
+
+`CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` also limit wrong MFA codes, but
+those are [counted separately](authentication.md#wrong-codes).
+
 ## Tokens and sessions
 
 | Variable | Default | Description |
@@ -90,7 +99,7 @@ application through the API.
 | `CHABI_PBKDF2_ITERATIONS` | `600000` | Minimum 100,000. Raising it upgrades hashes as users sign in. |
 | `CHABI_MAX_FAILED_LOGINS` | `5` | Consecutive failures before lockout. |
 | `CHABI_LOCKOUT_DURATION` | `15m` | |
-| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP on auth endpoints. Each instance has its own limit unless [Redis](#redis) shares it. `0` disables. |
+| `CHABI_RATE_LIMIT_PER_MINUTE` | `60` | Per client IP, on sign-in and token endpoints, and on MFA changes. Each instance has its own limit unless [Redis](#redis) shares it. `0` disables. |
 | `CHABI_RATE_LIMIT_BURST` | `20` | |
 | `CHABI_TRUST_PROXY_HEADERS` | `false` | Take the client IP from the right-most `X-Forwarded-For` entry. Enable only behind your own proxy. |
 | `CHABI_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated extra origins. Application origins are allowed automatically. |

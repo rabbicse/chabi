@@ -30,6 +30,7 @@ Both end the same way: a session, an access token and a rotating refresh token.
 ## Direct login
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant U as User
     participant A as Your application
@@ -48,6 +49,7 @@ Possible outcomes:
 |---|---|---|
 | 200 | — | Signed in. |
 | 401 | `invalid_credentials` | Unknown email **or** wrong password. Deliberately indistinguishable. |
+| 401 | `mfa_required` | The password is right, but the user has [multi-factor authentication](#multi-factor-authentication). No session is opened yet. |
 | 401 | `invalid_client` | The application's own credentials are wrong. |
 | 403 | `account_disabled` | Only reported when the password was correct. |
 | 403 | `email_not_verified` | Only when `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. |
@@ -90,6 +92,7 @@ is listed once per algorithm, under a different `kid` each time.
 ## Refresh
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant A as Your application
     participant K as Chabi
@@ -176,6 +179,7 @@ address exists.
 ## Password reset
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant U as User
     participant A as Your application
@@ -197,18 +201,152 @@ it and try again.
 
 Two independent layers:
 
-- **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests
-  (`CHABI_RATE_LIMIT_PER_MINUTE`, `CHABI_RATE_LIMIT_BURST`). Stops one source from
-  trying many accounts.
+- **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
+  and on `/api/v1/users/me/mfa/*`, where users change
+  their MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
+  `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
-  account. A successful login or an administrator's unlock resets the count.
+  account. Wrong passwords count when signing in and changing
+  MFA settings. The right password or an administrator's unlock resets the count.
+
+Wrong MFA codes have [their own count](#wrong-codes).
 
 The lockout trade-off is discussed in [security.md](security.md#known-trade-offs).
+
+## Multi-factor authentication
+
+Users can turn on two-step sign-in, also called multi-factor authentication (MFA). After
+the password, they enter a six-digit code from an authenticator app (TOTP, RFC 6238), or
+one of their recovery codes. **Chabi opens no session, and issues no token or
+authorization code, until the second step succeeds.**
+
+It needs [`CHABI_MFA_KEY`](configuration.md#multi-factor-authentication). Each user
+chooses whether to use it. Tenants cannot require it yet.
+
+### Turning it on
+
+Each call uses the user's access token:
+
+```sh
+# 1. Check the password and get a secret. Show otpauth_uri as a QR code. Create the
+#    QR code in your own app: the address contains the secret.
+curl -s -X POST $CHABI/api/v1/users/me/mfa/totp -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"password":"correct horse battery"}'
+# {"data":{"secret":"JBSW…","otpauth_uri":"otpauth://totp/Acme:ada@example.com?…","expires_in":600}, …}
+
+# 2. Within 10 minutes, send a code from the app. MFA is now on.
+curl -s -X POST $CHABI/api/v1/users/me/mfa/totp/confirm -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"mfa_code":"123456"}'
+# {"data":{"recovery_codes":["ABCD-EFGH-IJKL-MNOP", … ten in all]}, …}
+```
+
+**The secret and the recovery codes are shown only once,** so ask the user to save the
+codes. Turning MFA on ends the user's other sessions. Their access tokens still pass
+offline checks until they expire.
+
+| Task | Call | Needs |
+|---|---|---|
+| See whether MFA is on, and how many recovery codes are left | `GET /api/v1/users/me/mfa` | – |
+| Replace the recovery codes | `POST /api/v1/users/me/mfa/recovery-codes` | Password and a code |
+| Turn MFA off | `POST /api/v1/users/me/mfa/disable` | Password and a code |
+
+Users get an email when MFA is turned on or off.
+
+### Signing in
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User
+    participant A as Your application
+    participant K as Chabi
+    U->>A: email + password
+    A->>K: POST /api/v1/auth/login
+    K-->>A: 401 mfa_required (mfa_token, expires_in)
+    A->>U: ask for a code
+    U->>A: code
+    A->>K: POST /api/v1/auth/login/mfa (mfa_token, mfa_code)
+    K->>K: check the token · count the guess<br/>check the code and use it up
+    K-->>A: access_token, refresh_token, user
+```
+
+The `mfa_token` is in `error.details`:
+
+```json
+{
+  "error": {
+    "code": "mfa_required",
+    "message": "a second step is required; send the mfa_token with a code",
+    "details": { "mfa_token": "…", "expires_in": "300" }
+  }
+}
+```
+
+Send it with the code, and **the same application's** credentials:
+
+```sh
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa \
+  -H 'Content-Type: application/json' -d '{"mfa_token":"…","mfa_code":"123456"}'
+```
+
+For the [authorization code flow](#authorization-code-flow-with-pkce), send the same
+request to `POST /api/v1/oauth/authorize` again, but with `mfa_token` and `mfa_code` in
+place of `email` and `password`. Chabi checks the whole request again. A request that
+mixes the two answers `400 invalid_request`.
+
+| Status | Code | What to do |
+|---|---|---|
+| 401 | `invalid_mfa_code` | Ask for another code. The same `mfa_token` still works until it expires. |
+| 401 | `invalid_mfa_token` | Start again with the password. The token expired, belongs to another application, or the user's password, status or MFA changed. |
+| 423 | `account_locked` | Too many wrong codes. `Retry-After` says how long to wait. |
+| 409 | `mfa_busy` | Other requests kept changing the user's MFA record. Try again. |
+| 403 | `mfa_unavailable` | Chabi has no `CHABI_MFA_KEY`. |
+
+**Keep the `mfa_token` private and do not store it.** It shows that the password was
+right, but cannot sign anyone in without an unused code. It lasts 5 minutes, and Chabi
+does not store it.
+
+- **App codes** are six digits. Chabi accepts the current 30-second code and the ones
+  just before and after it, so the servers' clocks must be accurate. Once a code is used,
+  neither it nor any earlier one works again.
+- **Recovery codes** are 16 characters. Case, spaces and dashes do not matter, and each
+  works once.
+
+Refreshing a session does not ask for another code.
+
+### Wrong codes
+
+Chabi counts each guess **before** it checks the code, so sending many at once does not
+give an attacker extra guesses. All instances share this count in the database, and it is
+separate from the one for wrong passwords.
+
+- After every `CHABI_MAX_FAILED_LOGINS` wrong codes, MFA is locked for that user. The
+  first lock lasts `CHABI_LOCKOUT_DURATION`. Each one after that lasts twice as long, up
+  to 24 hours (or `CHABI_LOCKOUT_DURATION`, if that is longer).
+- The count does not reset when a lock ends. A right code or an administrator's unlock
+  clears it. The password and a password reset do not.
+
+### If a user loses their codes
+
+An administrator can turn the user's MFA off. **Check who is asking first:** until the
+user turns it on again, only the password is needed to sign in. Open sessions stay open.
+
+```sh
+curl -s -X DELETE $CHABI/api/v1/tenants/$TENANT_ID/users/$USER_ID/mfa \
+  -H "Authorization: Bearer $ADMIN_KEY"
+```
+
+Tenant administrators can do this for users in their own tenant, including other
+administrators. A password reset does not turn MFA off.
+
+The [security model](security.md#multi-factor-authentication) lists what MFA protects
+against, and its limits.
 
 ## Authorization code flow with PKCE
 
 ```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
 sequenceDiagram
     participant U as User
     participant A as Your app

@@ -104,6 +104,7 @@ func TestRedisWithEachDatabase(t *testing.T) {
 				a := startProcess(t, env)
 				b := startProcess(t, env)
 				checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+				checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 				checkRedisOutage(t, a, b, env["CHABI_ADMIN_KEY"], redis)
 			})
 		}

@@ -41,15 +41,18 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		CodeChallengeMethod string `json:"code_challenge_method"`
 		Email               string `json:"email"`
 		Password            string `json:"password"`
+		MFAToken            string `json:"mfa_token"`
+		MFACode             string `json:"mfa_code"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	res, err := a.svc.AuthorizeWithPassword(r.Context(), service.AuthorizeRequest{
+	res, err := a.svc.AuthorizeUser(r.Context(), service.AuthorizeRequest{
 		ClientID: req.ClientID, RedirectURI: req.RedirectURI, ResponseType: req.ResponseType,
 		State: req.State, Scope: req.Scope, Nonce: req.Nonce,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
-	}, req.Email, req.Password, r.Header.Get("Origin"), metaFrom(r))
+	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode},
+		r.Header.Get("Origin"), metaFrom(r))
 	if err != nil {
 		return err
 	}

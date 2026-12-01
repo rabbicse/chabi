@@ -134,7 +134,16 @@ func (in *instance) stop() {
 	}
 }
 
+// call returns the status and the response's data.
 func (in *instance) call(method, path, auth string, body any) (int, map[string]any) {
+	in.t.Helper()
+	status, out := in.callRaw(method, path, auth, body)
+	data, _ := out["data"].(map[string]any)
+	return status, data
+}
+
+// callRaw returns the status and the whole response body.
+func (in *instance) callRaw(method, path, auth string, body any) (int, map[string]any) {
 	in.t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -155,11 +164,9 @@ func (in *instance) call(method, path, auth string, body any) (int, map[string]a
 		in.t.Fatal(err)
 	}
 	defer res.Body.Close()
-	var out struct {
-		Data map[string]any `json:"data"`
-	}
+	var out map[string]any
 	json.NewDecoder(res.Body).Decode(&out)
-	return res.StatusCode, out.Data
+	return res.StatusCode, out
 }
 
 // TestServerLifecycle runs the real process wiring against SQLite, restarts

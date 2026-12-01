@@ -278,21 +278,21 @@ Locations are relative to `src/`, except the browser tests.
 | Layer | Location | What it proves |
 |---|---|---|
 | JWT | `jwt/` | Round trip; rejection of `alg: none`, HS256 key confusion, other algorithms, wrong key, unknown `kid`, tampered payload or signature, expiry, not-before, issuer, audience, malformed and oversized tokens; JWKS encoding; refusal of weak keys. Fuzzed. |
-| Cryptography | `internal/security/` | Hashing, salts, work-factor upgrade, malformed hashes, key generation, rotation, file permissions, refusal to overwrite keys. Fuzzed. |
-| Storage contract | `internal/store/storetest/` | One suite run against the memory store, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction mode: CRUD, constraints, pagination, filters, atomic counters, single-use tokens and codes under concurrency, cascades, expiry purge, tenant isolation, and injection payloads stored inertly. |
+| Cryptography | `internal/security/` | TOTP against the SHA-1 values in RFC 6238, recovery codes, and the encryption and MACs that protect MFA data. Hashing, salts, work-factor upgrade, malformed hashes, key generation, rotation, file permissions, refusal to overwrite keys. Fuzzed. |
+| Storage contract | `internal/store/storetest/` | One suite run against the memory store, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction mode: CRUD, constraints, pagination, filters, atomic counters, single-use tokens and codes under concurrency, cascades, expiry purge, tenant isolation, MFA changes by many writers at once, and injection payloads stored inertly. |
 | MongoDB | `store/mongodb/` | Records never outlive their parents, even when adding and deleting overlap, requests are cancelled or inserts fail; transactions block only deletes; deletes finish under constant sign-ins and cover many sessions; a changing primary loses no confirmed write and lets no token be used twice; index checks; exact text; and safety settings the DSN cannot weaken. |
 | Shared cache | `internal/cache/`, `internal/store/cached/`, `cache/redis/` | Encryption, and refusal of forged, moved or expired copies; changes seen at once by every instance; slow readers, overlapping writes and writes that may not have been saved; failed, frozen, full and returning servers; limits on database load; expiry of every key. `cachetest` runs the same rules against real Redis and an in-memory version. |
-| Use cases | `internal/service/` | Registration, login, enumeration resistance, lockout and recovery, refresh rotation, reuse detection, concurrent refresh, logout, forged and stale tokens, introspection, RBAC, email verification, password reset and change, client authentication, tenant suspension and isolation. |
+| Use cases | `internal/service/` | Registration, login, enumeration resistance, lockout and recovery, refresh rotation, reuse detection, concurrent refresh, logout, forged and stale tokens, introspection, RBAC, email verification, password reset and change, client authentication, tenant suspension and isolation. MFA: no session before the second step, codes used only once, guesses counted at the same time, longer locks, refused tokens, missing or wrong keys, and legacy sign-in refused. |
 | HTTP API | `internal/httpapi/` | Full flows over real HTTP; the envelope and headers; malformed JSON, unknown fields, oversized and deeply nested bodies; injection payloads; privilege escalation against every management endpoint; cross-tenant access; CORS; rate limiting; proxy header trust; metrics. |
 | OAuth 2.0 | `internal/httpapi/oauth_test.go` | Authorization code flow with PKCE: the JSON authorization request, verifier enforcement, single use, replay revocation, expiry, client and tenant binding, redirect-URI validation, browser-origin checks, refusal of form posts, enumeration resistance and lockout, and that no endpoint serves markup, sets a cookie or redirects. |
 | OpenID Connect | `internal/httpapi/oidc_legacy_test.go` | ID token contents per scope, `nonce`, userinfo, discovery, and refusal of ID tokens as access tokens. |
 | Tutorial compatibility | same file | The original endpoints end to end, plus the hardening around them: no enumeration, single-use challenges and login tokens, lockout, no cross-redemption of codes between flows, and that the mode is off by default. |
 | API description | `internal/httpapi/openapi_test.go` | Every served route is in `api/openapi.yaml` and every documented route is served. |
 | Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
-| Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, graceful shutdown, and the CLI commands. |
+| Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, MFA after a restart and with a missing or wrong key, graceful shutdown, and the CLI commands. |
 | Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
 | Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |
-| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. |
+| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. Those servers also share MFA: a code sent to both at once works on only one, and they count wrong codes together. |
 | Browser | `../examples/fullstack/e2e/` | The full-stack example in Chromium: sign-up, sign-in, notes, sign-out, and a session that page JavaScript cannot read. |
 
 ## Which test covers which feature
@@ -307,6 +307,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Email: verification and password reset | `TestEmailFlowsOverHTTP`, `TestRequestEmailVerificationOverHTTP` | `TestEmailVerificationAndPasswordReset` | `TestEmailVerificationAndPasswordReset` |
 | OAuth 2.0 and OpenID Connect: authorization code with PKCE, ID tokens, userinfo | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` |
 | Self-service: profile, own sessions, password change | `TestFullIntegrationFlow` (profile), `TestSessionSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSessionSelfService` |
+| MFA: setup, both sign-in flows, recovery codes, turning it off, administrator reset | `TestMFAOverHTTP`, `TestMFAAuthorizeOverHTTP`, `TestMFAResetByAdministrators` | `TestMFA`, `TestMFAAuthorize`, `TestMFACallers` | `TestMFA`, `TestMFAAuthorize`, `TestResetUserMFA` |
 | Tenants | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestTenantManagement` |
 | Applications | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestApplicationManagement` |
 | Users | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
@@ -374,6 +375,8 @@ Stated plainly, so nobody assumes otherwise:
 - **MongoDB with TLS, `mongodb+srv://` or a managed service, network splits, sharded
   clusters, and versions other than 8.0.** Refusing a server outside a replica set is
   tested without a real one. All three members run on one host.
+- **MFA with a real authenticator app.** The tests create their own codes. They check the
+  content of the QR code address, but do not scan one. The examples do not support MFA.
 - **Other browsers, and other apps.** The browser tests run Chromium only, and only against
   the full-stack example.
 - **The mobile apps on a phone, emulator or simulator.** CI runs their sign-in tests against

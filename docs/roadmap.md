@@ -13,7 +13,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   API feature: the authorization request accepts proof of an existing session.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
   screen asks, Chabi records the answer.
-- **Multi-factor authentication.** TOTP first (RFC 6238), then recovery codes.
+- **More for multi-factor authentication (MFA).** TOTP and recovery codes are
+  [in place](authentication.md#multi-factor-authentication). Still missing: tenants that
+  require MFA, `amr` claims that tell your APIs how a user signed in, and a way to change
+  `CHABI_MFA_KEY`.
 - **Passkeys / WebAuthn.**
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
   without the client's key.

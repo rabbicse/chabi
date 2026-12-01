@@ -107,7 +107,9 @@ With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must
   read-only secret mount works well). Chabi generates a key only when the directory
   is empty, so provision keys before first start to avoid each instance inventing its
   own;
-- the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`.
+- the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`;
+- **the same `CHABI_MFA_KEY`**, if you use MFA, and accurate clocks. With a different key,
+  an instance cannot check any user's codes or recognise the others' `mfa_token`s.
 
 Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
 database. With MongoDB, creating the same index more than once is safe.
@@ -378,11 +380,33 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 | Database password (in `CHABI_DB_DSN`) | Same. |
 | Redis password (in `CHABI_REDIS_URL`) and `CHABI_REDIS_SECRET` | Same. |
 | `CHABI_SMTP_PASSWORD` | Same. |
+| `CHABI_MFA_KEY` | Same, **and backed up apart from the database**. See [the MFA key](#the-mfa-key). |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
 
 Do not bake any of these into images or commit them. `.env` files are for development.
 To rotate the admin key, restart with a new value; the old one stops working at once.
+
+### The MFA key
+
+`CHABI_MFA_KEY` protects the data that Chabi needs to check MFA codes. **Do not change,
+remove or lose it while anyone uses MFA.** Chabi still starts without the right key, but
+those users cannot sign in, because it never falls back to only the password:
+
+- **If the key is missing,** their sign-in fails with `internal_error`, and the log says
+  that `CHABI_MFA_KEY` is not set. Chabi also warns about this at startup.
+- **If it is the wrong key,** they are still asked for a code, but sign-in then fails with
+  `internal_error`. The log says that the stored secret cannot be decrypted. This does not
+  count as a wrong code.
+
+Nobody's MFA is lost, so putting the right key back fixes both. **If the key is lost,** an
+administrator must turn MFA off for each affected user, after checking who is asking. The
+users can then set it up again with the new key.
+
+If the key **and** the database may have leaked, someone else may be able to create
+users' codes. Turn MFA off for every user who has it, set a new key, and ask them to turn
+it on again. **Until they do, only their password protects their account.** There is no
+way to change the key without doing this, or to do it for everyone at once.
 
 ## Upgrades and migrations
 
@@ -396,9 +420,16 @@ down migrations.
 
 To roll back a release that migrated the schema, restore the backup.
 
+**Versions without MFA ignore it.** If one uses a database where users have turned MFA
+on, those users can sign in with only a password. Update **every** instance before you
+set `CHABI_MFA_KEY`, and do not go back to an older version while anyone uses MFA. This
+includes rolling updates.
+
 ## Backup and restore
 
-Back up two things together: **the database** and **the signing keys**.
+Back up **the database** and **the signing keys** together. If you use MFA, also back up
+**`CHABI_MFA_KEY`**, but keep it apart from the database. Without it, a restored database
+still asks those users for codes, but cannot check them.
 
 **SQLite.** The database runs in WAL mode, so do not copy the file while Chabi is
 running unless you use SQLite's online backup:
@@ -443,6 +474,11 @@ computer may be able to see a password passed with `--uri`, so put it in a file 
 Sessions created after the backup are gone, so those users sign in again. If you
 restore the database but not the keys, sign-in works and all previously issued access
 tokens fail until clients refresh.
+
+**Restoring an older database also brings back old MFA data.** MFA that was turned on
+after the backup is off again. MFA that was turned off is on again, with its old app
+secret. Recovery codes used or replaced since the backup work again, and an app code used
+in the last minute or so could too. Tell the affected users.
 
 Encrypt backups: they contain personal data, and the key archive is a master
 credential. Test a restore before you need one.

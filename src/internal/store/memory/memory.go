@@ -26,6 +26,7 @@ type Store struct {
 	verify      map[string]*domain.VerificationToken // by hash
 	codes       map[string]*domain.AuthorizationCode // by hash
 	legacy      map[string]*domain.LegacyCredential  // by user ID
+	mfa         map[string]*domain.MFA               // by user ID
 	audit       []*domain.AuditEvent
 }
 
@@ -44,6 +45,7 @@ func New() *Store {
 		verify:      map[string]*domain.VerificationToken{},
 		codes:       map[string]*domain.AuthorizationCode{},
 		legacy:      map[string]*domain.LegacyCredential{},
+		mfa:         map[string]*domain.MFA{},
 	}
 }
 
@@ -70,6 +72,13 @@ func cloneApp(a *domain.Application) *domain.Application {
 func cloneUser(u *domain.User) *domain.User {
 	c := *u
 	c.LockedUntil, c.LastLoginAt = timePtr(u.LockedUntil), timePtr(u.LastLoginAt)
+	return &c
+}
+
+func cloneMFA(m *domain.MFA) *domain.MFA {
+	c := *m
+	c.RecoveryHashes = append([]string{}, m.RecoveryHashes...)
+	c.LockedUntil, c.ConfirmedAt = timePtr(m.LockedUntil), timePtr(m.ConfirmedAt)
 	return &c
 }
 
@@ -349,6 +358,7 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.users, id)
 	delete(s.userRoles, id)
 	delete(s.legacy, id)
+	delete(s.mfa, id)
 	for sid, sess := range s.sessions {
 		if sess.UserID == id {
 			s.deleteSessionLocked(sid)
@@ -780,6 +790,64 @@ func cloneLegacy(c *domain.LegacyCredential) *domain.LegacyCredential {
 	cp := *c
 	cp.Salt, cp.Verifier = append([]byte{}, c.Salt...), append([]byte{}, c.Verifier...)
 	return &cp
+}
+
+func (s *Store) CreateMFA(_ context.Context, m *domain.MFA) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.userLocked(m.TenantID, m.UserID); err != nil {
+		return err
+	}
+	if s.mfa[m.UserID] != nil {
+		return domain.ErrConflict
+	}
+	c := cloneMFA(m)
+	c.Version = 1
+	s.mfa[m.UserID] = c
+	return nil
+}
+
+func (s *Store) GetMFA(_ context.Context, tenantID, userID string) (*domain.MFA, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.mfa[userID]
+	if m == nil || m.TenantID != tenantID {
+		return nil, domain.ErrNotFound
+	}
+	return cloneMFA(m), nil
+}
+
+// sameMFALocked returns the stored record if m is an up-to-date copy of it.
+func (s *Store) sameMFALocked(m *domain.MFA) (*domain.MFA, error) {
+	cur := s.mfa[m.UserID]
+	if cur == nil || cur.TenantID != m.TenantID || cur.ID != m.ID || cur.Version != m.Version {
+		return nil, domain.ErrConflict
+	}
+	return cur, nil
+}
+
+func (s *Store) UpdateMFA(_ context.Context, m *domain.MFA) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.sameMFALocked(m)
+	if err != nil {
+		return err
+	}
+	c := cloneMFA(m)
+	cur.LastStep, cur.RecoveryHashes, cur.ConfirmedAt = c.LastStep, c.RecoveryHashes, c.ConfirmedAt
+	cur.Failures, cur.LockedUntil = c.Failures, c.LockedUntil
+	cur.Version++
+	return nil
+}
+
+func (s *Store) DeleteMFA(_ context.Context, m *domain.MFA) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.sameMFALocked(m); err != nil {
+		return err
+	}
+	delete(s.mfa, m.UserID)
+	return nil
 }
 
 func (s *Store) CreateLegacyCredential(_ context.Context, c *domain.LegacyCredential) error {

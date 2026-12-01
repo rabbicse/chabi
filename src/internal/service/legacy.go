@@ -200,6 +200,13 @@ func (s *Service) LegacyVerify(ctx context.Context, app *domain.Application, use
 	if u.Status != domain.StatusActive {
 		return "", domain.ErrInvalidCredentials
 	}
+	// This protocol has no second step, so it cannot sign in users with MFA.
+	if mfa, err := s.activeMFA(ctx, u.TenantID, u.ID); err != nil {
+		return "", err
+	} else if mfa != nil {
+		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "mfa_required", "flow": "legacy"})
+		return "", domain.ErrInvalidCredentials
+	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
 		return "", err
 	}
@@ -240,6 +247,13 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 		return "", domain.E(domain.KindUnauthenticated, "invalid_login_token", "invalid login token")
 	}
 	m.ActorType, m.ActorID = "user", u.ID
+	// The user may have turned MFA on since LegacyVerify checked.
+	if mfa, err := s.activeMFA(ctx, u.TenantID, u.ID); err != nil {
+		return "", err
+	} else if mfa != nil {
+		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "mfa_required", "flow": "legacy"})
+		return "", domain.E(domain.KindUnauthenticated, "invalid_login_token", "invalid login token")
+	}
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return "", err

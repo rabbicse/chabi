@@ -3,6 +3,7 @@ syntax = "proto3";
 package chabi.v1;
 
 import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
@@ -11,6 +12,10 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 //
 // Every RPC needs "authorization: Bearer <access token>" metadata. The root
 // admin key is refused (PERMISSION_DENIED): it has no user identity.
+//
+// BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes and DisableMFA take a
+// password or a code, so they also count against the per-address limit on
+// credential requests.
 service AccountService {
   // GetMe returns the caller's profile with their current roles and
   // permissions.
@@ -24,6 +29,27 @@ service AccountService {
   // revokes the caller's other sessions. The session of the access token
   // used for the call stays valid.
   rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordResponse);
+
+  // GetMyMFA reports whether the caller has multi-factor authentication (MFA)
+  // turned on.
+  rpc GetMyMFA(GetMyMFARequest) returns (GetMyMFAResponse);
+
+  // BeginTOTP starts setting up an authenticator app. Confirm it with
+  // ConfirmTOTP within 10 minutes; MFA stays off until then. Calling this
+  // again replaces the earlier secret. If the server cannot use MFA, the
+  // reason is "mfa_unavailable".
+  rpc BeginTOTP(BeginTOTPRequest) returns (BeginTOTPResponse);
+
+  // ConfirmTOTP turns MFA on, using a code from the authenticator app. It
+  // returns ten recovery codes, once, and ends the caller's other sessions.
+  rpc ConfirmTOTP(ConfirmTOTPRequest) returns (ConfirmTOTPResponse);
+
+  // RegenerateRecoveryCodes replaces all of the recovery codes and returns
+  // the new ones, once.
+  rpc RegenerateRecoveryCodes(RegenerateRecoveryCodesRequest) returns (RegenerateRecoveryCodesResponse);
+
+  // DisableMFA turns MFA off.
+  rpc DisableMFA(DisableMFARequest) returns (DisableMFAResponse);
 
   // ListMySessions lists the caller's active sessions, one per signed-in
   // device.
@@ -59,6 +85,55 @@ message ChangePasswordRequest {
 }
 
 message ChangePasswordResponse {}
+
+message GetMyMFARequest {}
+
+message GetMyMFAResponse {
+  bool enabled = 1;
+  // Set only when MFA is on.
+  google.protobuf.Timestamp enabled_at = 2;
+  int32 recovery_codes_left = 3;
+}
+
+message BeginTOTPRequest {
+  string password = 1;
+}
+
+message BeginTOTPResponse {
+  // The new secret in base32, for typing into the app. Returned only once.
+  string secret = 1;
+  // The address to show as a QR code. It contains the secret.
+  string otpauth_uri = 2;
+  // Seconds left to confirm the setup.
+  int64 expires_in = 3;
+}
+
+message ConfirmTOTPRequest {
+  // A code from the authenticator app.
+  string mfa_code = 1;
+}
+
+message ConfirmTOTPResponse {
+  repeated string recovery_codes = 1;
+}
+
+message RegenerateRecoveryCodesRequest {
+  string password = 1;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 2;
+}
+
+message RegenerateRecoveryCodesResponse {
+  repeated string recovery_codes = 1;
+}
+
+message DisableMFARequest {
+  string password = 1;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 2;
+}
+
+message DisableMFAResponse {}
 
 message ListMySessionsRequest {
   // Page size, 1 to 100. 0 means the default of 20.

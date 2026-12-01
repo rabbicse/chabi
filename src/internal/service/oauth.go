@@ -155,45 +155,19 @@ func (s *Service) RedirectURL(req AuthorizeRequest, params url.Values) (string, 
 // Every failure is a domain.Error; nothing is redirected. An invalid request
 // carries the OAuth error code (invalid_request, unsupported_response_type)
 // as its Code.
+//
+// For a user with MFA, it returns ErrMFARequired, and AuthorizeWithMFA finishes
+// the sign-in.
 func (s *Service) AuthorizeWithPassword(ctx context.Context, req AuthorizeRequest, email, password, origin string, m Meta) (*Authorization, error) {
-	if req.ResponseType == "" {
-		req.ResponseType = "code"
-	}
-	app, err := s.AuthorizeClient(ctx, req)
-	if errors.Is(err, domain.ErrInvalidClient) {
-		// Not a failed authentication (nothing secret was presented): the
-		// client_id simply does not name a usable application.
-		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if origin != "" && !containsString(app.AllowedOrigins, origin) {
-		return nil, domain.ErrOriginNotAllowed
-	}
-	if code, desc := ValidateAuthorizeRequest(req); code != "" {
-		return nil, domain.E(domain.KindInvalid, code, desc)
-	}
-	code, err := s.Authorize(ctx, app, req, email, password, m)
-	if err != nil {
-		return nil, err
-	}
-	target, err := s.RedirectURL(req, url.Values{"code": {code}})
-	if err != nil {
-		return nil, err
-	}
-	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
-		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer}, nil
+	return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
+		return s.verifyCredentials(ctx, app, email, password, m)
+	})
 }
 
-// Authorize checks the user's credentials and returns a single-use
-// authorization code bound to the application, redirect URI and PKCE
-// challenge. The caller has already validated app and req.
-func (s *Service) Authorize(ctx context.Context, app *domain.Application, req AuthorizeRequest, email, password string, m Meta) (string, error) {
-	u, m, err := s.verifyCredentials(ctx, app, email, password, m)
-	if err != nil {
-		return "", err
-	}
+// issueCode opens a session for a user who has completed every sign-in step,
+// and returns a single-use authorization code bound to the application,
+// redirect URI and PKCE challenge. The caller has already validated app and req.
+func (s *Service) issueCode(ctx context.Context, app *domain.Application, req AuthorizeRequest, u *domain.User, m Meta) (string, error) {
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return "", err

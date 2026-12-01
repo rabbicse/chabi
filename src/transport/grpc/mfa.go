@@ -1,0 +1,93 @@
+package grpcapi
+
+import (
+	"context"
+
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
+)
+
+// Multi-factor authentication: the second step of Login, and what a signed-in
+// user or an administrator can change. Authorize handles its own second step.
+
+func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chabipb.LoginMFAResponse, error) {
+	app, err := a.client(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	tokens, u, err := a.svc.LoginMFA(ctx, app, req.GetMfaToken(), req.GetMfaCode(), meta(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+}
+
+func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabipb.GetMyMFAResponse, error) {
+	p, _, err := a.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := a.svc.MFAStatus(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.GetMyMFAResponse{Enabled: st.Enabled, EnabledAt: optionalTimestamp(st.EnabledAt),
+		RecoveryCodesLeft: int32(st.RecoveryCodesLeft)}, nil
+}
+
+func (a *api) BeginTOTP(ctx context.Context, req *chabipb.BeginTOTPRequest) (*chabipb.BeginTOTPResponse, error) {
+	p, m, err := a.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.svc.BeginTOTP(ctx, p, req.GetPassword(), m)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.BeginTOTPResponse{Secret: s.Secret, OtpauthUri: s.URI, ExpiresIn: s.ExpiresIn}, nil
+}
+
+func (a *api) ConfirmTOTP(ctx context.Context, req *chabipb.ConfirmTOTPRequest) (*chabipb.ConfirmTOTPResponse, error) {
+	p, m, err := a.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	recovery, err := a.svc.ConfirmTOTP(ctx, p, req.GetMfaCode(), m)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.ConfirmTOTPResponse{RecoveryCodes: recovery}, nil
+}
+
+func (a *api) RegenerateRecoveryCodes(ctx context.Context, req *chabipb.RegenerateRecoveryCodesRequest) (*chabipb.RegenerateRecoveryCodesResponse, error) {
+	p, m, err := a.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	recovery, err := a.svc.RegenerateRecoveryCodes(ctx, p, req.GetPassword(), req.GetMfaCode(), m)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.RegenerateRecoveryCodesResponse{RecoveryCodes: recovery}, nil
+}
+
+func (a *api) DisableMFA(ctx context.Context, req *chabipb.DisableMFARequest) (*chabipb.DisableMFAResponse, error) {
+	p, m, err := a.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.DisableMFA(ctx, p, req.GetPassword(), req.GetMfaCode(), m); err != nil {
+		return nil, err
+	}
+	return &chabipb.DisableMFAResponse{}, nil
+}
+
+func (a *api) ResetUserMFA(ctx context.Context, req *chabipb.ResetUserMFARequest) (*chabipb.ResetUserMFAResponse, error) {
+	m, err := a.tenantAdmin(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.ResetUserMFA(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
+		return nil, err
+	}
+	return &chabipb.ResetUserMFAResponse{}, nil
+}

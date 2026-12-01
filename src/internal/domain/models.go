@@ -122,6 +122,31 @@ type VerificationToken struct {
 	UsedAt    *time.Time
 }
 
+// MFA is a user's second sign-in factor. It is set up but not in use until
+// ConfirmedAt is set. Stores accept a change only if both ID and Version still
+// match, so two requests can never both use the same code.
+type MFA struct {
+	// ID changes each time the user sets up MFA again.
+	ID       string
+	UserID   string
+	TenantID string
+	// Version is set by the store and changes with every update.
+	Version int64
+	// TOTPSecret is encrypted. See security.Vault.
+	TOTPSecret string
+	// LastStep is the newest time step used. No code for that step or an
+	// earlier one is accepted.
+	LastStep int64
+	// RecoveryHashes holds keyed hashes of the unused recovery codes.
+	RecoveryHashes []string
+	// Failures counts guesses since the last correct code. Each guess is
+	// counted before it is checked, and a lock running out does not reset it.
+	Failures    int
+	LockedUntil *time.Time
+	CreatedAt   time.Time
+	ConfirmedAt *time.Time
+}
+
 type AuditEvent struct {
 	ID        string            `json:"id"`
 	TenantID  string            `json:"tenant_id"`

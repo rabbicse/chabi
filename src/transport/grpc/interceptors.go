@@ -128,15 +128,31 @@ var credentialServices = []string{
 	"/" + chabipb.OAuthService_ServiceDesc.ServiceName + "/",
 }
 
+// credentialMethods are the RPCs of other services that take a password or an
+// MFA code: the ones that correspond to the REST routes below
+// /api/v1/users/me/mfa/.
+var credentialMethods = map[string]bool{
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmTOTP":             true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RegenerateRecoveryCodes": true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/DisableMFA":              true,
+}
+
+func takesCredentials(method string) bool {
+	for _, prefix := range credentialServices {
+		if strings.HasPrefix(method, prefix) {
+			return true
+		}
+	}
+	return credentialMethods[method]
+}
+
 // throttle applies the per-address limit on credential requests. The budget
 // is the gate's, so it is shared with the REST API.
 func (a *api) throttle(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-	for _, prefix := range credentialServices {
-		if strings.HasPrefix(info.FullMethod, prefix) {
-			if err := a.gate.Throttle(callFrom(ctx).ip); err != nil {
-				return nil, err
-			}
-			break
+	if takesCredentials(info.FullMethod) {
+		if err := a.gate.Throttle(callFrom(ctx).ip); err != nil {
+			return nil, err
 		}
 	}
 	return next(ctx, req)

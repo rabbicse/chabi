@@ -1,0 +1,562 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+)
+
+// Multi-factor authentication (MFA): an authenticator app (TOTP, RFC 6238),
+// with recovery codes for when it is lost.
+//
+// For a user with MFA, the password alone never opens a session. It only gets
+// an mfa_token, which a second request exchanges together with a code. Every
+// sign-in path must either ask for that code or refuse the user. If Chabi
+// cannot read the user's MFA record or check a code, sign-in fails.
+
+const (
+	// MFATokenTTL is how long a user has to enter a code after the password.
+	MFATokenTTL = 5 * time.Minute
+
+	totpSetupTTL      = 10 * time.Minute
+	recoveryCodeCount = 10
+	maxMFALock        = 24 * time.Hour
+	// mfaAttempts limits how often a change is tried again because another
+	// request changed the record first.
+	mfaAttempts = 10
+
+	sealTOTP      = "totp secret"
+	sealChallenge = "mfa token"
+	macRecovery   = "recovery code"
+	macPassword   = "password"
+)
+
+// MFAStatus is what users can see about their own MFA.
+type MFAStatus struct {
+	Enabled           bool       `json:"enabled"`
+	EnabledAt         *time.Time `json:"enabled_at,omitempty"`
+	RecoveryCodesLeft int        `json:"recovery_codes_left"`
+}
+
+// TOTPSetup holds the new secret. It is shown only once.
+type TOTPSetup struct {
+	Secret    string `json:"secret"`
+	URI       string `json:"otpauth_uri"`
+	ExpiresIn int64  `json:"expires_in"`
+}
+
+// mfaChallenge is the content of an mfa_token. It shows that a user gave the
+// right password to one application. Nothing is stored: the token is encrypted,
+// and it stops working if the password or MFA setup changes.
+type mfaChallenge struct {
+	TenantID string `json:"t"`
+	UserID   string `json:"u"`
+	MFAID    string `json:"m"`
+	Password string `json:"p"`
+	Expires  int64  `json:"e"`
+}
+
+func mfaOwner(m *domain.MFA) string { return m.TenantID + "/" + m.UserID + "/" + m.ID }
+
+// activeMFA returns the user's MFA record, or nil if MFA is not turned on. If
+// it returns an error, the caller must not sign the user in.
+func (s *Service) activeMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
+	rec, err := s.store.GetMFA(ctx, tenantID, userID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rec.ConfirmedAt == nil {
+		return nil, nil
+	}
+	return rec, nil
+}
+
+// requireMFA returns the error that asks for the second step. The caller has
+// just checked the password.
+func (s *Service) requireMFA(app *domain.Application, u *domain.User, rec *domain.MFA) error {
+	if s.vault == nil {
+		return errors.New("mfa: a user with MFA cannot sign in because CHABI_MFA_KEY is not set")
+	}
+	raw, err := json.Marshal(mfaChallenge{TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID,
+		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli()})
+	if err != nil {
+		return err
+	}
+	e := *domain.ErrMFARequired
+	e.Details = map[string]string{"mfa_token": s.vault.Seal(sealChallenge, app.ID, raw),
+		"expires_in": itoa(int(MFATokenTTL.Seconds()))}
+	return &e
+}
+
+// completeMFA checks both the mfa_token and the code, and uses up the code.
+func (s *Service) completeMFA(ctx context.Context, app *domain.Application, token, code string, m Meta) (*domain.User, Meta, error) {
+	if s.vault == nil {
+		return nil, m, domain.ErrMFAUnavailable
+	}
+	raw, err := s.vault.Open(sealChallenge, app.ID, token)
+	if err != nil {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	var ch mfaChallenge
+	if err := json.Unmarshal(raw, &ch); err != nil {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	now := s.now()
+	if ch.TenantID != app.TenantID || now.UnixMilli() >= ch.Expires {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, m, err
+	}
+	if rec == nil || rec.ID != ch.MFAID {
+		return nil, m, domain.ErrInvalidMFAToken
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {
+		return nil, m, err
+	}
+	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+		return nil, m, err
+	}
+	u.LastLoginAt, u.LockedUntil = &now, nil
+	return u, m, nil
+}
+
+// LoginMFA is the second step of Login.
+func (s *Service) LoginMFA(ctx context.Context, app *domain.Application, mfaToken, code string, m Meta) (*Tokens, *domain.User, error) {
+	u, m, err := s.completeMFA(ctx, app, mfaToken, code, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.signIn(ctx, app, u, m)
+}
+
+// AuthorizeWithMFA is the second step of AuthorizeWithPassword. The request
+// and the origin are checked again because they can differ from the first
+// step's.
+func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mfaToken, code, origin string, m Meta) (*Authorization, error) {
+	return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
+		return s.completeMFA(ctx, app, mfaToken, code, m)
+	})
+}
+
+// SignInInput is what an application sends to sign a user in: either an email
+// and password or, for the second step, an mfa_token and a code.
+type SignInInput struct {
+	Email, Password   string
+	MFAToken, MFACode string
+}
+
+// AuthorizeUser runs the step of the authorization request that in is for:
+// AuthorizeWithPassword or AuthorizeWithMFA. It refuses input that mixes them.
+func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.MFAToken == "" && in.MFACode == "" {
+		return s.AuthorizeWithPassword(ctx, req, in.Email, in.Password, origin, m)
+	}
+	if in.MFAToken == "" || in.Email != "" || in.Password != "" {
+		return nil, domain.E(domain.KindInvalid, "invalid_request",
+			"send either email and password, or mfa_token and mfa_code, but not both")
+	}
+	return s.AuthorizeWithMFA(ctx, req, in.MFAToken, in.MFACode, origin, m)
+}
+
+// changeMFA applies a change to the current record and saves it. If another
+// request changed the record first, it reads it again and applies the change
+// to that. It stops if the record is gone, was replaced or is not confirmed.
+func (s *Service) changeMFA(ctx context.Context, rec *domain.MFA, apply func(*domain.MFA) error,
+	save func(context.Context, *domain.MFA) error) error {
+	id := rec.ID
+	for range mfaAttempts {
+		cur, err := s.activeMFA(ctx, rec.TenantID, rec.UserID)
+		if err != nil {
+			return err
+		}
+		if cur == nil || cur.ID != id {
+			return domain.ErrMFANotEnabled
+		}
+		if err := apply(cur); err != nil {
+			return err
+		}
+		if err := save(ctx, cur); !errors.Is(err, domain.ErrConflict) {
+			return err
+		}
+	}
+	return domain.ErrMFABusy
+}
+
+// useMFACode checks a code and, if it is right, uses it up in the same write
+// that save makes. save must be UpdateMFA or DeleteMFA.
+//
+// The guess is counted before it is checked. Counting afterwards would let
+// requests sent at the same moment all be checked before any was counted.
+func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, m Meta,
+	save func(context.Context, *domain.MFA) error) error {
+	if s.vault == nil {
+		return domain.ErrMFAUnavailable
+	}
+	// Check the key first, so a wrong one does not use up the user's guesses.
+	secret, err := s.vault.Open(sealTOTP, mfaOwner(rec), rec.TOTPSecret)
+	if err != nil {
+		return errors.New("mfa: the stored secret cannot be decrypted; check CHABI_MFA_KEY")
+	}
+
+	locked := false
+	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
+		now := s.now()
+		if cur.LockedUntil != nil && now.Before(*cur.LockedUntil) {
+			return lockedError(*cur.LockedUntil, now)
+		}
+		cur.Failures++
+		cur.LockedUntil, locked = nil, false
+		if cur.Failures%s.opt.MaxFailedLogins == 0 {
+			until := now.Add(s.mfaLock(cur.Failures / s.opt.MaxFailedLogins))
+			cur.LockedUntil, locked = &until, true
+		}
+		return nil
+	}, s.store.UpdateMFA)
+	if err != nil {
+		return err
+	}
+
+	recovery := false
+	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
+		recovery = false
+		if step, ok := security.MatchTOTP(secret, code, s.now()); ok && step > cur.LastStep {
+			cur.LastStep = step
+		} else if i := s.matchRecoveryCode(cur, code); i >= 0 {
+			cur.RecoveryHashes = slices.Delete(slices.Clone(cur.RecoveryHashes), i, i+1)
+			recovery = true
+		} else {
+			return domain.ErrInvalidMFACode
+		}
+		cur.Failures, cur.LockedUntil = 0, nil
+		return nil
+	}, save)
+	if errors.Is(err, domain.ErrInvalidMFACode) {
+		s.audit(ctx, rec.TenantID, "user.mfa.failed", m, rec.UserID, nil)
+		if locked {
+			s.audit(ctx, rec.TenantID, "user.mfa.locked", m, rec.UserID, nil)
+		}
+	}
+	if err == nil && recovery {
+		s.audit(ctx, rec.TenantID, "user.mfa.recovery_code_used", m, rec.UserID, nil)
+	}
+	return err
+}
+
+// mfaLock returns how long the nth lock in a row lasts. Each is twice as long
+// as the one before, up to a day, or LockoutDuration if that is longer. This
+// limits how many codes someone who knows the password can try over time.
+func (s *Service) mfaLock(n int) time.Duration {
+	limit := max(maxMFALock, s.opt.LockoutDuration)
+	d := s.opt.LockoutDuration
+	for ; n > 1 && d < limit; n-- {
+		d *= 2
+	}
+	return min(d, limit)
+}
+
+func lockedError(until, now time.Time) error {
+	e := *domain.ErrAccountLocked
+	e.Details = map[string]string{"retry_after_seconds": itoa(int(until.Sub(now).Seconds()) + 1)}
+	return &e
+}
+
+func (s *Service) recoveryHash(rec *domain.MFA, normalized string) string {
+	return s.vault.MAC(macRecovery, mfaOwner(rec), normalized)
+}
+
+// matchRecoveryCode returns the position of the matching hash, or -1.
+func (s *Service) matchRecoveryCode(rec *domain.MFA, code string) int {
+	norm, ok := security.NormalizeRecoveryCode(code)
+	if !ok {
+		return -1
+	}
+	hash, found := s.recoveryHash(rec, norm), -1
+	for i, h := range rec.RecoveryHashes {
+		if security.ConstantTimeEqual(h, hash) {
+			found = i
+		}
+	}
+	return found
+}
+
+// newRecoveryCodes returns the codes to show the user, and the hashes to store.
+func (s *Service) newRecoveryCodes(rec *domain.MFA) (codes, hashes []string) {
+	for range recoveryCodeCount {
+		code := security.NewRecoveryCode()
+		norm, _ := security.NormalizeRecoveryCode(code)
+		codes, hashes = append(codes, code), append(hashes, s.recoveryHash(rec, norm))
+	}
+	return codes, hashes
+}
+
+// MFAStatus reports on the caller's own MFA.
+func (s *Service) MFAStatus(ctx context.Context, p *Principal) (*MFAStatus, error) {
+	rec, err := s.activeMFA(ctx, p.TenantID, p.UserID)
+	if err != nil || rec == nil {
+		return &MFAStatus{}, err
+	}
+	return &MFAStatus{Enabled: true, EnabledAt: rec.ConfirmedAt, RecoveryCodesLeft: len(rec.RecoveryHashes)}, nil
+}
+
+// confirmPassword checks the caller's password again before an MFA change, so
+// a stolen access token is not enough. Wrong guesses count towards the same
+// lock as sign-in.
+func (s *Service) confirmPassword(ctx context.Context, p *Principal, password string, m Meta) (*domain.User, error) {
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.checkPassword(ctx, u, password, p.ClientID, m); err != nil {
+		return nil, err
+	}
+	return u, s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil)
+}
+
+// BeginTOTP creates a new secret. MFA stays off until ConfirmTOTP gets a code
+// made with it. Starting again replaces the earlier secret.
+func (s *Service) BeginTOTP(ctx context.Context, p *Principal, password string, m Meta) (*TOTPSetup, error) {
+	if s.vault == nil {
+		return nil, domain.ErrMFAUnavailable
+	}
+	u, err := s.confirmPassword(ctx, p, password, m)
+	if err != nil {
+		return nil, err
+	}
+	tenant, err := s.store.GetTenant(ctx, u.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	old, err := s.store.GetMFA(ctx, u.TenantID, u.ID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+	case err != nil:
+		return nil, err
+	case old.ConfirmedAt != nil:
+		return nil, domain.ErrMFAAlreadyEnabled
+	default:
+		// This deletes nothing if the record has just been confirmed.
+		if err := s.store.DeleteMFA(ctx, old); err != nil {
+			return nil, busy(err)
+		}
+	}
+	secret := security.NewTOTPSecret()
+	rec := &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: u.TenantID, CreatedAt: s.now()}
+	rec.TOTPSecret = s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
+	if err := s.store.CreateMFA(ctx, rec); err != nil {
+		return nil, busy(err)
+	}
+	return &TOTPSetup{Secret: security.EncodeTOTPSecret(secret), URI: security.TOTPURI(secret, tenant.Name, u.Email),
+		ExpiresIn: int64(totpSetupTTL.Seconds())}, nil
+}
+
+// busy reports a conflict as ErrMFABusy: another request changed the record.
+func busy(err error) error {
+	if errors.Is(err, domain.ErrConflict) {
+		return domain.ErrMFABusy
+	}
+	return err
+}
+
+// ConfirmTOTP turns MFA on and returns the recovery codes, which are shown only
+// once. It ends the user's other sessions because they opened with only a
+// password.
+func (s *Service) ConfirmTOTP(ctx context.Context, p *Principal, code string, m Meta) ([]string, error) {
+	if s.vault == nil {
+		return nil, domain.ErrMFAUnavailable
+	}
+	now := s.now()
+	rec, err := s.store.GetMFA(ctx, p.TenantID, p.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrMFANotStarted
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rec.ConfirmedAt != nil {
+		return nil, domain.ErrMFAAlreadyEnabled
+	}
+	if !now.Before(rec.CreatedAt.Add(totpSetupTTL)) {
+		return nil, domain.ErrMFANotStarted
+	}
+	secret, err := s.vault.Open(sealTOTP, mfaOwner(rec), rec.TOTPSecret)
+	if err != nil {
+		return nil, fmt.Errorf("mfa: the new secret cannot be decrypted; check that every instance has the same CHABI_MFA_KEY: %w", err)
+	}
+	// Guesses are not limited here: whoever started setup already has the secret.
+	step, ok := security.MatchTOTP(secret, code, now)
+	if !ok {
+		return nil, domain.ErrInvalidMFACode
+	}
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	codes, hashes := s.newRecoveryCodes(rec)
+	rec.ConfirmedAt, rec.LastStep, rec.RecoveryHashes = &now, step, hashes
+	if err := s.store.UpdateMFA(ctx, rec); err != nil {
+		return nil, busy(err)
+	}
+	s.audit(ctx, u.TenantID, "user.mfa.enabled", m, u.ID, nil)
+	// MFA is on now, and this is the only chance to show the codes. If this
+	// fails or the request is cancelled, still return them.
+	if _, err := s.store.RevokeUserSessions(context.WithoutCancel(ctx), u.TenantID, u.ID, p.SessionID, now); err != nil {
+		s.log.Error("other sessions not ended after MFA was turned on", "user_id", u.ID, "error", err)
+	}
+	s.notifyMFA(ctx, u, "turned on")
+	return codes, nil
+}
+
+// notifyMFA tells the user about a change, in case someone else made it.
+func (s *Service) notifyMFA(ctx context.Context, u *domain.User, change string) {
+	s.deliver(ctx, mailer.Message{To: u.Email, Subject: "Two-step sign-in was " + change,
+		Body: "Two-step sign-in was " + change + " for your account.\n\n" +
+			"If this was not you, reset your password and contact support.\n"})
+}
+
+// confirmMFA checks the caller's password and finds their MFA record.
+func (s *Service) confirmMFA(ctx context.Context, p *Principal, password string, m Meta) (*domain.User, *domain.MFA, error) {
+	u, err := s.confirmPassword(ctx, p, password, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rec == nil {
+		return nil, nil, domain.ErrMFANotEnabled
+	}
+	return u, rec, nil
+}
+
+// RegenerateRecoveryCodes replaces all of the recovery codes. It needs the
+// password and a code.
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *Principal, password, code string, m Meta) ([]string, error) {
+	u, rec, err := s.confirmMFA(ctx, p, password, m)
+	if err != nil {
+		return nil, err
+	}
+	var codes []string
+	if err := s.useMFACode(ctx, rec, code, m, func(ctx context.Context, cur *domain.MFA) error {
+		codes, cur.RecoveryHashes = s.newRecoveryCodes(cur)
+		return s.store.UpdateMFA(ctx, cur)
+	}); err != nil {
+		return nil, err
+	}
+	s.audit(ctx, u.TenantID, "user.mfa.recovery_codes_replaced", m, u.ID, nil)
+	return codes, nil
+}
+
+// DisableMFA turns MFA off. It needs the password and a code.
+func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code string, m Meta) error {
+	u, rec, err := s.confirmMFA(ctx, p, password, m)
+	if err != nil {
+		return err
+	}
+	if err := s.useMFACode(ctx, rec, code, m, s.store.DeleteMFA); err != nil {
+		return err
+	}
+	s.audit(ctx, u.TenantID, "user.mfa.disabled", m, u.ID, nil)
+	s.notifyMFA(ctx, u, "turned off")
+	return nil
+}
+
+// ResetUserMFA lets an administrator turn MFA off for a user who has lost both
+// their authenticator app and recovery codes. Check who is asking first.
+func (s *Service) ResetUserMFA(ctx context.Context, tenantID, userID string, m Meta) error {
+	u, err := s.store.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	rec, err := s.activeMFA(ctx, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return domain.ErrMFANotEnabled
+	}
+	if err := s.changeMFA(ctx, rec, func(*domain.MFA) error { return nil }, s.store.DeleteMFA); err != nil {
+		return err
+	}
+	s.audit(ctx, tenantID, "user.mfa.reset", m, userID, nil)
+	s.notifyMFA(ctx, u, "turned off")
+	return nil
+}
+
+// unlockMFA clears the count of wrong codes.
+func (s *Service) unlockMFA(ctx context.Context, tenantID, userID string) error {
+	rec, err := s.activeMFA(ctx, tenantID, userID)
+	if err != nil || rec == nil {
+		return err
+	}
+	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
+		cur.Failures, cur.LockedUntil = 0, nil
+		return nil
+	}, s.store.UpdateMFA)
+	if errors.Is(err, domain.ErrMFANotEnabled) {
+		return nil // turned off in the meantime, so nothing is locked
+	}
+	return err
+}
+
+// authorize checks an authorization request, then signs the user in with
+// authenticate and returns a code.
+func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin string,
+	authenticate func(*domain.Application) (*domain.User, Meta, error)) (*Authorization, error) {
+	if req.ResponseType == "" {
+		req.ResponseType = "code"
+	}
+	app, err := s.AuthorizeClient(ctx, req)
+	if errors.Is(err, domain.ErrInvalidClient) {
+		// Not a failed authentication (nothing secret was presented): the
+		// client_id simply does not name a usable application.
+		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if origin != "" && !containsString(app.AllowedOrigins, origin) {
+		return nil, domain.ErrOriginNotAllowed
+	}
+	if code, desc := ValidateAuthorizeRequest(req); code != "" {
+		return nil, domain.E(domain.KindInvalid, code, desc)
+	}
+	u, m, err := authenticate(app)
+	if err != nil {
+		return nil, err
+	}
+	code, err := s.issueCode(ctx, app, req, u, m)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.RedirectURL(req, url.Values{"code": {code}})
+	if err != nil {
+		return nil, err
+	}
+	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
+		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer}, nil
+}

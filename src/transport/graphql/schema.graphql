@@ -47,6 +47,9 @@ type Query {
   "The signed-in user with the roles and permissions of the access token."
   me: Profile
 
+  "Whether the signed-in user has multi-factor authentication (MFA) turned on."
+  myMfa: MfaStatus
+
   "The signed-in user's active sessions."
   mySessions(limit: Int, offset: Int): SessionConnection
 
@@ -83,8 +86,20 @@ type Mutation {
   "Creates a user in the application's tenant and sends the verification email."
   register(email: String!, password: String!, name: String, clientId: String, clientSecret: String): User
 
-  "Signs a user in with email and password and opens a session."
+  """
+  Signs a user in with email and password and opens a session. If the user
+  has MFA turned on, it opens no session: it fails with mfa_required, and
+  details holds an mfa_token and its lifetime in seconds (expires_in). Finish
+  with loginMfa.
+  """
   login(email: String!, password: String!, clientId: String, clientSecret: String): LoginResult
+
+  """
+  Finishes signing in with a code from the authenticator app or a recovery
+  code. Use the mfa_token from login, and the same application's credentials.
+  Each code works only once.
+  """
+  loginMfa(mfaToken: String!, mfaCode: String!, clientId: String, clientSecret: String): LoginResult
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -125,7 +140,9 @@ type Mutation {
   """
   Checks a user's email and password and issues an authorization code
   (authorization code flow with PKCE). The request's Origin header, when
-  present, must be one of the application's allowed origins.
+  present, must be one of the application's allowed origins. If the user has
+  MFA turned on, it fails with mfa_required, as login does. Send the request
+  again with mfaToken and mfaCode in place of email and password.
   """
   authorize(input: AuthorizeInput!): Authorization
 
@@ -138,6 +155,25 @@ type Mutation {
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
+
+  """
+  Starts setting up an authenticator app. Confirm it with confirmTotp within
+  10 minutes; MFA stays off until then. Calling this again replaces the
+  earlier secret. Rate limited.
+  """
+  beginTotp(password: String!): TotpSetup
+
+  """
+  Turns MFA on, using a code from the authenticator app. Returns ten recovery
+  codes, once, and ends the user's other sessions. Rate limited.
+  """
+  confirmTotp(mfaCode: String!): [String!]
+
+  "Replaces all of the recovery codes. Returns the new ones, once. Rate limited."
+  regenerateRecoveryCodes(password: String!, mfaCode: String!): [String!]
+
+  "Turns MFA off. Returns true. Rate limited."
+  disableMfa(password: String!, mfaCode: String!): Boolean
 
   "Revokes one of the signed-in user's sessions. Returns true."
   revokeMySession(sessionId: ID!): Boolean
@@ -179,8 +215,15 @@ type Mutation {
   "Returns true."
   deleteUser(tenantId: ID!, id: ID!): Boolean
 
-  "Clears the lockout that follows too many failed sign-in attempts."
+  "Clears the lockouts that follow too many wrong passwords or MFA codes."
   unlockUser(tenantId: ID!, id: ID!): User
+
+  """
+  Turns MFA off for a user who has lost both their authenticator app and
+  their recovery codes. Check who is asking first. The user's sessions stay
+  open. Returns true.
+  """
+  resetUserMfa(tenantId: ID!, id: ID!): Boolean
 
   "Returns true."
   assignRole(tenantId: ID!, userId: ID!, roleId: ID!): Boolean
@@ -213,7 +256,8 @@ type Mutation {
 
 """
 An authorization request (response type "code") together with the user's
-credentials, as collected by the application.
+credentials, as collected by the application: either email and password or,
+to finish signing in a user who has MFA, mfaToken and mfaCode.
 """
 input AuthorizeInput {
   clientId: String!
@@ -231,8 +275,12 @@ input AuthorizeInput {
   codeChallenge: String!
   "Only \"S256\" is supported."
   codeChallengeMethod: String!
-  email: String!
-  password: String!
+  email: String
+  password: String
+  "The mfa_token from the first step."
+  mfaToken: String
+  "A code from the authenticator app, or a recovery code."
+  mfaCode: String
 }
 
 enum GrantType {
@@ -402,6 +450,22 @@ type Tokens {
 type LoginResult {
   tokens: Tokens!
   user: User!
+}
+
+type MfaStatus {
+  enabled: Boolean!
+  enabledAt: Time
+  recoveryCodesLeft: Int!
+}
+
+"A new authenticator app secret. It is returned only once."
+type TotpSetup {
+  "The secret in base32, for typing into the app."
+  secret: String!
+  "The address to show as a QR code. It contains the secret."
+  otpauthUri: String!
+  "Seconds left to confirm the setup."
+  expiresIn: Int!
 }
 
 type TokenIntrospection {

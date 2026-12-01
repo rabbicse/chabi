@@ -44,6 +44,7 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { updateUser(tenantId: $t, id: $id, status: "disabled") { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteUser(tenantId: $t, id: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { unlockUser(tenantId: $t, id: $id) { id } }`},
+	{query: `mutation($t: ID!, $id: ID!) { resetUserMfa(tenantId: $t, id: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { assignRole(tenantId: $t, userId: $id, roleId: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { unassignRole(tenantId: $t, userId: $id, roleId: $id) }`},
 	{query: `mutation($t: ID!) { createPermission(tenantId: $t, name: "x:y") { id } }`},
@@ -79,6 +80,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"register": true, "login": true, "refresh": true, "logout": true, "requestEmailVerification": true, "confirmEmail": true,
 		"forgotPassword": true, "resetPassword": true, "authorize": true, "token": true,
 		"updateMe": true, "changePassword": true, "revokeMySession": true,
+		"loginMfa": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
 	}
 	for _, root := range []string{"Query", "Mutation"} {
 		for _, f := range schema.AST().Types[root].(*ast.ObjectTypeDefinition).Fields {
@@ -331,13 +333,19 @@ func TestAliasedLoginsAreThrottledPerField(t *testing.T) {
 	h2.ok(h2.gql(adminKey, `{ tenants { total } }`, nil))
 }
 
-// Every field that REST serves under /api/v1/auth/ or /api/v1/oauth/ is
-// rate limited, and the limit is checked before anything else: before the
-// application or the user is identified, and before arguments are looked at.
+// Every field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
+// /api/v1/users/me/mfa/ is rate limited. The limit
+// is checked before anything else: before the application or the user is
+// identified, and before arguments are looked at.
 func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	fields := []string{
 		`mutation { register(email: "a@example.com", password: "` + password + `") { id } }`,
 		`mutation { login(email: "a@example.com", password: "` + password + `") { tokens { accessToken } } }`,
+		`mutation { loginMfa(mfaToken: "x", mfaCode: "000000") { tokens { accessToken } } }`,
+		`mutation { beginTotp(password: "p") { secret } }`,
+		`mutation { confirmTotp(mfaCode: "000000") }`,
+		`mutation { regenerateRecoveryCodes(password: "p", mfaCode: "000000") }`,
+		`mutation { disableMfa(password: "p", mfaCode: "000000") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
 		`mutation { logout(refreshToken: "x") }`,
@@ -366,10 +374,14 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		}
 	}
 
+	// Reading the MFA status takes no password or code, so it is not limited.
+	h.fails(h.gql("", myMFAQuery, nil), "unauthenticated")
+
 	// The list above must name every such field of the schema.
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
 	credential := []string{"register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
-		"forgotPassword", "resetPassword", "authorize", "token", "userinfo"}
+		"forgotPassword", "resetPassword", "authorize", "token", "userinfo",
+		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)
@@ -385,9 +397,9 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
 	// The only places a secret or a password may appear: arguments and input
-	// fields a caller sends, and the one result field that carries a freshly
-	// generated client secret.
-	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true}
+	// fields a caller sends, and the two result fields that carry a freshly
+	// generated secret: a client secret, or the secret for an authenticator app.
+	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true}
 	sensitive := func(name string) bool {
 		n := strings.ToLower(name)
 		return strings.Contains(n, "secret") || strings.Contains(n, "password") || strings.Contains(n, "verifier")
@@ -427,7 +439,7 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 	if names < 200 {
 		t.Fatalf("only %d names were checked; the schema walk is broken", names)
 	}
-	// The client secret is returned by the two operations that generate one, and by nothing else.
+	// Each of those types is returned only by the operations that generate the secret.
 	for typeName, typ := range schema.AST().Types {
 		obj, ok := typ.(*ast.ObjectTypeDefinition)
 		if !ok {
@@ -436,6 +448,9 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 		for _, f := range obj.Fields {
 			if strings.TrimSuffix(f.Type.String(), "!") == "ApplicationWithSecret" && f.Name != "createApplication" && f.Name != "rotateApplicationSecret" {
 				t.Errorf("%s.%s returns a client secret", typeName, f.Name)
+			}
+			if strings.TrimSuffix(f.Type.String(), "!") == "TotpSetup" && f.Name != "beginTotp" {
+				t.Errorf("%s.%s returns an authenticator secret", typeName, f.Name)
 			}
 		}
 	}

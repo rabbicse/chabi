@@ -359,6 +359,10 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		log.Warn("signing keys are stored unencrypted; set CHABI_KEYS_ENCRYPTION_KEY to encrypt them at rest")
 	}
 
+	if cfg.MFAKey == "" {
+		log.Warn("CHABI_MFA_KEY is not set: nobody can turn on MFA, and users who already have it cannot sign in")
+	}
+
 	var mail mailer.Mailer = mailer.Log{Logger: log}
 	if cfg.Mailer == "smtp" {
 		mail = mailer.SMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom}
@@ -381,6 +385,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		MaxFailedLogins: cfg.MaxFailedLogins, LockoutDuration: cfg.LockoutDuration,
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
+		MFAKey: cfg.MFAKey,
 	}, log)
 	if err != nil {
 		return err

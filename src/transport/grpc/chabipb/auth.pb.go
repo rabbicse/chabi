@@ -276,6 +276,135 @@ func (x *LoginResponse) GetUser() *User {
 	return nil
 }
 
+type LoginMFARequest struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// Application credentials, unless sent as Basic authorization metadata.
+	ClientId     string `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	ClientSecret string `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
+	// From the error metadata of Login.
+	MfaToken string `protobuf:"bytes,3,opt,name=mfa_token,json=mfaToken,proto3" json:"mfa_token,omitempty"`
+	// A code from the authenticator app, or a recovery code.
+	MfaCode string `protobuf:"bytes,4,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
+}
+
+func (x *LoginMFARequest) Reset() {
+	*x = LoginMFARequest{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_chabi_v1_auth_proto_msgTypes[4]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *LoginMFARequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginMFARequest) ProtoMessage() {}
+
+func (x *LoginMFARequest) ProtoReflect() protoreflect.Message {
+	mi := &file_chabi_v1_auth_proto_msgTypes[4]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginMFARequest.ProtoReflect.Descriptor instead.
+func (*LoginMFARequest) Descriptor() ([]byte, []int) {
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *LoginMFARequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *LoginMFARequest) GetClientSecret() string {
+	if x != nil {
+		return x.ClientSecret
+	}
+	return ""
+}
+
+func (x *LoginMFARequest) GetMfaToken() string {
+	if x != nil {
+		return x.MfaToken
+	}
+	return ""
+}
+
+func (x *LoginMFARequest) GetMfaCode() string {
+	if x != nil {
+		return x.MfaCode
+	}
+	return ""
+}
+
+type LoginMFAResponse struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Tokens *Tokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	User   *User   `protobuf:"bytes,2,opt,name=user,proto3" json:"user,omitempty"`
+}
+
+func (x *LoginMFAResponse) Reset() {
+	*x = LoginMFAResponse{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_chabi_v1_auth_proto_msgTypes[5]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *LoginMFAResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginMFAResponse) ProtoMessage() {}
+
+func (x *LoginMFAResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_chabi_v1_auth_proto_msgTypes[5]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginMFAResponse.ProtoReflect.Descriptor instead.
+func (*LoginMFAResponse) Descriptor() ([]byte, []int) {
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *LoginMFAResponse) GetTokens() *Tokens {
+	if x != nil {
+		return x.Tokens
+	}
+	return nil
+}
+
+func (x *LoginMFAResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
 type RefreshRequest struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -291,7 +420,7 @@ type RefreshRequest struct {
 func (x *RefreshRequest) Reset() {
 	*x = RefreshRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[4]
+		mi := &file_chabi_v1_auth_proto_msgTypes[6]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -304,7 +433,7 @@ func (x *RefreshRequest) String() string {
 func (*RefreshRequest) ProtoMessage() {}
 
 func (x *RefreshRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[4]
+	mi := &file_chabi_v1_auth_proto_msgTypes[6]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -317,7 +446,7 @@ func (x *RefreshRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshRequest.ProtoReflect.Descriptor instead.
 func (*RefreshRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{4}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RefreshRequest) GetClientId() string {
@@ -352,7 +481,7 @@ type RefreshResponse struct {
 func (x *RefreshResponse) Reset() {
 	*x = RefreshResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[5]
+		mi := &file_chabi_v1_auth_proto_msgTypes[7]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -365,7 +494,7 @@ func (x *RefreshResponse) String() string {
 func (*RefreshResponse) ProtoMessage() {}
 
 func (x *RefreshResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[5]
+	mi := &file_chabi_v1_auth_proto_msgTypes[7]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -378,7 +507,7 @@ func (x *RefreshResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshResponse.ProtoReflect.Descriptor instead.
 func (*RefreshResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{5}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RefreshResponse) GetTokens() *Tokens {
@@ -405,7 +534,7 @@ type LogoutRequest struct {
 func (x *LogoutRequest) Reset() {
 	*x = LogoutRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[6]
+		mi := &file_chabi_v1_auth_proto_msgTypes[8]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -418,7 +547,7 @@ func (x *LogoutRequest) String() string {
 func (*LogoutRequest) ProtoMessage() {}
 
 func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[6]
+	mi := &file_chabi_v1_auth_proto_msgTypes[8]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -431,7 +560,7 @@ func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutRequest.ProtoReflect.Descriptor instead.
 func (*LogoutRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{6}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LogoutRequest) GetClientId() string {
@@ -464,7 +593,7 @@ type LogoutResponse struct {
 func (x *LogoutResponse) Reset() {
 	*x = LogoutResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[7]
+		mi := &file_chabi_v1_auth_proto_msgTypes[9]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -477,7 +606,7 @@ func (x *LogoutResponse) String() string {
 func (*LogoutResponse) ProtoMessage() {}
 
 func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[7]
+	mi := &file_chabi_v1_auth_proto_msgTypes[9]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -490,7 +619,7 @@ func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutResponse.ProtoReflect.Descriptor instead.
 func (*LogoutResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{7}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{9}
 }
 
 type IntrospectRequest struct {
@@ -509,7 +638,7 @@ type IntrospectRequest struct {
 func (x *IntrospectRequest) Reset() {
 	*x = IntrospectRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[8]
+		mi := &file_chabi_v1_auth_proto_msgTypes[10]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -522,7 +651,7 @@ func (x *IntrospectRequest) String() string {
 func (*IntrospectRequest) ProtoMessage() {}
 
 func (x *IntrospectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[8]
+	mi := &file_chabi_v1_auth_proto_msgTypes[10]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -535,7 +664,7 @@ func (x *IntrospectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IntrospectRequest.ProtoReflect.Descriptor instead.
 func (*IntrospectRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{8}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *IntrospectRequest) GetClientId() string {
@@ -592,7 +721,7 @@ type IntrospectResponse struct {
 func (x *IntrospectResponse) Reset() {
 	*x = IntrospectResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[9]
+		mi := &file_chabi_v1_auth_proto_msgTypes[11]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -605,7 +734,7 @@ func (x *IntrospectResponse) String() string {
 func (*IntrospectResponse) ProtoMessage() {}
 
 func (x *IntrospectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[9]
+	mi := &file_chabi_v1_auth_proto_msgTypes[11]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -618,7 +747,7 @@ func (x *IntrospectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IntrospectResponse.ProtoReflect.Descriptor instead.
 func (*IntrospectResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{9}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *IntrospectResponse) GetActive() bool {
@@ -712,7 +841,7 @@ type RequestEmailVerificationRequest struct {
 func (x *RequestEmailVerificationRequest) Reset() {
 	*x = RequestEmailVerificationRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[10]
+		mi := &file_chabi_v1_auth_proto_msgTypes[12]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -725,7 +854,7 @@ func (x *RequestEmailVerificationRequest) String() string {
 func (*RequestEmailVerificationRequest) ProtoMessage() {}
 
 func (x *RequestEmailVerificationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[10]
+	mi := &file_chabi_v1_auth_proto_msgTypes[12]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -738,7 +867,7 @@ func (x *RequestEmailVerificationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestEmailVerificationRequest.ProtoReflect.Descriptor instead.
 func (*RequestEmailVerificationRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{10}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RequestEmailVerificationRequest) GetClientId() string {
@@ -771,7 +900,7 @@ type RequestEmailVerificationResponse struct {
 func (x *RequestEmailVerificationResponse) Reset() {
 	*x = RequestEmailVerificationResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[11]
+		mi := &file_chabi_v1_auth_proto_msgTypes[13]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -784,7 +913,7 @@ func (x *RequestEmailVerificationResponse) String() string {
 func (*RequestEmailVerificationResponse) ProtoMessage() {}
 
 func (x *RequestEmailVerificationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[11]
+	mi := &file_chabi_v1_auth_proto_msgTypes[13]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -797,7 +926,7 @@ func (x *RequestEmailVerificationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestEmailVerificationResponse.ProtoReflect.Descriptor instead.
 func (*RequestEmailVerificationResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{11}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{13}
 }
 
 type ConfirmEmailRequest struct {
@@ -812,7 +941,7 @@ type ConfirmEmailRequest struct {
 func (x *ConfirmEmailRequest) Reset() {
 	*x = ConfirmEmailRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[12]
+		mi := &file_chabi_v1_auth_proto_msgTypes[14]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -825,7 +954,7 @@ func (x *ConfirmEmailRequest) String() string {
 func (*ConfirmEmailRequest) ProtoMessage() {}
 
 func (x *ConfirmEmailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[12]
+	mi := &file_chabi_v1_auth_proto_msgTypes[14]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -838,7 +967,7 @@ func (x *ConfirmEmailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmEmailRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmEmailRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{12}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ConfirmEmailRequest) GetToken() string {
@@ -857,7 +986,7 @@ type ConfirmEmailResponse struct {
 func (x *ConfirmEmailResponse) Reset() {
 	*x = ConfirmEmailResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[13]
+		mi := &file_chabi_v1_auth_proto_msgTypes[15]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -870,7 +999,7 @@ func (x *ConfirmEmailResponse) String() string {
 func (*ConfirmEmailResponse) ProtoMessage() {}
 
 func (x *ConfirmEmailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[13]
+	mi := &file_chabi_v1_auth_proto_msgTypes[15]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -883,7 +1012,7 @@ func (x *ConfirmEmailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmEmailResponse.ProtoReflect.Descriptor instead.
 func (*ConfirmEmailResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{13}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{15}
 }
 
 type ForgotPasswordRequest struct {
@@ -900,7 +1029,7 @@ type ForgotPasswordRequest struct {
 func (x *ForgotPasswordRequest) Reset() {
 	*x = ForgotPasswordRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[14]
+		mi := &file_chabi_v1_auth_proto_msgTypes[16]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -913,7 +1042,7 @@ func (x *ForgotPasswordRequest) String() string {
 func (*ForgotPasswordRequest) ProtoMessage() {}
 
 func (x *ForgotPasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[14]
+	mi := &file_chabi_v1_auth_proto_msgTypes[16]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -926,7 +1055,7 @@ func (x *ForgotPasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgotPasswordRequest.ProtoReflect.Descriptor instead.
 func (*ForgotPasswordRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{14}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ForgotPasswordRequest) GetClientId() string {
@@ -959,7 +1088,7 @@ type ForgotPasswordResponse struct {
 func (x *ForgotPasswordResponse) Reset() {
 	*x = ForgotPasswordResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[15]
+		mi := &file_chabi_v1_auth_proto_msgTypes[17]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -972,7 +1101,7 @@ func (x *ForgotPasswordResponse) String() string {
 func (*ForgotPasswordResponse) ProtoMessage() {}
 
 func (x *ForgotPasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[15]
+	mi := &file_chabi_v1_auth_proto_msgTypes[17]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -985,7 +1114,7 @@ func (x *ForgotPasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgotPasswordResponse.ProtoReflect.Descriptor instead.
 func (*ForgotPasswordResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{15}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{17}
 }
 
 type ResetPasswordRequest struct {
@@ -1001,7 +1130,7 @@ type ResetPasswordRequest struct {
 func (x *ResetPasswordRequest) Reset() {
 	*x = ResetPasswordRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[16]
+		mi := &file_chabi_v1_auth_proto_msgTypes[18]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1014,7 +1143,7 @@ func (x *ResetPasswordRequest) String() string {
 func (*ResetPasswordRequest) ProtoMessage() {}
 
 func (x *ResetPasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[16]
+	mi := &file_chabi_v1_auth_proto_msgTypes[18]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1027,7 +1156,7 @@ func (x *ResetPasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetPasswordRequest.ProtoReflect.Descriptor instead.
 func (*ResetPasswordRequest) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{16}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ResetPasswordRequest) GetToken() string {
@@ -1053,7 +1182,7 @@ type ResetPasswordResponse struct {
 func (x *ResetPasswordResponse) Reset() {
 	*x = ResetPasswordResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_chabi_v1_auth_proto_msgTypes[17]
+		mi := &file_chabi_v1_auth_proto_msgTypes[19]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1066,7 +1195,7 @@ func (x *ResetPasswordResponse) String() string {
 func (*ResetPasswordResponse) ProtoMessage() {}
 
 func (x *ResetPasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_chabi_v1_auth_proto_msgTypes[17]
+	mi := &file_chabi_v1_auth_proto_msgTypes[19]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1208,7 @@ func (x *ResetPasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetPasswordResponse.ProtoReflect.Descriptor instead.
 func (*ResetPasswordResponse) Descriptor() ([]byte, []int) {
-	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{17}
+	return file_chabi_v1_auth_proto_rawDescGZIP(), []int{19}
 }
 
 var File_chabi_v1_auth_proto protoreflect.FileDescriptor
@@ -1113,6 +1242,21 @@ var file_chabi_v1_auth_proto_rawDesc = []byte{
 	0x61, 0x69, 0x6c, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x18,
 	0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x22,
 	0x5d, 0x0a, 0x0d, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x12, 0x28, 0x0a, 0x06, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b,
+	0x32, 0x10, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x6b, 0x65,
+	0x6e, 0x73, 0x52, 0x06, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x73, 0x12, 0x22, 0x0a, 0x04, 0x75, 0x73,
+	0x65, 0x72, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x0e, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
+	0x2e, 0x76, 0x31, 0x2e, 0x55, 0x73, 0x65, 0x72, 0x52, 0x04, 0x75, 0x73, 0x65, 0x72, 0x22, 0x8b,
+	0x01, 0x0a, 0x0f, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x4d, 0x46, 0x41, 0x52, 0x65, 0x71, 0x75, 0x65,
+	0x73, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x69, 0x64, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x49, 0x64, 0x12,
+	0x23, 0x0a, 0x0d, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74,
+	0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x53, 0x65,
+	0x63, 0x72, 0x65, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x6d, 0x66, 0x61, 0x5f, 0x74, 0x6f, 0x6b, 0x65,
+	0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x6d, 0x66, 0x61, 0x54, 0x6f, 0x6b, 0x65,
+	0x6e, 0x12, 0x19, 0x0a, 0x08, 0x6d, 0x66, 0x61, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x04, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x66, 0x61, 0x43, 0x6f, 0x64, 0x65, 0x22, 0x60, 0x0a, 0x10,
+	0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x4d, 0x46, 0x41, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
 	0x12, 0x28, 0x0a, 0x06, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b,
 	0x32, 0x10, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x6b, 0x65,
 	0x6e, 0x73, 0x52, 0x06, 0x74, 0x6f, 0x6b, 0x65, 0x6e, 0x73, 0x12, 0x22, 0x0a, 0x04, 0x75, 0x73,
@@ -1198,7 +1342,7 @@ var file_chabi_v1_auth_proto_rawDesc = []byte{
 	0x77, 0x6f, 0x72, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x6e, 0x65, 0x77, 0x50,
 	0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x22, 0x17, 0x0a, 0x15, 0x52, 0x65, 0x73, 0x65, 0x74,
 	0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
-	0x32, 0xb9, 0x05, 0x0a, 0x0b, 0x41, 0x75, 0x74, 0x68, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65,
+	0x32, 0xfc, 0x05, 0x0a, 0x0b, 0x41, 0x75, 0x74, 0x68, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65,
 	0x12, 0x41, 0x0a, 0x08, 0x52, 0x65, 0x67, 0x69, 0x73, 0x74, 0x65, 0x72, 0x12, 0x19, 0x2e, 0x63,
 	0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x67, 0x69, 0x73, 0x74, 0x65, 0x72,
 	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1a, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e,
@@ -1206,47 +1350,51 @@ var file_chabi_v1_auth_proto_rawDesc = []byte{
 	0x6e, 0x73, 0x65, 0x12, 0x38, 0x0a, 0x05, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x12, 0x16, 0x2e, 0x63,
 	0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x71,
 	0x75, 0x65, 0x73, 0x74, 0x1a, 0x17, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e,
-	0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3e, 0x0a,
-	0x07, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x12, 0x18, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
-	0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x1a, 0x19, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65,
-	0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3b, 0x0a,
-	0x06, 0x4c, 0x6f, 0x67, 0x6f, 0x75, 0x74, 0x12, 0x17, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e,
-	0x76, 0x31, 0x2e, 0x4c, 0x6f, 0x67, 0x6f, 0x75, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
-	0x1a, 0x18, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x4c, 0x6f, 0x67, 0x6f,
-	0x75, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x47, 0x0a, 0x0a, 0x49, 0x6e,
-	0x74, 0x72, 0x6f, 0x73, 0x70, 0x65, 0x63, 0x74, 0x12, 0x1b, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
+	0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x41, 0x0a,
+	0x08, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x4d, 0x46, 0x41, 0x12, 0x19, 0x2e, 0x63, 0x68, 0x61, 0x62,
+	0x69, 0x2e, 0x76, 0x31, 0x2e, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x4d, 0x46, 0x41, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x1a, 0x1a, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e,
+	0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x4d, 0x46, 0x41, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x12, 0x3e, 0x0a, 0x07, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x12, 0x18, 0x2e, 0x63, 0x68,
+	0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x19, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31,
+	0x2e, 0x52, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x12, 0x3b, 0x0a, 0x06, 0x4c, 0x6f, 0x67, 0x6f, 0x75, 0x74, 0x12, 0x17, 0x2e, 0x63, 0x68, 0x61,
+	0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x4c, 0x6f, 0x67, 0x6f, 0x75, 0x74, 0x52, 0x65, 0x71, 0x75,
+	0x65, 0x73, 0x74, 0x1a, 0x18, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x4c,
+	0x6f, 0x67, 0x6f, 0x75, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x47, 0x0a,
+	0x0a, 0x49, 0x6e, 0x74, 0x72, 0x6f, 0x73, 0x70, 0x65, 0x63, 0x74, 0x12, 0x1b, 0x2e, 0x63, 0x68,
+	0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x49, 0x6e, 0x74, 0x72, 0x6f, 0x73, 0x70, 0x65, 0x63,
+	0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1c, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
 	0x2e, 0x76, 0x31, 0x2e, 0x49, 0x6e, 0x74, 0x72, 0x6f, 0x73, 0x70, 0x65, 0x63, 0x74, 0x52, 0x65,
-	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1c, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31,
-	0x2e, 0x49, 0x6e, 0x74, 0x72, 0x6f, 0x73, 0x70, 0x65, 0x63, 0x74, 0x52, 0x65, 0x73, 0x70, 0x6f,
-	0x6e, 0x73, 0x65, 0x12, 0x71, 0x0a, 0x18, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x45, 0x6d,
-	0x61, 0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12,
-	0x29, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74,
-	0x69, 0x6f, 0x6e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2a, 0x2e, 0x63, 0x68, 0x61,
-	0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x45, 0x6d, 0x61,
-	0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65,
-	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x4d, 0x0a, 0x0c, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x72,
-	0x6d, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x12, 0x1d, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76,
-	0x31, 0x2e, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x72, 0x6d, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x52, 0x65,
-	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1e, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31,
-	0x2e, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x72, 0x6d, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x52, 0x65, 0x73,
-	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x53, 0x0a, 0x0e, 0x46, 0x6f, 0x72, 0x67, 0x6f, 0x74, 0x50,
-	0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x12, 0x1f, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e,
-	0x76, 0x31, 0x2e, 0x46, 0x6f, 0x72, 0x67, 0x6f, 0x74, 0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72,
-	0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x20, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
-	0x2e, 0x76, 0x31, 0x2e, 0x46, 0x6f, 0x72, 0x67, 0x6f, 0x74, 0x50, 0x61, 0x73, 0x73, 0x77, 0x6f,
-	0x72, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x50, 0x0a, 0x0d, 0x52, 0x65,
-	0x73, 0x65, 0x74, 0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x12, 0x1e, 0x2e, 0x63, 0x68,
-	0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x65, 0x74, 0x50, 0x61, 0x73, 0x73,
-	0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1f, 0x2e, 0x63, 0x68,
-	0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x65, 0x74, 0x50, 0x61, 0x73, 0x73,
-	0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x3e, 0x5a, 0x3c,
-	0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x72, 0x61, 0x62, 0x62, 0x69,
-	0x63, 0x73, 0x65, 0x2f, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2f, 0x73, 0x72, 0x63, 0x2f, 0x74, 0x72,
-	0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x2f, 0x67, 0x72, 0x70, 0x63, 0x2f, 0x63, 0x68, 0x61,
-	0x62, 0x69, 0x70, 0x62, 0x3b, 0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72,
-	0x6f, 0x74, 0x6f, 0x33,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x71, 0x0a, 0x18, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
+	0x74, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69,
+	0x6f, 0x6e, 0x12, 0x29, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69,
+	0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x2a, 0x2e,
+	0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
+	0x45, 0x6d, 0x61, 0x69, 0x6c, 0x56, 0x65, 0x72, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x4d, 0x0a, 0x0c, 0x43, 0x6f, 0x6e,
+	0x66, 0x69, 0x72, 0x6d, 0x45, 0x6d, 0x61, 0x69, 0x6c, 0x12, 0x1d, 0x2e, 0x63, 0x68, 0x61, 0x62,
+	0x69, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x72, 0x6d, 0x45, 0x6d, 0x61, 0x69,
+	0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1e, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69,
+	0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x72, 0x6d, 0x45, 0x6d, 0x61, 0x69, 0x6c,
+	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x53, 0x0a, 0x0e, 0x46, 0x6f, 0x72, 0x67,
+	0x6f, 0x74, 0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x12, 0x1f, 0x2e, 0x63, 0x68, 0x61,
+	0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x46, 0x6f, 0x72, 0x67, 0x6f, 0x74, 0x50, 0x61, 0x73, 0x73,
+	0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x20, 0x2e, 0x63, 0x68,
+	0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x46, 0x6f, 0x72, 0x67, 0x6f, 0x74, 0x50, 0x61, 0x73,
+	0x73, 0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x50, 0x0a,
+	0x0d, 0x52, 0x65, 0x73, 0x65, 0x74, 0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x12, 0x1e,
+	0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x65, 0x74, 0x50,
+	0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1f,
+	0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x65, 0x74, 0x50,
+	0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42,
+	0x3e, 0x5a, 0x3c, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x72, 0x61,
+	0x62, 0x62, 0x69, 0x63, 0x73, 0x65, 0x2f, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2f, 0x73, 0x72, 0x63,
+	0x2f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x2f, 0x67, 0x72, 0x70, 0x63, 0x2f,
+	0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x3b, 0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x62,
+	0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -1261,60 +1409,66 @@ func file_chabi_v1_auth_proto_rawDescGZIP() []byte {
 	return file_chabi_v1_auth_proto_rawDescData
 }
 
-var file_chabi_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_chabi_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_chabi_v1_auth_proto_goTypes = []interface{}{
 	(*RegisterRequest)(nil),                  // 0: chabi.v1.RegisterRequest
 	(*RegisterResponse)(nil),                 // 1: chabi.v1.RegisterResponse
 	(*LoginRequest)(nil),                     // 2: chabi.v1.LoginRequest
 	(*LoginResponse)(nil),                    // 3: chabi.v1.LoginResponse
-	(*RefreshRequest)(nil),                   // 4: chabi.v1.RefreshRequest
-	(*RefreshResponse)(nil),                  // 5: chabi.v1.RefreshResponse
-	(*LogoutRequest)(nil),                    // 6: chabi.v1.LogoutRequest
-	(*LogoutResponse)(nil),                   // 7: chabi.v1.LogoutResponse
-	(*IntrospectRequest)(nil),                // 8: chabi.v1.IntrospectRequest
-	(*IntrospectResponse)(nil),               // 9: chabi.v1.IntrospectResponse
-	(*RequestEmailVerificationRequest)(nil),  // 10: chabi.v1.RequestEmailVerificationRequest
-	(*RequestEmailVerificationResponse)(nil), // 11: chabi.v1.RequestEmailVerificationResponse
-	(*ConfirmEmailRequest)(nil),              // 12: chabi.v1.ConfirmEmailRequest
-	(*ConfirmEmailResponse)(nil),             // 13: chabi.v1.ConfirmEmailResponse
-	(*ForgotPasswordRequest)(nil),            // 14: chabi.v1.ForgotPasswordRequest
-	(*ForgotPasswordResponse)(nil),           // 15: chabi.v1.ForgotPasswordResponse
-	(*ResetPasswordRequest)(nil),             // 16: chabi.v1.ResetPasswordRequest
-	(*ResetPasswordResponse)(nil),            // 17: chabi.v1.ResetPasswordResponse
-	(*User)(nil),                             // 18: chabi.v1.User
-	(*Tokens)(nil),                           // 19: chabi.v1.Tokens
-	(*timestamppb.Timestamp)(nil),            // 20: google.protobuf.Timestamp
+	(*LoginMFARequest)(nil),                  // 4: chabi.v1.LoginMFARequest
+	(*LoginMFAResponse)(nil),                 // 5: chabi.v1.LoginMFAResponse
+	(*RefreshRequest)(nil),                   // 6: chabi.v1.RefreshRequest
+	(*RefreshResponse)(nil),                  // 7: chabi.v1.RefreshResponse
+	(*LogoutRequest)(nil),                    // 8: chabi.v1.LogoutRequest
+	(*LogoutResponse)(nil),                   // 9: chabi.v1.LogoutResponse
+	(*IntrospectRequest)(nil),                // 10: chabi.v1.IntrospectRequest
+	(*IntrospectResponse)(nil),               // 11: chabi.v1.IntrospectResponse
+	(*RequestEmailVerificationRequest)(nil),  // 12: chabi.v1.RequestEmailVerificationRequest
+	(*RequestEmailVerificationResponse)(nil), // 13: chabi.v1.RequestEmailVerificationResponse
+	(*ConfirmEmailRequest)(nil),              // 14: chabi.v1.ConfirmEmailRequest
+	(*ConfirmEmailResponse)(nil),             // 15: chabi.v1.ConfirmEmailResponse
+	(*ForgotPasswordRequest)(nil),            // 16: chabi.v1.ForgotPasswordRequest
+	(*ForgotPasswordResponse)(nil),           // 17: chabi.v1.ForgotPasswordResponse
+	(*ResetPasswordRequest)(nil),             // 18: chabi.v1.ResetPasswordRequest
+	(*ResetPasswordResponse)(nil),            // 19: chabi.v1.ResetPasswordResponse
+	(*User)(nil),                             // 20: chabi.v1.User
+	(*Tokens)(nil),                           // 21: chabi.v1.Tokens
+	(*timestamppb.Timestamp)(nil),            // 22: google.protobuf.Timestamp
 }
 var file_chabi_v1_auth_proto_depIdxs = []int32{
-	18, // 0: chabi.v1.RegisterResponse.user:type_name -> chabi.v1.User
-	19, // 1: chabi.v1.LoginResponse.tokens:type_name -> chabi.v1.Tokens
-	18, // 2: chabi.v1.LoginResponse.user:type_name -> chabi.v1.User
-	19, // 3: chabi.v1.RefreshResponse.tokens:type_name -> chabi.v1.Tokens
-	20, // 4: chabi.v1.IntrospectResponse.expires_at:type_name -> google.protobuf.Timestamp
-	20, // 5: chabi.v1.IntrospectResponse.issued_at:type_name -> google.protobuf.Timestamp
-	0,  // 6: chabi.v1.AuthService.Register:input_type -> chabi.v1.RegisterRequest
-	2,  // 7: chabi.v1.AuthService.Login:input_type -> chabi.v1.LoginRequest
-	4,  // 8: chabi.v1.AuthService.Refresh:input_type -> chabi.v1.RefreshRequest
-	6,  // 9: chabi.v1.AuthService.Logout:input_type -> chabi.v1.LogoutRequest
-	8,  // 10: chabi.v1.AuthService.Introspect:input_type -> chabi.v1.IntrospectRequest
-	10, // 11: chabi.v1.AuthService.RequestEmailVerification:input_type -> chabi.v1.RequestEmailVerificationRequest
-	12, // 12: chabi.v1.AuthService.ConfirmEmail:input_type -> chabi.v1.ConfirmEmailRequest
-	14, // 13: chabi.v1.AuthService.ForgotPassword:input_type -> chabi.v1.ForgotPasswordRequest
-	16, // 14: chabi.v1.AuthService.ResetPassword:input_type -> chabi.v1.ResetPasswordRequest
-	1,  // 15: chabi.v1.AuthService.Register:output_type -> chabi.v1.RegisterResponse
-	3,  // 16: chabi.v1.AuthService.Login:output_type -> chabi.v1.LoginResponse
-	5,  // 17: chabi.v1.AuthService.Refresh:output_type -> chabi.v1.RefreshResponse
-	7,  // 18: chabi.v1.AuthService.Logout:output_type -> chabi.v1.LogoutResponse
-	9,  // 19: chabi.v1.AuthService.Introspect:output_type -> chabi.v1.IntrospectResponse
-	11, // 20: chabi.v1.AuthService.RequestEmailVerification:output_type -> chabi.v1.RequestEmailVerificationResponse
-	13, // 21: chabi.v1.AuthService.ConfirmEmail:output_type -> chabi.v1.ConfirmEmailResponse
-	15, // 22: chabi.v1.AuthService.ForgotPassword:output_type -> chabi.v1.ForgotPasswordResponse
-	17, // 23: chabi.v1.AuthService.ResetPassword:output_type -> chabi.v1.ResetPasswordResponse
-	15, // [15:24] is the sub-list for method output_type
-	6,  // [6:15] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	20, // 0: chabi.v1.RegisterResponse.user:type_name -> chabi.v1.User
+	21, // 1: chabi.v1.LoginResponse.tokens:type_name -> chabi.v1.Tokens
+	20, // 2: chabi.v1.LoginResponse.user:type_name -> chabi.v1.User
+	21, // 3: chabi.v1.LoginMFAResponse.tokens:type_name -> chabi.v1.Tokens
+	20, // 4: chabi.v1.LoginMFAResponse.user:type_name -> chabi.v1.User
+	21, // 5: chabi.v1.RefreshResponse.tokens:type_name -> chabi.v1.Tokens
+	22, // 6: chabi.v1.IntrospectResponse.expires_at:type_name -> google.protobuf.Timestamp
+	22, // 7: chabi.v1.IntrospectResponse.issued_at:type_name -> google.protobuf.Timestamp
+	0,  // 8: chabi.v1.AuthService.Register:input_type -> chabi.v1.RegisterRequest
+	2,  // 9: chabi.v1.AuthService.Login:input_type -> chabi.v1.LoginRequest
+	4,  // 10: chabi.v1.AuthService.LoginMFA:input_type -> chabi.v1.LoginMFARequest
+	6,  // 11: chabi.v1.AuthService.Refresh:input_type -> chabi.v1.RefreshRequest
+	8,  // 12: chabi.v1.AuthService.Logout:input_type -> chabi.v1.LogoutRequest
+	10, // 13: chabi.v1.AuthService.Introspect:input_type -> chabi.v1.IntrospectRequest
+	12, // 14: chabi.v1.AuthService.RequestEmailVerification:input_type -> chabi.v1.RequestEmailVerificationRequest
+	14, // 15: chabi.v1.AuthService.ConfirmEmail:input_type -> chabi.v1.ConfirmEmailRequest
+	16, // 16: chabi.v1.AuthService.ForgotPassword:input_type -> chabi.v1.ForgotPasswordRequest
+	18, // 17: chabi.v1.AuthService.ResetPassword:input_type -> chabi.v1.ResetPasswordRequest
+	1,  // 18: chabi.v1.AuthService.Register:output_type -> chabi.v1.RegisterResponse
+	3,  // 19: chabi.v1.AuthService.Login:output_type -> chabi.v1.LoginResponse
+	5,  // 20: chabi.v1.AuthService.LoginMFA:output_type -> chabi.v1.LoginMFAResponse
+	7,  // 21: chabi.v1.AuthService.Refresh:output_type -> chabi.v1.RefreshResponse
+	9,  // 22: chabi.v1.AuthService.Logout:output_type -> chabi.v1.LogoutResponse
+	11, // 23: chabi.v1.AuthService.Introspect:output_type -> chabi.v1.IntrospectResponse
+	13, // 24: chabi.v1.AuthService.RequestEmailVerification:output_type -> chabi.v1.RequestEmailVerificationResponse
+	15, // 25: chabi.v1.AuthService.ConfirmEmail:output_type -> chabi.v1.ConfirmEmailResponse
+	17, // 26: chabi.v1.AuthService.ForgotPassword:output_type -> chabi.v1.ForgotPasswordResponse
+	19, // 27: chabi.v1.AuthService.ResetPassword:output_type -> chabi.v1.ResetPasswordResponse
+	18, // [18:28] is the sub-list for method output_type
+	8,  // [8:18] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_chabi_v1_auth_proto_init() }
@@ -1373,7 +1527,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RefreshRequest); i {
+			switch v := v.(*LoginMFARequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1385,7 +1539,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RefreshResponse); i {
+			switch v := v.(*LoginMFAResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1397,7 +1551,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*LogoutRequest); i {
+			switch v := v.(*RefreshRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1409,7 +1563,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[7].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*LogoutResponse); i {
+			switch v := v.(*RefreshResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1421,7 +1575,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*IntrospectRequest); i {
+			switch v := v.(*LogoutRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1433,7 +1587,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[9].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*IntrospectResponse); i {
+			switch v := v.(*LogoutResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1445,7 +1599,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[10].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RequestEmailVerificationRequest); i {
+			switch v := v.(*IntrospectRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1457,7 +1611,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[11].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RequestEmailVerificationResponse); i {
+			switch v := v.(*IntrospectResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1469,7 +1623,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[12].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ConfirmEmailRequest); i {
+			switch v := v.(*RequestEmailVerificationRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1481,7 +1635,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[13].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ConfirmEmailResponse); i {
+			switch v := v.(*RequestEmailVerificationResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1493,7 +1647,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[14].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ForgotPasswordRequest); i {
+			switch v := v.(*ConfirmEmailRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1505,7 +1659,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[15].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ForgotPasswordResponse); i {
+			switch v := v.(*ConfirmEmailResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1517,7 +1671,7 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[16].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ResetPasswordRequest); i {
+			switch v := v.(*ForgotPasswordRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -1529,6 +1683,30 @@ func file_chabi_v1_auth_proto_init() {
 			}
 		}
 		file_chabi_v1_auth_proto_msgTypes[17].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ForgotPasswordResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_chabi_v1_auth_proto_msgTypes[18].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*ResetPasswordRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_chabi_v1_auth_proto_msgTypes[19].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*ResetPasswordResponse); i {
 			case 0:
 				return &v.state
@@ -1547,7 +1725,7 @@ func file_chabi_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_chabi_v1_auth_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

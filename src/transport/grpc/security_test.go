@@ -71,8 +71,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 31 {
-		t.Fatalf("the management API has %d RPCs, want 31", len(management))
+	if len(management) != 32 {
+		t.Fatalf("the management API has %d RPCs, want 32", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -271,10 +271,11 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 
 // TestNoStoredSecretInTheAPI checks the API definition itself: no message
 // can carry a hash, and secrets and passwords only ever travel towards the
-// server, except for the two responses that hand out a new client secret.
+// server, except for the two responses that hand out a new client secret and
+// the one that hands out a new authenticator app secret.
 func TestNoStoredSecretInTheAPI(t *testing.T) {
 	secretResponses := map[protoreflect.Name]bool{"CreateApplicationResponse": true, "RotateApplicationSecretResponse": true}
-	seen := 0
+	seen, totpSecrets := 0, 0
 	for _, f := range allFiles {
 		for i := 0; i < f.Messages().Len(); i++ {
 			msg := f.Messages().Get(i)
@@ -284,6 +285,8 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 				switch {
 				case strings.Contains(field, "hash"):
 					t.Errorf("%s.%s: a hash must never be part of the API", msg.Name(), field)
+				case msg.Name() == "BeginTOTPResponse" && field == "secret":
+					totpSecrets++
 				case strings.Contains(field, "secret") && !isRequest && !secretResponses[msg.Name()]:
 					t.Errorf("%s.%s: only create and rotate may return a client secret", msg.Name(), field)
 				case strings.Contains(field, "password") && !isRequest:
@@ -297,6 +300,9 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 	}
 	if seen != len(secretResponses) {
 		t.Fatalf("found client_secret in %d responses, want %d", seen, len(secretResponses))
+	}
+	if totpSecrets != 1 {
+		t.Fatal("BeginTOTPResponse has no secret field")
 	}
 }
 
@@ -326,8 +332,22 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 12 {
-		t.Fatalf("AuthService and OAuthService have %d RPCs, want 12", len(credential))
+	if len(credential) != 13 {
+		t.Fatalf("AuthService and OAuthService have %d RPCs, want 13", len(credential))
+	}
+	// So are the account RPCs that take a password or an MFA code.
+	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
+		"DisableMFA": true}
+	var unlimited []protoreflect.MethodDescriptor
+	for _, m := range methodsOf(accountFiles) {
+		if account[m.Name()] {
+			credential = append(credential, m)
+		} else {
+			unlimited = append(unlimited, m)
+		}
+	}
+	if len(credential) != 13+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-13, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {
@@ -335,7 +355,7 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 		})
 	}
 	// ...and nothing else is limited.
-	for _, m := range append(methodsOf(accountFiles), methodsOf(managementFiles)...) {
+	for _, m := range append(unlimited, methodsOf(managementFiles)...) {
 		t.Run(string(m.Name()), func(t *testing.T) {
 			expect(t, h.invoke(h.ctx(), m, ""), codes.Unauthenticated, "unauthenticated")
 		})

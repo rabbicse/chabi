@@ -202,12 +202,18 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	return u, nil
 }
 
-// Login verifies credentials and opens a session.
+// Login verifies credentials and opens a session. For a user with MFA, it
+// returns ErrMFARequired instead, and LoginMFA finishes the sign-in.
 func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *domain.User, error) {
 	u, m, err := s.verifyCredentials(ctx, app, rawEmail, password, m)
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.signIn(ctx, app, u, m)
+}
+
+// signIn opens a session for a user who has completed every sign-in step.
+func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return nil, nil, err
@@ -220,9 +226,10 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 	return tokens, u, nil
 }
 
-// verifyCredentials is the single place a password is checked: lockout,
-// timing equalisation, status and verification rules all live here, so every
-// sign-in path (direct login and the hosted authorization page) shares them.
+// verifyCredentials is the first step of every password sign-in: lockout,
+// timing equalisation, status, verification and MFA rules all live here, so
+// direct login and the authorization request share them. For a user with MFA,
+// it returns ErrMFARequired instead of the user.
 func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*domain.User, Meta, error) {
 	now := s.now()
 	email, err := normalizeEmail(rawEmail)
@@ -243,33 +250,9 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 
-	if u.LockedUntil != nil {
-		if now.Before(*u.LockedUntil) {
-			s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "locked", "client_id": app.ClientID})
-			locked := *domain.ErrAccountLocked
-			locked.Details = map[string]string{"retry_after_seconds": itoa(int(u.LockedUntil.Sub(now).Seconds()) + 1)}
-			return nil, m, &locked
-		}
-		// The lock has run out: start counting from zero again.
-		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
-			return nil, m, err
-		}
-	}
-
-	ok, rehash := s.hasher.Verify(password, u.PasswordHash)
-	if !ok {
-		n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
-		if err != nil {
-			return nil, m, err
-		}
-		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "bad_password", "client_id": app.ClientID})
-		if n >= s.opt.MaxFailedLogins {
-			if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
-				return nil, m, err
-			}
-			s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
-		}
-		return nil, m, domain.ErrInvalidCredentials
+	rehash, err := s.checkPassword(ctx, u, password, app.ClientID, m)
+	if err != nil {
+		return nil, m, err
 	}
 	// Status is only revealed to callers who proved knowledge of the password.
 	if u.Status != domain.StatusActive {
@@ -286,12 +269,58 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 			}
 		}
 	}
+	mfa, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, m, err
+	}
+	if mfa != nil {
+		// This resets only the count of wrong passwords. Wrong codes have
+		// their own count, which a password cannot reset. They have not
+		// signed in yet, so the last sign-in time stays the same.
+		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+			return nil, m, err
+		}
+		return nil, m, s.requireMFA(app, u, mfa)
+	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
 		return nil, m, err
 	}
 	u.LastLoginAt, u.LockedUntil = &now, nil
 
 	return u, m, nil
+}
+
+// checkPassword checks an existing user's password, and counts wrong ones
+// towards a lock. It does not reset the count when the password is right.
+// rehash means the stored hash should be updated to the current settings.
+func (s *Service) checkPassword(ctx context.Context, u *domain.User, password, clientID string, m Meta) (rehash bool, err error) {
+	now := s.now()
+	if u.LockedUntil != nil {
+		if now.Before(*u.LockedUntil) {
+			s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "locked", "client_id": clientID})
+			return false, lockedError(*u.LockedUntil, now)
+		}
+		// The lock has run out: start counting from zero again.
+		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+			return false, err
+		}
+	}
+	ok, rehash := s.hasher.Verify(password, u.PasswordHash)
+	if ok {
+		return rehash, nil
+	}
+	n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return false, err
+	}
+	s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "bad_password", "client_id": clientID})
+	if n >= s.opt.MaxFailedLogins {
+		if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
+			return false, err
+		}
+		s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
+	}
+	return false, domain.ErrInvalidCredentials
 }
 
 func (s *Service) openSession(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Session, error) {

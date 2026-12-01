@@ -28,6 +28,22 @@ type AccountServiceClient interface {
 	// revokes the caller's other sessions. The session of the access token
 	// used for the call stays valid.
 	ChangePassword(ctx context.Context, in *ChangePasswordRequest, opts ...grpc.CallOption) (*ChangePasswordResponse, error)
+	// GetMyMFA reports whether the caller has multi-factor authentication (MFA)
+	// turned on.
+	GetMyMFA(ctx context.Context, in *GetMyMFARequest, opts ...grpc.CallOption) (*GetMyMFAResponse, error)
+	// BeginTOTP starts setting up an authenticator app. Confirm it with
+	// ConfirmTOTP within 10 minutes; MFA stays off until then. Calling this
+	// again replaces the earlier secret. If the server cannot use MFA, the
+	// reason is "mfa_unavailable".
+	BeginTOTP(ctx context.Context, in *BeginTOTPRequest, opts ...grpc.CallOption) (*BeginTOTPResponse, error)
+	// ConfirmTOTP turns MFA on, using a code from the authenticator app. It
+	// returns ten recovery codes, once, and ends the caller's other sessions.
+	ConfirmTOTP(ctx context.Context, in *ConfirmTOTPRequest, opts ...grpc.CallOption) (*ConfirmTOTPResponse, error)
+	// RegenerateRecoveryCodes replaces all of the recovery codes and returns
+	// the new ones, once.
+	RegenerateRecoveryCodes(ctx context.Context, in *RegenerateRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateRecoveryCodesResponse, error)
+	// DisableMFA turns MFA off.
+	DisableMFA(ctx context.Context, in *DisableMFARequest, opts ...grpc.CallOption) (*DisableMFAResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error)
@@ -71,6 +87,51 @@ func (c *accountServiceClient) ChangePassword(ctx context.Context, in *ChangePas
 	return out, nil
 }
 
+func (c *accountServiceClient) GetMyMFA(ctx context.Context, in *GetMyMFARequest, opts ...grpc.CallOption) (*GetMyMFAResponse, error) {
+	out := new(GetMyMFAResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/GetMyMFA", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) BeginTOTP(ctx context.Context, in *BeginTOTPRequest, opts ...grpc.CallOption) (*BeginTOTPResponse, error) {
+	out := new(BeginTOTPResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/BeginTOTP", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ConfirmTOTP(ctx context.Context, in *ConfirmTOTPRequest, opts ...grpc.CallOption) (*ConfirmTOTPResponse, error) {
+	out := new(ConfirmTOTPResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ConfirmTOTP", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RegenerateRecoveryCodes(ctx context.Context, in *RegenerateRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateRecoveryCodesResponse, error) {
+	out := new(RegenerateRecoveryCodesResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RegenerateRecoveryCodes", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) DisableMFA(ctx context.Context, in *DisableMFARequest, opts ...grpc.CallOption) (*DisableMFAResponse, error) {
+	out := new(DisableMFAResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/DisableMFA", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error) {
 	out := new(ListMySessionsResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMySessions", in, out, opts...)
@@ -103,6 +164,22 @@ type AccountServiceServer interface {
 	// revokes the caller's other sessions. The session of the access token
 	// used for the call stays valid.
 	ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error)
+	// GetMyMFA reports whether the caller has multi-factor authentication (MFA)
+	// turned on.
+	GetMyMFA(context.Context, *GetMyMFARequest) (*GetMyMFAResponse, error)
+	// BeginTOTP starts setting up an authenticator app. Confirm it with
+	// ConfirmTOTP within 10 minutes; MFA stays off until then. Calling this
+	// again replaces the earlier secret. If the server cannot use MFA, the
+	// reason is "mfa_unavailable".
+	BeginTOTP(context.Context, *BeginTOTPRequest) (*BeginTOTPResponse, error)
+	// ConfirmTOTP turns MFA on, using a code from the authenticator app. It
+	// returns ten recovery codes, once, and ends the caller's other sessions.
+	ConfirmTOTP(context.Context, *ConfirmTOTPRequest) (*ConfirmTOTPResponse, error)
+	// RegenerateRecoveryCodes replaces all of the recovery codes and returns
+	// the new ones, once.
+	RegenerateRecoveryCodes(context.Context, *RegenerateRecoveryCodesRequest) (*RegenerateRecoveryCodesResponse, error)
+	// DisableMFA turns MFA off.
+	DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error)
@@ -123,6 +200,21 @@ func (UnimplementedAccountServiceServer) UpdateMe(context.Context, *UpdateMeRequ
 }
 func (UnimplementedAccountServiceServer) ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ChangePassword not implemented")
+}
+func (UnimplementedAccountServiceServer) GetMyMFA(context.Context, *GetMyMFARequest) (*GetMyMFAResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetMyMFA not implemented")
+}
+func (UnimplementedAccountServiceServer) BeginTOTP(context.Context, *BeginTOTPRequest) (*BeginTOTPResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginTOTP not implemented")
+}
+func (UnimplementedAccountServiceServer) ConfirmTOTP(context.Context, *ConfirmTOTPRequest) (*ConfirmTOTPResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ConfirmTOTP not implemented")
+}
+func (UnimplementedAccountServiceServer) RegenerateRecoveryCodes(context.Context, *RegenerateRecoveryCodesRequest) (*RegenerateRecoveryCodesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RegenerateRecoveryCodes not implemented")
+}
+func (UnimplementedAccountServiceServer) DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisableMFA not implemented")
 }
 func (UnimplementedAccountServiceServer) ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListMySessions not implemented")
@@ -196,6 +288,96 @@ func _AccountService_ChangePassword_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_GetMyMFA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetMyMFARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).GetMyMFA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/GetMyMFA",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).GetMyMFA(ctx, req.(*GetMyMFARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_BeginTOTP_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginTOTPRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).BeginTOTP(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/BeginTOTP",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).BeginTOTP(ctx, req.(*BeginTOTPRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ConfirmTOTP_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmTOTPRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ConfirmTOTP(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ConfirmTOTP",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ConfirmTOTP(ctx, req.(*ConfirmTOTPRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RegenerateRecoveryCodes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegenerateRecoveryCodesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RegenerateRecoveryCodes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RegenerateRecoveryCodes",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RegenerateRecoveryCodes(ctx, req.(*RegenerateRecoveryCodesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_DisableMFA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisableMFARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).DisableMFA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/DisableMFA",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).DisableMFA(ctx, req.(*DisableMFARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListMySessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMySessionsRequest)
 	if err := dec(in); err != nil {
@@ -250,6 +432,26 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ChangePassword",
 			Handler:    _AccountService_ChangePassword_Handler,
+		},
+		{
+			MethodName: "GetMyMFA",
+			Handler:    _AccountService_GetMyMFA_Handler,
+		},
+		{
+			MethodName: "BeginTOTP",
+			Handler:    _AccountService_BeginTOTP_Handler,
+		},
+		{
+			MethodName: "ConfirmTOTP",
+			Handler:    _AccountService_ConfirmTOTP_Handler,
+		},
+		{
+			MethodName: "RegenerateRecoveryCodes",
+			Handler:    _AccountService_RegenerateRecoveryCodes_Handler,
+		},
+		{
+			MethodName: "DisableMFA",
+			Handler:    _AccountService_DisableMFA_Handler,
 		},
 		{
 			MethodName: "ListMySessions",

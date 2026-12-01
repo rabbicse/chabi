@@ -265,6 +265,14 @@ func (r *resolver) UnlockUser(ctx context.Context, args struct{ TenantID, ID gra
 	return newUser(u), nil
 }
 
+func (r *resolver) ResetUserMfa(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.ResetUserMFA(ctx, tenantID, string(args.ID), m))
+}
+
 func (r *resolver) UserRoles(ctx context.Context, args struct{ TenantID, UserID graphql.ID }) (*[]*role, error) {
 	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {

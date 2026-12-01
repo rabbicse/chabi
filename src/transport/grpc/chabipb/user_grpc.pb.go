@@ -31,9 +31,13 @@ type UserServiceClient interface {
 	UpdateUser(ctx context.Context, in *UpdateUserRequest, opts ...grpc.CallOption) (*UpdateUserResponse, error)
 	// DeleteUser removes a user.
 	DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error)
-	// UnlockUser clears the lock placed on an account after too many failed
-	// sign-ins.
+	// UnlockUser clears the locks that follow too many wrong passwords or MFA
+	// codes.
 	UnlockUser(ctx context.Context, in *UnlockUserRequest, opts ...grpc.CallOption) (*UnlockUserResponse, error)
+	// ResetUserMFA turns MFA off for a user who has lost both their
+	// authenticator app and their recovery codes. Check who is asking first.
+	// The user's sessions stay open.
+	ResetUserMFA(ctx context.Context, in *ResetUserMFARequest, opts ...grpc.CallOption) (*ResetUserMFAResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
@@ -106,6 +110,15 @@ func (c *userServiceClient) UnlockUser(ctx context.Context, in *UnlockUserReques
 	return out, nil
 }
 
+func (c *userServiceClient) ResetUserMFA(ctx context.Context, in *ResetUserMFARequest, opts ...grpc.CallOption) (*ResetUserMFAResponse, error) {
+	out := new(ResetUserMFAResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/ResetUserMFA", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *userServiceClient) ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error) {
 	out := new(ListUserRolesResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/ListUserRoles", in, out, opts...)
@@ -150,9 +163,13 @@ type UserServiceServer interface {
 	UpdateUser(context.Context, *UpdateUserRequest) (*UpdateUserResponse, error)
 	// DeleteUser removes a user.
 	DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error)
-	// UnlockUser clears the lock placed on an account after too many failed
-	// sign-ins.
+	// UnlockUser clears the locks that follow too many wrong passwords or MFA
+	// codes.
 	UnlockUser(context.Context, *UnlockUserRequest) (*UnlockUserResponse, error)
+	// ResetUserMFA turns MFA off for a user who has lost both their
+	// authenticator app and their recovery codes. Check who is asking first.
+	// The user's sessions stay open.
+	ResetUserMFA(context.Context, *ResetUserMFARequest) (*ResetUserMFAResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
@@ -184,6 +201,9 @@ func (UnimplementedUserServiceServer) DeleteUser(context.Context, *DeleteUserReq
 }
 func (UnimplementedUserServiceServer) UnlockUser(context.Context, *UnlockUserRequest) (*UnlockUserResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnlockUser not implemented")
+}
+func (UnimplementedUserServiceServer) ResetUserMFA(context.Context, *ResetUserMFARequest) (*ResetUserMFAResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ResetUserMFA not implemented")
 }
 func (UnimplementedUserServiceServer) ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListUserRoles not implemented")
@@ -314,6 +334,24 @@ func _UserService_UnlockUser_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_ResetUserMFA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetUserMFARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).ResetUserMFA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.UserService/ResetUserMFA",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).ResetUserMFA(ctx, req.(*ResetUserMFARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _UserService_ListUserRoles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListUserRolesRequest)
 	if err := dec(in); err != nil {
@@ -398,6 +436,10 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnlockUser",
 			Handler:    _UserService_UnlockUser_Handler,
+		},
+		{
+			MethodName: "ResetUserMFA",
+			Handler:    _UserService_ResetUserMFA_Handler,
 		},
 		{
 			MethodName: "ListUserRoles",

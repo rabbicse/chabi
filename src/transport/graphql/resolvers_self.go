@@ -34,7 +34,7 @@ func (r *resolver) UpdateMe(ctx context.Context, args struct{ Name string }) (*u
 }
 
 func (r *resolver) ChangePassword(ctx context.Context, args struct{ CurrentPassword, NewPassword string }) (*bool, error) {
-	p, m, err := r.user(ctx)
+	p, m, err := r.throttledUser(ctx)
 	if err != nil {
 		return nil, err
 	}

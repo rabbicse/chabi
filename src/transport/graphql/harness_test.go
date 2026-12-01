@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -29,6 +30,7 @@ type setup struct {
 	API     httpapi.Config
 	GraphQL graphqlapi.Options
 	Store   store.Store
+	Service func(*service.Options)
 }
 
 // harness serves the real handler the way a Chabi binary does: mounted on
@@ -46,7 +48,7 @@ func newHarness(t *testing.T, mod func(*setup)) *harness {
 	if mod != nil {
 		mod(&s)
 	}
-	h := &harness{t: t, env: testutil.NewEnv(t, s.Store, nil), logs: &logBuffer{}}
+	h := &harness{t: t, env: testutil.NewEnv(t, s.Store, s.Service), logs: &logBuffer{}}
 	h.srv = h.serve(mod)
 	return h
 }

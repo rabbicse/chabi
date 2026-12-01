@@ -84,7 +84,7 @@ authorization endpoint serves HTML or redirects.
 | `403` | Authenticated but not allowed |
 | `404` | No such resource in this tenant, or no such route |
 | `405` | Method not allowed (`Allow` header lists the valid ones) |
-| `409` | Uniqueness conflict |
+| `409` | Uniqueness conflict, or the request does not fit the user's MFA state |
 | `413` | Body larger than 1 MiB |
 | `423` | Account locked (`Retry-After`) |
 | `429` | Rate limited (`Retry-After`) |
@@ -108,6 +108,9 @@ authorization endpoint serves HTML or redirects.
 | `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
 | `invalid_client` | 401 | Application credentials missing or wrong, or application/tenant disabled |
 | `invalid_credentials` | 401 | Wrong email or password |
+| `mfa_required` | 401 | The password is right, but the user has MFA. `details` has an `mfa_token` and its lifetime in seconds (`expires_in`). See [signing in with MFA](authentication.md#signing-in). |
+| `invalid_mfa_token` | 401 | The `mfa_token` expired or cannot be used. Start again with the password. |
+| `invalid_mfa_code` | 401 | The MFA code is wrong or already used |
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
 | `forbidden` | 403 | Caller lacks the right to do this |
@@ -115,13 +118,18 @@ authorization endpoint serves HTML or redirects.
 | `account_disabled` | 403 | The user is disabled |
 | `email_not_verified` | 403 | Verification is required and not done |
 | `reserved` | 403 | Attempt to alter the built-in admin role or permission |
+| `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY` |
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
 | `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
 | `name_taken` | 409 | An application, role or permission with this name exists in the tenant |
-| `account_locked` | 423 | Too many failed sign-ins |
+| `mfa_already_enabled` | 409 | The user already has MFA |
+| `mfa_not_enabled` | 409 | The user does not have MFA |
+| `mfa_not_started` | 409 | No MFA setup is waiting, or it expired. Start again. |
+| `mfa_busy` | 409 | Other requests kept changing the user's MFA record. Try again. |
+| `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |
 
@@ -159,8 +167,10 @@ There is no `Idempotency-Key` header support.
 
 ## Rate limits and CORS
 
-`/api/v1/auth/*` and `/api/v1/oauth/*` are limited per client IP; a `429` carries
-`Retry-After`. Other endpoints are not limited by Chabi.
+`/api/v1/auth/*`, `/api/v1/oauth/*` and
+`/api/v1/users/me/mfa/*` are limited per client IP; a `429` carries `Retry-After`.
+`GET /api/v1/users/me/mfa` is not limited. If the legacy API is on, its endpoints are
+limited too, except `GET /health`. Chabi does not limit other endpoints.
 
 Cross-origin browser requests are allowed from origins listed in
 `CHABI_CORS_ALLOWED_ORIGINS` and from every active application's `allowed_origins`.

@@ -125,7 +125,7 @@ A failed RPC returns a gRPC status. Its code tells the kind of failure:
 | `UNAUTHENTICATED` | 401 | Credentials are missing or wrong. |
 | `PERMISSION_DENIED` | 403 | The caller is known but may not do this. |
 | `NOT_FOUND` | 404 | No such resource in this tenant. |
-| `ALREADY_EXISTS` | 409 | A resource with this name, slug or email exists. |
+| `ALREADY_EXISTS` | 409 | A resource with this name, slug or email exists, or the request does not fit the user's MFA state, for example `mfa_not_enabled`. Check the `reason`. |
 | `FAILED_PRECONDITION` | 423 | The account is locked. |
 | `RESOURCE_EXHAUSTED` | 429 | Rate limited. |
 | `INTERNAL` | 500 | An error inside Chabi. The message is always `an internal error occurred`; the cause is in Chabi's log under the request ID. |
@@ -136,7 +136,7 @@ The status also carries one detail of type `google.rpc.ErrorInfo`:
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
 | `domain` | Always `chabi`. |
-| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. |
+| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`. |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
@@ -159,9 +159,10 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 
 Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
 requests that take credentials, like the REST routes under `/api/v1/auth` and
-`/api/v1/oauth`. Over the limit, an RPC fails with `RESOURCE_EXHAUSTED`, reason
-`rate_limited`, and `retry_after_seconds` in the error metadata. The other services
-are not limited by Chabi.
+`/api/v1/oauth`. So do `BeginTOTP`, `ConfirmTOTP`,
+`RegenerateRecoveryCodes` and `DisableMFA` of `AccountService`. Over the limit, an RPC
+fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
+error metadata. Chabi does not limit the other RPCs.
 
 ## Services
 
@@ -175,6 +176,7 @@ Registration, sign-in and tokens. Caller: an application.
 |---|---|
 | `Register` | `POST /api/v1/auth/register` |
 | `Login` | `POST /api/v1/auth/login` |
+| `LoginMFA` | `POST /api/v1/auth/login/mfa` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
 | `Logout` | `POST /api/v1/auth/logout` |
 | `Introspect` | `POST /api/v1/auth/introspect` |
@@ -199,7 +201,9 @@ userinfo.
 
 `Authorize` takes the authorization request (`client_id`, `redirect_uri`,
 `code_challenge` with method `S256`, and optionally `state`, `scope` and `nonce`)
-together with the user's email and password, and returns the authorization code.
+together with the user's email and password, and returns the authorization code. For a
+user with [MFA](authentication.md#multi-factor-authentication), send it again with
+`mfa_token` and `mfa_code` in place of the email and password.
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
@@ -212,6 +216,11 @@ A user's own account. Caller: the user.
 | `GetMe` | `GET /api/v1/users/me` |
 | `UpdateMe` | `PATCH /api/v1/users/me` |
 | `ChangePassword` | `POST /api/v1/users/me/password` |
+| `GetMyMFA` | `GET /api/v1/users/me/mfa` |
+| `BeginTOTP` | `POST /api/v1/users/me/mfa/totp` |
+| `ConfirmTOTP` | `POST /api/v1/users/me/mfa/totp/confirm` |
+| `RegenerateRecoveryCodes` | `POST /api/v1/users/me/mfa/recovery-codes` |
+| `DisableMFA` | `POST /api/v1/users/me/mfa/disable` |
 | `ListMySessions` | `GET /api/v1/users/me/sessions` |
 | `RevokeMySession` | `DELETE /api/v1/users/me/sessions/{session_id}` |
 
@@ -253,6 +262,7 @@ The client secret is returned only by `CreateApplication` and
 | `UpdateUser` | `PATCH …/users/{id}` |
 | `DeleteUser` | `DELETE …/users/{id}` |
 | `UnlockUser` | `POST …/users/{id}/unlock` |
+| `ResetUserMFA` | `DELETE …/users/{id}/mfa` |
 | `ListUserRoles` | `GET …/users/{id}/roles` |
 | `AssignUserRole` | `PUT …/users/{id}/roles/{role_id}` |
 | `UnassignUserRole` | `DELETE …/users/{id}/roles/{role_id}` |

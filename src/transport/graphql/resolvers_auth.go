@@ -48,6 +48,26 @@ func (r *resolver) Login(ctx context.Context, args struct {
 	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
 }
 
+// LoginMfa is the second step of Login.
+func (r *resolver) LoginMfa(ctx context.Context, args struct {
+	clientArgs
+	MfaToken, MfaCode string
+}) (*loginResult, error) {
+	c, err := r.throttled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	app, err := r.client(ctx, c, args.clientArgs, false)
+	if err != nil {
+		return nil, err
+	}
+	t, u, err := r.svc.LoginMFA(ctx, app, args.MfaToken, args.MfaCode, c.meta)
+	if err != nil {
+		return nil, err
+	}
+	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
+}
+
 func (r *resolver) Refresh(ctx context.Context, args struct {
 	clientArgs
 	RefreshToken string

@@ -10,6 +10,24 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
+  authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
+  `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi
+  opens no session, and issues no token or authorization code, until the second step
+  succeeds. It never falls back to only the password. Each code works once, even across
+  instances, and wrong codes have their own count, with longer and longer locks. An
+  administrator can turn it off for a user.
+  - **For apps:** when a user turns MFA on, `login` and `authorize` answer `mfa_required`
+    until the app sends their code. **Update your sign-in screens before you set
+    `CHABI_MFA_KEY`,** or those users cannot sign in. Nothing changes for other users.
+    `email` and `password` are now optional in GraphQL's `AuthorizeInput`, and gRPC has new
+    methods and fields. Existing requests still work. Legacy sign-in refuses users with MFA.
+  - **For operators:** there is a new table, `user_mfa` (not on MongoDB). Every instance
+    needs the same key, which **cannot be changed or lost while anyone uses MFA**. Update
+    every instance before you set it, because **older versions do not check MFA.** For the
+    same reason, do not go back to an older version while anyone uses MFA.
+  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and there
+    are no passkeys. See `docs/security.md` for the other limits.
 - **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
   share, with or without Redis. It needs a replica set; standalone servers and sharded
   clusters are refused. It passes the same storage tests as the other databases, and is

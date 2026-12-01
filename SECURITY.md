@@ -53,7 +53,7 @@ Out of scope:
   ordinary bugs — they are teaching code, though a mistake that teaches something
   insecure is worth fixing quickly);
 - findings that require a compromised host, database or signing key;
-- missing features already listed in the [roadmap](docs/roadmap.md), such as MFA;
+- missing features already listed in the [roadmap](docs/roadmap.md), such as passkeys;
 - the documented trade-offs in [docs/security.md](docs/security.md#known-trade-offs),
   unless you can show they are worse than described;
 - volumetric denial of service.

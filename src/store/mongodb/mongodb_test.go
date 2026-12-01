@@ -546,6 +546,22 @@ func TestMongoParentsMustMatch(t *testing.T) {
 	}
 }
 
+// TestMongoMFAOnAUserBeingDeleted checks that MFA setup cannot start once
+// deleting the user has begun.
+func TestMongoMFAOnAUserBeingDeleted(t *testing.T) {
+	st := newStore(t)
+	u := addPeople(t, st).user
+	_, err := closeRecords(t.Context(), st.users, owned(u.TenantID, u.ID))
+	must(t, err)
+	err = st.CreateMFA(t.Context(), &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: u.TenantID, CreatedAt: now})
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("got %v, want ErrNotFound", err)
+	}
+	if n := count(t, st.users, bson.D{eq("_id", u.ID), eq("mfa", bson.D{eq("$ne", nil)})}); n != 0 {
+		t.Error("an MFA record was added")
+	}
+}
+
 // TestMongoBusyApplication checks that many sign-ins at once all succeed.
 func TestMongoBusyApplication(t *testing.T) {
 	st := newStore(t)

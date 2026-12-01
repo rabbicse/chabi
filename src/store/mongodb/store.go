@@ -393,6 +393,59 @@ func (s *Store) ClearLoginFailures(ctx context.Context, tenantID, userID string,
 	return update(ctx, s.users, owned(tenantID, userID), set(fields...))
 }
 
+// ---- multi-factor authentication ----
+
+func (s *Store) CreateMFA(ctx context.Context, m *domain.MFA) error {
+	open := append(owned(m.TenantID, m.UserID), eq("closed", nil))
+	err := update(ctx, s.users, append(slices.Clip(open), eq("mfa", nil)), set(eq("mfa", mfaDoc{
+		ID: m.ID, Version: 1, TOTPSecret: m.TOTPSecret, LastStep: m.LastStep, RecoveryHashes: m.RecoveryHashes,
+		Failures: m.Failures, LockedUntil: m.LockedUntil, CreatedAt: m.CreatedAt, ConfirmedAt: m.ConfirmedAt})))
+	if !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	// Nothing matched: either the user has a record, or there is no such user.
+	if err := exists(ctx, s.users, open); err != nil {
+		return err
+	}
+	return domain.ErrConflict
+}
+
+func (s *Store) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
+	var d struct {
+		MFA *mfaDoc `bson:"mfa"`
+	}
+	err := s.users.FindOne(ctx, owned(tenantID, userID), options.FindOne().SetProjection(bson.D{eq("mfa", 1)})).Decode(&d)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if d.MFA == nil {
+		return nil, domain.ErrNotFound
+	}
+	return &domain.MFA{ID: d.MFA.ID, UserID: userID, TenantID: tenantID, Version: d.MFA.Version,
+		TOTPSecret: d.MFA.TOTPSecret, LastStep: d.MFA.LastStep, RecoveryHashes: d.MFA.RecoveryHashes,
+		Failures: d.MFA.Failures, LockedUntil: d.MFA.LockedUntil, CreatedAt: d.MFA.CreatedAt, ConfirmedAt: d.MFA.ConfirmedAt}, nil
+}
+
+// changeMFA changes only the exact record that was read. If nothing matches,
+// the record has changed or is gone.
+func (s *Store) changeMFA(ctx context.Context, m *domain.MFA, change bson.D) error {
+	err := update(ctx, s.users, append(owned(m.TenantID, m.UserID), eq("mfa.id", m.ID), eq("mfa.version", m.Version)), change)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrConflict
+	}
+	return err
+}
+
+func (s *Store) UpdateMFA(ctx context.Context, m *domain.MFA) error {
+	return s.changeMFA(ctx, m, append(set(eq("mfa.last_step", m.LastStep), eq("mfa.recovery_hashes", m.RecoveryHashes),
+		eq("mfa.failures", m.Failures), eq("mfa.locked_until", m.LockedUntil),
+		eq("mfa.confirmed_at", m.ConfirmedAt)), eq("$inc", bson.D{eq("mfa.version", 1)})))
+}
+
+func (s *Store) DeleteMFA(ctx context.Context, m *domain.MFA) error {
+	return s.changeMFA(ctx, m, bson.D{eq("$unset", bson.D{eq("mfa", "")})})
+}
+
 // ---- permissions & roles ----
 
 func toPermission(d *permissionDoc) *domain.Permission { return (*domain.Permission)(d) }

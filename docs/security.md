@@ -31,15 +31,17 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
 | **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
-| **Rate limit and lockout on every credential path** (REST, GraphQL, gRPC, OAuth share one gate). | Brute force through whichever transport was forgotten. |
+| **Optional second step: a TOTP or recovery code.** There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
+| **Rate limit and lockout on every sign-in path, and on MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
 | **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
 | **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
 | **Fails closed.** Missing `exp`, unknown `kid`, short keys, weak config values: rejected at load or at startup. | Silent downgrades through misconfiguration. |
 
 What Chabi does **not** give you yet, so you can plan around it:
 
-- **No multi-factor authentication or passkeys.** A password is the only factor
-  ([roadmap](roadmap.md)).
+- **No passkeys, and MFA is each user's choice.** Tenants cannot require it yet
+  ([roadmap](roadmap.md)). Authenticator app codes can be phished. See
+  [multi-factor authentication](#multi-factor-authentication).
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
   out of browsers (see below).
@@ -70,6 +72,10 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Refresh tokens | SHA-256 | 256 bits of randomness, so a fast hash is sufficient and lookups stay cheap. |
 | Email-verification and reset tokens | SHA-256 | Single use, expiring. |
 | Client secrets | SHA-256 | 256 random bits, shown once at creation or rotation. |
+| Authenticator app secrets | AES-256-GCM, with a key derived from `CHABI_MFA_KEY` | Each is tied to its user, tenant and MFA record, so it cannot be copied to another user. |
+| Recovery codes | HMAC-SHA256, with a key derived from `CHABI_MFA_KEY` | 80 random bits each, shown once and used once. |
+| `mfa_token`s | Not stored | Encrypted with AES-256-GCM. Tied to the application, user, password and MFA record, and lasts 5 minutes. |
+| `CHABI_MFA_KEY` | Not stored; read from the environment | Anyone with this key and the database can create every user's codes. Keep it apart from the database and its backups. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
@@ -80,7 +86,7 @@ With key encryption on, a copy of the key directory (a backup, a volume snapshot
 useless without the secret, which lives in your secrets manager instead of on disk.
 
 A copy of the database therefore yields no usable credential: no password, no live
-token, no client secret. It does yield personal data (emails, names, IP addresses in
+token, no client secret, and no MFA code without `CHABI_MFA_KEY`. It does yield personal data (emails, names, IP addresses in
 sessions and audit events), so it still needs protecting.
 
 ### Password policy
@@ -106,6 +112,52 @@ choice (and FIPS-approved), but it is not memory-hard: against GPU or ASIC attac
 Argon2id gives more protection per unit of login latency. This is a deliberate
 trade-off of the zero-dependency rule, not an oversight. The hash format is versioned
 so a memory-hard KDF can be added later without a forced password reset.
+
+## Multi-factor authentication
+
+Users can add a [second step](authentication.md#multi-factor-authentication) to sign-in:
+an authenticator app code (TOTP) or a recovery code. The main protections are:
+
+- **It cannot be skipped.** Direct sign-in and the authorization code flow use the same
+  checks. Legacy sign-in has no second step, so it refuses users who have MFA. If the
+  database fails, the key is missing, or a secret cannot be decrypted, sign-in fails. It
+  never falls back to only the password.
+- **Each code works once, across all instances.** Using a code and saving that it was
+  used happen in one update, which succeeds only if the record has not changed.
+- **Guesses are counted before they are checked,** and all instances share the count.
+  Each [lock](authentication.md#wrong-codes) lasts longer than the last, and knowing the
+  password does not reset the count.
+- **An `mfa_token` is not enough to sign in.** It needs the same application and an unused
+  code. It stops working after 5 minutes, or if the user's password or MFA setup changes,
+  or their account is disabled.
+- **A stolen user token is not enough to change MFA.** Turning it on needs the password.
+  Turning it off or replacing the recovery codes needs the password and a code. An
+  administrator's token is different: see below.
+
+It also has limits:
+
+- **TOTP can be phished.** A fake sign-in page can pass on a password and code while the
+  code still works. Passkeys would prevent this, but are [not built yet](roadmap.md).
+- **Tenants cannot require MFA,** and tokens do not say how the user signed in (there is
+  no `amr` claim). Your APIs cannot tell whether a session used MFA.
+- **MFA applies when signing in.** Refreshing a session, and changing or resetting the
+  password, do not need a code. A password reset does not turn MFA off.
+- **Administrators can turn MFA off without a code,** including their own, so a stolen
+  administrator token or the root admin key can do it too. This is recorded as
+  `user.mfa.reset`, and the user gets an email.
+- **Anyone who knows a user's password can keep their MFA locked,** for up to 24 hours at
+  a time (or `CHABI_LOCKOUT_DURATION`, if that is longer). Guessing then stops, but the
+  user cannot sign in either. An administrator can unlock it, but a new lock can follow
+  until the password changes. Alert on `user.mfa.locked`.
+- **Turning MFA on can miss a sign-in.** A password sign-in that is already in progress
+  can open a session just after the others are ended. Users can check their
+  [sessions](authentication.md#sign-out) afterwards. Access tokens from the ended sessions
+  also still pass offline checks until they expire.
+- **On MongoDB, a network split can briefly hide that MFA was just turned on.** Until then,
+  a server that is still using the old primary may accept only the password. Codes still
+  cannot be used twice.
+- **`CHABI_MFA_KEY` cannot be changed** while anyone uses MFA. See
+  [the MFA key](deployment.md#the-mfa-key).
 
 ## Tokens
 
@@ -158,8 +210,8 @@ password.
 
 | Defence | Detail |
 |---|---|
-| Rate limiting | Per-IP token bucket on `/api/v1/auth/*` and `/api/v1/oauth/*`, for each instance or, with Redis, all of them together. |
-| Account lockout | After N consecutive failures, for a fixed period. |
+| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
+| Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in and changing MFA settings share the count. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
 | SQL or MongoDB injection | SQL values are always bound parameters, and `LIKE` wildcards in filters are escaped. MongoDB queries treat user input only as text, never as an operator or a field name. |
@@ -219,7 +271,8 @@ These are decisions, with their cost stated.
   startup; never use it in production.
 - **The root admin key is a single shared secret** with no expiry and no per-person
   attribution. Use tenant administrators for routine work.
-- **No MFA yet.** A password is the only factor.
+- **MFA has limits,** including phishing and lockouts. See
+  [multi-factor authentication](#multi-factor-authentication).
 - **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
   access token is usable by whoever holds it until it expires.
 - **The password blocklist is a fixed list** of about 46,000 entries compiled into the
@@ -347,11 +400,15 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Mount `CHABI_KEYS_DIR` from a volume only Chabi can read; back it up.
 - [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.
+- [ ] To offer MFA, set `CHABI_MFA_KEY` from a secret manager and back it up apart from
+      the database. Every instance needs the same value. Ask administrators to turn MFA
+      on, because Chabi cannot require it. Keep every server's clock accurate.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.
 - [ ] Keep access-token lifetimes short (the default is 15 minutes).
-- [ ] Ship logs somewhere durable and alert on `token.reuse_detected` and `user.locked`.
+- [ ] Ship logs somewhere durable and alert on `token.reuse_detected`, `user.locked`,
+      `user.mfa.locked` and `user.mfa.reset`. These are audit events, not log messages.
 - [ ] Give each application its own `client_id`; do not share secrets between services.

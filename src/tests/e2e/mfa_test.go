@@ -1,0 +1,176 @@
+package e2e
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+)
+
+// totpCode computes a code without Chabi's own code, as an authenticator app
+// would (RFC 6238: HMAC-SHA-1, 30-second steps, six digits).
+func totpCode(secret []byte, step int64) string {
+	h := hmac.New(sha1.New, secret)
+	_ = binary.Write(h, binary.BigEndian, step)
+	sum := h.Sum(nil)
+	at := sum[len(sum)-1] & 0xf
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:at+4])&0x7fffffff)%1_000_000)
+}
+
+// checkInstancesShareMFA checks that two servers act as one for MFA: each
+// accepts what the other started, a code works once across both, and both
+// count wrong codes together. The servers must share a database, issuer, admin
+// key and CHABI_MFA_KEY. As in checkInstancesShareState, failures contain only
+// the step, the server and a status code.
+func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	A, B := instance{"A", pa}, instance{"B", pb}
+	c := &apiClient{t: t, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+	defer c.http.CloseIdleConnections()
+
+	var tn struct{ ID string }
+	slug := "mfa-" + randomHex(t, 6)
+	c.want(ctx, "MFA setup: create the tenant on A", A, "POST", "/api/v1/tenants", adminKey,
+		map[string]string{"slug": slug, "name": slug}, http.StatusCreated, &tn)
+	var app struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	c.want(ctx, "MFA setup: create the application on A", A, "POST", "/api/v1/tenants/"+tn.ID+"/applications", adminKey,
+		map[string]string{"name": "mfa-app", "type": "confidential"}, http.StatusCreated, &app)
+	email, password := "u-"+randomHex(t, 6)+"@e2e.test", randomHex(t, 16)
+	body := func(kv ...string) map[string]string {
+		m := map[string]string{"client_id": app.ClientID, "client_secret": app.ClientSecret}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	var user struct{ ID string }
+	c.want(ctx, "MFA setup: register on A", A, "POST", "/api/v1/auth/register", "",
+		body("email", email, "password", password), http.StatusCreated, &user)
+	var first tokenPair
+	c.want(ctx, "MFA setup: sign in on A", A, "POST", "/api/v1/auth/login", "",
+		body("email", email, "password", password), http.StatusOK, &first)
+
+	// Three codes are accepted at any time: the previous, current and next
+	// steps'. Using them in that order needs no waiting for a new step, but
+	// there must be time left before the previous one stops working.
+	if left := 30 - time.Now().Unix()%30; left < 12 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("MFA setup: timed out")
+		case <-time.After(time.Duration(left) * time.Second):
+		}
+	}
+	var setup struct{ Secret string }
+	c.want(ctx, "MFA step 1: start setup on A", A, "POST", "/api/v1/users/me/mfa/totp", first.Access,
+		map[string]string{"password": password}, http.StatusOK, &setup)
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret)
+	if err != nil || len(secret) != 20 {
+		t.Fatal("MFA step 1: A returned no usable secret")
+	}
+	step := time.Now().Unix() / 30
+	var codes struct {
+		Recovery []string `json:"recovery_codes"`
+	}
+	c.want(ctx, "MFA step 1: confirm setup on B", B, "POST", "/api/v1/users/me/mfa/totp/confirm", first.Access,
+		map[string]string{"mfa_code": totpCode(secret, step-1)}, http.StatusOK, &codes)
+	if len(codes.Recovery) != 10 {
+		t.Fatalf("MFA step 1: B returned %d recovery codes, want 10", len(codes.Recovery))
+	}
+
+	challenge := func(name string, on instance) string {
+		t.Helper()
+		status, raw, ok := c.send(ctx, on, "POST", "/api/v1/auth/login", "", body("email", email, "password", password))
+		var out struct {
+			Data  json.RawMessage
+			Error struct {
+				Code    string
+				Details struct {
+					Token string `json:"mfa_token"`
+				}
+			}
+		}
+		if !ok || json.Unmarshal(raw, &out) != nil {
+			t.Fatalf("%s: %s sent no readable response", name, on.name)
+		}
+		if status != http.StatusUnauthorized || out.Error.Code != "mfa_required" || out.Error.Details.Token == "" || out.Data != nil {
+			t.Fatalf("%s: %s returned %d, want 401 with only an mfa_token", name, on.name, status)
+		}
+		return out.Error.Details.Token
+	}
+	// race sends one request for each code, all at once, to A and B in turn. It
+	// returns how many requests got each status.
+	race := func(token string, codes ...string) map[int]int {
+		got, start := map[int]int{}, make(chan struct{})
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for i, code := range codes {
+			wg.Go(func() {
+				<-start
+				status, _ := c.call(ctx, []instance{A, B}[i%2], "POST", "/api/v1/auth/login/mfa", "",
+					body("mfa_token", token, "mfa_code", code), nil)
+				mu.Lock()
+				got[status]++
+				mu.Unlock()
+			})
+		}
+		close(start)
+		wg.Wait()
+		return got
+	}
+	once := func(name, code string, on instance) {
+		t.Helper()
+		if got := race(challenge(name, on), code, code); got[http.StatusOK] != 1 || got[http.StatusUnauthorized] != 1 {
+			t.Fatalf("%s: one code sent to both servers returned %v, want one 200 and one 401", name, got)
+		}
+	}
+
+	// Step 2: a code sent to both servers at once works on only one. Each
+	// success clears the count of wrong codes, so these never lock the user.
+	once("MFA step 2: app code", totpCode(secret, step), A)
+	once("MFA step 2: next app code", totpCode(secret, step+1), B)
+	for i, code := range codes.Recovery[:6] {
+		once(fmt.Sprintf("MFA step 2: recovery code %d", i+1), code, []instance{A, B}[i%2])
+	}
+
+	// Step 3: the servers count wrong codes together, even if they all arrive
+	// at once. A success has just cleared the count, apart from at most one
+	// failure from the last race. This success clears that too.
+	good := codes.Recovery[6:]
+	token := challenge("MFA step 3", A)
+	c.want(ctx, "MFA step 3: clear the count", B, "POST", "/api/v1/auth/login/mfa", "",
+		body("mfa_token", token, "mfa_code", good[0]), http.StatusOK, nil)
+	wrong := make([]string, 20)
+	for i := range wrong {
+		wrong[i] = "AAAA-AAAA-AAAA-AAAA" // well formed, but not one of the codes
+	}
+	if got := race(token, wrong...); got[http.StatusUnauthorized] != 5 || got[http.StatusLocked] != 15 {
+		t.Fatalf("MFA step 3: 20 wrong codes returned %v, want five 401 and fifteen 423", got)
+	}
+	for _, on := range []instance{A, B} {
+		c.want(ctx, "MFA step 3: a right code while locked", on, "POST", "/api/v1/auth/login/mfa", "",
+			body("mfa_token", token, "mfa_code", good[1]), http.StatusLocked, nil)
+	}
+	userPath := "/api/v1/tenants/" + tn.ID + "/users/" + user.ID
+	c.want(ctx, "MFA step 3: unlock on A", A, "POST", userPath+"/unlock", adminKey, nil, http.StatusOK, nil)
+	c.want(ctx, "MFA step 3: the same code after the unlock", B, "POST", "/api/v1/auth/login/mfa", "",
+		body("mfa_token", token, "mfa_code", good[1]), http.StatusOK, nil)
+
+	// Step 4: a reset on one server applies on the other at once.
+	c.want(ctx, "MFA step 4: reset on A", A, "DELETE", userPath+"/mfa", adminKey, nil, http.StatusNoContent, nil)
+	c.want(ctx, "MFA step 4: an mfa_token from before the reset", B, "POST", "/api/v1/auth/login/mfa", "",
+		body("mfa_token", token, "mfa_code", good[2]), http.StatusUnauthorized, nil)
+	c.want(ctx, "MFA step 4: sign in with the password on B", B, "POST", "/api/v1/auth/login", "",
+		body("email", email, "password", password), http.StatusOK, nil)
+}

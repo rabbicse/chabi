@@ -90,8 +90,11 @@ differs. A well-behaved client does not notice any of these.
 | Everything in memory, lost on restart | Users and verifiers are stored in the database | — |
 | `redirect_uri` built by string concatenation | Built with URL encoding | `state` values with `&` or `=` survive. |
 
-Two limits of compatibility mode itself:
+Three limits of compatibility mode itself:
 
+- **Users with MFA cannot use it**, because it has no second step. Their sign-in fails
+  as if the password were wrong, and the audit event has the reason `mfa_required`. They
+  can use [Chabi's own sign-in](authentication.md#multi-factor-authentication).
 - **Challenges and login tokens are kept in process memory** (two-minute lifetime), as
   in the tutorial. With several Chabi instances, a login's three requests must reach
   the same instance; use sticky routing for these paths or run one instance during

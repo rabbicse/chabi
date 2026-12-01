@@ -21,11 +21,12 @@ var (
 // Authorize issues an authorization code in one call: the authorization
 // request and the user's credentials go in, the code comes back.
 func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*chabipb.AuthorizeResponse, error) {
-	res, err := a.svc.AuthorizeWithPassword(ctx, service.AuthorizeRequest{
+	res, err := a.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
-	}, req.GetEmail(), req.GetPassword(), header(ctx, "origin"), meta(ctx))
+	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
+		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}, header(ctx, "origin"), meta(ctx))
 	if err != nil {
 		return nil, err
 	}

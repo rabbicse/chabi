@@ -94,6 +94,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"NoOpUpdates":          testNoOpUpdates,
 		"ExactTextMatching":    testExactText,
 		"RecreatedNames":       testRecreatedNames,
+		"MFA":                  testMFA,
+		"MFARace":              testMFARace,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -735,5 +737,135 @@ func testExactText(t *testing.T, f fixture) {
 	}
 	for i, name := range []string{"orders:read", "Orders:read"} {
 		must(t, f.st.CreatePermission(ctx, &domain.Permission{ID: fmt.Sprintf("p%d", i), TenantID: tn.ID, Name: name, CreatedAt: ts(0)}))
+	}
+}
+
+func (f fixture) mfa(u *domain.User) *domain.MFA {
+	f.t.Helper()
+	m := &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: u.TenantID, TOTPSecret: "sealed", CreatedAt: ts(0)}
+	must(f.t, f.st.CreateMFA(ctx, m))
+	got, err := f.st.GetMFA(ctx, u.TenantID, u.ID)
+	must(f.t, err)
+	return got
+}
+
+func testMFA(t *testing.T, f fixture) {
+	tn, other := f.tenant("acme"), f.tenant("globex")
+	u := f.user(tn.ID, "a@x.test")
+	_, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	wantErr(t, err, domain.ErrNotFound)
+
+	// A record needs a user in the same tenant, and each user has only one.
+	wantErr(t, f.st.CreateMFA(ctx, &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: other.ID, CreatedAt: ts(0)}), domain.ErrNotFound)
+	wantErr(t, f.st.CreateMFA(ctx, &domain.MFA{ID: security.NewID(), UserID: security.NewID(), TenantID: tn.ID, CreatedAt: ts(0)}), domain.ErrNotFound)
+	m := f.mfa(u)
+	if m.UserID != u.ID || m.TenantID != tn.ID || m.TOTPSecret != "sealed" || m.ConfirmedAt != nil || m.LastStep != 0 ||
+		len(m.RecoveryHashes) != 0 || !m.CreatedAt.Equal(ts(0)) {
+		t.Fatalf("unexpected record: %+v", m)
+	}
+	wantErr(t, f.st.CreateMFA(ctx, &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: tn.ID, CreatedAt: ts(0)}), domain.ErrConflict)
+	_, err = f.st.GetMFA(ctx, other.ID, u.ID)
+	wantErr(t, err, domain.ErrNotFound)
+
+	// An update saves every field that can change, and replaces the version.
+	stale := *m
+	at := ts(time.Minute)
+	until := ts(2 * time.Minute)
+	m.ConfirmedAt, m.LastStep, m.RecoveryHashes = &at, 1<<40, []string{"h1", "h2"}
+	m.Failures, m.LockedUntil = 7, &until
+	must(t, f.st.UpdateMFA(ctx, m))
+	got, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	if got.ConfirmedAt == nil || !got.ConfirmedAt.Equal(at) || got.LastStep != 1<<40 || got.TOTPSecret != "sealed" ||
+		fmt.Sprint(got.RecoveryHashes) != "[h1 h2]" || got.Version == stale.Version ||
+		got.Failures != 7 || got.LockedUntil == nil || !got.LockedUntil.Equal(until) {
+		t.Fatalf("unexpected record: %+v", got)
+	}
+	got.Failures, got.LockedUntil = 0, nil
+	must(t, f.st.UpdateMFA(ctx, got))
+	got, err = f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	if got.Failures != 0 || got.LockedUntil != nil {
+		t.Fatalf("the failures were not cleared: %+v", got)
+	}
+
+	// Neither an old copy nor another tenant can change or delete the record.
+	foreign := *got
+	foreign.TenantID = other.ID
+	for name, bad := range map[string]domain.MFA{"old copy": stale, "other tenant": foreign} {
+		if err := f.st.UpdateMFA(ctx, &bad); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("%s: update got %v, want ErrConflict", name, err)
+		}
+		if err := f.st.DeleteMFA(ctx, &bad); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("%s: delete got %v, want ErrConflict", name, err)
+		}
+	}
+
+	// Changes to the user leave the MFA record alone.
+	u.Name, u.UpdatedAt = "New name", ts(time.Hour)
+	must(t, f.st.UpdateUser(ctx, u))
+	must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
+	same, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	if same.Version != got.Version || same.ID != got.ID || len(same.RecoveryHashes) != 2 {
+		t.Fatalf("a change to the user changed the MFA record: %+v", same)
+	}
+
+	// A copy from before the record was replaced cannot change the new one,
+	// even if both have the same version.
+	must(t, f.st.DeleteMFA(ctx, got))
+	_, err = f.st.GetMFA(ctx, tn.ID, u.ID)
+	wantErr(t, err, domain.ErrNotFound)
+	wantErr(t, f.st.UpdateMFA(ctx, got), domain.ErrConflict)
+	fresh := f.mfa(u)
+	old := stale
+	old.Version = fresh.Version
+	wantErr(t, f.st.UpdateMFA(ctx, &old), domain.ErrConflict)
+	wantErr(t, f.st.DeleteMFA(ctx, &old), domain.ErrConflict)
+
+	// Deleting the user deletes the record.
+	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
+	_, err = f.st.GetMFA(ctx, tn.ID, u.ID)
+	wantErr(t, err, domain.ErrNotFound)
+	wantErr(t, f.st.UpdateMFA(ctx, fresh), domain.ErrConflict)
+}
+
+// Codes are single use because only one of several writers that read the same
+// version can save its change.
+func testMFARace(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u := f.user(tn.ID, "a@x.test")
+	m := f.mfa(u)
+	const writers = 20
+	errs := make([]error, writers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c := *m
+			c.LastStep = int64(i + 1)
+			<-start
+			errs[i] = f.st.UpdateMFA(ctx, &c)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	winner := int64(0)
+	for i, err := range errs {
+		switch {
+		case err == nil && winner == 0:
+			winner = int64(i + 1)
+		case err == nil:
+			t.Fatal("two writers with the same version both succeeded")
+		default:
+			wantErr(t, err, domain.ErrConflict)
+		}
+	}
+	got, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	if winner == 0 || got.LastStep != winner {
+		t.Fatalf("saved step %d, but writer %d won", got.LastStep, winner)
 	}
 }

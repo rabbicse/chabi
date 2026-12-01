@@ -57,6 +57,7 @@ func TestValidation(t *testing.T) {
 	cases := map[string]map[string]string{
 		"CHABI_ADMIN_KEY":           {"CHABI_ADMIN_KEY": "short"},
 		"CHABI_KEYS_ENCRYPTION_KEY": {"CHABI_KEYS_ENCRYPTION_KEY": "short"},
+		"CHABI_MFA_KEY":             {"CHABI_MFA_KEY": "short"},
 		"CHABI_ISSUER":              {"CHABI_ISSUER": "id.example.com"},
 		"CHABI_DB_DRIVER":           {"CHABI_DB_DRIVER": "oracle"},
 		"CHABI_DB_DSN":              {"CHABI_DB_DRIVER": "postgres"},
@@ -75,6 +76,13 @@ func TestValidation(t *testing.T) {
 		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: got error %v, want one mentioning %s", vars, err, want)
 		}
+	}
+	// 32 characters is the shortest MFA key.
+	if _, err := load(env(map[string]string{"CHABI_MFA_KEY": strings.Repeat("k", 31)})); err == nil || !strings.Contains(err.Error(), "CHABI_MFA_KEY") {
+		t.Errorf("a 31-character MFA key: got error %v", err)
+	}
+	if c, err := load(env(map[string]string{"CHABI_MFA_KEY": strings.Repeat("k", 32)})); err != nil || c.MFAKey != strings.Repeat("k", 32) {
+		t.Errorf("a 32-character MFA key: got error %v", err)
 	}
 	for _, driver := range []string{"postgres", "mysql"} {
 		if _, err := load(env(map[string]string{"CHABI_DB_DRIVER": driver})); err == nil || !strings.Contains(err.Error(), "CHABI_DB_DRIVER="+driver) {

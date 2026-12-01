@@ -24,6 +24,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/config"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -42,6 +43,7 @@ type setup struct {
 	adminKey string
 	limiter  *ratelimit.Limiter
 	cfg      config.Config
+	service  func(*service.Options)
 }
 
 type harness struct {
@@ -68,7 +70,7 @@ func deps(t *testing.T, mod func(*setup)) (server.Deps, *testutil.Env, *logBuffe
 	if mod != nil {
 		mod(&s)
 	}
-	env := testutil.NewEnv(t, s.store, nil)
+	env := testutil.NewEnv(t, s.store, s.service)
 	logs := &logBuffer{}
 	return server.Deps{
 		Service: env.Svc, Gate: access.New(env.Svc, s.adminKey, s.limiter), Config: &s.cfg,

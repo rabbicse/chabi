@@ -316,9 +316,12 @@ func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) e
 	return nil
 }
 
-// UnlockUser clears a brute-force lockout.
+// UnlockUser clears the lockouts for wrong passwords and wrong MFA codes.
 func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*domain.User, error) {
 	if err := s.store.ClearLoginFailures(ctx, tenantID, id, nil); err != nil {
+		return nil, err
+	}
+	if err := s.unlockMFA(ctx, tenantID, id); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "user.unlocked", m, id, nil)

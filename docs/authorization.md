@@ -159,7 +159,8 @@ Deleting an application deletes its sessions.
 | Create a user directly | `POST $T/users` |
 | Find users | `GET $T/users?email=ada&status=active` |
 | Disable a user (revokes their sessions) | `PATCH $T/users/{id}` `{"status": "disabled"}` |
-| Clear a lockout | `POST $T/users/{id}/unlock` |
+| Clear a lockout, for wrong passwords and wrong MFA codes | `POST $T/users/{id}/unlock` |
+| Turn off a user's MFA, after [checking who is asking](authentication.md#if-a-user-loses-their-codes) | `DELETE $T/users/{id}/mfa` |
 | See where a user is signed in | `GET $T/sessions?user_id=…&active=true` |
 | Sign a device out | `DELETE $T/sessions/{id}` |
 | Review security events | `GET $T/audit-events?type=user.login.failed` |
@@ -167,6 +168,6 @@ Deleting an application deletes its sessions.
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
 `token.reuse_detected`, `user.password.changed`, `user.password.reset`,
-`user.email.verified`, `session.revoked`, and `application.*`, `role.*`,
+`user.email.verified`, `user.mfa.*`, `session.revoked`, and `application.*`, `role.*`,
 `permission.*`, `user.role.*`, `tenant.*` for administrative changes. Each records the
 actor, target, IP address, user agent and request ID.

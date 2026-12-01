@@ -140,7 +140,9 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		a.respondError(w, r, domain.E(domain.KindNotFound, "route_not_found", "no such endpoint"))
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || strings.HasPrefix(r.URL.Path, "/api/v1/oauth/") || a.legacyPath(r.URL.Path) {
+	// The MFA routes below users/me/mfa/ take a password or a code too.
+	if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || strings.HasPrefix(r.URL.Path, "/api/v1/oauth/") ||
+		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/mfa/") || a.legacyPath(r.URL.Path) {
 		if err := a.gate.Throttle(clientIP(r)); err != nil {
 			a.respondError(w, r, err)
 			return

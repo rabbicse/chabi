@@ -48,6 +48,7 @@ func TestInstancesShareState(t *testing.T) {
 	a := startProcess(t, env) // A migrates the schema and creates the keys first
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // postgresEnv returns the settings of servers that share a new schema.
@@ -91,6 +92,7 @@ func postgresEnv(t *testing.T) map[string]string {
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
+		"CHABI_MFA_KEY":   randomHex(t, 24),
 	}
 }
 
@@ -101,6 +103,7 @@ func TestInstancesShareStateMySQL(t *testing.T) {
 	a := startProcess(t, env) // A migrates the database and creates the keys first
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // mysqlEnv returns the settings of servers that share a new database.
@@ -139,6 +142,7 @@ func mysqlEnv(t *testing.T) map[string]string {
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
+		"CHABI_MFA_KEY":   randomHex(t, 24),
 	}
 }
 
@@ -150,6 +154,7 @@ func TestInstancesShareStateMongoDB(t *testing.T) {
 	env["CHABI_AUTO_MIGRATE"] = "false"
 	b := startProcess(t, env) // B checks that the indexes exist
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // mongoEnv returns the settings of servers that share a new database.
@@ -181,6 +186,7 @@ func mongoEnv(t *testing.T) map[string]string {
 		"CHABI_KEYS_DIR":  t.TempDir(),
 		"CHABI_ISSUER":    sharedIssuer,
 		"CHABI_ADMIN_KEY": randomHex(t, 24),
+		"CHABI_MFA_KEY":   randomHex(t, 24),
 	}
 }
 
@@ -389,17 +395,29 @@ type apiClient struct {
 // call sends one request and returns its status. It decodes the "data" of a
 // 200 or 201 response into out. ok is false when no response arrived.
 func (c *apiClient) call(ctx context.Context, on instance, method, path, bearer string, body, out any) (status int, ok bool) {
+	status, raw, ok := c.send(ctx, on, method, path, bearer, body)
+	if ok && out != nil && (status == http.StatusOK || status == http.StatusCreated) {
+		ok = json.Unmarshal(raw, &struct {
+			Data any `json:"data"`
+		}{Data: out}) == nil
+	}
+	return status, ok
+}
+
+// send sends one request and returns its status and body. ok is false when no
+// complete response arrived.
+func (c *apiClient) send(ctx context.Context, on instance, method, path, bearer string, body any) (status int, raw []byte, ok bool) {
 	var rd io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return 0, false
+			return 0, nil, false
 		}
 		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, on.p.HTTPURL+path, rd)
 	if err != nil {
-		return 0, false
+		return 0, nil, false
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -409,21 +427,11 @@ func (c *apiClient) call(ctx context.Context, on instance, method, path, bearer 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return 0, false
+		return 0, nil, false
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return res.StatusCode, false
-	}
-	if out != nil && (res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated) {
-		if json.Unmarshal(raw, &struct {
-			Data any `json:"data"`
-		}{Data: out}) != nil {
-			return res.StatusCode, false
-		}
-	}
-	return res.StatusCode, true
+	raw, err = io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	return res.StatusCode, raw, err == nil
 }
 
 // want calls and fails the test unless the status is the wanted one.

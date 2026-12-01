@@ -112,6 +112,18 @@ type Store interface {
 	CreateLegacyCredential(ctx context.Context, c *domain.LegacyCredential) error
 	GetLegacyCredential(ctx context.Context, tenantID, username string) (*domain.LegacyCredential, error)
 
+	// CreateMFA returns domain.ErrConflict if the user already has a record. It
+	// ignores m.Version.
+	CreateMFA(ctx context.Context, m *domain.MFA) error
+	GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error)
+	// UpdateMFA and DeleteMFA act only on the exact record that was read: its
+	// user, tenant, ID and Version must all match. Otherwise they return
+	// domain.ErrConflict and the caller must read it again. UpdateMFA changes
+	// the stored version but not m, and saves LastStep, RecoveryHashes,
+	// Failures, LockedUntil and ConfirmedAt. The other fields never change.
+	UpdateMFA(ctx context.Context, m *domain.MFA) error
+	DeleteMFA(ctx context.Context, m *domain.MFA) error
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
