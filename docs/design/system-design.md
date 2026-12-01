@@ -287,7 +287,7 @@ flowchart TB
 | **A**: device to proxy | Eavesdropping, password guessing, stolen codes or tokens | **You:** TLS, and keeping web tokens in the backend. **Chabi:** rate limits, account locks, PKCE and refresh token rotation |
 | **B**: proxy to your systems | Fake client IP addresses, reaching Chabi directly | **You:** make the proxy overwrite `X-Forwarded-For`, keep Chabi's ports private, and block public access to `/metrics` |
 | **C**: backend to Chabi | A leaked client secret | **You:** keep the secret safe, use TLS or a private connection, and rotate the secret if it leaks. **Chabi:** stores only its hash |
-| **D**: Chabi to the database | Leaked data, SQL injection | **Chabi:** parameterised queries, tenant checks and hashes. **You:** TLS, a limited database user, and encrypted backups |
+| **D**: Chabi to the database | Leaked data, SQL or MongoDB injection | **Chabi:** user input is never run as part of a query, plus tenant checks and hashes. **You:** TLS, a limited database user, and encrypted backups |
 | **E**: clients to your API | Tokens for another app, or not enough permission | **You:** use TLS, and make all the [token checks](#4-calling-an-api) |
 | **F**: your API to Chabi | **Fake public keys**, which would let an attacker forge tokens | **You:** fetch the keys over HTTPS, or a private connection you trust |
 
@@ -358,7 +358,7 @@ refreshes and other work use the same CPU, and the database may be the limit ins
 Registering an address hashes its password once; changing a password needs two hashes.
 No load test results have been published, so test your own setup.
 
-**Adding instances** needs PostgreSQL or MySQL, and every instance must have the same:
+**Adding instances** needs PostgreSQL, MySQL or MongoDB, and every instance must have the same:
 
 - database and signing keys
 - `CHABI_ISSUER`, `CHABI_ADMIN_KEY` and, if set, `CHABI_KEYS_ENCRYPTION_KEY`
@@ -377,9 +377,10 @@ on each instance:
 - **Legacy sign-in:** its challenge and login tokens are kept in memory. Each must
   return to the instance that created it, so use one instance or sticky sessions.
 
-Set connection limits so that all instances together stay within what PostgreSQL or
+Set connection limits so that all instances together stay within what your database or
 PgBouncer allows. Each instance opens up to `CHABI_DB_MAX_OPEN_CONNS` connections
-(20 by default).
+(20 by default). With MongoDB, this is the limit for each member, and each instance also
+opens a few connections to monitor each member.
 
 ## 9. Before you go live
 

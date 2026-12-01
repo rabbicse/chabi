@@ -64,7 +64,7 @@ flowchart TB
 
     subgraph sys["Chabi"]
         server["Chabi server<br/>[Container: one static Go binary]<br/>:8080 REST, GraphQL, JWKS, health, metrics<br/>:9090 gRPC (optional)"]:::focus
-        db[("Database<br/>[Container: PostgreSQL,<br/>MySQL or SQLite]<br/>Everything except signing keys")]:::part
+        db[("Database<br/>[Container: PostgreSQL,<br/>MySQL, MongoDB<br/>or SQLite]<br/>Everything except signing keys")]:::part
         keys[("Signing keys<br/>[Container: directory of PEM files]<br/>RSA private keys,<br/>optionally encrypted")]:::part
         redis[("Redis<br/>[Container, optional]<br/>Encrypted copies and<br/>shared rate limits")]:::part
     end
@@ -75,7 +75,7 @@ flowchart TB
     api -. "HTTPS: JWKS, introspection" .-> proxy
     admin -- "HTTPS, or gRPC over TLS" --> proxy
     proxy -- "HTTP to :8080,<br/>plaintext HTTP/2 to :9090" --> server
-    server -- "SQL, directly<br/>or through PgBouncer" --> db
+    server -- "SQL (also through<br/>PgBouncer), or the<br/>MongoDB protocol" --> db
     server -- "reads at startup,<br/>creates the first key" --> keys
     server -. "RESP, over TLS<br/>with rediss://" .-> redis
     server -. "SMTP" .-> smtp
@@ -90,7 +90,7 @@ flowchart TB
 | Container | Technology | Holds | If it is lost |
 |---|---|---|---|
 | Chabi server | One static Go binary, built without cgo | Short-lived state only ([list](lld.md#9-state-and-concurrency)) | Start another one |
-| Database | PostgreSQL or MySQL, or SQLite in the server's process. An in-memory store exists for development | Tenants, users, hashes, sessions, roles, audit events | Restore a backup. This is the source of truth |
+| Database | PostgreSQL, MySQL or MongoDB, or SQLite in the server's process. An in-memory store exists for development | Tenants, users, hashes, sessions, roles, audit events | Restore a backup. This is the source of truth |
 | Redis (optional) | One server, or a managed service with one address | Encrypted copies of applications and tenants, and shared rate limits. Never the only copy of important data | Chabi [works without it](../deployment.md#if-redis-fails) |
 | Signing keys | RSA private keys, one PEM file each | The power to create tokens | Issued access tokens stop verifying. Sessions survive, so clients can refresh |
 
@@ -122,6 +122,7 @@ flowchart TB
         mail["Mailer<br/>[internal/mailer]<br/>SMTP, or the log"]:::part
         store["Store interface<br/>[internal/store]<br/>52 methods"]:::part
         sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL, MySQL, SQLite<br/>and migrations"]:::part
+        mongo["MongoDB store<br/>[store/mongodb]<br/>Own Go module"]:::part
         mem["Memory store<br/>[store/memory]<br/>Development and tests"]:::part
     end
 
@@ -147,8 +148,10 @@ flowchart TB
     sec --> files
     sec --> jwt
     store --> sql
+    store --> mongo
     store --> mem
     sql --> db
+    mongo --> db
     mail --> smtp
 
     style proc fill:none,stroke:#007AFF,stroke-width:2px,stroke-dasharray:5 5
@@ -181,9 +184,12 @@ flowchart TB
     cmd --> gql["transport/graphql"]:::ext
     cmd --> grpc["transport/grpc"]:::ext
     cmd --> redis["cache/redis"]:::ext
+    cmd --> mongodb["store/mongodb"]:::ext
     gql --> server
     grpc --> server
     redis --> server
+    mongodb --> server
+    mongodb --> store
     redis --> cache["internal/cache"]:::part
     server --> cached["store/cached"]:::part
     cached --> cache
@@ -211,7 +217,7 @@ flowchart TB
 
 Light boxes and the service are in the core module, which uses only the Go standard
 library. Grey boxes are in separate modules that may use third-party packages. The core
-never imports them: `cmd/chabi` passes GraphQL, gRPC and Redis to the server as
+never imports them: `cmd/chabi` passes GraphQL, gRPC, MongoDB and Redis to the server as
 `server.Extension` values.
 
 ## Level 4: code

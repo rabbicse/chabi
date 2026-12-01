@@ -15,7 +15,7 @@ How the code is organised, and why. For diagrams and a fuller explanation, see t
 
 1. **The core depends on nothing but the Go standard library.** Every third-party
    package is confined to a separate Go module that the core never imports.
-2. **Identity logic does not know about HTTP or SQL.** It can be tested in memory and
+2. **Identity logic does not know about HTTP or databases.** It can be tested in memory and
    is served by three transports — REST, GraphQL and gRPC — that share it.
 3. **API only.** Chabi serves no pages, sets no cookies and never redirects a
    browser. Every user interface belongs to the application; Chabi is the API behind it.
@@ -56,7 +56,8 @@ chabi/
 │   │   ├── graphql/              GraphQL delivery — own module; schema.graphql is the contract
 │   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, chabipb/ the generated code
 │   ├── cache/redis/              Redis cache and shared rate limits — own module
-│   ├── cmd/chabi/                server binary — own module, links the database drivers, Redis and both transports
+│   ├── store/mongodb/            MongoDB adapter — own module
+│   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
@@ -78,17 +79,18 @@ needs third-party code lives in a module of its own:
 | `…/chabi/src/transport/graphql` | a GraphQL execution library | The GraphQL API. A binary that does not want it does not link it. |
 | `…/chabi/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `chabipb` package is also what Go clients import. |
 | `…/chabi/src/cache/redis` | `go-redis` | Cached lookups and shared rate limits. A binary that does not want them does not link it. |
-| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, Redis | `sqlstore` speaks `database/sql`; this module registers drivers and hands the transports and Redis to the server. |
+| `…/chabi/src/store/mongodb` | the official MongoDB driver | The MongoDB store. MongoDB does not work through `database/sql`, so it has a store of its own. A binary that does not want it does not link it. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB and Redis to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
 in, so the server is built from a checkout (or installed from a release binary or
 container image) rather than with `go install …@version`.
 
-The two drivers were chosen for being the maintained, widely used options that need no
+The drivers were chosen for being the maintained, widely used options that need no
 cgo, which is what lets the binary stay static. Their standard-library alternative
-would be to implement the PostgreSQL wire protocol and a storage engine by hand, which
-is far more risk than a pinned, widely reviewed driver.
+would be to implement each database's wire protocol and a storage engine by hand, which
+is far more risk than pinned, widely reviewed drivers.
 
 ## Request path
 
@@ -101,7 +103,7 @@ flowchart TD
     S --> ST[store.Store]
     S --> K[security.KeyRing<br/>sign / verify]
     S --> ML[mailer]
-    ST --> DB[(SQLite / PostgreSQL / MySQL / memory)]
+    ST --> DB[(SQLite / PostgreSQL / MySQL / MongoDB / memory)]
     S -->|domain.Error| H
     H --> E[envelope: data or error, plus meta.request_id]
 ```
@@ -183,7 +185,7 @@ A tenant is a hard boundary. Isolation is enforced in three places, and each is 
 on its own:
 
 1. **Storage.** Every read and write of tenant-owned data takes the tenant ID, and the
-   SQL carries `WHERE tenant_id = ?`. An ID from another tenant is simply not found.
+   SQL carries `WHERE tenant_id = ?`, and the MongoDB filters match `tenant_id` too. An ID from another tenant is simply not found.
    Cross-tenant references are refused — for example a role cannot be assigned to a
    user of another tenant, because the assignment checks that both rows belong to the
    tenant in one query.
@@ -206,12 +208,13 @@ issuer.
 There is a single `store.Store` interface, with these properties:
 
 - **Atomic operations are methods, not transactions handed to callers.**
-  `ConsumeRefreshToken` is one conditional `UPDATE`; `IncrementFailedLogins` is one
-  atomic `UPDATE` that also returns the new count. Callers cannot get the locking wrong because they never see it.
+  `ConsumeRefreshToken` uses one conditional update, and `IncrementFailedLogins` one
+  atomic update that also returns the new count. Callers cannot get the locking wrong because they never see it.
 - **No driver types leak.** `sqlstore` maps driver errors to `domain.ErrNotFound` /
-  `ErrConflict` by SQLSTATE, error number or message, without importing a driver.
+  `ErrConflict` by SQLSTATE, error number or message, without importing a driver. The
+  MongoDB store returns the same errors.
 - **One conformance suite** (`storetest`) runs against the memory store, SQLite, MySQL,
-  PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. It also runs
+  MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. It also runs
   with the cache in both modes. A new backend must pass it.
 
 **Cached reads are kept apart.** `cached.Store` can add a cache to any store, but its own

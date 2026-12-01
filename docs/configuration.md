@@ -23,19 +23,20 @@ name is not set, and Chabi logs a warning listing them. See
 
 | Variable | Default | Description |
 |---|---|---|
-| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, `mysql` or `memory`. |
-| `CHABI_DB_DSN` | `file:./data/chabi.db` | Required for `postgres`, e.g. `postgres://user:pass@host:5432/chabi?sslmode=verify-full`, and for `mysql`, e.g. `user:pass@tcp(host:3306)/chabi?tls=true`. |
-| `CHABI_DB_MAX_OPEN_CONNS` | `20` | |
-| `CHABI_DB_MAX_IDLE_CONNS` | `5` | |
-| `CHABI_DB_CONN_MAX_LIFETIME` | `30m` | |
+| `CHABI_DB_DRIVER` | `sqlite` | `sqlite`, `postgres`, `mysql`, `mongodb` or `memory`. |
+| `CHABI_DB_DSN` | `file:./data/chabi.db` | Required for `postgres`, e.g. `postgres://user:pass@host:5432/chabi?sslmode=verify-full`; for `mysql`, e.g. `user:pass@tcp(host:3306)/chabi?tls=true`; and for `mongodb`, e.g. `mongodb://user:pass@host1,host2,host3/chabi?replicaSet=rs0&tls=true`. For `mongodb`, it must start with `mongodb://` or `mongodb+srv://` and include the database name. |
+| `CHABI_DB_MAX_OPEN_CONNS` | `20` | With MongoDB, the limit for each member of the replica set. The driver also opens a few connections to monitor each member. |
+| `CHABI_DB_MAX_IDLE_CONNS` | `5` | Not used with MongoDB. |
+| `CHABI_DB_CONN_MAX_LIFETIME` | `30m` | Not used with MongoDB. |
 | `CHABI_DB_PGBOUNCER` | `false` | Set `true` when the DSN points at PgBouncer or another pooler in transaction mode. Disables named prepared statements. |
-| `CHABI_AUTO_MIGRATE` | `true` | Apply pending migrations at startup. With `false`, run `chabi migrate` before starting a new version. |
+| `CHABI_AUTO_MIGRATE` | `true` | Apply pending migrations at startup. With `false`, run `chabi migrate` before starting a new version. For MongoDB, this creates missing indexes. With `false`, Chabi does not start if one is missing or different. |
 
 For SQLite, Chabi adds the pragmas it relies on (foreign keys, WAL, a busy timeout)
 unless the DSN already sets `_pragma`. For MySQL, it always sets `clientFoundRows=true`,
 `interpolateParams=false`, `multiStatements=false` and `sql_mode='TRADITIONAL'`, even if
-the DSN has other values. `memory` keeps everything in process memory and
-is for experiments and tests only.
+the DSN has other values. For MongoDB, it always uses the
+[settings that protect data](deployment.md#mongodb), whatever the DSN says. `memory` keeps
+everything in process memory and is for experiments and tests only.
 
 ## Redis
 

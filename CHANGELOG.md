@@ -10,6 +10,15 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
+  share, with or without Redis. It needs a replica set; standalone servers and sharded
+  clusters are refused. It passes the same storage tests as the other databases, and is
+  tested on 8.0 without TLS. Writes must reach most members, reads use the primary, and
+  the DSN cannot weaken either. If the primary changes, most requests wait for the new one
+  instead of failing. **Some changes are not saved all at once:** ending all of a user's
+  sessions, or deleting a user or an application, can stop partway and must be repeated
+  to finish. See `docs/deployment.md` and `deploy/docker-compose.mongodb.yml`. The driver
+  is in its own module, so the core still has no dependencies.
 - **Redis (optional)**, with any database. `CHABI_REDIS_URL` and `CHABI_REDIS_SECRET`
   turn on two features:
   - **Cached lookups** of the calling application and its tenant, in `cache-aside` or

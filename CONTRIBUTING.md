@@ -9,7 +9,7 @@ described in [SECURITY.md](SECURITY.md).
 ## Getting set up
 
 You need Go 1.26 or newer (the core module itself needs only 1.24) and, optionally,
-Docker for the PostgreSQL and MySQL tests and Node.js for the OpenAPI lint.
+Docker for the PostgreSQL, MySQL, MongoDB and Redis tests and Node.js for the OpenAPI lint.
 
 ```sh
 git clone https://github.com/rabbicse/chabi && cd chabi
@@ -26,7 +26,7 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 | Command | Runs | Needs |
 |---|---|---|
 | `make test-unit` | Core packages and the Gin adapter | Go |
-| `make test-integration` | Memory store, Redis, `cmd/chabi`, and the two-server and Redis end-to-end tests, with services required | Go, PostgreSQL, PgBouncer, MySQL and Redis (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN`, `CHABI_TEST_REDIS_URL`) |
+| `make test-integration` | Memory store, Redis, MongoDB, `cmd/chabi`, and the two-server and Redis end-to-end tests, with services required | Go, PostgreSQL, PgBouncer, MySQL, MongoDB and Redis (`CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`, `CHABI_TEST_MYSQL_DSN`, `CHABI_TEST_MONGODB_DSN`, `CHABI_TEST_REDIS_URL`) |
 | `make test-functional` | REST, GraphQL and gRPC | Go |
 | `make test-e2e` | Smoke packages and tests against real server processes | Go |
 | `make test-browser` | Playwright tests of the full-stack example | Node.js, `npm ci` and `npx playwright install chromium` in `examples/fullstack/e2e`, the example running on `localhost:3000` |
@@ -34,7 +34,7 @@ The test levels each have a command (run in `src/`, or as `make -C src <target>`
 
 `make check` runs the format check, vet, the zero-dependency check and every test in every
 module with `-race`. It needs no Docker, browser or database, so tests that need PostgreSQL,
-PgBouncer, MySQL or Redis are skipped when their variables are unset. It does not run the fuzzers, the OpenAPI
+PgBouncer, MySQL, MongoDB or Redis are skipped when their variables are unset. It does not run the fuzzers, the OpenAPI
 lint, the vulnerability scan, the example checks, the browser tests or the container smoke
 test. CI runs those; the CI table in
 [docs/testing.md](docs/testing.md#what-ci-requires) lists them, and the same document
@@ -56,10 +56,12 @@ explains how to run each level yourself.
 - **Tests.** New behaviour is tested. A security rule comes with a test that fails
   when the rule is removed — try it.
 - **Storage changes** go through `src/internal/store/storetest` so every backend must pass
-  them, and come with a **new numbered migration**. Migrations that have shipped are
+  them. Schema changes come with a **new numbered migration**. Migrations that have shipped are
   never edited. Keep the SQL in `migrations/` portable between SQLite and
   PostgreSQL, and add the same change to `migrations_mysql/`, where every statement must be
-  safe to run again.
+  safe to run again. For MongoDB, add new fields to `docs.go` and new indexes to
+  `schema.go`, both in `src/store/mongodb`. Records saved before the change will not have
+  the new fields.
 - **API changes** are reflected in `src/api/openapi.yaml` (a test fails otherwise) and in
   `docs/`. Within `/api/v1`, changes are additive.
 - **Formatting and vet**: `gofmt`, `go vet`. Nothing else is required; please do not
@@ -95,7 +97,7 @@ comment. When adding an action, pin it the same way.
 Chabi follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
-The repository holds six Go modules under `src/`; releases tag the five published ones. Go
+The repository holds eight Go modules under `src/`; releases tag the seven published ones. Go
 finds a module in a subdirectory by a tag carrying that directory as a prefix, so each release tags every
 published module, plus a plain `vX.Y.Z` tag for the release itself:
 
@@ -104,11 +106,13 @@ published module, plus a plain `vX.Y.Z` tag for the release itself:
 | Release (binaries, image, notes) | `v0.3.0` |
 | Core (`github.com/rabbicse/chabi/src`) | `src/v0.3.0` |
 | Server binary | `src/cmd/chabi/v0.3.0` |
+| Redis | `src/cache/redis/v0.3.0` |
+| MongoDB store | `src/store/mongodb/v0.3.0` |
 | Gin adapter | `src/adapters/gin/v0.3.0` |
 | GraphQL transport | `src/transport/graphql/v0.3.0` |
 | gRPC transport | `src/transport/grpc/v0.3.0` |
 
-The sixth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
+The eighth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
 published or tagged, so it has no tag in the table and no `go get` path. Releases up to
 0.2.0 used the old layout, with the core module at the root and tags without the `src/`
 prefix.

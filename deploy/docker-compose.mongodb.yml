@@ -45,6 +45,10 @@ services:
         head -c 512 /dev/urandom | base64 -w0 > /tmp/keyfile
         chown mongodb:mongodb /tmp/keyfile
         exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/keyfile --bind_ip_all
+    # MongoDB stops if it runs out of file handles, and some Docker versions
+    # allow only 1,024. MongoDB recommends at least 64,000.
+    ulimits:
+      nofile: 64000
     volumes:
       - chabi-mongodb:/data/db
       - ./mongodb/create-user.js:/docker-entrypoint-initdb.d/create-user.js:ro

@@ -60,7 +60,7 @@ not been published. These are the qualities the design supports:
 |---|---|---|
 | Security | Secure defaults, checks shared by every API, only hashes of passwords and tokens stored | No independent audit. [Legacy mode](../legacy-tutorial-api.md) is weaker |
 | Speed | Services check tokens locally, without calling Chabi | Each sign-in hashes a password, which uses a lot of CPU on purpose |
-| Scaling | With PostgreSQL or MySQL, any instance can serve any request. Redis can share rate limits and cache some lookups | Some state is [kept per process](lld.md#9-state-and-concurrency) |
+| Scaling | With PostgreSQL, MySQL or MongoDB, any instance can serve any request. Redis can share rate limits and cache some lookups | Some state is [kept per process](lld.md#9-state-and-concurrency) |
 | Availability | Services can use cached keys while Chabi is down, and Chabi works without Redis if it fails | Sign-in needs Chabi and its database. See [failures](system-design.md#7-what-happens-when-something-fails) |
 | Portability | One static binary, or a small container image | SQLite supports one instance only |
 | Maintainability | Core with no dependencies, one storage test suite for every store | – |
@@ -70,7 +70,7 @@ not been published. These are the qualities the design supports:
 
 | Constraint | Effect on the design |
 |---|---|
-| The core module may use only the Go standard library. `make check-deps` enforces this | Database drivers, GraphQL and gRPC are in separate modules. Passwords use PBKDF2, because the standard library does not include Argon2 |
+| The core module may use only the Go standard library. `make check-deps` enforces this | Database drivers, Redis, GraphQL and gRPC are in separate modules. Passwords use PBKDF2, because the standard library does not include Argon2 |
 | No cgo | SQLite uses a pure-Go driver |
 | API only | Chabi serves no pages, sets no cookies and never redirects a browser |
 | The same tables on PostgreSQL, MySQL and SQLite | Times are stored as Unix milliseconds, and lists as JSON text |
@@ -85,7 +85,7 @@ ports and adapters.
 |---|---|---|---|
 | Delivery | `httpapi`, `transport/graphql`, `transport/grpc` | Reading and writing each protocol, logging, limiting request size | Make business decisions |
 | Access | `access`, `ratelimit` | Identifying callers, protecting tenant boundaries in the management API, limiting credential requests | Read a protocol, such as HTTP headers |
-| Service | `service` | Every use case and policy, writing audit events | Know about HTTP or SQL |
+| Service | `service` | Every use case and policy, writing audit events | Know about HTTP or databases |
 | Ports | `store`, `mailer` | The storage and email interfaces (`mailer` also contains the implementations) | – |
 | Storage adapters | `sqlstore`, `memory` | Storing data, atomic operations | Make policy decisions |
 | Security tools | `security`, `jwt` | Passwords, random tokens, signing keys and JWTs | Access the database |
@@ -220,6 +220,7 @@ backup. Changing the token algorithm needs its
 | D14 | Only applications and tenants are cached, and only to identify the calling application | These are read on almost every sign-in, and rarely change. Checks on users and sessions always use the database | Most of Chabi's reads still go to the database |
 | D15 | Cached copies are removed before each change, and each has its own expiry time | Finished changes apply straight away. If Redis fails, copies can be used only for a limited time | In rare cases, [an old copy can be used](../deployment.md#if-redis-fails) until it expires |
 | D16 | No write-behind caching | A confirmed change is always in the database | Each change waits for the database |
+| D17 | On MongoDB, only deletes use transactions | In tests, cancelled sign-ins that used transactions blocked the same user's next sign-ins | Ending all of a user's sessions can [stop partway](lld.md#mongodb). Repeating it finishes |
 
 ## 9. Known limits
 
@@ -230,7 +231,8 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | Without Redis, rate limits are separate on each instance | Use [Redis](../deployment.md#redis) or a limit at the proxy | No |
 | Redis Cluster and Sentinel are not supported | Use one server, or a managed service with one address | No |
 | Sessions, users and roles are never cached | Use local token checks. Scale the database | No |
-| Only PostgreSQL, MySQL and SQLite can store data permanently | Use PostgreSQL or MySQL for more than one instance | No |
+| Only PostgreSQL, MySQL, MongoDB and SQLite can store data permanently | Use any of them except SQLite for more than one instance | No |
+| MongoDB must be a replica set, and some changes to several records [can stop partway](../deployment.md#what-works-differently) | Repeat the change, or use an SQL database | No |
 | Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |

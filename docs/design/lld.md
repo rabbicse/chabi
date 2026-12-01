@@ -39,8 +39,10 @@ flowchart TB
     B & C & D & E & R & F & G & H -.->|"other errors"| Y
 ```
 
-The in-memory store skips opening a database and running migrations. An extension can
-provide HTTP routes (GraphQL), its own listener (gRPC) or a shared cache (Redis). If a
+The in-memory store skips opening a database and running migrations. With
+`CHABI_AUTO_MIGRATE=false`, MongoDB's indexes are checked instead, and Chabi does not
+start if any are missing or different. An extension can provide HTTP routes (GraphQL),
+its own listener (gRPC), a database (MongoDB) or a shared cache (Redis). If a
 listener fails, the server shuts down and returns its error. It does not keep running
 with only some of its APIs. Redis is different: Chabi keeps running without it.
 
@@ -376,6 +378,7 @@ database copy is enough to sign in as its users.
 
 ### Schema
 
+This is the SQL schema. [MongoDB](#mongodb) stores the same information differently.
 `schema_migrations`, which records the applied migrations, is not shown. Times are Unix
 milliseconds. `PK` is a primary key, `FK` a foreign key and `UK` a unique column. Rules
 that cover two columns are listed below.
@@ -564,7 +567,8 @@ Primary keys and unique rules have indexes too.
 
 ### Atomic operations
 
-The database decides these in a single `UPDATE`, so two instances can never both win:
+The database decides these in a single update, so two instances can never both win. This
+is how the SQL stores do it:
 
 | Method | How |
 |---|---|
@@ -574,15 +578,18 @@ The database decides these in a single `UPDATE`, so two instances can never both
 | `IncrementFailedLogins` | `UPDATE … SET failed_logins = failed_logins + 1 … RETURNING failed_logins` |
 | `RevokeSession` | `SET revoked_at = COALESCE(revoked_at, ?)`, which keeps the first time |
 
-After a consume method's `UPDATE`, it reads the row with a separate query. The memory
-store uses a lock for the same result.
+After a consume method's `UPDATE`, it reads the row with a separate query. MongoDB uses
+one conditional update of one record, and the memory store uses a lock, for the same
+result.
 
-`SetRolePermissions` and all pending migrations each use a database transaction. **Most
-use cases that write more than once do not.** For example, if creating a tenant fails
+In the SQL stores, `SetRolePermissions` uses a transaction. So do migrations, as far as
+each [database allows](#database-differences). **Most use cases that write more than once do not.** For example, if creating a tenant fails
 partway through, the tenant can exist without its admin permission, role or the link
 between them.
 
 ### Database differences
+
+These are the SQL databases. [MongoDB](#mongodb) has its own section.
 
 | | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|
@@ -600,10 +607,75 @@ update that changes nothing would look as if its row did not exist.
 
 `sqlstore` detects duplicate and missing rows without importing a database driver.
 
+### MongoDB
+
+`store/mongodb` is a module with its own store, because MongoDB does not work through
+`database/sql`. Each table becomes a collection, with three differences: each user
+contains their role assignments, each role contains its permission IDs, and there is no
+`schema_migrations`. The schema is a list of indexes in `schema.go`.
+
+MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
+parent**. A parent can be a user, application or session:
+
+```mermaid
+sequenceDiagram
+    participant S as Sign-in
+    participant M as MongoDB
+    participant X as Delete the user
+    S->>M: Are the user and application open? Yes
+    X->>M: Mark the user as closed
+    S->>M: Save the session
+    X->>M: Find, close and delete the user's sessions
+    S->>M: Is the user still open? (linearizable read)
+    M-->>S: No
+    S->>M: Remove the session, and fail the sign-in
+    X->>M: Delete the user
+```
+
+- **If the second check comes before the parent is closed,** the new record was already
+  saved, so the delete finds it. Otherwise, the check fails and the new record is removed,
+  even if the request was cancelled.
+- **The second check is linearizable:** the server confirms that it is still the primary
+  before answering. An old primary might not know that the parent was closed.
+- **The first check lets deletes finish.** Without it, constant requests could keep adding
+  records to a closed parent, and the delete might never reach the last one.
+- **A parent must match the new record.** A session's user and application must be in its
+  tenant. A code must have the same tenant, user and application as its session.
+
+**A delete** closes the user or application, then works through its sessions in batches of
+up to 100. It closes each batch, then deletes those sessions, refresh tokens and codes in
+one transaction. The application is deleted last. For a user, one last transaction
+deletes the user, their verification tokens and their legacy credential. Hourly cleanup
+deletes expired sessions in the same batches. Deleting the record again continues a delete
+that stopped partway.
+
+**Only deletes use transactions,** and only after closing the records that other requests
+might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it
+holds, for up to a minute. In tests, that blocked the same user's next sign-ins. So once a
+delete's transaction starts, it continues even if its request is cancelled, for up to 30
+seconds.
+
+**Ending all of a user's sessions** updates each session separately, and checks it again
+just before each update. The driver can safely retry these updates when the primary
+changes, but together they are not all or nothing.
+
+| Setting | Value |
+|---|---|
+| Writes | Saved to the journal of most members (`w: majority`, `j: true`) |
+| Reads | From the primary, and only data that most members have. The second check is linearizable. Transactions use snapshots |
+| Retries | The driver retries reads and writes |
+| Time limits | 15 seconds for each operation, unless the DSN sets `timeoutMS` or the caller has its own limit. A delete or cleanup can take 5 minutes, and creating indexes an hour. With the cache on, deleting an application can take 10 seconds |
+
+The DSN can change only the first of these time limits. **Text that is not valid UTF-8 is
+refused** with an error, not changed. See the
+[differences that affect users](../deployment.md#what-works-differently).
+
 ### Adding another store
 
 Implement every method in `store.Store`, then pass `storetest.Run`. **The operations
-above must stay atomic across instances**, and the tenant checks must remain.
+above must stay atomic across instances**, records must not outlive their parents, and the
+tenant checks must remain. A store that needs a third-party driver belongs in its own
+module, and joins the server as an `Extension` with a `Database`.
 
 ### Shared cache
 
@@ -765,12 +837,12 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | Test | What it covers |
 |---|---|
 | Unit and component | Packages, with the real service and memory store where possible |
-| `storetest` | The same storage rules for memory, SQLite, MySQL, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
+| `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
 | `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
-| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL or MySQL, with and without Redis, and while Redis stops and restarts |
+| End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |
 
-Running everything needs PostgreSQL, PgBouncer, MySQL, Redis and other tools. The
+Running everything needs PostgreSQL, PgBouncer, MySQL, MongoDB, Redis and other tools. The
 [testing guide](../testing.md) explains each test and where it runs.

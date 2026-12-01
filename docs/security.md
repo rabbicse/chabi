@@ -162,7 +162,7 @@ password.
 | Account lockout | After N consecutive failures, for a fixed period. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
-| SQL injection | Every value is a bound parameter; no user input is concatenated into SQL. `LIKE` wildcards in filters are escaped. |
+| SQL or MongoDB injection | SQL values are always bound parameters, and `LIKE` wildcards in filters are escaped. MongoDB queries treat user input only as text, never as an operator or a field name. |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, restrictive CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and HSTS when the issuer is `https`. |
 | CORS | Exact-match origin allow-list; credentials mode never enabled. Public applications are also checked server-side against their allowed origins. |
 | CSRF | The JSON API uses no cookies: tokens travel in the `Authorization` header, which browsers do not attach automatically. Chabi sets no cookies anywhere. |
@@ -339,7 +339,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Serve Chabi only over HTTPS; set `CHABI_ISSUER` to the `https://` URL.
 - [ ] Set `CHABI_ADMIN_KEY` from a secret manager; rotate it by restarting with a new value.
 - [ ] `CHABI_MAILER=smtp`.
-- [ ] Use PostgreSQL with TLS (`sslmode=verify-full`) or MySQL with TLS (`tls=true`), and a dedicated database user.
+- [ ] Use PostgreSQL with TLS (`sslmode=verify-full`), MySQL with TLS (`tls=true`), or
+      MongoDB with TLS (`tls=true`) and access control. Give Chabi its own database user.
+      Chabi has not been [tested with MongoDB over TLS](deployment.md#mongodb).
 - [ ] If you use Redis: TLS (`rediss://`), a password, a private network, and
       `CHABI_REDIS_SECRET` from a secret manager.
 - [ ] Mount `CHABI_KEYS_DIR` from a volume only Chabi can read; back it up.

@@ -116,10 +116,12 @@ jobs:
           docker logs pgbouncer; exit 1
       - name: Start MongoDB (a replica set with three members)
         # Service containers cannot set up a replica set. Three members let
-        # the tests move the primary from one to another.
+        # the tests move the primary from one to another. MongoDB crashes if it
+        # runs out of file handles, and the tests use more than 1,024, which is
+        # the limit with some Docker versions.
         run: |
           for port in 27017 27018 27019; do
-            docker run -d --name "mongodb-$port" --network host \
+            docker run -d --name "mongodb-$port" --network host --ulimit nofile=64000:64000 \
               mongo:8.0.38@sha256:479e85ced54ffb8a40dade1dcde2da2a9ae858515b9415e9cc54bfb8f0575d01 \
               mongod --replSet rs0 --port "$port" --bind_ip 127.0.0.1
           done

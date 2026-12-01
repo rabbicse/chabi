@@ -5,16 +5,17 @@
 For experiments there is also an in-memory store (`CHABI_DB_DRIVER=memory`), which
 loses everything on exit.
 
-| | SQLite | PostgreSQL (direct or through PgBouncer) or MySQL |
+| | SQLite | PostgreSQL (direct or through PgBouncer), MySQL or MongoDB |
 |---|---|---|
 | Moving parts | One binary, one data directory | Chabi plus a database server |
 | Instances | Exactly one | One or more behind a load balancer |
 | Backups | Copy a file | Your existing database tooling |
 | Fits | Small and medium installations, internal tools, edge | Anything needing redundancy or more than one instance |
 
-All three have the same tables and pass the same storage test suite. MySQL has its own
-migration files, because its SQL differs. Chabi cannot move data from one database to
-another.
+All four pass the same storage test suite. The three SQL databases have the same tables,
+but MySQL has its own migration files, because its SQL differs. MongoDB keeps the same
+information in collections, and works differently in [some ways](#mongodb). Chabi cannot
+move data from one database to another.
 
 ## Running it
 
@@ -99,7 +100,7 @@ gRPC.
 
 ## Several instances
 
-With PostgreSQL or MySQL you can run any number of instances. They must share:
+With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must share:
 
 - the database;
 - **the same signing keys** — distribute `CHABI_KEYS_DIR` to every instance (a
@@ -108,7 +109,8 @@ With PostgreSQL or MySQL you can run any number of instances. They must share:
   own;
 - the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`.
 
-Migrations take a lock in the database, so instances starting together do not race.
+Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
+database. With MongoDB, creating the same index more than once is safe.
 Each instance has its own rate limit, unless [Redis](#redis) shares it.
 
 ## Redis
@@ -127,7 +129,7 @@ CHABI_REDIS_SECRET="$(openssl rand -hex 32)"   # the same on every instance
 ```
 
 [`deploy/docker-compose.redis.yml`](../deploy/docker-compose.redis.yml) adds Redis to
-the PostgreSQL or MySQL stack for local use. It does not use TLS.
+the PostgreSQL, MySQL or MongoDB stack for local use. It does not use TLS.
 
 **The database stays the source of truth.** Users, sessions, roles, tokens, codes and
 failed sign-in counts are never cached, so Redis never holds the only copy of anything
@@ -223,6 +225,75 @@ without TLS.
   migration can leave some changes in place. Fix the cause and start Chabi again, and it
   will continue from that migration.
 - **Deadlocks** are retried up to four times. After that, the request fails.
+
+## MongoDB
+
+Chabi needs a MongoDB **replica set**, because it uses transactions to delete records. It
+refuses standalone servers and sharded clusters. It is tested with MongoDB 8.0 without
+TLS. It has not been tested with TLS, `mongodb+srv://` addresses, or managed services
+such as Atlas, so test those yourself first.
+
+Turn on access control, and create a user that can use only Chabi's database:
+
+```js
+db.getSiblingDB("chabi").createUser({
+  user: "chabi",
+  pwd: passwordPrompt(),
+  roles: [{ role: "readWrite", db: "chabi" }],
+});
+```
+
+```sh
+CHABI_DB_DRIVER=mongodb
+CHABI_DB_DSN='mongodb://chabi:…@mongo1.internal,mongo2.internal,mongo3.internal/chabi?replicaSet=rs0&tls=true'
+```
+
+The DSN must include the database name. Percent-encode any special characters in the
+password. If you created the user in another database, add `authSource`. Without
+`tls=true`, a `mongodb://` connection is not encrypted.
+[`deploy/docker-compose.mongodb.yml`](../deploy/docker-compose.mongodb.yml) is a local
+example with one member and no TLS.
+
+### Running MongoDB
+
+- **Use at least three members, on separate hosts.** A replica set with one member cannot
+  keep working if that member fails.
+- **Allow at least 64,000 open files** for each member, as MongoDB recommends. MongoDB
+  crashes if it runs out, and some Docker versions allow only 1,024. The Compose example
+  sets this limit. With `docker run`, use `--ulimit nofile=64000:64000`.
+- **Chabi waits for a new primary.** If the primary changes, most requests wait for the new
+  one instead of failing. Each operation can take up to 15 seconds, including this wait,
+  unless the request has its own limit or the DSN sets `timeoutMS`. Deleting a user or an
+  application can take up to 5 minutes. With Redis caching on, deleting an application
+  can take only 10 seconds.
+- **The DSN cannot weaken these settings.** Writes wait until most members have saved them
+  to their journal. Reads use the primary and return only data that most members have.
+  The driver retries reads and writes when that is safe. During a network split, the old
+  primary may briefly answer reads with older data.
+- **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
+  the right name but is different, Chabi leaves it alone and does not start. With
+  `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing. Unique indexes are
+  what prevent two users in a tenant from having the same email address, so never remove
+  them.
+
+### What works differently
+
+With MongoDB, some changes are not saved all at once:
+
+- **Ending all of a user's sessions,** for example after a password reset, can stop
+  partway and leave some active. Doing it again ends the rest.
+- **Deleting a user or an application** stops new sign-ins first. It then deletes the
+  sessions in batches of up to 100, and the record itself last. Each batch is deleted
+  completely or not at all. If this stops partway, the record remains, nobody can sign in
+  with it, and **its remaining sessions may keep working**. Delete it again to finish.
+- **If Chabi stops while adding a record** for a user, application or session that is being
+  deleted, the new record can be left behind. So can one whose save timed out. A leftover
+  session, token or code cannot be used, because its secret was never sent to anyone. A
+  leftover legacy credential can keep its username in use.
+- **If Chabi stops while deleting a batch,** MongoDB can keep the records in that batch
+  locked for up to a minute. Other records are not affected.
+- **Deleted roles and permissions stop applying immediately.** References to them may
+  remain in the database, but Chabi ignores them.
 
 ## PostgreSQL behind PgBouncer
 
@@ -354,6 +425,19 @@ Use continuous archiving for point-in-time recovery if you need it.
 mysqldump --single-transaction --no-tablespaces --result-file=chabi-$(date +%F).sql chabi
 mysql chabi < chabi-2026-11-23.sql
 ```
+
+**MongoDB.** Stop every Chabi instance first. Otherwise, `mongodump` may save related
+records at different moments. If you cannot stop Chabi, use a snapshot of the whole
+database from one moment. Set `MONGODB_URI` to the same value as `CHABI_DB_DSN`:
+
+```sh
+mongodump --uri="$MONGODB_URI" --gzip --archive=chabi-$(date +%F).archive.gz
+mongorestore --uri="$MONGODB_URI" --nsInclude='chabi.*' --drop --gzip --archive=chabi-2026-12-01.archive.gz
+```
+
+`--drop` replaces only the collections that are in the backup. Other users of the same
+computer may be able to see a password passed with `--uri`, so put it in a file used with
+`--config` instead on a shared one.
 
 **Restore.** Stop Chabi, restore the database and the keys directory, start Chabi.
 Sessions created after the backup are gone, so those users sign in again. If you
