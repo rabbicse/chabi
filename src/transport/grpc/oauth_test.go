@@ -207,6 +207,9 @@ func TestAuthorizeRequestValidation(t *testing.T) {
 		{"plain method", func(r *chabipb.AuthorizeRequest) { r.CodeChallengeMethod = "plain" }, codes.InvalidArgument, "invalid_request"},
 		{"malformed challenge", func(r *chabipb.AuthorizeRequest) { r.CodeChallenge = "short" }, codes.InvalidArgument, "invalid_request"},
 		{"oversized state", func(r *chabipb.AuthorizeRequest) { r.State = strings.Repeat("s", 513) }, codes.InvalidArgument, "invalid_request"},
+		{"prompt none", func(r *chabipb.AuthorizeRequest) { r.Prompt = "none" }, codes.InvalidArgument, "login_required"},
+		{"prompt consent", func(r *chabipb.AuthorizeRequest) { r.Prompt = "consent" }, codes.InvalidArgument, "consent_required"},
+		{"negative max_age", func(r *chabipb.AuthorizeRequest) { r.MaxAge = new(int64); *r.MaxAge = -1 }, codes.InvalidArgument, "invalid_request"},
 		{"wrong password", func(r *chabipb.AuthorizeRequest) { r.Password = "not the password" }, codes.Unauthenticated, "invalid_credentials"},
 		{"unknown user", func(r *chabipb.AuthorizeRequest) { r.Email = "nobody@example.com" }, codes.Unauthenticated, "invalid_credentials"},
 	}
@@ -222,9 +225,9 @@ func TestAuthorizeRequestValidation(t *testing.T) {
 		})
 	}
 
-	// response_type defaults to "code".
+	// response_type defaults to "code". A max_age of 0 is allowed.
 	req := authorizeRequest(spa)
-	req.ResponseType = ""
+	req.ResponseType, req.Prompt, req.MaxAge = "", "login", new(int64)
 	must(h.oauth.Authorize(h.ctx(), req))(t)
 
 	// A page on another site cannot use a visitor's browser to try passwords.

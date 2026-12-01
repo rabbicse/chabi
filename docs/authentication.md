@@ -419,13 +419,35 @@ statement, for the client, of who signed in.
 
 | Scope | Adds to the ID token |
 |---|---|
-| `openid` | `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `sid`, and `nonce` if you sent one |
+| `openid` | `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `at_hash`, `sid`, and `nonce` if you sent one |
 | `email` | `email`, `email_verified` |
 | `profile` | `name` |
 
 Send a random `nonce` with the authorization request and check that the ID token
 carries the same value. `GET /api/v1/oauth/userinfo` returns the same claims for an
 access token, and `GET /.well-known/openid-configuration` describes the provider.
+
+`at_hash` ties the ID token to the access token that came with it. To check it, hash the
+access token with the hash from the **ID token's** algorithm (SHA-256 for RS256). Then
+base64url-encode the left half, without padding, and compare. In Go, use `HalfHash` from
+Chabi's `jwt` package. Refreshing returns no new ID token, so do not compare `at_hash`
+with a refreshed access token.
+
+The authorization request also accepts `prompt` and `max_age`. Chabi keeps no browser
+session, so every request signs the user in again, and it checks both **before** it
+checks the password:
+
+| Parameter | Result |
+|---|---|
+| `prompt=none` | Always `400 login_required`, even with the right password. With any other value, `400 invalid_request` |
+| `prompt=consent` | `400 consent_required`, because Chabi cannot ask for consent |
+| `prompt=login`, `prompt=select_account` | Accepted. Your sign-in screen must ask for the email and password, and **must not fill them in or reuse them**, because Chabi cannot tell |
+| Other `prompt` values | Ignored. Values are separated by spaces, and upper and lower case are different |
+| `max_age` | A number of seconds. 0 or more is accepted, because the sign-in is always new. A negative number answers `400 invalid_request` |
+
+The ID token always contains `auth_time`, so check it yourself if you sent `max_age`.
+With MFA, it is the time when the second step succeeded. Send both parameters again with
+that step. Chabi does not remember them from the first one.
 
 An ID token is **not** an API credential. It carries `"token_use": "id"` (access tokens
 carry `"access"`), no roles and no permissions; Chabi and the `guard` package reject
@@ -437,6 +459,12 @@ ID tokens are signed with RS256 by default, even though access tokens use RS512:
 OpenID Connect requires RS256, and it is the only algorithm many client libraries accept
 unless told otherwise. [`CHABI_ID_TOKEN_ALG`](configuration.md#signing-algorithms)
 changes it, and the discovery document then lists only the algorithm you chose.
+
+**To sign a user out,** your app calls [`POST /api/v1/auth/logout`](#sign-out), deletes
+its own tokens and session, then shows its own signed-out page. GraphQL and gRPC have the
+same call. This ends one Chabi session, so the user stays signed in to other applications.
+It is not OpenID Connect RP-Initiated Logout: there is no `end_session_endpoint`,
+`id_token_hint` or `post_logout_redirect_uri`, and Chabi redirects nowhere.
 
 Chabi implements the authorization code flow of OpenID Connect Core; it has not been
 through OpenID certification.

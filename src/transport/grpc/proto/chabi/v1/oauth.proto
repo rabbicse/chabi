@@ -90,6 +90,13 @@ message AuthorizeRequest {
   string mfa_token = 11;
   // A code from the authenticator app, or a recovery code.
   string mfa_code = 12;
+  // OpenID Connect prompt values, separated by spaces. "none" always fails
+  // with the reason "login_required", and "consent" with "consent_required".
+  // "login" and "select_account" are always met. Unknown values are ignored.
+  string prompt = 13;
+  // OpenID Connect max_age in seconds, 0 or more. It is always met, because
+  // every request signs the user in again.
+  optional int64 max_age = 14;
 }
 
 message AuthorizeResponse {

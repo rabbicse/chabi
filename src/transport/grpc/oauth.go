@@ -24,6 +24,7 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 	res, err := a.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
+		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
 		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}, header(ctx, "origin"), meta(ctx))

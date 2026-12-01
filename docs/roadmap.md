@@ -5,9 +5,11 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 
 ## Next
 
-- **More of OpenID Connect.** The core is in place (ID tokens, `nonce`, userinfo,
-  discovery). Still missing: `prompt` and `max_age`, `at_hash`, RP-initiated logout,
-  and formal OpenID certification.
+- **More of OpenID Connect.** The core is in place (ID tokens, `nonce`, `at_hash`,
+  `prompt`, `max_age`, userinfo, discovery). Still missing: RP-initiated logout, which
+  will be reconsidered with single sign-on, and formal OpenID certification. Until then,
+  apps use [the existing sign-out call](authentication.md#sign-out). `prompt=none` and
+  `prompt=consent` always fail until single sign-on and consent, below, are built.
 - **Single sign-on.** Signing in to a second application in the same tenant without
   asking for the password again, with single logout. Chabi is API only, so this is an
   API feature: the authorization request accepts proof of an existing session.

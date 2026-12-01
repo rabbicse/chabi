@@ -509,7 +509,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | Status | What |
 |---|---|
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
-| **Partial** | OpenID Connect: no `prompt`, `max_age`, `at_hash` or RP-initiated logout, and no certification |
+| **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
 | **Planned** | Single sign-on across applications, passkeys / WebAuthn, [sign-in without sending the password](#our-goal-your-password-stays-on-your-device), social and external identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.

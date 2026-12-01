@@ -10,6 +10,13 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
+  gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
+  `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`
+  and `prompt=consent` answers `consent_required`, without checking the password. Chabi
+  keeps no browser session and has no consent step. `prompt=login`,
+  `prompt=select_account` and `max_age` are accepted, because every request signs the
+  user in again. RP-initiated logout and certification are still missing.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

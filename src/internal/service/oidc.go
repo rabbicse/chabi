@@ -23,13 +23,18 @@ func hasScope(scope, want string) bool {
 // code that was requested with the openid scope. The email and profile scopes
 // decide which user claims it carries. It has the same lifetime as the access
 // token and is marked token_use=id so APIs can refuse it.
-func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *domain.Session, ac *domain.AuthorizationCode) (string, error) {
+func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *domain.Session, ac *domain.AuthorizationCode, accessToken string) (string, error) {
 	now := s.now()
+	signer := s.keys.Signer(s.opt.IDTokenAlg)
+	atHash, ok := signer.Algorithm.HalfHash(accessToken)
+	if !ok {
+		return "", jwt.ErrAlgorithm
+	}
 	c := jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TokenUse: jwt.UseID,
-		Nonce: ac.Nonce, AuthTime: sess.CreatedAt.Unix(),
+		Nonce: ac.Nonce, AuthTime: sess.CreatedAt.Unix(), AccessTokenHash: atHash,
 	}
 	if hasScope(ac.Scope, "email") {
 		verified := u.EmailVerified
@@ -38,7 +43,7 @@ func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *do
 	if hasScope(ac.Scope, "profile") {
 		c.Name = u.Name
 	}
-	return s.keys.Signer(s.opt.IDTokenAlg).Sign(c)
+	return signer.Sign(c)
 }
 
 // IDTokenAlg is the algorithm that signs ID tokens.

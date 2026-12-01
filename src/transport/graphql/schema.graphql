@@ -271,6 +271,14 @@ input AuthorizeInput {
   scope: String
   "OpenID Connect nonce, echoed in the ID token."
   nonce: String
+  """
+  OpenID Connect prompt values, separated by spaces. "none" always fails with
+  login_required, and "consent" with consent_required. "login" and
+  "select_account" are always met. Unknown values are ignored.
+  """
+  prompt: String
+  "OpenID Connect max_age in seconds, 0 or more. Always met, because every request signs the user in again."
+  maxAge: Int
   "PKCE challenge: BASE64URL(SHA-256(code verifier))."
   codeChallenge: String!
   "Only \"S256\" is supported."

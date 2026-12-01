@@ -325,6 +325,18 @@ func TestAuthorizeRequestValidation(t *testing.T) {
 		"no method":                  {func(m M) { delete(m, "code_challenge_method") }, 400, "invalid_request"},
 		"malformed challenge":        {func(m M) { m["code_challenge"] = "too-short" }, 400, "invalid_request"},
 		"oversized state":            {func(m M) { m["state"] = strings.Repeat("s", 600) }, 400, "invalid_request"},
+		"oversized prompt":           {func(m M) { m["prompt"] = strings.Repeat("p", 600) }, 400, "invalid_request"},
+		"prompt none":                {func(m M) { m["prompt"] = "none" }, 400, "login_required"},
+		"prompt none with another":   {func(m M) { m["prompt"] = "login none" }, 400, "invalid_request"},
+		"prompt none with unknown":   {func(m M) { m["prompt"] = "none later" }, 400, "invalid_request"},
+		"prompt consent":             {func(m M) { m["prompt"] = "login consent" }, 400, "consent_required"},
+		"prompt login":               {func(m M) { m["prompt"] = "login select_account" }, 200, ""},
+		"prompt unknown":             {func(m M) { m["prompt"] = "later NONE" }, 200, ""},
+		"prompt empty":               {func(m M) { m["prompt"] = "" }, 200, ""},
+		"max_age zero":               {func(m M) { m["max_age"] = 0 }, 200, ""},
+		"max_age":                    {func(m M) { m["max_age"] = 3600 }, 200, ""},
+		"max_age negative":           {func(m M) { m["max_age"] = -1 }, 400, "invalid_request"},
+		"max_age not a number":       {func(m M) { m["max_age"] = "60" }, 400, "invalid_json"},
 		"unknown field":              {func(m M) { m["csrf_token"] = "x" }, 400, "invalid_json"},
 		"response_type left out":     {func(m M) { delete(m, "response_type") }, 200, ""},
 		"state and scope left out":   {func(m M) { delete(m, "state"); delete(m, "scope") }, 200, ""},
@@ -336,6 +348,37 @@ func TestAuthorizeRequestValidation(t *testing.T) {
 		} else if tc.status != 200 && strings.Contains(r.Raw, "chc_") {
 			t.Errorf("%s: a rejected request still returned a code", name)
 		}
+	}
+}
+
+// TestPromptNoneNeverChecksThePassword: prompt=none must not reveal whether a
+// password is right, or count towards the lock.
+func TestPromptNoneNeverChecksThePassword(t *testing.T) {
+	h, _, clientID := pkceSetup(t)
+	for range 20 { // more than enough wrong passwords to lock the account
+		body := authBody(clientID, "ada@example.com", "wrong "+password)
+		body["prompt"] = "none"
+		h.expect(h.authorize(body), 400, "login_required")
+	}
+	signIn(t, h, clientID)
+}
+
+// TestMaxAgeGetsAFreshAuthTime: with max_age, the ID token must say when the
+// user signed in. That is always now, because Chabi never reuses a sign-in.
+func TestMaxAgeGetsAFreshAuthTime(t *testing.T) {
+	h, _, clientID := pkceSetup(t)
+	signIn(t, h, clientID)
+	h.env.Clock.Advance(time.Hour)
+	body := authBody(clientID, "ada@example.com", password)
+	body["scope"], body["max_age"] = "openid", 0
+	_, tok := h.token(exchange(clientID, h.expect(h.authorize(body), 200, "").get(t, "code")), "")
+	idToken, _ := tok["id_token"].(string)
+	id, err := jwt.Verify(idToken, h.jwks().KeyFunc(), jwt.Validation{Now: h.env.Clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now := h.env.Clock.Now().Unix(); id.AuthTime != now {
+		t.Errorf("auth_time is %d, want %d", id.AuthTime, now)
 	}
 }
 

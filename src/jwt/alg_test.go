@@ -51,6 +51,25 @@ func TestEachAlgorithmRoundTrips(t *testing.T) {
 	}
 }
 
+func TestHalfHash(t *testing.T) {
+	// The RS256 value is the example in OpenID Connect Core, appendix A.
+	const token = "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y"
+	if got, ok := RS256.HalfHash(token); !ok || got != "77QmUPtjPfzWtF2AnpK9RQ" {
+		t.Errorf("RS256: got %q, %v", got, ok)
+	}
+	for alg, size := range map[Algorithm]int{RS256: 16, RS384: 24, RS512: 32} {
+		got, ok := alg.HalfHash(token)
+		if raw, err := b64.DecodeString(got); !ok || err != nil || len(raw) != size {
+			t.Errorf("%s: got %q, %v (%d bytes, want %d)", alg, got, ok, len(raw), size)
+		}
+	}
+	for _, alg := range []Algorithm{"", "none", "HS256", "rs256"} {
+		if got, ok := alg.HalfHash(token); ok || got != "" {
+			t.Errorf("%q: got %q, %v", alg, got, ok)
+		}
+	}
+}
+
 func TestSignerRefusesUnsupportedAlgorithms(t *testing.T) {
 	for _, alg := range []Algorithm{"none", "HS256", "HS512", "PS512", "ES256", "rs512"} {
 		if tok, err := (Signer{Key: testKey, KeyID: "k1", Algorithm: alg}).Sign(valid()); !errors.Is(err, ErrAlgorithm) || tok != "" {
