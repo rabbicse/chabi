@@ -52,6 +52,7 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 
 ## Contents
 
+- [Our goal: your password stays on your device](#our-goal-your-password-stays-on-your-device)
 - [Why Chabi](#why-chabi)
 - [Features](#features)
 - [Architecture](#architecture)
@@ -68,6 +69,50 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 - [Background](#background)
 - [Community and support](#community-and-support)
 - [License](#license)
+
+## Our goal: your password stays on your device
+
+> **This is a design goal, and it is not built yet.** Today, Chabi's main sign-in sends the
+> password over HTTPS and stores only a salted hash. See
+> [how sign-in works today](#how-sign-in-works-today).
+
+Most sign-in systems ask you to trust the server with your password, even if only for a
+moment. **Our goal is to remove that trust, and still require a second step:**
+
+1. **Prove it, don't send it.** Your device uses the password to make a proof that works
+   only once. The password would never be sent to Chabi or stored by it, even at sign-up.
+2. **Then check a second factor.** Chabi would open a session only after the proof **and**
+   an MFA code are both right.
+
+[![The goal, not built yet: the password stays on the user's device. The app sends Chabi a one-time proof, and Chabi checks it with a protected record that is not the password. Chabi then checks an MFA code, and signs the user in only after both steps.](docs/design/diagrams/password-goal.drawio.svg)](docs/design/diagrams/password-goal.drawio.svg)
+
+This applies a zero-trust principle, *never trust, always verify*, to the password itself.
+It is one part of security, not a complete
+[zero trust architecture](https://csrc.nist.gov/pubs/sp/800/207/final). The idea grew out
+of the author's [articles on signing in without sending the password](#background).
+
+**How it could be built:** one option is **OPAQUE**
+([RFC 9807](https://www.rfc-editor.org/info/rfc9807/)), a published protocol that hides the
+password from the server, even at sign-up. No protocol has been chosen yet.
+
+**What it would not solve:**
+- If someone steals Chabi's data and secrets, they could still guess weak passwords.
+- It cannot protect a password typed into a fake sign-in page or on an infected device.
+- In a browser, users still have to trust the website that runs the sign-in code.
+
+### How sign-in works today
+
+| | Main sign-in | [Challenge-based sign-in](docs/legacy-tutorial-api.md) | The goal |
+|---|---|---|---|
+| **Status** | **Use this one** | Off by default, only for moving older apps to Chabi | **Not built yet** |
+| **Is the password sent to Chabi?** | Yes, so use HTTPS | No, but a verifier is sent at sign-up | No |
+| **What does Chabi store?** | A salted hash | A verifier | A protected record |
+| **Is the stored data alone enough to sign in?** | No, but weak passwords can be guessed | **Yes, a stolen verifier works like a password** | No, but weak passwords could be guessed if Chabi's secrets were stolen too |
+| **Does it work with MFA?** | **Yes** | No, it refuses users with MFA | Yes |
+
+[![How sign-in works today. The main sign-in sends the password over HTTPS, and Chabi checks it against a salted hash, then checks an MFA code if the user turned MFA on. The challenge-based sign-in keeps the password on the device, but Chabi stores a verifier and refuses users with MFA.](docs/design/diagrams/password-today.drawio.svg)](docs/design/diagrams/password-today.drawio.svg)
+
+The goal is on the [roadmap](docs/roadmap.md#after-that), with no date promised.
 
 ## Why Chabi
 
@@ -465,7 +510,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 |---|---|
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no `prompt`, `max_age`, `at_hash` or RP-initiated logout, and no certification |
-| **Planned** | Single sign-on across applications, passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
+| **Planned** | Single sign-on across applications, passkeys / WebAuthn, [sign-in without sending the password](#our-goal-your-password-stays-on-your-device), social and external identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 
@@ -513,7 +558,9 @@ about it on Medium:
 
 The articles are about that earlier work, not how Chabi works today. In particular,
 **Chabi does not use zero-knowledge login**: its standard sign-in sends the password
-to the server, which stores only a salted hash, so use HTTPS in production. Chabi
+to the server, which stores only a salted hash, so use HTTPS in production. Signing in
+without sending the password is
+[a goal](#our-goal-your-password-stays-on-your-device), and is not built yet. Chabi
 grew out of an earlier Go tutorial, and [docs/assessment.md](docs/assessment.md)
 explains what was kept from it, what was replaced and why.
 

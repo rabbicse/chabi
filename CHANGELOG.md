@@ -33,6 +33,9 @@ breaking changes; they are marked **Breaking**.
   Mermaid diagram, and the flowcharts use the same colours as the pictures. Five
   [interactive diagrams](docs/design/archify/README.md), made with Archify, also come as
   light and dark SVGs.
+- **The README now explains a design goal that is not built yet:** signing in without
+  sending the password, together with MFA. Two new pictures compare it with how sign-in
+  works today. This changes only the documentation.
 - **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
   share, with or without Redis. It needs a replica set; standalone servers and sharded
   clusters are refused. It passes the same storage tests as the other databases, and is

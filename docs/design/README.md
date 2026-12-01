@@ -70,7 +70,7 @@ Use the [draw.io desktop app](https://github.com/jgraph/drawio-desktop/releases)
 
 | File | What it is | Shown in the docs |
 |---|---|---|
-| [`diagrams/*.drawio.svg`](diagrams) | The 13 pictures. Each file is both the picture and the diagram you edit | Yes |
+| [`diagrams/*.drawio.svg`](diagrams) | The 15 pictures. Each file is both the picture and the diagram you edit. `password-goal` shows something that is **not built yet** | Yes |
 | [`diagrams/mermaid-diagrams.drawio`](diagrams/mermaid-diagrams.drawio) | An editable copy of all 41 Mermaid diagrams, one per page | **No.** The docs show the Mermaid source |
 
 You cannot edit the interactive diagrams in draw.io. See
