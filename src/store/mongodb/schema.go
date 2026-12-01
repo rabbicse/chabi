@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,47 +79,96 @@ func (s *Store) indexes() []index {
 	}
 }
 
-// missing returns the indexes that do not exist, or differ from what Chabi needs.
-func (s *Store) missing(ctx context.Context) ([]index, error) {
-	var out []index
-	found := map[string][]mongo.IndexSpecification{}
+// spec is an index as the server describes it. The driver's own type leaves out
+// some options, such as partialFilterExpression and collation.
+type spec struct {
+	Name    string   `bson:"name"`
+	Key     bson.Raw `bson:"key"`
+	Unique  bool     `bson:"unique"`
+	Version int      `bson:"v"`       // the storage format; any will do
+	Options bson.M   `bson:",inline"` // everything else
+}
+
+// difference returns the first thing about have that is not what Chabi needs,
+// such as "collation", or "" if there is none. Chabi sets no options other than
+// unique, so it refuses all others, including any that MongoDB adds in future,
+// unless they are off.
+func (x index) difference(have spec) (string, error) {
+	keys, err := bson.Marshal(x.keys)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case !bytes.Equal(have.Key, keys):
+		return "key", nil
+	case have.Unique != x.unique:
+		return "unique", nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(have.Options)) {
+		if have.Options[name] != false {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// compare returns the indexes that do not exist. It also describes those that
+// have the right name but are not what Chabi needs.
+func (s *Store) compare(ctx context.Context) (missing []index, different []string, err error) {
+	found := map[string]map[string]spec{} // by collection, then by name
 	for _, x := range s.indexes() {
 		specs, ok := found[x.c.Name()]
 		if !ok {
-			var err error
-			if specs, err = x.c.Indexes().ListSpecifications(ctx); err != nil {
-				return nil, err
+			cur, err := x.c.Indexes().List(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			var all []spec
+			if err := cur.All(ctx, &all); err != nil {
+				return nil, nil, err
+			}
+			specs = map[string]spec{}
+			for _, have := range all {
+				specs[have.Name] = have
 			}
 			found[x.c.Name()] = specs
 		}
-		keys, err := bson.Marshal(x.keys)
+		have, ok := specs[x.name()]
+		if !ok {
+			missing = append(missing, x)
+			continue
+		}
+		diff, err := x.difference(have)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		exists := false
-		for _, spec := range specs {
-			unique := spec.Unique != nil && *spec.Unique
-			partial := spec.Sparse != nil && *spec.Sparse
-			exists = exists || (spec.Name == x.name() && bytes.Equal(spec.KeysDocument, keys) && unique == x.unique && !partial)
-		}
-		if !exists {
-			out = append(out, x)
+		if diff != "" {
+			different = append(different, x.fullName()+" ("+diff+")")
 		}
 	}
-	return out, nil
+	return missing, different, nil
+}
+
+func errDifferent(different []string) error {
+	return errors.New("these MongoDB indexes are not what Chabi needs, because of the part in brackets (see \"Fixing an index\" in docs/deployment.md): " +
+		strings.Join(different, ", "))
 }
 
 // Migrate creates the indexes that are missing, and with them their
 // collections, and returns their names. It is safe to run from several
 // instances at once. If an index exists but differs from what Chabi needs,
-// Migrate fails and leaves it alone.
+// Migrate changes nothing and fails.
 func (s *Store) Migrate(ctx context.Context) ([]string, error) {
 	// Building an index on a large collection takes longer than a request may.
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	missing, err := s.missing(ctx)
+	missing, different, err := s.compare(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list MongoDB indexes: %w", err)
+	}
+	// Creating these would not always fail: MongoDB ignores some differences.
+	if len(different) > 0 {
+		return nil, errDifferent(different)
 	}
 	var created []string
 	for _, x := range missing {
@@ -130,15 +181,23 @@ func (s *Store) Migrate(ctx context.Context) ([]string, error) {
 		}
 		created = append(created, x.fullName())
 	}
-	return created, nil
+	if len(created) == 0 {
+		return nil, nil
+	}
+	// A new index takes on its collection's collation, if it has one.
+	return created, s.CheckSchema(ctx)
 }
 
-// CheckSchema fails unless every index exists. Without the unique indexes,
-// MongoDB would accept duplicates that Chabi relies on it to refuse.
+// CheckSchema fails unless every index exists and is what Chabi needs. Without
+// the right unique indexes, MongoDB would accept duplicates that Chabi relies
+// on it to refuse.
 func (s *Store) CheckSchema(ctx context.Context) error {
-	missing, err := s.missing(ctx)
+	missing, different, err := s.compare(ctx)
 	if err != nil {
 		return fmt.Errorf("list MongoDB indexes: %w", err)
+	}
+	if len(different) > 0 {
+		return errDifferent(different)
 	}
 	if len(missing) == 0 {
 		return nil
@@ -147,5 +206,5 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 	for _, x := range missing {
 		names = append(names, x.fullName())
 	}
-	return errors.New("these MongoDB indexes are missing or different, so run \"chabi migrate\": " + strings.Join(names, ", "))
+	return errors.New("these MongoDB indexes are missing, so run \"chabi migrate\": " + strings.Join(names, ", "))
 }

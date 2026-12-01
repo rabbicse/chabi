@@ -29,7 +29,7 @@ name is not set, and Chabi logs a warning listing them. See
 | `CHABI_DB_MAX_IDLE_CONNS` | `5` | Not used with MongoDB. |
 | `CHABI_DB_CONN_MAX_LIFETIME` | `30m` | Not used with MongoDB. |
 | `CHABI_DB_PGBOUNCER` | `false` | Set `true` when the DSN points at PgBouncer or another pooler in transaction mode. Disables named prepared statements. |
-| `CHABI_AUTO_MIGRATE` | `true` | Apply pending migrations at startup. With `false`, run `chabi migrate` before starting a new version. For MongoDB, this creates missing indexes. With `false`, Chabi does not start if one is missing or different. |
+| `CHABI_AUTO_MIGRATE` | `true` | Apply pending migrations at startup. With `false`, run `chabi migrate` before starting a new version. For MongoDB, this creates missing indexes. With `false`, Chabi does not start if one is missing. With either setting, it does not start if one is different. |
 
 For SQLite, Chabi adds the pragmas it relies on (foreign keys, WAL, a busy timeout)
 unless the DSN already sets `_pragma`. For MySQL, it always sets `clientFoundRows=true`,

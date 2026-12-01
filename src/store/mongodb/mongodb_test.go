@@ -14,6 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -739,6 +740,101 @@ func TestMongoChecksIndexes(t *testing.T) {
 		t.Errorf("restoring the index: created=%v err=%v", created, err)
 	}
 	must(t, st.CheckSchema(t.Context()))
+}
+
+// TestMongoRefusesChangedIndexes: the right name, keys and uniqueness are not
+// enough, because other options can allow duplicates, delete records, or change
+// which text counts as equal. Chabi must name the option and leave the index alone.
+func TestMongoRefusesChangedIndexes(t *testing.T) {
+	st := unmigrated(t)
+	_, err := st.Migrate(t.Context())
+	must(t, err)
+	email, unique := asc("tenant_id", "email"), eq("unique", true)
+	for _, tc := range []struct {
+		option string
+		c      *mongo.Collection
+		name   string
+		keys   bson.D
+		opts   bson.D
+	}{
+		{"partialFilterExpression", st.users, "tenant_id_1_email_1", email, bson.D{unique, eq("partialFilterExpression", bson.D{eq("status", "disabled")})}},
+		{"collation", st.users, "tenant_id_1_email_1", email, bson.D{unique, eq("collation", bson.D{eq("locale", "en"), eq("strength", 2)})}},
+		{"sparse", st.users, "tenant_id_1_email_1", email, bson.D{unique, eq("sparse", true)}},
+		{"hidden", st.users, "tenant_id_1_email_1", email, bson.D{unique, eq("hidden", true)}},
+		{"unique", st.users, "tenant_id_1_email_1", email, nil},
+		{"key", st.users, "tenant_id_1_email_1", asc("email"), bson.D{unique}},
+		{"unique", st.sessions, "application_id_1", asc("application_id"), bson.D{unique}},
+		{"expireAfterSeconds", st.sessions, "expires_at_1", asc("expires_at"), bson.D{eq("expireAfterSeconds", 3600)}},
+		// Zero is not "off": records are deleted as soon as they expire.
+		{"expireAfterSeconds", st.sessions, "expires_at_1", asc("expires_at"), bson.D{eq("expireAfterSeconds", 0)}},
+	} {
+		t.Run(tc.c.Name()+" "+tc.option, func(t *testing.T) {
+			fullName := tc.c.Name() + "." + tc.name
+			must(t, tc.c.Indexes().DropOne(t.Context(), tc.name))
+			createIndex(t, tc.c, append(bson.D{eq("name", tc.name), eq("key", tc.keys)}, tc.opts...))
+			before := indexesOf(t, tc.c)
+
+			want := fullName + " (" + tc.option + ")"
+			if err := st.CheckSchema(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("CheckSchema: got %v, want an error with %q", err, want)
+			}
+			created, err := st.Migrate(t.Context())
+			if err == nil || !strings.Contains(err.Error(), want) || len(created) != 0 {
+				t.Errorf("Migrate: created=%v err=%v, want an error with %q", created, err, want)
+			}
+			if after := indexesOf(t, tc.c); after != before {
+				t.Errorf("Migrate changed the indexes\nfrom %s\n  to %s", before, after)
+			}
+
+			must(t, tc.c.Indexes().DropOne(t.Context(), tc.name))
+			created, err = st.Migrate(t.Context())
+			if err != nil || fmt.Sprint(created) != "["+fullName+"]" {
+				t.Errorf("restoring the index: created=%v err=%v", created, err)
+			}
+			must(t, st.CheckSchema(t.Context()))
+		})
+	}
+
+	t.Run("options that are off", func(t *testing.T) {
+		must(t, st.users.Indexes().DropOne(t.Context(), "tenant_id_1_email_1"))
+		createIndex(t, st.users, bson.D{eq("name", "tenant_id_1_email_1"), eq("key", email), unique,
+			eq("sparse", false), eq("hidden", false)})
+		must(t, st.CheckSchema(t.Context()))
+		created, err := st.Migrate(t.Context())
+		if err != nil || len(created) != 0 {
+			t.Errorf("Migrate: created=%v err=%v", created, err)
+		}
+	})
+}
+
+// TestMongoRefusesCollectionCollation: new indexes take on their collection's
+// collation, so Migrate must also check the indexes that it creates.
+func TestMongoRefusesCollectionCollation(t *testing.T) {
+	st := unmigrated(t)
+	must(t, st.users.Database().CreateCollection(t.Context(), st.users.Name(),
+		options.CreateCollection().SetCollation(&options.Collation{Locale: "en", Strength: 2})))
+	for range 2 { // the second time, the indexes already exist
+		_, err := st.Migrate(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "users.tenant_id_1_email_1 (collation)") {
+			t.Errorf("Migrate: got %v", err)
+		}
+	}
+}
+
+// createIndex sends the options exactly as they are, unlike the driver's helper.
+func createIndex(t *testing.T, c *mongo.Collection, index bson.D) {
+	t.Helper()
+	must(t, c.Database().RunCommand(t.Context(), bson.D{eq("createIndexes", c.Name()), eq("indexes", bson.A{index})}).Err())
+}
+
+// indexesOf returns every index of a collection, with all of its options.
+func indexesOf(t *testing.T, c *mongo.Collection) string {
+	t.Helper()
+	cur, err := c.Indexes().List(t.Context())
+	must(t, err)
+	var docs []bson.D
+	must(t, cur.All(t.Context(), &docs))
+	return fmt.Sprint(docs)
 }
 
 func TestMongoConcurrentMigration(t *testing.T) {

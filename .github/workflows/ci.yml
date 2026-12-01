@@ -155,7 +155,8 @@ jobs:
             TestMongoRequestsHoldNoLocks TestMongoFailedInsertRemovesNothing TestMongoCancelledInsert \
             TestMongoKeepsAnExtendedSession TestMongoCancelledDelete TestMongoParentsMustMatch \
             TestMongoBusyApplication TestMongoBusyRecordsCannotBlockDeletes TestMongoDeletesManySessions \
-            TestMongoChecksIndexes TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
+            TestMongoChecksIndexes TestMongoRefusesChangedIndexes TestMongoRefusesCollectionCollation \
+            TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
             TestMongoSafetySettingsCannotBeChanged \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \

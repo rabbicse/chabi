@@ -44,12 +44,13 @@ flowchart TB
     classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
-The in-memory store skips opening a database and running migrations. With
-`CHABI_AUTO_MIGRATE=false`, MongoDB's indexes are checked instead, and Chabi does not
-start if any are missing or different. An extension can provide HTTP routes (GraphQL),
-its own listener (gRPC), a database (MongoDB) or a shared cache (Redis). If a
-listener fails, the server shuts down and returns its error. It does not keep running
-with only some of its APIs. Redis is different: Chabi keeps running without it.
+The in-memory store skips opening a database and running migrations. Chabi does not
+start if one of its MongoDB indexes is different. With `CHABI_AUTO_MIGRATE=false`, it
+does not create missing indexes, and does not start without them. An extension can
+provide HTTP routes (GraphQL), its own listener (gRPC), a database (MongoDB) or a shared
+cache (Redis). If a listener fails, the server shuts down and returns its error. It does
+not keep running with only some of its APIs. Redis is different: Chabi keeps running
+without it.
 
 Expired records are removed every hour. The first cleanup runs an hour after startup.
 

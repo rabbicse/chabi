@@ -273,10 +273,36 @@ example with one member and no TLS.
   The driver retries reads and writes when that is safe. During a network split, the old
   primary may briefly answer reads with older data.
 - **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
-  the right name but is different, Chabi leaves it alone and does not start. With
-  `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing. Unique indexes are
-  what prevent two users in a tenant from having the same email address, so never remove
-  them.
+  the right name but different keys or options, Chabi leaves it alone and does not start.
+  With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing. Unique indexes
+  are what prevent two users in a tenant from having the same email address, so never
+  remove them while Chabi is running. Chabi does not check any other indexes you add, so
+  do not add ones that are unique or that delete records (`expireAfterSeconds`).
+
+### Fixing an index
+
+If an index is not what Chabi needs, the error names it and shows the first difference in
+brackets, such as `users.tenant_id_1_email_1 (partialFilterExpression)`. A wrong index can
+let two users have the same email address, or delete records that Chabi still needs. To
+replace it:
+
+1. Back up the database, and **stop every Chabi instance**. Nothing prevents duplicates
+   while a unique index is missing.
+2. Remove the index, using the collection and name from the error:
+
+   ```js
+   db.getSiblingDB("chabi").users.dropIndex("tenant_id_1_email_1")
+   ```
+
+3. Run `chabi migrate`, which creates it again. If that fails with a duplicate key error,
+   the old index let duplicates in. The error, which is also logged, shows a duplicated
+   value, such as an email address. Decide which records to keep, fix the others, and run
+   it again.
+4. Start Chabi.
+
+If the error shows `collation` for every index in a collection, the collection itself
+probably has a default collation, and replacing its indexes does not help. MongoDB cannot
+change that setting, so the records have to be moved to a new collection without one.
 
 ### What works differently
 
