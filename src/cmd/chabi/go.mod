@@ -3,7 +3,7 @@ module github.com/rabbicse/chabi/src/cmd/chabi
 go 1.26.0
 
 require (
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbicse/chabi/src v0.0.0
 	github.com/rabbicse/chabi/src/cache/redis v0.0.0
