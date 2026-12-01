@@ -17,16 +17,20 @@ import (
 
 // TestSQLiteConformance runs the storage suite against a real SQLite file.
 func TestSQLiteConformance(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) store.Store {
-		dsn := "file:" + filepath.Join(t.TempDir(), "chabi.db") +
-			"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
-		db, err := sql.Open("sqlite", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		return migrated(t, db, sqlstore.DialectSQLite)
-	})
+	storetest.Run(t, func(t *testing.T) store.Store { return migrated(t, sqliteDB(t), sqlstore.DialectSQLite) })
+}
+
+// sqliteDB creates an empty database file.
+func sqliteDB(t *testing.T) *sql.DB {
+	t.Helper()
+	dsn := "file:" + filepath.Join(t.TempDir(), "chabi.db") +
+		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 var schemaSeq atomic.Int64
@@ -48,31 +52,37 @@ func serviceDSN(t *testing.T, name string) string {
 // TestPostgresConformance runs the same suite against PostgreSQL when
 // CHABI_TEST_POSTGRES_DSN is set; each subtest gets its own schema.
 func TestPostgresConformance(t *testing.T) {
+	serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
+	storetest.Run(t, func(t *testing.T) store.Store { return migrated(t, postgresDB(t), sqlstore.DialectPostgres) })
+}
+
+// postgresDB creates an empty schema on the server named by
+// CHABI_TEST_POSTGRES_DSN and drops it when the test ends.
+func postgresDB(t *testing.T) *sql.DB {
+	t.Helper()
 	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
-	storetest.Run(t, func(t *testing.T) store.Store {
-		admin, err := sql.Open("pgx", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		schema := fmt.Sprintf("chabi_test_%d_%d", os.Getpid(), schemaSeq.Add(1))
-		if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-			t.Fatal(err)
-		}
-		sep := "?"
-		if contains(dsn, "?") {
-			sep = "&"
-		}
-		db, err := sql.Open("pgx", dsn+sep+"search_path="+schema)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			db.Close()
-			admin.Exec("DROP SCHEMA " + schema + " CASCADE")
-			admin.Close()
-		})
-		return migrated(t, db, sqlstore.DialectPostgres)
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("chabi_test_%d_%d", os.Getpid(), schemaSeq.Add(1))
+	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	sep := "?"
+	if contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("pgx", dsn+sep+"search_path="+schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+		admin.Close()
 	})
+	return db
 }
 
 func migrated(t *testing.T, db *sql.DB, dialect string) store.Store {

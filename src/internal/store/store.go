@@ -48,13 +48,23 @@ type Store interface {
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
+	// UpdateTenant does not change SSOApplicationID.
 	UpdateTenant(ctx context.Context, t *domain.Tenant) error
+	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
+	// applicationID is "". It does not check that the application exists. It is
+	// separate from UpdateTenant so that an edit which read the tenant earlier
+	// cannot undo the change.
+	SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error
 
 	CreateApplication(ctx context.Context, a *domain.Application) error
 	GetApplication(ctx context.Context, tenantID, id string) (*domain.Application, error)
 	GetApplicationByClientID(ctx context.Context, clientID string) (*domain.Application, error)
 	ListApplications(ctx context.Context, tenantID string, p Page) ([]*domain.Application, int, error)
+	// UpdateApplication does not change SSOEnabled.
 	UpdateApplication(ctx context.Context, a *domain.Application) error
+	// SetApplicationSSO sets SSOEnabled. It is separate from UpdateApplication
+	// for the same reason as SetTenantSSOApplication.
+	SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error
 	DeleteApplication(ctx context.Context, tenantID, id string) error
 	ListAllowedOrigins(ctx context.Context) ([]string, error)
 
@@ -93,6 +103,17 @@ type Store interface {
 	TouchSession(ctx context.Context, id string, lastUsed, expires time.Time) error
 	RevokeSession(ctx context.Context, id string, at time.Time) error
 	RevokeUserSessions(ctx context.Context, tenantID, userID, exceptSessionID string, at time.Time) (int, error)
+
+	// DetachSession clears SSOSessionID, so that ending the shared sign-in does
+	// not end this session. All four IDs must match, and the session must not
+	// be revoked or expired. Otherwise it returns domain.ErrConflict, including
+	// when ssoSessionID is "".
+	//
+	// It does not check the shared sign-in itself. The caller must check that
+	// it has not ended both before and after this call, and revoke the session
+	// if the second check fails. Otherwise the session could outlive a logout
+	// that had already finished.
+	DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error
 
 	CreateRefreshToken(ctx context.Context, t *domain.RefreshToken) error
 	GetRefreshTokenByHash(ctx context.Context, hash string) (*domain.RefreshToken, error)

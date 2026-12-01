@@ -267,6 +267,11 @@ func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("updated_at", t.UpdatedAt)))
 }
 
+func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
+	return update(ctx, s.tenants, bson.D{eq("_id", tenantID)}, set(
+		eq("sso_application_id", applicationID), eq("updated_at", at)))
+}
+
 // ---- applications ----
 
 func toApplication(d *applicationDoc) *domain.Application { return (*domain.Application)(d) }
@@ -295,6 +300,10 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
 		eq("status", a.Status), eq("updated_at", a.UpdatedAt)))
+}
+
+func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
+	return update(ctx, s.applications, owned(tenantID, id), set(eq("sso_enabled", enabled), eq("updated_at", at)))
 }
 
 func (s *Store) DeleteApplication(ctx context.Context, tenantID, id string) error {
@@ -624,7 +633,12 @@ const transactionTimeout = 30 * time.Second
 // caller's own limit still applies if it is shorter.
 const maintenanceTimeout = 5 * time.Minute
 
-func toSession(d *sessionDoc) *domain.Session { return (*domain.Session)(d) }
+func toSession(d *sessionDoc) *domain.Session {
+	if d != nil && d.AuthTime.IsZero() { // not set, or saved by an older server
+		d.AuthTime = d.CreatedAt
+	}
+	return (*domain.Session)(d)
+}
 
 func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
 	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x),
@@ -663,6 +677,18 @@ func (s *Store) RevokeUserSessions(ctx context.Context, tenantID, userID, except
 	_, n, err := updateEach(ctx, s.sessions, bson.D{eq("tenant_id", tenantID), eq("user_id", userID),
 		eq("_id", bson.D{eq("$ne", except)}), eq("revoked_at", nil)}, set(eq("revoked_at", at)))
 	return n, err
+}
+
+func (s *Store) DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error {
+	if ssoSessionID == "" {
+		return domain.ErrConflict
+	}
+	err := update(ctx, s.sessions, append(owned(tenantID, id), eq("user_id", userID), eq("sso_session_id", ssoSessionID),
+		eq("revoked_at", nil), eq("expires_at", bson.D{eq("$gt", now)})), set(eq("sso_session_id", "")))
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrConflict
+	}
+	return err
 }
 
 // deleteSessions deletes every matching session, with its refresh tokens and

@@ -155,7 +155,8 @@ func (s *Store) ListTenants(_ context.Context, p store.Page) ([]*domain.Tenant, 
 func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.tenants[t.ID]; !ok {
+	cur, ok := s.tenants[t.ID]
+	if !ok {
 		return domain.ErrNotFound
 	}
 	for _, x := range s.tenants {
@@ -164,7 +165,19 @@ func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant) error {
 		}
 	}
 	c := *t
+	c.SSOApplicationID = cur.SSOApplicationID
 	s.tenants[t.ID] = &c
+	return nil
+}
+
+func (s *Store) SetTenantSSOApplication(_ context.Context, tenantID, applicationID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tenants[tenantID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	t.SSOApplicationID, t.UpdatedAt = applicationID, at
 	return nil
 }
 
@@ -231,7 +244,20 @@ func (s *Store) UpdateApplication(_ context.Context, a *domain.Application) erro
 			return domain.ErrConflict
 		}
 	}
-	s.apps[a.ID] = cloneApp(a)
+	c := cloneApp(a)
+	c.SSOEnabled = cur.SSOEnabled
+	s.apps[a.ID] = c
+	return nil
+}
+
+func (s *Store) SetApplicationSSO(_ context.Context, tenantID, id string, enabled bool, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.apps[id]
+	if !ok || a.TenantID != tenantID {
+		return domain.ErrNotFound
+	}
+	a.SSOEnabled, a.UpdatedAt = enabled, at
 	return nil
 }
 
@@ -630,7 +656,11 @@ func (s *Store) deleteSessionLocked(id string) {
 func (s *Store) CreateSession(_ context.Context, x *domain.Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[x.ID] = cloneSession(x)
+	c := cloneSession(x)
+	if c.AuthTime.IsZero() {
+		c.AuthTime = c.CreatedAt
+	}
+	s.sessions[x.ID] = c
 	return nil
 }
 
@@ -696,6 +726,17 @@ func (s *Store) RevokeUserSessions(_ context.Context, tenantID, userID, except s
 		}
 	}
 	return n, nil
+}
+
+func (s *Store) DetachSession(_ context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, ok := s.sessions[id]
+	if !ok || x.TenantID != tenantID || x.UserID != userID || ssoSessionID == "" || x.SSOSessionID != ssoSessionID || !x.Active(now) {
+		return domain.ErrConflict
+	}
+	x.SSOSessionID = ""
+	return nil
 }
 
 // ---- tokens ----

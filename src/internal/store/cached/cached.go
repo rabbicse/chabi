@@ -45,8 +45,8 @@ const (
 // The kinds name records in cache keys. The number is the record's version:
 // increase it whenever the record's fields change.
 const (
-	ApplicationKind = "application:1"
-	TenantKind      = "tenant:1"
+	ApplicationKind = "application:2"
+	TenantKind      = "tenant:2"
 )
 
 // Cache is the shared server, as cache.Guard presents it.
@@ -237,6 +237,14 @@ func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, t.ID) })
 }
 
+func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
+	return s.write(ctx, s.tenantKey(tenantID),
+		func(ctx context.Context) error {
+			return s.Store.SetTenantSSOApplication(ctx, tenantID, applicationID, at)
+		},
+		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, tenantID) })
+}
+
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
 	return s.write(ctx, s.appKey(a.ClientID),
 		func(ctx context.Context) error { return s.Store.CreateApplication(ctx, a) },
@@ -247,6 +255,16 @@ func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) er
 func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
 	return s.write(ctx, s.appKey(a.ClientID),
 		func(ctx context.Context) error { return s.Store.UpdateApplication(ctx, a) },
+		func(ctx context.Context) ([]byte, error) { return s.loadApp(ctx, a.ClientID) })
+}
+
+func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
+	a, err := s.Store.GetApplication(ctx, tenantID, id)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, s.appKey(a.ClientID),
+		func(ctx context.Context) error { return s.Store.SetApplicationSSO(ctx, tenantID, id, enabled, at) },
 		func(ctx context.Context) ([]byte, error) { return s.loadApp(ctx, a.ClientID) })
 }
 

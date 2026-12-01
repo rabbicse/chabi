@@ -28,6 +28,9 @@ type Tenant struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// SSOApplicationID is the application that holds shared sign-ins, or "".
+	// Only SetTenantSSOApplication changes it.
+	SSOApplicationID string `json:"sso_application_id,omitempty"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an
@@ -46,6 +49,9 @@ type Application struct {
 	Status           string    `json:"status"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+	// SSOEnabled lets users open this application from a shared sign-in. Only
+	// SetApplicationSSO changes it.
+	SSOEnabled bool `json:"sso_enabled,omitempty"`
 }
 
 type User struct {
@@ -93,6 +99,14 @@ type Session struct {
 	LastUsedAt    time.Time  `json:"last_used_at"`
 	ExpiresAt     time.Time  `json:"expires_at"`
 	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	// SSOSessionID is the shared sign-in that opened this session, or "". If
+	// it is missing or has ended, so has this session. If it has only expired,
+	// this session still works.
+	SSOSessionID string `json:"-"`
+	// AuthTime is when the user last proved who they are. A session opened
+	// from a shared sign-in copies its time. If it is not set, stores return
+	// CreatedAt.
+	AuthTime time.Time `json:"-"`
 }
 
 // Active reports whether the session can still be used at the given time.

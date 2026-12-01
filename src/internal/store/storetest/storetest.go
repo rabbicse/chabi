@@ -96,6 +96,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"RecreatedNames":       testRecreatedNames,
 		"MFA":                  testMFA,
 		"MFARace":              testMFARace,
+		"SSOSettings":          testSSOSettings,
+		"SSOSessionLinks":      testSSOSessionLinks,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {

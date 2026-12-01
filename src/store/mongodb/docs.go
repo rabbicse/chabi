@@ -19,6 +19,8 @@ type tenantDoc struct {
 	Status    string    `bson:"status"`
 	CreatedAt time.Time `bson:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at"`
+
+	SSOApplicationID string `bson:"sso_application_id"`
 }
 
 type applicationDoc struct {
@@ -35,6 +37,7 @@ type applicationDoc struct {
 	Status           string    `bson:"status"`
 	CreatedAt        time.Time `bson:"created_at"`
 	UpdatedAt        time.Time `bson:"updated_at"`
+	SSOEnabled       bool      `bson:"sso_enabled"`
 }
 
 // userDoc leaves out two fields that user updates never touch:
@@ -101,6 +104,8 @@ type sessionDoc struct {
 	LastUsedAt    time.Time  `bson:"last_used_at"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	RevokedAt     *time.Time `bson:"revoked_at"`
+	SSOSessionID  string     `bson:"sso_session_id"`
+	AuthTime      time.Time  `bson:"auth_time"`
 }
 
 type refreshTokenDoc struct {
