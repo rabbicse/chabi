@@ -7,6 +7,7 @@ the [roadmap](../roadmap.md), and is called planned wherever it is mentioned her
 | Document | Answers | Read it if you |
 |---|---|---|
 | **[Chabi in pictures](visual-guide.md)** | What does Chabi do, and how does it work, in plain language? | **Are new to Chabi** |
+| [Interactive diagrams](archify/README.md) | What are the main parts and flows, in five diagrams? | Like to zoom, search and follow connections |
 | [System design](system-design.md) | How does everything work together, end to end? What happens when something fails? How does it scale? | Are evaluating Chabi, or will run it |
 | [C4 model](c4-model.md) | What are the parts, and how do they connect? | Want the picture first |
 | [High-level design (HLD)](hld.md) | What is each part responsible for, and why was it designed this way? | Are reviewing the architecture |
@@ -22,9 +23,10 @@ modules), [security model](../security.md) (threats, defences and trade-offs),
 
 ## Notation
 
-There are two kinds of diagram. The pictures are [draw.io](https://www.drawio.com/)
+Most diagrams are one of two kinds. The pictures are [draw.io](https://www.drawio.com/)
 files. The more detailed diagrams are [Mermaid](https://mermaid.js.org/) source inside the
-Markdown, and GitHub draws them. Both are reviewed and versioned with the code.
+Markdown, and GitHub draws them. Both are reviewed and versioned with the code. The five
+[interactive diagrams](archify/README.md) are made with Archify and have their own colours.
 
 Structure diagrams follow the [C4 model](https://c4model.com/). Each box names its type
 in square brackets, so colour is never the only way to tell them apart:
@@ -71,6 +73,9 @@ Use the [draw.io desktop app](https://github.com/jgraph/drawio-desktop/releases)
 | [`diagrams/*.drawio.svg`](diagrams) | The 13 pictures. Each file is both the picture and the diagram you edit | Yes |
 | [`diagrams/mermaid-diagrams.drawio`](diagrams/mermaid-diagrams.drawio) | An editable copy of all 41 Mermaid diagrams, one per page | **No.** The docs show the Mermaid source |
 
+You cannot edit the interactive diagrams in draw.io. See
+[how to change them](archify/README.md#changing-a-diagram).
+
 **To change a picture:**
 
 1. Open its `.drawio.svg` file in draw.io and edit it.
@@ -92,7 +97,7 @@ read the file can read everything in it, including hidden layers and other pages
 ## Keeping these documents correct
 
 Update them in the same pull request as the code. **If a diagram shows what you changed,
-update it and its draw.io copy too:**
+update it, its draw.io copy and any interactive diagram of the same thing too:**
 
 | If you change | Update |
 |---|---|

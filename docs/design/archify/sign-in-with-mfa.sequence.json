@@ -5,6 +5,7 @@
     "title": "Chabi: signing in with MFA",
     "output": "docs/design/archify/sign-in-with-mfa.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "locale": "en"
   },
   "participants": [

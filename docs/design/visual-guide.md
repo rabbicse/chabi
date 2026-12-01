@@ -251,6 +251,7 @@ SQLite is for a single server. Read [deployment](../deployment.md) and the
 | Try Chabi on your computer | [Getting started](../getting-started.md) |
 | Add sign-in to an app | [Authentication](../authentication.md) and the [examples](../../examples/README.md) |
 | Follow everything from start to finish | [System design](system-design.md) |
+| Zoom in, search and follow connections | [Interactive diagrams](archify/README.md) |
 | See more structure diagrams | [C4 model](c4-model.md) |
 | Know why it is designed this way | [High-level design](hld.md) |
 | Change the code | [Low-level design](lld.md) and [code layout](../architecture.md) |

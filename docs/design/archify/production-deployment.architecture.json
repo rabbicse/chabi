@@ -8,6 +8,7 @@
     "title": "Chabi in production, with PostgreSQL",
     "output": "docs/design/archify/production-deployment.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "locale": "en"
   },
   "components": [
@@ -19,7 +20,7 @@
     },
     {
       "id": "lb",
-      "type": "cloud",
+      "type": "external",
       "label": "Load balancer",
       "sublabel": "Ends TLS"
     },
@@ -37,7 +38,7 @@
     },
     {
       "id": "pgb",
-      "type": "cloud",
+      "type": "external",
       "label": "PgBouncer",
       "sublabel": "Optional"
     },
@@ -62,7 +63,7 @@
   ],
   "boundaries": [
     {
-      "kind": "region",
+      "kind": "security-group",
       "label": "Private network",
       "wraps": [
         "a",

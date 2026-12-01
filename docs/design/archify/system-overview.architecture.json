@@ -8,6 +8,7 @@
     "title": "Chabi: the whole system",
     "output": "docs/design/archify/system-overview.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "locale": "en"
   },
   "components": [
@@ -62,7 +63,7 @@
   ],
   "boundaries": [
     {
-      "kind": "region",
+      "kind": "security-group",
       "label": "Chabi",
       "wraps": [
         "chabi",

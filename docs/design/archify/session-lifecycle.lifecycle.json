@@ -5,6 +5,7 @@
     "title": "The life of a Chabi session",
     "output": "docs/design/archify/session-lifecycle.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "locale": "en"
   },
   "mainPath": [
@@ -28,7 +29,7 @@
     },
     {
       "id": "expired",
-      "type": "waiting",
+      "type": "neutral",
       "label": "Expired",
       "sublabel": "Not refreshed in time"
     },

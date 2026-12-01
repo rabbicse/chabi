@@ -30,7 +30,9 @@ breaking changes; they are marked **Breaking**.
     are no passkeys. See `docs/security.md` for the other limits.
 - **A beginner's guide, [Chabi in pictures](docs/design/visual-guide.md),** with 13
   pictures that can be edited in draw.io. There are also editable draw.io copies of every
-  Mermaid diagram, and the flowcharts use the same colours as the pictures.
+  Mermaid diagram, and the flowcharts use the same colours as the pictures. Five
+  [interactive diagrams](docs/design/archify/README.md), made with Archify, also come as
+  light and dark SVGs.
 - **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
   share, with or without Redis. It needs a replica set; standalone servers and sharded
   clusters are refused. It passes the same storage tests as the other databases, and is

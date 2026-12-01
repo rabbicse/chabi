@@ -8,6 +8,7 @@
     },
     "output": "docs/design/archify/api-request-check.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "locale": "en"
   },
   "lanes": [
