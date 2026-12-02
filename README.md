@@ -85,10 +85,12 @@ moment. **Our goal is to remove that trust, and still require a second step:**
 2. **Then check a second factor.** Chabi would open a session only after the proof **and**
    an MFA code are both right.
 
-[![The goal, not built yet: the password stays on the user's device. The app sends Chabi a one-time proof, and Chabi checks it with a protected record that is not the password. Chabi then checks an MFA code, and signs the user in only after both steps.](docs/design/diagrams/password-goal.drawio.svg)](docs/design/diagrams/password-goal.drawio.svg)
+[![Experimental, off by default and not independently reviewed: the password stays on the user's device. The app sends Chabi a one-time proof, and Chabi checks it with a protected record that is not the password. Chabi then checks an MFA code, and signs the user in only after both steps.](docs/design/diagrams/password-goal.drawio.svg)](docs/design/diagrams/password-goal.drawio.svg)
 
-The idea grew out of the author's
-[articles on signing in without sending the password](#background).
+This applies a zero-trust principle, *never trust, always verify*, to the password itself.
+It is one part of security, not a complete
+[zero trust architecture](https://csrc.nist.gov/pubs/sp/800/207/final). The idea grew out
+of the author's [articles on signing in without sending the password](#background).
 
 **How it is built:** with **OPAQUE** ([RFC 9807](https://www.rfc-editor.org/info/rfc9807/)),
 a published protocol that hides the password from the server, even at sign-up. Chabi uses
