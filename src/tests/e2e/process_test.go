@@ -48,6 +48,8 @@ func run(m *testing.M) int {
 // process is a running CHABI server.
 type process struct {
 	HTTPURL, GRPCAddr, AdminKey string
+	// logs is the server's output. It holds live tokens: never show it as it is.
+	logs *logBuffer
 }
 
 // logBuffer collects the server's output while the server is still writing.
@@ -172,6 +174,7 @@ func startProcess(t *testing.T, env map[string]string) *process {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	logs := &logBuffer{}
+	p.logs = logs
 	cmd.Stdout, cmd.Stderr = logs, logs
 
 	exited := make(chan struct{})
