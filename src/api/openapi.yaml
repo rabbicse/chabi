@@ -678,6 +678,12 @@ paths:
         finished only with this token, at `POST /api/v1/auth/opaque/reset/finish`. A token
         that is unknown, used, expired or of another tenant than the application's answers
         `400 invalid_verification_token`.
+
+        The answer lets the client test one password of the token's user, as `ke2` at
+        `POST /api/v1/auth/opaque/login/start` does, so every start counts towards the
+        account lock, and a locked account answers `423 account_locked` (with
+        `Retry-After`) here and nothing is started. A finished reset clears the count. A
+        reset with a plain password (`POST /api/v1/auth/password/reset`) is not affected.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -697,6 +703,7 @@ paths:
         "401": { $ref: "#/components/responses/InvalidClient" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/opaque/reset/finish:
     post:
@@ -975,6 +982,11 @@ paths:
         while off). Registers a new OPAQUE record for the signed-in user, whether they had
         a password or a record before. The calling session must have signed in within the
         last 5 minutes, else `401 recent_sign_in_required`. This route is rate limited.
+
+        The answer lets the client test one password of the user, as `ke2` at
+        `POST /api/v1/auth/opaque/login/start` does, so every start counts towards the
+        account lock, and a locked account answers `423 account_locked` (with
+        `Retry-After`) here. A finished switch clears the count.
       security: [{ userToken: [] }]
       requestBody:
         required: true
@@ -991,6 +1003,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/opaque/finish:
     post:

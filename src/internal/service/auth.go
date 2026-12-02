@@ -347,7 +347,8 @@ func (s *Service) checkPassword(ctx context.Context, u *domain.User, password, c
 // starts counting from zero again once a lock has run out. Every way of
 // proving the password calls it first: a password sign-in before checking
 // the password, an OPAQUE sign-in at its start, before ke2 is given out (the
-// finish does not check the lock again).
+// finish does not check the lock again), and an OPAQUE switch or reset at its
+// start, before the registration response is given out.
 func (s *Service) checkLock(ctx context.Context, u *domain.User, clientID string, m Meta) error {
 	now := s.now()
 	if u.LockedUntil == nil {

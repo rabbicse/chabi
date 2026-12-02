@@ -437,6 +437,7 @@ func (s *Service) signedInUser(ctx context.Context, p *Principal) error {
 
 // OPAQUERegisterStart is the first step of registering a new OPAQUE record
 // for the signed-in user, whether they had a password or a record before.
+// It counts as an attempt, as a sign-in start does (see startUserRegistration).
 func (s *Service) OPAQUERegisterStart(ctx context.Context, p *Principal, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
@@ -448,8 +449,31 @@ func (s *Service) OPAQUERegisterStart(ctx context.Context, p *Principal, request
 	if err != nil {
 		return nil, err
 	}
-	return s.startRegistration(opaqueRegistration{Kind: registerSwitch, TenantID: p.TenantID, UserID: p.UserID,
-		Password: s.registrationHashMAC(u)}, p.UserID, request)
+	return s.startUserRegistration(ctx, u, p.ClientID, opaqueRegistration{Kind: registerSwitch, TenantID: p.TenantID,
+		UserID: p.UserID, Password: s.registrationHashMAC(u)}, p.UserID, request, m)
+}
+
+// startUserRegistration is startRegistration for an existing user. The
+// response holds the OPRF evaluation under the user's sign-in key, the one
+// login/start uses, so with the masked response from one sign-in start it
+// lets the client check a password guess. It is therefore a sign-in start as
+// far as the lock goes: refused while the user is locked, with nothing
+// answered or sealed, and counted as an attempt once answered. Finishing the
+// registration clears the count.
+func (s *Service) startUserRegistration(ctx context.Context, u *domain.User, clientID string, reg opaqueRegistration,
+	owner string, request []byte, m Meta) (*OPAQUERegistration, error) {
+	m.ActorType, m.ActorID = "user", u.ID
+	if err := s.checkLock(ctx, u, clientID, m); err != nil {
+		return nil, err
+	}
+	r, err := s.startRegistration(reg, owner, request)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.countAttempt(ctx, u, m, nil); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // registrationHashMAC stands for the user's password hash in a switch's
@@ -492,6 +516,10 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, p.SessionID, now); err != nil {
 		return err
 	}
+	// The start counted an attempt; the record is the user's now.
+	if err := s.store.ClearLoginFailures(ctx, p.TenantID, p.UserID, nil); err != nil {
+		return err
+	}
 	s.audit(ctx, p.TenantID, "user.opaque.registered", m, p.UserID, nil)
 	return nil
 }
@@ -500,7 +528,10 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 // reset token is read, not used up (the finish does that), to answer for its
 // user's credential ID; a token that is unknown, used, expired or of another
 // tenant than the application's is invalid_verification_token. The
-// registration_id is bound to the token and names its user and tenant.
+// registration_id is bound to the token and names its user and tenant. As
+// the answer lets the client check a password guess, a locked user gets
+// account_locked, and the start counts as an attempt (startUserRegistration);
+// a reset with a plain password (ResetPassword) is not affected.
 func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application, token string, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
@@ -515,8 +546,15 @@ func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application,
 	if t.TenantID != app.TenantID {
 		return nil, domain.ErrInvalidVerification
 	}
-	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: t.TenantID, UserID: t.UserID, AppID: app.ID},
-		resetOwner(token), request)
+	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrInvalidVerification
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.startUserRegistration(ctx, u, app.ClientID, opaqueRegistration{Kind: registerReset, TenantID: t.TenantID,
+		UserID: t.UserID, AppID: app.ID}, resetOwner(token), request, m)
 }
 
 // OPAQUEResetFinish is ResetPassword with an OPAQUE record in place of the

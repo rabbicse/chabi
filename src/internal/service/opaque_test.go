@@ -1272,14 +1272,16 @@ func TestOPAQUEReset(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	u := w.register("ada@example.com")
 	session := w.login(u.Email)
-	for range 3 {
+	for range 2 {
 		w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
 	}
+	token := w.resetToken(u.Email)
+	// The start is the third attempt (MaxFailedLogins is 3); a locked user
+	// could not start at all.
+	r := w.resetStart(token)
 	if w.user(u.ID).LockedUntil == nil {
 		t.Fatal("the user should be locked")
 	}
-	token := w.resetToken(u.Email)
-	r := w.resetStart(token)
 	w.st.take()
 	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
 	// The email is marked verified first, so the record and its marker are
@@ -1626,4 +1628,88 @@ func TestOPAQUERegistrationIsForItsUser(t *testing.T) {
 		t.Fatal("the reset did not store Ada's record for Ada only")
 	}
 	w.signInWith(ada.Email, clientProof(r))
+}
+
+// A registration start answers with the OPRF evaluation under the user's
+// sign-in key, so for an existing user it is a password guess like a sign-in
+// start: it is refused while the user is locked, and counts as an attempt.
+// Reset starts, with one usable token, lock the user (MaxFailedLogins is 3).
+func TestOPAQUEResetStartsLock(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	token := w.resetToken(u.Email)
+	for i := 1; i <= 3; i++ {
+		w.resetStart(token)
+		if got := w.user(u.ID).FailedLogins; got != i {
+			t.Fatalf("after %d reset starts the count is %d", i, got)
+		}
+	}
+	if w.user(u.ID).LockedUntil == nil {
+		t.Fatal("three reset starts must lock the user")
+	}
+	_, err := w.Svc.OPAQUEResetStart(ctx, w.app, token, reg1, meta)
+	wantErr(t, err, domain.ErrAccountLocked)
+	if len(w.pake.regIDs) != 3 || w.user(u.ID).FailedLogins != 3 {
+		t.Fatal("a locked reset start answered or was counted")
+	}
+	// The lock runs out; a reset that is finished clears the count.
+	w.Clock.Advance(10 * time.Minute)
+	r := w.resetStart(token)
+	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+	if got := w.user(u.ID); got.FailedLogins != 0 || got.LockedUntil != nil {
+		t.Fatalf("a finished reset left the count at %d", got.FailedLogins)
+	}
+}
+
+// A locked user's reset start is refused before anything is answered or
+// sealed, and leaves the token usable for a password reset.
+func TestOPAQUELockedUserCannotStartAReset(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	for range 3 {
+		_, _, err := w.Svc.Login(ctx, w.app, u.Email, "not the password", meta)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+	}
+	token := w.resetToken(u.Email)
+	w.st.take()
+	r, err := w.Svc.OPAQUEResetStart(ctx, w.app, token, reg1, meta)
+	wantErr(t, err, domain.ErrAccountLocked)
+	if r != nil || len(w.pake.regIDs) != 0 || slices.Contains(w.st.take(), "IncrementFailedLogins") || w.user(u.ID).FailedLogins != 3 {
+		t.Fatal("a locked reset start went ahead")
+	}
+	must(t, w.Svc.ResetPassword(ctx, token, "a brand new passphrase", meta))
+}
+
+// Switch starts count and lock the same way, and a finished switch clears
+// the count.
+func TestOPAQUESwitchStartsLock(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	p := w.principal(w.login(u.Email))
+	r, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	must(t, err)
+	if w.user(u.ID).FailedLogins != 1 {
+		t.Fatal("the switch start was not counted")
+	}
+	must(t, w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta))
+	if got := w.user(u.ID); got.FailedLogins != 0 || got.LockedUntil != nil {
+		t.Fatalf("a finished switch left the count at %d", got.FailedLogins)
+	}
+
+	for i := 1; i <= 3; i++ {
+		_, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+		must(t, err)
+		if got := w.user(u.ID).FailedLogins; got != i {
+			t.Fatalf("after %d switch starts the count is %d", i, got)
+		}
+	}
+	if w.user(u.ID).LockedUntil == nil {
+		t.Fatal("three switch starts must lock the user")
+	}
+	before := len(w.pake.regIDs)
+	_, err = w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	wantErr(t, err, domain.ErrAccountLocked)
+	if len(w.pake.regIDs) != before || w.user(u.ID).FailedLogins != 3 {
+		t.Fatal("a locked switch start answered or was counted")
+	}
 }

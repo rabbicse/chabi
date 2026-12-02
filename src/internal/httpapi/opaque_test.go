@@ -296,6 +296,31 @@ func TestOPAQUELockedAtStart(t *testing.T) {
 	}
 }
 
+// A registration start for an existing user is a password guess too: a
+// locked user gets 423 account_locked at reset/start and at the switch start.
+func TestOPAQUERegistrationStartsLocked(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	_, access, _ := h.user(h.client, "ada@example.com")
+	h.expect(h.do("POST", "/api/v1/auth/password/forgot", h.client, M{"email": "ada@example.com"}), 202, "")
+	msg, ok := h.env.Mail.Last("ada@example.com")
+	if !ok || !strings.Contains(msg.Body, "chp_") {
+		t.Fatal("no reset email")
+	}
+	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
+	for range 3 { // MaxFailedLogins in testutil
+		h.expect(h.do("POST", opaqueResetStart, h.client, M{"token": token, "registration_request": b64(regRequest)}), 200, "")
+	}
+	for _, r := range []response{
+		h.do("POST", opaqueResetStart, h.client, M{"token": token, "registration_request": b64(regRequest)}),
+		h.do("POST", opaqueSwitchStart, access, M{"registration_request": b64(regRequest)}),
+	} {
+		h.expect(r, 423, "account_locked")
+		if r.Header.Get("Retry-After") == "" || len(r.Body.Data) != 0 {
+			t.Fatalf("a locked start must answer only the lock: %s", r.Raw)
+		}
+	}
+}
+
 // MFA follows the proof exactly as it follows a password.
 func TestOPAQUEMFAAfterTheProof(t *testing.T) {
 	h := newOPAQUEHarness(t, true, nil)
