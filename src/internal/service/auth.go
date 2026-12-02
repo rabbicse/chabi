@@ -191,7 +191,7 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err != nil {
 		return nil, err
 	}
-	return s.createUserWithHash(ctx, tenantID, email, name, hash, verified)
+	return s.createUserWithHash(ctx, security.NewID(), tenantID, email, name, hash, verified)
 }
 
 // newUserFields checks the email and name of a new user, as every way of
@@ -206,11 +206,12 @@ func newUserFields(rawEmail, rawName string) (email, name string, err error) {
 	return email, name, nil
 }
 
-// createUserWithHash stores a new user with a password hash that is already
-// made. The email and name must have passed newUserFields.
-func (s *Service) createUserWithHash(ctx context.Context, tenantID, email, name, hash string, verified bool) (*domain.User, error) {
+// createUserWithHash stores a new user with the given ID and a password hash
+// that is already made. The email and name must have passed newUserFields.
+// Any conflict, of the email or the ID, is ErrEmailTaken.
+func (s *Service) createUserWithHash(ctx context.Context, id, tenantID, email, name, hash string, verified bool) (*domain.User, error) {
 	now := s.now()
-	u := &domain.User{ID: security.NewID(), TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
+	u := &domain.User{ID: id, TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
 		Status: domain.StatusActive, EmailVerified: verified, CreatedAt: now, UpdatedAt: now}
 	if err := s.store.CreateUser(ctx, u); err != nil {
 		if errors.Is(err, domain.ErrConflict) {

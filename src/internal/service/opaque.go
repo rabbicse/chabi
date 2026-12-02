@@ -33,7 +33,10 @@ import (
 // tenant_id:record_id; the finish stores the record the client uploads.
 // Nothing is stored in between: the registration_id is sealed and names its
 // kind (sign-up, switch or reset) and its owner (the application, the user,
-// or the reset token). A new record ID gives the user a new password hash
+// or the reset token). Each registration_id can give its record ID to one
+// user only: a switch's is its user's, a reset's is its token's, and a
+// sign-up's names the ID of the user it creates, which no other user can
+// have. A new record ID gives the user a new password hash
 // marker, which ends whatever the old one allowed (an mfa_token, a sign-in in
 // progress). A switch finishes only while the user's password hash is still
 // the one at its start, and a reset's token works once, so replaying either,
@@ -271,7 +274,7 @@ type opaqueRegistration struct {
 	Kind     string `json:"k"`
 	TenantID string `json:"t"`
 	RecordID string `json:"r"`
-	UserID   string `json:"u,omitempty"` // switch
+	UserID   string `json:"u,omitempty"` // switch, and the new user's at sign-up
 	// Password is a MAC of the user's password hash at the start (switch):
 	// the finish requires it unchanged.
 	Password string `json:"p,omitempty"`
@@ -341,12 +344,14 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 		return nil, err
 	}
 	return s.startRegistration(opaqueRegistration{Kind: registerSignUp, TenantID: app.TenantID, AppID: app.ID,
-		Email: email, Name: name}, app.ID, request)
+		UserID: security.NewID(), Email: email, Name: name}, app.ID, request)
 }
 
 // OPAQUESignUpFinish creates the user, started for the same application,
 // with the uploaded record as their password. A taken email gets the answer
-// Register gives.
+// Register gives. The user gets the ID chosen at the start, so a replay,
+// even after the user changed their email, is refused (invalid_input)
+// instead of creating a second user with the same record ID.
 func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
@@ -355,10 +360,18 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	if err != nil {
 		return nil, err
 	}
-	if reg.TenantID != app.TenantID {
+	if reg.TenantID != app.TenantID || reg.UserID == "" {
 		return nil, errBadRegistrationID
 	}
-	u, err := s.createUserWithHash(ctx, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	u, err := s.createUserWithHash(ctx, reg.UserID, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	if errors.Is(err, domain.ErrEmailTaken) {
+		// The conflict may be the ID: this registration_id has been used.
+		if _, gerr := s.store.GetUser(ctx, app.TenantID, reg.UserID); gerr == nil {
+			return nil, errBadRegistrationID
+		} else if !errors.Is(gerr, domain.ErrNotFound) {
+			return nil, gerr
+		}
+	}
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
 		return s.registerTaken(ctx, app, RegisterInput{Email: reg.Email, Name: reg.Name}, m)
 	}

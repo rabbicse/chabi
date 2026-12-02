@@ -1382,3 +1382,42 @@ func TestOPAQUESwitchReplayAfterAnotherSwitch(t *testing.T) {
 		t.Fatal("the refused replay was audited")
 	}
 }
+
+// A sign-up's registration_id names the user it creates, so replaying it,
+// even after the user changed their email, is refused instead of giving the
+// same record ID to a second user.
+func TestOPAQUESignUpReplay(t *testing.T) {
+	for _, verify := range []bool{false, true} {
+		t.Run(map[bool]string{false: "verification optional", true: "verification required"}[verify], func(t *testing.T) {
+			w := newOPAQUEWorld(t, func(o *service.Options) { o.RequireEmailVerification = verify })
+			r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+			must(t, err)
+			u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+			must(t, err)
+			rec := w.record(u.ID)
+
+			// Replayed at once: the ID is taken before the email is looked at.
+			_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+			wantErr(t, err, errBadInput)
+
+			changed := w.user(u.ID)
+			changed.Email = "ada@new.example"
+			must(t, w.Store.UpdateUser(ctx, changed))
+			_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+			wantErr(t, err, errBadInput)
+
+			users, total, err := w.Store.ListUsers(ctx, w.tenant.ID, store.UserFilter{}, store.Page{Limit: 10})
+			must(t, err)
+			got := w.user(u.ID)
+			if total != 1 || users[0].ID != u.ID || got.Email != "ada@new.example" || got.PasswordHash != rec.PasswordHash() {
+				t.Fatalf("the replay changed the users: %d %+v", total, got)
+			}
+			if now := w.record(u.ID); now.ID != rec.ID || !bytes.Equal(now.Record, rec.Record) {
+				t.Fatal("the replay changed the record")
+			}
+			if w.events("user.registered") != 1 {
+				t.Fatal("a refused replay was audited as a registration")
+			}
+		})
+	}
+}
