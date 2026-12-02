@@ -186,6 +186,12 @@ func TestAuthorizeRequestIsValidatedByTheService(t *testing.T) {
 	try("unsupported_response_type", func(in M) { in["responseType"] = "token" })
 	try("invalid_request", func(in M) { in["codeChallengeMethod"] = "plain" })
 	try("invalid_request", func(in M) { in["codeChallenge"] = "" })
+	try("login_required", func(in M) { in["prompt"] = "none" })
+	try("consent_required", func(in M) { in["prompt"] = "consent" })
+	try("invalid_request", func(in M) { in["maxAge"] = -1 })
+	fresh := authorizeInput(clientID)
+	fresh["prompt"], fresh["maxAge"] = "login", 0
+	h.ok(h.gql("", authorizeMutation, M{"in": fresh}))
 
 	// A browser may only call from an origin registered on the application.
 	try("origin_not_allowed", func(M) {}, "Origin", "https://evil.example")

@@ -90,6 +90,9 @@ type Claims struct {
 	EmailVerified *bool  `json:"email_verified,omitempty"`
 	Nonce         string `json:"nonce,omitempty"`
 	AuthTime      int64  `json:"auth_time,omitempty"`
+	// AccessTokenHash ties an ID token to the access token issued with it. It
+	// is the access token's HalfHash, using the ID token's algorithm.
+	AccessTokenHash string `json:"at_hash,omitempty"`
 }
 
 // Token uses carried in the token_use claim.

@@ -148,8 +148,9 @@ paths:
       summary: OpenID Provider configuration
       description: |
         OpenID Connect discovery document. Chabi implements the authorization code flow
-        with PKCE, signed ID tokens (RS256 by default) with `nonce`, the `openid`, `email` and `profile`
-        scopes and the userinfo endpoint. It has not been through OpenID certification.
+        with PKCE, signed ID tokens (RS256 by default) with `nonce` and `at_hash`, `prompt` and
+        `max_age`, the `openid`, `email` and `profile` scopes, and the userinfo endpoint.
+        `prompt=none` and `prompt=consent` always fail. It has not been through OpenID certification.
       security: []
       responses:
         "200":
@@ -788,6 +789,21 @@ paths:
                 state: { type: string, maxLength: 512 }
                 scope: { type: string, maxLength: 512 }
                 nonce: { type: string, maxLength: 512 }
+                prompt:
+                  type: string
+                  maxLength: 512
+                  description: |
+                    OpenID Connect prompt values, separated by spaces. `none` always
+                    answers `login_required`, and `consent` answers `consent_required`.
+                    `login` and `select_account` are accepted, because every request
+                    signs the user in again. Unknown values are ignored.
+                max_age:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: |
+                    OpenID Connect `max_age`, in seconds. It is always met, because every
+                    request signs the user in again.
                 code_challenge: { type: string, description: "`BASE64URL(SHA256(code_verifier))`, 43 characters." }
                 code_challenge_method: { type: string, enum: [S256] }
                 email: { type: string, format: email }
@@ -809,9 +825,11 @@ paths:
         "400":
           description: |
             `invalid_client`, `invalid_redirect_uri`, `invalid_request` (PKCE missing or
-            malformed, or the two sign-in steps mixed), `invalid_input` (OPAQUE fields
-            mixed with others, one sent alone, or `ke3` not base64url),
-            `unsupported_response_type`, or a malformed body.
+            malformed, a parameter that is too long or not allowed, or the two sign-in
+            steps mixed), `invalid_input` (OPAQUE fields mixed with others, one sent
+            alone, or `ke3` not base64url), `unsupported_response_type`,
+            `login_required` or `consent_required` (because of `prompt`), or a
+            malformed body.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

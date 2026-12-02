@@ -43,7 +43,20 @@ func (a Algorithm) hash() (crypto.Hash, bool) {
 	return 0, false
 }
 
-// digest hashes the signing input. h comes from Algorithm.hash.
+// HalfHash returns the left half of the value's hash, in base64url: the at_hash
+// of an access token (OpenID Connect Core section 3.1.3.6). a is the algorithm
+// of the ID token, not of the access token. ok is false if a is not supported,
+// and then there is nothing to compare: never treat two empty hashes as equal.
+func (a Algorithm) HalfHash(value string) (hash string, ok bool) {
+	h, ok := a.hash()
+	if !ok {
+		return "", false
+	}
+	sum := digest(h, value)
+	return b64.EncodeToString(sum[:len(sum)/2]), true
+}
+
+// digest hashes its input. h comes from Algorithm.hash.
 func digest(h crypto.Hash, input string) []byte {
 	d := h.New()
 	d.Write([]byte(input))

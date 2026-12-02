@@ -375,6 +375,13 @@ tokens in an encrypted, `HttpOnly` cookie, so JavaScript in the browser never se
 It includes sign-up, sign-in, automatic refresh, sessions and role-based pages. CI runs
 its end-to-end checks.
 
+<p>
+  <a href="examples/fullstack"><img src="docs/images/fullstack/dashboard-writer.png" alt="The full-stack example's notes dashboard, signed in as a writer: a form to add a note, a list of notes by author, and a panel with the account's roles and permissions." width="560"></a>
+  <a href="examples/fullstack"><img src="docs/images/fullstack/signin-phone.png" alt="The full-stack example's sign-in page at phone width." width="206"></a>
+</p>
+
+The full-stack example running: the notes dashboard for a writer, and sign-in on a phone.
+
 | Language | Examples |
 |---|---|
 | Go | [net/http](examples/golang/standard-library) · [Gin](examples/golang/gin) · [PKCE client](examples/golang/pkce) |
@@ -515,7 +522,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | Status | What |
 |---|---|
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
-| **Partial** | OpenID Connect: no `prompt`, `max_age`, `at_hash` or RP-initiated logout, and no certification |
+| **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
 | **Planned** | Single sign-on across applications, passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
 

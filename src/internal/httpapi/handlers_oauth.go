@@ -37,6 +37,8 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		State               string `json:"state"`
 		Scope               string `json:"scope"`
 		Nonce               string `json:"nonce"`
+		Prompt              string `json:"prompt"`
+		MaxAge              *int64 `json:"max_age"`
 		CodeChallenge       string `json:"code_challenge"`
 		CodeChallengeMethod string `json:"code_challenge_method"`
 		Email               string `json:"email"`
@@ -61,7 +63,7 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 	}
 	res, err := a.svc.AuthorizeUser(r.Context(), service.AuthorizeRequest{
 		ClientID: req.ClientID, RedirectURI: req.RedirectURI, ResponseType: req.ResponseType,
-		State: req.State, Scope: req.Scope, Nonce: req.Nonce,
+		State: req.State, Scope: req.Scope, Nonce: req.Nonce, Prompt: req.Prompt, MaxAge: req.MaxAge,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
 		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3},
@@ -106,7 +108,7 @@ func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 		"subject_types_supported":                        []string{"public"},
 		"id_token_signing_alg_values_supported":          []string{string(a.svc.IDTokenAlg())},
 		"scopes_supported":                               []string{"openid", "email", "profile"},
-		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified", "name"},
+		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "sid", "email", "email_verified", "name"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
 		"authorization_response_iss_parameter_supported": true,

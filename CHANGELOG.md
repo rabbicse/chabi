@@ -10,6 +10,13 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
+  gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
+  `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`
+  and `prompt=consent` answers `consent_required`, without checking the password. Chabi
+  keeps no browser session and has no consent step. `prompt=login`,
+  `prompt=select_account` and `max_age` are accepted, because every request signs the
+  user in again. RP-initiated logout and certification are still missing.
 - **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
   OPAQUE (RFC 9807), the user's device proves that it knows the password, and the password
   is never sent to Chabi, even at sign-up. It is served over REST only, and is off unless
@@ -197,6 +204,8 @@ breaking changes; they are marked **Breaking**.
   image. The gRPC `go_package` changed accordingly and the generated code was
   regenerated. The repository root keeps the docs, examples, Compose files and
   `.env.example`.
+
+- The full-stack example's web app is redesigned, and its README shows screenshots.
 
 ### Fixed
 

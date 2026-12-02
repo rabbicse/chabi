@@ -200,7 +200,7 @@ userinfo.
 | `UserInfo` | `GET /api/v1/oauth/userinfo` |
 
 `Authorize` takes the authorization request (`client_id`, `redirect_uri`,
-`code_challenge` with method `S256`, and optionally `state`, `scope` and `nonce`)
+`code_challenge` with method `S256`, and optionally `state`, `scope`, `nonce`, `prompt` and `max_age`)
 together with the user's email and password, and returns the authorization code. For a
 user with [MFA](authentication.md#multi-factor-authentication), send it again with
 `mfa_token` and `mfa_code` in place of the email and password.

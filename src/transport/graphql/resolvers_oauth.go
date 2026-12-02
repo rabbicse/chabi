@@ -15,6 +15,8 @@ import (
 type authorizeInput struct {
 	ClientID, RedirectURI              string
 	ResponseType, State, Scope, Nonce  *string
+	Prompt                             *string
+	MaxAge                             *int32
 	CodeChallenge, CodeChallengeMethod string
 	Email, Password                    *string
 	MfaToken, MfaCode                  *string
@@ -29,9 +31,15 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 		return nil, err
 	}
 	in := args.Input
+	var maxAge *int64
+	if in.MaxAge != nil {
+		v := int64(*in.MaxAge)
+		maxAge = &v
+	}
 	res, err := r.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: in.ClientID, RedirectURI: in.RedirectURI, ResponseType: deref(in.ResponseType),
 		State: deref(in.State), Scope: deref(in.Scope), Nonce: deref(in.Nonce),
+		Prompt: deref(in.Prompt), MaxAge: maxAge,
 		CodeChallenge: in.CodeChallenge, CodeChallengeMethod: in.CodeChallengeMethod,
 	}, service.SignInInput{Email: deref(in.Email), Password: deref(in.Password),
 		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode)}, c.origin, c.meta)

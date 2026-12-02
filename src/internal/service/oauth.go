@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -37,6 +38,11 @@ type AuthorizeRequest struct {
 	CodeChallengeMethod string
 	// Nonce is the OpenID Connect nonce, echoed in the ID token.
 	Nonce string
+	// Prompt is OpenID Connect's space-separated list of prompt values.
+	Prompt string
+	// MaxAge is OpenID Connect's max_age in seconds, or nil if it was not sent.
+	// Any age is met, because every request signs the user in again.
+	MaxAge *int64
 }
 
 // AuthorizeClient resolves the application and checks the redirect URI by
@@ -99,8 +105,27 @@ func ValidateAuthorizeRequest(req AuthorizeRequest) (oauthError, description str
 		return "invalid_request", "code_challenge_method must be S256"
 	case !challengeRe.MatchString(req.CodeChallenge):
 		return "invalid_request", "code_challenge must be a base64url-encoded SHA-256 digest"
-	case len(req.State) > 512 || len(req.Scope) > 512 || len(req.Nonce) > 512:
-		return "invalid_request", "state, scope and nonce must be at most 512 characters"
+	case len(req.State) > 512 || len(req.Scope) > 512 || len(req.Nonce) > 512 || len(req.Prompt) > 512:
+		return "invalid_request", "state, scope, nonce and prompt must be at most 512 characters"
+	case req.MaxAge != nil && *req.MaxAge < 0:
+		return "invalid_request", "max_age must be 0 or more"
+	}
+	return validatePrompt(strings.Fields(req.Prompt))
+}
+
+// validatePrompt applies OpenID Connect Core section 3.1.2.1. Every request
+// signs the user in again, with details that they enter, so login and
+// select_account are always met. Unknown values are ignored, as it recommends.
+func validatePrompt(prompts []string) (oauthError, description string) {
+	switch {
+	case containsString(prompts, "none") && len(prompts) > 1:
+		return "invalid_request", "prompt=none cannot be used with other values"
+	case containsString(prompts, "none"):
+		// There is never an earlier sign-in to use. The caller must not try any
+		// credentials that came with the request.
+		return "login_required", "Chabi keeps no browser session, so the user must sign in"
+	case containsString(prompts, "consent"):
+		return "consent_required", "Chabi cannot ask for consent"
 	}
 	return "", ""
 }
@@ -251,7 +276,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		return nil, "", err
 	}
 	if hasScope(ac.Scope, "openid") {
-		if tokens.IDToken, err = s.issueIDToken(app, u, sess, ac); err != nil {
+		if tokens.IDToken, err = s.issueIDToken(app, u, sess, ac, tokens.AccessToken); err != nil {
 			return nil, "", err
 		}
 	}

@@ -521,6 +521,7 @@ or MFA change) instead needs the caller's session to have signed in within 5 min
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
 | `name` | – | With the `profile` scope | Display name, if set |
 | `nonce`, `auth_time` | – | ✓ (`nonce` only if sent) | The request's nonce, and when the user signed in |
+| `at_hash` | – | ✓ | Left half of the access token's hash, using the ID token's algorithm |
 | `token_use` | `access` | `id` | Which kind of token it is |
 
 ### Verifying tokens
