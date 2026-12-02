@@ -1352,3 +1352,33 @@ func TestOPAQUESwitchReplay(t *testing.T) {
 	}
 	must(t, w.switchTo(p))
 }
+
+// A switch's registration_id cannot be replayed after a later switch either
+// (X, then Y, then X again): that would bring back X's marker, and with it an
+// mfa_token issued while X was the record.
+func TestOPAQUESwitchReplayAfterAnotherSwitch(t *testing.T) {
+	ow := newOPAQUEWorld(t, withMFA)
+	w := &mfaWorld{world: ow.world}
+	w.user = w.register("ada@example.com")
+	w.p = w.principal(w.login(w.user.Email))
+	w.enrol()
+
+	x, err := w.Svc.OPAQUERegisterStart(ctx, w.p, reg1, meta)
+	must(t, err)
+	must(t, w.Svc.OPAQUERegisterFinish(ctx, w.p, x.RegistrationID, upload(x), meta))
+	recX := ow.record(w.user.ID)
+	tok, u, err := ow.finish(ow.start(w.user.Email), proof(recX.Record, ke1))
+	tokenX := challengeFrom(t, tok == nil && u == nil, err)
+
+	must(t, ow.switchTo(w.p)) // Y
+	recY := ow.record(w.user.ID)
+	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, w.p, x.RegistrationID, upload(x), meta), errBadInput)
+	if got := ow.record(w.user.ID); got.ID != recY.ID || ow.user(w.user.ID).PasswordHash != recY.PasswordHash() {
+		t.Fatal("the replay brought back the old record")
+	}
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, tokenX, w.code(), meta)
+	wantErr(t, err, domain.ErrInvalidMFAToken)
+	if w.events("user.opaque.registered") != 2 {
+		t.Fatal("the refused replay was audited")
+	}
+}

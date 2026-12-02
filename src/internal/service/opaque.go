@@ -35,9 +35,9 @@ import (
 // kind (sign-up, switch or reset) and its owner (the application, the user,
 // or the reset token). A new record ID gives the user a new password hash
 // marker, which ends whatever the old one allowed (an mfa_token, a sign-in in
-// progress). A switch refuses a registration_id whose record the user already
-// has, and a reset's token works once, so replaying either cannot keep an old
-// marker alive.
+// progress). A switch finishes only while the user's password hash is still
+// the one at its start, and a reset's token works once, so replaying either,
+// even after a later registration, cannot bring an old marker back.
 //
 // None of ke1, ke2, ke3, records, login IDs, registration IDs or sealed state
 // may be logged or audited.
@@ -54,6 +54,7 @@ const (
 
 	sealOPAQUELogin        = "opaque-login"
 	sealOPAQUERegistration = "opaque-registration"
+	macRegistrationHash    = "opaque-registration-password"
 )
 
 var (
@@ -271,6 +272,9 @@ type opaqueRegistration struct {
 	TenantID string `json:"t"`
 	RecordID string `json:"r"`
 	UserID   string `json:"u,omitempty"` // switch
+	// Password is a MAC of the user's password hash at the start (switch):
+	// the finish requires it unchanged.
+	Password string `json:"p,omitempty"`
 	Email    string `json:"e,omitempty"` // sign-up
 	Name     string `json:"n,omitempty"` // sign-up
 	AppID    string `json:"a,omitempty"` // sign-up and reset
@@ -394,7 +398,18 @@ func (s *Service) OPAQUERegisterStart(ctx context.Context, p *Principal, request
 	if err := s.signedInUser(ctx, p); err != nil {
 		return nil, err
 	}
-	return s.startRegistration(opaqueRegistration{Kind: registerSwitch, TenantID: p.TenantID, UserID: p.UserID}, p.UserID, request)
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return s.startRegistration(opaqueRegistration{Kind: registerSwitch, TenantID: p.TenantID, UserID: p.UserID,
+		Password: s.registrationHashMAC(u)}, p.UserID, request)
+}
+
+// registrationHashMAC stands for the user's password hash in a switch's
+// registration_id, without putting the hash itself in a token the client holds.
+func (s *Service) registrationHashMAC(u *domain.User) string {
+	return s.opaqueVault.MAC(macRegistrationHash, u.TenantID, u.ID, u.PasswordHash)
 }
 
 // OPAQUERegisterFinish stores the record, which replaces the user's password
@@ -414,14 +429,15 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	if reg.TenantID != p.TenantID || reg.UserID != p.UserID {
 		return errBadRegistrationID
 	}
-	// A replay would store the record under the ID it already has, and keep
-	// the marker, and so whatever the marker allowed, alive.
-	cur, err := s.store.GetOPAQUERecord(ctx, p.TenantID, p.UserID)
-	if err == nil && cur.ID == reg.RecordID {
-		return errBadRegistrationID
-	}
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	// The password hash must be the one at the start. Once this registration
+	// or any other has finished, it is not, so a replay cannot bring back a
+	// marker, and whatever it allowed (an mfa_token, a sign-in in progress).
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
 		return err
+	}
+	if !security.ConstantTimeEqual(s.registrationHashMAC(u), reg.Password) {
+		return errBadRegistrationID
 	}
 	now := s.now()
 	if err := s.store.SetOPAQUERecord(ctx, rec, now); err != nil {
