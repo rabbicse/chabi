@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -325,10 +326,20 @@ func (s *Service) MFAStatus(ctx context.Context, p *Principal) (*MFAStatus, erro
 // confirmPassword checks the caller's password again before a password or MFA
 // change, so a stolen access token is not enough. Wrong guesses count towards
 // the same lock as sign-in.
+//
+// A user whose password is an OPAQUE record has no password to send, so for
+// them the password is ignored, and the caller's session must instead have
+// signed in within RecentSignIn.
 func (s *Service) confirmPassword(ctx context.Context, p *Principal, password string, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix) {
+		if err := s.recentSignIn(ctx, p); err != nil {
+			return nil, err
+		}
+		return u, nil
 	}
 	if _, err := s.checkPassword(ctx, u, password, p.ClientID, m); err != nil {
 		return nil, err
