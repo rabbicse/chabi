@@ -2,7 +2,7 @@
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . cache/redis store/mongodb transport/graphql transport/grpc cmd/chabi adapters/gin tests
+MODULES := . cache/redis store/mongodb opaque transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
 .PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean

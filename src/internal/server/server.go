@@ -26,6 +26,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/config"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -101,6 +102,9 @@ type Extension struct {
 	// server to be running. Its errors must not include the URL, which may
 	// contain a password.
 	Cache func(url string) (cache.Backend, error)
+	// OPAQUE builds the password-proof server from CHABI_OPAQUE_KEY. Nil
+	// means this extension does not provide it.
+	OPAQUE pake.Factory
 }
 
 // Main is the entry point shared by every Chabi binary. It returns the
