@@ -211,6 +211,10 @@ Its limits:
   change) sees the part of the answer that depends on the key change.
 - **For a user with an OPAQUE record, an access token from a sign-in in the last 5 minutes
   is enough to change the password, switch the record, or turn MFA on.**
+- **Someone who takes over an account can keep guessing its previous OPAQUE password**
+  against an answer they captured before the takeover, because their own sign-ins and
+  switches clear the count. Taking over replaces the user's record and ends their other
+  sessions, so it is not silent.
 - **A record retired by a password set another way** (a password change or a password
   reset) stays stored until the user's next OPAQUE registration or the user's deletion,
   so someone with the database and `CHABI_OPAQUE_KEY` could still guess the old password
