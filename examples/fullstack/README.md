@@ -20,6 +20,36 @@ Chabi the secure way: **tokens never reach the browser's JavaScript.**
 | Go notes API | [`api/`](api) | 9020 | No secrets; verifies tokens with Chabi's public keys |
 | Next.js web app | [`web/`](web) | 3000 | The client secret, and each user's tokens inside their sealed cookie |
 
+## What it looks like
+
+Screenshots of the example running with made-up demo accounts.
+
+<table>
+  <tr>
+    <td colspan="2"><img src="../../docs/images/fullstack/home.png" alt="Home page: the headline Sign-in that stays on the server, and a diagram of where each secret lives: the browser holds a cookie, the Next.js server holds the client secret, and it talks to Chabi and the Go notes API."><br><sub><b>Home.</b> Where each secret lives: the browser only ever talks to the Next.js server.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="../../docs/images/fullstack/signin.png" alt="Sign-in page: an email and password form, next to a dark panel that explains the three steps behind the form."><br><sub><b>Sign in.</b> A plain form that posts to the Next.js server.</sub></td>
+    <td width="50%"><img src="../../docs/images/fullstack/signup.png" alt="Sign-up page with name, email and password fields, and a panel explaining what happens after sign-up."><br><sub><b>Create an account.</b> Chabi refuses common and breached passwords.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="../../docs/images/fullstack/dashboard-no-role.png" alt="Dashboard for a new account: a No role yet notice explains that the notes API answered 403, with the grant-role.sh command to run."><br><sub><b>No role yet.</b> The notes API refuses a new account until it is given a role.</sub></td>
+    <td width="50%"><img src="../../docs/images/fullstack/dashboard-writer.png" alt="Dashboard for a writer: a form to add a note, notes with their authors and times, and a panel listing the account's roles and permissions."><br><sub><b>Notes as a writer.</b> Add notes and delete your own.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="../../docs/images/fullstack/reports-editor.png" alt="Reports page for an editor: the number of notes and authors, and a table of notes per author."><br><sub><b>Reports.</b> Only the <code>editor</code> role may call the API behind it.</sub></td>
+    <td width="50%"><img src="../../docs/images/fullstack/sessions.png" alt="Sessions page listing four sign-ins by device, IP address and time, with the current one marked this browser and a sign-out button on each."><br><sub><b>Sessions.</b> Every sign-in, and a way to end each one.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="../../docs/images/fullstack/signin-phone.png" alt="Sign-in page at phone width." width="260"><br><sub><b>Phone width.</b> Sign-in.</sub></td>
+    <td width="50%" align="center"><img src="../../docs/images/fullstack/dashboard-phone.png" alt="Notes dashboard at phone width, with the navigation under the top bar." width="260"><br><sub><b>Phone width.</b> Notes.</sub></td>
+  </tr>
+</table>
+
+The pages use plain CSS ([`web/app/globals.css`](web/app/globals.css)) and the system
+font, with light and dark colours that follow the operating system's setting. Nothing
+is loaded from another site.
+
 ## Run it
 
 You need Go 1.24+, Node.js 20.9+, Python 3 (for the checks), `curl` and `openssl`.
@@ -41,8 +71,9 @@ make -C src build && CHABI_DB_DRIVER=memory ./src/bin/chabi serve &
 cd examples/fullstack/web && npm install && npm run dev
 ```
 
-Open <http://localhost:3000>, create an account, and you land on a dashboard that says
-the notes API refused you: a new account has no roles. Grant one:
+Open <http://localhost:3000>, create an account, and you land on a dashboard with a
+"No role yet" notice: the notes API refused you, because a new account has no roles.
+Grant one:
 
 ```sh
 ./examples/fullstack/grant-role.sh you@example.com writer   # or reader, or editor
@@ -205,6 +236,7 @@ examples/fullstack/
     ├── .env.example    web app settings template
     ├── proxy.ts        CSRF check, CSP nonce, transparent refresh
     ├── lib/            config, session sealing, Chabi client, refresh, API client
-    └── app/            pages (signin, signup, dashboard, sessions, reports)
-                        and route handlers (auth/*, notes/*, sessions/revoke)
+    ├── components/     icons, navigation links, notices
+    └── app/            pages (signin, signup, dashboard, sessions, reports),
+                        route handlers (auth/*, notes/*, sessions/revoke) and globals.css
 ```

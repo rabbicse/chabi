@@ -370,6 +370,13 @@ tokens in an encrypted, `HttpOnly` cookie, so JavaScript in the browser never se
 It includes sign-up, sign-in, automatic refresh, sessions and role-based pages. CI runs
 its end-to-end checks.
 
+<p>
+  <a href="examples/fullstack"><img src="docs/images/fullstack/dashboard-writer.png" alt="The full-stack example's notes dashboard, signed in as a writer: a form to add a note, a list of notes by author, and a panel with the account's roles and permissions." width="560"></a>
+  <a href="examples/fullstack"><img src="docs/images/fullstack/signin-phone.png" alt="The full-stack example's sign-in page at phone width." width="206"></a>
+</p>
+
+The full-stack example running: the notes dashboard for a writer, and sign-in on a phone.
+
 | Language | Examples |
 |---|---|
 | Go | [net/http](examples/golang/standard-library) · [Gin](examples/golang/gin) · [PKCE client](examples/golang/pkce) |

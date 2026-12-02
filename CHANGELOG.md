@@ -168,6 +168,8 @@ breaking changes; they are marked **Breaking**.
   regenerated. The repository root keeps the docs, examples, Compose files and
   `.env.example`.
 
+- The full-stack example's web app is redesigned, and its README shows screenshots.
+
 ### Fixed
 
 - **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch

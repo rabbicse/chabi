@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { headers } from "next/headers";
+import { BrandMark } from "@/components/Icon";
+import { NavLink } from "@/components/NavLink";
 import { getViewer } from "@/lib/auth";
 import { hasRole } from "@/lib/claims";
 import "./globals.css";
@@ -19,31 +21,43 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en">
       <body>
+        <a href="#main" className="skip">Skip to content</a>
         <header className="topbar">
-          <Link href="/" className="brand">
-            <span className="brand-mark" aria-hidden="true">C</span> Chabi Notes
-          </Link>
-          <nav aria-label="Main">
+          <div className="topbar-inner">
+            <Link href="/" className="brand">
+              <BrandMark />
+              Chabi Notes
+            </Link>
             {viewer ? (
               <>
-                <Link href="/dashboard">Notes</Link>
-                {hasRole(viewer.claims, "editor") && <Link href="/reports">Reports</Link>}
-                <Link href="/sessions">Sessions</Link>
-                <form action="/auth/signout" method="post">
-                  <button type="submit" className="link-button">Sign out</button>
-                </form>
+                <nav aria-label="Main" className="nav">
+                  <NavLink href="/dashboard" icon="notes">Notes</NavLink>
+                  {hasRole(viewer.claims, "editor") && <NavLink href="/reports" icon="chart">Reports</NavLink>}
+                  <NavLink href="/sessions" icon="devices">Sessions</NavLink>
+                </nav>
+                <div className="account">
+                  {viewer.claims.email && <span className="account-email">{viewer.claims.email}</span>}
+                  <form action="/auth/signout" method="post">
+                    <button type="submit" className="button button-small button-bar">Sign out</button>
+                  </form>
+                </div>
               </>
             ) : (
-              <>
-                <Link href="/signin">Sign in</Link>
+              <div className="account">
+                <Link href="/signin" className="topbar-link">Sign in</Link>
                 <Link href="/signup" className="button button-small">Create account</Link>
-              </>
+              </div>
             )}
-          </nav>
+          </div>
         </header>
-        <main>{children}</main>
+        <main id="main">{children}</main>
         <footer className="footer">
-          Example application for <a href="https://github.com/rabbicse/chabi">Chabi</a>. Tokens never reach this page&apos;s JavaScript.
+          <div className="footer-inner">
+            <span>
+              Example application for <a href="https://github.com/rabbicse/chabi">Chabi</a>.
+            </span>
+            <span>Tokens never reach this page&apos;s JavaScript.</span>
+          </div>
         </footer>
       </body>
     </html>
