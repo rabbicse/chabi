@@ -871,5 +871,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredSSO(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredOPAQUELogins(ctx, before)
 	return total + n, err
 }

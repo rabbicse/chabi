@@ -45,6 +45,8 @@ type applicationDoc struct {
 //     DeleteRole and ListUserRoles use it.
 //   - "mfa", an mfaDoc. Only the MFA methods use it. Keeping it inside the user
 //     means it can never outlive them.
+//   - "opaque", an opaqueRecordDoc. Only the OPAQUE methods use it, for the
+//     same reason.
 type userDoc struct {
 	ID            string     `bson:"_id"`
 	TenantID      string     `bson:"tenant_id"`
@@ -217,4 +219,23 @@ type ssoSessionDoc struct {
 	LastUsedAt    time.Time  `bson:"last_used_at"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	EndedAt       *time.Time `bson:"ended_at"`
+}
+
+// opaqueRecordDoc is the "opaque" field of a user document.
+type opaqueRecordDoc struct {
+	ID        string    `bson:"id"`
+	Suite     int       `bson:"suite"`
+	Record    []byte    `bson:"record"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+type opaqueLoginDoc struct {
+	ID            string     `bson:"_id"`
+	TenantID      string     `bson:"tenant_id"`
+	UserID        string     `bson:"user_id"`
+	ApplicationID string     `bson:"application_id"`
+	RecordID      string     `bson:"record_id"`
+	State         string     `bson:"state"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+	UsedAt        *time.Time `bson:"used_at"`
 }

@@ -81,6 +81,7 @@ func (s *Store) indexes() []index {
 		{s.ssoSessions, asc("tenant_id", "user_id"), false},
 		{s.ssoSessions, asc("application_id"), false},
 		{s.ssoSessions, asc("expires_at"), false},
+		{s.opaqueLogins, asc("expires_at"), false},
 	}
 }
 
