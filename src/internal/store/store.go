@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -12,6 +13,31 @@ import (
 type Page struct {
 	Limit  int
 	Offset int
+}
+
+// SSOFilter selects shared sign-ins in one tenant. Exactly one field must be
+// set, so that an empty ID can never select the whole tenant.
+type SSOFilter struct {
+	ID     string
+	UserID string
+	All    bool
+}
+
+// ErrInvalidSSOFilter means that an SSOFilter did not set exactly one field.
+var ErrInvalidSSOFilter = errors.New("store: an SSOFilter must set exactly one field")
+
+// Validate returns ErrInvalidSSOFilter unless exactly one field is set.
+func (f SSOFilter) Validate() error {
+	n := 0
+	for _, set := range []bool{f.ID != "", f.UserID != "", f.All} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return ErrInvalidSSOFilter
+	}
+	return nil
 }
 
 type UserFilter struct {
@@ -48,13 +74,23 @@ type Store interface {
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
+	// UpdateTenant does not change SSOApplicationID.
 	UpdateTenant(ctx context.Context, t *domain.Tenant) error
+	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
+	// applicationID is "". It does not check that the application exists. It is
+	// separate from UpdateTenant so that an edit which read the tenant earlier
+	// cannot undo the change.
+	SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error
 
 	CreateApplication(ctx context.Context, a *domain.Application) error
 	GetApplication(ctx context.Context, tenantID, id string) (*domain.Application, error)
 	GetApplicationByClientID(ctx context.Context, clientID string) (*domain.Application, error)
 	ListApplications(ctx context.Context, tenantID string, p Page) ([]*domain.Application, int, error)
+	// UpdateApplication does not change SSOEnabled.
 	UpdateApplication(ctx context.Context, a *domain.Application) error
+	// SetApplicationSSO sets SSOEnabled. It is separate from UpdateApplication
+	// for the same reason as SetTenantSSOApplication.
+	SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error
 	DeleteApplication(ctx context.Context, tenantID, id string) error
 	ListAllowedOrigins(ctx context.Context) ([]string, error)
 
@@ -93,6 +129,57 @@ type Store interface {
 	TouchSession(ctx context.Context, id string, lastUsed, expires time.Time) error
 	RevokeSession(ctx context.Context, id string, at time.Time) error
 	RevokeUserSessions(ctx context.Context, tenantID, userID, exceptSessionID string, at time.Time) (int, error)
+
+	// DetachSession clears SSOSessionID, so that ending the shared sign-in does
+	// not end this session. All four IDs must match, and the session must not
+	// be revoked or expired. Otherwise it returns domain.ErrConflict, including
+	// when ssoSessionID is "".
+	//
+	// It does not check the shared sign-in itself. The caller must check that
+	// it has not ended both before and after this call, and revoke the session
+	// if the second check fails. Otherwise the session could outlive a logout
+	// that had already finished.
+	DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error
+
+	// CreateSSOSession returns domain.ErrNotFound unless the user and the
+	// application are both in x.TenantID, and domain.ErrConflict if the ID or
+	// token hash is already used.
+	CreateSSOSession(ctx context.Context, x *domain.SSOSession) error
+	// GetSSOSession and GetSSOSessionByHash also return expired and ended
+	// shared sign-ins, because logging out and renewing need them.
+	GetSSOSession(ctx context.Context, tenantID, id string) (*domain.SSOSession, error)
+	GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash string) (*domain.SSOSession, error)
+	// TouchSSOSession records a use. The ID, tenant and token hash must match
+	// and it must not have ended; otherwise it returns domain.ErrConflict. It
+	// never moves the last-used time back and never changes the expiry. The
+	// caller checks the time limits.
+	TouchSSOSession(ctx context.Context, tenantID, id, tokenHash string, lastUsed time.Time) error
+	// RenewSSOSession replaces the token hash, security stamp, auth time,
+	// last-used time and expiry with those in x, in one conditional update.
+	// The ID, tenant, user and sign-in app must match x, the stored hash must
+	// be oldTokenHash and it must not have ended. Otherwise it returns
+	// domain.ErrConflict, so that of two renewals at once only one succeeds.
+	// It can renew an expired shared sign-in.
+	RenewSSOSession(ctx context.Context, x *domain.SSOSession, oldTokenHash string) error
+
+	// EndSSOSessions marks the shared sign-ins that f selects as ended, keeps
+	// the first end time of any that had ended already, and returns how many
+	// it changed. Once ended, nothing can make one work again.
+	//
+	// RevokeSSOSessions revokes the sessions that link to the shared sign-ins
+	// that f selects, even if the shared sign-in itself is missing, keeps
+	// earlier revoke times and returns how many it changed. Sessions not
+	// opened from a shared sign-in never match.
+	//
+	// Both are safe to call again. Callers must end the shared sign-ins first,
+	// so that none can open a new session after its sessions are revoked.
+	EndSSOSessions(ctx context.Context, tenantID string, f SSOFilter, at time.Time) (int, error)
+	RevokeSSOSessions(ctx context.Context, tenantID string, f SSOFilter, at time.Time) (int, error)
+	// CheckSSOSession returns nil if the shared sign-in has these IDs and has
+	// not ended, even if it has expired. Otherwise it returns
+	// domain.ErrNotFound. Its answer includes every end that finished before
+	// it was called.
+	CheckSSOSession(ctx context.Context, tenantID, userID, id string) error
 
 	CreateRefreshToken(ctx context.Context, t *domain.RefreshToken) error
 	GetRefreshTokenByHash(ctx context.Context, hash string) (*domain.RefreshToken, error)

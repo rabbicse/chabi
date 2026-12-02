@@ -17,6 +17,16 @@ breaking changes; they are marked **Breaking**.
   keeps no browser session and has no consent step. `prompt=login`,
   `prompt=select_account` and `max_age` are accepted, because every request signs the
   user in again. RP-initiated logout and certification are still missing.
+- **Storage for single sign-on, which cannot be used yet.** Every database can now store
+  shared sign-ins, the links from sessions to them, and which application of a tenant
+  holds them. Nothing creates or accepts a shared sign-in yet, so Chabi behaves as before,
+  and API responses do not change.
+  - **For operators:** new migrations add the `sso_sessions` table (an `sso_sessions`
+    collection on MongoDB), and new columns on `tenants`, `applications` and `sessions`.
+    Older servers can keep running during the update. **Creating the index
+    `idx_sessions_sso` on a large `sessions` table can make sign-ins wait on
+    PostgreSQL** while it is built, so plan the update for a quiet time. Hourly cleanup
+    also deletes expired shared sign-ins that no session links to.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

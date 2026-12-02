@@ -158,6 +158,13 @@ jobs:
             TestMongoChecksIndexes TestMongoRefusesChangedIndexes TestMongoRefusesCollectionCollation \
             TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
             TestMongoSafetySettingsCannotBeChanged TestMongoMFAOnAUserBeingDeleted \
+            TestPostgresOldSession TestMySQLOldSession TestPostgresSSOMigrationKeepsData TestMySQLSSOMigrationKeepsData \
+            TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
+            TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
+            TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
+            TestMongoOldRecords TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
+            TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
+            TestMongoCleanupKeepsARenewedSignIn \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

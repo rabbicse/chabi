@@ -527,10 +527,11 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		record         any
 		fields         string
 	}{
-		{cached.ApplicationKind, "application:1", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
+		{cached.ApplicationKind, "application:2", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
-			"Status string, CreatedAt time.Time, UpdatedAt time.Time"},
-		{cached.TenantKind, "tenant:1", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time"},
+			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool"},
+		{cached.TenantKind, "tenant:2", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
+			"SSOApplicationID string"},
 	} {
 		var fields []string
 		for _, f := range reflect.VisibleFields(reflect.TypeOf(c.record)) {
@@ -540,6 +541,48 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 			t.Errorf("%s has the fields %q; if they changed, change its kind, then update this test", c.kind, got)
 		}
 	}
+}
+
+// Cached copies must include the settings, and changing one must clear or
+// replace the copy that every instance uses.
+func TestSSOSettingsAreCachedCorrectly(t *testing.T) {
+	eachMode(t, func(t *testing.T, mode cached.Mode) {
+		e := newEnv(t)
+		a, b := e.instance(mode), e.instance(mode)
+		check := func(appID string, enabled bool) {
+			t.Helper()
+			// The first round can fill the cache. The second must read from it.
+			for round := range 2 {
+				before := e.db.lookups.Load()
+				for _, s := range []*cached.Store{b, a} {
+					ten, err := s.Lookup().GetTenant(t.Context(), "ten_1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := e.lookup(t, s); got.SSOEnabled != enabled || ten.SSOApplicationID != appID {
+						t.Fatalf("round %d: got %v and %q, want %v and %q", round, got.SSOEnabled, ten.SSOApplicationID, enabled, appID)
+					}
+				}
+				if n := e.db.lookups.Load() - before; round == 1 && n != 0 {
+					t.Fatalf("the main database was read %d times, want only the cache", n)
+				}
+			}
+		}
+		check("", false)
+		for _, on := range []bool{true, false} {
+			appID := ""
+			if on {
+				appID = "app_1"
+			}
+			if err := a.SetTenantSSOApplication(t.Context(), "ten_1", appID, e.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.SetApplicationSSO(t.Context(), "ten_1", "app_1", on, e.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+			check(appID, on)
+		}
+	})
 }
 
 // An application disabled during an outage must not start working again when

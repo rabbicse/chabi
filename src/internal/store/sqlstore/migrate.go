@@ -151,7 +151,7 @@ func (s *Store) applyMigrations(ctx context.Context, tx sqlRunner, dir, versionT
 			if strings.TrimSpace(stmt) == "" {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil && !s.alreadyApplied(err) {
 				return nil, fmt.Errorf("migration %s: %w", version, err)
 			}
 		}
@@ -162,6 +162,22 @@ func (s *Store) applyMigrations(ctx context.Context, tx sqlRunner, dir, versionT
 		applied = append(applied, version)
 	}
 	return applied, nil
+}
+
+// alreadyApplied reports whether err means that an earlier run, which stopped
+// partway, already added this column or index. Only MySQL can keep part of a
+// migration, and it has no IF NOT EXISTS for either. Each statement in its
+// migrations must make only one change: if it made two, the second would be
+// skipped whenever the first already existed.
+func (s *Store) alreadyApplied(err error) bool {
+	if !s.mysql {
+		return false
+	}
+	switch mysqlErrorNumber(err.Error()) {
+	case "1060", "1061": // duplicate column name, duplicate key name
+		return true
+	}
+	return false
 }
 
 func stripSQLComments(body string) string {

@@ -13,6 +13,8 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Single sign-on.** Signing in to a second application in the same tenant without
   asking for the password again, with single logout. Chabi is API only, so this is an
   API feature: the authorization request accepts proof of an existing session.
+  **Its storage is built and tested, but single sign-on cannot be used yet:** nothing
+  creates or accepts a shared sign-in until the later stages are finished.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
   screen asks, Chabi records the answer.
 - **More for multi-factor authentication (MFA).** TOTP and recovery codes are

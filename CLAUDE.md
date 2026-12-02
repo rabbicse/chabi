@@ -1,0 +1,113 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+CHABI (চাবি, formerly Keyora) is an **API-only** identity server in Go: OAuth 2.0 with PKCE,
+OpenID Connect (the parts that are implemented and tested), sessions, RBAC, tenants, MFA
+(TOTP and recovery codes). It serves no pages, sets no cookies and never redirects; every UI
+belongs to the calling app. The same operations are served over REST, GraphQL and gRPC.
+
+## Commands
+
+All Go code is under `src/`. Run make there, or `make -C src <target>` from the root.
+
+```sh
+make check              # gofmt check, vet, zero-dependency check, every module's tests with -race (no Docker needed)
+make build && make run  # binary in src/bin/chabi; `run` serves :8080 with SQLite in src/data
+make test-unit          # core packages + Gin adapter
+make test-functional    # REST (internal/httpapi), GraphQL and gRPC modules
+make test-e2e           # src/tests: real server processes, smoke library and command
+make test-integration   # needs PostgreSQL, PgBouncer, MySQL, MongoDB (replica set) and Redis; see below
+make lint-openapi       # needs Node.js
+make proto              # regenerate transport/grpc/chabipb (needs protoc + Go plugins)
+make fuzz | vuln | cover
+```
+
+**`src/` holds several Go modules** (`MODULES` in the Makefile: `.`, `cache/redis`,
+`store/mongodb`, `transport/graphql`, `transport/grpc`, `cmd/chabi`, `adapters/gin`,
+`tests`). `go test ./...` from `src/` covers only the core module, so `cd` into a module to
+test it:
+
+```sh
+cd src && go test -count=1 -run TestLogin ./internal/service/
+cd src/cmd/chabi && go test -count=1 -run 'TestSQLiteConformance/MFA' .   # one conformance subtest
+cd src/store/mongodb && go test -count=1 -run TestMongoConformance .
+```
+
+**Integration tests** read `CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_PGBOUNCER_DSN`,
+`CHABI_TEST_MYSQL_DSN`, `CHABI_TEST_MONGODB_DSN` and `CHABI_TEST_REDIS_URL`. Without them,
+the tests that need a service are **skipped, which looks like a pass**. Set
+`CHABI_TEST_REQUIRE_SERVICES=1` (as `make test-integration` does) to make them fail
+instead, or check `go test -v` output for `SKIP`. `docs/testing.md` has the exact
+pinned container commands. Some MongoDB and Redis tests step down the primary or change
+server settings, so never point them at a server that anything else uses.
+
+## Architecture
+
+- **The core module (`github.com/rabbicse/chabi/src`) has zero third-party dependencies**;
+  `make check-deps` fails otherwise. Anything that needs a dependency (SQL drivers,
+  MongoDB, Redis, GraphQL, gRPC, Gin) lives in its own module that the core never imports.
+  Nested modules build against the checkout through `replace` directives.
+- **Layers:** `internal/domain` (entities, `*domain.Error` with stable codes) →
+  `internal/service` (all use cases and policy; time comes from an injected clock, never
+  `time.Now()`) → `internal/store.Store` (one persistence interface). Transports
+  (`internal/httpapi`, `transport/graphql`, `transport/grpc`) contain no business rules.
+  Who the caller is, tenant boundaries and credential rate limits are decided once in
+  `internal/access` (`Gate`) for all three transports.
+- **Wiring:** `internal/server.Extension` is how anything with dependencies plugs in (an
+  HTTP handler, its own listener, a `Database` for a `CHABI_DB_DRIVER` name, or a shared
+  cache). `src/cmd/chabi` (its own module) registers the SQL drivers and passes MongoDB,
+  Redis, GraphQL and gRPC in as extensions. Configuration is all `CHABI_*` environment variables
+  (`internal/config`); `CHABI_DB_DRIVER` is `memory`, `sqlite` (default), `postgres`,
+  `mysql` or `mongodb`.
+- **Storage contract:** `internal/store/storetest.Run` is one conformance suite that every
+  backend must pass: memory (`internal/store/memory`), SQLite/PostgreSQL/PgBouncer
+  (`cmd/chabi/store_test.go`), MySQL (`cmd/chabi/mysql_test.go`), MongoDB
+  (`store/mongodb`), and the cache wrapper in both modes (`internal/store/cached`). New
+  store behaviour goes into `storetest` first.
+- **SQL migrations** (`internal/store/sqlstore`): `migrations/` is shared by PostgreSQL and
+  SQLite (one transaction per run); `migrations_mysql/` is separate. MySQL commits DDL as
+  it goes, so every MySQL statement must be safe to rerun (`CREATE TABLE IF NOT EXISTS`;
+  errors 1060/1061 are skipped, so each `ALTER TABLE` makes one change). Files are split
+  on `;`, so statements cannot contain one. **Never edit a migration that has shipped;**
+  add a new numbered file.
+- **MongoDB has no foreign keys.** Child records are inserted with `insertChild`: check the
+  parent is open, insert, then re-check with a linearizable read and undo on failure.
+  Deletes first mark the parent `closed`. Indexes are the whole schema (`schema.go`) and
+  cannot be partial.
+- **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
+  applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
+  versioned kinds (`application:2`, `tenant:2`): bump the version when those structs gain
+  fields, and never use `json:"-"` on a field that must survive the cache.
+- **Errors** reach clients only as `*domain.Error` codes, identical across transports
+  (REST `error.code`, GraphQL `extensions.code`, gRPC `ErrorInfo` reason); anything else is
+  logged and reported as `internal_error`.
+
+## Rules for changes
+
+- Every REST operation exists in all three transports. API changes update
+  `src/api/openapi.yaml` (a test checks served routes against it),
+  `transport/graphql/schema.graphql` and `transport/grpc/proto/`. Within `/api/v1`,
+  changes are additive.
+- A security rule comes with a test that fails when the rule is removed; break it once to
+  check.
+- Do not claim protocols, compliance or features that are not implemented and tested, in
+  code comments or docs. The README's password "goal" (OPAQUE) is not built.
+- Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
+- **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
+  `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be
+  added to that list (subtests by full name), or a skip would pass. Actions are pinned to
+  full commit SHAs with the version in a comment.
+- Releases tag every module (`vX.Y.Z`, `src/vX.Y.Z`, `src/cmd/chabi/vX.Y.Z`, …); see
+  `CONTRIBUTING.md`.
+
+## Repository conventions
+
+- `docs/` is published (`docs/design/` has the low-level design, diagrams as draw.io
+  SVGs). `docs/superpowers/` holds local specs and plans and is **not committed**.
+- Feature work happens in git worktrees under `.worktrees/` (ignored).
+- `examples/` holds integrations in many languages, a full-stack Next.js + Go app
+  (Playwright tests in `examples/fullstack/e2e`) and Android, iOS and Flutter apps;
+  `examples/verify.py` runs the same black-box checks against each.

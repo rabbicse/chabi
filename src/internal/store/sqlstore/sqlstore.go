@@ -246,12 +246,12 @@ func list[T any](ctx context.Context, s *Store, cols, table, where string, args 
 
 // ---- tenants ----
 
-const tenantCols = "id, slug, name, status, created_at, updated_at"
+const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id"
 
 func scanTenant(r scanner) (*domain.Tenant, error) {
 	var t domain.Tenant
 	var c, u int64
-	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u); err != nil {
+	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMs(c), fromMs(u)
@@ -259,8 +259,8 @@ func scanTenant(r scanner) (*domain.Tenant, error) {
 }
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?)",
-		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt))
+	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?)",
+		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID)
 	return err
 }
 
@@ -277,16 +277,21 @@ func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 		t.Slug, t.Name, t.Status, ms(t.UpdatedAt), t.ID)
 }
 
+func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
+	return s.execOne(ctx, "UPDATE tenants SET sso_application_id = ?, updated_at = ? WHERE id = ?",
+		applicationID, ms(at), tenantID)
+}
+
 // ---- applications ----
 
-const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at"
+const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled"
 
 func scanApp(r scanner) (*domain.Application, error) {
 	var a domain.Application
 	var redirects, origins string
 	var c, u int64
 	if err := r.Scan(&a.ID, &a.TenantID, &a.Name, &a.Type, &a.ClientID, &a.ClientSecretHash, &redirects, &origins,
-		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u); err != nil {
+		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled); err != nil {
 		return nil, mapErr(err)
 	}
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
@@ -295,9 +300,9 @@ func scanApp(r scanner) (*domain.Application, error) {
 }
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
-	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.TenantID, a.Name, a.Type, a.ClientID, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt))
+		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled)
 	return err
 }
 
@@ -318,6 +323,11 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
 		a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
 		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.UpdatedAt), a.TenantID, a.ID)
+}
+
+func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
+	return s.execOne(ctx, "UPDATE applications SET sso_enabled = ?, updated_at = ? WHERE tenant_id = ? AND id = ?",
+		enabled, ms(at), tenantID, id)
 }
 
 func (s *Store) DeleteApplication(ctx context.Context, tenantID, id string) error {
@@ -648,22 +658,32 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 
 // ---- sessions ----
 
-const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at"
+const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time"
 
 func scanSession(r scanner) (*domain.Session, error) {
 	var x domain.Session
 	var c, l, e int64
-	var rev sql.NullInt64
-	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.IP, &x.UserAgent, &c, &l, &e, &rev); err != nil {
+	var rev, authTime sql.NullInt64
+	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.IP, &x.UserAgent, &c, &l, &e, &rev,
+		&x.SSOSessionID, &authTime); err != nil {
 		return nil, mapErr(err)
 	}
 	x.CreatedAt, x.LastUsedAt, x.ExpiresAt, x.RevokedAt = fromMs(c), fromMs(l), fromMs(e), fromNullMs(rev)
+	x.AuthTime = x.CreatedAt
+	if authTime.Valid {
+		x.AuthTime = fromMs(authTime.Int64)
+	}
 	return &x, nil
 }
 
 func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
-	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?)",
-		x.ID, x.TenantID, x.UserID, x.ApplicationID, x.IP, x.UserAgent, ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt), nullMs(x.RevokedAt))
+	var authTime sql.NullInt64
+	if !x.AuthTime.IsZero() {
+		authTime = nullMs(&x.AuthTime)
+	}
+	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+		x.ID, x.TenantID, x.UserID, x.ApplicationID, x.IP, x.UserAgent, ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt), nullMs(x.RevokedAt),
+		x.SSOSessionID, authTime)
 	return err
 }
 
@@ -696,6 +716,18 @@ func (s *Store) RevokeUserSessions(ctx context.Context, tenantID, userID, except
 	n, err := s.exec(ctx, "UPDATE sessions SET revoked_at = ? WHERE tenant_id = ? AND user_id = ? AND id <> ? AND revoked_at IS NULL",
 		ms(at), tenantID, userID, except)
 	return int(n), err
+}
+
+func (s *Store) DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error {
+	if ssoSessionID == "" {
+		return domain.ErrConflict
+	}
+	err := s.execOne(ctx, `UPDATE sessions SET sso_session_id = '' WHERE tenant_id = ? AND user_id = ? AND id = ?
+		AND sso_session_id = ? AND revoked_at IS NULL AND expires_at > ?`, tenantID, userID, id, ssoSessionID, ms(now))
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrConflict
+	}
+	return err
 }
 
 // ---- tokens ----
@@ -928,5 +960,12 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		}
 		total += n
 	}
-	return int(total), nil
+	// Sessions go first, so one call also deletes a shared sign-in whose last
+	// session has just expired. One that any session still links to, even a
+	// revoked one, is kept: the link is how a session finds that it has
+	// ended. A renewal that commits first moves expires_at, and the DELETE
+	// checks the row again once the renewal's lock is released.
+	n, err := s.exec(ctx, `DELETE FROM sso_sessions WHERE expires_at < ?
+		AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.sso_session_id = sso_sessions.id)`, ms(before))
+	return int(total + n), err
 }

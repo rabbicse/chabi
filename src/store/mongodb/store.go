@@ -267,6 +267,11 @@ func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("updated_at", t.UpdatedAt)))
 }
 
+func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
+	return update(ctx, s.tenants, bson.D{eq("_id", tenantID)}, set(
+		eq("sso_application_id", applicationID), eq("updated_at", at)))
+}
+
 // ---- applications ----
 
 func toApplication(d *applicationDoc) *domain.Application { return (*domain.Application)(d) }
@@ -297,9 +302,13 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		eq("status", a.Status), eq("updated_at", a.UpdatedAt)))
 }
 
+func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
+	return update(ctx, s.applications, owned(tenantID, id), set(eq("sso_enabled", enabled), eq("updated_at", at)))
+}
+
 func (s *Store) DeleteApplication(ctx context.Context, tenantID, id string) error {
-	return s.deleteWithSessions(ctx, parent{s.applications, owned(tenantID, id)},
-		bson.D{eq("tenant_id", tenantID), eq("application_id", id)}, nil)
+	byApp := bson.D{eq("tenant_id", tenantID), eq("application_id", id)}
+	return s.deleteWithSessions(ctx, parent{s.applications, owned(tenantID, id)}, byApp, byApp, nil)
 }
 
 func (s *Store) ListAllowedOrigins(ctx context.Context) ([]string, error) {
@@ -363,8 +372,8 @@ func (s *Store) UpdateUser(ctx context.Context, u *domain.User) error {
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
-	return s.deleteWithSessions(ctx, parent{s.users, owned(tenantID, id)},
-		bson.D{eq("tenant_id", tenantID), eq("user_id", id)},
+	byUser := bson.D{eq("tenant_id", tenantID), eq("user_id", id)}
+	return s.deleteWithSessions(ctx, parent{s.users, owned(tenantID, id)}, byUser, byUser,
 		func(ctx context.Context) error {
 			if _, err := s.verificationTokens.DeleteMany(ctx, bson.D{eq("user_id", id)}); err != nil {
 				return err
@@ -624,7 +633,12 @@ const transactionTimeout = 30 * time.Second
 // caller's own limit still applies if it is shorter.
 const maintenanceTimeout = 5 * time.Minute
 
-func toSession(d *sessionDoc) *domain.Session { return (*domain.Session)(d) }
+func toSession(d *sessionDoc) *domain.Session {
+	if d != nil && d.AuthTime.IsZero() { // not set, or saved by an older server
+		d.AuthTime = d.CreatedAt
+	}
+	return (*domain.Session)(d)
+}
 
 func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
 	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x),
@@ -663,6 +677,18 @@ func (s *Store) RevokeUserSessions(ctx context.Context, tenantID, userID, except
 	_, n, err := updateEach(ctx, s.sessions, bson.D{eq("tenant_id", tenantID), eq("user_id", userID),
 		eq("_id", bson.D{eq("$ne", except)}), eq("revoked_at", nil)}, set(eq("revoked_at", at)))
 	return n, err
+}
+
+func (s *Store) DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error {
+	if ssoSessionID == "" {
+		return domain.ErrConflict
+	}
+	err := update(ctx, s.sessions, append(owned(tenantID, id), eq("user_id", userID), eq("sso_session_id", ssoSessionID),
+		eq("revoked_at", nil), eq("expires_at", bson.D{eq("$gt", now)})), set(eq("sso_session_id", "")))
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrConflict
+	}
+	return err
 }
 
 // deleteSessions deletes every matching session, with its refresh tokens and
@@ -712,13 +738,17 @@ func (s *Store) deleteSessions(ctx context.Context, filter bson.D) (total int, e
 // transaction, so they are deleted in batches, and the last transaction deletes
 // the record itself. If this stops partway, the record remains but nobody can
 // sign in with it, and deleting it again continues.
-func (s *Store) deleteWithSessions(ctx context.Context, p parent, sessions bson.D, more func(context.Context) error) error {
+func (s *Store) deleteWithSessions(ctx context.Context, p parent, shared, sessions bson.D, more func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
 	defer cancel()
 	if found, err := closeRecords(ctx, p.c, p.filter); err != nil {
 		return err
 	} else if len(found) == 0 {
 		return domain.ErrNotFound
+	}
+	// Now that the parent is closed, no shared sign-in can be added to it.
+	if _, err := s.ssoSessions.DeleteMany(ctx, shared); err != nil {
+		return mapErr(err)
 	}
 	if _, err := s.deleteSessions(ctx, sessions); err != nil {
 		return err
@@ -836,5 +866,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		total += int(res.DeletedCount)
 	}
 	n, err := s.deleteSessions(ctx, expired)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredSSO(ctx, before)
 	return total + n, err
 }
