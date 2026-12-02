@@ -22,6 +22,11 @@ import (
 // retires it. An email without a record that counts gets a fake answer that
 // looks like a real one and can never succeed.
 //
+// ke2 alone tells the client whether its password guess was right, so every
+// start is a guess: it is what counts towards the lock, for every account,
+// with a record or not, and a locked account gets no ke2. The finish only
+// checks the proof; whatever is wrong with it costs the same for every user.
+//
 // None of ke1, ke2, ke3, records, login IDs or sealed state may be logged or
 // audited.
 
@@ -54,7 +59,9 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 		return nil, domain.ErrNotFound
 	}
 	now := s.now()
-	fakeID := app.TenantID + ":" + rawEmail
+	// Record IDs are UUIDs and emails cannot contain ':' unquoted, so the
+	// three kinds of credential ID never meet.
+	fakeID := app.TenantID + ":raw:" + rawEmail
 	var u *domain.User
 	if email, err := normalizeEmail(rawEmail); err == nil {
 		fakeID = app.TenantID + ":" + email
@@ -64,8 +71,10 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 		}
 	}
 	// An unknown email still looks up a record (of no user), so every email
-	// costs the same store calls. Timing is equalised at the level of store
-	// calls only: the fake answer takes slightly more CPU than a real one.
+	// costs the same store calls, except the count of attempts, which an
+	// unknown email does not have (as at password sign-in). Timing is
+	// equalised at the level of store calls only: the fake answer takes
+	// slightly more CPU than a real one.
 	userID := ""
 	if u != nil {
 		userID = u.ID
@@ -77,12 +86,18 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 	if err != nil {
 		return nil, err
 	}
+	if u != nil {
+		m.ActorType, m.ActorID = "user", u.ID
+		if err := s.checkLock(ctx, u, app.ClientID, m); err != nil {
+			return nil, err
+		}
+	}
 
-	l := &domain.OPAQUELogin{TenantID: app.TenantID, ApplicationID: app.ID, ExpiresAt: now.Add(OPAQUELoginTTL)}
+	l := &domain.OPAQUELogin{TenantID: app.TenantID, UserID: userID, ApplicationID: app.ID, ExpiresAt: now.Add(OPAQUELoginTTL)}
 	var ke2, mac []byte
 	if rec != nil {
 		ke2, mac, err = s.opaque.StartLogin([]byte(app.TenantID+":"+rec.ID), rec.Record, ke1)
-		l.UserID, l.RecordID = u.ID, rec.ID
+		l.RecordID = rec.ID
 	} else {
 		ke2, mac, err = s.opaque.StartFakeLogin([]byte(fakeID), ke1)
 	}
@@ -93,6 +108,14 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 		// Not the client's fault: ke1 was accepted, so the stored record or
 		// the server's key is at fault.
 		return nil, fmt.Errorf("opaque: sign-in cannot start: %w", err)
+	}
+	// ke2 lets the client test one password, so this counts as an attempt
+	// now. A right proof at the finish clears the count. The attempt that
+	// reaches the limit can still finish: the lock stops the next start.
+	if u != nil {
+		if err := s.countAttempt(ctx, u, m, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	loginID := security.NewToken("chl_")
@@ -128,11 +151,12 @@ func (s *Service) AuthorizeWithOPAQUE(ctx context.Context, req AuthorizeRequest,
 	})
 }
 
-// verifyOPAQUE checks the proof of a sign-in in progress, like
-// verifyCredentials checks a password: the same lock, the same count of
-// failures, and then afterFirstFactor. Whatever is wrong with the sign-in
-// itself (unknown, used, expired, another application's, a fake one, a wrong
-// or malformed proof), the answer is ErrInvalidCredentials.
+// verifyOPAQUE checks the proof of a sign-in in progress, then applies the
+// same rules as verifyCredentials through afterFirstFactor. The attempt was
+// counted, and the lock checked, at the start. Whatever is wrong with the
+// sign-in itself (unknown, used, expired, another application's, a fake one,
+// a wrong or malformed proof), the answer is ErrInvalidCredentials, and a
+// wrong proof costs the same whether the user has a record or not.
 func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, loginID string, ke3 []byte, m Meta) (*domain.User, Meta, error) {
 	l, err := s.store.ConsumeOPAQUELogin(ctx, security.HashToken(loginID), s.now())
 	if errors.Is(err, domain.ErrNotFound) {
@@ -148,13 +172,16 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	if err != nil {
 		return nil, m, errors.New("opaque: the sign-in state cannot be decrypted; check that every instance has the same CHABI_OPAQUE_KEY")
 	}
-	// A malformed ke3 is a wrong proof, so garbage is not a free guess.
 	proofErr := s.opaque.FinishLogin(ke3, mac)
 	if proofErr != nil && !errors.Is(proofErr, pake.ErrAuthentication) && !errors.Is(proofErr, pake.ErrBadMessage) {
 		return nil, m, fmt.Errorf("opaque: sign-in cannot finish: %w", proofErr)
 	}
-	if l.UserID == "" || l.RecordID == "" {
-		s.audit(ctx, app.TenantID, "user.login.failed", m, "", map[string]string{"reason": "unknown_user", "client_id": app.ClientID})
+	if l.UserID != "" {
+		m.ActorType, m.ActorID = "user", l.UserID
+	}
+	// A malformed proof is a wrong one. No proof for a fake record is right.
+	if proofErr != nil || l.RecordID == "" {
+		s.audit(ctx, app.TenantID, "user.login.failed", m, l.UserID, map[string]string{"reason": "bad_password", "client_id": app.ClientID})
 		return nil, m, domain.ErrInvalidCredentials
 	}
 
@@ -164,13 +191,6 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	}
 	if err != nil {
 		return nil, m, err
-	}
-	m.ActorType, m.ActorID = "user", u.ID
-	if err := s.checkLock(ctx, u, app.ClientID, m); err != nil {
-		return nil, m, err
-	}
-	if proofErr != nil {
-		return nil, m, s.countFailedLogin(ctx, u, app.ClientID, m)
 	}
 	// The record the proof was made for must still be the user's password: a
 	// new registration or a password set another way since the start retires it.

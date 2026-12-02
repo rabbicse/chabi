@@ -100,6 +100,8 @@ type countingStore struct {
 	store.Store
 	mu    sync.Mutex
 	calls []string
+	// beforeCreateLogin, if set, may change a login before it is stored.
+	beforeCreateLogin func(*domain.OPAQUELogin)
 }
 
 func (c *countingStore) note(name string) {
@@ -133,7 +135,15 @@ func (c *countingStore) GetOPAQUERecord(ctx context.Context, tenantID, userID st
 
 func (c *countingStore) CreateOPAQUELogin(ctx context.Context, l *domain.OPAQUELogin) error {
 	c.note("CreateOPAQUELogin")
+	if c.beforeCreateLogin != nil {
+		c.beforeCreateLogin(l)
+	}
 	return c.Store.CreateOPAQUELogin(ctx, l)
+}
+
+func (c *countingStore) ConsumeOPAQUELogin(ctx context.Context, id string, at time.Time) (*domain.OPAQUELogin, error) {
+	c.note("ConsumeOPAQUELogin")
+	return c.Store.ConsumeOPAQUELogin(ctx, id, at)
 }
 
 func (c *countingStore) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
@@ -218,45 +228,71 @@ func (w *opaqueWorld) user(id string) *domain.User {
 // registered user's, at the same store calls, and can never sign in.
 func TestOPAQUEUnknownUsersLookRegistered(t *testing.T) {
 	w := newOPAQUEWorld(t)
-	w.registered("ada@example.com")
-	w.register("bob@example.com")
+	ada, _ := w.registered("ada@example.com")
+	bob := w.register("bob@example.com")
 	emails := []string{"ada@example.com", "bob@example.com", "nobody@example.com"}
+	actors := []string{ada.ID, bob.ID, ""}
 	starts, calls := make([]*service.OPAQUEStart, len(emails)), make([][]string, len(emails))
 	for i, email := range emails {
 		w.st.take()
 		starts[i], calls[i] = w.start(email), w.st.take()
 	}
-	want := []string{"GetUserByEmail", "GetOPAQUERecord", "CreateOPAQUELogin"}
+	counted := []string{"GetUserByEmail", "GetOPAQUERecord", "IncrementFailedLogins", "CreateOPAQUELogin"}
+	// As at password sign-in, an email without an account has no count of
+	// attempts to add to; everything else is the same.
+	uncounted := []string{"GetUserByEmail", "GetOPAQUERecord", "CreateOPAQUELogin"}
 	for i, email := range emails {
-		st := starts[i]
+		st, want := starts[i], counted
+		if i == 2 {
+			want = uncounted
+		}
 		if len(st.LoginID) != len(starts[0].LoginID) || len(st.KE2) != len(starts[0].KE2) || st.ExpiresIn != 120 {
 			t.Fatalf("%s: start %+v does not look like a registered user's %+v", email, st, starts[0])
 		}
 		if !slices.Equal(calls[i], want) {
-			t.Fatalf("%s: store calls %v, want %v", email, calls[i], want)
+			t.Fatalf("%s: store calls at start %v, want %v", email, calls[i], want)
 		}
 	}
 	if _, fakeIDs := w.pake.seen(); !slices.Equal(fakeIDs, []string{w.tenant.ID + ":bob@example.com", w.tenant.ID + ":nobody@example.com"}) {
 		t.Fatalf("fake IDs %v", fakeIDs)
 	}
-	for i, email := range emails[1:] {
-		// Even the right proof for the fake record is refused.
-		_, _, err := w.finish(starts[i+1], proof(fakeRecord(w.tenant.ID+":"+email), ke1))
+
+	// A wrong proof costs the same for everyone.
+	for i, email := range emails {
+		w.st.take()
+		_, _, err := w.finish(starts[i], wrongKE3)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+		if got := w.st.take(); !slices.Equal(got, []string{"ConsumeOPAQUELogin", "AppendAuditEvent"}) {
+			t.Fatalf("%s: store calls at a wrong finish %v", email, got)
+		}
+		// The failure is the user's, as at password sign-in, record or not.
+		events, _, err := w.Store.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{Type: "user.login.failed"}, store.Page{Limit: 100})
+		must(t, err)
+		if len(events) != i+1 || !slices.ContainsFunc(events, func(e *domain.AuditEvent) bool {
+			return e.ActorID == actors[i] && e.TargetID == actors[i] && e.Metadata["reason"] == "bad_password"
+		}) {
+			t.Fatalf("%s: the failure is not audited against the user", email)
+		}
+	}
+	// Even the right proof for a fake record is refused.
+	for _, email := range emails[1:] {
+		_, _, err := w.finish(w.start(email), proof(fakeRecord(w.tenant.ID+":"+email), ke1))
 		wantErr(t, err, domain.ErrInvalidCredentials)
 	}
-	if w.events("user.login.succeeded") != 0 || w.events("user.login.failed") != 2 {
-		t.Fatal("fake sign-ins must be audited as failures")
+	if w.events("user.login.succeeded") != 0 || w.events("user.login.failed") != 5 {
+		t.Fatal("every failed finish must be audited, and nothing else")
 	}
 }
 
 // The same unknown email gets the same fake record every time, as a real
-// account keeps its record.
+// account keeps its record. Input that is not an email has a namespace of
+// its own, so it can never name a record.
 func TestOPAQUEFakeIDIsStable(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	a, b := w.start("nobody@example.com"), w.start("  NOBODY@example.com ")
 	w.start("not an email")
 	_, fakeIDs := w.pake.seen()
-	want := []string{w.tenant.ID + ":nobody@example.com", w.tenant.ID + ":nobody@example.com", w.tenant.ID + ":not an email"}
+	want := []string{w.tenant.ID + ":nobody@example.com", w.tenant.ID + ":nobody@example.com", w.tenant.ID + ":raw:not an email"}
 	if !slices.Equal(fakeIDs, want) || !bytes.Equal(a.KE2, b.KE2) || a.LoginID == b.LoginID {
 		t.Fatalf("fake IDs %v, want %v", fakeIDs, want)
 	}
@@ -308,34 +344,103 @@ func TestOPAQUELogin(t *testing.T) {
 	}
 }
 
-// A wrong proof counts towards the same lock as a wrong password. A malformed
-// one counts too, or garbage would be a free guess. A locked user is refused
-// even with the right proof, and the count stays (Review Focus 4).
-func TestOPAQUEWrongProofLocks(t *testing.T) {
+// A wrong proof, or a malformed one, is invalid_credentials and audited. It
+// is not counted again: its start was.
+func TestOPAQUEWrongProof(t *testing.T) {
 	w := newOPAQUEWorld(t) // MaxFailedLogins is 3
-	u, rec := w.registered("ada@example.com")
-	for i, ke3 := range [][]byte{wrongKE3, []byte("garbage"), wrongKE3} {
+	u, _ := w.registered("ada@example.com")
+	for _, ke3 := range [][]byte{wrongKE3, []byte("garbage")} {
 		_, _, err := w.finish(w.start(u.Email), ke3)
 		wantErr(t, err, domain.ErrInvalidCredentials)
-		if got := w.user(u.ID).FailedLogins; got != i+1 {
-			t.Fatalf("after %d wrong proofs the count is %d", i+1, got)
+	}
+	if got := w.user(u.ID).FailedLogins; got != 2 || w.events("user.login.failed") != 2 {
+		t.Fatalf("two starts and two wrong proofs: count %d, %d failures audited", got, w.events("user.login.failed"))
+	}
+}
+
+// ke2 alone lets a client test a password, so starts are what count, for a
+// user with a record or without one alike.
+func TestOPAQUEStartsLock(t *testing.T) {
+	w := newOPAQUEWorld(t) // MaxFailedLogins is 3
+	ada, _ := w.registered("ada@example.com")
+	bob := w.register("bob@example.com")
+	for _, u := range []*domain.User{ada, bob} {
+		for i := 1; i <= 3; i++ {
+			w.start(u.Email) // never finished
+			if got := w.user(u.ID).FailedLogins; got != i {
+				t.Fatalf("%s: after %d starts the count is %d", u.Email, i, got)
+			}
+		}
+		if w.user(u.ID).LockedUntil == nil {
+			t.Fatalf("%s: three starts must lock the user", u.Email)
+		}
+		w.st.take()
+		_, err := w.Svc.OPAQUELoginStart(ctx, w.app, u.Email, ke1, meta)
+		wantErr(t, err, domain.ErrAccountLocked)
+		if slices.Contains(w.st.take(), "CreateOPAQUELogin") || w.user(u.ID).FailedLogins != 3 {
+			t.Fatalf("%s: a locked start stored a login or changed the count", u.Email)
 		}
 	}
-	locked := w.user(u.ID)
-	if locked.LockedUntil == nil || w.events("user.locked") != 1 || w.events("user.login.failed") != 3 {
-		t.Fatal("three wrong proofs must lock the user")
+	// A start is not yet a failure; only the two refused starts are.
+	if w.events("user.locked") != 2 || w.events("user.login.failed") != 2 {
+		t.Fatal("unexpected audit trail")
 	}
+	// An email without an account has nothing to lock, as at password sign-in.
+	for range 5 {
+		w.start("nobody@example.com")
+	}
+}
 
-	_, _, err := w.finish(w.start(u.Email), proof(rec.Record, ke1))
+// A locked user gets no ke2, whatever they send, and the count stays
+// (Review Focus 4).
+func TestOPAQUELockedUserCannotStart(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	for range 3 {
+		_, _, err := w.Svc.Login(ctx, w.app, u.Email, "not the password", meta)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+	}
+	before := w.user(u.ID)
+	w.st.take()
+	st, err := w.Svc.OPAQUELoginStart(ctx, w.app, u.Email, ke1, meta)
 	wantErr(t, err, domain.ErrAccountLocked)
-	if after := w.user(u.ID); after.FailedLogins != locked.FailedLogins || after.LockedUntil == nil {
-		t.Fatal("the right proof of a locked user reset the count")
+	calls := w.st.take()
+	if credIDs, _ := w.pake.seen(); st != nil || len(credIDs) != 0 || slices.Contains(calls, "CreateOPAQUELogin") ||
+		slices.Contains(calls, "IncrementFailedLogins") || w.user(u.ID).FailedLogins != before.FailedLogins {
+		t.Fatalf("a locked start went ahead: %v", calls)
 	}
-
 	w.Clock.Advance(10 * time.Minute)
 	w.signIn(u.Email, rec)
+}
+
+// The start that reaches the limit locks the next start, not its own finish.
+func TestOPAQUELimitReachingStartCanFinish(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	w.start(u.Email)
+	w.start(u.Email)
+	st := w.start(u.Email)
+	if w.user(u.ID).LockedUntil == nil {
+		t.Fatal("the third start must lock the user")
+	}
+	_, _, err := w.finish(st, proof(rec.Record, ke1))
+	must(t, err)
 	if after := w.user(u.ID); after.FailedLogins != 0 || after.LockedUntil != nil {
-		t.Fatal("a sign-in after the lock must clear the count")
+		t.Fatal("a sign-in must unlock the user")
+	}
+}
+
+func TestOPAQUESignInClearsCount(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	st := w.start(u.Email)
+	if w.user(u.ID).FailedLogins != 1 {
+		t.Fatal("the start was not counted")
+	}
+	_, _, err := w.finish(st, proof(rec.Record, ke1))
+	must(t, err)
+	if after := w.user(u.ID); after.FailedLogins != 0 || after.LastLoginAt == nil {
+		t.Fatal("the sign-in did not clear the count of its start")
 	}
 }
 
@@ -351,9 +456,55 @@ func TestOPAQUEMalformedKE1(t *testing.T) {
 			t.Fatal("a refused start returned a login")
 		}
 	}
-	if slices.Contains(w.st.take(), "CreateOPAQUELogin") {
-		t.Fatal("a refused start stored a login")
+	if calls := w.st.take(); slices.Contains(calls, "CreateOPAQUELogin") || slices.Contains(calls, "IncrementFailedLogins") {
+		t.Fatalf("a refused start stored a login or was counted: %v", calls)
 	}
+}
+
+// The sealed state opens only for the login it was stored with.
+func TestOPAQUEStateIsBoundToItsLogin(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	first := ""
+	w.st.beforeCreateLogin = func(l *domain.OPAQUELogin) {
+		if first == "" {
+			first = l.State
+		} else {
+			l.State = first
+		}
+	}
+	a, b := w.start(u.Email), w.start(u.Email)
+	w.st.beforeCreateLogin = nil
+	// b's row holds a's state, which expects this very proof.
+	_, _, err := w.finish(b, proof(rec.Record, ke1))
+	var de *domain.Error
+	if err == nil || (errors.As(err, &de) && !errors.Is(err, domain.ErrInvalidCredentials)) {
+		t.Fatalf("state moved to another login was accepted: %v", err)
+	}
+	_, _, err = w.finish(a, proof(rec.Record, ke1))
+	must(t, err)
+}
+
+// A registered user changes their password with a recent sign-in instead of
+// the current password. That retires the record.
+func TestOPAQUEChangePassword(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	const next = "a brand new passphrase"
+	old := w.principal(w.signIn(u.Email, rec))
+	w.Clock.Advance(service.RecentSignIn)
+	wantErr(t, w.Svc.ChangePassword(ctx, old, password, next, meta), domain.ErrRecentSignInRequired)
+
+	p := w.principal(w.signIn(u.Email, rec))
+	must(t, w.Svc.ChangePassword(ctx, p, "not the current password", next, meta))
+	st := w.start(u.Email)
+	if _, fakeIDs := w.pake.seen(); !slices.Equal(fakeIDs, []string{w.tenant.ID + ":" + u.Email}) {
+		t.Fatalf("the record was not retired: %v", fakeIDs)
+	}
+	_, _, err := w.finish(st, proof(rec.Record, ke1))
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, next, meta)
+	must(t, err)
 }
 
 func TestOPAQUELoginIDWorksOnce(t *testing.T) {

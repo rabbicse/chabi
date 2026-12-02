@@ -339,22 +339,34 @@ func (s *Service) checkLock(ctx context.Context, u *domain.User, clientID string
 	return s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil)
 }
 
-// countFailedLogin counts a wrong password or proof towards a lock, locks the
-// user at MaxFailedLogins, and returns ErrInvalidCredentials.
+// countFailedLogin counts a wrong password towards a lock, locks the user at
+// MaxFailedLogins, and returns ErrInvalidCredentials.
 func (s *Service) countFailedLogin(ctx context.Context, u *domain.User, clientID string, m Meta) error {
+	if err := s.countAttempt(ctx, u, m, map[string]string{"reason": "bad_password", "client_id": clientID}); err != nil {
+		return err
+	}
+	return domain.ErrInvalidCredentials
+}
+
+// countAttempt counts an attempt to prove the password towards a lock, and
+// locks the user at MaxFailedLogins. If failed is not nil, the attempt is
+// audited as user.login.failed with that metadata.
+func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, failed map[string]string) error {
 	now := s.now()
 	n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return err
 	}
-	s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "bad_password", "client_id": clientID})
+	if failed != nil {
+		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, failed)
+	}
 	if n >= s.opt.MaxFailedLogins {
 		if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
 			return err
 		}
 		s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
 	}
-	return domain.ErrInvalidCredentials
+	return nil
 }
 
 func (s *Service) openSession(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Session, error) {

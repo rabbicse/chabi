@@ -239,11 +239,11 @@ func (r *OPAQUERecord) PasswordHash() string { return OPAQUEHashPrefix + r.ID }
 
 // OPAQUELogin is one OPAQUE sign-in in progress, between its two steps. It can
 // be used once. A fake sign-in, for an email with no OPAQUE record, has an
-// empty UserID and RecordID so that it looks like a real one.
+// empty RecordID, and an empty UserID too if the email has no account.
 type OPAQUELogin struct {
 	ID            string // security.HashToken of the login_id the client holds
 	TenantID      string
-	UserID        string // "" for a fake sign-in
+	UserID        string // "" if the email has no account
 	ApplicationID string
 	RecordID      string // "" for a fake sign-in
 	State         string // sealed expected client MAC
