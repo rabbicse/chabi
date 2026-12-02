@@ -313,6 +313,10 @@ func (s *Store) CreateUser(_ context.Context, u *domain.User) error {
 	if _, ok := s.tenants[u.TenantID]; !ok {
 		return domain.ErrNotFound
 	}
+	// A user ID is unique across tenants, as a primary key is.
+	if _, ok := s.users[u.ID]; ok {
+		return domain.ErrConflict
+	}
 	for _, x := range s.users {
 		if x.TenantID == u.TenantID && x.Email == u.Email {
 			return domain.ErrConflict
