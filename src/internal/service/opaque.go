@@ -30,12 +30,14 @@ import (
 //
 // Registering takes two requests too. The start picks a new record ID and
 // answers the client's registration request for the credential ID
-// tenant_id:record_id; the finish stores the record the client uploads. A new
-// record ID for every registration gives the user a new password hash
-// marker, so each registration ends whatever the old one allowed (an
-// mfa_token, a sign-in in progress). Nothing is stored in between: the
-// registration_id is sealed and names its kind (sign-up, switch or reset) and
-// its owner (the application, the user, or "reset").
+// tenant_id:record_id; the finish stores the record the client uploads.
+// Nothing is stored in between: the registration_id is sealed and names its
+// kind (sign-up, switch or reset) and its owner (the application, the user,
+// or the reset token). A new record ID gives the user a new password hash
+// marker, which ends whatever the old one allowed (an mfa_token, a sign-in in
+// progress). A switch refuses a registration_id whose record the user already
+// has, and a reset's token works once, so replaying either cannot keep an old
+// marker alive.
 //
 // None of ke1, ke2, ke3, records, login IDs, registration IDs or sealed state
 // may be logged or audited.
@@ -255,11 +257,13 @@ const (
 	registerSignUp = "signup"
 	registerSwitch = "switch"
 	registerReset  = "reset"
-
-	// resetOwner is the owner of every reset's registration_id: a reset
-	// starts before anyone is known, and the token at the finish says who.
-	resetOwner = "reset"
 )
+
+// resetOwner is the owner of a reset's registration_id: the reset token it
+// was started with, which only the finish uses up. A registration_id started
+// with one token cannot be finished with another, so one registration cannot
+// give the same record ID to two users.
+func resetOwner(token string) string { return "reset:" + security.HashToken(token) }
 
 // opaqueRegistration is the content of a registration_id.
 type opaqueRegistration struct {
@@ -410,6 +414,15 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	if reg.TenantID != p.TenantID || reg.UserID != p.UserID {
 		return errBadRegistrationID
 	}
+	// A replay would store the record under the ID it already has, and keep
+	// the marker, and so whatever the marker allowed, alive.
+	cur, err := s.store.GetOPAQUERecord(ctx, p.TenantID, p.UserID)
+	if err == nil && cur.ID == reg.RecordID {
+		return errBadRegistrationID
+	}
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
 	now := s.now()
 	if err := s.store.SetOPAQUERecord(ctx, rec, now); err != nil {
 		return err
@@ -421,26 +434,27 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	return nil
 }
 
-// OPAQUEResetStart is the first step of a password reset with OPAQUE. It
-// does not look at the reset token, which the finish uses up.
-func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application, request []byte, m Meta) (*OPAQUERegistration, error) {
+// OPAQUEResetStart is the first step of a password reset with OPAQUE. The
+// registration_id is bound to the reset token, which is neither looked up
+// nor used up here: the finish does that.
+func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application, token string, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
 	}
-	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: app.TenantID, AppID: app.ID}, resetOwner, request)
+	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: app.TenantID, AppID: app.ID}, resetOwner(token), request)
 }
 
 // OPAQUEResetFinish is ResetPassword with an OPAQUE record in place of the
 // new password: the token is used up, the record stored, every session
 // ended, the lock cleared and the email marked verified. The registration
-// and upload are checked before the token is used, so a bad one does not
-// burn it; a token of another tenant than the reset was started for is used
-// up and refused.
+// (which must have been started with this token) and the upload are checked
+// before the token is used, so a bad one does not burn it; a token of another
+// tenant than the reset was started for is used up and refused.
 func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID string, upload []byte, m Meta) error {
 	if s.opaque == nil {
 		return domain.ErrNotFound
 	}
-	reg, rec, err := s.finishRegistration(registerReset, resetOwner, registrationID, upload)
+	reg, rec, err := s.finishRegistration(registerReset, resetOwner(token), registrationID, upload)
 	if err != nil {
 		return err
 	}
@@ -459,18 +473,20 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	if err != nil {
 		return domain.ErrInvalidVerification
 	}
+	if !u.EmailVerified {
+		// Using the token proves control of the mailbox. This comes first, so
+		// that the last write of the password hash is the one that stores the
+		// record with it.
+		u.EmailVerified, u.UpdatedAt = true, now
+		if err := s.store.UpdateUser(ctx, u); err != nil {
+			return err
+		}
+	}
 	rec.UserID = u.ID
 	if err := s.store.SetOPAQUERecord(ctx, rec, now); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err
-	}
-	if !u.EmailVerified {
-		// Completing a reset proves control of the mailbox.
-		u.PasswordHash, u.EmailVerified, u.UpdatedAt = rec.PasswordHash(), true, now
-		if err := s.store.UpdateUser(ctx, u); err != nil {
-			return err
-		}
 	}
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err

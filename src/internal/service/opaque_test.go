@@ -179,6 +179,11 @@ func (c *countingStore) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERec
 	return c.Store.SetOPAQUERecord(ctx, r, updatedAt)
 }
 
+func (c *countingStore) UpdateUser(ctx context.Context, u *domain.User) error {
+	c.note("UpdateUser")
+	return c.Store.UpdateUser(ctx, u)
+}
+
 func (c *countingStore) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
 	c.note("GetMFA")
 	return c.Store.GetMFA(ctx, tenantID, userID)
@@ -796,9 +801,9 @@ func (w *opaqueWorld) resetToken(email string) string {
 	return w.lastToken("chp_")
 }
 
-func (w *opaqueWorld) resetStart() *service.OPAQUERegistration {
+func (w *opaqueWorld) resetStart(token string) *service.OPAQUERegistration {
 	w.t.Helper()
-	r, err := w.Svc.OPAQUEResetStart(ctx, w.app, reg1, meta)
+	r, err := w.Svc.OPAQUEResetStart(ctx, w.app, token, reg1, meta)
 	must(w.t, err)
 	return r
 }
@@ -1019,20 +1024,21 @@ func TestOPAQUERegistrationKinds(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	u := w.register("ada@example.com")
 	p := w.principal(w.login(u.Email))
-	// An application whose ID is the owner of every reset.
+	// An application whose ID is the owner of this token's resets.
+	token := w.resetToken(u.Email)
 	collide := *w.app
-	collide.ID = "reset"
+	collide.ID = "reset:" + security.HashToken(token)
 
 	signUp, err := w.Svc.OPAQUESignUpStart(ctx, &collide, "grace@example.com", "Grace", reg1, meta)
 	must(t, err)
 	sw, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
 	must(t, err)
-	reset, err := w.Svc.OPAQUEResetStart(ctx, &collide, reg1, meta)
+	reset, err := w.Svc.OPAQUEResetStart(ctx, &collide, token, reg1, meta)
 	must(t, err)
 
 	for name, try := range map[string]func() error{
 		"sign-up as reset": func() error {
-			return w.Svc.OPAQUEResetFinish(ctx, w.resetToken(u.Email), signUp.RegistrationID, upload(signUp), meta)
+			return w.Svc.OPAQUEResetFinish(ctx, token, signUp.RegistrationID, upload(signUp), meta)
 		},
 		"reset as sign-up": func() error {
 			_, err := w.Svc.OPAQUESignUpFinish(ctx, &collide, reset.RegistrationID, upload(reset), meta)
@@ -1043,7 +1049,7 @@ func TestOPAQUERegistrationKinds(t *testing.T) {
 			return err
 		},
 		"switch as reset": func() error {
-			return w.Svc.OPAQUEResetFinish(ctx, w.resetToken(u.Email), sw.RegistrationID, upload(sw), meta)
+			return w.Svc.OPAQUEResetFinish(ctx, token, sw.RegistrationID, upload(sw), meta)
 		},
 		"sign-up as switch": func() error {
 			return w.Svc.OPAQUERegisterFinish(ctx, p, signUp.RegistrationID, upload(signUp), meta)
@@ -1182,8 +1188,16 @@ func TestOPAQUEReset(t *testing.T) {
 		t.Fatal("the user should be locked")
 	}
 	token := w.resetToken(u.Email)
-	r := w.resetStart()
+	r := w.resetStart(token)
+	w.st.take()
 	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+	// The email is marked verified first, so the record and its marker are
+	// the last write of the password hash.
+	calls := w.st.take()
+	if i, j := slices.Index(calls, "UpdateUser"), slices.Index(calls, "SetOPAQUERecord"); i < 0 || j < i ||
+		slices.Contains(calls[j+1:], "UpdateUser") {
+		t.Fatalf("store calls %v: want UpdateUser, then SetOPAQUERecord last of the two", calls)
+	}
 
 	got, rec := w.user(u.ID), w.record(u.ID)
 	if rec == nil || got.PasswordHash != rec.PasswordHash() || !got.EmailVerified || got.LockedUntil != nil || got.FailedLogins != 0 ||
@@ -1209,7 +1223,7 @@ func TestOPAQUEResetBadToken(t *testing.T) {
 	used := w.resetToken(u.Email)
 	must(t, w.Svc.ResetPassword(ctx, used, "a brand new passphrase", meta))
 	for name, token := range map[string]string{"used": used, "made up": "chp_made-up", "empty": ""} {
-		r := w.resetStart()
+		r := w.resetStart(token)
 		if err := w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta); !errors.Is(err, domain.ErrInvalidVerification) {
 			t.Errorf("%s: got %v, want invalid_verification_token", name, err)
 		}
@@ -1222,8 +1236,9 @@ func TestOPAQUEResetBadToken(t *testing.T) {
 
 	// A verification token is not a reset token.
 	pending := w.register("grace@example.com")
-	r := w.resetStart()
-	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, w.lastToken("chv_"), r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
+	chv := w.lastToken("chv_")
+	r := w.resetStart(chv)
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, chv, r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
 	if w.record(pending.ID) != nil {
 		t.Fatal("a verification token reset the password")
 	}
@@ -1235,7 +1250,7 @@ func TestOPAQUEResetStartLeavesTheToken(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	u := w.register("ada@example.com")
 	token := w.resetToken(u.Email)
-	w.resetStart()
+	w.resetStart(token)
 	must(t, w.Svc.ResetPassword(ctx, token, "a brand new passphrase", meta))
 }
 
@@ -1245,9 +1260,9 @@ func TestOPAQUEResetKeepsTheTokenOnBadInput(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	u := w.register("ada@example.com")
 	token := w.resetToken(u.Email)
-	_, err := w.Svc.OPAQUEResetStart(ctx, w.app, []byte("garbage"), meta)
+	_, err := w.Svc.OPAQUEResetStart(ctx, w.app, token, []byte("garbage"), meta)
 	wantErr(t, err, errBadInput)
-	r := w.resetStart()
+	r := w.resetStart(token)
 	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, []byte("garbage"), meta), errBadInput)
 	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, "garbage", upload(r), meta), errBadInput)
 	w.Clock.Advance(service.OPAQUERegistrationTTL)
@@ -1255,7 +1270,7 @@ func TestOPAQUEResetKeepsTheTokenOnBadInput(t *testing.T) {
 	if w.record(u.ID) != nil {
 		t.Fatal("a refused reset stored a record")
 	}
-	r = w.resetStart()
+	r = w.resetStart(token)
 	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
 }
 
@@ -1266,7 +1281,7 @@ func TestOPAQUEResetOtherTenant(t *testing.T) {
 	u, rec := w.registered("ada@example.com")
 	_, otherApp, _ := w.newTenant("globex")
 	token := w.resetToken(u.Email)
-	r, err := w.Svc.OPAQUEResetStart(ctx, otherApp, reg1, meta)
+	r, err := w.Svc.OPAQUEResetStart(ctx, otherApp, token, reg1, meta)
 	must(t, err)
 	w.st.take()
 	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
@@ -1277,7 +1292,7 @@ func TestOPAQUEResetOtherTenant(t *testing.T) {
 	if w.record(u.ID).ID != rec.ID || w.user(u.ID).PasswordHash != rec.PasswordHash() {
 		t.Fatal("another tenant's reset changed the record")
 	}
-	r = w.resetStart()
+	r = w.resetStart(token)
 	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
 }
 
@@ -1292,11 +1307,48 @@ func TestOPAQUERegistrationOff(t *testing.T) {
 	_, err = w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
 	wantErr(t, err, domain.ErrNotFound)
 	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, p, "x", []byte("rec:x"), meta), domain.ErrNotFound)
-	_, err = w.Svc.OPAQUEResetStart(ctx, w.app, reg1, meta)
-	wantErr(t, err, domain.ErrNotFound)
 	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
 	token := w.lastToken("chp_")
+	_, err = w.Svc.OPAQUEResetStart(ctx, w.app, token, reg1, meta)
+	wantErr(t, err, domain.ErrNotFound)
 	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, "x", []byte("rec:x"), meta), domain.ErrNotFound)
 	// The token was not looked at.
 	must(t, w.Svc.ResetPassword(ctx, token, "a brand new passphrase", meta))
+}
+
+// A reset's registration_id is bound to the token it was started with: no
+// other token finishes it, so one record ID cannot reach two users, and the
+// refusal uses up neither token.
+func TestOPAQUEResetIsBoundToItsToken(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	ada, bob := w.register("ada@example.com"), w.register("bob@example.com")
+	adaToken, bobToken := w.resetToken(ada.Email), w.resetToken(bob.Email)
+	bobs := w.resetStart(bobToken)
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, adaToken, bobs.RegistrationID, upload(bobs), meta), errBadInput)
+	if w.record(ada.ID) != nil || w.record(bob.ID) != nil {
+		t.Fatal("a registration_id finished with another token stored a record")
+	}
+	must(t, w.Svc.OPAQUEResetFinish(ctx, bobToken, bobs.RegistrationID, upload(bobs), meta))
+	adas := w.resetStart(adaToken)
+	must(t, w.Svc.OPAQUEResetFinish(ctx, adaToken, adas.RegistrationID, upload(adas), meta))
+	if a, b := w.record(ada.ID), w.record(bob.ID); a == nil || b == nil || a.ID == b.ID {
+		t.Fatal("each token must reset its own user with its own record")
+	}
+}
+
+// Replaying a switch's registration_id is refused: it would keep the marker,
+// and the mfa_token or sign-in it allowed, alive.
+func TestOPAQUESwitchReplay(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	p := w.principal(w.login(u.Email))
+	r, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	must(t, err)
+	must(t, w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta))
+	rec := w.record(u.ID)
+	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta), errBadInput)
+	if got := w.record(u.ID); got.ID != rec.ID || !bytes.Equal(got.Record, rec.Record) || w.events("user.opaque.registered") != 1 {
+		t.Fatal("a replayed registration_id was stored again")
+	}
+	must(t, w.switchTo(p))
 }
