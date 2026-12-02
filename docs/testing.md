@@ -127,7 +127,11 @@ database and key directory.
   authorization code flow, and signs in with MFA after the proof. `TestOPAQUEAcrossInstances`
   runs two servers on one SQLite database: a registration and a sign-in started on one
   finish on the other, and a sign-in works once across both. `TestOPAQUEOffByDefault`
-  checks that without the key the routes answer `404 not_found`. The two-server tests on
+  checks that without the key `login/start` answers `404 not_found`; the check of every
+  OPAQUE route is `TestOPAQUERoutesAreOffWithoutAKey` (in `internal/httpapi`).
+  `TestOPAQUECredentialIDIsTheUsers` sends the same `ke1` before an account has a record,
+  after two switches and after a reset, and checks that the OPRF evaluation in `ke2` stays
+  the same, and differs for another account. The two-server tests on
   PostgreSQL, MySQL and MongoDB (below) run the same checks as `TestOPAQUEAcrossInstances`.
 - `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
   and keys are removed from a server log before a failure shows it, the log of a

@@ -208,7 +208,9 @@ Two independent layers:
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
   account. Wrong passwords count when signing in, changing the password and changing
-  MFA settings. The right password or an administrator's unlock resets the count.
+  MFA settings. The right password or an administrator's unlock resets the count. With
+  [OPAQUE sign-in](#opaque-sign-in-experimental), every sign-in start counts, and a right
+  proof resets the count.
 
 Wrong MFA codes have [their own count](#wrong-codes).
 
@@ -366,8 +368,15 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 - **A sign-in has 2 minutes between its two requests, and a registration 5.** Each
   `login_id` works once, whether or not the proof was right.
 - **Each start counts as a failed attempt until the proof is right,** because the answer
-  to it lets the client check one password guess. A locked account gets `account_locked`
-  at the start.
+  to it lets the client check one password guess. A right proof resets the count, even
+  when the sign-in is then refused (`account_disabled`, `email_not_verified`). A locked
+  account gets `account_locked` at the start.
+- **The OPAQUE credential identifier is `tenant_id:user_id`.** It stays the same when the
+  user changes their email or registers a new record, so a client keeps nothing but the
+  password between registrations.
+- **A reset starts only with a reset token that can still be used.** `reset/start` reads
+  the token, without using it up, and answers `400 invalid_verification_token` for one that
+  is unknown, used, expired or of another tenant than the application's.
 - **A user with an OPAQUE record has no password.** Password sign-in answers
   `invalid_credentials` for them, and changing MFA settings or the password needs a
   sign-in within the last 5 minutes instead of the password. Setting a password another

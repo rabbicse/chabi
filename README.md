@@ -486,7 +486,7 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
 | `CHABI_MFA_KEY` | *(unset)* | Turns on two-step sign-in; at least 32 characters. [Do not change or lose it](docs/deployment.md#the-mfa-key) |
-| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) (experimental); base64 of at least 32 random bytes. Do not change or lose it |
+| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) (experimental); base64 of at least 32 random bytes. Back it up apart from the database; do not change or lose it |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |

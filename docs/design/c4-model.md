@@ -129,7 +129,7 @@ flowchart TB
         sec["Security<br/>[internal/security]<br/>Passwords, random tokens,<br/>signing keys, MFA codes"]:::part
         jwt["JWT<br/>[jwt, public package]<br/>Sign and verify, JWKS"]:::part
         mail["Mailer<br/>[internal/mailer]<br/>SMTP, or the log"]:::part
-        store["Store interface<br/>[internal/store]<br/>56 methods"]:::part
+        store["Store interface<br/>[internal/store]<br/>72 methods"]:::part
         sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL, MySQL, SQLite<br/>and migrations"]:::part
         mongo["MongoDB store<br/>[store/mongodb]<br/>Own Go module"]:::part
         mem["Memory store<br/>[store/memory]<br/>Development and tests"]:::part

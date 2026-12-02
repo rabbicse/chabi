@@ -48,7 +48,7 @@ server settings, so never point them at a server that anything else uses.
 
 - **The core module (`github.com/rabbicse/chabi/src`) has zero third-party dependencies**;
   `make check-deps` fails otherwise. Anything that needs a dependency (SQL drivers,
-  MongoDB, Redis, GraphQL, gRPC, Gin) lives in its own module that the core never imports.
+  MongoDB, Redis, GraphQL, gRPC, Gin, OPAQUE) lives in its own module that the core never imports.
   Nested modules build against the checkout through `replace` directives.
 - **Layers:** `internal/domain` (entities, `*domain.Error` with stable codes) →
   `internal/service` (all use cases and policy; time comes from an injected clock, never
@@ -59,7 +59,7 @@ server settings, so never point them at a server that anything else uses.
 - **Wiring:** `internal/server.Extension` is how anything with dependencies plugs in (an
   HTTP handler, its own listener, a `Database` for a `CHABI_DB_DRIVER` name, or a shared
   cache). `src/cmd/chabi` (its own module) registers the SQL drivers and passes MongoDB,
-  Redis, GraphQL and gRPC in as extensions. Configuration is all `CHABI_*` environment variables
+  Redis, GraphQL, gRPC and OPAQUE in as extensions. Configuration is all `CHABI_*` environment variables
   (`internal/config`); `CHABI_DB_DRIVER` is `memory`, `sqlite` (default), `postgres`,
   `mysql` or `mongodb`.
 - **Storage contract:** `internal/store/storetest.Run` is one conformance suite that every

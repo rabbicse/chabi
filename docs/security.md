@@ -133,9 +133,12 @@ an authenticator app code (TOTP) or a recovery code. The main protections are:
 - **An `mfa_token` is not enough to sign in.** It needs the same application and an unused
   code. It stops working after 5 minutes, or if the user's password or MFA setup changes,
   or their account is disabled.
-- **A stolen user token is not enough to change MFA.** Turning it on needs the password.
-  Turning it off or replacing the recovery codes needs the password and a code. An
-  administrator's token is different: see below.
+- **A stolen user token is not enough to change MFA,** for a user with a password.
+  Turning it on needs the password. Turning it off or replacing the recovery codes needs
+  the password and a code. A user with an OPAQUE record has no password to give, so a
+  sign-in in the last 5 minutes stands in for it (see
+  [OPAQUE sign-in](#opaque-sign-in-experimental)). An administrator's token is different:
+  see below.
 
 It also has limits:
 
@@ -172,12 +175,16 @@ protections are:
 - **The password never reaches Chabi,** at sign-up, sign-in, reset or switch. Chabi stores
   the record the client uploads.
 - **Every start counts as a failed attempt,** for every account that exists, with a record
-  or not, until the proof is right,
-  because the answer to a start lets the client check one guess. A locked account gets
-  `account_locked` and no answer to check.
+  or not, until the proof is right (a right proof clears the count, even for an account
+  that is disabled or not verified yet), because the answer to a start lets the client
+  check one guess. A locked account gets `account_locked` and no answer to check.
 - **An email without a record gets an answer made from a made-up record,** the same record
-  for that email every time, and its sign-in fails at the finish with
-  `invalid_credentials`, as a wrong password does.
+  every time: for an account without a record, the one for its user ID (the credential ID
+  its record will have); for an email without an account, the one for that email. Its
+  sign-in fails at the finish with `invalid_credentials`, as a wrong password does.
+- **The credential ID is `tenant_id:user_id`,** so the part of the answer to a start that
+  depends on the server's key stays the same when the account registers a record, switches
+  to a new one or resets it.
 - **A sign-in works once,** only for the application that started it, and only for 2
   minutes. A wrong proof, and a sign-in that is unknown, used, expired or another
   application's, all answer `invalid_credentials`.
@@ -190,11 +197,24 @@ Its limits:
 - **An unknown email costs one fewer database write than a known one,** because only
   known accounts have an attempt to count. The difference in time may show which emails
   have accounts, as it can at password sign-in.
+- **An account without a record costs slightly more CPU than one with a record,** because
+  its made-up record is derived for each start. The difference in time may show which
+  accounts use OPAQUE.
+- **Over time, the answers can show that an email got an account.** An email without an
+  account gets a made-up record for the email, and an account one for its user ID, so
+  someone who sends the same first message before and after a sign-up (or an email
+  change) sees the part of the answer that depends on the key change.
+- **For a user with an OPAQUE record, an access token from a sign-in in the last 5 minutes
+  is enough to change the password, switch the record, or turn MFA on.**
+- **A record retired by a password set another way** (a password change or a password
+  reset) stays stored until the user's next OPAQUE registration or the user's deletion,
+  so someone with the database and `CHABI_OPAQUE_KEY` could still guess the old password
+  offline.
 - **Anyone who knows an email can lock its account with sign-in starts,** as they can with
   wrong passwords.
 - **Starts sent at the same time can each get an answer before the count reaches the
-  limit,** as wrong passwords can at password sign-in. The rate limit for each address
-  bounds this.
+  limit,** as wrong passwords can at password sign-in. The credential rate limit bounds
+  this, but it is per client IP: an attacker with many addresses is not bound by it.
 - **A start that is never finished counts as a failed attempt.** A user who abandons
   sign-ins can lock their own account.
 - **Chabi cannot see the password,** so it cannot refuse weak, common or breached ones.

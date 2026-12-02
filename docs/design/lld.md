@@ -416,10 +416,18 @@ else. Everything the protocol needs (the OPRF seed, the server's key pair, the f
 records) is derived from that key, and so is the key that seals the sign-in state and
 registration IDs.
 
-The credential ID is `tenant_id:record_id`, so an email change keeps the record. A record
-counts only while the user's `password_hash` is its marker, `opaque$<record_id>`; no
-password hash has that form, so password sign-in fails for the user, and setting a
-password any other way retires the record.
+The credential ID is `tenant_id:user_id`, for every registration and sign-in, so an email
+change keeps the record, and the OPRF key (whose effect ke2 carries in the clear) stays the
+same through every registration of the user. Each registration still gets a new random
+record ID. A record counts only while the user's `password_hash` is its marker,
+`opaque$<record_id>`; no password hash has that form, so password sign-in fails for the
+user, and setting a password any other way retires the record. A retired record stays
+stored until the user's next registration or deletion.
+
+A user without a record that counts gets a fake answer for the credential ID
+`tenant_id:user_id`, the one their record will have; an email without an account gets one
+for `tenant_id:email` (or `tenant_id:raw:<input>` for input that is not an email). User IDs
+are UUIDs, with no `@` or `:`, so the kinds never meet.
 
 **Sign-in** takes two requests, each with the application's credentials:
 
@@ -432,7 +440,7 @@ sequenceDiagram
     A->>K: login/start: email, ke1
     K->>D: Find the user, and their record
     Note over K: Locked? account_locked, nothing stored
-    Note over K: A record that counts: ke2 from it.<br/>Otherwise: ke2 from a made-up record,<br/>the same record for that email every time
+    Note over K: A record that counts: ke2 from it.<br/>Otherwise: ke2 from a made-up record,<br/>the same for that user (or unknown email) every time
     K->>D: Count the attempt (known users only)
     K->>D: Save the login: SHA-256 of login_id, app, user,<br/>record ID, sealed expected MAC, 2 minutes
     K-->>A: login_id, ke2
@@ -445,31 +453,39 @@ sequenceDiagram
 
 - **The start counts, the finish does not.** ke2 lets the client test one guess, so each
   start of a known user adds 1 to `failed_logins` and can set the lock. The finish does not
-  check the lock again; a right proof clears the count. Unknown emails have no count, as at
-  password sign-in.
+  check the lock again; a right proof clears the count before the status checks, so right
+  proofs never lock a disabled user or one whose email is not verified yet. Unknown emails
+  have no count, as at password sign-in.
 - **The finish costs the same for every user.** A wrong or malformed proof records
-  `user.login.failed` and does nothing else, whether the user has a record or not.
+  `user.login.failed` (reason `bad_password`, or `unknown_user` for an email without an
+  account) and does nothing else, whether the user has a record or not.
 - **`authorize`** takes `opaque_login_id` and `ke3` in place of `email` and `password`.
   `AuthorizeUser` refuses a request that mixes them with other credential fields, or sends
   only one, with `invalid_input`.
 
 **Registering** also takes two requests. The start picks a new record ID and answers the
-client's registration request for `tenant_id:record_id`. Nothing is stored: the
-`registration_id` is sealed (AES-256-GCM), lasts 5 minutes, and names its kind and its
-owner, so it can be finished only by the same kind of request from the same owner, and it
-gives its record ID to one user only.
+client's registration request for `tenant_id:user_id`. Nothing is stored: the
+`registration_id` is sealed (AES-256-GCM), lasts 5 minutes, and names its kind, its owner
+and its user, so it can be finished only by the same kind of request from the same owner,
+and it stores a record for that one user only.
 
 - **Sign-up** (owner: the application). The start checks the email and name and picks the
   new user's ID. The finish creates the user with that ID and stores the record; a replay
-  hits the same ID and is refused. A taken email is answered as `/auth/register` answers it.
+  hits the same ID and is refused. A replay within the 5 minutes after that user was
+  deleted, though, creates the user again with the same ID (the same `sub`). A taken email
+  is answered as `/auth/register` answers it.
 - **Switch** (owner: the signed-in user), for a password user or one with a record. Both
   requests need a session signed in within 5 minutes. The start seals a MAC of the user's
   password hash; the finish requires it unchanged, stores the record and ends the user's
   other sessions.
-- **Reset** (owner: the reset token, which the start neither reads nor uses up). The finish
-  checks the registration and the upload first, then uses up the token, stores the record,
-  marks the email verified, ends every session and clears the lock, as a password reset
-  does.
+- **Reset** (owner: the reset token). The start reads the token, without using it up, to
+  answer for its user (`GetVerificationToken`); a token that is unknown, used, expired or of
+  another tenant than the application's is `invalid_verification_token`. The finish checks
+  the registration and the upload first, then uses up the token (which must be for the
+  user and tenant the start named), marks the email verified, stores the record, ends every
+  session and clears the lock, as a password reset does. The email is marked verified
+  before the record is stored on purpose: storing the record and its marker is then the
+  last write of the password hash.
 
 Storing the record and the marker is one write (`SetOPAQUERecord`), so a new record ends
 whatever the old marker allowed: a sign-in in progress, or an `mfa_token`.
@@ -556,7 +572,7 @@ at a time with an atomic rename.
 
 The three MFA secrets use separate encryption and MAC keys, both derived from
 `CHABI_MFA_KEY`. The OPAQUE ones use keys derived from `CHABI_OPAQUE_KEY`.
-Without that key, a database copy cannot be used to check guesses at recovery codes.
+Without `CHABI_MFA_KEY`, a database copy cannot be used to check guesses at recovery codes.
 
 A fast hash is safe for random 256-bit values, because there are too many to guess.
 **Passwords are much easier to guess**, so they need the slow hash. Legacy sign-in also
