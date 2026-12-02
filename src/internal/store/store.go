@@ -211,9 +211,24 @@ type Store interface {
 	UpdateMFA(ctx context.Context, m *domain.MFA) error
 	DeleteMFA(ctx context.Context, m *domain.MFA) error
 
+	// SetOPAQUERecord stores r, replacing any earlier record of the user, and
+	// sets the user's PasswordHash to r.PasswordHash() and UpdatedAt, all
+	// atomically. It returns domain.ErrNotFound if the user is not in
+	// r.TenantID.
+	SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error
+	// GetOPAQUERecord returns domain.ErrNotFound if the user has none.
+	GetOPAQUERecord(ctx context.Context, tenantID, userID string) (*domain.OPAQUERecord, error)
+	// CreateOPAQUELogin returns domain.ErrConflict on a duplicate ID.
+	CreateOPAQUELogin(ctx context.Context, l *domain.OPAQUELogin) error
+	// ConsumeOPAQUELogin atomically sets UsedAt on an unused login that
+	// expires after at and returns it. Otherwise it returns
+	// domain.ErrNotFound.
+	ConsumeOPAQUELogin(ctx context.Context, id string, at time.Time) (*domain.OPAQUELogin, error)
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
-	// DeleteExpired removes expired tokens, authorization codes and sessions.
+	// DeleteExpired removes expired tokens, authorization codes, sessions and
+	// OPAQUE logins.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }
