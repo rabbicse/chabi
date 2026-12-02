@@ -14,8 +14,9 @@ CREATE TABLE opaque_records (
 );
 
 -- Sign-ins between their two steps. user_id and record_id are deliberately not
--- foreign keys: they are empty for a fake sign-in, and a login that outlives
--- its user only expires.
+-- foreign keys: a fake sign-in has an empty record_id, and an empty user_id
+-- too when the email has no account, and a login that outlives its user only
+-- expires.
 CREATE TABLE opaque_logins (
     id             TEXT PRIMARY KEY,
     tenant_id      TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

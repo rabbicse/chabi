@@ -34,7 +34,8 @@ func (s *Store) GetOPAQUERecord(ctx context.Context, tenantID, userID string) (*
 }
 
 // CreateOPAQUELogin is a plain insert: a login has no parent that can be
-// deleted, and a fake one has no user.
+// deleted. A fake one has no record, and no user either when the email has
+// no account; a login that outlives its user only expires.
 func (s *Store) CreateOPAQUELogin(ctx context.Context, l *domain.OPAQUELogin) error {
 	return insert(ctx, s.opaqueLogins, (*opaqueLoginDoc)(l))
 }

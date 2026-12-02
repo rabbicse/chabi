@@ -38,6 +38,7 @@ type stubPake struct {
 	mu      sync.Mutex
 	credIDs []string // credential IDs given to StartLogin
 	fakeIDs []string // fake IDs given to StartFakeLogin
+	regIDs  []string // credential IDs given to RegistrationResponse
 }
 
 func proof(record, ke1 []byte) []byte {
@@ -52,11 +53,28 @@ func fakeRecord(fakeID string) []byte {
 	return sum[:]
 }
 
-func (p *stubPake) RegistrationResponse(_, _ []byte) ([]byte, error) {
-	return nil, errors.New("not used")
+// RegistrationResponse answers "reg1:…" with "reg2:" and the credential ID.
+// A client that follows the protocol uploads "rec:" and that credential ID
+// (upload), which CheckRecord stores as "stored:" and the same, and only a
+// sign-in for that very credential ID accepts its proof, as with OPAQUE,
+// where the credential ID goes into the keys.
+func (p *stubPake) RegistrationResponse(credentialID, request []byte) ([]byte, error) {
+	if !bytes.HasPrefix(request, []byte("reg1:")) {
+		return nil, pake.ErrBadMessage
+	}
+	p.mu.Lock()
+	p.regIDs = append(p.regIDs, string(credentialID))
+	p.mu.Unlock()
+	return append([]byte("reg2:"), credentialID...), nil
 }
 
-func (p *stubPake) CheckRecord([]byte) ([]byte, error) { return nil, errors.New("not used") }
+func (p *stubPake) CheckRecord(upload []byte) ([]byte, error) {
+	rest, ok := bytes.CutPrefix(upload, []byte("rec:"))
+	if !ok || len(rest) == 0 {
+		return nil, pake.ErrBadMessage
+	}
+	return append([]byte("stored:"), rest...), nil
+}
 
 func (p *stubPake) StartLogin(credentialID, record, ke1 []byte) ([]byte, []byte, error) {
 	if !bytes.HasPrefix(ke1, []byte("ke1:")) {
@@ -65,7 +83,11 @@ func (p *stubPake) StartLogin(credentialID, record, ke1 []byte) ([]byte, []byte,
 	p.mu.Lock()
 	p.credIDs = append(p.credIDs, string(credentialID))
 	p.mu.Unlock()
-	return append([]byte("ke2:"), record...), proof(record, ke1), nil
+	mac := proof(record, ke1)
+	if id, ok := bytes.CutPrefix(record, []byte("stored:")); ok && !bytes.Equal(id, credentialID) {
+		mac = proof([]byte("another credential"), ke1)
+	}
+	return append([]byte("ke2:"), record...), mac, nil
 }
 
 func (p *stubPake) StartFakeLogin(fakeID, ke1 []byte) ([]byte, []byte, error) {
@@ -102,6 +124,9 @@ type countingStore struct {
 	calls []string
 	// beforeCreateLogin, if set, may change a login before it is stored.
 	beforeCreateLogin func(*domain.OPAQUELogin)
+	// setRecordErr, if set, is what SetOPAQUERecord returns instead of
+	// storing the record.
+	setRecordErr error
 }
 
 func (c *countingStore) note(name string) {
@@ -144,6 +169,14 @@ func (c *countingStore) CreateOPAQUELogin(ctx context.Context, l *domain.OPAQUEL
 func (c *countingStore) ConsumeOPAQUELogin(ctx context.Context, id string, at time.Time) (*domain.OPAQUELogin, error) {
 	c.note("ConsumeOPAQUELogin")
 	return c.Store.ConsumeOPAQUELogin(ctx, id, at)
+}
+
+func (c *countingStore) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
+	c.note("SetOPAQUERecord")
+	if c.setRecordErr != nil {
+		return c.setRecordErr
+	}
+	return c.Store.SetOPAQUERecord(ctx, r, updatedAt)
 }
 
 func (c *countingStore) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
@@ -709,4 +742,561 @@ func TestOPAQUEOff(t *testing.T) {
 	// Before the request is even looked at.
 	_, err = w.Svc.AuthorizeWithOPAQUE(ctx, service.AuthorizeRequest{}, "chl_x", wrongKE3, "", meta)
 	wantErr(t, err, domain.ErrNotFound)
+}
+
+// ---- registration ----
+
+var reg1 = []byte("reg1:client hello")
+
+// upload is what a client that follows the protocol uploads after r.
+func upload(r *service.OPAQUERegistration) []byte {
+	id, _ := bytes.CutPrefix(r.Response, []byte("reg2:"))
+	return append([]byte("rec:"), id...)
+}
+
+// clientProof is the proof a client makes from what it learnt at
+// registration, without looking at the store.
+func clientProof(r *service.OPAQUERegistration) []byte {
+	id, _ := bytes.CutPrefix(r.Response, []byte("reg2:"))
+	return proof(append([]byte("stored:"), id...), ke1)
+}
+
+// record returns the user's record, or nil if they have none.
+func (w *opaqueWorld) record(userID string) *domain.OPAQUERecord {
+	w.t.Helper()
+	rec, err := w.Store.GetOPAQUERecord(ctx, w.tenant.ID, userID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	must(w.t, err)
+	return rec
+}
+
+func (w *opaqueWorld) signUp(email string) (*domain.User, *domain.OPAQUERecord) {
+	w.t.Helper()
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Ada", reg1, meta)
+	must(w.t, err)
+	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(w.t, err)
+	return u, w.record(u.ID)
+}
+
+// switchTo registers a new record for the signed-in caller.
+func (w *opaqueWorld) switchTo(p *service.Principal) error {
+	r, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	if err != nil {
+		return err
+	}
+	return w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta)
+}
+
+func (w *opaqueWorld) resetToken(email string) string {
+	w.t.Helper()
+	must(w.t, w.Svc.ForgotPassword(ctx, w.app, email, meta))
+	return w.lastToken("chp_")
+}
+
+func (w *opaqueWorld) resetStart() *service.OPAQUERegistration {
+	w.t.Helper()
+	r, err := w.Svc.OPAQUEResetStart(ctx, w.app, reg1, meta)
+	must(w.t, err)
+	return r
+}
+
+// noProtocolInAudit fails if any audit event holds one of secrets.
+func (w *opaqueWorld) noProtocolInAudit(secrets ...string) {
+	w.t.Helper()
+	events, _, err := w.Store.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{}, store.Page{Limit: 1000})
+	must(w.t, err)
+	for _, e := range events {
+		for _, v := range e.Metadata {
+			for _, s := range secrets {
+				if s != "" && strings.Contains(v, s) {
+					w.t.Fatalf("audit event %s holds protocol material", e.Type)
+				}
+			}
+		}
+	}
+}
+
+func TestOPAQUESignUp(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, " Ada@Example.com ", " Ada ", reg1, meta)
+	must(t, err)
+	if r.RegistrationID == "" || r.ExpiresIn != int(service.OPAQUERegistrationTTL.Seconds()) || r.ExpiresIn != 300 {
+		t.Fatalf("unexpected start %+v", r)
+	}
+	// Starting looks nothing up and stores nothing.
+	if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "ada@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("the start created the user")
+	}
+	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+	stored, rec := w.user(u.ID), w.record(u.ID)
+	regIDs := w.pake.regIDs
+	if u.Email != "ada@example.com" || u.Name != "Ada" || u.EmailVerified || rec == nil ||
+		stored.PasswordHash != domain.OPAQUEHashPrefix+rec.ID || strings.HasPrefix(stored.PasswordHash, "pbkdf2") {
+		t.Fatalf("unexpected user %+v and record %+v", stored, rec)
+	}
+	if len(regIDs) != 1 || regIDs[0] != w.tenant.ID+":"+rec.ID || string(rec.Record) != "stored:"+regIDs[0] ||
+		rec.Suite != pake.Suite || rec.UserID != u.ID || rec.TenantID != w.tenant.ID {
+		t.Fatalf("the record is not the checked upload for tenant:record: %v %+v", regIDs, rec)
+	}
+	if w.events("user.registered") != 1 || w.lastToken("chv_") == "" {
+		t.Fatal("the sign-up was not audited or the verification email not sent")
+	}
+	// No password signs the user in.
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	w.noProtocolInAudit(r.RegistrationID, string(r.Response), rec.ID)
+}
+
+// The credential ID of registration is the one sign-in uses, so a client
+// that registered can sign in with only what it learnt then.
+func TestOPAQUESignUpThenSignIn(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	must(t, err)
+	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+	st, err := w.Svc.OPAQUELoginStart(ctx, w.app, "ada@example.com", ke1, meta)
+	must(t, err)
+	tok, got, err := w.Svc.OPAQUELoginFinish(ctx, w.app, st.LoginID, clientProof(r), meta)
+	must(t, err)
+	credIDs, fakeIDs := w.pake.seen()
+	if got.ID != u.ID || tok.RefreshToken == "" || len(fakeIDs) != 0 || !slices.Equal(credIDs, w.pake.regIDs) {
+		t.Fatalf("sign-in after sign-up: credential IDs %v, registered %v", credIDs, w.pake.regIDs)
+	}
+}
+
+// Sign-up checks the email and name as Register does, at the start; a bad
+// message is invalid_input and creates nothing.
+func TestOPAQUESignUpValidates(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	for _, email := range []string{"", "not-an-email", "Ada <ada@example.com>"} {
+		_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Ada", reg1, meta)
+		wantField(t, err, "email")
+	}
+	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "bad\x00name", reg1, meta)
+	wantField(t, err, "name")
+	_, err = w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", []byte("garbage"), meta)
+	wantErr(t, err, errBadInput)
+
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	must(t, err)
+	for _, bad := range [][]byte{nil, []byte("garbage"), []byte("rec:")} {
+		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, bad, meta)
+		wantErr(t, err, errBadInput)
+	}
+	if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "ada@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("a refused upload created the user")
+	}
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+}
+
+// Without required verification, a taken email is email_taken at the
+// finish, as at Register, even if it was free at the start; the account
+// keeps its password.
+func TestOPAQUESignUpEmailTaken(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	ada := w.register("ada@example.com")
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ADA@example.com", "Eve", reg1, meta)
+	must(t, err)
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	wantErr(t, err, domain.ErrEmailTaken)
+
+	r, err = w.Svc.OPAQUESignUpStart(ctx, w.app, "grace@example.com", "Grace", reg1, meta)
+	must(t, err)
+	grace := w.register("grace@example.com")
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	wantErr(t, err, domain.ErrEmailTaken)
+
+	for _, u := range []*domain.User{ada, grace} {
+		if w.record(u.ID) != nil {
+			t.Fatalf("%s: a taken email got a record", u.Email)
+		}
+		w.login(u.Email)
+	}
+	if w.events("user.registered") != 2 {
+		t.Fatal("a refused sign-up was audited as a registration")
+	}
+}
+
+// With required verification, a taken email answers like a new one, as at
+// Register: a placeholder that is never stored, and an email to the owner.
+func TestOPAQUESignUpEmailTakenWithVerification(t *testing.T) {
+	w := newOPAQUEWorld(t, func(o *service.Options) { o.RequireEmailVerification = true })
+	owner := w.register("ada@example.com")
+	must(t, w.Svc.ConfirmEmail(ctx, w.lastToken("chv_"), meta))
+
+	fresh, _ := w.signUp("eve@example.com")
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ADA@example.com", "Eve", reg1, meta)
+	must(t, err)
+	dup, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+	if dup.ID == owner.ID || dup.Email != "ada@example.com" || dup.Name != "Eve" ||
+		dup.EmailVerified != fresh.EmailVerified || dup.Status != fresh.Status {
+		t.Fatalf("the duplicate sign-up is distinguishable from a new one: %+v vs %+v", dup, fresh)
+	}
+	if _, err := w.Store.GetUser(ctx, w.tenant.ID, dup.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("the placeholder user was stored")
+	}
+	if last, _ := w.Mail.Last(owner.Email); !strings.Contains(last.Subject, "already have an account") {
+		t.Fatalf("the owner was not told about the attempt: %+v", last)
+	}
+	if w.record(owner.ID) != nil || w.events("user.register.duplicate") != 1 {
+		t.Fatal("the attempt changed the account or was not audited")
+	}
+	w.login(owner.Email)
+}
+
+// If the record cannot be stored, the new user is deleted again.
+func TestOPAQUESignUpRecordFailure(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	must(t, err)
+	boom := errors.New("store is down")
+	w.st.setRecordErr = boom
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	wantErr(t, err, boom)
+	if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "ada@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("a user without a record was left behind")
+	}
+	if w.events("user.registered") != 0 {
+		t.Fatal("a failed sign-up was audited")
+	}
+	w.st.setRecordErr = nil
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+}
+
+// A registration_id that is damaged, expired, for another application or not
+// a registration_id at all is invalid_input, and nothing is created.
+func TestOPAQUERegistrationID(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
+	must(t, err)
+	start := func(app *domain.Application, email string) *service.OPAQUERegistration {
+		r, err := w.Svc.OPAQUESignUpStart(ctx, app, email, "Ada", reg1, meta)
+		must(t, err)
+		return r
+	}
+	r := start(w.app, "ada@example.com")
+	damaged := []byte(r.RegistrationID)
+	damaged[len(damaged)/2] ^= 1
+	_, otherRec := w.registered("bob@example.com")
+	login := w.start("bob@example.com")
+	for name, id := range map[string]string{
+		"damaged":               string(damaged),
+		"empty":                 "",
+		"another application's": start(other, "ada@example.com").RegistrationID,
+		"a login_id":            login.LoginID,
+		"a record ID":           otherRec.ID,
+	} {
+		_, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, id, upload(r), meta)
+		if !errors.Is(err, errBadInput) {
+			t.Errorf("%s: got %v, want invalid_input", name, err)
+		}
+	}
+
+	// It lasts five minutes.
+	late := start(w.app, "grace@example.com")
+	w.Clock.Advance(service.OPAQUERegistrationTTL - time.Second)
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+	must(t, err)
+	w.Clock.Advance(time.Second)
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, late.RegistrationID, upload(late), meta)
+	wantErr(t, err, errBadInput)
+	if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "grace@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("an expired registration created a user")
+	}
+}
+
+// A registration_id is finished only by the method that started it, even
+// if the owners it is sealed for happen to be the same.
+func TestOPAQUERegistrationKinds(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	p := w.principal(w.login(u.Email))
+	// An application whose ID is the owner of every reset.
+	collide := *w.app
+	collide.ID = "reset"
+
+	signUp, err := w.Svc.OPAQUESignUpStart(ctx, &collide, "grace@example.com", "Grace", reg1, meta)
+	must(t, err)
+	sw, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	must(t, err)
+	reset, err := w.Svc.OPAQUEResetStart(ctx, &collide, reg1, meta)
+	must(t, err)
+
+	for name, try := range map[string]func() error{
+		"sign-up as reset": func() error {
+			return w.Svc.OPAQUEResetFinish(ctx, w.resetToken(u.Email), signUp.RegistrationID, upload(signUp), meta)
+		},
+		"reset as sign-up": func() error {
+			_, err := w.Svc.OPAQUESignUpFinish(ctx, &collide, reset.RegistrationID, upload(reset), meta)
+			return err
+		},
+		"switch as sign-up": func() error {
+			_, err := w.Svc.OPAQUESignUpFinish(ctx, &collide, sw.RegistrationID, upload(sw), meta)
+			return err
+		},
+		"switch as reset": func() error {
+			return w.Svc.OPAQUEResetFinish(ctx, w.resetToken(u.Email), sw.RegistrationID, upload(sw), meta)
+		},
+		"sign-up as switch": func() error {
+			return w.Svc.OPAQUERegisterFinish(ctx, p, signUp.RegistrationID, upload(signUp), meta)
+		},
+		"reset as switch": func() error {
+			return w.Svc.OPAQUERegisterFinish(ctx, p, reset.RegistrationID, upload(reset), meta)
+		},
+	} {
+		if err := try(); !errors.Is(err, errBadInput) {
+			t.Errorf("%s: got %v, want invalid_input", name, err)
+		}
+	}
+	if w.record(u.ID) != nil {
+		t.Fatal("a registration finished by another method stored a record")
+	}
+	if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "grace@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("a registration finished by another method created a user")
+	}
+}
+
+// A signed-in user switches to OPAQUE: the record replaces the password,
+// and every other session ends.
+func TestOPAQUESwitch(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	other := w.login(u.Email)
+	current := w.login(u.Email)
+	p := w.principal(current)
+	r, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	must(t, err)
+	if r.ExpiresIn != 300 || w.record(u.ID) != nil {
+		t.Fatalf("unexpected start %+v", r)
+	}
+	must(t, w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta))
+
+	rec := w.record(u.ID)
+	if rec == nil || w.user(u.ID).PasswordHash != rec.PasswordHash() || !slices.Equal(w.pake.regIDs, []string{w.tenant.ID + ":" + rec.ID}) {
+		t.Fatal("the record was not stored for tenant:record")
+	}
+	if _, err := w.Svc.Authenticate(ctx, current.AccessToken); err != nil {
+		t.Fatalf("the current session ended: %v", err)
+	}
+	_, err = w.Svc.Authenticate(ctx, other.AccessToken)
+	wantErr(t, err, domain.ErrInvalidToken)
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	w.signIn(u.Email, rec)
+	if w.events("user.opaque.registered") != 1 {
+		t.Fatal("the switch was not audited")
+	}
+	w.noProtocolInAudit(r.RegistrationID, string(r.Response), rec.ID)
+
+	// Another user's registration_id is not this user's.
+	bob := w.register("bob@example.com")
+	bobs, err := w.Svc.OPAQUERegisterStart(ctx, w.principal(w.login(bob.Email)), reg1, meta)
+	must(t, err)
+	p = w.principal(w.signIn(u.Email, rec))
+	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, p, bobs.RegistrationID, upload(bobs), meta), errBadInput)
+	if w.record(bob.ID) != nil || w.record(u.ID).ID != rec.ID {
+		t.Fatal("another user's registration_id changed a record")
+	}
+}
+
+// Switching needs a sign-in within RecentSignIn at the start and the finish.
+func TestOPAQUESwitchNeedsRecentSignIn(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	p := w.principal(w.login(u.Email))
+	w.Clock.Advance(service.RecentSignIn)
+	_, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	wantErr(t, err, domain.ErrRecentSignInRequired)
+
+	p = w.principal(w.login(u.Email))
+	w.Clock.Advance(service.RecentSignIn - time.Second)
+	r, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	must(t, err)
+	w.Clock.Advance(time.Second)
+	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, p, r.RegistrationID, upload(r), meta), domain.ErrRecentSignInRequired)
+	if w.record(u.ID) != nil {
+		t.Fatal("a late finish stored the record")
+	}
+
+	// Only a user who signed in can switch.
+	for _, p := range []*service.Principal{{Root: true}, {UserID: u.ID, TenantID: u.TenantID}} {
+		_, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+		wantErr(t, err, domain.ErrRecentSignInRequired)
+	}
+	_, err = w.Svc.OPAQUERegisterStart(ctx, w.principal(w.login(u.Email)), []byte("garbage"), meta)
+	wantErr(t, err, errBadInput)
+}
+
+// Every registration changes the password hash, so an mfa_token from before
+// stops working.
+func TestOPAQUERegisterEndsMFAToken(t *testing.T) {
+	ow := newOPAQUEWorld(t, withMFA)
+	w := &mfaWorld{world: ow.world}
+	w.user = w.register("ada@example.com")
+	w.p = w.principal(w.login(w.user.Email))
+	w.enrol()
+
+	// From a password to a record.
+	token := w.challenge()
+	must(t, ow.switchTo(w.p))
+	_, _, err := w.Svc.LoginMFA(ctx, w.app, token, w.code(), meta)
+	wantErr(t, err, domain.ErrInvalidMFAToken)
+
+	// From one record to the next.
+	rec := ow.record(w.user.ID)
+	tok, u, err := ow.finish(ow.start(w.user.Email), proof(rec.Record, ke1))
+	token = challengeFrom(t, tok == nil && u == nil, err)
+	must(t, ow.switchTo(w.p))
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, token, w.code(), meta)
+	wantErr(t, err, domain.ErrInvalidMFAToken)
+
+	next := ow.record(w.user.ID)
+	if next.ID == rec.ID {
+		t.Fatal("registering again kept the record ID")
+	}
+	_, _, err = ow.finish(ow.start(w.user.Email), proof(rec.Record, ke1))
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	tok, u, err = ow.finish(ow.start(w.user.Email), proof(next.Record, ke1))
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, challengeFrom(t, tok == nil && u == nil, err), w.code(), meta)
+	must(t, err)
+}
+
+// A reset with OPAQUE is like ResetPassword: a new record, every session
+// ended, the lock cleared and the email verified.
+func TestOPAQUEReset(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	session := w.login(u.Email)
+	for range 3 {
+		w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
+	}
+	if w.user(u.ID).LockedUntil == nil {
+		t.Fatal("the user should be locked")
+	}
+	token := w.resetToken(u.Email)
+	r := w.resetStart()
+	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+
+	got, rec := w.user(u.ID), w.record(u.ID)
+	if rec == nil || got.PasswordHash != rec.PasswordHash() || !got.EmailVerified || got.LockedUntil != nil || got.FailedLogins != 0 ||
+		!slices.Equal(w.pake.regIDs, []string{w.tenant.ID + ":" + rec.ID}) {
+		t.Fatalf("unexpected user %+v and record %+v", got, rec)
+	}
+	_, err := w.Svc.Authenticate(ctx, session.AccessToken)
+	wantErr(t, err, domain.ErrInvalidToken)
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrInvalidCredentials)
+	tok, _, err := w.finish(w.start(u.Email), clientProof(r))
+	must(t, err)
+	if tok.RefreshToken == "" || w.events("user.password.reset") != 1 {
+		t.Fatal("the reset was not audited")
+	}
+	w.noProtocolInAudit(r.RegistrationID, string(r.Response), rec.ID, token)
+}
+
+// A used or wrong token is invalid_verification_token and changes nothing.
+func TestOPAQUEResetBadToken(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	used := w.resetToken(u.Email)
+	must(t, w.Svc.ResetPassword(ctx, used, "a brand new passphrase", meta))
+	for name, token := range map[string]string{"used": used, "made up": "chp_made-up", "empty": ""} {
+		r := w.resetStart()
+		if err := w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta); !errors.Is(err, domain.ErrInvalidVerification) {
+			t.Errorf("%s: got %v, want invalid_verification_token", name, err)
+		}
+	}
+	if w.record(u.ID).ID != rec.ID {
+		t.Fatal("a bad token changed the record")
+	}
+	_, _, err := w.Svc.Login(ctx, w.app, u.Email, "a brand new passphrase", meta)
+	must(t, err)
+
+	// A verification token is not a reset token.
+	pending := w.register("grace@example.com")
+	r := w.resetStart()
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, w.lastToken("chv_"), r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
+	if w.record(pending.ID) != nil {
+		t.Fatal("a verification token reset the password")
+	}
+}
+
+// Starting a reset does not touch the token, so an abandoned start leaves it
+// usable.
+func TestOPAQUEResetStartLeavesTheToken(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	token := w.resetToken(u.Email)
+	w.resetStart()
+	must(t, w.Svc.ResetPassword(ctx, token, "a brand new passphrase", meta))
+}
+
+// A malformed upload, or a registration_id that does not open, is
+// invalid_input and does not use up the token.
+func TestOPAQUEResetKeepsTheTokenOnBadInput(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u := w.register("ada@example.com")
+	token := w.resetToken(u.Email)
+	_, err := w.Svc.OPAQUEResetStart(ctx, w.app, []byte("garbage"), meta)
+	wantErr(t, err, errBadInput)
+	r := w.resetStart()
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, []byte("garbage"), meta), errBadInput)
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, "garbage", upload(r), meta), errBadInput)
+	w.Clock.Advance(service.OPAQUERegistrationTTL)
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta), errBadInput)
+	if w.record(u.ID) != nil {
+		t.Fatal("a refused reset stored a record")
+	}
+	r = w.resetStart()
+	must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+}
+
+// A reset started for one tenant cannot be finished with another tenant's
+// token; the token is used up, as with any wrong use.
+func TestOPAQUEResetOtherTenant(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	u, rec := w.registered("ada@example.com")
+	_, otherApp, _ := w.newTenant("globex")
+	token := w.resetToken(u.Email)
+	r, err := w.Svc.OPAQUEResetStart(ctx, otherApp, reg1, meta)
+	must(t, err)
+	w.st.take()
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
+	// The service refuses it before writing anything, not only the store.
+	if calls := w.st.take(); slices.Contains(calls, "SetOPAQUERecord") || slices.Contains(calls, "GetUser") {
+		t.Fatalf("another tenant's reset went on to %v", calls)
+	}
+	if w.record(u.ID).ID != rec.ID || w.user(u.ID).PasswordHash != rec.PasswordHash() {
+		t.Fatal("another tenant's reset changed the record")
+	}
+	r = w.resetStart()
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta), domain.ErrInvalidVerification)
+}
+
+func TestOPAQUERegistrationOff(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	p := w.principal(w.login(u.Email))
+	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "grace@example.com", "Grace", reg1, meta)
+	wantErr(t, err, domain.ErrNotFound)
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, "x", []byte("rec:x"), meta)
+	wantErr(t, err, domain.ErrNotFound)
+	_, err = w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
+	wantErr(t, err, domain.ErrNotFound)
+	wantErr(t, w.Svc.OPAQUERegisterFinish(ctx, p, "x", []byte("rec:x"), meta), domain.ErrNotFound)
+	_, err = w.Svc.OPAQUEResetStart(ctx, w.app, reg1, meta)
+	wantErr(t, err, domain.ErrNotFound)
+	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
+	token := w.lastToken("chp_")
+	wantErr(t, w.Svc.OPAQUEResetFinish(ctx, token, "x", []byte("rec:x"), meta), domain.ErrNotFound)
+	// The token was not looked at.
+	must(t, w.Svc.ResetPassword(ctx, token, "a brand new passphrase", meta))
 }

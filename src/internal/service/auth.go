@@ -148,8 +148,9 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 }
 
 // registerTaken handles a registration for an address that has an account.
-// The input was fully validated (and the password hashed) by createUser
-// before the conflict was found, so the work done matches a real sign-up.
+// The input was fully validated (and the password hashed, or the OPAQUE
+// upload checked) before the conflict was found, so the work done matches a
+// real sign-up.
 func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
 	email, _ := normalizeEmail(in.Email)
 	name, _ := validateDisplayName("name", in.Name, false)
@@ -182,7 +183,7 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err := s.validatePassword(password, email); err != nil {
 		return nil, err
 	}
-	name, err := validateDisplayName("name", rawName, false)
+	email, name, err := newUserFields(email, rawName)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +191,24 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err != nil {
 		return nil, err
 	}
+	return s.createUserWithHash(ctx, tenantID, email, name, hash, verified)
+}
+
+// newUserFields checks the email and name of a new user, as every way of
+// signing up does.
+func newUserFields(rawEmail, rawName string) (email, name string, err error) {
+	if email, err = normalizeEmail(rawEmail); err != nil {
+		return "", "", err
+	}
+	if name, err = validateDisplayName("name", rawName, false); err != nil {
+		return "", "", err
+	}
+	return email, name, nil
+}
+
+// createUserWithHash stores a new user with a password hash that is already
+// made. The email and name must have passed newUserFields.
+func (s *Service) createUserWithHash(ctx context.Context, tenantID, email, name, hash string, verified bool) (*domain.User, error) {
 	now := s.now()
 	u := &domain.User{ID: security.NewID(), TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
 		Status: domain.StatusActive, EmailVerified: verified, CreatedAt: now, UpdatedAt: now}
@@ -323,9 +342,11 @@ func (s *Service) checkPassword(ctx context.Context, u *domain.User, password, c
 	return false, s.countFailedLogin(ctx, u, clientID, m)
 }
 
-// checkLock refuses a locked user before their password or proof is looked
-// at, and starts counting from zero again once a lock has run out. Every way
-// of proving the password calls it first.
+// checkLock refuses a locked user before their password is looked at, and
+// starts counting from zero again once a lock has run out. Every way of
+// proving the password calls it first: a password sign-in before checking
+// the password, an OPAQUE sign-in at its start, before ke2 is given out (the
+// finish does not check the lock again).
 func (s *Service) checkLock(ctx context.Context, u *domain.User, clientID string, m Meta) error {
 	now := s.now()
 	if u.LockedUntil == nil {

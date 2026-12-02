@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -27,8 +28,17 @@ import (
 // with a record or not, and a locked account gets no ke2. The finish only
 // checks the proof; whatever is wrong with it costs the same for every user.
 //
-// None of ke1, ke2, ke3, records, login IDs or sealed state may be logged or
-// audited.
+// Registering takes two requests too. The start picks a new record ID and
+// answers the client's registration request for the credential ID
+// tenant_id:record_id; the finish stores the record the client uploads. A new
+// record ID for every registration gives the user a new password hash
+// marker, so each registration ends whatever the old one allowed (an
+// mfa_token, a sign-in in progress). Nothing is stored in between: the
+// registration_id is sealed and names its kind (sign-up, switch or reset) and
+// its owner (the application, the user, or "reset").
+//
+// None of ke1, ke2, ke3, records, login IDs, registration IDs or sealed state
+// may be logged or audited.
 
 const (
 	// OPAQUELoginTTL is how long a client has between the two sign-in requests.
@@ -40,10 +50,17 @@ const (
 	// in to do what would otherwise ask for the password.
 	RecentSignIn = 5 * time.Minute
 
-	sealOPAQUELogin = "opaque-login"
+	sealOPAQUELogin        = "opaque-login"
+	sealOPAQUERegistration = "opaque-registration"
 )
 
-var errBadKE1 = domain.E(domain.KindInvalid, "invalid_input", "ke1 is not a valid OPAQUE message")
+var (
+	errBadKE1 = domain.E(domain.KindInvalid, "invalid_input", "ke1 is not a valid OPAQUE message")
+
+	errBadRegistrationRequest = domain.E(domain.KindInvalid, "invalid_input", "request is not a valid OPAQUE registration request")
+	errBadRegistrationUpload  = domain.E(domain.KindInvalid, "invalid_input", "upload is not a valid OPAQUE registration record")
+	errBadRegistrationID      = domain.E(domain.KindInvalid, "invalid_input", "registration_id is invalid or expired; start again")
+)
 
 // OPAQUEStart is the answer to the first sign-in request.
 type OPAQUEStart struct {
@@ -218,5 +235,250 @@ func (s *Service) recentSignIn(ctx context.Context, p *Principal) error {
 		!now.Before(sess.AuthTime.Add(RecentSignIn)) {
 		return domain.ErrRecentSignInRequired
 	}
+	return nil
+}
+
+// ---- registration ----
+
+// OPAQUERegistration is the answer to the first registration request.
+type OPAQUERegistration struct {
+	// RegistrationID names this registration in the second request. It is
+	// sealed, not stored.
+	RegistrationID string
+	Response       []byte
+	ExpiresIn      int
+}
+
+// The kinds of registration. A registration_id is finished only by the
+// method of its kind.
+const (
+	registerSignUp = "signup"
+	registerSwitch = "switch"
+	registerReset  = "reset"
+
+	// resetOwner is the owner of every reset's registration_id: a reset
+	// starts before anyone is known, and the token at the finish says who.
+	resetOwner = "reset"
+)
+
+// opaqueRegistration is the content of a registration_id.
+type opaqueRegistration struct {
+	Kind     string `json:"k"`
+	TenantID string `json:"t"`
+	RecordID string `json:"r"`
+	UserID   string `json:"u,omitempty"` // switch
+	Email    string `json:"e,omitempty"` // sign-up
+	Name     string `json:"n,omitempty"` // sign-up
+	AppID    string `json:"a,omitempty"` // sign-up and reset
+	Expires  int64  `json:"x"`           // Unix milliseconds
+}
+
+// startRegistration gives reg a new record ID and answers the client's
+// request for the credential ID tenant_id:record_id, the one sign-in uses.
+func (s *Service) startRegistration(reg opaqueRegistration, owner string, request []byte) (*OPAQUERegistration, error) {
+	reg.RecordID = security.NewID()
+	reg.Expires = s.now().Add(OPAQUERegistrationTTL).UnixMilli()
+	resp, err := s.opaque.RegistrationResponse([]byte(reg.TenantID+":"+reg.RecordID), request)
+	if errors.Is(err, pake.ErrBadMessage) {
+		return nil, errBadRegistrationRequest
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opaque: registration cannot start: %w", err)
+	}
+	raw, err := json.Marshal(reg)
+	if err != nil {
+		return nil, err
+	}
+	return &OPAQUERegistration{RegistrationID: s.opaqueVault.Seal(sealOPAQUERegistration, owner, raw),
+		Response: resp, ExpiresIn: int(OPAQUERegistrationTTL.Seconds())}, nil
+}
+
+// finishRegistration opens a registration_id of this kind sealed for owner,
+// and checks the client's upload. It returns the record to store, with no
+// user yet. Whatever is wrong with either is invalid_input.
+func (s *Service) finishRegistration(kind, owner, registrationID string, upload []byte) (*opaqueRegistration, *domain.OPAQUERecord, error) {
+	raw, err := s.opaqueVault.Open(sealOPAQUERegistration, owner, registrationID)
+	if err != nil {
+		return nil, nil, errBadRegistrationID
+	}
+	var reg opaqueRegistration
+	if err := json.Unmarshal(raw, &reg); err != nil {
+		return nil, nil, errBadRegistrationID
+	}
+	now := s.now()
+	if reg.Kind != kind || reg.TenantID == "" || reg.RecordID == "" || now.UnixMilli() >= reg.Expires {
+		return nil, nil, errBadRegistrationID
+	}
+	record, err := s.opaque.CheckRecord(upload)
+	if errors.Is(err, pake.ErrBadMessage) {
+		return nil, nil, errBadRegistrationUpload
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("opaque: registration cannot finish: %w", err)
+	}
+	return &reg, &domain.OPAQUERecord{ID: reg.RecordID, TenantID: reg.TenantID, UserID: reg.UserID,
+		Suite: pake.Suite, Record: record, CreatedAt: now}, nil
+}
+
+// OPAQUESignUpStart is the first step of signing up with OPAQUE. The email
+// and name are checked here, as Register checks them; whether the email is
+// taken is found at the finish. The password never reaches the server, so
+// its policy is the application's to apply.
+func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application, rawEmail, rawName string, request []byte, m Meta) (*OPAQUERegistration, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	email, name, err := newUserFields(rawEmail, rawName)
+	if err != nil {
+		return nil, err
+	}
+	return s.startRegistration(opaqueRegistration{Kind: registerSignUp, TenantID: app.TenantID, AppID: app.ID,
+		Email: email, Name: name}, app.ID, request)
+}
+
+// OPAQUESignUpFinish creates the user, started for the same application,
+// with the uploaded record as their password. A taken email gets the answer
+// Register gives.
+func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	reg, rec, err := s.finishRegistration(registerSignUp, app.ID, registrationID, upload)
+	if err != nil {
+		return nil, err
+	}
+	if reg.TenantID != app.TenantID {
+		return nil, errBadRegistrationID
+	}
+	u, err := s.createUserWithHash(ctx, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
+		return s.registerTaken(ctx, app, RegisterInput{Email: reg.Email, Name: reg.Name}, m)
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.UserID = u.ID
+	if err := s.store.SetOPAQUERecord(ctx, rec, s.now()); err != nil {
+		// A user whose password hash names a record that was never stored
+		// could never sign in, and would hold the email.
+		if derr := s.store.DeleteUser(context.WithoutCancel(ctx), u.TenantID, u.ID); derr != nil {
+			s.log.Error("user without an OPAQUE record not deleted", "user_id", u.ID, "error", derr)
+		}
+		return nil, err
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
+	s.sendVerification(ctx, u)
+	return u, nil
+}
+
+// signedInUser requires a user who signed in within RecentSignIn: the
+// session stands in for the password that switching would otherwise ask for.
+func (s *Service) signedInUser(ctx context.Context, p *Principal) error {
+	if p.Root || p.UserID == "" {
+		return domain.ErrRecentSignInRequired
+	}
+	return s.recentSignIn(ctx, p)
+}
+
+// OPAQUERegisterStart is the first step of registering a new OPAQUE record
+// for the signed-in user, whether they had a password or a record before.
+func (s *Service) OPAQUERegisterStart(ctx context.Context, p *Principal, request []byte, m Meta) (*OPAQUERegistration, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	if err := s.signedInUser(ctx, p); err != nil {
+		return nil, err
+	}
+	return s.startRegistration(opaqueRegistration{Kind: registerSwitch, TenantID: p.TenantID, UserID: p.UserID}, p.UserID, request)
+}
+
+// OPAQUERegisterFinish stores the record, which replaces the user's password
+// or earlier record, and ends the user's other sessions. The sign-in must
+// still be recent.
+func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, registrationID string, upload []byte, m Meta) error {
+	if s.opaque == nil {
+		return domain.ErrNotFound
+	}
+	if err := s.signedInUser(ctx, p); err != nil {
+		return err
+	}
+	reg, rec, err := s.finishRegistration(registerSwitch, p.UserID, registrationID, upload)
+	if err != nil {
+		return err
+	}
+	if reg.TenantID != p.TenantID || reg.UserID != p.UserID {
+		return errBadRegistrationID
+	}
+	now := s.now()
+	if err := s.store.SetOPAQUERecord(ctx, rec, now); err != nil {
+		return err
+	}
+	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, p.SessionID, now); err != nil {
+		return err
+	}
+	s.audit(ctx, p.TenantID, "user.opaque.registered", m, p.UserID, nil)
+	return nil
+}
+
+// OPAQUEResetStart is the first step of a password reset with OPAQUE. It
+// does not look at the reset token, which the finish uses up.
+func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application, request []byte, m Meta) (*OPAQUERegistration, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: app.TenantID, AppID: app.ID}, resetOwner, request)
+}
+
+// OPAQUEResetFinish is ResetPassword with an OPAQUE record in place of the
+// new password: the token is used up, the record stored, every session
+// ended, the lock cleared and the email marked verified. The registration
+// and upload are checked before the token is used, so a bad one does not
+// burn it; a token of another tenant than the reset was started for is used
+// up and refused.
+func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID string, upload []byte, m Meta) error {
+	if s.opaque == nil {
+		return domain.ErrNotFound
+	}
+	reg, rec, err := s.finishRegistration(registerReset, resetOwner, registrationID, upload)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	t, err := s.store.ConsumeVerificationToken(ctx, security.HashToken(token), domain.PurposePasswordReset, now)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrInvalidVerification
+	}
+	if err != nil {
+		return err
+	}
+	if t.TenantID != reg.TenantID {
+		return domain.ErrInvalidVerification
+	}
+	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
+	if err != nil {
+		return domain.ErrInvalidVerification
+	}
+	rec.UserID = u.ID
+	if err := s.store.SetOPAQUERecord(ctx, rec, now); errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrInvalidVerification
+	} else if err != nil {
+		return err
+	}
+	if !u.EmailVerified {
+		// Completing a reset proves control of the mailbox.
+		u.PasswordHash, u.EmailVerified, u.UpdatedAt = rec.PasswordHash(), true, now
+		if err := s.store.UpdateUser(ctx, u); err != nil {
+			return err
+		}
+	}
+	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
+		return err
+	}
+	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+		return err
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	return nil
 }
