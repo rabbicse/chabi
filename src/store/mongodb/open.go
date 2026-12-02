@@ -50,7 +50,7 @@ type Store struct {
 
 	tenants, applications, users, permissions, roles   *mongo.Collection
 	sessions, refreshTokens, verificationTokens, codes *mongo.Collection
-	legacyCredentials, auditEvents                     *mongo.Collection
+	legacyCredentials, auditEvents, ssoSessions        *mongo.Collection
 }
 
 // Open connects to the replica set and database named by dsn, such as
@@ -91,6 +91,7 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 		codes:              db.Collection("authorization_codes"),
 		legacyCredentials:  db.Collection("legacy_credentials"),
 		auditEvents:        db.Collection("audit_events"),
+		ssoSessions:        db.Collection("sso_sessions"),
 	}, nil
 }
 

@@ -307,8 +307,8 @@ func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enab
 }
 
 func (s *Store) DeleteApplication(ctx context.Context, tenantID, id string) error {
-	return s.deleteWithSessions(ctx, parent{s.applications, owned(tenantID, id)},
-		bson.D{eq("tenant_id", tenantID), eq("application_id", id)}, nil)
+	byApp := bson.D{eq("tenant_id", tenantID), eq("application_id", id)}
+	return s.deleteWithSessions(ctx, parent{s.applications, owned(tenantID, id)}, byApp, byApp, nil)
 }
 
 func (s *Store) ListAllowedOrigins(ctx context.Context) ([]string, error) {
@@ -372,8 +372,8 @@ func (s *Store) UpdateUser(ctx context.Context, u *domain.User) error {
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
-	return s.deleteWithSessions(ctx, parent{s.users, owned(tenantID, id)},
-		bson.D{eq("tenant_id", tenantID), eq("user_id", id)},
+	byUser := bson.D{eq("tenant_id", tenantID), eq("user_id", id)}
+	return s.deleteWithSessions(ctx, parent{s.users, owned(tenantID, id)}, byUser, byUser,
 		func(ctx context.Context) error {
 			if _, err := s.verificationTokens.DeleteMany(ctx, bson.D{eq("user_id", id)}); err != nil {
 				return err
@@ -738,13 +738,17 @@ func (s *Store) deleteSessions(ctx context.Context, filter bson.D) (total int, e
 // transaction, so they are deleted in batches, and the last transaction deletes
 // the record itself. If this stops partway, the record remains but nobody can
 // sign in with it, and deleting it again continues.
-func (s *Store) deleteWithSessions(ctx context.Context, p parent, sessions bson.D, more func(context.Context) error) error {
+func (s *Store) deleteWithSessions(ctx context.Context, p parent, shared, sessions bson.D, more func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
 	defer cancel()
 	if found, err := closeRecords(ctx, p.c, p.filter); err != nil {
 		return err
 	} else if len(found) == 0 {
 		return domain.ErrNotFound
+	}
+	// Now that the parent is closed, no shared sign-in can be added to it.
+	if _, err := s.ssoSessions.DeleteMany(ctx, shared); err != nil {
+		return mapErr(err)
 	}
 	if _, err := s.deleteSessions(ctx, sessions); err != nil {
 		return err
@@ -862,5 +866,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		total += int(res.DeletedCount)
 	}
 	n, err := s.deleteSessions(ctx, expired)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredSSO(ctx, before)
 	return total + n, err
 }

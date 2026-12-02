@@ -521,6 +521,7 @@ erDiagram
         text status
         bigint created_at
         bigint updated_at
+        text sso_application_id "the sign-in app, or empty"
     }
     applications {
         text id PK
@@ -536,6 +537,7 @@ erDiagram
         text status
         bigint created_at
         bigint updated_at
+        boolean sso_enabled
     }
     users {
         text id PK
@@ -626,7 +628,23 @@ erDiagram
     users ||--o{ authorization_codes : ""
     applications ||--o{ authorization_codes : ""
     users ||--o{ verification_tokens : ""
+    tenants ||--o{ sso_sessions : ""
+    users ||--o{ sso_sessions : ""
+    applications ||--o{ sso_sessions : "sign-in app"
 
+    sso_sessions {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text application_id FK
+        text token_hash UK
+        text security_stamp
+        bigint auth_time
+        bigint created_at
+        bigint last_used_at
+        bigint expires_at
+        bigint ended_at "nullable"
+    }
     sessions {
         text id PK
         text tenant_id FK
@@ -638,6 +656,8 @@ erDiagram
         bigint last_used_at
         bigint expires_at
         bigint revoked_at "nullable"
+        text sso_session_id "not a foreign key, or empty"
+        bigint auth_time "nullable: created_at"
     }
     refresh_tokens {
         text id PK
@@ -681,11 +701,33 @@ email addresses, and legacy usernames.
 events do not have foreign keys to the people or items they mention, so they remain
 after those are deleted.
 
+**Single sign-on is stored but not used yet** (stage 1 of its design). A shared sign-in
+(`sso_sessions`) lets a user who has signed in once open sessions in other applications of
+the tenant. Only the SHA-256 hash of its token is stored, and it is never cached.
+
+- `sessions.sso_session_id` is the shared sign-in that opened the session. It is
+  **deliberately not a foreign key: if the shared sign-in is missing, the session counts
+  as ended.** So deleting the sign-in app, which deletes its shared sign-ins, ends the
+  sessions they opened in other apps.
+- Once a shared sign-in has ended, nothing can make it work again. If it has only expired,
+  the sessions it opened still work.
+- `sessions.auth_time` is null on sessions saved by an older server, and stores read it as
+  `created_at`.
+- `tenants.sso_application_id` and `applications.sso_enabled` are not foreign keys either.
+  They have their own write methods, so an edit that read the record earlier cannot undo
+  them.
+- **Cleanup deletes a shared sign-in only if it expired before the cutoff and no session
+  links to it,** even a revoked one. Sessions are deleted first, so one run deletes both.
+  The SQL stores use one `DELETE … AND NOT EXISTS (…)`: a renewal that holds the row's lock
+  makes it wait, and it then sees the new expiry.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
 | `idx_user_roles_role` | `user_roles (role_id)` |
 | `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
+| `idx_sessions_sso` | `sessions (sso_session_id)` |
+| `idx_sso_sessions_user`, `idx_sso_sessions_application`, `idx_sso_sessions_expires` | `sso_sessions (tenant_id, user_id)`, `(application_id)`, `(expires_at)` |
 | `idx_refresh_tokens_session`, `idx_refresh_tokens_expires` | `refresh_tokens (session_id)`, `(expires_at)` |
 | `idx_verification_tokens_expires` | `verification_tokens (expires_at)` |
 | `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
@@ -707,6 +749,11 @@ is how the SQL stores do it:
 | `RevokeSession` | `SET revoked_at = COALESCE(revoked_at, ?)`, which keeps the first time |
 | `CreateMFA` | The primary key allows one record for each user, and the user must be in the tenant |
 | `UpdateMFA`, `DeleteMFA` | The `WHERE` clause needs the same user, tenant, ID and version. An update adds 1 to the version. If no row matches, they return `ErrConflict` |
+| `CreateSSOSession` | `INSERT … SELECT` from the user joined with the application, so it inserts nothing unless both are in the tenant |
+| `TouchSSOSession` | Needs the ID, tenant and token hash, and `ended_at IS NULL`. `last_used_at = CASE WHEN last_used_at > ? THEN last_used_at ELSE ? END`, so it never moves back |
+| `RenewSSOSession` | Needs the ID, tenant, user, sign-in app and old token hash, and `ended_at IS NULL`. Of two renewals at once, only one matches |
+| `EndSSOSessions`, `RevokeSSOSessions` | `ended_at IS NULL` or `revoked_at IS NULL` keeps the first time. The filter must set exactly one of ID, user or the whole tenant. Revoking matches only sessions with a link. Callers end the shared sign-ins first |
+| `DetachSession` | Needs all four IDs, a session that is not revoked or expired, and a non-empty link. The caller checks the shared sign-in before and after |
 
 After a consume method's `UPDATE`, it reads the row with a separate query. MongoDB uses
 one conditional update of one record, and the memory store uses a lock, for the same
@@ -726,7 +773,7 @@ These are the SQL databases. [MongoDB](#mongodb) has its own section.
 | Placeholders | `?` is changed to `$1`, `$2`, … | `?` | `?` |
 | Migration files | `migrations/` | `migrations_mysql/` | `migrations/` |
 | Migration lock | `pg_advisory_xact_lock` | `GET_LOCK` on one connection, with a name for each database | Write transactions start with `BEGIN IMMEDIATE` (`_txlock=immediate`) |
-| If a migration fails | Everything is rolled back | Finished schema changes stay. The next run starts that file again, so every statement in it must be safe to repeat | Everything is rolled back |
+| If a migration fails | Everything is rolled back | Finished schema changes stay. The next run starts that file again, so every statement in it must be safe to repeat. Errors 1060 and 1061 (column or index already exists) are skipped, so each `ALTER TABLE` makes only one change | Everything is rolled back |
 | Failed sign-in count | `UPDATE … RETURNING` | `LAST_INSERT_ID(expr)`, read from the same update | `UPDATE … RETURNING` |
 | Text comparison | Exact | Exact, because every table uses `utf8mb4_0900_bin` | Exact |
 | Deadlocks | Returned as errors | The single statement, or the whole `SetRolePermissions` transaction, is tried up to 5 times, with short random waits | Only one writer at a time |
@@ -773,12 +820,19 @@ sequenceDiagram
 - **A parent must match the new record.** A session's user and application must be in its
   tenant. A code must have the same tenant, user and application as its session.
 
-**A delete** closes the user or application, then works through its sessions in batches of
-up to 100. It closes each batch, then deletes those sessions, refresh tokens and codes in
+**A delete** closes the user or application, deletes its shared sign-ins, then works
+through its sessions in batches of up to 100. It closes each batch, then deletes those sessions, refresh tokens and codes in
 one transaction. The application is deleted last. For a user, one last transaction
 deletes the user, their verification tokens and their legacy credential. Hourly cleanup
 deletes expired sessions in the same batches. Deleting the record again continues a delete
 that stopped partway.
+
+**Shared sign-ins** are in their own collection, `sso_sessions`, with the same indexes as
+SQL. Creating one checks that the user and sign-in app are open, as above.
+`CheckSSOSession` is a linearizable read, so an old primary cannot miss an end that
+finished earlier. Ending and revoking work in groups of 100 until nothing matches. Cleanup
+reads expired shared sign-ins in `_id` order, leaves out those with linked sessions, and
+deletes the rest only if they have still expired, so a renewal in between keeps the record.
 
 **Only deletes use transactions,** and only after closing the records that other requests
 might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it

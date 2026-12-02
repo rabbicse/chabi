@@ -27,6 +27,8 @@ type Store struct {
 	codes       map[string]*domain.AuthorizationCode // by hash
 	legacy      map[string]*domain.LegacyCredential  // by user ID
 	mfa         map[string]*domain.MFA               // by user ID
+	sso         map[string]*domain.SSOSession        // by ID
+	ssoByHash   map[string]*domain.SSOSession        // by token hash
 	audit       []*domain.AuditEvent
 }
 
@@ -46,6 +48,8 @@ func New() *Store {
 		codes:       map[string]*domain.AuthorizationCode{},
 		legacy:      map[string]*domain.LegacyCredential{},
 		mfa:         map[string]*domain.MFA{},
+		sso:         map[string]*domain.SSOSession{},
+		ssoByHash:   map[string]*domain.SSOSession{},
 	}
 }
 
@@ -274,6 +278,7 @@ func (s *Store) DeleteApplication(_ context.Context, tenantID, id string) error 
 			s.deleteSessionLocked(sid)
 		}
 	}
+	s.deleteSSOLocked(func(x *domain.SSOSession) bool { return x.ApplicationID == id })
 	return nil
 }
 
@@ -390,6 +395,7 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 			s.deleteSessionLocked(sid)
 		}
 	}
+	s.deleteSSOLocked(func(x *domain.SSOSession) bool { return x.UserID == id })
 	for h, v := range s.verify {
 		if v.UserID == id {
 			delete(s.verify, h)
@@ -970,5 +976,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 			n++
 		}
 	}
+	n += s.deleteExpiredSSOLocked(before)
 	return n, nil
 }

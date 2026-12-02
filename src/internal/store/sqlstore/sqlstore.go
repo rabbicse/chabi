@@ -960,5 +960,12 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		}
 		total += n
 	}
-	return int(total), nil
+	// Sessions go first, so one call also deletes a shared sign-in whose last
+	// session has just expired. One that any session still links to, even a
+	// revoked one, is kept: the link is how a session finds that it has
+	// ended. A renewal that commits first moves expires_at, and the DELETE
+	// checks the row again once the renewal's lock is released.
+	n, err := s.exec(ctx, `DELETE FROM sso_sessions WHERE expires_at < ?
+		AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.sso_session_id = sso_sessions.id)`, ms(before))
+	return int(total + n), err
 }

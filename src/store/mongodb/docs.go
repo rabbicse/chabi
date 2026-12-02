@@ -204,3 +204,17 @@ func validText(doc bson.Raw) bool {
 	}
 	return true
 }
+
+type ssoSessionDoc struct {
+	ID            string     `bson:"_id"`
+	TenantID      string     `bson:"tenant_id"`
+	UserID        string     `bson:"user_id"`
+	ApplicationID string     `bson:"application_id"`
+	TokenHash     string     `bson:"token_hash"`
+	SecurityStamp string     `bson:"security_stamp"`
+	AuthTime      time.Time  `bson:"auth_time"`
+	CreatedAt     time.Time  `bson:"created_at"`
+	LastUsedAt    time.Time  `bson:"last_used_at"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+	EndedAt       *time.Time `bson:"ended_at"`
+}

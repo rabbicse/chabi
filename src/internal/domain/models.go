@@ -136,6 +136,18 @@ type VerificationToken struct {
 	UsedAt    *time.Time
 }
 
+// SSOSession is a shared sign-in: it lets a user who has signed in once open
+// sessions in other applications of the tenant. ApplicationID is the sign-in
+// app. Only the SHA-256 hash of its token is stored. Once EndedAt is set it
+// never works again. If it has only expired, sessions it opened still work.
+// It is not shown in any API response.
+type SSOSession struct {
+	ID, TenantID, UserID, ApplicationID        string
+	TokenHash, SecurityStamp                   string
+	AuthTime, CreatedAt, LastUsedAt, ExpiresAt time.Time
+	EndedAt                                    *time.Time
+}
+
 // MFA is a user's second sign-in factor. It is set up but not in use until
 // ConfirmedAt is set. Stores accept a change only if both ID and Version still
 // match, so two requests can never both use the same code.

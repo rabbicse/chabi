@@ -77,6 +77,10 @@ func (s *Store) indexes() []index {
 		{s.legacyCredentials, asc("tenant_id", "username"), true},
 		{s.auditEvents, newest("tenant_id"), false},
 		{s.auditEvents, newest("tenant_id", "type"), false},
+		{s.ssoSessions, asc("token_hash"), true},
+		{s.ssoSessions, asc("tenant_id", "user_id"), false},
+		{s.ssoSessions, asc("application_id"), false},
+		{s.ssoSessions, asc("expires_at"), false},
 	}
 }
 
