@@ -98,15 +98,17 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 	f.checkOPAQUERecord(&want)
 }
 
-func (f fixture) opaqueLogin(id string) *domain.OPAQUELogin {
-	return &domain.OPAQUELogin{ID: id, TenantID: "t", UserID: "u", ApplicationID: "a", RecordID: "r",
+// opaqueLogin is a login in tenant tenantID, which must exist.
+func (f fixture) opaqueLogin(tenantID, id string) *domain.OPAQUELogin {
+	return &domain.OPAQUELogin{ID: id, TenantID: tenantID, UserID: "u", ApplicationID: "a", RecordID: "r",
 		State: "sealed-state", ExpiresAt: ts(2 * time.Minute)}
 }
 
 func testOPAQUELogins(t *testing.T, f fixture) {
-	l := f.opaqueLogin("login-1")
+	tn := f.tenant("acme")
+	l := f.opaqueLogin(tn.ID, "login-1")
 	must(t, f.st.CreateOPAQUELogin(ctx, l))
-	wantErr(t, f.st.CreateOPAQUELogin(ctx, f.opaqueLogin("login-1")), domain.ErrConflict)
+	wantErr(t, f.st.CreateOPAQUELogin(ctx, f.opaqueLogin(tn.ID, "login-1")), domain.ErrConflict)
 
 	got, err := f.st.ConsumeOPAQUELogin(ctx, l.ID, ts(time.Minute))
 	must(t, err)
@@ -124,13 +126,13 @@ func testOPAQUELogins(t *testing.T, f fixture) {
 
 	// At or after ExpiresAt it is not found.
 	for i, at := range []time.Time{ts(2 * time.Minute), ts(3 * time.Minute)} {
-		x := f.opaqueLogin("expiring-" + string(rune('a'+i)))
+		x := f.opaqueLogin(tn.ID, "expiring-"+string(rune('a'+i)))
 		must(t, f.st.CreateOPAQUELogin(ctx, x))
 		_, err = f.st.ConsumeOPAQUELogin(ctx, x.ID, at)
 		wantErr(t, err, domain.ErrNotFound)
 	}
 	// A failed attempt does not use it up.
-	x := f.opaqueLogin("late")
+	x := f.opaqueLogin(tn.ID, "late")
 	must(t, f.st.CreateOPAQUELogin(ctx, x))
 	_, err = f.st.ConsumeOPAQUELogin(ctx, x.ID, ts(3*time.Minute))
 	wantErr(t, err, domain.ErrNotFound)
@@ -138,7 +140,7 @@ func testOPAQUELogins(t *testing.T, f fixture) {
 	must(t, err)
 
 	// A fake sign-in has no user and no record.
-	fake := f.opaqueLogin("fake")
+	fake := f.opaqueLogin(tn.ID, "fake")
 	fake.UserID, fake.RecordID = "", ""
 	must(t, f.st.CreateOPAQUELogin(ctx, fake))
 	got, err = f.st.ConsumeOPAQUELogin(ctx, fake.ID, ts(0))
@@ -149,7 +151,8 @@ func testOPAQUELogins(t *testing.T, f fixture) {
 }
 
 func testOPAQUEConsumeRace(t *testing.T, f fixture) {
-	l := f.opaqueLogin("race")
+	tn := f.tenant("acme")
+	l := f.opaqueLogin(tn.ID, "race")
 	must(t, f.st.CreateOPAQUELogin(ctx, l))
 
 	const n = 8
@@ -190,19 +193,32 @@ func testOPAQUEDeletes(t *testing.T, f fixture) {
 	must(t, f.st.SetOPAQUERecord(ctx, r1, ts(time.Minute)))
 	must(t, f.st.SetOPAQUERecord(ctx, r2, ts(time.Minute)))
 
+	// Logins are not removed with their user; they only expire.
+	kept := f.opaqueLogin(tn.ID, "of-deleted-user")
+	kept.UserID, kept.RecordID, kept.ExpiresAt = u1.ID, r1.ID, ts(10*time.Minute)
+	must(t, f.st.CreateOPAQUELogin(ctx, kept))
+
 	must(t, f.st.DeleteUser(ctx, tn.ID, u1.ID))
 	_, err := f.st.GetOPAQUERecord(ctx, tn.ID, u1.ID)
 	wantErr(t, err, domain.ErrNotFound)
 	f.checkOPAQUERecord(r2)
+	got, err := f.st.ConsumeOPAQUELogin(ctx, kept.ID, ts(0))
+	must(t, err)
+	if got.UserID != u1.ID {
+		t.Fatalf("login UserID = %q, want %q", got.UserID, u1.ID)
+	}
 
 	// DeleteExpired removes only the logins that expired before the cutoff,
 	// and counts them.
 	for id, exp := range map[string]time.Time{"old-1": ts(time.Minute), "old-2": ts(2 * time.Minute),
 		"edge": ts(3 * time.Minute), "new": ts(4 * time.Minute)} {
-		l := f.opaqueLogin(id)
+		l := f.opaqueLogin(tn.ID, id)
 		l.ExpiresAt = exp
 		must(t, f.st.CreateOPAQUELogin(ctx, l))
 	}
+	// DeleteExpired removes an expired login whether or not it was used.
+	_, err = f.st.ConsumeOPAQUELogin(ctx, "old-1", ts(0))
+	must(t, err)
 	n, err := f.st.DeleteExpired(ctx, ts(3*time.Minute))
 	must(t, err)
 	if n != 2 {

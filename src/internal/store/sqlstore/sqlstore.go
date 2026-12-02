@@ -967,5 +967,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	// checks the row again once the renewal's lock is released.
 	n, err := s.exec(ctx, `DELETE FROM sso_sessions WHERE expires_at < ?
 		AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.sso_session_id = sso_sessions.id)`, ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// OPAQUE logins go whether or not they were used.
+	n, err = s.exec(ctx, "DELETE FROM opaque_logins WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }

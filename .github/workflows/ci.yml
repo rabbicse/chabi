@@ -165,6 +165,8 @@ jobs:
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
+            TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
+            TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
             TestMongoOldRecords TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
