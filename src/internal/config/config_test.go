@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -227,5 +229,35 @@ func TestRedisDefaults(t *testing.T) {
 	vars["CHABI_DB_DRIVER"] = "memory"
 	if c, err = load(env(vars)); err != nil || c.CacheMode != "off" || !c.RateLimitShared {
 		t.Fatalf("with Redis and the memory store: %+v, %v", c, err)
+	}
+}
+
+func TestOPAQUEKey(t *testing.T) {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i*7 + 1)
+	}
+	if c, err := load(env(nil)); err != nil || c.OPAQUEKey != nil {
+		t.Fatalf("unset: key %v, error %v", c.OPAQUEKey, err)
+	}
+	for name, enc := range map[string]string{
+		"std":           base64.StdEncoding.EncodeToString(raw),
+		"url":           base64.URLEncoding.EncodeToString(raw),
+		"std unpadded":  base64.RawStdEncoding.EncodeToString(raw),
+		"url unpadded":  base64.RawURLEncoding.EncodeToString(raw),
+		"url with - _":  strings.NewReplacer("+", "-", "/", "_").Replace(base64.StdEncoding.EncodeToString(raw)),
+		"longer (40 B)": base64.StdEncoding.EncodeToString(append(append([]byte{}, raw...), raw[:8]...)),
+	} {
+		c, err := load(env(map[string]string{"CHABI_OPAQUE_KEY": enc}))
+		if err != nil || len(c.OPAQUEKey) < 32 || !bytes.HasPrefix(c.OPAQUEKey, raw) {
+			t.Errorf("%s: key %x, error %v", name, c.OPAQUEKey, err)
+		}
+	}
+	short := base64.StdEncoding.EncodeToString(raw[:31])
+	for name, v := range map[string]string{"31 bytes": short, "bad base64": "not*base64*but-long-enough-to-look-like-a-key!!"} {
+		_, err := load(env(map[string]string{"CHABI_OPAQUE_KEY": v}))
+		if err == nil || !strings.Contains(err.Error(), "CHABI_OPAQUE_KEY") || strings.Contains(err.Error(), v) {
+			t.Errorf("%s: got error %v", name, err)
+		}
 	}
 }

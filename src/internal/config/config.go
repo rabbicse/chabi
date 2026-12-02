@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -38,9 +39,12 @@ type Config struct {
 	KeysDir           string
 	KeysEncryptionKey string
 	// MFAKey protects MFA data. Empty means nobody can set up MFA.
-	MFAKey   string
-	RSABits  int
-	AdminKey string
+	MFAKey string
+	// OPAQUEKey is the decoded CHABI_OPAQUE_KEY (at least 32 bytes). Nil means
+	// OPAQUE sign-in is off.
+	OPAQUEKey []byte
+	RSABits   int
+	AdminKey  string
 
 	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
 	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
@@ -189,6 +193,7 @@ func load(get func(string) string) (*Config, error) {
 			c.DBDSN, c.LegacyDBFile = dsn, old
 		}
 	}
+	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
 	if len(l.errs) > 0 {
@@ -344,6 +349,25 @@ func (l *loader) str(key, def string) string {
 	return def
 }
 
+// opaqueKey reads a base64 key of at least 32 bytes. Errors name the variable
+// and never include its value.
+func (l *loader) opaqueKey(key string) []byte {
+	v, name := l.lookup(key)
+	if v == "" {
+		return nil
+	}
+	b, err := decodeKey(v)
+	switch {
+	case err != nil:
+		l.errs = append(l.errs, fmt.Errorf("%s must be base64 (standard or URL alphabet, padding optional)", name))
+	case len(b) < 32:
+		l.errs = append(l.errs, fmt.Errorf("%s must decode to at least 32 bytes", name))
+	default:
+		return b
+	}
+	return nil
+}
+
 func (l *loader) int(key string, def int) int {
 	v, name := l.lookup(key)
 	if v == "" {
@@ -392,4 +416,13 @@ func (l *loader) list(key string) []string {
 		}
 	}
 	return out
+}
+
+// decodeKey decodes base64 in either alphabet, with or without padding.
+func decodeKey(v string) ([]byte, error) {
+	v = strings.TrimRight(strings.TrimSpace(v), "=")
+	if strings.ContainsAny(v, "-_") {
+		return base64.RawURLEncoding.DecodeString(v)
+	}
+	return base64.RawStdEncoding.DecodeString(v)
 }

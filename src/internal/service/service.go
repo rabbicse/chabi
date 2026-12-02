@@ -4,6 +4,9 @@ package service
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/mail"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/jwt"
@@ -45,7 +49,12 @@ type Options struct {
 	// MFAKey encrypts MFA data. Without it, nobody can set up MFA, and users
 	// who already have it cannot sign in. Every instance needs the same key,
 	// and it must not change while anyone uses MFA.
-	MFAKey        string
+	MFAKey string
+	// OPAQUE and OPAQUEKey turn on OPAQUE sign-in and must be set together:
+	// OPAQUEKey is CHABI_OPAQUE_KEY, which seals the state of a sign-in in
+	// progress. Both nil means the feature is off.
+	OPAQUE        pake.Server
+	OPAQUEKey     []byte
 	EmailTokenTTL time.Duration
 	ResetTokenTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.
@@ -70,7 +79,10 @@ type Service struct {
 	mail   mailer.Mailer
 	opt    Options
 	vault  *security.Vault // nil if MFAKey is not set
-	log    *slog.Logger
+	// opaque and opaqueVault are nil unless OPAQUE sign-in is on.
+	opaque      pake.Server
+	opaqueVault *security.Vault
+	log         *slog.Logger
 	// dummyHash is verified against when a login names an unknown user, so
 	// both paths cost one PBKDF2 computation and do not differ in timing.
 	dummyHash string
@@ -126,6 +138,20 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 			return nil, err
 		}
 		s.vault = v
+	}
+	if opt.OPAQUE != nil || len(opt.OPAQUEKey) > 0 {
+		if opt.OPAQUE == nil || len(opt.OPAQUEKey) == 0 {
+			return nil, errors.New("service: OPAQUE and OPAQUEKey must be set together")
+		}
+		secret, err := hkdf.Key(sha256.New, opt.OPAQUEKey, nil, "chabi opaque vault v1", 32)
+		if err != nil {
+			return nil, errors.New("service: cannot derive the OPAQUE vault key")
+		}
+		v, err := security.NewVault(hex.EncodeToString(secret))
+		if err != nil {
+			return nil, err
+		}
+		s.opaque, s.opaqueVault = opt.OPAQUE, v
 	}
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {

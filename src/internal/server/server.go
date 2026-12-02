@@ -340,6 +340,10 @@ func keyDir(cfg *config.Config) security.KeyDir {
 
 // Run starts the server and blocks until ctx is cancelled, then shuts down gracefully.
 func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logger, exts ...Extension) error {
+	opaque, err := opaqueServer(cfg, exts)
+	if err != nil {
+		return err
+	}
 	st, err := openStore(ctx, cfg, log, false, exts)
 	if err != nil {
 		return err
@@ -389,7 +393,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		MaxFailedLogins: cfg.MaxFailedLogins, LockoutDuration: cfg.LockoutDuration,
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
-		MFAKey: cfg.MFAKey,
+		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
 	}, log)
 	if err != nil {
 		return err
@@ -540,4 +544,31 @@ func healthcheck(args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// opaqueServer builds the OPAQUE server from CHABI_OPAQUE_KEY with the one
+// extension that provides it. With no key it returns nil and calls nothing.
+// Errors never include the key.
+func opaqueServer(cfg *config.Config, exts []Extension) (pake.Server, error) {
+	if len(cfg.OPAQUEKey) == 0 {
+		return nil, nil
+	}
+	var provider *Extension
+	for i := range exts {
+		if exts[i].OPAQUE == nil {
+			continue
+		}
+		if provider != nil {
+			return nil, fmt.Errorf("CHABI_OPAQUE_KEY is set but both the %q and %q extensions provide OPAQUE", provider.Name, exts[i].Name)
+		}
+		provider = &exts[i]
+	}
+	if provider == nil {
+		return nil, errors.New("CHABI_OPAQUE_KEY is set but this binary has no OPAQUE support")
+	}
+	p, err := provider.OPAQUE(cfg.OPAQUEKey)
+	if err != nil {
+		return nil, fmt.Errorf("start OPAQUE (CHABI_OPAQUE_KEY): %w", err)
+	}
+	return p, nil
 }
