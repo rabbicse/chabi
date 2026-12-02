@@ -28,13 +28,15 @@ breaking changes; they are marked **Breaking**.
     password or MFA within 5 minutes of signing in. `reset/start` reads the reset token
     without using it up, and answers `400 invalid_verification_token` for one that cannot
     be used. The credential identifier is `tenant_id:user_id`, so it stays the same
-    through email changes and new registrations. GraphQL and gRPC do not have these
+    through email changes and new registrations. Starting a reset or a switch counts
+    towards the account lock, as a sign-in start does, and a locked account answers
+    `423 account_locked` there. GraphQL and gRPC do not have these
     operations yet.
   - **For operators:** new migrations add the `opaque_records` and `opaque_logins` tables
     (on MongoDB, an `opaque` field on user documents and an `opaque_logins` collection).
     Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost
-    while anyone uses OPAQUE sign-in;** back it up apart from the database. Hourly cleanup also deletes expired sign-ins in
-    progress. See `docs/security.md` for its limits.
+    while anyone uses OPAQUE sign-in;** back it up apart from the database. Hourly
+    cleanup also deletes expired sign-ins in progress. See `docs/security.md` for its limits.
 - **Storage for single sign-on, which cannot be used yet.** Every database can now store
   shared sign-ins, the links from sessions to them, and which application of a tenant
   holds them. Nothing creates or accepts a shared sign-in yet, so Chabi behaves as before,

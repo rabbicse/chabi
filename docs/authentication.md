@@ -209,8 +209,8 @@ Two independent layers:
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
   account. Wrong passwords count when signing in, changing the password and changing
   MFA settings. The right password or an administrator's unlock resets the count. With
-  [OPAQUE sign-in](#opaque-sign-in-experimental), every sign-in start counts, and a right
-  proof resets the count.
+  [OPAQUE sign-in](#opaque-sign-in-experimental), every sign-in start, reset start and
+  switch start counts, and a right proof or a finished reset or switch resets the count.
 
 Wrong MFA codes have [their own count](#wrong-codes).
 
@@ -371,6 +371,11 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
   to it lets the client check one password guess. A right proof resets the count, even
   when the sign-in is then refused (`account_disabled`, `email_not_verified`). A locked
   account gets `account_locked` at the start.
+- **Starting a reset or a switch counts as an attempt too,** because its answer comes from
+  the same key and also lets the client check a guess. A locked account gets
+  `423 account_locked` at `reset/start` and at `/users/me/opaque/start`, and must wait for
+  the lock to end (or an administrator's unlock); a reset to a plain password still works.
+  A finished reset or switch resets the count.
 - **The OPAQUE credential identifier is `tenant_id:user_id`.** It stays the same when the
   user changes their email or registers a new record, so a client keeps nothing but the
   password between registrations.

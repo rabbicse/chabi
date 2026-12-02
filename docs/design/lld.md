@@ -456,6 +456,14 @@ sequenceDiagram
   check the lock again; a right proof clears the count before the status checks, so right
   proofs never lock a disabled user or one whose email is not verified yet. Unknown emails
   have no count, as at password sign-in.
+- **Registration starts for an existing user count too.** The registration response
+  evaluates the OPRF under the same key as sign-in (the credential ID is the user's), so
+  with one sign-in's masked response it lets the client check a guess. Switch and reset
+  starts therefore call `checkLock` (a locked user gets `account_locked`, nothing is
+  answered or sealed) and then count an attempt, as `login/start` does; a finished switch
+  or reset clears the count. A locked user must wait out the lock, or be unlocked by an
+  administrator, before an OPAQUE reset or switch; a plain-password reset still works.
+  Sign-up has no existing user, so its start is not counted.
 - **The finish costs the same for every user.** A wrong or malformed proof records
   `user.login.failed` (reason `bad_password`, or `unknown_user` for an email without an
   account) and does nothing else, whether the user has a record or not.
@@ -475,12 +483,13 @@ and it stores a record for that one user only.
   deleted, though, creates the user again with the same ID (the same `sub`). A taken email
   is answered as `/auth/register` answers it.
 - **Switch** (owner: the signed-in user), for a password user or one with a record. Both
-  requests need a session signed in within 5 minutes. The start seals a MAC of the user's
-  password hash; the finish requires it unchanged, stores the record and ends the user's
-  other sessions.
+  requests need a session signed in within 5 minutes. The start checks the lock, counts an
+  attempt and seals a MAC of the user's password hash; the finish requires it unchanged,
+  stores the record, ends the user's other sessions and clears the count.
 - **Reset** (owner: the reset token). The start reads the token, without using it up, to
   answer for its user (`GetVerificationToken`); a token that is unknown, used, expired or of
-  another tenant than the application's is `invalid_verification_token`. The finish checks
+  another tenant than the application's is `invalid_verification_token`. It then checks the
+  lock and counts an attempt for that user, as a sign-in start does. The finish checks
   the registration and the upload first, then uses up the token (which must be for the
   user and tenant the start named), marks the email verified, stores the record, ends every
   session and clears the lock, as a password reset does. The email is marked verified

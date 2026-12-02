@@ -178,6 +178,11 @@ protections are:
   or not, until the proof is right (a right proof clears the count, even for an account
   that is disabled or not verified yet), because the answer to a start lets the client
   check one guess. A locked account gets `account_locked` and no answer to check.
+- **Starting a reset or a switch counts too.** For an existing account, the answer to a
+  registration start comes from the same server key as the answer to a sign-in start, so
+  with one sign-in's answer it also lets the client check one guess. A reset start (with
+  a reset token) and a switch start (with a recent sign-in) are refused for a locked
+  account and count as an attempt; a finished reset or switch clears the count.
 - **An email without a record gets an answer made from a made-up record,** the same record
   every time: for an account without a record, the one for its user ID (the credential ID
   its record will have); for an email without an account, the one for that email. Its
@@ -212,6 +217,9 @@ Its limits:
   offline.
 - **Anyone who knows an email can lock its account with sign-in starts,** as they can with
   wrong passwords.
+- **A locked user cannot start an OPAQUE reset or switch** until the lock ends or an
+  administrator unlocks the account. A reset to a plain password
+  (`POST /api/v1/auth/password/reset`) still works, and ends the OPAQUE record.
 - **Starts sent at the same time can each get an answer before the count reaches the
   limit,** as wrong passwords can at password sign-in. The credential rate limit bounds
   this, but it is per client IP: an attacker with many addresses is not bound by it.
