@@ -341,10 +341,13 @@ func TestOPAQUESwitchAndReset(t *testing.T) {
 	}
 	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
 	h.expect(h.do("POST", opaqueResetStart, "", M{"token": token, "registration_request": b64(regRequest)}), 401, "invalid_client")
+	// The start reads the token, to answer for its user.
+	h.expect(h.do("POST", opaqueResetStart, h.client, M{"token": "chp_made-up", "registration_request": b64(regRequest)}), 400, "invalid_verification_token")
 	id, record = h.registration(opaqueResetStart, h.client, M{"token": token})
 	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": "chp_another", "registration_id": id, "record": record}), 400, "invalid_input")
 	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": token, "registration_id": id, "record": record}), 204, "")
 	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": token, "registration_id": id, "record": record}), 400, "invalid_verification_token")
+	h.expect(h.do("POST", opaqueResetStart, h.client, M{"token": token, "registration_request": b64(regRequest)}), 400, "invalid_verification_token")
 	if r := h.do("GET", "/api/v1/users/me", access, nil); r.Status != 401 {
 		t.Fatalf("a session from before the reset still works: %d", r.Status)
 	}

@@ -76,39 +76,40 @@ func wantErr(t *testing.T, err, want error) {
 // Run executes the suite. newStore must return an empty store each call.
 func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	tests := map[string]func(*testing.T, fixture){
-		"Tenants":              testTenants,
-		"Applications":         testApplications,
-		"Users":                testUsers,
-		"UserIDsAreUnique":     testUserIDsAreUnique,
-		"LoginCounters":        testLoginCounters,
-		"RolesAndPermissions":  testRoles,
-		"Sessions":             testSessions,
-		"RefreshTokens":        testRefreshTokens,
-		"RefreshTokenRace":     testRefreshRace,
-		"VerificationTokens":   testVerificationTokens,
-		"AuthorizationCodes":   testAuthorizationCodes,
-		"LegacyCredentials":    testLegacyCredentials,
-		"Audit":                testAudit,
-		"TenantIsolation":      testIsolation,
-		"CascadeAndExpiry":     testCascade,
-		"HostileInputIsStored": testHostileInput,
-		"NoOpUpdates":          testNoOpUpdates,
-		"ExactTextMatching":    testExactText,
-		"RecreatedNames":       testRecreatedNames,
-		"MFA":                  testMFA,
-		"MFARace":              testMFARace,
-		"SSOSettings":          testSSOSettings,
-		"SSOSessionLinks":      testSSOSessionLinks,
-		"SSOSessions":          testSSOSessions,
-		"SSORenewRace":         testSSORenewRace,
-		"SSOEnd":               testSSOEnd,
-		"SSOEndRace":           testSSOEndRace,
-		"SSODeletes":           testSSODeletes,
-		"SSOCleanup":           testSSOCleanup,
-		"OPAQUERecords":        testOPAQUERecords,
-		"OPAQUELogins":         testOPAQUELogins,
-		"OPAQUEConsumeRace":    testOPAQUEConsumeRace,
-		"OPAQUEDeletes":        testOPAQUEDeletes,
+		"Tenants":               testTenants,
+		"Applications":          testApplications,
+		"Users":                 testUsers,
+		"UserIDsAreUnique":      testUserIDsAreUnique,
+		"LoginCounters":         testLoginCounters,
+		"RolesAndPermissions":   testRoles,
+		"Sessions":              testSessions,
+		"RefreshTokens":         testRefreshTokens,
+		"RefreshTokenRace":      testRefreshRace,
+		"VerificationTokens":    testVerificationTokens,
+		"VerificationTokenRead": testVerificationTokenRead,
+		"AuthorizationCodes":    testAuthorizationCodes,
+		"LegacyCredentials":     testLegacyCredentials,
+		"Audit":                 testAudit,
+		"TenantIsolation":       testIsolation,
+		"CascadeAndExpiry":      testCascade,
+		"HostileInputIsStored":  testHostileInput,
+		"NoOpUpdates":           testNoOpUpdates,
+		"ExactTextMatching":     testExactText,
+		"RecreatedNames":        testRecreatedNames,
+		"MFA":                   testMFA,
+		"MFARace":               testMFARace,
+		"SSOSettings":           testSSOSettings,
+		"SSOSessionLinks":       testSSOSessionLinks,
+		"SSOSessions":           testSSOSessions,
+		"SSORenewRace":          testSSORenewRace,
+		"SSOEnd":                testSSOEnd,
+		"SSOEndRace":            testSSOEndRace,
+		"SSODeletes":            testSSODeletes,
+		"SSOCleanup":            testSSOCleanup,
+		"OPAQUERecords":         testOPAQUERecords,
+		"OPAQUELogins":          testOPAQUELogins,
+		"OPAQUEConsumeRace":     testOPAQUEConsumeRace,
+		"OPAQUEDeletes":         testOPAQUEDeletes,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -468,6 +469,60 @@ func testVerificationTokens(t *testing.T, f fixture) {
 	mk("unused", ts(time.Hour))
 	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
 	_, err = f.st.ConsumeVerificationToken(ctx, "unused", domain.PurposePasswordReset, ts(2*time.Minute))
+	wantErr(t, err, domain.ErrNotFound)
+}
+
+// GetVerificationToken reads an unused, unexpired token without using it up.
+func testVerificationTokenRead(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u := f.user(tn.ID, "ada@example.com")
+	mk := func(hash string, exp time.Time) {
+		must(t, f.st.CreateVerificationToken(ctx, &domain.VerificationToken{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID,
+			Purpose: domain.PurposePasswordReset, TokenHash: hash, CreatedAt: ts(0), ExpiresAt: exp}))
+	}
+	mk("v1", ts(time.Hour))
+	mk("expired", ts(time.Minute))
+
+	for name, try := range map[string]func() error{
+		"wrong purpose": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposeEmailVerification, ts(2*time.Minute))
+			return err
+		},
+		"unknown": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "missing", domain.PurposePasswordReset, ts(2*time.Minute))
+			return err
+		},
+		"expired": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "expired", domain.PurposePasswordReset, ts(2*time.Minute))
+			return err
+		},
+		"at its expiry": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(time.Hour))
+			return err
+		},
+	} {
+		if err := try(); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: got %v, want not found", name, err)
+		}
+	}
+	// Reading twice leaves the token as it was: it can still be used.
+	for range 2 {
+		got, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(2*time.Minute))
+		must(t, err)
+		if got.UserID != u.ID || got.TenantID != tn.ID || got.Purpose != domain.PurposePasswordReset || got.TokenHash != "v1" ||
+			got.UsedAt != nil || !got.ExpiresAt.Equal(ts(time.Hour)) {
+			t.Fatalf("unexpected token %+v", got)
+		}
+	}
+	_, err := f.st.ConsumeVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(3*time.Minute))
+	must(t, err)
+	_, err = f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(4*time.Minute))
+	wantErr(t, err, domain.ErrNotFound) // used
+
+	// Deleting a user deletes their tokens.
+	mk("unused", ts(time.Hour))
+	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
+	_, err = f.st.GetVerificationToken(ctx, "unused", domain.PurposePasswordReset, ts(2*time.Minute))
 	wantErr(t, err, domain.ErrNotFound)
 }
 

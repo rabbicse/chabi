@@ -815,6 +815,17 @@ func (s *Store) ConsumeVerificationToken(_ context.Context, hash, purpose string
 	return &c, nil
 }
 
+func (s *Store) GetVerificationToken(_ context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.verify[hash]
+	if !ok || t.Purpose != purpose || t.UsedAt != nil || !at.Before(t.ExpiresAt) {
+		return nil, domain.ErrNotFound
+	}
+	c := *t
+	return &c, nil
+}
+
 func (s *Store) CreateAuthorizationCode(_ context.Context, c *domain.AuthorizationCode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

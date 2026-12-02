@@ -17,11 +17,16 @@ import (
 // ke1 with ke2 and stores, sealed, the client MAC that the proof must match;
 // OPAQUELoginFinish checks the client's ke3 against it.
 //
-// The credential identifier is tenant_id:record_id, so an email change keeps
-// the record. A record counts only while the user's password hash is its
-// marker (OPAQUERecord.PasswordHash); setting a password any other way
-// retires it. An email without a record that counts gets a fake answer that
-// looks like a real one and can never succeed.
+// The credential identifier is tenant_id:user_id, for every registration and
+// sign-in, so an email change keeps the record, and the OPRF key, which ke2
+// shows the effect of, stays the same through every registration of the
+// user. Each registration still gets a new random record ID: a record counts
+// only while the user's password hash is its marker (OPAQUERecord.PasswordHash),
+// and setting a password any other way retires it. An email without a record
+// that counts gets a fake answer that looks like a real one and can never
+// succeed: for an existing user, the fake for tenant_id:user_id, the
+// credential ID a record of theirs has; for an unknown email, the fake for
+// tenant_id:email.
 //
 // ke2 alone tells the client whether its password guess was right, so every
 // start is a guess: it is what counts towards the lock, for every account,
@@ -30,7 +35,7 @@ import (
 //
 // Registering takes two requests too. The start picks a new record ID and
 // answers the client's registration request for the credential ID
-// tenant_id:record_id; the finish stores the record the client uploads.
+// tenant_id:user_id; the finish stores the record the client uploads.
 // Nothing is stored in between: the registration_id is sealed and names its
 // kind (sign-up, switch or reset) and its owner (the application, the user,
 // or the reset token). Each registration_id can give its record ID to one
@@ -86,8 +91,9 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 		return nil, domain.ErrNotFound
 	}
 	now := s.now()
-	// Record IDs are UUIDs and emails cannot contain ':' unquoted, so the
-	// three kinds of credential ID never meet.
+	// User IDs are UUIDs, without '@' or ':', and emails have an '@' and
+	// cannot contain ':' unquoted, so the three kinds of credential ID (user,
+	// email, raw input) never meet.
 	fakeID := app.TenantID + ":raw:" + rawEmail
 	var u *domain.User
 	if email, err := normalizeEmail(rawEmail); err == nil {
@@ -105,6 +111,8 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 	userID := ""
 	if u != nil {
 		userID = u.ID
+		// The fake OPRF key is the one the user's record will have.
+		fakeID = credentialID(app.TenantID, u.ID)
 	}
 	rec, err := s.store.GetOPAQUERecord(ctx, app.TenantID, userID)
 	if errors.Is(err, domain.ErrNotFound) || (err == nil && (u == nil || u.PasswordHash != rec.PasswordHash())) {
@@ -123,7 +131,7 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 	l := &domain.OPAQUELogin{TenantID: app.TenantID, UserID: userID, ApplicationID: app.ID, ExpiresAt: now.Add(OPAQUELoginTTL)}
 	var ke2, mac []byte
 	if rec != nil {
-		ke2, mac, err = s.opaque.StartLogin([]byte(app.TenantID+":"+rec.ID), rec.Record, ke1)
+		ke2, mac, err = s.opaque.StartLogin([]byte(credentialID(app.TenantID, u.ID)), rec.Record, ke1)
 		l.RecordID = rec.ID
 	} else {
 		ke2, mac, err = s.opaque.StartFakeLogin([]byte(fakeID), ke1)
@@ -208,7 +216,11 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	}
 	// A malformed proof is a wrong one. No proof for a fake record is right.
 	if proofErr != nil || l.RecordID == "" {
-		s.audit(ctx, app.TenantID, "user.login.failed", m, l.UserID, map[string]string{"reason": "bad_password", "client_id": app.ClientID})
+		reason := "bad_password"
+		if l.UserID == "" {
+			reason = "unknown_user" // as at password sign-in
+		}
+		s.audit(ctx, app.TenantID, "user.login.failed", m, l.UserID, map[string]string{"reason": reason, "client_id": app.ClientID})
 		return nil, m, domain.ErrInvalidCredentials
 	}
 
@@ -224,6 +236,13 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	if u.PasswordHash != domain.OPAQUEHashPrefix+l.RecordID {
 		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "password_changed", "client_id": app.ClientID})
 		return nil, m, domain.ErrInvalidCredentials
+	}
+	// The start counted an attempt, which the right proof undoes here: the
+	// checks that follow may refuse the sign-in (a disabled user, an email
+	// not verified yet) before afterFirstFactor would clear the count, and
+	// right proofs must never lock a user.
+	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+		return nil, m, err
 	}
 	return s.afterFirstFactor(ctx, app, u, m)
 }
@@ -267,6 +286,10 @@ const (
 	registerReset  = "reset"
 )
 
+// credentialID is the OPAQUE credential identifier of a user's record:
+// tenant_id:user_id. It does not change when the user registers again.
+func credentialID(tenantID, userID string) string { return tenantID + ":" + userID }
+
 // resetOwner is the owner of a reset's registration_id: the reset token it
 // was started with, which only the finish uses up. A registration_id started
 // with one token cannot be finished with another, so one registration cannot
@@ -278,7 +301,7 @@ type opaqueRegistration struct {
 	Kind     string `json:"k"`
 	TenantID string `json:"t"`
 	RecordID string `json:"r"`
-	UserID   string `json:"u,omitempty"` // switch, and the new user's at sign-up
+	UserID   string `json:"u"` // the user the record is for: the new user's at sign-up
 	// Password is a MAC of the user's password hash at the start (switch):
 	// the finish requires it unchanged.
 	Password string `json:"p,omitempty"`
@@ -289,11 +312,14 @@ type opaqueRegistration struct {
 }
 
 // startRegistration gives reg a new record ID and answers the client's
-// request for the credential ID tenant_id:record_id, the one sign-in uses.
+// request for the credential ID tenant_id:user_id, the one sign-in uses.
 func (s *Service) startRegistration(reg opaqueRegistration, owner string, request []byte) (*OPAQUERegistration, error) {
+	if reg.TenantID == "" || reg.UserID == "" {
+		return nil, errors.New("opaque: a registration needs a tenant and a user")
+	}
 	reg.RecordID = security.NewID()
 	reg.Expires = s.now().Add(OPAQUERegistrationTTL).UnixMilli()
-	resp, err := s.opaque.RegistrationResponse([]byte(reg.TenantID+":"+reg.RecordID), request)
+	resp, err := s.opaque.RegistrationResponse([]byte(credentialID(reg.TenantID, reg.UserID)), request)
 	if errors.Is(err, pake.ErrBadMessage) {
 		return nil, errBadRegistrationRequest
 	}
@@ -321,7 +347,7 @@ func (s *Service) finishRegistration(kind, owner, registrationID string, upload 
 		return nil, nil, errBadRegistrationID
 	}
 	now := s.now()
-	if reg.Kind != kind || reg.TenantID == "" || reg.RecordID == "" || now.UnixMilli() >= reg.Expires {
+	if reg.Kind != kind || reg.TenantID == "" || reg.UserID == "" || reg.RecordID == "" || now.UnixMilli() >= reg.Expires {
 		return nil, nil, errBadRegistrationID
 	}
 	record, err := s.opaque.CheckRecord(upload)
@@ -355,7 +381,10 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 // with the uploaded record as their password. A taken email gets the answer
 // Register gives. The user gets the ID chosen at the start, so a replay,
 // even after the user changed their email, is refused (invalid_input)
-// instead of creating a second user with the same record ID.
+// instead of creating a second user with the same record ID. A replay
+// within OPAQUERegistrationTTL after that user was deleted, though, creates
+// the user again with the same ID (the same sub): that is what lets a
+// sign-up whose record could not be stored be finished again.
 func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
@@ -468,21 +497,36 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 }
 
 // OPAQUEResetStart is the first step of a password reset with OPAQUE. The
-// registration_id is bound to the reset token, which is neither looked up
-// nor used up here: the finish does that.
+// reset token is read, not used up (the finish does that), to answer for its
+// user's credential ID; a token that is unknown, used, expired or of another
+// tenant than the application's is invalid_verification_token. The
+// registration_id is bound to the token and names its user and tenant.
 func (s *Service) OPAQUEResetStart(ctx context.Context, app *domain.Application, token string, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
 	}
-	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: app.TenantID, AppID: app.ID}, resetOwner(token), request)
+	t, err := s.store.GetVerificationToken(ctx, security.HashToken(token), domain.PurposePasswordReset, s.now())
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrInvalidVerification
+	}
+	if err != nil {
+		return nil, err
+	}
+	if t.TenantID != app.TenantID {
+		return nil, domain.ErrInvalidVerification
+	}
+	return s.startRegistration(opaqueRegistration{Kind: registerReset, TenantID: t.TenantID, UserID: t.UserID, AppID: app.ID},
+		resetOwner(token), request)
 }
 
 // OPAQUEResetFinish is ResetPassword with an OPAQUE record in place of the
 // new password: the token is used up, the record stored, every session
 // ended, the lock cleared and the email marked verified. The registration
 // (which must have been started with this token) and the upload are checked
-// before the token is used, so a bad one does not burn it; a token of another
-// tenant than the reset was started for is used up and refused.
+// before the token is used, so a bad one does not burn it. The token used up
+// must be for the user and tenant the registration was started for, or it is
+// refused (it cannot be otherwise, as the registration is bound to the
+// token, but the record's credential ID depends on it).
 func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID string, upload []byte, m Meta) error {
 	if s.opaque == nil {
 		return domain.ErrNotFound
@@ -499,7 +543,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	if err != nil {
 		return err
 	}
-	if t.TenantID != reg.TenantID {
+	if t.TenantID != reg.TenantID || t.UserID != reg.UserID {
 		return domain.ErrInvalidVerification
 	}
 	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)

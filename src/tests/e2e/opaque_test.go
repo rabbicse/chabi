@@ -381,3 +381,81 @@ func TestOPAQUEOffByDefault(t *testing.T) {
 		t.Fatalf("OPAQUE login start without a key returned %d %q, want 404 not_found", status, out.Error.Code)
 	}
 }
+
+// TestOPAQUECredentialIDIsTheUsers sends the same ke1 at every stage of one
+// account's life and compares the OPRF evaluation in ke2, which depends only
+// on ke1 and the server's OPRF key for the credential ID. It must stay the
+// same before the account has a record (the fake answer), after it switches
+// to OPAQUE, after it switches again and after a reset; otherwise a prober
+// with a fixed ke1 sees each of those happen. Another account's differs.
+func TestOPAQUECredentialIDIsTheUsers(t *testing.T) {
+	p := startProcess(t, map[string]string{"CHABI_OPAQUE_KEY": opaqueKey(t)})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	S := instance{"the server", p}
+	c := &apiClient{t: t, http: &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+	defer c.http.CloseIdleConnections()
+	o := &opaqueUser{t: t, c: c}
+	creds, _ := opaqueSetup(ctx, t, c, S, p.AdminKey)
+	email, other, pw := "u-"+randomHex(t, 6)+"@e2e.test", "v-"+randomHex(t, 6)+"@e2e.test", randomHex(t, 16)
+	for _, e := range []string{email, other} {
+		c.want(ctx, "setup: register", S, "POST", "/api/v1/auth/register", "",
+			creds(map[string]string{"email": e, "password": pw}), http.StatusCreated, nil)
+	}
+
+	cl := o.client()
+	k1, err := cl.GenerateKE1([]byte(randomHex(t, 16)))
+	if err != nil {
+		t.Fatal("the client cannot start")
+	}
+	fixedKE1 := b64url.EncodeToString(k1.Serialize())
+	evaluation := func(step, who string) string {
+		t.Helper()
+		var started struct {
+			KE2 string `json:"ke2"`
+		}
+		c.want(ctx, step, S, "POST", "/api/v1/auth/opaque/login/start", "",
+			creds(map[string]string{"email": who, "ke1": fixedKE1}), http.StatusOK, &started)
+		raw, err := b64url.DecodeString(started.KE2)
+		if err != nil {
+			t.Fatalf("%s: ke2 is not unpadded base64url", step)
+		}
+		ke2, err := cl.Deserialize.KE2(raw)
+		if err != nil {
+			t.Fatalf("%s: the client cannot read ke2", step)
+		}
+		return string(ke2.CredentialResponse.EvaluatedMessage.Encode())
+	}
+	same := func(step, want string) {
+		t.Helper()
+		if evaluation(step, email) != want {
+			t.Fatalf("%s: the OPRF evaluation changed", step)
+		}
+	}
+
+	before := evaluation("with a password only", email)
+	var session tokenPair
+	c.want(ctx, "sign in with the password", S, "POST", "/api/v1/auth/login", "",
+		creds(map[string]string{"email": email, "password": pw}), http.StatusOK, &session)
+	o.register(ctx, "switch", S, S, "/api/v1/users/me/opaque", session.Access,
+		map[string]string{}, map[string]string{}, pw, http.StatusNoContent, nil)
+	same("after switching", before)
+	o.register(ctx, "switch again", S, S, "/api/v1/users/me/opaque", session.Access,
+		map[string]string{}, map[string]string{}, pw, http.StatusNoContent, nil)
+	same("after switching again", before)
+
+	c.want(ctx, "ask for a reset", S, "POST", "/api/v1/auth/password/forgot", "",
+		creds(map[string]string{"email": email}), http.StatusAccepted, nil)
+	token := waitForToken(ctx, t, p, "chp_")
+	o.register(ctx, "reset", S, S, "/api/v1/auth/opaque/reset", "",
+		creds(map[string]string{"token": token}), map[string]string{"token": token}, pw, http.StatusNoContent, nil)
+	same("after a reset", before)
+	// The record still signs in: the evaluation is the real one.
+	l := o.start(ctx, "sign in", S, creds(map[string]string{"email": email}), pw)
+	c.want(ctx, "sign in: finish", S, "POST", "/api/v1/auth/opaque/login/finish", "",
+		creds(map[string]string{"login_id": l.ID, "ke3": l.KE3}), http.StatusOK, nil)
+
+	if evaluation("another account", other) == before {
+		t.Fatal("two accounts have the same OPRF evaluation")
+	}
+}

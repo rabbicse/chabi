@@ -674,8 +674,10 @@ paths:
       description: |
         **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Uses a reset token from `POST /api/v1/auth/password/forgot`, which is
-        not checked or used up here: the `registration_id` can be finished only with this
-        token, at `POST /api/v1/auth/opaque/reset/finish`.
+        read here, to answer for its user, but not used up: the `registration_id` can be
+        finished only with this token, at `POST /api/v1/auth/opaque/reset/finish`. A token
+        that is unknown, used, expired or of another tenant than the application's answers
+        `400 invalid_verification_token`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true

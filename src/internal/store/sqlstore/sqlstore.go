@@ -794,6 +794,20 @@ func (s *Store) ConsumeVerificationToken(ctx context.Context, hash, purpose stri
 	return &t, nil
 }
 
+func (s *Store) GetVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error) {
+	var t domain.VerificationToken
+	var c, e int64
+	var used sql.NullInt64
+	err := s.db.QueryRowContext(ctx, s.q(`SELECT id, tenant_id, user_id, purpose, token_hash, created_at, expires_at, used_at
+		FROM verification_tokens WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?`), hash, purpose, ms(at)).
+		Scan(&t.ID, &t.TenantID, &t.UserID, &t.Purpose, &t.TokenHash, &c, &e, &used)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	t.CreatedAt, t.ExpiresAt, t.UsedAt = fromMs(c), fromMs(e), fromNullMs(used)
+	return &t, nil
+}
+
 const codeCols = "id, code_hash, tenant_id, application_id, user_id, session_id, redirect_uri, code_challenge, scope, nonce, created_at, expires_at, used_at"
 
 func (s *Store) CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error {

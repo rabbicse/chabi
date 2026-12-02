@@ -190,6 +190,9 @@ type Store interface {
 	CreateVerificationToken(ctx context.Context, t *domain.VerificationToken) error
 	// ConsumeVerificationToken atomically marks an unused, unexpired token used.
 	ConsumeVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error)
+	// GetVerificationToken returns an unused token that has not expired at
+	// at, without using it up; otherwise domain.ErrNotFound.
+	GetVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error)
 
 	CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error
 	// ConsumeAuthorizationCode atomically marks the code used. reused is true

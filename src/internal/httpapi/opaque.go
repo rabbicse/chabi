@@ -21,8 +21,10 @@ import (
 // registration_id) may be logged: the access log has no bodies, and no
 // handler here logs.
 
-// opaqueOn answers not_found while OPAQUE is off, before the request is read,
-// so that the routes look the same as routes that do not exist.
+// opaqueOn answers 404 not_found while OPAQUE is off, before the request is
+// read, so that nothing about the request changes the answer. A route that
+// does not exist answers 404 route_not_found instead, so the code (not the
+// status) tells an off OPAQUE route from a missing one.
 func (a *API) opaqueOn() error {
 	if !a.svc.OPAQUEEnabled() {
 		return domain.ErrNotFound
