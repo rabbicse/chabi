@@ -168,11 +168,29 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 type SignInInput struct {
 	Email, Password   string
 	MFAToken, MFACode string
+	// OPAQUELoginID and KE3 finish an OPAQUE sign-in in place of the email
+	// and password.
+	OPAQUELoginID string
+	KE3           []byte
 }
 
+var errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
+	"send opaque_login_id and ke3 together, without email, password, mfa_token or mfa_code")
+
 // AuthorizeUser runs the step of the authorization request that in is for:
-// AuthorizeWithPassword or AuthorizeWithMFA. It refuses input that mixes them.
+// AuthorizeWithPassword, AuthorizeWithOPAQUE or AuthorizeWithMFA. It refuses
+// input that mixes them. While OPAQUE is off, input with any OPAQUE field is
+// not found, as if the fields did not exist.
 func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.OPAQUELoginID != "" || len(in.KE3) > 0 {
+		if s.opaque == nil {
+			return nil, domain.ErrNotFound
+		}
+		if in.OPAQUELoginID == "" || len(in.KE3) == 0 || in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" {
+			return nil, errMixedOPAQUE
+		}
+		return s.AuthorizeWithOPAQUE(ctx, req, in.OPAQUELoginID, in.KE3, origin, m)
+	}
 	if in.MFAToken == "" && in.MFACode == "" {
 		return s.AuthorizeWithPassword(ctx, req, in.Email, in.Password, origin, m)
 	}

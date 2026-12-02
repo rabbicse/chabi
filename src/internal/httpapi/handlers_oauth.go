@@ -43,15 +43,28 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		Password            string `json:"password"`
 		MFAToken            string `json:"mfa_token"`
 		MFACode             string `json:"mfa_code"`
+		OPAQUELoginID       string `json:"opaque_login_id"`
+		KE3                 string `json:"ke3"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
+	}
+	var ke3 []byte
+	if req.OPAQUELoginID != "" || req.KE3 != "" {
+		if err := a.opaqueOn(); err != nil {
+			return err
+		}
+		var err error
+		if ke3, err = opaqueBytes("ke3", req.KE3); err != nil {
+			return err
+		}
 	}
 	res, err := a.svc.AuthorizeUser(r.Context(), service.AuthorizeRequest{
 		ClientID: req.ClientID, RedirectURI: req.RedirectURI, ResponseType: req.ResponseType,
 		State: req.State, Scope: req.Scope, Nonce: req.Nonce,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
-	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode},
+	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
+		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3},
 		r.Header.Get("Origin"), metaFrom(r))
 	if err != nil {
 		return err

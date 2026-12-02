@@ -68,6 +68,10 @@ var (
 	errBadRegistrationID      = domain.E(domain.KindInvalid, "invalid_input", "registration_id is invalid or expired; start again")
 )
 
+// OPAQUEEnabled reports whether OPAQUE sign-in is on (CHABI_OPAQUE_KEY is
+// set). While it is off, every OPAQUE method returns ErrNotFound.
+func (s *Service) OPAQUEEnabled() bool { return s.opaque != nil }
+
 // OPAQUEStart is the answer to the first sign-in request.
 type OPAQUEStart struct {
 	// LoginID names this sign-in in the second request. Only its hash is stored.

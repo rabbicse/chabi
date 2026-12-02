@@ -1,0 +1,512 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/json"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
+)
+
+const (
+	opaqueLoginStart  = "/api/v1/auth/opaque/login/start"
+	opaqueLoginFinish = "/api/v1/auth/opaque/login/finish"
+	opaqueSignUpStart = "/api/v1/auth/opaque/register/start"
+	opaqueSignUpEnd   = "/api/v1/auth/opaque/register/finish"
+	opaqueResetStart  = "/api/v1/auth/opaque/reset/start"
+	opaqueResetFinish = "/api/v1/auth/opaque/reset/finish"
+	opaqueSwitchStart = "/api/v1/users/me/opaque/start"
+	opaqueSwitchEnd   = "/api/v1/users/me/opaque/finish"
+)
+
+// stubPake stands in for the OPAQUE protocol, which the core module cannot
+// import. A registration request is "reg1:" and anything; the response is
+// "reg2:" and the credential ID, and the client uploads "rec:" and that ID,
+// stored as "stored:" and the ID. ke1 is "ke1:" and anything; ke2 is "ke2:"
+// and the record, and the proof (ke3) is sha256(record ‖ ke1), so a test
+// client works out the proof from ke2, as an OPAQUE client does from its
+// password.
+type stubPake struct{}
+
+func stubProof(record, ke1 []byte) []byte {
+	h := sha256.New()
+	h.Write(record)
+	h.Write(ke1)
+	return h.Sum(nil)
+}
+
+func (stubPake) RegistrationResponse(credentialID, request []byte) ([]byte, error) {
+	if !bytes.HasPrefix(request, []byte("reg1:")) {
+		return nil, pake.ErrBadMessage
+	}
+	return append([]byte("reg2:"), credentialID...), nil
+}
+
+func (stubPake) CheckRecord(upload []byte) ([]byte, error) {
+	rest, ok := bytes.CutPrefix(upload, []byte("rec:"))
+	if !ok || len(rest) == 0 {
+		return nil, pake.ErrBadMessage
+	}
+	return append([]byte("stored:"), rest...), nil
+}
+
+func (stubPake) StartLogin(credentialID, record, ke1 []byte) ([]byte, []byte, error) {
+	if !bytes.HasPrefix(ke1, []byte("ke1:")) {
+		return nil, nil, pake.ErrBadMessage
+	}
+	return append([]byte("ke2:"), record...), stubProof(record, ke1), nil
+}
+
+func (stubPake) StartFakeLogin(fakeID, ke1 []byte) ([]byte, []byte, error) {
+	if !bytes.HasPrefix(ke1, []byte("ke1:")) {
+		return nil, nil, pake.ErrBadMessage
+	}
+	sum := sha256.Sum256(fakeID)
+	return append([]byte("ke2:"), sum[:]...), stubProof(sum[:], ke1), nil
+}
+
+func (stubPake) FinishLogin(ke3, clientMAC []byte) error {
+	if len(ke3) != sha256.Size {
+		return pake.ErrBadMessage
+	}
+	if subtle.ConstantTimeCompare(ke3, clientMAC) != 1 {
+		return pake.ErrAuthentication
+	}
+	return nil
+}
+
+var (
+	b64 = base64.RawURLEncoding.EncodeToString
+	// testKE1 encodes to both "-" and "_" in base64url ("+" and "/" in the
+	// standard alphabet), and its length needs padding.
+	testKE1 = append([]byte("ke1:"), 0xfb, 0xff, 0xbf)
+	// regRequest likewise.
+	regRequest = append([]byte("reg1:"), 0xfb, 0xff, 0xbf)
+)
+
+// auditStore records every audit event's metadata, to check that nothing
+// secret reaches the audit trail.
+type auditStore struct {
+	store.Store
+	mu     sync.Mutex
+	events []string
+}
+
+func (s *auditStore) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
+	raw, _ := json.Marshal(e)
+	s.mu.Lock()
+	s.events = append(s.events, string(raw))
+	s.mu.Unlock()
+	return s.Store.AppendAuditEvent(ctx, e)
+}
+
+func (s *auditStore) all() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.events, "\n")
+}
+
+// opaqueHarness is a server with OPAQUE on (or off), MFA available and one
+// tenant with a confidential application.
+type opaqueHarness struct {
+	*harness
+	logs     *logBuffer
+	audits   *auditStore
+	tenantID string
+	client   string
+	seen     []string // values that must never be logged or audited
+}
+
+func newOPAQUEHarness(t *testing.T, on bool, mod func(*httpapi.Config)) *opaqueHarness {
+	t.Helper()
+	st := &auditStore{Store: memory.New()}
+	env := testutil.NewEnv(t, st, func(o *service.Options) {
+		o.MFAKey = strings.Repeat("m", 32)
+		if on {
+			o.OPAQUE, o.OPAQUEKey = stubPake{}, bytes.Repeat([]byte{7}, 32)
+		}
+	})
+	h := &opaqueHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}, audits: st}
+	cfg := httpapi.Config{AdminKey: adminKey, Version: "test"}
+	if mod != nil {
+		mod(&cfg)
+	}
+	h.srv = httptest.NewServer(httpapi.New(env.Svc, cfg, slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+	t.Cleanup(h.srv.Close)
+	h.tenantID, h.client = h.tenant("acme")
+	return h
+}
+
+// note remembers values that must never reach the log or the audit trail.
+func (h *opaqueHarness) note(values ...string) {
+	for _, v := range values {
+		if v != "" {
+			h.seen = append(h.seen, v)
+		}
+	}
+}
+
+// checkNothingLogged fails if any value noted appears in the log or the audit trail.
+func (h *opaqueHarness) checkNothingLogged() {
+	h.t.Helper()
+	logs, audits := h.logs.String(), h.audits.all()
+	if !strings.Contains(logs, `"msg":"request"`) || audits == "" {
+		h.t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
+	}
+	for _, v := range h.seen {
+		if strings.Contains(logs, v) {
+			h.t.Errorf("the log contains a value of an OPAQUE request: %q", v)
+		}
+		if strings.Contains(audits, v) {
+			h.t.Errorf("the audit trail contains a value of an OPAQUE request: %q", v)
+		}
+	}
+}
+
+// registration runs the first step of a registration at path with body, and
+// returns the registration_id and the record the client would upload.
+func (h *opaqueHarness) registration(path, bearer string, body M) (id, record string) {
+	h.t.Helper()
+	body["registration_request"] = b64(regRequest)
+	r := h.expect(h.do("POST", path, bearer, body), 200, "")
+	id, resp := r.get(h.t, "registration_id"), r.get(h.t, "registration_response")
+	if id == "" || strings.Contains(resp, "=") || !strings.Contains(r.Raw, `"expires_in":300`) {
+		h.t.Fatalf("registration start: %s", r.Raw)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(resp)
+	credID, ok := bytes.CutPrefix(raw, []byte("reg2:"))
+	if err != nil || !ok {
+		h.t.Fatalf("registration_response is not the server's answer: %s", r.Raw)
+	}
+	record = b64(append([]byte("rec:"), credID...))
+	h.note(id, record, b64(regRequest), resp)
+	return id, record
+}
+
+// signUp registers email with OPAQUE and returns the user's ID.
+func (h *opaqueHarness) signUp(email string) string {
+	h.t.Helper()
+	id, record := h.registration(opaqueSignUpStart, h.client, M{"email": email, "name": "Ada"})
+	u := h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 201, "")
+	if strings.Contains(u.Raw, "opaque") || strings.Contains(u.Raw, "stored:") {
+		h.t.Fatalf("the new user shows credential material: %s", u.Raw)
+	}
+	return u.get(h.t, "id")
+}
+
+// start sends the first sign-in request and returns the login_id and the
+// proof the client works out from ke2.
+func (h *opaqueHarness) start(email string) (loginID, ke3 string) {
+	h.t.Helper()
+	r := h.expect(h.do("POST", opaqueLoginStart, h.client, M{"email": email, "ke1": b64(testKE1)}), 200, "")
+	loginID, ke2 := r.get(h.t, "login_id"), r.get(h.t, "ke2")
+	if loginID == "" || strings.Contains(ke2, "=") || !strings.Contains(r.Raw, `"expires_in":120`) {
+		h.t.Fatalf("login start: %s", r.Raw)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(ke2)
+	record, ok := bytes.CutPrefix(raw, []byte("ke2:"))
+	if err != nil || !ok {
+		h.t.Fatalf("ke2 is not the server's answer: %s", r.Raw)
+	}
+	ke3 = b64(stubProof(record, testKE1))
+	h.note(loginID, ke2, ke3, b64(testKE1))
+	return loginID, ke3
+}
+
+func (h *opaqueHarness) finish(loginID, ke3 string) response {
+	return h.do("POST", opaqueLoginFinish, h.client, M{"login_id": loginID, "ke3": ke3})
+}
+
+// signIn signs email in with OPAQUE and returns the access token.
+func (h *opaqueHarness) signIn(email string) string {
+	h.t.Helper()
+	r := h.expect(h.finish(h.start(email)), 200, "")
+	if r.get(h.t, "access_token") == "" || !strings.Contains(r.Raw, `"user":{"id":"`) {
+		h.t.Fatalf("login finish: %s", r.Raw)
+	}
+	return r.get(h.t, "access_token")
+}
+
+// Sign-up, sign-in and the answers to a sign-in that cannot finish, over REST.
+func TestOPAQUESignUpAndSignIn(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	h.signUp("ada@example.com")
+	access := h.signIn("ada@example.com")
+	h.expect(h.do("GET", "/api/v1/users/me", access, nil), 200, "")
+
+	// The password route has nothing to check for this user.
+	h.expect(h.do("POST", "/api/v1/auth/login", h.client, M{"email": "ada@example.com", "password": password}), 401, "invalid_credentials")
+
+	// A login works once; a wrong proof, an unknown login and an unknown
+	// email all answer as a wrong password does.
+	loginID, ke3 := h.start("ada@example.com")
+	h.expect(h.finish(loginID, ke3), 200, "")
+	h.expect(h.finish(loginID, ke3), 401, "invalid_credentials")
+	loginID, _ = h.start("ada@example.com")
+	h.expect(h.finish(loginID, b64(bytes.Repeat([]byte{1}, sha256.Size))), 401, "invalid_credentials")
+	h.expect(h.finish("chl_unknown", ke3), 401, "invalid_credentials")
+	loginID, ke3 = h.start("nobody@example.com")
+	h.expect(h.finish(loginID, ke3), 401, "invalid_credentials")
+
+	// Another application's credentials, or none, cannot use the login.
+	_, other := h.tenant("other")
+	loginID, ke3 = h.start("ada@example.com")
+	h.expect(h.do("POST", opaqueLoginFinish, "", M{"login_id": loginID, "ke3": ke3}), 401, "invalid_client")
+	h.expect(h.do("POST", opaqueLoginFinish, other, M{"login_id": loginID, "ke3": ke3}), 401, "invalid_credentials")
+	h.expect(h.do("POST", opaqueLoginStart, "", M{"email": "ada@example.com", "ke1": b64(testKE1)}), 401, "invalid_client")
+
+	// A malformed ke1 is the client's mistake; a taken email at sign-up is
+	// reported as at /auth/register.
+	h.expect(h.do("POST", opaqueLoginStart, h.client, M{"email": "ada@example.com", "ke1": b64([]byte("not ke1"))}), 400, "invalid_input")
+	id, record := h.registration(opaqueSignUpStart, h.client, M{"email": "ada@example.com"})
+	h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 409, "email_taken")
+	h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": "wrong", "record": record}), 400, "invalid_input")
+	h.expect(h.do("POST", opaqueSignUpStart, h.client, M{"email": "not an email", "registration_request": b64(regRequest)}), 400, "validation_failed")
+	h.checkNothingLogged()
+}
+
+// The account lock is checked, and each attempt counted, at the start.
+func TestOPAQUELockedAtStart(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	h.signUp("ada@example.com")
+	for range 3 { // MaxFailedLogins in testutil
+		h.start("ada@example.com")
+	}
+	r := h.expect(h.do("POST", opaqueLoginStart, h.client, M{"email": "ada@example.com", "ke1": b64(testKE1)}), 423, "account_locked")
+	if r.Header.Get("Retry-After") == "" || len(r.Body.Data) != 0 {
+		t.Fatalf("a locked start must answer only the lock: %s", r.Raw)
+	}
+}
+
+// MFA follows the proof exactly as it follows a password.
+func TestOPAQUEMFAAfterTheProof(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	h.signUp("ada@example.com")
+	access := h.signIn("ada@example.com")
+	setup := h.expect(h.do("POST", mfaPath+"/totp", access, M{}), 200, "")
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.get(t, "secret"))
+	if err != nil || len(secret) == 0 {
+		t.Fatalf("no usable TOTP secret: %s", setup.Raw)
+	}
+	code := func() string { return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now())) }
+	h.expect(h.do("POST", mfaPath+"/totp/confirm", access, M{"mfa_code": code()}), 200, "")
+	h.env.Clock.Advance(time.Minute)
+
+	r := h.expect(h.finish(h.start("ada@example.com")), 401, "mfa_required")
+	token := r.Body.Error.Details["mfa_token"]
+	if token == "" || len(r.Body.Data) != 0 {
+		t.Fatalf("want only an mfa_token: %s", r.Raw)
+	}
+	h.expect(h.do("POST", "/api/v1/auth/login/mfa", h.client, M{"mfa_token": token, "mfa_code": code()}), 200, "")
+}
+
+// Switching (signed in, recently) and resetting with a reset token.
+func TestOPAQUESwitchAndReset(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	_, access, _ := h.user(h.client, "ada@example.com") // a password user
+	id, record := h.registration(opaqueSwitchStart, access, M{})
+	h.expect(h.do("POST", opaqueSwitchEnd, access, M{"registration_id": id, "record": record}), 204, "")
+	h.expect(h.do("POST", "/api/v1/auth/login", h.client, M{"email": "ada@example.com", "password": password}), 401, "invalid_credentials")
+	access = h.signIn("ada@example.com")
+	h.expect(h.do("POST", opaqueSwitchEnd, access, M{"registration_id": id, "record": record}), 400, "invalid_input")
+
+	// Only a recent sign-in may switch.
+	h.env.Clock.Advance(service.RecentSignIn + time.Second)
+	h.expect(h.do("POST", opaqueSwitchStart, access, M{"registration_request": b64(regRequest)}), 401, "recent_sign_in_required")
+	h.expect(h.do("POST", opaqueSwitchStart, "", M{"registration_request": b64(regRequest)}), 401, "unauthenticated")
+
+	// A reset: the registration is bound to the token it started with.
+	h.expect(h.do("POST", "/api/v1/auth/password/forgot", h.client, M{"email": "ada@example.com"}), 202, "")
+	msg, ok := h.env.Mail.Last("ada@example.com")
+	if !ok || !strings.Contains(msg.Body, "chp_") {
+		t.Fatal("no reset email")
+	}
+	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
+	h.expect(h.do("POST", opaqueResetStart, "", M{"token": token, "registration_request": b64(regRequest)}), 401, "invalid_client")
+	id, record = h.registration(opaqueResetStart, h.client, M{"token": token})
+	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": "chp_another", "registration_id": id, "record": record}), 400, "invalid_input")
+	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": token, "registration_id": id, "record": record}), 204, "")
+	h.expect(h.do("POST", opaqueResetFinish, "", M{"token": token, "registration_id": id, "record": record}), 400, "invalid_verification_token")
+	if r := h.do("GET", "/api/v1/users/me", access, nil); r.Status != 401 {
+		t.Fatalf("a session from before the reset still works: %d", r.Status)
+	}
+	h.signIn("ada@example.com")
+	h.note(token)
+	h.checkNothingLogged()
+}
+
+// The authorization request takes opaque_login_id and ke3 in place of email
+// and password, and refuses a request that mixes them or sends half a pair.
+func TestAuthorizeWithOPAQUE(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	spa := h.expect(h.do("POST", "/api/v1/tenants/"+h.tenantID+"/applications", adminKey,
+		M{"name": "spa", "type": "public", "redirect_uris": []string{redirectURI}, "allowed_origins": []string{"https://app.example.com"}}), 201, "")
+	spaID := spa.get(t, "client_id")
+	h.signUp("ada@example.com")
+	start := func() (string, string) {
+		t.Helper()
+		r := h.expect(h.do("POST", opaqueLoginStart, "", M{"client_id": spaID, "email": "ada@example.com", "ke1": b64(testKE1)}), 200, "")
+		raw, _ := base64.RawURLEncoding.DecodeString(r.get(t, "ke2"))
+		return r.get(t, "login_id"), b64(stubProof(raw[len("ke2:"):], testKE1))
+	}
+	body := func(kv ...string) M {
+		m := M{}
+		for k, v := range authParams(spaID) {
+			m[k] = v[0]
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+
+	loginID, ke3 := start()
+	for _, b := range []M{
+		body("opaque_login_id", loginID, "ke3", ke3, "email", "ada@example.com", "password", password),
+		body("opaque_login_id", loginID, "ke3", ke3, "email", "ada@example.com"),
+		body("opaque_login_id", loginID, "ke3", ke3, "mfa_token", "x", "mfa_code", "000000"),
+		body("opaque_login_id", loginID),
+		body("ke3", ke3),
+		body("opaque_login_id", loginID, "password", password),
+		body("ke3", ke3, "email", "ada@example.com", "password", password),
+	} {
+		h.expect(h.authorize(b), 400, "invalid_input")
+	}
+	// None of those used the login up.
+	code := h.expect(h.authorize(body("opaque_login_id", loginID, "ke3", ke3)), 200, "").get(t, "code")
+	if status, tok := h.token(exchange(spaID, code), ""); status != 200 || tok["access_token"] == nil {
+		t.Fatalf("token response: %d %v", status, tok)
+	}
+	h.expect(h.authorize(body("opaque_login_id", loginID, "ke3", ke3)), 401, "invalid_credentials")
+	h.expect(h.authorize(body("opaque_login_id", loginID, "ke3", "a+b/")), 400, "invalid_input")
+	// The password fields still work as before.
+	h.expect(h.authorize(body("email", "ada@example.com", "password", password)), 401, "invalid_credentials")
+}
+
+// opaqueRequests is a well-formed body for every OPAQUE route, and the name of
+// its binary field. An auth of "bearer" marks the routes that take an access
+// token instead of application credentials.
+func opaqueRequests(client string) []struct {
+	path, auth string
+	body       M
+	binary     string
+} {
+	return []struct {
+		path, auth string
+		body       M
+		binary     string
+	}{
+		{opaqueLoginStart, client, M{"email": "ada@example.com", "ke1": b64(testKE1)}, "ke1"},
+		{opaqueLoginFinish, client, M{"login_id": "chl_x", "ke3": b64(bytes.Repeat([]byte{0xfb}, 32))}, "ke3"},
+		{opaqueSignUpStart, client, M{"email": "ada@example.com", "registration_request": b64(regRequest)}, "registration_request"},
+		{opaqueSignUpEnd, client, M{"registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
+		{opaqueResetStart, client, M{"token": "chp_x", "registration_request": b64(regRequest)}, "registration_request"},
+		{opaqueResetFinish, "", M{"token": "chp_x", "registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
+		{opaqueSwitchStart, "bearer", M{"registration_request": b64(regRequest)}, "registration_request"},
+		{opaqueSwitchEnd, "bearer", M{"registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
+	}
+}
+
+// With no CHABI_OPAQUE_KEY, every OPAQUE route answers 404 not_found, whatever
+// the request, as if it did not exist.
+func TestOPAQUERoutesAreOffWithoutAKey(t *testing.T) {
+	h := newOPAQUEHarness(t, false, nil)
+	_, access, _ := h.user(h.client, "ada@example.com")
+	for _, rq := range opaqueRequests(h.client) {
+		auth := rq.auth
+		if auth == "bearer" {
+			auth = access
+		}
+		h.expect(h.do("POST", rq.path, auth, rq.body), 404, "not_found")
+		h.expect(h.do("POST", rq.path, "", M{rq.binary: "+/+/"}), 404, "not_found")
+		h.expect(h.do("POST", rq.path, "", "not json"), 404, "not_found")
+	}
+	for _, b := range []M{
+		{"opaque_login_id": "chl_x", "ke3": b64([]byte("x"))},
+		{"opaque_login_id": "chl_x", "ke3": "+/+/"},
+		{"opaque_login_id": "chl_x", "email": "ada@example.com", "password": password},
+	} {
+		for k, v := range authParams(h.client) {
+			b[k] = v[0]
+		}
+		h.expect(h.authorize(b), 404, "not_found")
+	}
+}
+
+// Every binary field is base64url, padding optional; the standard alphabet
+// and anything else are refused before the request goes any further.
+func TestOPAQUEBase64(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	h.signUp("ada@example.com")
+	padded := base64.URLEncoding.EncodeToString(testKE1)
+	if !strings.HasSuffix(padded, "==") || !strings.ContainsAny(padded, "-_") {
+		t.Fatal("testKE1 does not exercise padding and the URL alphabet")
+	}
+	for _, ke1 := range []string{b64(testKE1), padded} {
+		r := h.expect(h.do("POST", opaqueLoginStart, h.client, M{"email": "ada@example.com", "ke1": ke1}), 200, "")
+		if strings.Contains(r.get(t, "ke2"), "=") {
+			t.Fatalf("ke2 is padded: %s", r.Raw)
+		}
+	}
+
+	_, access, _ := h.user(h.client, "bob@example.com")
+	std := base64.StdEncoding.EncodeToString(testKE1)
+	for _, rq := range opaqueRequests(h.client) {
+		auth := rq.auth
+		if auth == "bearer" {
+			auth = access
+		}
+		for _, bad := range []string{
+			std,                         // the standard alphabet, padded
+			strings.TrimRight(std, "="), // and unpadded
+			padded[:len(padded)-1],      // padding cut short
+			padded + "=",                // too much padding
+			b64(testKE1)[:2] + "\n" + b64(testKE1)[2:], // a line break
+			b64(testKE1)[:2] + "=" + b64(testKE1)[2:],  // padding in the middle
+		} {
+			body := M{}
+			for k, v := range rq.body {
+				body[k] = v
+			}
+			body[rq.binary] = bad
+			r := h.expect(h.do("POST", rq.path, auth, body), 400, "invalid_input")
+			if !strings.Contains(r.Body.Error.Message, rq.binary) {
+				t.Errorf("%s: the error does not name the field: %s", rq.path, r.Raw)
+			}
+		}
+	}
+}
+
+// Every OPAQUE route is rate limited before anything is checked, as the
+// routes they mirror are.
+func TestOPAQUERoutesAreRateLimited(t *testing.T) {
+	for _, rq := range opaqueRequests("") {
+		h := newOPAQUEHarness(t, true, func(c *httpapi.Config) { c.Limiter = ratelimit.New(1, 4) })
+		limited := false
+		for range 5 {
+			r := h.do("POST", rq.path, "", M{})
+			limited = limited || r.Status == 429 && r.code() == "rate_limited" && r.Header.Get("Retry-After") != ""
+		}
+		if !limited {
+			t.Errorf("%s is not rate limited", rq.path)
+		}
+	}
+}
