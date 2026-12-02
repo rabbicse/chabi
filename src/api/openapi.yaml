@@ -559,9 +559,11 @@ paths:
         tokens, or `401 mfa_required` with an `mfa_token` for
         `POST /api/v1/auth/login/mfa`.
 
-        A wrong or malformed `ke3`, and a `login_id` that is unknown, used, expired or
-        another application's, all answer `401 invalid_credentials`. A `login_id` works
-        once, whether or not the proof was right.
+        A wrong `ke3`, or one that is not a valid OPAQUE message, and a `login_id` that is
+        unknown, used, expired or another application's, all answer
+        `401 invalid_credentials`. A `login_id` works once, whether or not the proof was
+        right. A `ke3` that is not base64url answers `400 invalid_input` and does not use
+        up the `login_id`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -2103,8 +2105,9 @@ components:
       pattern: "^[A-Za-z0-9_-]*={0,2}$"
       description: |
         An OPAQUE (RFC 9807) message, as base64url (RFC 4648 section 5) **without
-        padding**. Requests may pad it; the standard base64 alphabet (`+`, `/`) and any
-        other character answer `400 invalid_input`. Answers are never padded.
+        padding**. Requests may pad it, but padding, if present, must be correct; the
+        standard base64 alphabet (`+`, `/`), any other character and wrong padding
+        answer `400 invalid_input`. Answers are never padded.
     OPAQUERecordUpload:
       type: object
       required: [registration_id, record]

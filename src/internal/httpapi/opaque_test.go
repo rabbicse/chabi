@@ -401,6 +401,73 @@ func TestAuthorizeWithOPAQUE(t *testing.T) {
 	h.expect(h.authorize(body("email", "ada@example.com", "password", password)), 401, "invalid_credentials")
 }
 
+// The OPAQUE routes that take application credentials refuse a request from
+// an origin the application does not allow, as /api/v1/auth/login does.
+func TestOPAQUERoutesCheckTheOrigin(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	spa := h.expect(h.do("POST", "/api/v1/tenants/"+h.tenantID+"/applications", adminKey,
+		M{"name": "spa", "type": "public", "allowed_origins": []string{"https://app.example.com"}}), 201, "")
+	spaID := spa.get(t, "client_id")
+	h.expect(h.do("POST", "/api/v1/auth/login", "", M{"client_id": spaID, "email": "ada@example.com", "password": password},
+		"Origin", "https://evil.example"), 403, "origin_not_allowed")
+
+	checked := 0
+	for _, rq := range opaqueRequests("app") {
+		if rq.auth != "app" {
+			continue
+		}
+		checked++
+		body := M{"client_id": spaID}
+		for k, v := range rq.body {
+			body[k] = v
+		}
+		bad := h.expect(h.do("POST", rq.path, "", body, "Origin", "https://evil.example"), 403, "origin_not_allowed")
+		if bad.Header.Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("%s: a foreign origin may read the response", rq.path)
+		}
+		if r := h.do("POST", rq.path, "", body, "Origin", "https://app.example.com"); r.Status == 403 {
+			t.Errorf("%s refuses an allowed origin: %s", rq.path, r.Raw)
+		}
+	}
+	if checked != 5 {
+		t.Fatalf("checked %d routes, want the 5 that take application credentials", checked)
+	}
+}
+
+// A sign-in started for one application cannot be finished at the
+// authorization endpoint by another application of the same tenant, and the
+// attempt uses the login up.
+func TestAuthorizeWithOPAQUEOfAnotherApplication(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	spa := func(name string) string {
+		t.Helper()
+		return h.expect(h.do("POST", "/api/v1/tenants/"+h.tenantID+"/applications", adminKey,
+			M{"name": name, "type": "public", "redirect_uris": []string{redirectURI}}), 201, "").get(t, "client_id")
+	}
+	x, y := spa("x"), spa("y")
+	h.signUp("ada@example.com")
+	start := func(clientID string) (string, string) {
+		t.Helper()
+		r := h.expect(h.do("POST", opaqueLoginStart, "", M{"client_id": clientID, "email": "ada@example.com", "ke1": b64(testKE1)}), 200, "")
+		raw, _ := base64.RawURLEncoding.DecodeString(r.get(t, "ke2"))
+		return r.get(t, "login_id"), b64(stubProof(raw[len("ke2:"):], testKE1))
+	}
+	body := func(clientID, loginID, ke3 string) M {
+		m := M{"opaque_login_id": loginID, "ke3": ke3}
+		for k, v := range authParams(clientID) {
+			m[k] = v[0]
+		}
+		return m
+	}
+
+	loginID, ke3 := start(x)
+	h.expect(h.authorize(body(y, loginID, ke3)), 401, "invalid_credentials")
+	h.expect(h.authorize(body(x, loginID, ke3)), 401, "invalid_credentials")
+	// The application that started a sign-in can finish it.
+	loginID, ke3 = start(x)
+	h.expect(h.authorize(body(x, loginID, ke3)), 200, "")
+}
+
 // opaqueRequests is a well-formed body for every OPAQUE route, and the name of
 // its binary field. An auth of "bearer" marks the routes that take an access
 // token instead of application credentials.
@@ -456,6 +523,12 @@ func TestOPAQUERoutesAreOffWithoutAKey(t *testing.T) {
 func TestOPAQUEBase64(t *testing.T) {
 	h := newOPAQUEHarness(t, true, nil)
 	h.signUp("ada@example.com")
+	// A ke3 that is not base64url is refused before the login is looked up,
+	// so it does not use the login up.
+	loginID, ke3 := h.start("ada@example.com")
+	h.expect(h.finish(loginID, "a+b/"), 400, "invalid_input")
+	h.expect(h.finish(loginID, ke3), 200, "")
+
 	padded := base64.URLEncoding.EncodeToString(testKE1)
 	if !strings.HasSuffix(padded, "==") || !strings.ContainsAny(padded, "-_") {
 		t.Fatal("testKE1 does not exercise padding and the URL alphabet")

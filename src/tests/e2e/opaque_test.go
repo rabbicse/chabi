@@ -284,8 +284,13 @@ func TestOPAQUE(t *testing.T) {
 		challenge.Error.Code != "mfa_required" || challenge.Error.Details.Token == "" || challenge.Data != nil {
 		t.Fatalf("step 5: the finish returned %d, want 401 with only an mfa_token", status)
 	}
+	// The code must be for a later step than the one that confirmed the
+	// setup, and for one the server accepts now (the previous, current or
+	// next). Worked out from the clock just before it is sent, the step is
+	// the current one, or the next while the confirming step is current.
+	next := max(time.Now().Unix()/30, step+1)
 	c.want(ctx, "step 5: the code", S, "POST", "/api/v1/auth/login/mfa", "",
-		creds(map[string]string{"mfa_token": challenge.Error.Details.Token, "mfa_code": totpCode(secret, step+1)}), http.StatusOK, nil)
+		creds(map[string]string{"mfa_token": challenge.Error.Details.Token, "mfa_code": totpCode(secret, next)}), http.StatusOK, nil)
 }
 
 // exchangeCode redeems an authorization code at the token endpoint and
