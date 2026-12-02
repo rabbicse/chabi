@@ -432,7 +432,7 @@ sequenceDiagram
     A->>K: login/start: email, ke1
     K->>D: Find the user, and their record
     Note over K: Locked? account_locked, nothing stored
-    Note over K: A record that counts: ke2 from it.<br/>Otherwise: a fake ke2, the same for each email
+    Note over K: A record that counts: ke2 from it.<br/>Otherwise: ke2 from a made-up record,<br/>the same record for that email every time
     K->>D: Count the attempt (known users only)
     K->>D: Save the login: SHA-256 of login_id, app, user,<br/>record ID, sealed expected MAC, 2 minutes
     K-->>A: login_id, ke2

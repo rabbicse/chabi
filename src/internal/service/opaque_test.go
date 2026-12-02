@@ -749,6 +749,25 @@ func TestOPAQUEOff(t *testing.T) {
 	wantErr(t, err, domain.ErrNotFound)
 }
 
+// While OPAQUE is off, the authorization request treats the OPAQUE fields as
+// if they did not exist: any input with one is not found, whatever else it
+// has, before the mixing rule could answer invalid_input.
+func TestAuthorizeUserWithOPAQUEOff(t *testing.T) {
+	w := newWorld(t, nil)
+	w.register("ada@example.com")
+	for name, in := range map[string]service.SignInInput{
+		"login and proof":               {OPAQUELoginID: "chl_x", KE3: wrongKE3},
+		"login, proof, email, password": {OPAQUELoginID: "chl_x", KE3: wrongKE3, Email: "ada@example.com", Password: password},
+		"login only, with a password":   {OPAQUELoginID: "chl_x", Email: "ada@example.com", Password: password},
+		"proof only, with an MFA code":  {KE3: wrongKE3, MFAToken: "x", MFACode: "000000"},
+	} {
+		_, err := w.Svc.AuthorizeUser(ctx, service.AuthorizeRequest{}, in, "", meta)
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: got %v, want not_found", name, err)
+		}
+	}
+}
+
 // ---- registration ----
 
 var reg1 = []byte("reg1:client hello")

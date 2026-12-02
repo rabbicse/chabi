@@ -175,8 +175,9 @@ protections are:
   or not, until the proof is right,
   because the answer to a start lets the client check one guess. A locked account gets
   `account_locked` and no answer to check.
-- **An email without a record gets a made-up answer,** the same one every time, and its
-  sign-in fails at the finish with `invalid_credentials`, as a wrong password does.
+- **An email without a record gets an answer made from a made-up record,** the same record
+  for that email every time, and its sign-in fails at the finish with
+  `invalid_credentials`, as a wrong password does.
 - **A sign-in works once,** only for the application that started it, and only for 2
   minutes. A wrong proof, and a sign-in that is unknown, used, expired or another
   application's, all answer `invalid_credentials`.
