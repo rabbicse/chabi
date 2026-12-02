@@ -405,6 +405,78 @@ how long sending takes does not reveal whether an account exists. **There is no 
 retry.** Background emails get a context with a 30-second limit, but the SMTP mailer
 does not use it, so a slow mail server can keep a background task running for longer.
 
+### 5.7 OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed; REST only.** The core
+(`internal/service/opaque.go`) never imports the protocol: it calls the `pake.Server`
+interface in `internal/pake`, which the `src/opaque` module implements with an
+implementation of RFC 9807 that runs the RFC's test vectors. With no `CHABI_OPAQUE_KEY`,
+there is no `pake.Server`, and every OPAQUE method returns `not_found` before anything
+else. Everything the protocol needs (the OPRF seed, the server's key pair, the fake
+records) is derived from that key, and so is the key that seals the sign-in state and
+registration IDs.
+
+The credential ID is `tenant_id:record_id`, so an email change keeps the record. A record
+counts only while the user's `password_hash` is its marker, `opaque$<record_id>`; no
+password hash has that form, so password sign-in fails for the user, and setting a
+password any other way retires the record.
+
+**Sign-in** takes two requests, each with the application's credentials:
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant A as App (OPAQUE client)
+    participant K as Chabi
+    participant D as Store
+    A->>K: login/start: email, ke1
+    K->>D: Find the user, and their record
+    Note over K: Locked? account_locked, nothing stored
+    Note over K: A record that counts: ke2 from it.<br/>Otherwise: a fake ke2, the same for each email
+    K->>D: Count the attempt (known users only)
+    K->>D: Save the login: SHA-256 of login_id, app, user,<br/>record ID, sealed expected MAC, 2 minutes
+    K-->>A: login_id, ke2
+    A->>K: login/finish (or oauth/authorize): login_id, ke3
+    K->>D: Use up the login (atomic, unexpired)
+    Note over K: Another app's, a fake one, a wrong proof,<br/>or a record no longer the user's: invalid_credentials
+    K->>K: The same checks as after a right password:<br/>status, email verification, MFA, clear the count
+    K-->>A: tokens, or mfa_required
+```
+
+- **The start counts, the finish does not.** ke2 lets the client test one guess, so each
+  start of a known user adds 1 to `failed_logins` and can set the lock. The finish does not
+  check the lock again; a right proof clears the count. Unknown emails have no count, as at
+  password sign-in.
+- **The finish costs the same for every user.** A wrong or malformed proof records
+  `user.login.failed` and does nothing else, whether the user has a record or not.
+- **`authorize`** takes `opaque_login_id` and `ke3` in place of `email` and `password`.
+  `AuthorizeUser` refuses a request that mixes them with other credential fields, or sends
+  only one, with `invalid_input`.
+
+**Registering** also takes two requests. The start picks a new record ID and answers the
+client's registration request for `tenant_id:record_id`. Nothing is stored: the
+`registration_id` is sealed (AES-256-GCM), lasts 5 minutes, and names its kind and its
+owner, so it can be finished only by the same kind of request from the same owner, and it
+gives its record ID to one user only.
+
+- **Sign-up** (owner: the application). The start checks the email and name and picks the
+  new user's ID. The finish creates the user with that ID and stores the record; a replay
+  hits the same ID and is refused. A taken email is answered as `/auth/register` answers it.
+- **Switch** (owner: the signed-in user), for a password user or one with a record. Both
+  requests need a session signed in within 5 minutes. The start seals a MAC of the user's
+  password hash; the finish requires it unchanged, stores the record and ends the user's
+  other sessions.
+- **Reset** (owner: the reset token, which the start neither reads nor uses up). The finish
+  checks the registration and the upload first, then uses up the token, stores the record,
+  marks the email verified, ends every session and clears the lock, as a password reset
+  does.
+
+Storing the record and the marker is one write (`SetOPAQUERecord`), so a new record ends
+whatever the old marker allowed: a sign-in in progress, or an `mfa_token`.
+
+A user with a record has no password to confirm, so `confirmPassword` (before a password
+or MFA change) instead needs the caller's session to have signed in within 5 minutes.
+
 ## 6. Tokens and keys
 
 ### Claims
@@ -478,8 +550,12 @@ at a time with an atomic rename.
 | Authenticator app secret | 160 random bits, in base32 | AES-256-GCM, tied to its tenant, user and MFA record |
 | Recovery code | 80 random bits, as `XXXX-XXXX-XXXX-XXXX` | HMAC-SHA256, tied to its user and MFA record |
 | `mfa_token` | AES-256-GCM ciphertext | Not stored |
+| OPAQUE `login_id` | `chl_` + 256 random bits | SHA-256; the expected MAC is stored with it, AES-256-GCM |
+| OPAQUE `registration_id` | AES-256-GCM ciphertext | Not stored |
+| OPAQUE record | Uploaded by the client | As uploaded; not the password |
 
-The last three use separate encryption and MAC keys, both derived from `CHABI_MFA_KEY`.
+The three MFA secrets use separate encryption and MAC keys, both derived from
+`CHABI_MFA_KEY`. The OPAQUE ones use keys derived from `CHABI_OPAQUE_KEY`.
 Without that key, a database copy cannot be used to check guesses at recovery codes.
 
 A fast hash is safe for random 256-bit values, because there are too many to guess.
@@ -721,6 +797,41 @@ the tenant. Only the SHA-256 hash of its token is stored, and it is never cached
   The SQL stores use one `DELETE … AND NOT EXISTS (…)`: a renewal that holds the row's lock
   makes it wait, and it then sees the new expiry.
 
+**OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
+SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).
+
+```mermaid
+erDiagram
+    users ||--o| opaque_records : ""
+    tenants ||--o{ opaque_records : ""
+    tenants ||--o{ opaque_logins : ""
+
+    opaque_records {
+        text user_id PK, FK
+        text tenant_id FK
+        text id "the record ID"
+        int suite
+        text record "standard base64"
+        bigint created_at
+    }
+    opaque_logins {
+        text id PK "SHA-256 of the login_id"
+        text tenant_id FK
+        text user_id "not a foreign key, or empty"
+        text application_id "not a foreign key"
+        text record_id "empty for a fake sign-in"
+        text state "sealed"
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+```
+
+- A user has at most one record. The user's `password_hash` names it (`opaque$<id>`), and
+  `SetOPAQUERecord` changes both in one transaction.
+- `opaque_logins.user_id` and `record_id` are deliberately not foreign keys: a fake sign-in
+  has no record, and no user when the email has no account, and a sign-in that outlives
+  its user only expires. Cleanup deletes expired sign-ins, used or not.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
@@ -731,6 +842,7 @@ the tenant. Only the SHA-256 hash of its token is stored, and it is never cached
 | `idx_refresh_tokens_session`, `idx_refresh_tokens_expires` | `refresh_tokens (session_id)`, `(expires_at)` |
 | `idx_verification_tokens_expires` | `verification_tokens (expires_at)` |
 | `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
+| `idx_opaque_logins_expires` | `opaque_logins (expires_at)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
 
 Primary keys and unique rules have indexes too.
@@ -754,6 +866,8 @@ is how the SQL stores do it:
 | `RenewSSOSession` | Needs the ID, tenant, user, sign-in app and old token hash, and `ended_at IS NULL`. Of two renewals at once, only one matches |
 | `EndSSOSessions`, `RevokeSSOSessions` | `ended_at IS NULL` or `revoked_at IS NULL` keeps the first time. The filter must set exactly one of ID, user or the whole tenant. Revoking matches only sessions with a link. Callers end the shared sign-ins first |
 | `DetachSession` | Needs all four IDs, a session that is not revoked or expired, and a non-empty link. The caller checks the shared sign-in before and after |
+| `ConsumeOPAQUELogin` | `UPDATE … SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`. A used or expired sign-in is not found |
+| `SetOPAQUERecord` | One transaction: set the user's `password_hash` to the marker, then replace their record |
 
 After a consume method's `UPDATE`, it reads the row with a separate query. MongoDB uses
 one conditional update of one record, and the memory store uses a lock, for the same
@@ -833,6 +947,11 @@ SQL. Creating one checks that the user and sign-in app are open, as above.
 finished earlier. Ending and revoking work in groups of 100 until nothing matches. Cleanup
 reads expired shared sign-ins in `_id` order, leaves out those with linked sessions, and
 deletes the rest only if they have still expired, so a renewal in between keeps the record.
+
+**OPAQUE records** are an `opaque` field of the user document, so a record can never
+outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
+in progress are in their own collection, `opaque_logins`, indexed on `expires_at`. They
+are plain inserts: they have no parent that a delete must wait for.
 
 **Only deletes use transactions,** and only after closing the records that other requests
 might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it
@@ -994,6 +1113,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Account lock | 15 min after 5 wrong passwords |
 | MFA lock | 15 min after 5 wrong codes, doubling after every 5 more, up to 24 h |
 | `mfa_token` lifetime, and time to finish MFA setup | 5 min and 10 min (fixed) |
+| OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
+| OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
 | Recovery codes | 10 for each user (fixed) |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
@@ -1011,7 +1132,7 @@ until it expires. The new refresh token does not work, because the session is re
 |---|---|
 | Accounts | `user.registered`, `user.register.duplicate`, `user.created`, `user.updated`, `user.deleted` |
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
-| Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified` |
+| Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
 | MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
@@ -1034,6 +1155,7 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
 | `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
+| OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

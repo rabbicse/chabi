@@ -39,6 +39,7 @@ chabi/
 │   ├── internal/
 │   │   ├── domain/               entities and the error vocabulary
 │   │   ├── security/             password hashing, random tokens, signing key ring
+│   │   ├── pake/                 interface to the OPAQUE server in src/opaque (the core cannot import it)
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
@@ -58,7 +59,8 @@ chabi/
 │   │   └── grpc/                 gRPC delivery — own module; proto/ is the contract, chabipb/ the generated code
 │   ├── cache/redis/              Redis cache and shared rate limits — own module
 │   ├── store/mongodb/            MongoDB adapter — own module
-│   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis and both transports
+│   ├── opaque/                   OPAQUE sign-in server (experimental) — own module, behind internal/pake
+│   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis, OPAQUE and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
@@ -81,7 +83,8 @@ needs third-party code lives in a module of its own:
 | `…/chabi/src/transport/grpc` | `google.golang.org/grpc`, `protobuf` | The gRPC API. Its `chabipb` package is also what Go clients import. |
 | `…/chabi/src/cache/redis` | `go-redis` | Cached lookups and shared rate limits. A binary that does not want them does not link it. |
 | `…/chabi/src/store/mongodb` | the official MongoDB driver | The MongoDB store. MongoDB does not work through `database/sql`, so it has a store of its own. A binary that does not want it does not link it. |
-| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB and Redis to the server. |
+| `…/chabi/src/opaque` | `github.com/bytemare/opaque` and its `ecc` and `ksf` packages | The server side of OPAQUE sign-in (experimental, off unless `CHABI_OPAQUE_KEY` is set). The core reaches it only through the `internal/pake` interface. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis, OPAQUE | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB, Redis and OPAQUE to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit

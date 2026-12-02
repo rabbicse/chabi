@@ -202,8 +202,8 @@ it and try again.
 Two independent layers:
 
 - **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
-  and on `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, where users change
-  their password and MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
+  and on `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*` and
+  `/api/v1/users/me/opaque/*`, where users change their password and MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
   `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
@@ -342,6 +342,41 @@ administrators. A password reset does not turn MFA off.
 
 The [security model](security.md#multi-factor-authentication) lists what MFA protects
 against, and its limits.
+
+## OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed; REST only.** With OPAQUE
+(RFC 9807), your app proves that the user knows the password without sending it, even at
+sign-up. Chabi stores a record that is not the password. It is off unless
+[`CHABI_OPAQUE_KEY`](configuration.md#opaque-sign-in-experimental) is set; until then its
+routes answer `404 not_found`. GraphQL and gRPC do not have it yet.
+
+Your app needs an OPAQUE client set up exactly as Chabi is: ristretto255 for the OPRF and
+the key exchange, SHA-512 for the hash, KDF and MAC, an empty context, no client or
+server identities, and Argon2id as the KSF with a 16-byte zero salt, a 64-byte output,
+t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
+
+| What | Requests |
+|---|---|
+| Sign up | `POST /api/v1/auth/opaque/register/start`, then `/register/finish` |
+| Sign in | `POST /api/v1/auth/opaque/login/start` (`ke1`), then `/login/finish` (`ke3`), which answers as `/api/v1/auth/login` does, `mfa_required` included. Or send the `login_id` and `ke3` to `POST /api/v1/oauth/authorize` as `opaque_login_id` and `ke3`, in place of `email` and `password`. |
+| Reset a forgotten password | The reset token from `POST /api/v1/auth/password/forgot`, then `POST /api/v1/auth/opaque/reset/start` and `/reset/finish` |
+| Switch a signed-in user to OPAQUE, or to a new password | `POST /api/v1/users/me/opaque/start`, then `/finish`, within 5 minutes of signing in |
+
+- **A sign-in has 2 minutes between its two requests, and a registration 5.** Each
+  `login_id` works once, whether or not the proof was right.
+- **Each start counts as a failed attempt until the proof is right,** because the answer
+  to it lets the client check one password guess. A locked account gets `account_locked`
+  at the start.
+- **A user with an OPAQUE record has no password.** Password sign-in answers
+  `invalid_credentials` for them, and changing MFA settings or the password needs a
+  sign-in within the last 5 minutes instead of the password. Setting a password another
+  way (a reset with a password, or a password change) ends the record.
+- **Chabi cannot check the new password,** so your app must refuse weak and breached
+  passwords itself.
+
+The OPAQUE routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
+their limits in the [security model](security.md#opaque-sign-in-experimental).
 
 ## Authorization code flow with PKCE
 

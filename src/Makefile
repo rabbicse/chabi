@@ -25,8 +25,9 @@ UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./
 # End-to-end tests that need a database server or Redis.
 SERVICE_E2E := ^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$
 
-test-unit: ## Unit tests: core packages, the Gin adapter and the SMTP protocol test (-race)
+test-unit: ## Unit tests: core packages, the OPAQUE module, the Gin adapter and the SMTP protocol test (-race)
 	go test -count=1 -race $(UNIT_PKGS)
+	cd opaque && go test -count=1 -race ./...
 	cd adapters/gin && go test -count=1 -race ./...
 
 test-integration: ## Memory store, Redis, MongoDB, cmd/chabi and the two-instance tests; needs PostgreSQL, PgBouncer, MySQL, MongoDB and Redis

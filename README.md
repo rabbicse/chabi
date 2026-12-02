@@ -72,9 +72,10 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 
 ## Our goal: your password stays on your device
 
-> **This is a design goal, and it is not built yet.** Today, Chabi's main sign-in sends the
-> password over HTTPS and stores only a salted hash. See
-> [how sign-in works today](#how-sign-in-works-today).
+> **The first stage is built, and it is experimental, off by default and not independently
+> reviewed.** Chabi's main sign-in still sends the password over HTTPS and stores only a
+> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST
+> only, when `CHABI_OPAQUE_KEY` is set. See [how sign-in works today](#how-sign-in-works-today).
 
 Most sign-in systems ask you to trust the server with your password, even if only for a
 moment. **Our goal is to remove that trust, and still require a second step:**
@@ -86,14 +87,15 @@ moment. **Our goal is to remove that trust, and still require a second step:**
 
 [![The goal, not built yet: the password stays on the user's device. The app sends Chabi a one-time proof, and Chabi checks it with a protected record that is not the password. Chabi then checks an MFA code, and signs the user in only after both steps.](docs/design/diagrams/password-goal.drawio.svg)](docs/design/diagrams/password-goal.drawio.svg)
 
-This applies a zero-trust principle, *never trust, always verify*, to the password itself.
-It is one part of security, not a complete
-[zero trust architecture](https://csrc.nist.gov/pubs/sp/800/207/final). The idea grew out
-of the author's [articles on signing in without sending the password](#background).
+The idea grew out of the author's
+[articles on signing in without sending the password](#background).
 
-**How it could be built:** one option is **OPAQUE**
-([RFC 9807](https://www.rfc-editor.org/info/rfc9807/)), a published protocol that hides the
-password from the server, even at sign-up. No protocol has been chosen yet.
+**How it is built:** with **OPAQUE** ([RFC 9807](https://www.rfc-editor.org/info/rfc9807/)),
+a published protocol that hides the password from the server, even at sign-up. Chabi uses
+an implementation of RFC 9807 that runs the RFC's test vectors, in its own module
+(`src/opaque`). Apps need an OPAQUE client; see
+[OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental). Clients for apps are
+[not built yet](docs/roadmap.md#after-that).
 
 **What it would not solve:**
 - If someone steals Chabi's data and secrets, they could still guess weak passwords.
@@ -102,9 +104,9 @@ password from the server, even at sign-up. No protocol has been chosen yet.
 
 ### How sign-in works today
 
-| | Main sign-in | [Challenge-based sign-in](docs/legacy-tutorial-api.md) | The goal |
+| | Main sign-in | [Challenge-based sign-in](docs/legacy-tutorial-api.md) | [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) |
 |---|---|---|---|
-| **Status** | **Use this one** | Off by default, only for moving older apps to Chabi | **Not built yet** |
+| **Status** | **Use this one** | Off by default, only for moving older apps to Chabi | **Experimental, off by default, not independently reviewed; REST only** |
 | **Is the password sent to Chabi?** | Yes, so use HTTPS | No, but a verifier is sent at sign-up | No |
 | **What does Chabi store?** | A salted hash | A verifier | A protected record |
 | **Is the stored data alone enough to sign in?** | No, but weak passwords can be guessed | **Yes, a stolen verifier works like a password** | No, but weak passwords could be guessed if Chabi's secrets were stolen too |
@@ -112,7 +114,8 @@ password from the server, even at sign-up. No protocol has been chosen yet.
 
 [![How sign-in works today. The main sign-in sends the password over HTTPS, and Chabi checks it against a salted hash, then checks an MFA code if the user turned MFA on. The challenge-based sign-in keeps the password on the device, but Chabi stores a verifier and refuses users with MFA.](docs/design/diagrams/password-today.drawio.svg)](docs/design/diagrams/password-today.drawio.svg)
 
-The goal is on the [roadmap](docs/roadmap.md#after-that), with no date promised.
+The rest of the goal (clients for apps, GraphQL and gRPC) is on the
+[roadmap](docs/roadmap.md#after-that), with no date promised.
 
 ## Why Chabi
 
@@ -481,6 +484,7 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_KEYS_DIR` | `./data/keys` | Signing keys. Back it up; keep it private |
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
 | `CHABI_MFA_KEY` | *(unset)* | Turns on two-step sign-in; at least 32 characters. [Do not change or lose it](docs/deployment.md#the-mfa-key) |
+| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) (experimental); base64 of at least 32 random bytes. Do not change or lose it |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
@@ -510,7 +514,8 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 |---|---|
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no `prompt`, `max_age`, `at_hash` or RP-initiated logout, and no certification |
-| **Planned** | Single sign-on across applications, passkeys / WebAuthn, [sign-in without sending the password](#our-goal-your-password-stays-on-your-device), social and external identity providers, an admin console, SDKs |
+| **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
+| **Planned** | Single sign-on across applications, passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 
@@ -537,9 +542,10 @@ are separate so that the core has no third-party dependencies:
 | gRPC transport and Go client (`chabipb`) | `/src/transport/grpc` | gRPC, Protocol Buffers |
 | Redis cache and shared rate limits | `/src/cache/redis` | a Redis client |
 | MongoDB store | `/src/store/mongodb` | the MongoDB driver |
-| Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, plus the MongoDB, Redis, GraphQL and gRPC modules |
+| OPAQUE sign-in (experimental) | `/src/opaque` | an OPAQUE library and its elliptic-curve and Argon2id packages |
+| Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, plus the MongoDB, Redis, OPAQUE, GraphQL and gRPC modules |
 | Gin adapter | `/src/adapters/gin` | Gin |
-| Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, and PostgreSQL, MySQL and MongoDB drivers |
+| Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, an OPAQUE client, and PostgreSQL, MySQL and MongoDB drivers |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), the [repository layout](docs/architecture.md#repository-layout)
 and the [testing guide](docs/testing.md).
@@ -559,8 +565,8 @@ about it on Medium:
 The articles are about that earlier work, not how Chabi works today. In particular,
 **Chabi does not use zero-knowledge login**: its standard sign-in sends the password
 to the server, which stores only a salted hash, so use HTTPS in production. Signing in
-without sending the password is
-[a goal](#our-goal-your-password-stays-on-your-device), and is not built yet. Chabi
+without sending the password is [experimental](#our-goal-your-password-stays-on-your-device),
+off by default and not independently reviewed. Chabi
 grew out of an earlier Go tutorial, and [docs/assessment.md](docs/assessment.md)
 explains what was kept from it, what was replaced and why.
 

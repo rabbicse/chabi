@@ -10,6 +10,28 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
+  OPAQUE (RFC 9807), the user's device proves that it knows the password, and the password
+  is never sent to Chabi, even at sign-up. It is served over REST only, and is off unless
+  `CHABI_OPAQUE_KEY` is set: until then its routes answer `404 not_found`. MFA follows the
+  proof exactly as it follows a password.
+  - **For apps:** new routes `POST /api/v1/auth/opaque/login/start` and `/login/finish`,
+    `/api/v1/auth/opaque/register/start` and `/register/finish` (sign-up),
+    `/api/v1/auth/opaque/reset/start` and `/reset/finish` (with a reset token), and
+    `/api/v1/users/me/opaque/start` and `/finish` (switch a signed-in user to OPAQUE).
+    `POST /api/v1/oauth/authorize` also accepts `opaque_login_id` and `ke3` in place of
+    `email` and `password`. Binary fields are base64url. The app needs an OPAQUE client
+    with Chabi's settings (see `docs/authentication.md`), and must check new passwords for
+    strength and breaches itself, because Chabi never sees them. A user with an OPAQUE
+    record cannot sign in with a password; setting a password another way (a reset or a
+    change) ends the record. Without a password to confirm, such a user changes their
+    password or MFA within 5 minutes of signing in. GraphQL and gRPC do not have these
+    operations yet.
+  - **For operators:** new migrations add the `opaque_records` and `opaque_logins` tables
+    (on MongoDB, an `opaque` field on user documents and an `opaque_logins` collection).
+    Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost
+    while anyone uses OPAQUE sign-in.** Hourly cleanup also deletes expired sign-ins in
+    progress. See `docs/security.md` for its limits.
 - **Storage for single sign-on, which cannot be used yet.** Every database can now store
   shared sign-ins, the links from sessions to them, and which application of a tenant
   holds them. Nothing creates or accepts a shared sign-in yet, so Chabi behaves as before,
