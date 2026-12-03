@@ -9,6 +9,7 @@ How users sign in, what tokens Chabi issues, and how those tokens live and die.
 | **Access token** | Signed JWT (RS512 by default). Proves who the user is to your APIs. | 15 minutes | Client memory. Not stored by Chabi. |
 | **Refresh token** | Opaque random string (`chr_…`). Exchanged for new tokens. Single use. | 30 days, sliding | Client secure storage. Chabi stores its SHA-256. |
 | **Session** | One sign-in on one device. Owns a chain of refresh tokens. | Until revoked or unused for the refresh lifetime | Chabi's database. |
+| **Device token** | Opaque random string (`chd_…`) naming a [known device](#known-devices). Returned once, by the first sign-in on the device. | Until the device is removed | Client secure storage. Chabi stores its SHA-256. |
 
 Both lifetimes are configurable globally and per application.
 
@@ -137,8 +138,9 @@ application credentials, or with just a bearer access token. After that:
   is unacceptable, use introspection (below).
 
 Other things that revoke sessions: password reset (all of them), password change (all
-but the current one), disabling a user (all), an administrator revoking one, and
-refresh-token reuse (that one).
+but the current one), disabling a user (all), an administrator revoking one,
+refresh-token reuse (that one) and [removing a device](#known-devices) (all on that
+device).
 
 ## Verifying tokens in your application
 
@@ -344,6 +346,93 @@ administrators. A password reset does not turn MFA off.
 
 The [security model](security.md#multi-factor-authentication) lists what MFA protects
 against, and its limits.
+
+## Known devices
+
+Every session is opened on a device. Chabi sets no cookies, so your app recognises its
+own device with a **device token**:
+
+1. The first sign-in on a device returns `device: {"id": "…", "token": "chd_…"}` next to
+   the tokens. Keep the token in the app's secure storage, as you keep the refresh token.
+2. Send it as `device_token` with every later sign-in from that device:
+   `POST /api/v1/auth/login`, `POST /api/v1/auth/login/mfa`,
+   `POST /api/v1/auth/opaque/login/finish` and `POST /api/v1/oauth/authorize` (GraphQL
+   `deviceToken`, gRPC `device_token`). The answer's `device` then has the same `id` and
+   no `token`.
+
+A token that is unknown, belongs to another user, names a removed device or is longer
+than 512 bytes counts as no token: the sign-in makes a new device and returns its
+token. It is never an error. The token does not change, and Chabi stores only its
+SHA-256. Refreshing keeps the session's device and records it as seen.
+
+In the authorization code flow, `POST /api/v1/oauth/authorize` opens the session, so its
+answer carries `device`. The token endpoint returns none.
+
+Each device has a name, taken from the user agent at first ("Firefox on Windows",
+"Safari on iPhone", "Unknown device"), which the user can change: 1 to 64 characters,
+trimmed, no control characters. Sessions show their `device_id`. Sessions opened before
+devices existed have none.
+
+| Task | Call | Caller |
+|---|---|---|
+| List your devices | `GET /api/v1/users/me/devices` | The user |
+| Rename one | `PATCH /api/v1/users/me/devices/{device_id}` with `{"name": "…"}` | The user |
+| Remove one and sign out every session on it | `DELETE /api/v1/users/me/devices/{device_id}` | The user |
+| Make every remembered device ask for MFA again | `POST /api/v1/users/me/devices/forget-remembered` | The user |
+| List a user's devices | `GET /api/v1/tenants/{tenant_id}/users/{id}/devices` | Root or a tenant administrator |
+| Remove a user's device | `DELETE /api/v1/tenants/{tenant_id}/users/{id}/devices/{device_id}` | Root or a tenant administrator |
+
+No response ever shows a device token again, or its hash. A removed device's token
+stops working: the next sign-in with it makes a new device.
+
+**New-device email.** When a user who already has a device signs in on a new one, they
+get an email ("New sign-in to your account") with the device's name, the IP address, the
+time and the application. The first device sends none. The email contains no token.
+Without `CHABI_MAILER=smtp`, it goes to the log like every other email. Each new device
+is audited as `user.device.new`, with `notified` saying whether the email was sent.
+
+**At most 50 devices per user.** A new device past that removes the least recently seen
+device that has no active session, or, if every device has one, the least recently seen
+device, and revokes its sessions (`user.device.evicted`). Devices do not expire by age.
+
+### Remembering a device for MFA
+
+A tenant can let users skip the [MFA step](#multi-factor-authentication) on a device
+they choose, for a number of days. The root administrator sets it:
+
+```sh
+curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' -d '{"mfa_remember_days": 14}'
+```
+
+`mfa_remember_days` is 0 to 30. **0, the default, turns it off,** and also stops devices
+that were remembered before from skipping the step.
+
+The user asks for it at the MFA step, with `remember_device`:
+
+```sh
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa \
+  -H 'Content-Type: application/json' \
+  -d '{"mfa_token":"…","mfa_code":"123456","device_token":"chd_…","remember_device":true}'
+```
+
+From then on, a sign-in with **the right password** and that `device_token` opens a
+session without the MFA step, until the device's `trusted_until`. It never skips the
+password, and it works for password and OPAQUE sign-ins and at
+`POST /api/v1/oauth/authorize`. Only a completed MFA step remembers a device; a sign-in
+that skipped the step does not extend it. Skips are audited as `user.mfa.skipped`.
+
+A device stops being remembered when:
+
+- the user's password is changed or reset (also by switching to or resetting OPAQUE);
+- MFA is turned off, or an administrator turns it off;
+- the account or its MFA is locked after too many wrong passwords or codes;
+- the device is removed, or the user calls `forget-remembered`;
+- the tenant sets `mfa_remember_days` to 0 (while it stays 0);
+- `trusted_until` passes.
+
+The [security model](security.md#known-devices) explains what a device token can and
+cannot do.
 
 ## OPAQUE sign-in (experimental)
 

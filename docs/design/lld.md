@@ -858,6 +858,39 @@ erDiagram
   has no record, and no user when the email has no account, and a sign-in that outlives
   its user only expires. Cleanup deletes expired sign-ins, used or not.
 
+**Known devices** add a table and two columns (migration `0009_devices` on PostgreSQL and
+SQLite, `0006_devices` on MySQL): `tenants.mfa_remember_days` (0 is off) and
+`sessions.device_id` (empty for sessions saved before it). See
+[known devices](../authentication.md#known-devices).
+
+```mermaid
+erDiagram
+    tenants ||--o{ devices : ""
+    users ||--o{ devices : ""
+
+    devices {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text name
+        text token_hash UK "SHA-256 of the device token"
+        bigint created_at
+        bigint last_seen_at
+        text last_ip
+        text user_agent
+        bigint trusted_until "nullable"
+        text trust_stamp "HMAC; empty when not remembered"
+    }
+```
+
+- `sessions.device_id` is deliberately not a foreign key. Removing a device revokes its
+  sessions rather than deleting them. `CreateSession` stores the session and then checks
+  that the device still belongs to the session's user; if not, it deletes the session
+  and returns `ErrNotFound`. `DeleteDevice` deletes the device and then revokes the
+  sessions on it, so a session created at the same moment is caught by one of the two.
+- `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
+  devices were remembered, and `DeleteDevice` how many sessions it revoked.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
@@ -869,6 +902,8 @@ erDiagram
 | `idx_verification_tokens_expires` | `verification_tokens (expires_at)` |
 | `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
 | `idx_opaque_logins_expires` | `opaque_logins (expires_at)` |
+| `idx_sessions_device` | `sessions (device_id)` |
+| `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
 
 Primary keys and unique rules have indexes too.
@@ -978,6 +1013,12 @@ deletes the rest only if they have still expired, so a renewal in between keeps 
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
 in progress are in their own collection, `opaque_logins`, indexed on `expires_at`. They
 are plain inserts: they have no parent that a delete must wait for.
+
+**Known devices** are in their own collection, `devices`, indexed on `token_hash` (unique)
+and `(tenant_id, user_id)`; `sessions.device_id` is indexed too. A device is a child of its
+user, and a session on a device is also a child of the device, so creating either uses the
+parent check above. Removing a device closes it, revokes its sessions, then deletes it.
+Deleting a user deletes their devices.
 
 **Only deletes use transactions,** and only after closing the records that other requests
 might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it
@@ -1142,6 +1183,8 @@ until it expires. The new refresh token does not work, because the session is re
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
 | OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
 | Recovery codes | 10 for each user (fixed) |
+| Known devices | 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
+| Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
@@ -1160,12 +1203,15 @@ until it expires. The new refresh token does not work, because the session is re
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
 | MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced` |
+| Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
-needs the right password first, so it can mean that someone else knows it. Mistakes and
+needs the right password first, so it can mean that someone else knows it.
+`user.mfa.skipped` also needs the right password, together with a remembered device's
+token. Mistakes and
 retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
 
