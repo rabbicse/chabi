@@ -18,7 +18,9 @@ breaking changes; they are marked **Breaking**.
   - **For apps:** the first sign-in on a device returns `device: {id, token}`. Keep the
     token and send it as `device_token` with `POST /api/v1/auth/login`, `/login/mfa`,
     `/opaque/login/finish` and `POST /api/v1/oauth/authorize`; an unknown or another
-    user's token simply makes a new device. `remember_device: true` at the MFA step (or
+    user's token simply makes a new device. **Update your app to keep and send it:** an
+    app that does not makes a new device at every sign-in, and from the second one on
+    the user gets a new-device email each time. `remember_device: true` at the MFA step (or
     at `authorize` with `mfa_code`) remembers the device. New routes:
     `GET /api/v1/users/me/devices`, `PATCH` and `DELETE /api/v1/users/me/devices/{device_id}`,
     `POST /api/v1/users/me/devices/forget-remembered`, and for administrators

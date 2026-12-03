@@ -360,6 +360,9 @@ own device with a **device token**:
    `deviceToken`, gRPC `device_token`). The answer's `device` then has the same `id` and
    no `token`.
 
+**An app that does not send `device_token` makes a new device at every sign-in,** and
+from the user's second device on, each of those sends the new-device email below.
+
 A token that is unknown, belongs to another user, names a removed device or is longer
 than 512 bytes counts as no token: the sign-in makes a new device and returns its
 token. It is never an error. The token does not change, and Chabi stores only its
