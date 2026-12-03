@@ -2,7 +2,7 @@
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . cache/redis store/mongodb opaque transport/graphql transport/grpc cmd/chabi adapters/gin tests
+MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
 .PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
@@ -25,9 +25,10 @@ UNIT_PKGS := ./internal/access/... ./internal/cache/... ./internal/config/... ./
 # End-to-end tests that need a database server or Redis.
 SERVICE_E2E := ^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$$
 
-test-unit: ## Unit tests: core packages, the OPAQUE module, the Gin adapter and the SMTP protocol test (-race)
+test-unit: ## Unit tests: core packages, the OPAQUE module, the WebAuthn module, the Gin adapter and the SMTP protocol test (-race)
 	go test -count=1 -race $(UNIT_PKGS)
 	cd opaque && go test -count=1 -race ./...
+	cd webauthn && go test -count=1 -race ./...
 	cd adapters/gin && go test -count=1 -race ./...
 
 test-integration: ## Memory store, Redis, MongoDB, cmd/chabi and the two-instance tests; needs PostgreSQL, PgBouncer, MySQL, MongoDB and Redis
