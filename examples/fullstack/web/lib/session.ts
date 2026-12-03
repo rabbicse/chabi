@@ -59,25 +59,34 @@ function sealingKey(): Buffer {
   return cachedKey.key;
 }
 
-export function seal(session: Session): string {
+/** Seals any JSON value under the session key. `context` binds the blob to one use: a blob sealed for one cookie does not open as another. */
+export function sealValue(value: unknown, context: string): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", sealingKey(), iv);
-  cipher.setAAD(Buffer.from(sessionCookieName()));
-  const body = Buffer.concat([cipher.update(JSON.stringify(session), "utf8"), cipher.final()]);
+  cipher.setAAD(Buffer.from(context));
+  const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
   return "v1." + Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64url");
 }
 
-export function unseal(value: string | undefined): Session | null {
+/** The value sealed by sealValue for the same context, or null if it was changed, truncated or sealed for another use. */
+export function unsealValue(value: string | undefined, context: string): unknown {
   if (!value?.startsWith("v1.")) return null;
   try {
     const raw = Buffer.from(value.slice(3), "base64url");
     const decipher = createDecipheriv("aes-256-gcm", sealingKey(), raw.subarray(0, 12));
-    decipher.setAAD(Buffer.from(sessionCookieName()));
+    decipher.setAAD(Buffer.from(context));
     decipher.setAuthTag(raw.subarray(12, 28));
-    const json = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
-    const s = JSON.parse(json) as Session;
-    return typeof s.accessToken === "string" && typeof s.refreshToken === "string" ? s : null;
+    return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8"));
   } catch {
     return null; // tampered, truncated, or sealed under another secret
   }
+}
+
+export function seal(session: Session): string {
+  return sealValue(session, sessionCookieName());
+}
+
+export function unseal(value: string | undefined): Session | null {
+  const s = unsealValue(value, sessionCookieName()) as Session | null;
+  return s && typeof s.accessToken === "string" && typeof s.refreshToken === "string" ? s : null;
 }

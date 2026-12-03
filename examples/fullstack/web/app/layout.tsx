@@ -34,6 +34,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <NavLink href="/dashboard" icon="notes">Notes</NavLink>
                   {hasRole(viewer.claims, "editor") && <NavLink href="/reports" icon="chart">Reports</NavLink>}
                   <NavLink href="/sessions" icon="devices">Sessions</NavLink>
+                  <NavLink href="/security" icon="shield">Security</NavLink>
                 </nav>
                 <div className="account">
                   {viewer.claims.email && <span className="account-email">{viewer.claims.email}</span>}

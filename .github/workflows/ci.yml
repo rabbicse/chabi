@@ -366,6 +366,9 @@ jobs:
         env:
           CHABI_RATE_LIMIT_PER_MINUTE: "100000"
           CHABI_RATE_LIMIT_BURST: "10000"
+          # Two-step sign-in (and so security keys) needs this key; a throwaway
+          # value for this job.
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
         run: |
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
