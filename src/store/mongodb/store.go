@@ -813,6 +813,12 @@ func (s *Store) ConsumeVerificationToken(ctx context.Context, hash, purpose stri
 	return (*domain.VerificationToken)(d), err
 }
 
+func (s *Store) GetVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error) {
+	d, err := findOne[verificationTokenDoc](ctx, s.verificationTokens,
+		bson.D{eq("token_hash", hash), eq("purpose", purpose), eq("used_at", nil), eq("expires_at", bson.D{eq("$gt", at)})})
+	return (*domain.VerificationToken)(d), err
+}
+
 func (s *Store) CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error {
 	// The session is deleted with its user and its application, so it is the
 	// only parent needed once it is known to belong to both.
@@ -871,5 +877,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredSSO(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredOPAQUELogins(ctx, before)
 	return total + n, err
 }

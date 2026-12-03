@@ -27,12 +27,13 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 
 ## After that
 
-- **Signing in without sending the password,** together with MFA. The device would prove
-  that it knows the password, and the password would never be sent to Chabi or stored by
-  it, even at sign-up. OPAQUE (RFC 9807) is one option, and no protocol has been chosen.
-  Chabi could not check new passwords against its list of breached ones, so the app would
-  have to. The design needs an independent review before anyone relies on it. See
-  [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
+- **Signing in without sending the password: the rest of OPAQUE sign-in.** Stage 1 is
+  built: the server and its REST routes, with MFA after the proof. It is
+  [experimental, off by default and not independently reviewed](authentication.md#opaque-sign-in-experimental).
+  Not built yet: a TypeScript client (stage 2); a Rust core with Kotlin, Swift and Dart
+  bindings, and mobile examples that use it (stage 3); and the same operations over
+  GraphQL and gRPC (stage 4). The design needs an independent review before anyone relies
+  on it. See [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
 - **Social and external identity providers** (sign in with an upstream OAuth/OIDC provider).
 - **Memory-hard password hashing** (Argon2id) as an opt-in, via a build that accepts
   the dependency.

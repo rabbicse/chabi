@@ -76,6 +76,9 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Recovery codes | HMAC-SHA256, with a key derived from `CHABI_MFA_KEY` | 80 random bits each, shown once and used once. |
 | `mfa_token`s | Not stored | Encrypted with AES-256-GCM. Tied to the application, user, password and MFA record, and lasts 5 minutes. |
 | `CHABI_MFA_KEY` | Not stored; read from the environment | Anyone with this key and the database can create every user's codes. Keep it apart from the database and its backups. |
+| OPAQUE records, if [OPAQUE sign-in](#opaque-sign-in-experimental) is on | The registration record the client uploaded | Not the password. Guessing passwords against it needs `CHABI_OPAQUE_KEY` too. |
+| OPAQUE sign-ins in progress | The value the proof must match, AES-256-GCM with a key derived from `CHABI_OPAQUE_KEY` | Tied to its sign-in, used once, and lasts 2 minutes. |
+| `CHABI_OPAQUE_KEY` | Not stored; read from the environment | With this key and the database, someone can guess the passwords of OPAQUE users offline. Keep it apart from the database and its backups. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
@@ -130,9 +133,12 @@ an authenticator app code (TOTP) or a recovery code. The main protections are:
 - **An `mfa_token` is not enough to sign in.** It needs the same application and an unused
   code. It stops working after 5 minutes, or if the user's password or MFA setup changes,
   or their account is disabled.
-- **A stolen user token is not enough to change MFA.** Turning it on needs the password.
-  Turning it off or replacing the recovery codes needs the password and a code. An
-  administrator's token is different: see below.
+- **A stolen user token is not enough to change MFA,** for a user with a password.
+  Turning it on needs the password. Turning it off or replacing the recovery codes needs
+  the password and a code. A user with an OPAQUE record has no password to give, so a
+  sign-in in the last 5 minutes stands in for it (see
+  [OPAQUE sign-in](#opaque-sign-in-experimental)). An administrator's token is different:
+  see below.
 
 It also has limits:
 
@@ -158,6 +164,80 @@ It also has limits:
   cannot be used twice.
 - **`CHABI_MFA_KEY` cannot be changed** while anyone uses MFA. See
   [the MFA key](deployment.md#the-mfa-key).
+
+## OPAQUE sign-in (experimental)
+
+[OPAQUE sign-in](authentication.md#opaque-sign-in-experimental) is **experimental, off by
+default and not independently reviewed**, and is served over REST only. Chabi uses an
+implementation of OPAQUE (RFC 9807) that runs the RFC's test vectors. The main
+protections are:
+
+- **The password never reaches Chabi,** at sign-up, sign-in, reset or switch. Chabi stores
+  the record the client uploads.
+- **Every start counts as a failed attempt,** for every account that exists, with a record
+  or not, until the proof is right (a right proof clears the count, even for an account
+  that is disabled or not verified yet), because the answer to a start lets the client
+  check one guess. A locked account gets `account_locked` and no answer to check.
+- **Starting a reset or a switch counts too.** For an existing account, the answer to a
+  registration start comes from the same server key as the answer to a sign-in start, so
+  with one sign-in's answer it also lets the client check one guess. A reset start (with
+  a reset token) and a switch start (with a recent sign-in) are refused for a locked
+  account and count as an attempt; a finished reset or switch clears the count.
+- **An email without a record gets an answer made from a made-up record,** the same record
+  every time: for an account without a record, the one for its user ID (the credential ID
+  its record will have); for an email without an account, the one for that email. Its
+  sign-in fails at the finish with `invalid_credentials`, as a wrong password does.
+- **The credential ID is `tenant_id:user_id`,** so the part of the answer to a start that
+  depends on the server's key stays the same when the account registers a record, switches
+  to a new one or resets it.
+- **A sign-in works once,** only for the application that started it, and only for 2
+  minutes. A wrong proof, and a sign-in that is unknown, used, expired or another
+  application's, all answer `invalid_credentials`.
+- **Each registration gives the user a new record,** and a registration can give its
+  record to one user only. Setting a password another way ends the record.
+- **MFA follows the proof** exactly as it follows a password.
+
+Its limits:
+
+- **An unknown email costs one fewer database write than a known one,** because only
+  known accounts have an attempt to count. The difference in time may show which emails
+  have accounts, as it can at password sign-in.
+- **An account without a record costs slightly more CPU than one with a record,** because
+  its made-up record is derived for each start. The difference in time may show which
+  accounts use OPAQUE.
+- **Over time, the answers can show that an email got an account.** An email without an
+  account gets a made-up record for the email, and an account one for its user ID, so
+  someone who sends the same first message before and after a sign-up (or an email
+  change) sees the part of the answer that depends on the key change.
+- **For a user with an OPAQUE record, an access token from a sign-in in the last 5 minutes
+  is enough to change the password, switch the record, or turn MFA on.**
+- **Someone who takes over an account can keep guessing its previous OPAQUE password**
+  against an answer they captured before the takeover, because their own sign-ins and
+  switches clear the count. Taking over replaces the user's record and ends their other
+  sessions, so it is not silent.
+- **A record retired by a password set another way** (a password change or a password
+  reset) stays stored until the user's next OPAQUE registration or the user's deletion,
+  so someone with the database and `CHABI_OPAQUE_KEY` could still guess the old password
+  offline.
+- **Anyone who knows an email can lock its account with sign-in starts,** as they can with
+  wrong passwords.
+- **A locked user cannot start an OPAQUE reset or switch** until the lock ends or an
+  administrator unlocks the account. A reset to a plain password
+  (`POST /api/v1/auth/password/reset`) still works, and ends the OPAQUE record.
+- **Starts sent at the same time can each get an answer before the count reaches the
+  limit,** as wrong passwords can at password sign-in. The credential rate limit bounds
+  this, but it is per client IP: an attacker with many addresses is not bound by it.
+- **A start that is never finished counts as a failed attempt.** A user who abandons
+  sign-ins can lock their own account.
+- **Chabi cannot see the password,** so it cannot refuse weak, common or breached ones.
+  Apps must check them on the device before sign-up, reset or switch.
+- **An infected device defeats it,** because the password is typed there.
+- **In a browser, the user trusts the site's JavaScript,** which handles the password.
+- **`CHABI_OPAQUE_KEY` cannot be changed or lost** while anyone uses OPAQUE sign-in.
+  With another key, their sign-ins fail.
+- **Mixed fields in an authorization request get different codes:** OPAQUE fields mixed
+  with others answer `invalid_input`, while mixing the password and MFA fields answers
+  `invalid_request`.
 
 ## Tokens
 
@@ -273,6 +353,8 @@ These are decisions, with their cost stated.
   attribution. Use tenant administrators for routine work.
 - **MFA has limits,** including phishing and lockouts. See
   [multi-factor authentication](#multi-factor-authentication).
+- **OPAQUE sign-in is experimental and has limits** of its own. See
+  [OPAQUE sign-in](#opaque-sign-in-experimental).
 - **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
   access token is usable by whoever holds it until it expires.
 - **The password blocklist is a fixed list** of about 46,000 entries compiled into the
@@ -403,6 +485,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] To offer MFA, set `CHABI_MFA_KEY` from a secret manager and back it up apart from
       the database. Every instance needs the same value. Ask administrators to turn MFA
       on, because Chabi cannot require it. Keep every server's clock accurate.
+- [ ] Leave `CHABI_OPAQUE_KEY` unset unless you accept an experimental sign-in that has
+      not been independently reviewed. If you set it, use a secret manager, give every
+      instance the same value and back it up apart from the database.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites

@@ -39,16 +39,17 @@ func serviceDSN(t *testing.T, name string) string {
 const sharedIssuer = "https://id.e2e.test"
 
 // TestInstancesShareState starts two servers on one PostgreSQL schema, one
-// signing-key directory and one issuer, and checks that they act as one. Its
-// own database failures have fixed text, so the DSN never reaches them. A
-// server's log can hold connection details, so startProcess withholds it (see
-// failureLog).
+// signing-key directory, one issuer and one CHABI_OPAQUE_KEY, and checks
+// that they act as one. Its own database failures have fixed text, so the DSN
+// never reaches them. A server's log can hold connection details, so
+// startProcess withholds it (see failureLog).
 func TestInstancesShareState(t *testing.T) {
 	env := postgresEnv(t)
 	a := startProcess(t, env) // A migrates the schema and creates the keys first
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // postgresEnv returns the settings of servers that share a new schema.
@@ -87,12 +88,13 @@ func postgresEnv(t *testing.T) map[string]string {
 		sep = "&"
 	}
 	return map[string]string{
-		"CHABI_DB_DRIVER": "postgres",
-		"CHABI_DB_DSN":    dsn + sep + "search_path=" + schema,
-		"CHABI_KEYS_DIR":  t.TempDir(),
-		"CHABI_ISSUER":    sharedIssuer,
-		"CHABI_ADMIN_KEY": randomHex(t, 24),
-		"CHABI_MFA_KEY":   randomHex(t, 24),
+		"CHABI_DB_DRIVER":  "postgres",
+		"CHABI_DB_DSN":     dsn + sep + "search_path=" + schema,
+		"CHABI_KEYS_DIR":   t.TempDir(),
+		"CHABI_ISSUER":     sharedIssuer,
+		"CHABI_ADMIN_KEY":  randomHex(t, 24),
+		"CHABI_MFA_KEY":    randomHex(t, 24),
+		"CHABI_OPAQUE_KEY": opaqueKey(t),
 	}
 }
 
@@ -104,6 +106,7 @@ func TestInstancesShareStateMySQL(t *testing.T) {
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // mysqlEnv returns the settings of servers that share a new database.
@@ -137,12 +140,13 @@ func mysqlEnv(t *testing.T) map[string]string {
 
 	cfg.DBName = name
 	return map[string]string{
-		"CHABI_DB_DRIVER": "mysql",
-		"CHABI_DB_DSN":    cfg.FormatDSN(),
-		"CHABI_KEYS_DIR":  t.TempDir(),
-		"CHABI_ISSUER":    sharedIssuer,
-		"CHABI_ADMIN_KEY": randomHex(t, 24),
-		"CHABI_MFA_KEY":   randomHex(t, 24),
+		"CHABI_DB_DRIVER":  "mysql",
+		"CHABI_DB_DSN":     cfg.FormatDSN(),
+		"CHABI_KEYS_DIR":   t.TempDir(),
+		"CHABI_ISSUER":     sharedIssuer,
+		"CHABI_ADMIN_KEY":  randomHex(t, 24),
+		"CHABI_MFA_KEY":    randomHex(t, 24),
+		"CHABI_OPAQUE_KEY": opaqueKey(t),
 	}
 }
 
@@ -155,6 +159,7 @@ func TestInstancesShareStateMongoDB(t *testing.T) {
 	b := startProcess(t, env) // B checks that the indexes exist
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
 // mongoEnv returns the settings of servers that share a new database.
@@ -181,12 +186,13 @@ func mongoEnv(t *testing.T) map[string]string {
 		_ = client.Disconnect(ctx)
 	})
 	return map[string]string{
-		"CHABI_DB_DRIVER": "mongodb",
-		"CHABI_DB_DSN":    base[:slash+1] + name + "?" + query,
-		"CHABI_KEYS_DIR":  t.TempDir(),
-		"CHABI_ISSUER":    sharedIssuer,
-		"CHABI_ADMIN_KEY": randomHex(t, 24),
-		"CHABI_MFA_KEY":   randomHex(t, 24),
+		"CHABI_DB_DRIVER":  "mongodb",
+		"CHABI_DB_DSN":     base[:slash+1] + name + "?" + query,
+		"CHABI_KEYS_DIR":   t.TempDir(),
+		"CHABI_ISSUER":     sharedIssuer,
+		"CHABI_ADMIN_KEY":  randomHex(t, 24),
+		"CHABI_MFA_KEY":    randomHex(t, 24),
+		"CHABI_OPAQUE_KEY": opaqueKey(t),
 	}
 }
 

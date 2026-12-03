@@ -16,6 +16,8 @@ services:
       CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
       CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
       CHABI_MFA_KEY: ${CHABI_MFA_KEY:-}
+      # Experimental OPAQUE sign-in, off while empty; see docs/configuration.md.
+      CHABI_OPAQUE_KEY: ${CHABI_OPAQUE_KEY:-}
     volumes:
       - chabi-data:/data
     restart: unless-stopped

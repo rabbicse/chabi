@@ -16,7 +16,7 @@ All Go code is under `src/`. Run make there, or `make -C src <target>` from the 
 ```sh
 make check              # gofmt check, vet, zero-dependency check, every module's tests with -race (no Docker needed)
 make build && make run  # binary in src/bin/chabi; `run` serves :8080 with SQLite in src/data
-make test-unit          # core packages + Gin adapter
+make test-unit          # core packages + OPAQUE module + Gin adapter
 make test-functional    # REST (internal/httpapi), GraphQL and gRPC modules
 make test-e2e           # src/tests: real server processes, smoke library and command
 make test-integration   # needs PostgreSQL, PgBouncer, MySQL, MongoDB (replica set) and Redis; see below
@@ -26,7 +26,7 @@ make fuzz | vuln | cover
 ```
 
 **`src/` holds several Go modules** (`MODULES` in the Makefile: `.`, `cache/redis`,
-`store/mongodb`, `transport/graphql`, `transport/grpc`, `cmd/chabi`, `adapters/gin`,
+`store/mongodb`, `opaque`, `transport/graphql`, `transport/grpc`, `cmd/chabi`, `adapters/gin`,
 `tests`). `go test ./...` from `src/` covers only the core module, so `cd` into a module to
 test it:
 
@@ -48,8 +48,8 @@ server settings, so never point them at a server that anything else uses.
 
 - **The core module (`github.com/rabbicse/chabi/src`) has zero third-party dependencies**;
   `make check-deps` fails otherwise. Anything that needs a dependency (SQL drivers,
-  MongoDB, Redis, GraphQL, gRPC, Gin) lives in its own module that the core never imports.
-  Nested modules build against the checkout through `replace` directives.
+  MongoDB, Redis, GraphQL, gRPC, Gin, OPAQUE) lives in its own module that the core
+  never imports. Nested modules build against the checkout through `replace` directives.
 - **Layers:** `internal/domain` (entities, `*domain.Error` with stable codes) →
   `internal/service` (all use cases and policy; time comes from an injected clock, never
   `time.Now()`) → `internal/store.Store` (one persistence interface). Transports
@@ -59,9 +59,9 @@ server settings, so never point them at a server that anything else uses.
 - **Wiring:** `internal/server.Extension` is how anything with dependencies plugs in (an
   HTTP handler, its own listener, a `Database` for a `CHABI_DB_DRIVER` name, or a shared
   cache). `src/cmd/chabi` (its own module) registers the SQL drivers and passes MongoDB,
-  Redis, GraphQL and gRPC in as extensions. Configuration is all `CHABI_*` environment variables
-  (`internal/config`); `CHABI_DB_DRIVER` is `memory`, `sqlite` (default), `postgres`,
-  `mysql` or `mongodb`.
+  Redis, GraphQL, gRPC and OPAQUE in as extensions. Configuration is all `CHABI_*`
+  environment variables (`internal/config`); `CHABI_DB_DRIVER` is `memory`, `sqlite`
+  (default), `postgres`, `mysql` or `mongodb`.
 - **Storage contract:** `internal/store/storetest.Run` is one conformance suite that every
   backend must pass: memory (`internal/store/memory`), SQLite/PostgreSQL/PgBouncer
   (`cmd/chabi/store_test.go`), MySQL (`cmd/chabi/mysql_test.go`), MongoDB
@@ -87,14 +87,17 @@ server settings, so never point them at a server that anything else uses.
 
 ## Rules for changes
 
-- Every REST operation exists in all three transports. API changes update
+- Every REST operation exists in all three transports (the OPAQUE routes are, for now, the
+  one exception). API changes update
   `src/api/openapi.yaml` (a test checks served routes against it),
   `transport/graphql/schema.graphql` and `transport/grpc/proto/`. Within `/api/v1`,
   changes are additive.
 - A security rule comes with a test that fails when the rule is removed; break it once to
   check.
 - Do not claim protocols, compliance or features that are not implemented and tested, in
-  code comments or docs. The README's password "goal" (OPAQUE) is not built.
+  code comments or docs. OPAQUE sign-in is experimental (off by default, not independently
+  reviewed) and REST only; the protocol lives in `src/opaque`, which the core reaches only
+  through `internal/pake`.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
 - **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
   `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be

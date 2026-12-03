@@ -100,12 +100,14 @@ jobs:
             src/cmd/chabi/go.sum
             src/cache/redis/go.sum
             src/store/mongodb/go.sum
+            src/opaque/go.sum
             src/tests/go.sum
       - name: Vet
         run: |
           (cd src/cmd/chabi && go vet ./...)
           (cd src/cache/redis && go vet ./...)
           (cd src/store/mongodb && go vet ./...)
+          (cd src/opaque && go vet ./...)
       - name: Start PgBouncer (transaction pooling, no prepared-statement support)
         run: |
           docker run -d --name pgbouncer --network host \
@@ -144,6 +146,7 @@ jobs:
           (cd src/cmd/chabi && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee "$log"
           (cd src/cache/redis && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/store/mongodb && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
+          (cd src/opaque && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
           .github/scripts/require-passed.sh "$log" \
             TestPostgresConformance TestPgBouncerConformance \
@@ -162,7 +165,9 @@ jobs:
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
-            TestMongoOldRecords TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
+            TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
+            TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
+            TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \

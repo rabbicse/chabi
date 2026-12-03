@@ -218,3 +218,35 @@ type LegacyCredential struct {
 	Verifier  []byte
 	CreatedAt time.Time
 }
+
+// OPAQUEHashPrefix starts the User.PasswordHash of a user whose password is
+// held as an OPAQUE record. No password hash from the password hasher has it.
+const OPAQUEHashPrefix = "opaque$"
+
+// OPAQUERecord is the server's registration record for one user's password.
+// It cannot be used to learn the password without guessing it. A user has at
+// most one; setting a new one replaces the old.
+type OPAQUERecord struct {
+	ID, TenantID, UserID string
+	Suite                int
+	Record               []byte
+	CreatedAt            time.Time
+}
+
+// PasswordHash is the value stored in User.PasswordHash while this record is
+// the user's password.
+func (r *OPAQUERecord) PasswordHash() string { return OPAQUEHashPrefix + r.ID }
+
+// OPAQUELogin is one OPAQUE sign-in in progress, between its two steps. It can
+// be used once. A fake sign-in, for an email with no OPAQUE record, has an
+// empty RecordID, and an empty UserID too if the email has no account.
+type OPAQUELogin struct {
+	ID            string // security.HashToken of the login_id the client holds
+	TenantID      string
+	UserID        string // "" if the email has no account
+	ApplicationID string
+	RecordID      string // "" for a fake sign-in
+	State         string // sealed expected client MAC
+	ExpiresAt     time.Time
+	UsedAt        *time.Time
+}

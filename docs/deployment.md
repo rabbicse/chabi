@@ -407,6 +407,7 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 | Redis password (in `CHABI_REDIS_URL`) and `CHABI_REDIS_SECRET` | Same. |
 | `CHABI_SMTP_PASSWORD` | Same. |
 | `CHABI_MFA_KEY` | Same, **and backed up apart from the database**. See [the MFA key](#the-mfa-key). |
+| `CHABI_OPAQUE_KEY`, if you use OPAQUE sign-in | Same, **and backed up apart from the database**. Every instance needs the same value, and it cannot be changed or lost while anyone uses OPAQUE sign-in. |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
 

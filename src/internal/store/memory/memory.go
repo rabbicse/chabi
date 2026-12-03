@@ -14,42 +14,46 @@ import (
 )
 
 type Store struct {
-	mu          sync.Mutex
-	tenants     map[string]*domain.Tenant
-	apps        map[string]*domain.Application
-	users       map[string]*domain.User
-	permissions map[string]*domain.Permission
-	roles       map[string]*domain.Role
-	userRoles   map[string]map[string]bool // userID -> roleID
-	sessions    map[string]*domain.Session
-	refresh     map[string]*domain.RefreshToken      // by hash
-	verify      map[string]*domain.VerificationToken // by hash
-	codes       map[string]*domain.AuthorizationCode // by hash
-	legacy      map[string]*domain.LegacyCredential  // by user ID
-	mfa         map[string]*domain.MFA               // by user ID
-	sso         map[string]*domain.SSOSession        // by ID
-	ssoByHash   map[string]*domain.SSOSession        // by token hash
-	audit       []*domain.AuditEvent
+	mu           sync.Mutex
+	tenants      map[string]*domain.Tenant
+	apps         map[string]*domain.Application
+	users        map[string]*domain.User
+	permissions  map[string]*domain.Permission
+	roles        map[string]*domain.Role
+	userRoles    map[string]map[string]bool // userID -> roleID
+	sessions     map[string]*domain.Session
+	refresh      map[string]*domain.RefreshToken      // by hash
+	verify       map[string]*domain.VerificationToken // by hash
+	codes        map[string]*domain.AuthorizationCode // by hash
+	legacy       map[string]*domain.LegacyCredential  // by user ID
+	mfa          map[string]*domain.MFA               // by user ID
+	sso          map[string]*domain.SSOSession        // by ID
+	ssoByHash    map[string]*domain.SSOSession        // by token hash
+	opaque       map[string]*domain.OPAQUERecord      // by tenant ID and user ID
+	opaqueLogins map[string]*domain.OPAQUELogin       // by ID
+	audit        []*domain.AuditEvent
 }
 
 var _ store.Store = (*Store)(nil)
 
 func New() *Store {
 	return &Store{
-		tenants:     map[string]*domain.Tenant{},
-		apps:        map[string]*domain.Application{},
-		users:       map[string]*domain.User{},
-		permissions: map[string]*domain.Permission{},
-		roles:       map[string]*domain.Role{},
-		userRoles:   map[string]map[string]bool{},
-		sessions:    map[string]*domain.Session{},
-		refresh:     map[string]*domain.RefreshToken{},
-		verify:      map[string]*domain.VerificationToken{},
-		codes:       map[string]*domain.AuthorizationCode{},
-		legacy:      map[string]*domain.LegacyCredential{},
-		mfa:         map[string]*domain.MFA{},
-		sso:         map[string]*domain.SSOSession{},
-		ssoByHash:   map[string]*domain.SSOSession{},
+		tenants:      map[string]*domain.Tenant{},
+		apps:         map[string]*domain.Application{},
+		users:        map[string]*domain.User{},
+		permissions:  map[string]*domain.Permission{},
+		roles:        map[string]*domain.Role{},
+		userRoles:    map[string]map[string]bool{},
+		sessions:     map[string]*domain.Session{},
+		refresh:      map[string]*domain.RefreshToken{},
+		verify:       map[string]*domain.VerificationToken{},
+		codes:        map[string]*domain.AuthorizationCode{},
+		legacy:       map[string]*domain.LegacyCredential{},
+		mfa:          map[string]*domain.MFA{},
+		sso:          map[string]*domain.SSOSession{},
+		ssoByHash:    map[string]*domain.SSOSession{},
+		opaque:       map[string]*domain.OPAQUERecord{},
+		opaqueLogins: map[string]*domain.OPAQUELogin{},
 	}
 }
 
@@ -309,6 +313,10 @@ func (s *Store) CreateUser(_ context.Context, u *domain.User) error {
 	if _, ok := s.tenants[u.TenantID]; !ok {
 		return domain.ErrNotFound
 	}
+	// A user ID is unique across tenants, as a primary key is.
+	if _, ok := s.users[u.ID]; ok {
+		return domain.ErrConflict
+	}
 	for _, x := range s.users {
 		if x.TenantID == u.TenantID && x.Email == u.Email {
 			return domain.ErrConflict
@@ -390,6 +398,7 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.userRoles, id)
 	delete(s.legacy, id)
 	delete(s.mfa, id)
+	delete(s.opaque, opaqueKey(tenantID, id))
 	for sid, sess := range s.sessions {
 		if sess.UserID == id {
 			s.deleteSessionLocked(sid)
@@ -806,6 +815,17 @@ func (s *Store) ConsumeVerificationToken(_ context.Context, hash, purpose string
 	return &c, nil
 }
 
+func (s *Store) GetVerificationToken(_ context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.verify[hash]
+	if !ok || t.Purpose != purpose || t.UsedAt != nil || !at.Before(t.ExpiresAt) {
+		return nil, domain.ErrNotFound
+	}
+	c := *t
+	return &c, nil
+}
+
 func (s *Store) CreateAuthorizationCode(_ context.Context, c *domain.AuthorizationCode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -977,5 +997,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 		}
 	}
 	n += s.deleteExpiredSSOLocked(before)
+	n += s.deleteExpiredOPAQUELoginsLocked(before)
 	return n, nil
 }

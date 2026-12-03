@@ -76,34 +76,40 @@ func wantErr(t *testing.T, err, want error) {
 // Run executes the suite. newStore must return an empty store each call.
 func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	tests := map[string]func(*testing.T, fixture){
-		"Tenants":              testTenants,
-		"Applications":         testApplications,
-		"Users":                testUsers,
-		"LoginCounters":        testLoginCounters,
-		"RolesAndPermissions":  testRoles,
-		"Sessions":             testSessions,
-		"RefreshTokens":        testRefreshTokens,
-		"RefreshTokenRace":     testRefreshRace,
-		"VerificationTokens":   testVerificationTokens,
-		"AuthorizationCodes":   testAuthorizationCodes,
-		"LegacyCredentials":    testLegacyCredentials,
-		"Audit":                testAudit,
-		"TenantIsolation":      testIsolation,
-		"CascadeAndExpiry":     testCascade,
-		"HostileInputIsStored": testHostileInput,
-		"NoOpUpdates":          testNoOpUpdates,
-		"ExactTextMatching":    testExactText,
-		"RecreatedNames":       testRecreatedNames,
-		"MFA":                  testMFA,
-		"MFARace":              testMFARace,
-		"SSOSettings":          testSSOSettings,
-		"SSOSessionLinks":      testSSOSessionLinks,
-		"SSOSessions":          testSSOSessions,
-		"SSORenewRace":         testSSORenewRace,
-		"SSOEnd":               testSSOEnd,
-		"SSOEndRace":           testSSOEndRace,
-		"SSODeletes":           testSSODeletes,
-		"SSOCleanup":           testSSOCleanup,
+		"Tenants":               testTenants,
+		"Applications":          testApplications,
+		"Users":                 testUsers,
+		"UserIDsAreUnique":      testUserIDsAreUnique,
+		"LoginCounters":         testLoginCounters,
+		"RolesAndPermissions":   testRoles,
+		"Sessions":              testSessions,
+		"RefreshTokens":         testRefreshTokens,
+		"RefreshTokenRace":      testRefreshRace,
+		"VerificationTokens":    testVerificationTokens,
+		"VerificationTokenRead": testVerificationTokenRead,
+		"AuthorizationCodes":    testAuthorizationCodes,
+		"LegacyCredentials":     testLegacyCredentials,
+		"Audit":                 testAudit,
+		"TenantIsolation":       testIsolation,
+		"CascadeAndExpiry":      testCascade,
+		"HostileInputIsStored":  testHostileInput,
+		"NoOpUpdates":           testNoOpUpdates,
+		"ExactTextMatching":     testExactText,
+		"RecreatedNames":        testRecreatedNames,
+		"MFA":                   testMFA,
+		"MFARace":               testMFARace,
+		"SSOSettings":           testSSOSettings,
+		"SSOSessionLinks":       testSSOSessionLinks,
+		"SSOSessions":           testSSOSessions,
+		"SSORenewRace":          testSSORenewRace,
+		"SSOEnd":                testSSOEnd,
+		"SSOEndRace":            testSSOEndRace,
+		"SSODeletes":            testSSODeletes,
+		"SSOCleanup":            testSSOCleanup,
+		"OPAQUERecords":         testOPAQUERecords,
+		"OPAQUELogins":          testOPAQUELogins,
+		"OPAQUEConsumeRace":     testOPAQUEConsumeRace,
+		"OPAQUEDeletes":         testOPAQUEDeletes,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -171,6 +177,34 @@ func testApplications(t *testing.T, f fixture) {
 	missing := *a
 	missing.ID, missing.ClientID, missing.TenantID = security.NewID(), "z", "no-such-tenant"
 	wantErr(t, f.st.CreateApplication(ctx, &missing), domain.ErrNotFound)
+}
+
+// A user ID is never given to a second user, in the same tenant or another,
+// and trying changes nothing about the user who has it.
+func testUserIDsAreUnique(t *testing.T, f fixture) {
+	tn, other := f.tenant("acme"), f.tenant("globex")
+	u := f.user(tn.ID, "ada@example.com")
+	for name, dup := range map[string]domain.User{
+		"same tenant":    {ID: u.ID, TenantID: tn.ID, Email: "eve@example.com", Name: "Eve", PasswordHash: "h2"},
+		"another tenant": {ID: u.ID, TenantID: other.ID, Email: "eve@example.com", Name: "Eve", PasswordHash: "h2"},
+	} {
+		dup.Status, dup.EmailVerified, dup.CreatedAt, dup.UpdatedAt = domain.StatusDisabled, true, ts(time.Hour), ts(time.Hour)
+		if err := f.st.CreateUser(ctx, &dup); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("%s: got %v, want ErrConflict", name, err)
+		}
+		got, err := f.st.GetUser(ctx, tn.ID, u.ID)
+		must(t, err)
+		if got.Email != u.Email || got.Name != u.Name || got.PasswordHash != u.PasswordHash || got.Status != u.Status ||
+			got.EmailVerified != u.EmailVerified || !got.CreatedAt.Equal(u.CreatedAt) {
+			t.Fatalf("%s: the existing user changed: %+v", name, got)
+		}
+		if _, err := f.st.GetUser(ctx, other.ID, u.ID); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("%s: the ID now names a user in another tenant", name)
+		}
+		if _, err := f.st.GetUserByEmail(ctx, dup.TenantID, "eve@example.com"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("%s: the refused user was stored", name)
+		}
+	}
 }
 
 func testUsers(t *testing.T, f fixture) {
@@ -435,6 +469,60 @@ func testVerificationTokens(t *testing.T, f fixture) {
 	mk("unused", ts(time.Hour))
 	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
 	_, err = f.st.ConsumeVerificationToken(ctx, "unused", domain.PurposePasswordReset, ts(2*time.Minute))
+	wantErr(t, err, domain.ErrNotFound)
+}
+
+// GetVerificationToken reads an unused, unexpired token without using it up.
+func testVerificationTokenRead(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u := f.user(tn.ID, "ada@example.com")
+	mk := func(hash string, exp time.Time) {
+		must(t, f.st.CreateVerificationToken(ctx, &domain.VerificationToken{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID,
+			Purpose: domain.PurposePasswordReset, TokenHash: hash, CreatedAt: ts(0), ExpiresAt: exp}))
+	}
+	mk("v1", ts(time.Hour))
+	mk("expired", ts(time.Minute))
+
+	for name, try := range map[string]func() error{
+		"wrong purpose": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposeEmailVerification, ts(2*time.Minute))
+			return err
+		},
+		"unknown": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "missing", domain.PurposePasswordReset, ts(2*time.Minute))
+			return err
+		},
+		"expired": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "expired", domain.PurposePasswordReset, ts(2*time.Minute))
+			return err
+		},
+		"at its expiry": func() error {
+			_, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(time.Hour))
+			return err
+		},
+	} {
+		if err := try(); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: got %v, want not found", name, err)
+		}
+	}
+	// Reading twice leaves the token as it was: it can still be used.
+	for range 2 {
+		got, err := f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(2*time.Minute))
+		must(t, err)
+		if got.UserID != u.ID || got.TenantID != tn.ID || got.Purpose != domain.PurposePasswordReset || got.TokenHash != "v1" ||
+			got.UsedAt != nil || !got.ExpiresAt.Equal(ts(time.Hour)) {
+			t.Fatalf("unexpected token %+v", got)
+		}
+	}
+	_, err := f.st.ConsumeVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(3*time.Minute))
+	must(t, err)
+	_, err = f.st.GetVerificationToken(ctx, "v1", domain.PurposePasswordReset, ts(4*time.Minute))
+	wantErr(t, err, domain.ErrNotFound) // used
+
+	// Deleting a user deletes their tokens.
+	mk("unused", ts(time.Hour))
+	must(t, f.st.DeleteUser(ctx, tn.ID, u.ID))
+	_, err = f.st.GetVerificationToken(ctx, "unused", domain.PurposePasswordReset, ts(2*time.Minute))
 	wantErr(t, err, domain.ErrNotFound)
 }
 

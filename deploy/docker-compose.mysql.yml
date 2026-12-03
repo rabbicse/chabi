@@ -15,6 +15,8 @@ services:
       CHABI_ACCESS_TOKEN_ALG: ${CHABI_ACCESS_TOKEN_ALG:-RS512}
       CHABI_ID_TOKEN_ALG: ${CHABI_ID_TOKEN_ALG:-RS256}
       CHABI_MFA_KEY: ${CHABI_MFA_KEY:-}
+      # Experimental OPAQUE sign-in, off while empty; see docs/configuration.md.
+      CHABI_OPAQUE_KEY: ${CHABI_OPAQUE_KEY:-}
       CHABI_DB_DRIVER: mysql
       CHABI_DB_DSN: chabi:${MYSQL_PASSWORD:-chabi-dev-password}@tcp(mysql:3306)/chabi
       CHABI_LOG_FORMAT: ${CHABI_LOG_FORMAT:-json}

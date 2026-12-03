@@ -97,7 +97,7 @@ comment. When adding an action, pin it the same way.
 Chabi follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions
 may contain breaking changes, and the changelog calls them out.
 
-The repository holds eight Go modules under `src/`; releases tag the seven published ones. Go
+The repository holds nine Go modules under `src/`; releases tag the eight published ones. Go
 finds a module in a subdirectory by a tag carrying that directory as a prefix, so each release tags every
 published module, plus a plain `vX.Y.Z` tag for the release itself:
 
@@ -108,11 +108,12 @@ published module, plus a plain `vX.Y.Z` tag for the release itself:
 | Server binary | `src/cmd/chabi/v0.3.0` |
 | Redis | `src/cache/redis/v0.3.0` |
 | MongoDB store | `src/store/mongodb/v0.3.0` |
+| OPAQUE sign-in (experimental) | `src/opaque/v0.3.0` |
 | Gin adapter | `src/adapters/gin/v0.3.0` |
 | GraphQL transport | `src/transport/graphql/v0.3.0` |
 | gRPC transport | `src/transport/grpc/v0.3.0` |
 
-The eighth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
+The ninth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
 published or tagged, so it has no tag in the table and no `go get` path. Releases up to
 0.2.0 used the old layout, with the core module at the root and tags without the `src/`
 prefix.

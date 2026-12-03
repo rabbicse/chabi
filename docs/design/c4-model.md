@@ -129,7 +129,7 @@ flowchart TB
         sec["Security<br/>[internal/security]<br/>Passwords, random tokens,<br/>signing keys, MFA codes"]:::part
         jwt["JWT<br/>[jwt, public package]<br/>Sign and verify, JWKS"]:::part
         mail["Mailer<br/>[internal/mailer]<br/>SMTP, or the log"]:::part
-        store["Store interface<br/>[internal/store]<br/>56 methods"]:::part
+        store["Store interface<br/>[internal/store]<br/>72 methods"]:::part
         sql["SQL store<br/>[store/sqlstore]<br/>PostgreSQL, MySQL, SQLite<br/>and migrations"]:::part
         mongo["MongoDB store<br/>[store/mongodb]<br/>Own Go module"]:::part
         mem["Memory store<br/>[store/memory]<br/>Development and tests"]:::part
@@ -197,11 +197,15 @@ flowchart TB
     cmd --> grpc["transport/grpc"]:::ext
     cmd --> redis["cache/redis"]:::ext
     cmd --> mongodb["store/mongodb"]:::ext
+    cmd --> opaque["opaque"]:::ext
     gql --> server
     grpc --> server
     redis --> server
     mongodb --> server
     mongodb --> store
+    opaque --> server
+    opaque --> pake["internal/pake"]:::part
+    service --> pake
     redis --> cache["internal/cache"]:::part
     server --> cached["store/cached"]:::part
     cached --> cache
@@ -229,8 +233,9 @@ flowchart TB
 
 Blue boxes are in the core module, which uses only the Go standard
 library. Grey boxes are in separate modules that may use third-party packages. The core
-never imports them: `cmd/chabi` passes GraphQL, gRPC, MongoDB and Redis to the server as
-`server.Extension` values.
+never imports them: `cmd/chabi` passes GraphQL, gRPC, MongoDB, Redis and the
+experimental OPAQUE module to the server as `server.Extension` values. The service reaches
+OPAQUE only through the `internal/pake` interface.
 
 ## Level 4: code
 

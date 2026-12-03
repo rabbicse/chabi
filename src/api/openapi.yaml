@@ -17,9 +17,9 @@ info:
     | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
-    **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password` and
-    `/api/v1/users/me/mfa/*` are limited per client IP and answer `429 rate_limited` with a
-    `Retry-After` header.
+    **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
+    `/api/v1/users/me/mfa/*` and `/api/v1/users/me/opaque/*` are limited per client IP and
+    answer `429 rate_limited` with a `Retry-After` header.
   license:
     name: GPL-3.0
     url: https://www.gnu.org/licenses/gpl-3.0.html
@@ -31,6 +31,13 @@ tags:
     description: Sign-up, sign-in and token lifecycle. Called with application credentials.
   - name: OAuth 2.0
     description: Authorization code flow with PKCE, refresh and client credentials, in the RFCs' wire formats.
+  - name: OPAQUE
+    description: |
+      Experimental, REST only for now, and off unless `CHABI_OPAQUE_KEY` is set: sign-up,
+      sign-in, switching and reset with OPAQUE (RFC 9807), in which the password never
+      leaves the client. Clients must use the suite Chabi uses (ristretto255, SHA-512,
+      an empty context, Argon2id with a 16-byte zero salt, 64-byte output, t=3, m=65536 KiB,
+      p=4). While off, every route answers `404 not_found`.
   - name: Account recovery
     description: Email verification and password reset.
   - name: Self-service
@@ -488,6 +495,248 @@ paths:
         "204": { description: Password changed }
         "400": { $ref: "#/components/responses/BadRequest" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/login/start:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueLoginStart
+      summary: Start signing in with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set**; while it is off
+        this route answers `404 not_found`. The first of two requests of an OPAQUE
+        (RFC 9807) sign-in, in which the password never leaves the client.
+
+        Send the client's `ke1`; the answer holds `ke2` and a `login_id` that names this
+        sign-in for `POST /api/v1/auth/opaque/login/finish` within `expires_in` seconds.
+        An email without an account, or without an OPAQUE record, gets an answer that looks
+        the same and can never finish.
+
+        `ke2` lets the client test one password, so every start counts towards the account
+        lock, as a wrong password does at `POST /api/v1/auth/login`, and a locked account
+        answers `423 account_locked` here. A right proof at the finish clears the count.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [email, ke1]
+                  properties:
+                    email: { type: string, format: email }
+                    ke1: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200":
+          description: The server's answer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [login_id, ke2, expires_in]
+                    properties:
+                      login_id: { type: string, description: Names this sign-in at the finish. Works once. }
+                      ke2: { $ref: "#/components/schemas/OPAQUEBytes" }
+                      expires_in: { type: integer, example: 120, description: Seconds left to finish. }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/login/finish:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueLoginFinish
+      summary: Finish signing in with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Send the `login_id` from the start, with the same application's
+        credentials, and the client's `ke3`. The answer is that of `POST /api/v1/auth/login`:
+        tokens, or `401 mfa_required` with an `mfa_token` for
+        `POST /api/v1/auth/login/mfa`.
+
+        A wrong `ke3`, or one that is not a valid OPAQUE message, and a `login_id` that is
+        unknown, used, expired or another application's, all answer
+        `401 invalid_credentials`. A `login_id` works once, whether or not the proof was
+        right. A `ke3` that is not base64url answers `400 invalid_input` and does not use
+        up the `login_id`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [login_id, ke3]
+                  properties:
+                    login_id: { type: string }
+                    ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/Tokens"
+                      - type: object
+                        properties:
+                          user: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/register/start:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueRegisterStart
+      summary: Start signing up with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). The first of two requests that create a user whose password never
+        reaches the server. The email and name are checked as at
+        `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
+        The password never reaches the server, so the application applies its own
+        password rules.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [email, registration_request]
+                  properties:
+                    email: { type: string, format: email, example: ada@example.com }
+                    name: { type: string, maxLength: 200, example: Ada Lovelace }
+                    registration_request: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200": { $ref: "#/components/responses/OPAQUERegistration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/register/finish:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueRegisterFinish
+      summary: Finish signing up with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Send the `registration_id` from the start, with the same application's
+        credentials, and the client's `record`. The answer is that of
+        `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
+        invalid, expired or already used answers `400 invalid_input`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - $ref: "#/components/schemas/OPAQUERecordUpload"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/reset/start:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueResetStart
+      summary: Start a password reset with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Uses a reset token from `POST /api/v1/auth/password/forgot`, which is
+        read here, to answer for its user, but not used up: the `registration_id` can be
+        finished only with this token, at `POST /api/v1/auth/opaque/reset/finish`. A token
+        that is unknown, used, expired or of another tenant than the application's answers
+        `400 invalid_verification_token`.
+
+        The answer lets the client test one password of the token's user, as `ke2` at
+        `POST /api/v1/auth/opaque/login/start` does, so every start counts towards the
+        account lock, and a locked account answers `423 account_locked` (with
+        `Retry-After`) here and nothing is started. A finished reset clears the count. A
+        reset with a plain password (`POST /api/v1/auth/password/reset`) is not affected.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [token, registration_request]
+                  properties:
+                    token: { type: string, example: chp_... }
+                    registration_request: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200": { $ref: "#/components/responses/OPAQUERegistration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/reset/finish:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueResetFinish
+      summary: Finish a password reset with OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
+        record in place of a new password: uses the token up, stores the record, revokes
+        every session of the user, clears any lockout and marks the email verified.
+
+        A `registration_id` or `record` that is not valid, or a token other than the one the
+        reset started with, answers `400 invalid_input` and leaves the token unused. A
+        token that is unknown, used or expired answers `400 invalid_verification_token`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - type: object
+                  required: [token]
+                  properties:
+                    token: { type: string, example: chp_... }
+                - $ref: "#/components/schemas/OPAQUERecordUpload"
+      responses:
+        "204": { description: Password reset }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/authorize:
     post:
       tags: [OAuth 2.0]
@@ -513,6 +762,13 @@ paths:
         answers `401 mfa_required`, as at `POST /api/v1/auth/login`. Send the
         authorization request again with `mfa_token` and `mfa_code` in place of `email`
         and `password`. A request that mixes them answers `400 invalid_request`.
+
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set:** a user with an OPAQUE record
+        sends `opaque_login_id` (the `login_id` of `POST /api/v1/auth/opaque/login/start`,
+        started with this `client_id`) and `ke3` in place of `email` and `password`, and MFA
+        follows as above. Sending only one of the two, or either with `email`, `password`,
+        `mfa_token` or `mfa_code`, answers `400 invalid_input`. While OPAQUE is off, a
+        request with either field answers `404 not_found`.
       security: []
       requestBody:
         required: true
@@ -520,7 +776,9 @@ paths:
           application/json:
             schema:
               type: object
-              description: Send either `email` and `password`, or `mfa_token` and `mfa_code`.
+              description: |
+                Send either `email` and `password`, `opaque_login_id` and `ke3`, or
+                `mfa_token` and `mfa_code`.
               required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
@@ -552,6 +810,8 @@ paths:
                 password: { type: string, format: password }
                 mfa_token: { type: string }
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
+                opaque_login_id: { type: string, description: Experimental; see above. }
+                ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
       responses:
         "200":
           description: Authorization code
@@ -566,13 +826,16 @@ paths:
           description: |
             `invalid_client`, `invalid_redirect_uri`, `invalid_request` (PKCE missing or
             malformed, a parameter that is too long or not allowed, or the two sign-in
-            steps mixed), `unsupported_response_type`, `login_required` or
-            `consent_required` (because of `prompt`), or a malformed body.
+            steps mixed), `invalid_input` (OPAQUE fields mixed with others, one sent
+            alone, or `ke3` not base64url), `unsupported_response_type`,
+            `login_required` or `consent_required` (because of `prompt`), or a
+            malformed body.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/token:
@@ -726,6 +989,66 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/opaque/start:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueSwitchStart
+      summary: Start switching to OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Registers a new OPAQUE record for the signed-in user, whether they had
+        a password or a record before. The calling session must have signed in within the
+        last 5 minutes, else `401 recent_sign_in_required`. This route is rate limited.
+
+        The answer lets the client test one password of the user, as `ke2` at
+        `POST /api/v1/auth/opaque/login/start` does, so every start counts towards the
+        account lock, and a locked account answers `423 account_locked` (with
+        `Retry-After`) here. A finished switch clears the count.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_request]
+              properties:
+                registration_request: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200": { $ref: "#/components/responses/OPAQUERegistration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/opaque/finish:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueSwitchFinish
+      summary: Finish switching to OPAQUE (experimental)
+      description: |
+        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        while off). Stores the record, which replaces the user's password or earlier
+        record, and revokes every other session of the user; the calling session stays
+        signed in, and must still have signed in within the last 5 minutes.
+
+        The `registration_id` must be the same user's, unexpired, and started while the
+        user's password was the one it is now: once this or any other password change has
+        finished, it answers `400 invalid_input`.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OPAQUERecordUpload" }
+      responses:
+        "204": { description: Switched }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/mfa:
     get:
@@ -1651,7 +1974,7 @@ components:
       description: |
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
-        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`.
+        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `recent_sign_in_required`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1699,6 +2022,29 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    OPAQUEOff:
+      description: |
+        OPAQUE is off (`CHABI_OPAQUE_KEY` is unset), whatever the request (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    OPAQUERegistration:
+      description: The server's answer to the registration request
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                type: object
+                required: [registration_id, registration_response, expires_in]
+                properties:
+                  registration_id:
+                    type: string
+                    description: Names this registration at the finish. Opaque to the client.
+                  registration_response: { $ref: "#/components/schemas/OPAQUEBytes" }
+                  expires_in: { type: integer, example: 300, description: Seconds left to finish. }
+              meta: { $ref: "#/components/schemas/Meta" }
     OAuthError:
       description: RFC 6749 error response.
       content:
@@ -1786,6 +2132,21 @@ components:
           required: [email]
           properties:
             email: { type: string, format: email }
+    OPAQUEBytes:
+      type: string
+      format: base64url
+      pattern: "^[A-Za-z0-9_-]*={0,2}$"
+      description: |
+        An OPAQUE (RFC 9807) message, as base64url (RFC 4648 section 5) **without
+        padding**. Requests may pad it, but padding, if present, must be correct; the
+        standard base64 alphabet (`+`, `/`), any other character and wrong padding
+        answer `400 invalid_input`. Answers are never padded.
+    OPAQUERecordUpload:
+      type: object
+      required: [registration_id, record]
+      properties:
+        registration_id: { type: string, description: From the start of the registration. }
+        record: { $ref: "#/components/schemas/OPAQUEBytes" }
     Tokens:
       type: object
       properties:
