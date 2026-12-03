@@ -175,9 +175,6 @@ func (s *Service) evictDevices(ctx context.Context, u *domain.User, devices []*d
 // carries no text that the person signing in chose, other than their IP
 // address.
 func (s *Service) notifyNewDevice(ctx context.Context, app *domain.Application, u *domain.User, d *domain.Device) {
-	if s.mail == nil {
-		return
-	}
 	body := "Your account was just signed in to from a device it had not used before.\n\n" +
 		"Device: " + d.Name + "\n" +
 		"IP address: " + d.LastIP + "\n" +
