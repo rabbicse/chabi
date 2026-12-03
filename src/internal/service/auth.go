@@ -319,6 +319,7 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		}
 		return nil, m, s.requireMFA(app, u, mfa)
 	}
+	m.mfaSkipped = mfa != nil
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
 		return nil, m, err
 	}

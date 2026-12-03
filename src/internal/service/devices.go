@@ -122,12 +122,27 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 // useDevice picks. If that device is removed or evicted before the session is
 // stored, the store refuses the session with ErrNotFound; open then runs once
 // more, on a new device.
+//
+// A sign-in that skipped the MFA step because that device was remembered is
+// not moved to a new device: the removal may be the user disowning a lost
+// device, and only the remembered device could skip the step. It asks for the
+// MFA step instead, as if the device had never been remembered.
 func (s *Service) onDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta, open func(Meta) error) (Meta, *DeviceGrant, error) {
 	m, device, err := s.useDevice(ctx, app, u, m)
 	if err != nil {
 		return m, nil, err
 	}
 	err = open(m)
+	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" && m.mfaSkipped {
+		rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+		if err != nil {
+			return m, nil, err
+		}
+		if rec != nil {
+			return m, nil, s.requireMFA(app, u, rec)
+		}
+		// MFA was turned off meanwhile, so the step is no longer needed.
+	}
 	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" {
 		m.DeviceToken, m.deviceID = "", ""
 		if m, device, err = s.useDevice(ctx, app, u, m); err != nil {

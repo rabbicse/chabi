@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -70,5 +71,73 @@ func TestSignInSurvivesItsDeviceBeingRemoved(t *testing.T) {
 	must(t, err)
 	if st.hit != 2 || az.Device == nil || az.Device.ID == tok.Device.ID || az.Device.Token == "" {
 		t.Fatalf("want the code's session on a new device, got %+v", az.Device)
+	}
+}
+
+// A remembered device removed between the trust check and the session being
+// stored (a lost phone, removed just then) must not carry a sign-in that
+// skipped MFA onto a new device: the sign-in asks for the MFA step instead.
+func TestSkippedMFADoesNotSurviveItsDeviceBeingRemoved(t *testing.T) {
+	st := &removingStore{Store: memory.New()}
+	w := newMFAWorldOn(t, st)
+	_, err := w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(7)}, meta)
+	must(t, err)
+
+	for _, flow := range []string{"login", "authorize"} {
+		t.Run(flow, func(t *testing.T) {
+			w.t = t
+			remembered := w.remember("")
+			if !w.skips(remembered.Device.Token) {
+				t.Fatal("the device was not remembered")
+			}
+			sessions, hit := w.sessions(), st.hit
+			st.arm = true
+
+			var mfaToken string
+			var app *domain.Application
+			var req service.AuthorizeRequest
+			if flow == "login" {
+				tok, u, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(remembered.Device.Token))
+				mfaToken = challengeFrom(t, tok == nil && u == nil, err)
+			} else {
+				app, _, err = w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("spa"), Type: ptr(domain.AppPublic),
+					RedirectURIs: &[]string{"https://app.example.com/cb"}, TrackDevices: ptr(true)}, meta)
+				must(t, err)
+				sum := sha256.Sum256([]byte(strings.Repeat("v", 43)))
+				req = service.AuthorizeRequest{ClientID: app.ClientID, RedirectURI: "https://app.example.com/cb",
+					CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256"}
+				az, err := w.Svc.AuthorizeWithPassword(ctx, req, w.user.Email, password, "", withDevice(remembered.Device.Token))
+				mfaToken = challengeFrom(t, az == nil, err)
+			}
+			if st.hit != hit+1 {
+				t.Fatal("the device was not removed in the window")
+			}
+			if w.sessions() != sessions {
+				t.Fatal("a session was opened without the MFA step")
+			}
+
+			// The MFA step finishes the sign-in, on a new device that is not trusted.
+			w.Clock.Advance(time.Minute)
+			var device *service.DeviceGrant
+			if flow == "login" {
+				tok, _, err := w.Svc.LoginMFA(ctx, w.app, mfaToken, w.code(), withDevice(remembered.Device.Token))
+				must(t, err)
+				device = tok.Device
+			} else {
+				az, err := w.Svc.AuthorizeWithMFA(ctx, req, mfaToken, w.code(), "", withDevice(remembered.Device.Token))
+				must(t, err)
+				device = az.Device
+			}
+			if device == nil || device.ID == remembered.Device.ID || device.Token == "" {
+				t.Fatalf("want a new device, got %+v", device)
+			}
+			if d := w.device(w.tenant.ID, w.user.ID, device.ID); d.TrustedUntil != nil {
+				t.Fatal("the new device was trusted without being remembered at an MFA step")
+			}
+			if w.skips(device.Token) {
+				t.Fatal("the new device skips MFA")
+			}
+			w.Clock.Advance(time.Minute)
+		})
 	}
 }

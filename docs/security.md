@@ -210,7 +210,10 @@ Protections:
   device at the same moment is refused or removed: each database stores the session and
   then checks that the device still exists (on MongoDB, with the same parent check as
   other records). A sign-in refused that way is retried once on a new device, so it
-  neither fails nor lands on the removed one.
+  neither fails nor lands on the removed one, unless it skipped the MFA step on that
+  device: then it answers `mfa_required` as if the device had never been remembered,
+  and only a completed MFA step finishes it. The retry can send a second new-device
+  email if the first new device was the one removed.
 
 Limits:
 

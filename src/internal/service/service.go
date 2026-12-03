@@ -79,6 +79,8 @@ type Meta struct {
 	mfaID string
 	// deviceID is the device the session is to be opened on.
 	deviceID string
+	// mfaSkipped means the sign-in skipped the MFA step on a remembered device.
+	mfaSkipped bool
 }
 
 type Service struct {
