@@ -194,11 +194,16 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // LoginSecondStep is the second step of Login: an mfa_token with either a
 // code (LoginMFA) or a security key's answer to a challenge from
 // BeginWebAuthnLogin. It refuses input that mixes them or carries a first
-// step's fields. While WebAuthn is off, input with any WebAuthn field is not
-// found, as if the fields did not exist.
+// step's fields. Input without WebAuthn or first-step fields goes to LoginMFA
+// unchanged, so a missing mfa_token stays invalid_mfa_token. While WebAuthn
+// is off, input with any WebAuthn field is not found, as if the fields did
+// not exist.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
 	if in.webAuthn() {
 		if err := s.checkWebAuthnInput(in); err != nil {
+			if errors.Is(err, errMixedWebAuthn) {
+				err = errMixedSecondStep
+			}
 			return nil, nil, err
 		}
 		u, m, err := s.completeWebAuthn(ctx, app, in.MFAToken, in.WebAuthnChallengeID, in.WebAuthnCredential, m)
@@ -207,8 +212,8 @@ func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, 
 		}
 		return s.signIn(ctx, app, u, m)
 	}
-	if in.MFAToken == "" || in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
-		return nil, nil, errMixedSteps
+	if in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
+		return nil, nil, errMixedSecondStep
 	}
 	return s.LoginMFA(ctx, app, in.MFAToken, in.MFACode, m)
 }
@@ -239,6 +244,10 @@ var (
 		"send either email and password, or mfa_token and mfa_code, but not both")
 	errMixedWebAuthn = domain.E(domain.KindInvalid, "invalid_request",
 		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
+	// errMixedSecondStep is LoginSecondStep's: its callers have no first-step
+	// fields to send.
+	errMixedSecondStep = domain.E(domain.KindInvalid, "invalid_request",
+		"send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential")
 )
 
 // checkWebAuthnInput refuses WebAuthn fields while WebAuthn is off, and input

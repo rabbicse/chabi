@@ -38,6 +38,16 @@ tags:
       leaves the client. Clients must use the suite Chabi uses (ristretto255, SHA-512,
       an empty context, Argon2id with a 16-byte zero salt, 64-byte output, t=3, m=65536 KiB,
       p=4). While off, every route answers `404 not_found`.
+  - name: Security keys
+    description: |
+      New, not independently reviewed, and off unless the server is built with the WebAuthn
+      verifier (the `chabi` command is): security keys and passkeys (WebAuthn) as a second
+      factor, in place of a code at the second step of sign-in. A user adds keys only after
+      turning on MFA with an authenticator app, and the keys stop working when MFA is turned
+      off or reset. An application uses keys only when both `webauthn_rp_id` and
+      `webauthn_origins` are set. Chabi trusts no attestation: any authenticator whose
+      response verifies is accepted. It is not FIDO certified. While off, every route and
+      every WebAuthn field answers `404 not_found`.
   - name: Account recovery
     description: Email verification and password reset.
   - name: Self-service
@@ -268,11 +278,21 @@ paths:
     post:
       tags: [Authentication]
       operationId: loginMFA
-      summary: Finish signing in with a code
+      summary: Finish signing in with a code or a security key
       description: |
         The second step for users who have turned on multi-factor authentication (MFA).
         Send the `mfa_token` from the `401 mfa_required` answer to
-        `POST /api/v1/auth/login`, using the same application's credentials.
+        `POST /api/v1/auth/login`, using the same application's credentials, with either
+        `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential` (a security key;
+        new, not independently reviewed, see `POST /api/v1/auth/login/mfa/webauthn`).
+        Sending a code with either WebAuthn field, or only one WebAuthn field, answers
+        `400 invalid_request`. A `null` `webauthn_credential` counts as absent. While
+        WebAuthn is off, a request with either field answers `404 not_found`.
+
+        A security key's answer that does not verify, for whatever reason (wrong key,
+        wrong origin, a used or expired challenge, a sign count that did not go up),
+        answers `401 invalid_webauthn_credential` and counts as a wrong code. The
+        challenge is used up either way.
 
         A wrong code answers `401 invalid_mfa_code`. The same `mfa_token` can be tried
         again until it expires, but each code works only once. An expired `mfa_token`,
@@ -292,10 +312,15 @@ paths:
               allOf:
                 - $ref: "#/components/schemas/ClientCredentials"
                 - type: object
-                  required: [mfa_token, mfa_code]
+                  description: Send `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential`.
+                  required: [mfa_token]
                   properties:
                     mfa_token: { type: string }
                     mfa_code: { $ref: "#/components/schemas/MFACode" }
+                    webauthn_challenge_id:
+                      type: string
+                      description: From `POST /api/v1/auth/login/mfa/webauthn`. Works once.
+                    webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
       responses:
         "200":
           description: Signed in
@@ -314,7 +339,65 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { $ref: "#/components/responses/MFAConflict" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "409": { $ref: "#/components/responses/WebAuthnConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/login/mfa/webauthn:
+    post:
+      tags: [Security keys]
+      operationId: beginWebAuthnLogin
+      summary: Start the second step of signing in with a security key (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while WebAuthn is off.** Send the
+        `mfa_token` from the `401 mfa_required` answer of `POST /api/v1/auth/login` or
+        `POST /api/v1/oauth/authorize`, with the credentials of the application that got it
+        (a public application sends only `client_id`, from an allowed origin).
+
+        Pass `public_key` to `navigator.credentials.get({ publicKey })` (binary fields are
+        base64url without padding; decode them, or use
+        `PublicKeyCredential.parseRequestOptionsFromJSON`). Then send `challenge_id` and the
+        credential's `toJSON()` form as `webauthn_challenge_id` and `webauthn_credential`,
+        with the same `mfa_token`, to `POST /api/v1/auth/login/mfa` or
+        `POST /api/v1/oauth/authorize` within `expires_in` seconds. Each challenge works once.
+
+        Starting uses nothing up and counts nothing, but a locked MFA answers
+        `423 account_locked`. An application without a relying party answers
+        `409 webauthn_not_configured`; a user without a key for this application's
+        `webauthn_rp_id` answers `409 webauthn_not_available` (use a code).
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [mfa_token]
+                  properties:
+                    mfa_token: { type: string }
+      responses:
+        "200":
+          description: A challenge for the user's keys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [challenge_id, public_key, expires_in]
+                    properties:
+                      challenge_id: { type: string, description: Names this challenge at the second step. Works once. }
+                      public_key: { $ref: "#/components/schemas/WebAuthnRequestOptions" }
+                      expires_in: { type: integer, example: 300, description: Seconds left to answer. }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "409": { $ref: "#/components/responses/WebAuthnConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/refresh:
@@ -769,6 +852,13 @@ paths:
         follows as above. Sending only one of the two, or either with `email`, `password`,
         `mfa_token` or `mfa_code`, answers `400 invalid_input`. While OPAQUE is off, a
         request with either field answers `404 not_found`.
+
+        **Security keys (new, not independently reviewed):** at the second step, send
+        `webauthn_challenge_id` and `webauthn_credential` in place of `mfa_code`, with the
+        `mfa_token` (see `POST /api/v1/auth/login/mfa/webauthn`). Sending only one of them,
+        or either with `mfa_code`, `email`, `password` or the OPAQUE fields, answers
+        `400 invalid_request`. The request and the origin are checked before the challenge
+        is used. While WebAuthn is off, a request with either field answers `404 not_found`.
       security: []
       requestBody:
         required: true
@@ -777,8 +867,9 @@ paths:
             schema:
               type: object
               description: |
-                Send either `email` and `password`, `opaque_login_id` and `ke3`, or
-                `mfa_token` and `mfa_code`.
+                Send either `email` and `password`, `opaque_login_id` and `ke3`,
+                `mfa_token` and `mfa_code`, or `mfa_token`, `webauthn_challenge_id` and
+                `webauthn_credential`.
               required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
@@ -812,6 +903,8 @@ paths:
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
                 opaque_login_id: { type: string, description: Experimental; see above. }
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
+                webauthn_challenge_id: { type: string, description: New; see above. }
+                webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
       responses:
         "200":
           description: Authorization code
@@ -825,8 +918,9 @@ paths:
         "400":
           description: |
             `invalid_client`, `invalid_redirect_uri`, `invalid_request` (PKCE missing or
-            malformed, a parameter that is too long or not allowed, or the two sign-in
-            steps mixed), `invalid_input` (OPAQUE fields mixed with others, one sent
+            malformed, a parameter that is too long or not allowed, the two sign-in
+            steps mixed, or WebAuthn fields mixed with others or one sent alone),
+            `invalid_input` (OPAQUE fields mixed with others, one sent
             alone, or `ke3` not base64url), `unsupported_response_type`,
             `login_required` or `consent_required` (because of `prompt`), or a
             malformed body.
@@ -835,7 +929,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "404":
+          description: |
+            OPAQUE fields while OPAQUE is off, or WebAuthn fields while WebAuthn is off
+            (`not_found`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/WebAuthnConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/token:
@@ -1054,7 +1155,7 @@ paths:
     get:
       tags: [Self-service]
       operationId: getMyMFA
-      summary: Whether MFA is on, and how many recovery codes are left
+      summary: Whether MFA is on, how many recovery codes are left, and how many security keys
       security: [{ userToken: [] }]
       responses:
         "200":
@@ -1195,6 +1296,153 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/MFAConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/webauthn:
+    get:
+      tags: [Security keys]
+      operationId: listMyWebAuthnCredentials
+      summary: List your security keys (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while WebAuthn is off.** The keys
+        of the user's current MFA, for every relying party. Without MFA the list is empty.
+      security: [{ userToken: [] }]
+      responses:
+        "200":
+          description: The keys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/WebAuthnKey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Security keys]
+      operationId: beginWebAuthnRegistration
+      summary: Start adding a security key (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while WebAuthn is off.** Needs MFA
+        to be on, the password (or, for a user with an OPAQUE record, a recent sign-in) and
+        a code, which is used up; a wrong code counts towards the MFA lock. The key is for
+        the relying party of the application that signed the user in
+        (`409 webauthn_not_configured` if it has none). At most ten keys
+        (`409 too_many_webauthn_credentials`).
+
+        Pass `public_key` to `navigator.credentials.create({ publicKey })` (binary fields are
+        base64url without padding; decode them, or use
+        `PublicKeyCredential.parseCreationOptionsFromJSON`), then send the credential's
+        `toJSON()` form to `POST /api/v1/users/me/mfa/webauthn/confirm` within `expires_in`
+        seconds.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfa_code]
+              properties:
+                password: { type: string, format: password, description: Not needed by a user with an OPAQUE record. }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "200":
+          description: Options for the browser
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [registration_id, public_key, expires_in]
+                    properties:
+                      registration_id: { type: string, description: Names this registration at the confirmation. Works once. }
+                      public_key: { $ref: "#/components/schemas/WebAuthnCreationOptions" }
+                      expires_in: { type: integer, example: 300, description: Seconds left to confirm. }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "409": { $ref: "#/components/responses/WebAuthnConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/webauthn/confirm:
+    post:
+      tags: [Security keys]
+      operationId: confirmWebAuthnRegistration
+      summary: Finish adding a security key (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while WebAuthn is off.** Send the
+        `registration_id`, a name for the key and the browser's credential. The
+        registration is used up whatever the outcome, unless the name is invalid
+        (`400 validation_failed`) or the credential is not a JSON object
+        (`400 invalid_webauthn_registration`), which are refused first. A credential that
+        does not verify, or a used, expired or unknown registration, answers
+        `400 invalid_webauthn_registration`: start again. A key already registered for
+        this relying party, by anyone, answers `409 webauthn_credential_exists`. The user
+        is emailed.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_id, name, credential]
+              properties:
+                registration_id: { type: string }
+                name: { type: string, minLength: 1, maxLength: 64, description: Shown to the user. Trimmed. }
+                credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+      responses:
+        "201":
+          description: The key was added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/WebAuthnKey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "409": { $ref: "#/components/responses/WebAuthnConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/mfa/webauthn/{id}/remove:
+    post:
+      tags: [Security keys]
+      operationId: removeWebAuthnCredential
+      summary: Remove a security key (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while WebAuthn is off, or if the
+        user has no such key.** Needs the password (or, for a user with an OPAQUE record, a
+        recent sign-in). The user is emailed.
+      security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, format: password, description: Not needed by a user with an OPAQUE record. }
+      responses:
+        "204": { description: The key was removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/WebAuthnOff" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/sessions:
@@ -1959,7 +2207,8 @@ components:
       description: |
         Malformed or invalid request. Codes: `invalid_json`, `validation_failed` (with
         per-field `details`), `unsupported_media_type`, `invalid_input`,
-        `invalid_verification_token`, `not_confidential`. Bodies over 1 MiB answer 413
+        `invalid_verification_token`, `not_confidential`, `invalid_request`,
+        `invalid_webauthn_registration`. Bodies over 1 MiB answer 413
         `payload_too_large`.
       content:
         application/json:
@@ -1974,7 +2223,8 @@ components:
       description: |
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
-        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `recent_sign_in_required`.
+        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`,
+        `recent_sign_in_required`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -2025,6 +2275,23 @@ components:
     OPAQUEOff:
       description: |
         OPAQUE is off (`CHABI_OPAQUE_KEY` is unset), whatever the request (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    WebAuthnOff:
+      description: |
+        WebAuthn is off (no verifier), whatever the request, or the resource does not
+        exist (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    WebAuthnConflict:
+      description: |
+        The request does not fit the user's MFA or the application's security-key setup.
+        Codes: those of `MFAConflict`, `webauthn_not_configured` (the application has no
+        relying party), `webauthn_not_available` (no key for this application's relying
+        party), `too_many_webauthn_credentials` (at most ten keys) and
+        `webauthn_credential_exists` (the key is already registered).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -2181,11 +2448,88 @@ components:
       example: "123456"
     MFAStatus:
       type: object
-      required: [enabled, recovery_codes_left]
+      required: [enabled, recovery_codes_left, webauthn_credentials]
       properties:
         enabled: { type: boolean }
         enabled_at: { type: string, format: date-time, description: Present when MFA is on. }
         recovery_codes_left: { type: integer }
+        webauthn_credentials:
+          type: integer
+          description: How many security keys the user has (new). Always 0 while WebAuthn is off.
+    WebAuthnCredential:
+      type: object
+      additionalProperties: true
+      description: |
+        The browser's `PublicKeyCredential` in its `toJSON()` form (binary fields base64url
+        without padding), as `navigator.credentials.create` or `.get` returned it. At most
+        64 KiB. Chabi verifies it; it is never logged.
+    WebAuthnDescriptor:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [public-key] }
+        id: { type: string, description: "The credential ID, base64url without padding." }
+        transports: { type: array, items: { type: string } }
+    WebAuthnCreationOptions:
+      type: object
+      description: |
+        `PublicKeyCredentialCreationOptions` in their JSON form. Binary fields (`challenge`,
+        `user.id`, credential IDs) are base64url without padding.
+      properties:
+        rp:
+          type: object
+          properties:
+            id: { type: string, description: The application's `webauthn_rp_id`. }
+            name: { type: string, description: The tenant's name. }
+        user:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string, description: The user's email. }
+            displayName: { type: string }
+        challenge: { type: string }
+        pubKeyCredParams:
+          type: array
+          description: ES256 (-7), EdDSA (-8) and RS256 (-257), in that order.
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [public-key] }
+              alg: { type: integer }
+        timeout: { type: integer, example: 300000 }
+        excludeCredentials:
+          type: array
+          description: The user's keys for this relying party.
+          items: { $ref: "#/components/schemas/WebAuthnDescriptor" }
+        authenticatorSelection:
+          type: object
+          properties:
+            residentKey: { type: string, enum: [preferred] }
+            userVerification: { type: string, enum: [preferred] }
+        attestation: { type: string, enum: [none] }
+    WebAuthnRequestOptions:
+      type: object
+      description: |
+        `PublicKeyCredentialRequestOptions` in their JSON form. Binary fields are base64url
+        without padding.
+      properties:
+        challenge: { type: string }
+        rpId: { type: string }
+        allowCredentials:
+          type: array
+          description: The user's keys for this application's relying party.
+          items: { $ref: "#/components/schemas/WebAuthnDescriptor" }
+        userVerification: { type: string, enum: [preferred] }
+        timeout: { type: integer, example: 300000 }
+    WebAuthnKey:
+      type: object
+      required: [id, name, created_at, backed_up]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: Absent until the key is first used. }
+        backed_up: { type: boolean, description: Whether the authenticator said the key was backed up (synced) when it was added. }
     TOTPSetup:
       type: object
       required: [secret, otpauth_uri, expires_in]
@@ -2270,6 +2614,22 @@ components:
           items: { type: string }
         access_token_ttl_seconds: { type: integer, minimum: 60, maximum: 86400 }
         refresh_token_ttl_seconds: { type: integer, maximum: 31536000 }
+        webauthn_rp_id:
+          type: string
+          description: |
+            The WebAuthn relying party ID for security keys (new, not independently
+            reviewed): a lowercase host name of at least two labels, not an IP address, or
+            `localhost`. Set it together with `webauthn_origins`; setting only one answers
+            `400 validation_failed`. Empty turns security keys off for the application.
+        webauthn_origins:
+          type: array
+          maxItems: 20
+          description: |
+            Where security-key responses may come from (new): `https://<host>[:port]` with
+            the host the relying party ID or a subdomain of it, `http://localhost[:port]`
+            only when the relying party ID is `localhost`, or
+            `android:apk-key-hash:<43 base64url characters>`.
+          items: { type: string }
     Application:
       type: object
       properties:
@@ -2283,6 +2643,8 @@ components:
         access_token_ttl_seconds: { type: integer }
         refresh_token_ttl_seconds: { type: integer }
         status: { type: string, enum: [active, disabled] }
+        webauthn_rp_id: { type: string, description: The WebAuthn relying party ID; empty when security keys are off for the application. }
+        webauthn_origins: { type: array, items: { type: string } }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationWithSecret:

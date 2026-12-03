@@ -879,14 +879,17 @@ func TestWebAuthnChallengeIsSingleUse(t *testing.T) {
 func TestWebAuthnChallengeExpires(t *testing.T) {
 	w := newWebAuthnWorld(t)
 	w.addKey("YubiKey", "key-1")
+	// The lifetime is written out, not taken from WebAuthnChallengeTTL, so
+	// that a longer lifetime fails here.
+	const ttl = 5 * time.Minute
 	// A second before the end it still works (with a new mfa_token).
 	st := w.startLogin(w.app, w.challenge())
-	w.Clock.Advance(service.WebAuthnChallengeTTL - time.Second)
+	w.Clock.Advance(ttl - time.Second)
 	_, _, err := w.finishLogin(w.challenge(), st, assertion(st, "key-1", 0))
 	must(t, err)
 
 	st = w.startLogin(w.app, w.challenge())
-	w.Clock.Advance(service.WebAuthnChallengeTTL)
+	w.Clock.Advance(ttl)
 	_, _, err = w.finishLogin(w.challenge(), st, assertion(st, "key-1", 0))
 	wantErr(t, err, domain.ErrInvalidWebAuthnCredential)
 }
@@ -1187,12 +1190,14 @@ func TestWebAuthnNeverMixesTheSteps(t *testing.T) {
 		"key, email, password":   {WebAuthnChallengeID: id, WebAuthnCredential: cred, Email: email, Password: password},
 		"challenge_id, password": {WebAuthnChallengeID: id, Email: email, Password: password},
 	}
+	// LoginSecondStep's message names only the second step's fields.
+	const secondStep = "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential"
 	before := w.sessions()
 	for name, in := range mixed {
 		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
 		var de *domain.Error
-		if !errors.As(err, &de) || de.Code != "invalid_request" {
-			t.Errorf("LoginSecondStep, %s: got %v, want invalid_request", name, err)
+		if !errors.As(err, &de) || de.Code != "invalid_request" || de.Message != secondStep {
+			t.Errorf("LoginSecondStep, %s: got %v, want invalid_request: %s", name, err, secondStep)
 		}
 		_, err = w.Svc.AuthorizeUser(ctx, service.AuthorizeRequest{}, in, "", meta)
 		if !errors.As(err, &de) || de.Code != "invalid_request" {
@@ -1205,13 +1210,22 @@ func TestWebAuthnNeverMixesTheSteps(t *testing.T) {
 		"code and password":  {MFAToken: token, MFACode: code, Password: password},
 		"code and ke3":       {MFAToken: token, MFACode: code, KE3: []byte("ke3")},
 		"email and password": {Email: email, Password: password},
-		"only a code":        {MFACode: code},
-		"nothing":            {},
 	} {
 		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
 		var de *domain.Error
-		if !errors.As(err, &de) || de.Code != "invalid_request" {
-			t.Errorf("LoginSecondStep, %s: got %v, want invalid_request", name, err)
+		if !errors.As(err, &de) || de.Code != "invalid_request" || de.Message != secondStep {
+			t.Errorf("LoginSecondStep, %s: got %v, want invalid_request: %s", name, err, secondStep)
+		}
+	}
+	// A request with only a code, or nothing, is a code step without a
+	// usable mfa_token, as LoginMFA has always answered it.
+	for name, in := range map[string]service.SignInInput{
+		"only a code": {MFACode: code},
+		"nothing":     {},
+	} {
+		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
+		if !errors.Is(err, domain.ErrInvalidMFAToken) {
+			t.Errorf("LoginSecondStep, %s: got %v, want invalid_mfa_token", name, err)
 		}
 	}
 	if w.record().Failures != 0 || w.sessions() != before {

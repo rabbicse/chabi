@@ -92,11 +92,14 @@ type applicationRequest struct {
 	AccessTokenTTL  *int64    `json:"access_token_ttl_seconds"`
 	RefreshTokenTTL *int64    `json:"refresh_token_ttl_seconds"`
 	Status          *string   `json:"status"`
+	WebAuthnRPID    *string   `json:"webauthn_rp_id"`
+	WebAuthnOrigins *[]string `json:"webauthn_origins"`
 }
 
 func (q applicationRequest) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: q.Name, Type: q.Type, RedirectURIs: q.RedirectURIs, AllowedOrigins: q.AllowedOrigins,
-		AccessTokenTTL: q.AccessTokenTTL, RefreshTokenTTL: q.RefreshTokenTTL, Status: q.Status}
+		AccessTokenTTL: q.AccessTokenTTL, RefreshTokenTTL: q.RefreshTokenTTL, Status: q.Status,
+		WebAuthnRPID: q.WebAuthnRPID, WebAuthnOrigins: q.WebAuthnOrigins}
 }
 
 // applicationWithSecret is returned only by create and rotate-secret.
