@@ -345,6 +345,250 @@ administrators. A password reset does not turn MFA off.
 The [security model](security.md#multi-factor-authentication) lists what MFA protects
 against, and its limits.
 
+## Security keys (WebAuthn)
+
+**New, not independently reviewed. REST, GraphQL and gRPC.** A user who has MFA can add
+security keys and passkeys (WebAuthn) and use one in place of a code at the second step of
+sign-in. **A key is a second factor only.** The password still comes first. Signing in with
+a passkey alone, with no password, is [not built](roadmap.md). Chabi makes no claim of FIDO
+certification or full WebAuthn conformance.
+
+- **TOTP and recovery codes must be on first.** Keys belong to the user's MFA record. When
+  MFA is turned off, reset by an administrator or set up again, the keys stop working, and
+  adding keys again starts from none.
+- **Adding a key needs the password and an MFA code.** The code is used up and counts
+  towards the MFA lock. A user with an OPAQUE record has no password to give, so a sign-in
+  in the last 5 minutes stands in for it. **Removing a key needs the password.**
+- **A key never changes MFA by itself.** A WebAuthn answer can only finish a sign-in that
+  started with a password and an `mfa_token`. Codes are still needed to turn MFA off or to
+  replace the recovery codes.
+- **Up to 10 keys for each user.** Chabi checks this when adding starts and when it is
+  confirmed, so requests sent at the same moment can go slightly over.
+- Users get an email when a key is added or removed.
+
+It is on whenever the server is built with the WebAuthn verifier, and the `chabi` command
+always is: there is no setting to turn it on or off. If a build has no verifier, every route
+and field below answers `404 not_found`. It also needs [`CHABI_MFA_KEY`](configuration.md#multi-factor-authentication).
+
+### Set up the application
+
+An application uses security keys only when it has **both** `webauthn_rp_id` and
+`webauthn_origins`. Setting only one answers `400 validation_failed`. Set them when you
+create the application, or later with `PATCH /api/v1/tenants/{tenant_id}/applications/{id}`;
+empty values turn keys off for the application.
+
+```sh
+curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID/applications/$APP_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"webauthn_rp_id":"example.com","webauthn_origins":["https://app.example.com"]}'
+```
+
+- **`webauthn_rp_id`** is the relying party ID: a lowercase host name with no scheme, port
+  or path, not an IP address, and at least two labels (`example.com`), or exactly
+  `localhost`.
+- **`webauthn_origins`** lists where the browser or app may be when it asks the key. At most
+  20 of these:
+  - `https://<host>[:port]`, where the host is the relying party ID or a subdomain of it;
+  - `http://localhost[:port]`, only when the relying party ID is `localhost`;
+  - `android:apk-key-hash:<hash>`, with 43 base64url characters, for a native Android app.
+- **A key is tied to the relying party ID.** If you change the ID, the keys added under the
+  old one are no longer offered or accepted, and codes still work. Applications of one
+  tenant that use the same ID use the same keys.
+- **Chabi checks the origin and the relying party ID** in every response, so a response made
+  for another site does not verify. That is what these checks do. They do not stop a user
+  from approving a key on a page that really is your app's origin but was changed by an
+  attacker. See [the security model](security.md#security-keys-webauthn).
+
+### Adding a key
+
+Each call uses the user's access token. The key is for the relying party of the application
+that signed the user in.
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User and browser
+    participant A as Your application
+    participant K as Chabi
+    U->>A: password + code
+    A->>K: POST /api/v1/users/me/mfa/webauthn
+    K-->>A: registration_id, public_key (options), expires_in
+    A->>U: navigator.credentials.create
+    U-->>A: credential
+    A->>K: POST /api/v1/users/me/mfa/webauthn/confirm
+    K->>K: use up the registration · check the response
+    K-->>A: 201 the key (id, name, created_at, backed_up)
+```
+
+```sh
+# 1. Check the password and a code, and get the options for the browser.
+curl -s -X POST $CHABI/api/v1/users/me/mfa/webauthn -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"password":"correct horse battery","mfa_code":"123456"}'
+# {"data":{"registration_id":"…","public_key":{…},"expires_in":300}, …}
+
+# 2. Within 5 minutes, send the browser's answer and a name for the key.
+curl -s -X POST $CHABI/api/v1/users/me/mfa/webauthn/confirm -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"registration_id":"…","name":"Office key","credential":{…}}'
+# {"data":{"id":"…","name":"Office key","created_at":"…","backed_up":false}, …}
+```
+
+The options offer ES256, EdDSA and RS256 (in that order), ask for a discoverable credential
+and user verification "preferred" (neither is required), and ask for no attestation.
+Chabi accepts any attestation statement that the library verifies, and trusts none: the
+authenticator model is stored for display only. User presence is always required.
+Binary fields are base64url without padding. The key's name is 1 to 64 characters.
+
+| Task | Call | Needs |
+|---|---|---|
+| List the user's keys | `GET /api/v1/users/me/mfa/webauthn` | – |
+| Add a key | `POST /api/v1/users/me/mfa/webauthn`, then `/confirm` | Password and a code |
+| Remove a key | `POST /api/v1/users/me/mfa/webauthn/{id}/remove` | Password |
+
+`GET /api/v1/users/me/mfa` also says how many keys the user has (`webauthn_credentials`). The
+list and the keys' routes count against the per-IP credential limit, as the other
+`/users/me/mfa/` routes do, so a screen that polls the list will be limited.
+
+Some errors only matter here:
+
+| Status | Code | What to do |
+|---|---|---|
+| 409 | `webauthn_not_configured` | The application has no `webauthn_rp_id` and `webauthn_origins`. |
+| 409 | `too_many_webauthn_credentials` | The user has 10 keys. Remove one. |
+| 409 | `webauthn_credential_exists` | This authenticator is already registered for this relying party, by this user or another. Use another one. |
+| 400 | `invalid_webauthn_registration` | The answer did not verify, or the registration was used, expired or is unknown. Start again. A registration is used up whatever happens, once the name and credential have passed the first checks. |
+
+The browser side. Newer browsers can read the options as they are:
+
+```js
+const start = await api.post('/api/v1/users/me/mfa/webauthn', { password, mfa_code });
+const { registration_id, public_key } = start.data;
+
+const options = PublicKeyCredential.parseCreationOptionsFromJSON(public_key);
+const credential = await navigator.credentials.create({ publicKey: options });
+
+await api.post('/api/v1/users/me/mfa/webauthn/confirm', {
+  registration_id,
+  name: 'Office key',
+  credential: credential.toJSON(),
+});
+```
+
+Without those functions, decode `challenge`, `user.id` and every `id` in
+`excludeCredentials` from base64url yourself before calling `navigator.credentials.create`,
+and encode `rawId`, `clientDataJSON`, `attestationObject` and the rest of the result back to
+base64url without padding. Everything `toJSON()` produces is what Chabi expects, up to 64 KiB.
+
+### Signing in with a key
+
+After the password, Chabi answers `401 mfa_required` as before. When the user has a key for
+this application's relying party, `error.details` also has `"webauthn": "true"`, so your
+screen can offer the key. (Someone who knows the password can therefore learn that the user
+has a key.) The app asks Chabi for a challenge, asks the browser to sign it, and sends
+the answer in place of a code:
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User and browser
+    participant A as Your application
+    participant K as Chabi
+    A->>K: POST /api/v1/auth/login (password)
+    K-->>A: 401 mfa_required (mfa_token)
+    A->>K: POST /api/v1/auth/login/mfa/webauthn (mfa_token)
+    K-->>A: challenge_id, public_key (options), expires_in
+    A->>U: navigator.credentials.get
+    U-->>A: credential
+    A->>K: POST /api/v1/auth/login/mfa<br/>(mfa_token, webauthn_challenge_id, webauthn_credential)
+    K->>K: use up the challenge · count the guess<br/>check the response and the sign count
+    K-->>A: access_token, refresh_token, user
+```
+
+```sh
+# 1. Ask for a challenge, with the application's credentials and the mfa_token.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa/webauthn \
+  -H 'Content-Type: application/json' -d '{"mfa_token":"…"}'
+# {"data":{"challenge_id":"…","public_key":{…},"expires_in":300}, …}
+
+# 2. After the browser has signed it, finish within 5 minutes.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa \
+  -H 'Content-Type: application/json' \
+  -d '{"mfa_token":"…","webauthn_challenge_id":"…","webauthn_credential":{…}}'
+```
+
+- **Send either a code, or both WebAuthn fields.** A request that mixes them, or sends only
+  one, answers `400 invalid_request`. A request with only a code works as before.
+- **A challenge is for one use.** It is 32 random bytes, bound to the user, the application
+  and the `mfa_token`'s MFA record, and used up by the finishing step whether or not the
+  answer is right.
+- **A wrong answer counts like a wrong code,** before Chabi checks it, and shares the same
+  [lock](#wrong-codes). A wrong key, a wrong origin, an unknown key, a used or expired
+  challenge and a sign count that did not go up all answer the same
+  `401 invalid_webauthn_credential`. Asking for a challenge counts nothing, but a locked
+  user gets `423 account_locked` there too.
+- **`409 webauthn_not_available`** means the user has no key for this application's
+  relying party. Ask for a code instead. `409 webauthn_not_configured` means the
+  application has no relying party.
+- **The sign count** is checked when either the saved or the new count is not zero: a new
+  count that is not higher is refused, and the audit log gets
+  `user.mfa.webauthn_clone_suspected`. Many passkeys always send zero, and zero after zero
+  is allowed, so for them this check does nothing.
+
+For the [authorization code flow](#authorization-code-flow-with-pkce), send the answer to
+`POST /api/v1/oauth/authorize` with `mfa_token`, `webauthn_challenge_id` and
+`webauthn_credential` in place of `email` and `password`, as with a code. **A browser-only
+app with a public client** needs no secret anywhere:
+
+1. `POST /api/v1/oauth/authorize` with the email and password (and the PKCE parameters).
+   The answer is `mfa_required` with an `mfa_token`.
+2. `POST /api/v1/auth/login/mfa/webauthn` with `client_id` and the `mfa_token`, and no
+   secret. The request must come from one of the application's `allowed_origins`.
+3. `navigator.credentials.get` with the options.
+4. `POST /api/v1/oauth/authorize` again with the same PKCE parameters, the `mfa_token` and
+   the two WebAuthn fields.
+
+```js
+const options = PublicKeyCredential.parseRequestOptionsFromJSON(start.data.public_key);
+const credential = await navigator.credentials.get({ publicKey: options });
+const body = { mfa_token, webauthn_challenge_id: start.data.challenge_id,
+               webauthn_credential: credential.toJSON() };
+```
+
+Without `parseRequestOptionsFromJSON`, decode `challenge` and each `allowCredentials[].id`
+from base64url yourself, and encode the result back.
+
+GraphQL uses `beginWebauthnLogin` and the `webauthnChallengeId` and `webauthnCredential`
+arguments of `loginMfa` and `authorize` (the credential is a JSON string); gRPC uses
+`BeginWebAuthnLogin` and `webauthn_challenge_id` and `webauthn_credential_json`. See
+[GraphQL](graphql.md#security-keys-webauthn) and [gRPC](grpc.md#security-keys-webauthn).
+
+### Native apps
+
+- **Android:** list the app as an origin, `android:apk-key-hash:<hash>`, with 43 base64url
+  characters. Chabi accepts an answer from that origin if the rest of it verifies. It does
+  not check how the app is tied to your domain; Android and your Digital Asset Links file do.
+- **iOS:** the app reports an `https://` origin for your domain, so list that origin. The
+  domain must list the app in its associated domains (`webcredentials:`). Apple checks
+  that, not Chabi.
+
+The tests use a software authenticator that sends these origins. They do not use a real
+phone, so check the platform side with your own devices.
+
+### Limits
+
+- The tests use ES256 and EdDSA keys. RS256 is offered in the options, but no test
+  registers or signs in with an RSA key.
+- Chabi accepts a registration in any RSA key size the library accepts, and does not set a
+  minimum.
+- Only the keys of the user's current MFA are used. If MFA is turned off, a leftover key
+  record on MongoDB, which can happen if the delete fails, never counts and is replaced when
+  the same authenticator is added again.
+- Chabi does not check attestation, so it cannot tell you which authenticator makes were
+  allowed. It also does not require user verification (PIN or biometrics).
+
+The [security model](security.md#security-keys-webauthn) lists what keys protect against and
+their limits.
+
 ## OPAQUE sign-in (experimental)
 
 **Experimental, off by default, not independently reviewed; REST only.** With OPAQUE

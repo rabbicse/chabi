@@ -40,6 +40,7 @@ chabi/
 │   │   ├── domain/               entities and the error vocabulary
 │   │   ├── security/             password hashing, random tokens, signing key ring
 │   │   ├── pake/                 interface to the OPAQUE server in src/opaque (the core cannot import it)
+│   │   ├── fido/                 interface to the WebAuthn verifier in src/webauthn (the core cannot import it)
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
@@ -60,7 +61,8 @@ chabi/
 │   ├── cache/redis/              Redis cache and shared rate limits — own module
 │   ├── store/mongodb/            MongoDB adapter — own module
 │   ├── opaque/                   OPAQUE sign-in server (experimental) — own module, behind internal/pake
-│   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis, OPAQUE and both transports
+│   ├── webauthn/                 WebAuthn verifier for security keys (new, not independently reviewed) — own module, behind internal/fido; softkey/ is a test authenticator, not for production
+│   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis, OPAQUE, WebAuthn and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
@@ -84,7 +86,8 @@ needs third-party code lives in a module of its own:
 | `…/chabi/src/cache/redis` | `go-redis` | Cached lookups and shared rate limits. A binary that does not want them does not link it. |
 | `…/chabi/src/store/mongodb` | the official MongoDB driver | The MongoDB store. MongoDB does not work through `database/sql`, so it has a store of its own. A binary that does not want it does not link it. |
 | `…/chabi/src/opaque` | `github.com/bytemare/opaque` and its `ecc` and `ksf` packages | The server side of OPAQUE sign-in (experimental, off unless `CHABI_OPAQUE_KEY` is set). The core reaches it only through the `internal/pake` interface. |
-| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis, OPAQUE | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB, Redis and OPAQUE to the server. |
+| `…/chabi/src/webauthn` | `github.com/go-webauthn/webauthn` (pinned at v0.18.2) | Checks the responses of security keys (new, not independently reviewed; always wired by the `chabi` command). The core reaches it only through the `internal/fido` interface. |
+| `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis, OPAQUE, WebAuthn | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB, Redis, OPAQUE and WebAuthn to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
 The nested modules use `replace` directives to build against the repository they sit
@@ -244,5 +247,5 @@ The pieces that planned features plug into already exist:
 |---|---|
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
 | Social / external identity providers | A second credential type next to the password on `User` |
-| Passkeys | The second step that follows the password in `verifyCredentials`, as `service/mfa.go` does for TOTP |
+| Passwordless passkeys (security keys as a second factor are built) | The stored keys and the `internal/fido` verifier. Signing in with no password would need its own start and finish steps; the second-step code (`service/webauthn.go`) does not do that |
 | Webhooks, SIEM export | `service.audit`, the single place every security event passes through |

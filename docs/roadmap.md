@@ -21,7 +21,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   [in place](authentication.md#multi-factor-authentication). Still missing: tenants that
   require MFA, `amr` claims that tell your APIs how a user signed in, and a way to change
   `CHABI_MFA_KEY`.
-- **Passkeys / WebAuthn.**
+- **Passwordless passkeys** (signing in with a passkey alone, no password). Security keys
+  as a second factor are [in place](authentication.md#security-keys-webauthn) (new, not
+  independently reviewed). Still missing: signing in with no password, tenants that require
+  keys, an `amr` claim, a minimum RSA key size and a way to ask for or check attestation.
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
   without the client's key.
 

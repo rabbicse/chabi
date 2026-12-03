@@ -160,7 +160,7 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
 requests that take credentials, like the REST routes under `/api/v1/auth` and
 `/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
-`RegenerateRecoveryCodes` and `DisableMFA` of `AccountService`. Over the limit, an RPC
+`RegenerateRecoveryCodes`, `DisableMFA` and the four WebAuthn RPCs of `AccountService`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. Chabi does not limit the other RPCs.
 
@@ -177,6 +177,7 @@ Registration, sign-in and tokens. Caller: an application.
 | `Register` | `POST /api/v1/auth/register` |
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
+| `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
 | `Logout` | `POST /api/v1/auth/logout` |
 | `Introspect` | `POST /api/v1/auth/introspect` |
@@ -203,7 +204,8 @@ userinfo.
 `code_challenge` with method `S256`, and optionally `state`, `scope`, `nonce`, `prompt` and `max_age`)
 together with the user's email and password, and returns the authorization code. For a
 user with [MFA](authentication.md#multi-factor-authentication), send it again with
-`mfa_token` and `mfa_code` in place of the email and password.
+`mfa_token` and `mfa_code` (or `webauthn_challenge_id` and `webauthn_credential_json`) in
+place of the email and password.
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
@@ -221,8 +223,28 @@ A user's own account. Caller: the user.
 | `ConfirmTOTP` | `POST /api/v1/users/me/mfa/totp/confirm` |
 | `RegenerateRecoveryCodes` | `POST /api/v1/users/me/mfa/recovery-codes` |
 | `DisableMFA` | `POST /api/v1/users/me/mfa/disable` |
+| `ListMyWebAuthnCredentials` | `GET /api/v1/users/me/mfa/webauthn` |
+| `BeginWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn` |
+| `ConfirmWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn/confirm` |
+| `RemoveWebAuthnCredential` | `POST /api/v1/users/me/mfa/webauthn/{id}/remove` |
 | `ListMySessions` | `GET /api/v1/users/me/sessions` |
 | `RevokeMySession` | `DELETE /api/v1/users/me/sessions/{session_id}` |
+
+#### Security keys (WebAuthn)
+
+**New, not independently reviewed.** The rules are those of the
+[REST flow](authentication.md#security-keys-webauthn): a second factor only, for users who
+have MFA, and only for applications with both `webauthn_rp_id` and `webauthn_origins`. While
+the server has no verifier, the four `AccountService` RPCs, `BeginWebAuthnLogin` and the
+WebAuthn fields answer `NOT_FOUND`.
+
+`BeginWebAuthnRegistration` returns a `registration_id` and the creation options as a JSON
+string; pass the answer of `navigator.credentials.create` (its `toJSON()` form, as a string)
+to `ConfirmWebAuthnRegistration`. At sign-in, call `BeginWebAuthnLogin` with the `mfa_token`
+and the application's credentials, then send `webauthn_challenge_id` and
+`webauthn_credential_json` to `LoginMFA` or `Authorize`, in place of `mfa_code`. Mixing the
+two answers `INVALID_ARGUMENT`, reason `invalid_request`. `GetMyMFA` also returns
+`webauthn_credentials`, the number of keys. The error reasons are the REST codes.
 
 ### TenantService
 
