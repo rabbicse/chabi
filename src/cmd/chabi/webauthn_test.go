@@ -111,7 +111,7 @@ func checkMySQLWebAuthnSchema(t *testing.T, db *sql.DB) {
 	indexes := func(table string) string {
 		return query(`SELECT CONCAT_WS(' ', INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '` + table + `'
-			GROUP BY INDEX_NAME, NON_UNIQUE ORDER BY INDEX_NAME`)
+			GROUP BY INDEX_NAME, NON_UNIQUE ORDER BY BINARY INDEX_NAME`)
 	}
 	want("credential indexes", indexes("webauthn_credentials"),
 		"PRIMARY 0 id; idx_webauthn_credentials_rp_credential 0 rp_id,credential_id; idx_webauthn_credentials_user 1 tenant_id,user_id; "+
