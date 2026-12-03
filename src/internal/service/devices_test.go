@@ -148,6 +148,17 @@ func TestForeignDeviceTokensAreIgnored(t *testing.T) {
 	if n := len(w.devices(ada)); n != 4 {
 		t.Fatalf("ada has %d devices, want 4", n)
 	}
+	// Each layer refuses them on its own, not only the store's checks.
+	adaUser, _ := w.Store.GetUser(ctx, w.tenant.ID, ada.ID)
+	for _, token := range []string{bobs.Token, eveTok.Device.Token} {
+		if d, err := service.KnownDevice(w.Svc, ctx, adaUser, token); err != nil || d != nil {
+			t.Fatalf("another user's token names device %v, %v", d, err)
+		}
+	}
+	bobUser, _ := w.Store.GetUser(ctx, w.tenant.ID, bob.ID)
+	if d, err := service.KnownDevice(w.Svc, ctx, bobUser, bobs.Token); err != nil || d == nil || d.ID != bobs.ID {
+		t.Fatalf("the owner's token names %v, %v", d, err)
+	}
 	_ = otherTenant
 }
 
