@@ -289,7 +289,16 @@ type identityProviderDoc struct {
 	UpdatedAt      time.Time `bson:"updated_at"`
 }
 
-type externalIdentityDoc domain.ExternalIdentity
+type externalIdentityDoc struct {
+	ID         string     `bson:"_id"`
+	TenantID   string     `bson:"tenant_id"`
+	UserID     string     `bson:"user_id"`
+	Provider   string     `bson:"provider"`
+	Subject    string     `bson:"subject"`
+	Email      string     `bson:"email"`
+	CreatedAt  time.Time  `bson:"created_at"`
+	LastUsedAt *time.Time `bson:"last_used_at"`
+}
 
 type externalLoginDoc struct {
 	ID               string     `bson:"_id"`
