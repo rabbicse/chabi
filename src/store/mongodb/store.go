@@ -383,6 +383,9 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 			if _, err := s.webauthnCredentials.DeleteMany(ctx, byUser); err != nil {
 				return err
 			}
+			if _, err := s.externalIdentities.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
 			_, err := s.legacyCredentials.DeleteOne(ctx, bson.D{eq("_id", id)})
 			return err
 		})
@@ -900,5 +903,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredWebAuthnChallenges(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredExternalLogins(ctx, before)
 	return total + n, err
 }

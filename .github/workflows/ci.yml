@@ -183,6 +183,7 @@ jobs:
             TestMongoCleanupKeepsARenewedSignIn \
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes \
+            TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
