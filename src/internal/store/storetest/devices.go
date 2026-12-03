@@ -120,6 +120,19 @@ func testDevices(t *testing.T, f fixture) {
 	if list, total, _ := f.st.ListDevices(ctx, other.ID, u.ID, store.Page{}); total != 0 || len(list) != 0 {
 		t.Fatalf("another tenant lists %v", list)
 	}
+
+	// An empty Page lists every device, past any default page size: the
+	// service relies on it to find the oldest devices to evict.
+	many := f.user(tn.ID, "carol@x.io")
+	const count = 60
+	for i := range count {
+		f.device(many, ts(time.Duration(i)*time.Second))
+	}
+	list, total, err = f.st.ListDevices(ctx, tn.ID, many.ID, store.Page{})
+	must(t, err)
+	if total != count || len(list) != count || !list[0].CreatedAt.Equal(ts(time.Duration(count-1)*time.Second)) || !list[count-1].CreatedAt.Equal(ts(0)) {
+		t.Fatalf("an empty page listed %d of %d devices", len(list), total)
+	}
 }
 
 func testDeviceSessions(t *testing.T, f fixture) {

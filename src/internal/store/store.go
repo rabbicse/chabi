@@ -193,7 +193,8 @@ type Store interface {
 	// GetDeviceByHash finds a device of any tenant by its token hash. The
 	// caller must check that it belongs to the user signing in.
 	GetDeviceByHash(ctx context.Context, tokenHash string) (*domain.Device, error)
-	// ListDevices lists the user's devices, newest first.
+	// ListDevices lists the user's devices, newest first. An empty Page
+	// lists all of them.
 	ListDevices(ctx context.Context, tenantID, userID string, p Page) ([]*domain.Device, int, error)
 	RenameDevice(ctx context.Context, tenantID, userID, id, name string) error
 	// TouchDevice records a use. It never moves the last-seen time back.
