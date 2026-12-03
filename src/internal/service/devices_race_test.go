@@ -290,3 +290,94 @@ func TestRefreshLeavesTheDeviceAloneWhenTheAppStopsTracking(t *testing.T) {
 		t.Fatalf("refresh touched the device of an app that no longer tracks devices: %+v", d)
 	}
 }
+
+// Asking for the MFA step because the remembered device vanished resets the
+// count of wrong passwords, as any MFA challenge after the right password does.
+func TestVanishedDeviceChallengeResetsWrongPasswords(t *testing.T) {
+	strikes := map[string]int{atLookup: 1, atTouch: 0, atSession: 0}
+	for _, at := range []string{atLookup, atTouch, atSession} {
+		t.Run(at, func(t *testing.T) {
+			st := &racingStore{Store: memory.New()}
+			w := newMFAWorldOn(t, st)
+			_, err := w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(7)}, meta)
+			must(t, err)
+			remembered := w.remember("")
+			_, _, err = w.Svc.Login(ctx, w.app, w.user.Email, "wrong password!", meta)
+			wantErr(t, err, domain.ErrInvalidCredentials)
+			if n := w.storedUser().FailedLogins; n != 1 {
+				t.Fatalf("%d wrong passwords counted, want 1", n)
+			}
+
+			st.arm(at, strikes[at])
+			tok, u, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(remembered.Device.Token))
+			challengeFrom(t, tok == nil && u == nil, err)
+			if st.hit != 1 {
+				t.Fatal("the device was not removed in the window")
+			}
+			if n := w.storedUser().FailedLogins; n != 0 {
+				t.Fatalf("%d wrong passwords still counted after the right one, want 0", n)
+			}
+		})
+	}
+}
+
+// The same as TestSkippedMFADoesNotSurviveItsDeviceBeingRemoved, for an
+// OPAQUE sign-in.
+func TestSkippedMFADoesNotSurviveItsDeviceBeingRemovedOPAQUE(t *testing.T) {
+	strikes := map[string]int{atLookup: 1, atTouch: 0, atSession: 0}
+	for _, at := range []string{atLookup, atTouch, atSession} {
+		t.Run(at, func(t *testing.T) {
+			p, st := &stubPake{}, &racingStore{Store: memory.New()}
+			env := testutil.NewEnv(t, st, func(o *service.Options) {
+				withMFA(o)
+				o.OPAQUE, o.OPAQUEKey = p, opaqueKey
+			})
+			ow := &opaqueWorld{world: &world{Env: env, t: t}, pake: p}
+			ow.tenant, ow.app, ow.secret = ow.newTenant("acme")
+			w := &mfaWorld{world: ow.world}
+			w.user = w.register("ada@example.com")
+			w.p = w.principal(w.login(w.user.Email))
+			w.enrol()
+			_, err := w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(7)}, meta)
+			must(t, err)
+			rec := ow.registerOPAQUE(w.user)
+			signIn := func(m service.Meta) (*service.Tokens, *domain.User, error) {
+				s, err := w.Svc.OPAQUELoginStart(ctx, w.app, w.user.Email, ke1, m)
+				must(t, err)
+				return w.Svc.OPAQUELoginFinish(ctx, w.app, s.LoginID, proof(rec.Record, ke1), m)
+			}
+
+			// Remember a device through an OPAQUE sign-in and its MFA step.
+			_, _, err = signIn(meta)
+			mfaToken := challengeFrom(t, true, err)
+			w.Clock.Advance(time.Minute)
+			m := meta
+			m.RememberDevice = true
+			tok, _, err := w.Svc.LoginMFA(ctx, w.app, mfaToken, w.code(), m)
+			must(t, err)
+			w.Clock.Advance(time.Minute)
+			lastLogin, skipped, sessions := w.lastLogin(), w.events("user.mfa.skipped"), w.sessions()
+
+			st.arm(at, strikes[at])
+			got, u, err := signIn(withDevice(tok.Device.Token))
+			challengeFrom(t, got == nil && u == nil, err)
+			if st.hit != 1 {
+				t.Fatal("the device was not removed in the window")
+			}
+			if w.sessions() != sessions {
+				t.Fatal("a session was opened without the MFA step")
+			}
+			if w.events("user.mfa.skipped") != skipped || !w.lastLogin().Equal(lastLogin) {
+				t.Fatalf("a refused skip was recorded as a sign-in (skips %d, last sign-in %v)",
+					w.events("user.mfa.skipped")-skipped, w.lastLogin())
+			}
+		})
+	}
+}
+
+func (w *mfaWorld) storedUser() *domain.User {
+	w.t.Helper()
+	u, err := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID)
+	must(w.t, err)
+	return u
+}

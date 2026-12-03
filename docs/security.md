@@ -225,7 +225,10 @@ Protections:
   The retry can send a second new-device email if the first new device was the one
   removed.
 - **A refresh on an application that no longer tracks devices** leaves the session's
-  device as it was.
+  device as it was. Refresh reads the application through the same cache, so in the
+  [rare cases](deployment.md#if-redis-fails) described for `track_devices` above, an
+  instance with an old copy can still record the refresh on the
+  device for up to `CHABI_CACHE_TTL`.
 
 Limits:
 
