@@ -38,6 +38,8 @@ type applicationDoc struct {
 	CreatedAt        time.Time `bson:"created_at"`
 	UpdatedAt        time.Time `bson:"updated_at"`
 	SSOEnabled       bool      `bson:"sso_enabled"`
+	WebAuthnRPID     string    `bson:"webauthn_rp_id"`
+	WebAuthnOrigins  []string  `bson:"webauthn_origins"`
 }
 
 // userDoc leaves out two fields that user updates never touch:

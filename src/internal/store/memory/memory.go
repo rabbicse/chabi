@@ -74,6 +74,7 @@ func cloneApp(a *domain.Application) *domain.Application {
 	c := *a
 	c.RedirectURIs = append([]string{}, a.RedirectURIs...)
 	c.AllowedOrigins = append([]string{}, a.AllowedOrigins...)
+	c.WebAuthnOrigins = append([]string{}, a.WebAuthnOrigins...)
 	return &c
 }
 

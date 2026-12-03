@@ -52,6 +52,10 @@ type Application struct {
 	// SSOEnabled lets users open this application from a shared sign-in. Only
 	// SetApplicationSSO changes it.
 	SSOEnabled bool `json:"sso_enabled,omitempty"`
+	// WebAuthnRPID and WebAuthnOrigins are the relying party for security
+	// keys. WebAuthn is on for the application only when both are set.
+	WebAuthnRPID    string   `json:"webauthn_rp_id"`
+	WebAuthnOrigins []string `json:"webauthn_origins"`
 }
 
 type User struct {
@@ -247,6 +251,47 @@ type OPAQUELogin struct {
 	ApplicationID string
 	RecordID      string // "" for a fake sign-in
 	State         string // sealed expected client MAC
+	ExpiresAt     time.Time
+	UsedAt        *time.Time
+}
+
+// WebAuthnCredential is a registered security key or passkey, used as a
+// second factor. It counts only while MFAID is the user's active, confirmed
+// MFA record. Never log or audit its key material.
+type WebAuthnCredential struct {
+	ID             string
+	TenantID       string
+	UserID         string
+	MFAID          string
+	RPID           string
+	CredentialID   []byte
+	PublicKey      []byte
+	AAGUID         []byte
+	SignCount      uint32
+	Transports     []string
+	BackupEligible bool
+	BackupState    bool
+	Name           string
+	CreatedAt      time.Time
+	LastUsedAt     *time.Time
+}
+
+// Kinds of WebAuthnChallenge.
+const (
+	WebAuthnRegister = "register"
+	WebAuthnLogin    = "login"
+)
+
+// WebAuthnChallenge is a challenge issued to a browser. It is single use.
+// ID is a hash of the identifier the client holds. Never log or audit it.
+type WebAuthnChallenge struct {
+	ID            string
+	TenantID      string
+	UserID        string
+	ApplicationID string
+	MFAID         string
+	Kind          string
+	Challenge     []byte
 	ExpiresAt     time.Time
 	UsedAt        *time.Time
 }

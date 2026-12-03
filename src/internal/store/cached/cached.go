@@ -45,7 +45,7 @@ const (
 // The kinds name records in cache keys. The number is the record's version:
 // increase it whenever the record's fields change.
 const (
-	ApplicationKind = "application:2"
+	ApplicationKind = "application:3"
 	TenantKind      = "tenant:2"
 )
 

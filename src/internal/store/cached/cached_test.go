@@ -114,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, db: &countingStore{Store: memory.New()}, redis: &flaky{Memory: cachetest.NewMemory()}, sealer: sealer, clock: testutil.NewClock(),
 		tenant: &domain.Tenant{ID: "ten_1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now},
 		app: &domain.Application{ID: "app_1", TenantID: "ten_1", Name: "Web", Type: domain.AppConfidential, ClientID: "client-1",
-			ClientSecretHash: "hash-1", RedirectURIs: []string{"https://app.example/cb"}, AllowedOrigins: []string{},
+			ClientSecretHash: "hash-1", RedirectURIs: []string{"https://app.example/cb"}, AllowedOrigins: []string{}, WebAuthnOrigins: []string{},
 			AccessTokenTTL: 900, RefreshTokenTTL: 3600, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}}
 	if err := e.db.CreateTenant(t.Context(), e.tenant); err != nil {
 		t.Fatal(err)
@@ -527,9 +527,9 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		record         any
 		fields         string
 	}{
-		{cached.ApplicationKind, "application:2", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
+		{cached.ApplicationKind, "application:3", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
-			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool"},
+			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool, WebAuthnRPID string, WebAuthnOrigins []string"},
 		{cached.TenantKind, "tenant:2", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
 			"SSOApplicationID string"},
 	} {
