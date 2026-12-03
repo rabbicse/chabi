@@ -104,7 +104,8 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 		"expires_in": itoa(int(MFATokenTTL.Seconds()))}
 	keys, err := s.loginKeys(ctx, app, rec)
 	if err != nil {
-		return err
+		// The hint is a convenience; the password step must not fail for it.
+		s.log.Error("security keys not listed for the mfa_required hint", "user_id", u.ID, "error", err)
 	}
 	if len(keys) > 0 {
 		e.Details["webauthn"] = "true"

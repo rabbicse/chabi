@@ -777,6 +777,24 @@ func TestWebAuthnNoDetailWithoutKey(t *testing.T) {
 	})
 }
 
+// failingKeyList cannot list keys.
+type failingKeyList struct{ store.Store }
+
+func (failingKeyList) ListWebAuthnCredentials(context.Context, string, string, string) ([]*domain.WebAuthnCredential, error) {
+	return nil, errors.New("list failed")
+}
+
+func TestWebAuthnKeyListFailureKeepsPasswordStep(t *testing.T) {
+	w := newWebAuthnWorldOn(t, failingKeyList{memory.New()})
+	token, details := w.mfaRequired(w.app)
+	if token == "" {
+		t.Fatal("no mfa_token")
+	}
+	if _, ok := details["webauthn"]; ok {
+		t.Fatalf("details %v must not offer a key", details)
+	}
+}
+
 func TestWebAuthnNeedsMFAToken(t *testing.T) {
 	for name, spoil := range map[string]func(w *webauthnWorld, token string) (bad string, stillValid bool){
 		"garbage": func(w *webauthnWorld, token string) (string, bool) { return "garbage", true },

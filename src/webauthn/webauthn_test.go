@@ -105,7 +105,7 @@ func edit(t *testing.T, raw []byte, f func(cred, response map[string]any)) []byt
 
 func TestRegisterAndAssert(t *testing.T) {
 	v := webauthn.New()
-	for _, alg := range []softkey.Alg{softkey.ES256, softkey.EdDSA} {
+	for _, alg := range []softkey.Alg{softkey.ES256, softkey.EdDSA, softkey.RS256} {
 		for _, format := range []string{"none", "packed"} {
 			t.Run(fmt.Sprintf("%d_%s", alg, format), func(t *testing.T) {
 				k := softkey.New(alg)

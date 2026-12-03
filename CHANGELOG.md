@@ -48,7 +48,7 @@ breaking changes; they are marked **Breaking**.
     applications. The new `src/webauthn` module is tagged with every release
     (`src/webauthn/vX.Y.Z`).
   - **Limits:** the tests use a software authenticator, not real devices. Chabi accepts any
-    RSA key size the library accepts, and no test uses an RSA key. See `docs/security.md`.
+    RSA key size the library accepts. See `docs/security.md`.
 - **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
   gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
   `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`

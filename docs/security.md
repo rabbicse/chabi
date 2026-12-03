@@ -209,7 +209,7 @@ Limits:
 
 - **No attestation trust.** Chabi accepts any authenticator whose response verifies. It
   cannot restrict the makes or models users register. The authenticator's identifier is
-  kept for display only.
+  stored but not used.
 - **TOTP and recovery codes stay.** A user needs MFA with an authenticator app first, and
   still needs a code to turn MFA off or replace the recovery codes. A key does not replace
   them, so anyone who can phish a code still has those paths. Where a key is available, users

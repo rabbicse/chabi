@@ -13,6 +13,9 @@ updates:
     directory: /src/opaque
     schedule: { interval: weekly }
   - package-ecosystem: gomod
+    directory: /src/webauthn
+    schedule: { interval: weekly }
+  - package-ecosystem: gomod
     directory: /src/transport/graphql
     schedule: { interval: weekly }
   - package-ecosystem: gomod

@@ -433,10 +433,10 @@ curl -s -X POST $CHABI/api/v1/users/me/mfa/webauthn/confirm -H "Authorization: B
 # {"data":{"id":"…","name":"Office key","created_at":"…","backed_up":false}, …}
 ```
 
-The options offer ES256, EdDSA and RS256 (in that order), ask for a discoverable credential
+The options offer ES256, EdDSA and RS256 (in that order), prefer a discoverable credential
 and user verification "preferred" (neither is required), and ask for no attestation.
 Chabi accepts any attestation statement that the library verifies, and trusts none: the
-authenticator model is stored for display only. User presence is always required.
+authenticator model is stored but not used. User presence is always required.
 Binary fields are base64url without padding. The key's name is 1 to 64 characters.
 
 | Task | Call | Needs |

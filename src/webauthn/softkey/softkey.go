@@ -13,11 +13,13 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/big"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -32,6 +34,7 @@ const (
 	EdDSA Alg = -8
 	// ES512 is one Chabi does not accept, for tests that it is refused.
 	ES512 Alg = -36
+	RS256 Alg = -257
 )
 
 // Authenticator data flags.
@@ -82,6 +85,8 @@ func New(alg Alg) *Key {
 		k.priv, err = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	case EdDSA:
 		_, k.priv, err = ed25519.GenerateKey(rand.Reader)
+	case RS256:
+		k.priv, err = rsa.GenerateKey(rand.Reader, 2048)
 	default:
 		panic(fmt.Sprintf("softkey: unsupported algorithm %d", alg))
 	}
@@ -197,6 +202,9 @@ func (k *Key) sign(authData, clientData []byte) ([]byte, error) {
 	h := sha256.Sum256(clientData)
 	msg := append(append([]byte{}, authData...), h[:]...)
 	switch priv := k.priv.(type) {
+	case *rsa.PrivateKey:
+		d := sha256.Sum256(msg)
+		return rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, d[:])
 	case ed25519.PrivateKey:
 		return ed25519.Sign(priv, msg), nil
 	case *ecdsa.PrivateKey:
@@ -217,6 +225,8 @@ func (k *Key) sign(authData, clientData []byte) ([]byte, error) {
 // coseKey returns the public key as a COSE_Key.
 func (k *Key) coseKey() ([]byte, error) {
 	switch priv := k.priv.(type) {
+	case *rsa.PrivateKey:
+		return cbor.Marshal(map[int]any{1: 3, 3: int(k.Alg), -1: priv.N.Bytes(), -2: big.NewInt(int64(priv.E)).Bytes()})
 	case ed25519.PrivateKey:
 		return cbor.Marshal(map[int]any{1: 1, 3: int(k.Alg), -1: 6, -2: []byte(priv.Public().(ed25519.PublicKey))})
 	case *ecdsa.PrivateKey:
