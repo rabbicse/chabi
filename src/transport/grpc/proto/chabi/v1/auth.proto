@@ -51,6 +51,14 @@ service AuthService {
   // (FAILED_PRECONDITION, reason "account_locked").
   rpc LoginMFA(LoginMFARequest) returns (LoginMFAResponse);
 
+  // BeginWebAuthnLogin starts the second step of a sign-in with a security
+  // key (new, not independently reviewed). Use the mfa_token from Login and
+  // the same application's credentials. It returns a challenge and the
+  // options for navigator.credentials.get(); finish with LoginMFA, sending
+  // the challenge ID and the browser's answer. It fails with NOT_FOUND while
+  // the server has no WebAuthn support.
+  rpc BeginWebAuthnLogin(BeginWebAuthnLoginRequest) returns (BeginWebAuthnLoginResponse);
+
   // Refresh exchanges a refresh token for a new access token and a new
   // refresh token. Each refresh token works once: presenting one a second
   // time revokes the whole session (reason "refresh_token_reused").
@@ -123,8 +131,30 @@ message LoginMFARequest {
   string client_secret = 2;
   // From the error metadata of Login.
   string mfa_token = 3;
-  // A code from the authenticator app, or a recovery code.
+  // A code from the authenticator app, or a recovery code. Send either this,
+  // or webauthn_challenge_id and webauthn_credential_json together.
   string mfa_code = 4;
+  // From BeginWebAuthnLogin.
+  string webauthn_challenge_id = 5;
+  // The browser's PublicKeyCredential as JSON (its toJSON() form).
+  string webauthn_credential_json = 6;
+}
+
+message BeginWebAuthnLoginRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // From the error metadata of Login.
+  string mfa_token = 3;
+}
+
+message BeginWebAuthnLoginResponse {
+  string challenge_id = 1;
+  // The PublicKeyCredentialRequestOptions as JSON, for
+  // navigator.credentials.get().
+  string public_key_json = 2;
+  // Seconds left to answer.
+  int64 expires_in = 3;
 }
 
 message LoginMFAResponse {

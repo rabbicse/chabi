@@ -48,12 +48,18 @@ func (r *resolver) Login(ctx context.Context, args struct {
 	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
 }
 
-// LoginMfa is the second step of Login.
+// LoginMfa is the second step of Login: a code, or a security key's answer
+// to a challenge from BeginWebauthnLogin.
 func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	clientArgs
-	MfaToken, MfaCode string
+	MfaToken                                         string
+	MfaCode, WebauthnChallengeID, WebauthnCredential *string
 }) (*loginResult, error) {
 	c, err := r.throttled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := r.credential(args.WebauthnChallengeID, args.WebauthnCredential)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +67,8 @@ func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	t, u, err := r.svc.LoginMFA(ctx, app, args.MfaToken, args.MfaCode, c.meta)
+	t, u, err := r.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: args.MfaToken, MFACode: deref(args.MfaCode),
+		WebAuthnChallengeID: deref(args.WebauthnChallengeID), WebAuthnCredential: cred}, c.meta)
 	if err != nil {
 		return nil, err
 	}

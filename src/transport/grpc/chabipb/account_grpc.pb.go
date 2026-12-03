@@ -44,6 +44,18 @@ type AccountServiceClient interface {
 	RegenerateRecoveryCodes(ctx context.Context, in *RegenerateRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateRecoveryCodesResponse, error)
 	// DisableMFA turns MFA off.
 	DisableMFA(ctx context.Context, in *DisableMFARequest, opts ...grpc.CallOption) (*DisableMFAResponse, error)
+	// ListMyWebAuthnCredentials lists the caller's security keys.
+	ListMyWebAuthnCredentials(ctx context.Context, in *ListMyWebAuthnCredentialsRequest, opts ...grpc.CallOption) (*ListMyWebAuthnCredentialsResponse, error)
+	// BeginWebAuthnRegistration starts adding a security key. It needs the
+	// password and one MFA code, which is used up. Finish with
+	// ConfirmWebAuthnRegistration within 5 minutes.
+	BeginWebAuthnRegistration(ctx context.Context, in *BeginWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*BeginWebAuthnRegistrationResponse, error)
+	// ConfirmWebAuthnRegistration finishes adding a security key with the
+	// browser's answer to the options from BeginWebAuthnRegistration.
+	ConfirmWebAuthnRegistration(ctx context.Context, in *ConfirmWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*ConfirmWebAuthnRegistrationResponse, error)
+	// RemoveWebAuthnCredential removes one of the caller's security keys. It
+	// needs the password.
+	RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error)
@@ -132,6 +144,42 @@ func (c *accountServiceClient) DisableMFA(ctx context.Context, in *DisableMFAReq
 	return out, nil
 }
 
+func (c *accountServiceClient) ListMyWebAuthnCredentials(ctx context.Context, in *ListMyWebAuthnCredentialsRequest, opts ...grpc.CallOption) (*ListMyWebAuthnCredentialsResponse, error) {
+	out := new(ListMyWebAuthnCredentialsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyWebAuthnCredentials", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) BeginWebAuthnRegistration(ctx context.Context, in *BeginWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*BeginWebAuthnRegistrationResponse, error) {
+	out := new(BeginWebAuthnRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/BeginWebAuthnRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ConfirmWebAuthnRegistration(ctx context.Context, in *ConfirmWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*ConfirmWebAuthnRegistrationResponse, error) {
+	out := new(ConfirmWebAuthnRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ConfirmWebAuthnRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error) {
+	out := new(RemoveWebAuthnCredentialResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RemoveWebAuthnCredential", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error) {
 	out := new(ListMySessionsResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMySessions", in, out, opts...)
@@ -180,6 +228,18 @@ type AccountServiceServer interface {
 	RegenerateRecoveryCodes(context.Context, *RegenerateRecoveryCodesRequest) (*RegenerateRecoveryCodesResponse, error)
 	// DisableMFA turns MFA off.
 	DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error)
+	// ListMyWebAuthnCredentials lists the caller's security keys.
+	ListMyWebAuthnCredentials(context.Context, *ListMyWebAuthnCredentialsRequest) (*ListMyWebAuthnCredentialsResponse, error)
+	// BeginWebAuthnRegistration starts adding a security key. It needs the
+	// password and one MFA code, which is used up. Finish with
+	// ConfirmWebAuthnRegistration within 5 minutes.
+	BeginWebAuthnRegistration(context.Context, *BeginWebAuthnRegistrationRequest) (*BeginWebAuthnRegistrationResponse, error)
+	// ConfirmWebAuthnRegistration finishes adding a security key with the
+	// browser's answer to the options from BeginWebAuthnRegistration.
+	ConfirmWebAuthnRegistration(context.Context, *ConfirmWebAuthnRegistrationRequest) (*ConfirmWebAuthnRegistrationResponse, error)
+	// RemoveWebAuthnCredential removes one of the caller's security keys. It
+	// needs the password.
+	RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error)
@@ -215,6 +275,18 @@ func (UnimplementedAccountServiceServer) RegenerateRecoveryCodes(context.Context
 }
 func (UnimplementedAccountServiceServer) DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DisableMFA not implemented")
+}
+func (UnimplementedAccountServiceServer) ListMyWebAuthnCredentials(context.Context, *ListMyWebAuthnCredentialsRequest) (*ListMyWebAuthnCredentialsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListMyWebAuthnCredentials not implemented")
+}
+func (UnimplementedAccountServiceServer) BeginWebAuthnRegistration(context.Context, *BeginWebAuthnRegistrationRequest) (*BeginWebAuthnRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) ConfirmWebAuthnRegistration(context.Context, *ConfirmWebAuthnRegistrationRequest) (*ConfirmWebAuthnRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ConfirmWebAuthnRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveWebAuthnCredential not implemented")
 }
 func (UnimplementedAccountServiceServer) ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListMySessions not implemented")
@@ -378,6 +450,78 @@ func _AccountService_DisableMFA_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_ListMyWebAuthnCredentials_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyWebAuthnCredentialsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListMyWebAuthnCredentials(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ListMyWebAuthnCredentials",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListMyWebAuthnCredentials(ctx, req.(*ListMyWebAuthnCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_BeginWebAuthnRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginWebAuthnRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).BeginWebAuthnRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/BeginWebAuthnRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).BeginWebAuthnRegistration(ctx, req.(*BeginWebAuthnRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ConfirmWebAuthnRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmWebAuthnRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ConfirmWebAuthnRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ConfirmWebAuthnRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ConfirmWebAuthnRegistration(ctx, req.(*ConfirmWebAuthnRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RemoveWebAuthnCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveWebAuthnCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RemoveWebAuthnCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RemoveWebAuthnCredential",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RemoveWebAuthnCredential(ctx, req.(*RemoveWebAuthnCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListMySessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMySessionsRequest)
 	if err := dec(in); err != nil {
@@ -452,6 +596,22 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DisableMFA",
 			Handler:    _AccountService_DisableMFA_Handler,
+		},
+		{
+			MethodName: "ListMyWebAuthnCredentials",
+			Handler:    _AccountService_ListMyWebAuthnCredentials_Handler,
+		},
+		{
+			MethodName: "BeginWebAuthnRegistration",
+			Handler:    _AccountService_BeginWebAuthnRegistration_Handler,
+		},
+		{
+			MethodName: "ConfirmWebAuthnRegistration",
+			Handler:    _AccountService_ConfirmWebAuthnRegistration_Handler,
+		},
+		{
+			MethodName: "RemoveWebAuthnCredential",
+			Handler:    _AccountService_RemoveWebAuthnCredential_Handler,
 		},
 		{
 			MethodName: "ListMySessions",

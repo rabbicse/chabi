@@ -97,6 +97,11 @@ message AuthorizeRequest {
   // OpenID Connect max_age in seconds, 0 or more. It is always met, because
   // every request signs the user in again.
   optional int64 max_age = 14;
+  // A security key's answer instead of mfa_code (new, not independently
+  // reviewed): the challenge ID from AuthService.BeginWebAuthnLogin and the
+  // browser's PublicKeyCredential as JSON. Send them together with mfa_token.
+  string webauthn_challenge_id = 15;
+  string webauthn_credential_json = 16;
 }
 
 message AuthorizeResponse {

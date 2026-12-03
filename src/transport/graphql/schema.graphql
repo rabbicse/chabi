@@ -50,6 +50,13 @@ type Query {
   "Whether the signed-in user has multi-factor authentication (MFA) turned on."
   myMfa: MfaStatus
 
+  """
+  The signed-in user's security keys (WebAuthn). New, not independently
+  reviewed. Fails with not_found while the server has no WebAuthn support.
+  Rate limited.
+  """
+  myWebauthnCredentials: [WebauthnCredential!]
+
   "The signed-in user's active sessions."
   mySessions(limit: Int, offset: Int): SessionConnection
 
@@ -96,10 +103,22 @@ type Mutation {
 
   """
   Finishes signing in with a code from the authenticator app or a recovery
-  code. Use the mfa_token from login, and the same application's credentials.
-  Each code works only once.
+  code, or with a security key. Use the mfa_token from login, and the same
+  application's credentials. Each code works only once. Send mfaCode, or
+  webauthnChallengeId and webauthnCredential together (from
+  beginWebauthnLogin and the browser): mixing them fails with
+  invalid_request. The WebAuthn arguments are new, not independently
+  reviewed, and fail with not_found while the server has no WebAuthn support.
   """
-  loginMfa(mfaToken: String!, mfaCode: String!, clientId: String, clientSecret: String): LoginResult
+  loginMfa(mfaToken: String!, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String): LoginResult
+
+  """
+  Starts the second step of a sign-in with a security key. Use the mfa_token
+  from login and the same application's credentials. Returns a challenge and
+  the options for navigator.credentials.get(); finish with loginMfa or
+  authorize. New, not independently reviewed. Rate limited.
+  """
+  beginWebauthnLogin(mfaToken: String!, clientId: String, clientSecret: String): WebauthnLoginChallenge
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -174,6 +193,22 @@ type Mutation {
 
   "Turns MFA off. Returns true. Rate limited."
   disableMfa(password: String!, mfaCode: String!): Boolean
+
+  """
+  Starts adding a security key (WebAuthn). Needs the password and one MFA
+  code, which is used up. Finish with confirmWebauthnRegistration within 5
+  minutes. New, not independently reviewed. Rate limited.
+  """
+  beginWebauthnRegistration(password: String!, mfaCode: String!): WebauthnRegistration
+
+  """
+  Finishes adding a security key. credential is the browser's
+  PublicKeyCredential as JSON (its toJSON() form). Rate limited.
+  """
+  confirmWebauthnRegistration(registrationId: String!, name: String!, credential: String!): WebauthnCredential
+
+  "Removes one of the signed-in user's security keys. Returns true. Rate limited."
+  removeWebauthnCredential(id: ID!, password: String!): Boolean
 
   "Revokes one of the signed-in user's sessions. Returns true."
   revokeMySession(sessionId: ID!): Boolean
@@ -257,7 +292,8 @@ type Mutation {
 """
 An authorization request (response type "code") together with the user's
 credentials, as collected by the application: either email and password or,
-to finish signing in a user who has MFA, mfaToken and mfaCode.
+to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
+webauthnChallengeId and webauthnCredential.
 """
 input AuthorizeInput {
   clientId: String!
@@ -289,6 +325,10 @@ input AuthorizeInput {
   mfaToken: String
   "A code from the authenticator app, or a recovery code."
   mfaCode: String
+  "From beginWebauthnLogin. Send it with webauthnCredential and mfaToken, instead of mfaCode."
+  webauthnChallengeId: String
+  "The browser's PublicKeyCredential as JSON (its toJSON() form)."
+  webauthnCredential: String
 }
 
 enum GrantType {
@@ -327,6 +367,13 @@ input ApplicationInput {
   refreshTokenTtlSeconds: Int
   "active or disabled."
   status: String
+  """
+  Relying party ID for security keys (WebAuthn), such as "example.com". Set
+  it together with webauthnOrigins, or neither.
+  """
+  webauthnRpId: String
+  "Origins that may use security keys, such as \"https://app.example.com\"."
+  webauthnOrigins: [String!]
 }
 
 # ---- results ----
@@ -358,6 +405,9 @@ type Application {
   status: String!
   createdAt: Time!
   updatedAt: Time!
+  "Relying party ID for security keys (WebAuthn); empty when not set."
+  webauthnRpId: String!
+  webauthnOrigins: [String!]!
 }
 
 "An application together with a client secret that was just generated."
@@ -464,6 +514,40 @@ type MfaStatus {
   enabled: Boolean!
   enabledAt: Time
   recoveryCodesLeft: Int!
+  "Number of security keys (0 while the server has no WebAuthn support)."
+  webauthnCredentials: Int!
+}
+
+"""
+Options for adding a security key. Returned once. New, not independently
+reviewed.
+"""
+type WebauthnRegistration {
+  "Names this registration in confirmWebauthnRegistration."
+  registrationId: String!
+  "The PublicKeyCredentialCreationOptions as JSON, for navigator.credentials.create()."
+  publicKey: String!
+  "Seconds left to confirm."
+  expiresIn: Int!
+}
+
+"A challenge for signing in with a security key."
+type WebauthnLoginChallenge {
+  challengeId: String!
+  "The PublicKeyCredentialRequestOptions as JSON, for navigator.credentials.get()."
+  publicKey: String!
+  "Seconds left to answer."
+  expiresIn: Int!
+}
+
+"One of a user's security keys."
+type WebauthnCredential {
+  id: ID!
+  name: String!
+  createdAt: Time!
+  "Null until the key has been used to sign in."
+  lastUsedAt: Time
+  backedUp: Boolean!
 }
 
 "A new authenticator app secret. It is returned only once."

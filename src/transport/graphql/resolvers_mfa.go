@@ -28,7 +28,8 @@ func (r *resolver) MyMfa(ctx context.Context) (*mfaStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &mfaStatus{Enabled: st.Enabled, EnabledAt: optionalTime(st.EnabledAt), RecoveryCodesLeft: i32(int64(st.RecoveryCodesLeft))}, nil
+	return &mfaStatus{Enabled: st.Enabled, EnabledAt: optionalTime(st.EnabledAt), RecoveryCodesLeft: i32(int64(st.RecoveryCodesLeft)),
+		WebauthnCredentials: i32(int64(st.WebAuthnCredentials))}, nil
 }
 
 func (r *resolver) BeginTotp(ctx context.Context, args struct{ Password string }) (*totpSetup, error) {

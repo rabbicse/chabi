@@ -59,6 +59,9 @@ message CreateApplicationRequest {
   // Longer than the access token lifetime and at most one year. Defaults to
   // the server's configured refresh token lifetime.
   optional int64 refresh_token_ttl_seconds = 7;
+  // Relying party for security keys (WebAuthn): set both or neither.
+  string webauthn_rp_id = 8;
+  repeated string webauthn_origins = 9;
 }
 
 message CreateApplicationResponse {
@@ -105,6 +108,8 @@ message UpdateApplicationRequest {
   optional int64 refresh_token_ttl_seconds = 7;
   // "active" or "disabled".
   optional string status = 8;
+  optional string webauthn_rp_id = 9;
+  StringList webauthn_origins = 10;
 }
 
 message UpdateApplicationResponse {
