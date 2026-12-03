@@ -167,6 +167,10 @@ jobs:
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
             TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
             TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
+            TestMySQLWebAuthnMigrationResumes TestMySQLWebAuthnMigrationResumes/after_0_statements TestMySQLWebAuthnMigrationResumes/after_1_statements TestMySQLWebAuthnMigrationResumes/after_2_statements TestMySQLWebAuthnMigrationResumes/after_3_statements TestMySQLWebAuthnMigrationResumes/after_4_statements TestMySQLWebAuthnMigrationResumes/after_5_statements \
+            TestPostgresConformance/WebAuthnApplicationFields TestPostgresConformance/WebAuthnCredentials TestPostgresConformance/WebAuthnCredentialIDsAreUnique TestPostgresConformance/WebAuthnDeadKeys TestPostgresConformance/WebAuthnUseRace TestPostgresConformance/WebAuthnChallenges TestPostgresConformance/WebAuthnChallengeRace TestPostgresConformance/WebAuthnDeletes \
+            TestPgBouncerConformance/WebAuthnApplicationFields TestPgBouncerConformance/WebAuthnCredentials TestPgBouncerConformance/WebAuthnCredentialIDsAreUnique TestPgBouncerConformance/WebAuthnDeadKeys TestPgBouncerConformance/WebAuthnUseRace TestPgBouncerConformance/WebAuthnChallenges TestPgBouncerConformance/WebAuthnChallengeRace TestPgBouncerConformance/WebAuthnDeletes \
+            TestMySQLConformance/WebAuthnApplicationFields TestMySQLConformance/WebAuthnCredentials TestMySQLConformance/WebAuthnCredentialIDsAreUnique TestMySQLConformance/WebAuthnDeadKeys TestMySQLConformance/WebAuthnUseRace TestMySQLConformance/WebAuthnChallenges TestMySQLConformance/WebAuthnChallengeRace TestMySQLConformance/WebAuthnDeletes \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
