@@ -190,7 +190,7 @@ Protections:
 - **Another user's, an unknown or a removed token counts as none:** the sign-in makes a
   new device. The answer does not say which it was.
 - **Trust is checked after the password,** and only for a device of that user, with a
-  `trusted_until` in the future, while the tenant's `mfa_remember_days` is above 0 (read
+  `trusted_until` in the future, while the user's MFA is not locked, while the tenant's `mfa_remember_days` is above 0 (read
   from the main database, so setting it to 0 applies at once, even with Redis), and with
   a trust stamp that matches. Anything else, a database error included, asks for the
   code.
@@ -216,9 +216,10 @@ Limits:
   device, and the device's name comes from the user agent, which the client chooses.
 - **A grant can race a clear.** An MFA step with `remember_device` that finishes while
   `forget-remembered` or a lock runs may set trust just after it was cleared. Password and
-  MFA changes are covered by the stamp. Users can see `trusted_until` in their device list.
-- **If clearing fails, the change still happens.** The failure is logged. For a lock, that
-  means trust survives the lock.
+  MFA changes are covered by the stamp, and a locked MFA step is never skipped while the
+  lock lasts. Users can see `trusted_until` in their device list.
+- **If clearing fails, the change still happens.** The failure is logged. After a lock,
+  that means the trust is back once the lock ends.
 - **Devices do not expire by age.** They last until the user, an administrator or the
   limit of 50 per user removes them, or the user is deleted. Past the limit, a new device
   replaces the least recently seen one without an active session, or else the least

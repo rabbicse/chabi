@@ -682,3 +682,26 @@ func TestLegacyLockForgetsRememberedDevices(t *testing.T) {
 		t.Fatal("a lock from legacy sign-in kept the trust")
 	}
 }
+
+// A remembered device does not skip a locked MFA step, even if its trust
+// survived the lock (because clearing it failed, or a grant raced it).
+func TestRememberedDeviceDoesNotSkipALockedMFA(t *testing.T) {
+	w := newRememberWorld(t)
+	tok := w.remember("")
+	before := w.device(w.tenant.ID, w.user.ID, tok.Device.ID)
+	for range 5 {
+		w.Svc.LoginMFA(ctx, w.app, w.challenge(), w.wrongCode(), meta)
+	}
+	if w.record().LockedUntil == nil {
+		t.Fatal("MFA is not locked")
+	}
+	must(t, w.Store.SetDeviceTrust(ctx, w.tenant.ID, w.user.ID, tok.Device.ID, *before.TrustedUntil, before.TrustStamp))
+	got, _, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(tok.Device.Token))
+	if err == nil || got != nil {
+		t.Fatal("a remembered device skipped a locked MFA step")
+	}
+	w.Clock.Advance(time.Hour)
+	if !w.skips(tok.Device.Token) {
+		t.Fatal("the trust should apply again once the lock is over")
+	}
+}

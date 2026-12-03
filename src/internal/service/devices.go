@@ -223,6 +223,11 @@ func (s *Service) trustedDevice(ctx context.Context, app *domain.Application, u 
 	if s.vault == nil || rec == nil || m.DeviceToken == "" {
 		return false
 	}
+	// A locked MFA clears trust, but in case that failed or raced a grant,
+	// the lock itself also stops the skip.
+	if rec.LockedUntil != nil && s.now().Before(*rec.LockedUntil) {
+		return false
+	}
 	d, err := s.knownDevice(ctx, u, m.DeviceToken)
 	if err != nil {
 		s.log.Warn("remembered device not checked", "user_id", u.ID, "error", err)
