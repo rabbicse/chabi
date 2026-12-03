@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -281,19 +280,12 @@ func testWebAuthnDeadKeys(t *testing.T, f fixture) {
 		_, err := f.st.GetWebAuthnCredential(ctx, tn.ID, u.ID, m.ID, k.RPID, k.CredentialID)
 		wantErr(t, err, domain.ErrNotFound)
 	}
-	// A dead key cannot be used, and its credential ID is free again on
-	// backends that remove the row (all but MongoDB, where it may linger).
-	err := f.st.UseWebAuthnCredential(ctx, tn.ID, u.ID, k.ID, 5, 6, ts(time.Hour))
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("use of a dead key: %v", err)
-	}
-	if !strings.Contains(reflect.TypeOf(f.st).String(), "mongodb") {
-		wantErr(t, err, domain.ErrNotFound)
-		wantErr(t, f.st.DeleteWebAuthnCredential(ctx, tn.ID, u.ID, k.ID), domain.ErrNotFound)
-		again := f.webauthnKey(fresh, k.RPID, time.Minute)
-		again.CredentialID = bytes.Clone(k.CredentialID)
-		must(t, f.st.CreateWebAuthnCredential(ctx, again))
-	}
+	// A dead key cannot be used or deleted, and its credential ID is free again.
+	wantErr(t, f.st.UseWebAuthnCredential(ctx, tn.ID, u.ID, k.ID, 5, 6, ts(time.Hour)), domain.ErrNotFound)
+	wantErr(t, f.st.DeleteWebAuthnCredential(ctx, tn.ID, u.ID, k.ID), domain.ErrNotFound)
+	again := f.webauthnKey(fresh, k.RPID, time.Minute)
+	again.CredentialID = bytes.Clone(k.CredentialID)
+	must(t, f.st.CreateWebAuthnCredential(ctx, again))
 }
 
 func testWebAuthnUseRace(t *testing.T, f fixture) {

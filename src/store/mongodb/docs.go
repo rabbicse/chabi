@@ -241,3 +241,35 @@ type opaqueLoginDoc struct {
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	UsedAt        *time.Time `bson:"used_at"`
 }
+
+// webAuthnCredentialDoc stores IDs, keys and AAGUIDs as BSON binary, and the
+// sign count as int64 (BSON has no unsigned integer).
+type webAuthnCredentialDoc struct {
+	ID             string     `bson:"_id"`
+	TenantID       string     `bson:"tenant_id"`
+	UserID         string     `bson:"user_id"`
+	MFAID          string     `bson:"mfa_id"`
+	RPID           string     `bson:"rp_id"`
+	CredentialID   []byte     `bson:"credential_id"`
+	PublicKey      []byte     `bson:"public_key"`
+	AAGUID         []byte     `bson:"aaguid"`
+	SignCount      int64      `bson:"sign_count"`
+	Transports     []string   `bson:"transports"`
+	BackupEligible bool       `bson:"backup_eligible"`
+	BackupState    bool       `bson:"backup_state"`
+	Name           string     `bson:"name"`
+	CreatedAt      time.Time  `bson:"created_at"`
+	LastUsedAt     *time.Time `bson:"last_used_at"`
+}
+
+type webAuthnChallengeDoc struct {
+	ID            string     `bson:"_id"`
+	TenantID      string     `bson:"tenant_id"`
+	UserID        string     `bson:"user_id"`
+	ApplicationID string     `bson:"application_id"`
+	MFAID         string     `bson:"mfa_id"`
+	Kind          string     `bson:"kind"`
+	Challenge     []byte     `bson:"challenge"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+	UsedAt        *time.Time `bson:"used_at"`
+}

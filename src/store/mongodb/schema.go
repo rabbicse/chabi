@@ -82,6 +82,9 @@ func (s *Store) indexes() []index {
 		{s.ssoSessions, asc("application_id"), false},
 		{s.ssoSessions, asc("expires_at"), false},
 		{s.opaqueLogins, asc("expires_at"), false},
+		{s.webauthnCredentials, asc("rp_id", "credential_id"), true},
+		{s.webauthnCredentials, asc("tenant_id", "user_id"), false},
+		{s.webauthnChallenges, asc("expires_at"), false},
 	}
 }
 
