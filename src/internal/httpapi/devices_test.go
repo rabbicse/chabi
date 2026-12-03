@@ -242,3 +242,25 @@ func TestRememberDeviceOverHTTP(t *testing.T) {
 		t.Fatal("a device token was logged")
 	}
 }
+
+// Known devices are off for an application until it turns on track_devices.
+func TestDevicesAreOffByDefaultOverHTTP(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	app := h.expect(h.do("POST", "/api/v1/tenants/"+tid+"/applications", adminKey, M{"name": "plain"}), 201, "")
+	if !strings.Contains(app.Raw, `"track_devices":false`) {
+		t.Fatalf("tracking must be off by default and shown: %s", app.Raw)
+	}
+	client := app.get(t, "client_id") + ":" + app.get(t, "client_secret")
+	h.expect(h.do("POST", "/api/v1/auth/register", client, M{"email": "ada@example.com", "password": password}), 201, "")
+	in := h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": password, "device_token": "chd_x"}), 200, "")
+	if strings.Contains(in.Raw, `"device"`) {
+		t.Fatalf("a non-tracking application must not answer with a device: %s", in.Raw)
+	}
+	on := h.expect(h.do("PATCH", "/api/v1/tenants/"+tid+"/applications/"+app.get(t, "id"), adminKey, M{"track_devices": true}), 200, "")
+	if !strings.Contains(on.Raw, `"track_devices":true`) {
+		t.Fatalf("tracking was not turned on: %s", on.Raw)
+	}
+	in = h.expect(h.do("POST", "/api/v1/auth/login", client, M{"email": "ada@example.com", "password": password}), 200, "")
+	deviceOf(t, in)
+}

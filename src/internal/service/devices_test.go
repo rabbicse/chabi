@@ -443,7 +443,7 @@ func TestRememberingNeedsTheTenantAndTheMFAStep(t *testing.T) {
 func TestRememberedDeviceInTheCodeFlow(t *testing.T) {
 	w := newRememberWorld(t)
 	app, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("spa"), Type: ptr(domain.AppPublic),
-		RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
+		RedirectURIs: &[]string{"https://app.example.com/cb"}, TrackDevices: ptr(true)}, meta)
 	must(t, err)
 	verifier := strings.Repeat("v", 43)
 	sum := sha256.Sum256([]byte(verifier))
@@ -704,4 +704,75 @@ func TestRememberedDeviceDoesNotSkipALockedMFA(t *testing.T) {
 	if !w.skips(tok.Device.Token) {
 		t.Fatal("the trust should apply again once the lock is over")
 	}
+}
+
+// An application that does not track devices signs in exactly as before
+// known devices: no device, no email, no device in the answer, and any
+// device_token it sends is ignored.
+func TestDevicesAreOffUnlessTheApplicationTracksThem(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	known, _, err := w.Svc.Login(ctx, w.app, u.Email, password, meta) // w.app tracks devices
+	must(t, err)
+	plain, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("plain"),
+		Type: ptr(domain.AppPublic), RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
+	must(t, err)
+	if plain.TrackDevices {
+		t.Fatal("tracking must be off by default")
+	}
+	mailsBefore := len(w.Mail.Messages)
+	for _, token := range []string{"", known.Device.Token} {
+		tok, _, err := w.Svc.Login(ctx, plain, u.Email, password, withDevice(token))
+		must(t, err)
+		if tok.Device != nil || w.session(tok.SessionID).DeviceID != "" {
+			t.Fatalf("a non-tracking application got device %+v", tok.Device)
+		}
+	}
+	verifier := strings.Repeat("v", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	req := service.AuthorizeRequest{ClientID: plain.ClientID, RedirectURI: "https://app.example.com/cb",
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256"}
+	az, err := w.Svc.AuthorizeWithPassword(ctx, req, u.Email, password, "", withDevice(known.Device.Token))
+	must(t, err)
+	if az.Device != nil {
+		t.Fatalf("a non-tracking application's authorization got device %+v", az.Device)
+	}
+	tok, _, err := w.Svc.ExchangeCode(ctx, plain, az.Code, req.RedirectURI, verifier, meta)
+	must(t, err)
+	if w.session(tok.SessionID).DeviceID != "" {
+		t.Fatal("a non-tracking application's code opened a session on a device")
+	}
+	if n := len(w.devices(u)); n != 1 || len(w.Mail.Messages) != mailsBefore || w.events("user.device.new") != 1 {
+		t.Fatalf("a non-tracking application made devices (%d) or sent email", n)
+	}
+	if d := w.devices(u)[0]; !d.LastSeenAt.Equal(d.CreatedAt) {
+		t.Fatal("a non-tracking application touched a device")
+	}
+
+	// The setting can be turned on and off.
+	on, err := w.Svc.UpdateApplication(ctx, w.tenant.ID, plain.ID, service.ApplicationInput{TrackDevices: ptr(true)}, meta)
+	must(t, err)
+	if !on.TrackDevices {
+		t.Fatal("tracking was not turned on")
+	}
+	if tok, _, err := w.Svc.Login(ctx, on, u.Email, password, withDevice(known.Device.Token)); err != nil || tok.Device == nil || tok.Device.ID != known.Device.ID {
+		t.Fatalf("a tracking application must use the device: %+v, %v", tok, err)
+	}
+}
+
+// A device remembered through a tracking application does not skip the MFA
+// step on an application that does not track devices.
+func TestTrustIsNotHonouredOnANonTrackingApp(t *testing.T) {
+	w := newRememberWorld(t)
+	tok := w.remember("")
+	if !w.skips(tok.Device.Token) {
+		t.Fatal("the device was not remembered")
+	}
+	plain, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("plain")}, meta)
+	must(t, err)
+	got, _, err := w.Svc.Login(ctx, plain, w.user.Email, password, withDevice(tok.Device.Token))
+	if got != nil {
+		t.Fatal("a non-tracking application honoured a remembered device")
+	}
+	wantErr(t, err, domain.ErrMFARequired)
 }

@@ -85,12 +85,13 @@ type applicationInput struct {
 	AccessTokenTTLSeconds  *int32
 	RefreshTokenTTLSeconds *int32
 	Status                 *string
+	TrackDevices           *bool
 }
 
 func (in applicationInput) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: in.Name, Type: in.Type, RedirectURIs: in.RedirectURIs,
 		AllowedOrigins: in.AllowedOrigins, AccessTokenTTL: widen(in.AccessTokenTTLSeconds),
-		RefreshTokenTTL: widen(in.RefreshTokenTTLSeconds), Status: in.Status}
+		RefreshTokenTTL: widen(in.RefreshTokenTTLSeconds), Status: in.Status, TrackDevices: in.TrackDevices}
 }
 
 func widen(n *int32) *int64 {

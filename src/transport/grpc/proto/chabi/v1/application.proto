@@ -59,6 +59,9 @@ message CreateApplicationRequest {
   // Longer than the access token lifetime and at most one year. Defaults to
   // the server's configured refresh token lifetime.
   optional int64 refresh_token_ttl_seconds = 7;
+  // Turns known devices on for the application's sign-ins. Off by default;
+  // while off, device_token and remember_device are ignored.
+  bool track_devices = 8;
 }
 
 message CreateApplicationResponse {
@@ -105,6 +108,8 @@ message UpdateApplicationRequest {
   optional int64 refresh_token_ttl_seconds = 7;
   // "active" or "disabled".
   optional string status = 8;
+  // Turns known devices on or off for the application's sign-ins.
+  optional bool track_devices = 9;
 }
 
 message UpdateApplicationResponse {

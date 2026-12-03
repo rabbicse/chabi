@@ -111,7 +111,7 @@ func TestRememberDevice(t *testing.T) {
 
 	// Authorize takes the same fields.
 	spa := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{
-		TenantId: tid, Name: "SPA", Type: "public", RedirectUris: []string{redirectURI},
+		TenantId: tid, Name: "SPA", Type: "public", RedirectUris: []string{redirectURI}, TrackDevices: true,
 	}))(t).GetApplication().GetClientId()
 	req := authorizeRequest(spa)
 	req.DeviceToken = device.GetToken()
@@ -122,4 +122,28 @@ func TestRememberDevice(t *testing.T) {
 	must(h.account.ForgetRememberedDevices(me, &chabipb.ForgetRememberedDevicesRequest{}))(t)
 	_, err = login(device.GetToken())
 	challenge(t, err)
+}
+
+// Known devices are off for an application until it turns on track_devices.
+func TestDevicesAreOffByDefault(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	app := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tid, Name: "plain"}))(t)
+	if app.GetApplication().GetTrackDevices() {
+		t.Fatal("tracking must be off by default")
+	}
+	c := client{app.GetApplication().GetClientId(), app.GetClientSecret()}
+	must(h.auth.Register(h.basic(c), &chabipb.RegisterRequest{Email: "ada@example.com", Password: password}))(t)
+	login := &chabipb.LoginRequest{Email: "ada@example.com", Password: password, DeviceToken: "chd_x"}
+	if r := must(h.auth.Login(h.basic(c), login))(t); r.GetDevice() != nil {
+		t.Fatalf("a non-tracking application must not answer with a device: %v", r)
+	}
+	on := true
+	up := must(h.apps.UpdateApplication(h.root(), &chabipb.UpdateApplicationRequest{TenantId: tid, Id: app.GetApplication().GetId(), TrackDevices: &on}))(t)
+	if !up.GetApplication().GetTrackDevices() {
+		t.Fatal("tracking was not turned on")
+	}
+	if r := must(h.auth.Login(h.basic(c), login))(t); r.GetDevice().GetId() == "" {
+		t.Fatal("a tracking application must answer with a device")
+	}
 }

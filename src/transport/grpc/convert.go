@@ -53,7 +53,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
-		Status: a.Status, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
+		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
 	}
 }
 

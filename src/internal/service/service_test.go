@@ -45,7 +45,7 @@ func (w *world) newTenant(slug string) (*domain.Tenant, *domain.Application, str
 	w.t.Helper()
 	tn, err := w.Svc.CreateTenant(ctx, service.TenantInput{Slug: &slug, Name: &slug}, meta)
 	must(w.t, err)
-	app, secret, err := w.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
+	app, secret, err := w.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web"), TrackDevices: ptr(true)}, meta)
 	must(w.t, err)
 	return tn, app, secret
 }

@@ -363,6 +363,12 @@ input ApplicationInput {
   refreshTokenTtlSeconds: Int
   "active or disabled."
   status: String
+  """
+  Turns known devices on for the application's sign-ins: devices, the
+  new-device email and remembering a device for MFA. Off by default; while
+  off, deviceToken and rememberDevice are ignored.
+  """
+  trackDevices: Boolean
 }
 
 # ---- results ----
@@ -394,6 +400,8 @@ type Application {
   refreshTokenTtlSeconds: Int!
   "active or disabled."
   status: String!
+  "Whether the application's sign-ins use known devices."
+  trackDevices: Boolean!
   createdAt: Time!
   updatedAt: Time!
 }

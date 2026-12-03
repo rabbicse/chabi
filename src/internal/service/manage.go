@@ -103,6 +103,8 @@ type ApplicationInput struct {
 	AccessTokenTTL  *int64
 	RefreshTokenTTL *int64
 	Status          *string
+	// TrackDevices turns known devices on or off for the application.
+	TrackDevices *bool
 }
 
 func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err error) {
@@ -132,6 +134,9 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 	}
 	if a.RefreshTokenTTL <= a.AccessTokenTTL || a.RefreshTokenTTL > 365*86400 {
 		return domain.Invalid("refresh_token_ttl_seconds", "must be longer than the access token TTL and at most one year")
+	}
+	if in.TrackDevices != nil {
+		a.TrackDevices = *in.TrackDevices
 	}
 	if in.Status != nil {
 		if *in.Status != domain.StatusActive && *in.Status != domain.StatusDisabled {

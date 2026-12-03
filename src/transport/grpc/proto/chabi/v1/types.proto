@@ -57,6 +57,9 @@ message Application {
   string status = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
+  // Whether the application's sign-ins use known devices: devices, the
+  // new-device email and remembering a device for MFA. Off by default.
+  bool track_devices = 13;
 }
 
 // User is an account of a tenant.

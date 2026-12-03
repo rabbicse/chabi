@@ -26,10 +26,11 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 		return nil, err
 	}
 	name, typ := req.GetName(), req.GetType()
-	redirectURIs, origins := req.GetRedirectUris(), req.GetAllowedOrigins()
+	redirectURIs, origins, track := req.GetRedirectUris(), req.GetAllowedOrigins(), req.GetTrackDevices()
 	app, secret, err := a.svc.CreateApplication(ctx, req.GetTenantId(), service.ApplicationInput{
 		Name: &name, Type: &typ, RedirectURIs: &redirectURIs, AllowedOrigins: &origins,
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds,
+		TrackDevices: &track,
 	}, m)
 	if err != nil {
 		return nil, err
@@ -71,6 +72,7 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 	app, err := a.svc.UpdateApplication(ctx, req.GetTenantId(), req.GetId(), service.ApplicationInput{
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
+		TrackDevices: req.TrackDevices,
 	}, m)
 	if err != nil {
 		return nil, err

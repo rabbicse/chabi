@@ -37,6 +37,7 @@ type application struct {
 	AccessTokenTTLSeconds  int32
 	RefreshTokenTTLSeconds int32
 	Status                 string
+	TrackDevices           bool
 	CreatedAt, UpdatedAt   graphql.Time
 }
 
@@ -44,7 +45,7 @@ func newApplication(a *domain.Application) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
-		Status: a.Status, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt)}
+		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt)}
 }
 
 // applicationWithSecret is returned only by createApplication and

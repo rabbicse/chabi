@@ -117,7 +117,7 @@ func TestRememberDevice(t *testing.T) {
 
 	// authorize takes the same fields.
 	spa := h.ok(h.gql(adminKey, `mutation($t: ID!, $uri: String!) {
-		createApplication(tenantId: $t, input: {name: "SPA", type: "public", redirectUris: [$uri]}) { application { clientId } }
+		createApplication(tenantId: $t, input: {name: "SPA", type: "public", redirectUris: [$uri], trackDevices: true}) { application { clientId } }
 	}`, M{"t": tid, "uri": redirectURI})).str("createApplication.application.clientId")
 	in2 := authorizeInput(spa)
 	in2["deviceToken"] = deviceToken
@@ -137,5 +137,31 @@ func TestRememberDevice(t *testing.T) {
 	h.ok(h.gql("", `mutation($in: AuthorizeInput!) { authorize(input: $in) { code } }`, M{"in": in3}))
 	if r := h.ok(h.gql(client, deviceLogin, creds(deviceToken))); r.str("login.device.id") != device {
 		t.Fatalf("rememberDevice at authorize must trust the device again: %s", r.Raw)
+	}
+}
+
+// Known devices are off for an application until it turns on trackDevices.
+func TestDevicesAreOffByDefault(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	app := h.ok(h.gql(adminKey, `mutation($t: ID!) {
+		createApplication(tenantId: $t, input: {name: "plain"}) { application { id clientId trackDevices } clientSecret }
+	}`, M{"t": tid}))
+	if app.at("createApplication.application.trackDevices") != false {
+		t.Fatalf("tracking must be off by default: %s", app.Raw)
+	}
+	client := app.str("createApplication.application.clientId") + ":" + app.str("createApplication.clientSecret")
+	h.ok(h.gql(client, `mutation { register(email: "ada@example.com", password: "`+password+`") { id } }`, nil))
+	creds := M{"email": "ada@example.com", "password": password, "device": "chd_x"}
+	if r := h.ok(h.gql(client, deviceLogin, creds)); r.at("login.device") != nil {
+		t.Fatalf("a non-tracking application must not answer with a device: %s", r.Raw)
+	}
+	on := h.ok(h.gql(adminKey, `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {trackDevices: true}) { trackDevices } }`,
+		M{"t": tid, "id": app.str("createApplication.application.id")}))
+	if on.at("updateApplication.trackDevices") != true {
+		t.Fatalf("tracking was not turned on: %s", on.Raw)
+	}
+	if r := h.ok(h.gql(client, deviceLogin, creds)); r.str("login.device.id") == "" {
+		t.Fatalf("a tracking application must answer with a device: %s", r.Raw)
 	}
 }

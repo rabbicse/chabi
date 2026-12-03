@@ -14,7 +14,12 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-// Known devices. Chabi sets no cookies, so an app recognises its device by a
+// Known devices. They are off unless the application turns on TrackDevices,
+// so that apps written before them sign in as they did. That is a setting of
+// the application, not of the request: the person signing in cannot turn it
+// off to avoid the new-device email.
+//
+// Chabi sets no cookies, so an app recognises its device by a
 // device token: the sign-in that first sees the device returns it once, and
 // the app sends it back as device_token with later sign-ins. Only its hash is
 // stored. A token that is unknown, removed, or another user's counts as no
@@ -78,8 +83,13 @@ func (s *Service) knownDevice(ctx context.Context, u *domain.User, token string)
 // useDevice ties a sign-in that has passed every step to a device: the one
 // m.DeviceToken names, or a new one. It returns m with the device for
 // openSession. If the MFA step was just completed with remember_device, it
-// remembers the device.
+// remembers the device. For an application that does not track devices it
+// does nothing: no device, no email, and a session on no device.
 func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (Meta, *DeviceGrant, error) {
+	if !app.TrackDevices {
+		m.deviceID = ""
+		return m, nil, nil
+	}
 	now := s.now()
 	d, err := s.knownDevice(ctx, u, m.DeviceToken)
 	if err != nil {
@@ -220,7 +230,7 @@ func (s *Service) rememberDevice(ctx context.Context, u *domain.User, deviceID s
 // may skip the MFA step on the device m.DeviceToken names. Any doubt, an error
 // included, means no.
 func (s *Service) trustedDevice(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, m Meta) bool {
-	if s.vault == nil || rec == nil || m.DeviceToken == "" {
+	if s.vault == nil || rec == nil || m.DeviceToken == "" || !app.TrackDevices {
 		return false
 	}
 	// A locked MFA clears trust, but in case that failed or raced a grant,

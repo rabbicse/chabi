@@ -2463,6 +2463,15 @@ components:
           items: { type: string }
         access_token_ttl_seconds: { type: integer, minimum: 60, maximum: 86400 }
         refresh_token_ttl_seconds: { type: integer, maximum: 31536000 }
+        track_devices: { $ref: "#/components/schemas/TrackDevices" }
+    TrackDevices:
+      type: boolean
+      default: false
+      description: |
+        Turns on known devices for this application's sign-ins: the
+        `device` in sign-in answers, `device_token`, the new-device email and remembering
+        a device for MFA. Off by default, and while it is off those sign-ins work as they
+        did before known devices, ignoring `device_token` and `remember_device`.
     Application:
       type: object
       properties:
@@ -2476,6 +2485,7 @@ components:
         access_token_ttl_seconds: { type: integer }
         refresh_token_ttl_seconds: { type: integer }
         status: { type: string, enum: [active, disabled] }
+        track_devices: { $ref: "#/components/schemas/TrackDevices" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationWithSecret:
