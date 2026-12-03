@@ -23,8 +23,8 @@ service TenantService {
   // GetTenant returns one tenant. Root, or an administrator of the tenant.
   rpc GetTenant(GetTenantRequest) returns (GetTenantResponse);
 
-  // UpdateTenant changes a tenant's name or status. Root only. The slug
-  // cannot be changed.
+  // UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
+  // only. The slug cannot be changed.
   rpc UpdateTenant(UpdateTenantRequest) returns (UpdateTenantResponse);
 }
 
@@ -65,6 +65,9 @@ message UpdateTenantRequest {
   optional string name = 2;
   // "active" or "suspended".
   optional string status = 3;
+  // Days, 0 to 30, a device remembered at the MFA step may skip it. 0 turns
+  // remembering off.
+  optional int32 mfa_remember_days = 4;
 }
 
 message UpdateTenantResponse {

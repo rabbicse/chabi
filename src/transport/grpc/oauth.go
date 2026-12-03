@@ -27,13 +27,14 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
-		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}, header(ctx, "origin"), meta(ctx))
+		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}, header(ctx, "origin"),
+		signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
 	return &chabipb.AuthorizeResponse{
 		Code: res.Code, State: res.State, RedirectUri: res.RedirectURI, RedirectTo: res.RedirectTo,
-		ExpiresIn: res.ExpiresIn, Iss: res.Issuer,
+		ExpiresIn: res.ExpiresIn, Iss: res.Issuer, Device: deviceGrantMsg(res.Device),
 	}, nil
 }
 

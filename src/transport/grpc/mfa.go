@@ -14,11 +14,11 @@ func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chab
 	if err != nil {
 		return nil, err
 	}
-	tokens, u, err := a.svc.LoginMFA(ctx, app, req.GetMfaToken(), req.GetMfaCode(), meta(ctx))
+	tokens, u, err := a.svc.LoginMFA(ctx, app, req.GetMfaToken(), req.GetMfaCode(), signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
 }
 
 func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabipb.GetMyMFAResponse, error) {

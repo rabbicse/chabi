@@ -26,6 +26,8 @@ message Tenant {
   string status = 4;
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp updated_at = 6;
+  // Days a device remembered at the MFA step may skip it; 0 is off.
+  int32 mfa_remember_days = 7;
 }
 
 // Application is a registered client of a tenant. Any application of a tenant
@@ -116,6 +118,34 @@ message Session {
   google.protobuf.Timestamp expires_at = 9;
   // Unset while the session has not been revoked.
   google.protobuf.Timestamp revoked_at = 10;
+  // The device the session is on. Empty for sessions opened before devices
+  // existed.
+  string device_id = 11;
+}
+
+// DeviceGrant is the device a sign-in's session is on.
+message DeviceGrant {
+  string id = 1;
+  // Set only when the sign-in made the device: keep it and send it as
+  // device_token from then on. It is shown once.
+  string token = 2;
+}
+
+// Device is a device a user has signed in on. Its token is never shown.
+message Device {
+  string id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  // From the user agent at first, such as "Chrome on macOS", until renamed.
+  string name = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // The last sign-in or refresh on the device.
+  google.protobuf.Timestamp last_seen_at = 6;
+  string last_ip = 7;
+  string user_agent = 8;
+  // While in the future, the device may skip the MFA step. Unset when not
+  // remembered.
+  google.protobuf.Timestamp trusted_until = 9;
 }
 
 // AuditEvent is one entry of a tenant's security trail.

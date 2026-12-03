@@ -203,7 +203,9 @@ userinfo.
 `code_challenge` with method `S256`, and optionally `state`, `scope`, `nonce`, `prompt` and `max_age`)
 together with the user's email and password, and returns the authorization code. For a
 user with [MFA](authentication.md#multi-factor-authentication), send it again with
-`mfa_token` and `mfa_code` in place of the email and password.
+`mfa_token` and `mfa_code` in place of the email and password. `device_token` and
+`remember_device` work as in `Login` and `LoginMFA`, and the response's `device` names
+the device the code's session is on ([known devices](authentication.md#known-devices)).
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
@@ -223,6 +225,10 @@ A user's own account. Caller: the user.
 | `DisableMFA` | `POST /api/v1/users/me/mfa/disable` |
 | `ListMySessions` | `GET /api/v1/users/me/sessions` |
 | `RevokeMySession` | `DELETE /api/v1/users/me/sessions/{session_id}` |
+| `ListMyDevices` | `GET /api/v1/users/me/devices` |
+| `RenameMyDevice` | `PATCH /api/v1/users/me/devices/{device_id}` |
+| `RemoveMyDevice` | `DELETE /api/v1/users/me/devices/{device_id}` |
+| `ForgetRememberedDevices` | `POST /api/v1/users/me/devices/forget-remembered` |
 
 ### TenantService
 
@@ -287,6 +293,13 @@ The client secret is returned only by `CreateApplication` and
 |---|---|
 | `ListSessions` | `GET …/sessions` |
 | `RevokeSession` | `DELETE …/sessions/{id}` |
+
+### DeviceService
+
+| RPC | REST |
+|---|---|
+| `ListUserDevices` | `GET …/users/{id}/devices` |
+| `RemoveUserDevice` | `DELETE …/users/{id}/devices/{device_id}` |
 
 ### AuditService
 

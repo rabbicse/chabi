@@ -97,6 +97,10 @@ message AuthorizeRequest {
   // OpenID Connect max_age in seconds, 0 or more. It is always met, because
   // every request signs the user in again.
   optional int64 max_age = 14;
+  // As in LoginRequest.
+  string device_token = 15;
+  // As in LoginMFARequest.
+  bool remember_device = 16;
 }
 
 message AuthorizeResponse {
@@ -113,6 +117,8 @@ message AuthorizeResponse {
   int64 expires_in = 5;
   // The issuer identifier of this Chabi installation.
   string iss = 6;
+  // The device the code's session is on. Token returns no device.
+  DeviceGrant device = 7;
 }
 
 message TokenRequest {
