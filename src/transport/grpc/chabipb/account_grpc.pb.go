@@ -50,7 +50,7 @@ type AccountServiceClient interface {
 	// RevokeMySession signs out one of the caller's sessions. A session of
 	// another user is reported as NOT_FOUND.
 	RevokeMySession(ctx context.Context, in *RevokeMySessionRequest, opts ...grpc.CallOption) (*RevokeMySessionResponse, error)
-	// ListMyDevices lists the caller's known devices, most recently seen first.
+	// ListMyDevices lists the caller's known devices, newest first.
 	ListMyDevices(ctx context.Context, in *ListMyDevicesRequest, opts ...grpc.CallOption) (*ListMyDevicesResponse, error)
 	// RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
 	// trimmed, no control characters. A device of another user is reported as
@@ -235,7 +235,7 @@ type AccountServiceServer interface {
 	// RevokeMySession signs out one of the caller's sessions. A session of
 	// another user is reported as NOT_FOUND.
 	RevokeMySession(context.Context, *RevokeMySessionRequest) (*RevokeMySessionResponse, error)
-	// ListMyDevices lists the caller's known devices, most recently seen first.
+	// ListMyDevices lists the caller's known devices, newest first.
 	ListMyDevices(context.Context, *ListMyDevicesRequest) (*ListMyDevicesResponse, error)
 	// RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
 	// trimmed, no control characters. A device of another user is reported as

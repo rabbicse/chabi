@@ -171,8 +171,10 @@ It also has limits:
 
 ## Known devices
 
-Every session is on a [known device](authentication.md#known-devices), which the app
-names with a device token. What a device token can do:
+An application can turn on [known devices](authentication.md#known-devices) with
+`track_devices`; it is off by default. The setting is the application's, so the person
+signing in cannot turn it off. On a tracking application, every session is on a known
+device, which the app names with a device token. What a device token can do:
 
 - **On its own, nothing.** It opens no session and is not a credential. Without
   remembering, it only decides which device a session is listed under, and whether a
@@ -198,13 +200,17 @@ Protections:
   record, with a key derived from `CHABI_MFA_KEY`. Changing the password, or turning MFA
   off and on again, ends every device's trust even if clearing it failed. Trust is also
   cleared explicitly on those changes, on an account or MFA lock, on removing the device,
-  on `forget-remembered`, and when an administrator turns the user's MFA off.
+  on `forget-remembered`, when an administrator turns the user's MFA off, and when an
+  administrator disables the user.
+- **Only applications that track devices use them.** A non-tracking application never
+  reads a device token and never skips the MFA step, whatever trust a device has.
 - **Only a completed MFA step with `remember_device` sets trust.** A sign-in that skipped
   the step does not extend it.
 - **Removing a device signs out every session on it,** and a session being opened on a
   device at the same moment is refused or removed: each database stores the session and
   then checks that the device still exists (on MongoDB, with the same parent check as
-  other records).
+  other records). A sign-in refused that way is retried once on a new device, so it
+  neither fails nor lands on the removed one.
 
 Limits:
 
@@ -225,6 +231,17 @@ Limits:
   replaces the least recently seen one without an active session, or else the least
   recently seen one, and signs it out (`user.device.evicted`). Someone who can sign in as
   the user can therefore push out their remembered devices.
+- **Only tracking applications send the new-device email.** Someone who has the password
+  (and passes the MFA step, if the user has one) can sign in through an application of
+  the same tenant that does not track devices, and the user gets no email. The sign-in
+  is still audited. Turn `track_devices` on for every application of a tenant if the
+  email must cover every sign-in.
+- **Trust is not bound to the application.** Devices are the user's, so a device
+  remembered through one tracking application skips the MFA step in every tracking
+  application of the tenant.
+- **Refreshing records the refresh caller as the device's last IP address and user
+  agent.** For an app that refreshes from its own server (a backend for frontend), that
+  is the server, not the user's browser.
 - **The new-device email is sent after every sign-in step has passed,** so it tells the
   user about a sign-in that succeeded, not one that was tried. It has the device's name,
   the IP address and the application's name, and no token.

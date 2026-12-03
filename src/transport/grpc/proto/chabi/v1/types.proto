@@ -122,7 +122,7 @@ message Session {
   // Unset while the session has not been revoked.
   google.protobuf.Timestamp revoked_at = 10;
   // The device the session is on. Empty for sessions opened before devices
-  // existed.
+  // existed or by an application that does not track devices.
   string device_id = 11;
 }
 

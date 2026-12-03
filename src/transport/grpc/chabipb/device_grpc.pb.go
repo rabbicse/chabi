@@ -18,7 +18,7 @@ const _ = grpc.SupportPackageIsVersion7
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type DeviceServiceClient interface {
-	// ListUserDevices lists a user's devices, most recently seen first.
+	// ListUserDevices lists a user's devices, newest first.
 	ListUserDevices(ctx context.Context, in *ListUserDevicesRequest, opts ...grpc.CallOption) (*ListUserDevicesResponse, error)
 	// RemoveUserDevice removes a user's device and revokes every session on it.
 	RemoveUserDevice(ctx context.Context, in *RemoveUserDeviceRequest, opts ...grpc.CallOption) (*RemoveUserDeviceResponse, error)
@@ -54,7 +54,7 @@ func (c *deviceServiceClient) RemoveUserDevice(ctx context.Context, in *RemoveUs
 // All implementations should embed UnimplementedDeviceServiceServer
 // for forward compatibility
 type DeviceServiceServer interface {
-	// ListUserDevices lists a user's devices, most recently seen first.
+	// ListUserDevices lists a user's devices, newest first.
 	ListUserDevices(context.Context, *ListUserDevicesRequest) (*ListUserDevicesResponse, error)
 	// RemoveUserDevice removes a user's device and revokes every session on it.
 	RemoveUserDevice(context.Context, *RemoveUserDeviceRequest) (*RemoveUserDeviceResponse, error)

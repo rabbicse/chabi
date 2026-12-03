@@ -16,7 +16,7 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // of the tenant named in the request. An administrator of another tenant
 // gets PERMISSION_DENIED.
 service DeviceService {
-  // ListUserDevices lists a user's devices, most recently seen first.
+  // ListUserDevices lists a user's devices, newest first.
   rpc ListUserDevices(ListUserDevicesRequest) returns (ListUserDevicesResponse);
 
   // RemoveUserDevice removes a user's device and revokes every session on it.

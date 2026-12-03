@@ -35,8 +35,10 @@ type AuthServiceClient interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
-	// Every session is on a device, named in the response's device. Keep its
-	// token and send it as device_token on later sign-ins from that device.
+	// If the application tracks devices (track_devices), every session is on a
+	// device, named in the response's device. Keep its token and send it as
+	// device_token on later sign-ins from that device. Otherwise device is
+	// unset, and device_token and remember_device are ignored.
 	Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error)
 	// LoginMFA finishes signing in with a code from the authenticator app or a
 	// recovery code. Use the same application's credentials as for Login.
@@ -198,8 +200,10 @@ type AuthServiceServer interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
-	// Every session is on a device, named in the response's device. Keep its
-	// token and send it as device_token on later sign-ins from that device.
+	// If the application tracks devices (track_devices), every session is on a
+	// device, named in the response's device. Keep its token and send it as
+	// device_token on later sign-ins from that device. Otherwise device is
+	// unset, and device_token and remember_device are ignored.
 	Login(context.Context, *LoginRequest) (*LoginResponse, error)
 	// LoginMFA finishes signing in with a code from the authenticator app or a
 	// recovery code. Use the same application's credentials as for Login.

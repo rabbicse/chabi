@@ -43,8 +43,10 @@ service AuthService {
   // device the user chose to remember at the MFA step: its device_token signs
   // in with the password alone while the tenant's mfa_remember_days allow it.
   //
-  // Every session is on a device, named in the response's device. Keep its
-  // token and send it as device_token on later sign-ins from that device.
+  // If the application tracks devices (track_devices), every session is on a
+  // device, named in the response's device. Keep its token and send it as
+  // device_token on later sign-ins from that device. Otherwise device is
+  // unset, and device_token and remember_device are ignored.
   rpc Login(LoginRequest) returns (LoginResponse);
 
   // LoginMFA finishes signing in with a code from the authenticator app or a

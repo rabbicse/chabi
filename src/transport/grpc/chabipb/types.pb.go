@@ -615,7 +615,7 @@ type Session struct {
 	// Unset while the session has not been revoked.
 	RevokedAt *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
 	// The device the session is on. Empty for sessions opened before devices
-	// existed.
+	// existed or by an application that does not track devices.
 	DeviceId string `protobuf:"bytes,11,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 }
 

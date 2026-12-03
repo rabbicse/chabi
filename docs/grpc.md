@@ -204,8 +204,9 @@ userinfo.
 together with the user's email and password, and returns the authorization code. For a
 user with [MFA](authentication.md#multi-factor-authentication), send it again with
 `mfa_token` and `mfa_code` in place of the email and password. `device_token` and
-`remember_device` work as in `Login` and `LoginMFA`, and the response's `device` names
-the device the code's session is on ([known devices](authentication.md#known-devices)).
+`remember_device` work as in `Login` and `LoginMFA`: if the application tracks devices,
+the response's `device` names the device the code's session is on
+([known devices](authentication.md#known-devices)).
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 

@@ -53,7 +53,7 @@ type Query {
   "The signed-in user's active sessions."
   mySessions(limit: Int, offset: Int): SessionConnection
 
-  "The signed-in user's known devices, most recently seen first."
+  "The signed-in user's known devices, newest first."
   myDevices(limit: Int, offset: Int): DeviceConnection
 
   # ---- management (root admin key, or an administrator of the tenant) ----
@@ -79,7 +79,7 @@ type Query {
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int): SessionConnection
 
-  "Known devices of one user, most recently seen first."
+  "Known devices of one user, newest first."
   userDevices(tenantId: ID!, userId: ID!, limit: Int, offset: Int): DeviceConnection
 
   "Audit trail of a tenant, optionally filtered by event type or actor."
@@ -100,9 +100,11 @@ type Mutation {
   MFA step: its deviceToken signs in with the password alone while the
   tenant's mfaRememberDays allow it.
 
-  deviceToken is the device.token an earlier sign-in on this device returned.
-  An unknown, removed or another user's token counts as none: the sign-in
-  makes a new device, and result.device.token is its token.
+  If the application tracks devices (trackDevices), deviceToken is the
+  device.token an earlier sign-in on this device returned. An unknown, removed
+  or another user's token counts as none: the sign-in makes a new device, and
+  result.device.token is its token. Otherwise result.device is null and
+  deviceToken and rememberDevice are ignored.
   """
   login(email: String!, password: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
 
@@ -461,7 +463,7 @@ type Session {
   tenantId: ID!
   userId: ID!
   applicationId: ID!
-  "Null for sessions opened before devices existed."
+  "Null for sessions opened before devices existed or by an application that does not track devices."
   deviceId: ID
   ip: String!
   userAgent: String!

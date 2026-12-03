@@ -232,10 +232,12 @@ paths:
         lifetime in seconds (`expires_in`) in `error.details`. Finish signing in with
         `POST /api/v1/auth/login/mfa`. The exception is a device the user chose to
         remember at the MFA step: its `device_token` signs in with the password alone
-        while the tenant's `mfa_remember_days` allow it.
+        while the tenant's `mfa_remember_days` allow it and the application tracks devices.
 
-        Every session is on a device, returned as `device`. Send its `token` as
-        `device_token` on later sign-ins from the same device; see `DeviceGrant`.
+        If the application tracks devices (`track_devices`), every session is on a device,
+        returned as `device`. Send its `token` as `device_token` on later sign-ins from the
+        same device; see `DeviceGrant`. Otherwise there is no `device`, and `device_token`
+        and `remember_device` are ignored.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -780,8 +782,9 @@ paths:
         request with either field answers `404 not_found`.
 
         `device_token` and `remember_device` work as at `POST /api/v1/auth/login` and
-        `POST /api/v1/auth/login/mfa`. The session the code is for is opened on that device,
-        and the answer's `device` names it; the token endpoint returns no `device`.
+        `POST /api/v1/auth/login/mfa`. If the application tracks devices, the session the
+        code is for is opened on that device, and the answer's `device` names it; the token
+        endpoint returns no `device`.
       security: []
       requestBody:
         required: true
@@ -1246,7 +1249,7 @@ paths:
       tags: [Self-service]
       operationId: listMyDevices
       summary: Your known devices
-      description: Every device you have signed in on, most recently seen first. Device tokens are never shown.
+      description: Every device you have signed in on, newest first. Device tokens are never shown.
       security: [{ userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/Limit"
@@ -1699,7 +1702,7 @@ paths:
       tags: [Users]
       operationId: listUserDevices
       summary: List a user's devices
-      description: Most recently seen first. Device tokens are never shown.
+      description: Newest first. Device tokens are never shown.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/Limit"
@@ -2213,7 +2216,7 @@ components:
               data: { $ref: "#/components/schemas/Application" }
               meta: { $ref: "#/components/schemas/Meta" }
     DeviceList:
-      description: Devices, most recently seen first
+      description: Devices, newest first
       content:
         application/json:
           schema:
@@ -2299,7 +2302,7 @@ components:
         device:
           allOf:
             - $ref: "#/components/schemas/DeviceGrant"
-          description: Set by a sign-in (not by refresh or the token endpoint).
+          description: Set by a sign-in on an application that tracks devices (not by refresh or the token endpoint).
     Authorization:
       type: object
       description: The authorization response of the authorization code flow.
@@ -2325,9 +2328,9 @@ components:
       type: boolean
       description: |
         At the MFA step: let this device sign in with the password alone for the tenant's
-        `mfa_remember_days`. Ignored while that is 0. A password change or reset, turning
-        MFA off, an administrator's MFA reset, a lock, removing the device and
-        `forget-remembered` all end it.
+        `mfa_remember_days`. Ignored while that is 0, and by applications that do not track
+        devices. A password change or reset, turning MFA off, an administrator's MFA reset,
+        a lock, disabling the user, removing the device and `forget-remembered` all end it.
     MFARememberDays:
       type: integer
       minimum: 0
@@ -2338,8 +2341,9 @@ components:
     DeviceGrant:
       type: object
       description: |
-        The device the session is on. `token` is present only when this sign-in made the
-        device: keep it in the app's own storage and send it as `device_token` from then on.
+        The device the session is on, on an application that tracks devices. `token` is
+        present only when this sign-in made the device: keep it in the app's own storage
+        and send it as `device_token` from then on.
         It is shown once and does not change. A sign-in on a new device, when the user
         already had one, sends the user an email.
       properties:
@@ -2542,7 +2546,7 @@ components:
         tenant_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         application_id: { type: string, format: uuid }
-        device_id: { type: string, format: uuid, description: Absent for sessions opened before devices existed. }
+        device_id: { type: string, format: uuid, description: Absent for sessions opened before devices existed or by an application that does not track devices. }
         ip: { type: string }
         user_agent: { type: string }
         created_at: { type: string, format: date-time }

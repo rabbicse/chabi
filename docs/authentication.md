@@ -349,8 +349,22 @@ against, and its limits.
 
 ## Known devices
 
-Every session is opened on a device. Chabi sets no cookies, so your app recognises its
-own device with a **device token**:
+Known devices are **off unless the application turns them on** with `track_devices`
+(GraphQL `trackDevices`, gRPC `track_devices`), when it is created or updated:
+
+```sh
+curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID/applications/$APP_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"track_devices": true}'
+```
+
+The setting belongs to the application, not to the request, so the person signing in
+cannot turn it off to avoid the new-device email. An application that does not track
+devices makes no devices, sends no new-device email, ignores `device_token` and
+`remember_device`, never skips the MFA step, and its sessions have an empty `device_id`.
+
+On an application that tracks devices, every session is opened on a device. Chabi sets
+no cookies, so your app recognises its own device with a **device token**:
 
 1. The first sign-in on a device returns `device: {"id": "…", "token": "chd_…"}` next to
    the tokens. Keep the token in the app's secure storage, as you keep the refresh token.
@@ -360,8 +374,9 @@ own device with a **device token**:
    `deviceToken`, gRPC `device_token`). The answer's `device` then has the same `id` and
    no `token`.
 
-**An app that does not send `device_token` makes a new device at every sign-in,** and
-from the user's second device on, each of those sends the new-device email below.
+Turn `track_devices` on only once the app keeps and sends the token. **A tracking app
+that does not send `device_token` makes a new device at every sign-in,** and from the
+user's second device on, each of those sends the new-device email below.
 
 A token that is unknown, belongs to another user, names a removed device or is longer
 than 512 bytes counts as no token: the sign-in makes a new device and returns its
@@ -374,7 +389,7 @@ answer carries `device`. The token endpoint returns none.
 Each device has a name, taken from the user agent at first ("Firefox on Windows",
 "Safari on iPhone", "Unknown device"), which the user can change: 1 to 64 characters,
 trimmed, no control characters. Sessions show their `device_id`. Sessions opened before
-devices existed have none.
+devices existed, or by an application that does not track devices, have none.
 
 | Task | Call | Caller |
 |---|---|---|
@@ -388,7 +403,8 @@ devices existed have none.
 No response ever shows a device token again, or its hash. A removed device's token
 stops working: the next sign-in with it makes a new device.
 
-**New-device email.** When a user who already has a device signs in on a new one, they
+**New-device email.** When a user who already has a device signs in on a new one through
+an application that tracks devices, they
 get an email ("New sign-in to your account") with the device's name, the IP address, the
 time and the application. The first device sends none. The email contains no token.
 Without `CHABI_MAILER=smtp`, it goes to the log like every other email. Each new device
@@ -398,10 +414,17 @@ is audited as `user.device.new`, with `notified` saying whether the email was se
 device that has no active session, or, if every device has one, the least recently seen
 device, and revokes its sessions (`user.device.evicted`). Devices do not expire by age.
 
+**Devices belong to the user, not to an application.** All the tenant's tracking
+applications share them, and a device remembered for MFA through one of them skips the
+step in the others. An application that does not track devices ignores them. Someone
+who has the password can therefore sign in through a non-tracking application of the same
+tenant without the new-device email; see the [security model](security.md#known-devices).
+
 ### Remembering a device for MFA
 
 A tenant can let users skip the [MFA step](#multi-factor-authentication) on a device
-they choose, for a number of days. The root administrator sets it:
+they choose, for a number of days. It works only through applications that track
+devices. The root administrator sets it:
 
 ```sh
 curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID -H "Authorization: Bearer $ADMIN_KEY" \
@@ -430,6 +453,7 @@ A device stops being remembered when:
 - the user's password is changed or reset (also by switching to or resetting OPAQUE);
 - MFA is turned off, or an administrator turns it off;
 - the account or its MFA is locked after too many wrong passwords or codes;
+- an administrator disables the user;
 - the device is removed, or the user calls `forget-remembered`;
 - the tenant sets `mfa_remember_days` to 0 (while it stays 0);
 - `trusted_until` passes.

@@ -640,6 +640,7 @@ erDiagram
         bigint created_at
         bigint updated_at
         boolean sso_enabled
+        boolean track_devices
     }
     users {
         text id PK
@@ -858,9 +859,10 @@ erDiagram
   has no record, and no user when the email has no account, and a sign-in that outlives
   its user only expires. Cleanup deletes expired sign-ins, used or not.
 
-**Known devices** add a table and two columns (migration `0009_devices` on PostgreSQL and
-SQLite, `0006_devices` on MySQL): `tenants.mfa_remember_days` (0 is off) and
-`sessions.device_id` (empty for sessions saved before it). See
+**Known devices** add a table and three columns (migration `0009_devices` on PostgreSQL
+and SQLite, `0006_devices` on MySQL): `applications.track_devices` (false, the default, is
+off), `tenants.mfa_remember_days` (0 is off) and `sessions.device_id` (empty for sessions
+saved before it or opened by an application that does not track devices). See
 [known devices](../authentication.md#known-devices).
 
 ```mermaid
@@ -888,6 +890,7 @@ erDiagram
   that the device still belongs to the session's user; if not, it deletes the session
   and returns `ErrNotFound`. `DeleteDevice` deletes the device and then revokes the
   sessions on it, so a session created at the same moment is caught by one of the two.
+  The service retries a sign-in refused that way once, on a new device.
 - `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
   devices were remembered, and `DeleteDevice` how many sessions it revoked.
 
@@ -1183,7 +1186,7 @@ until it expires. The new refresh token does not work, because the session is re
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
 | OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
 | Recovery codes | 10 for each user (fixed) |
-| Known devices | 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
+| Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |

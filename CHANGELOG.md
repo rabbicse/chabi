@@ -10,12 +10,18 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
-- **Known devices.** Every session is now opened on a device, which the user can list,
-  rename and remove; removing a device signs out every session on it. A sign-in on a new
-  device, when the user already has one, sends them an email ("New sign-in to your
-  account"). Tenants can let users skip the MFA step on a device they choose to remember,
-  for up to 30 days. It works through REST, GraphQL and gRPC, and with every database.
-  - **For apps:** the first sign-in on a device returns `device: {id, token}`. Keep the
+- **Known devices, for applications that turn them on.** An application with the new
+  `track_devices` setting (off by default; GraphQL `trackDevices`) opens every session on
+  a device, which the user can list, rename and remove; removing a device signs out every
+  session on it. A sign-in on a new device, when the user already has one, sends them an
+  email ("New sign-in to your account"). Tenants can let users skip the MFA step on a
+  device they choose to remember, for up to 30 days. It works through REST, GraphQL and
+  gRPC, and with every database. **Existing applications, and the apps in `examples/`,
+  need no change:** with `track_devices` off, sign-ins work as before, make no devices and
+  send no email. The setting is the application's, so the person signing in cannot turn it
+  off; but someone with the password can sign in through a non-tracking application of
+  the same tenant without an email (see `docs/security.md`).
+  - **For apps that turn it on:** the first sign-in on a device returns `device: {id, token}`. Keep the
     token and send it as `device_token` with `POST /api/v1/auth/login`, `/login/mfa`,
     `/opaque/login/finish` and `POST /api/v1/oauth/authorize`; an unknown or another
     user's token simply makes a new device. **Update your app to keep and send it:** an
@@ -25,7 +31,8 @@ breaking changes; they are marked **Breaking**.
     `GET /api/v1/users/me/devices`, `PATCH` and `DELETE /api/v1/users/me/devices/{device_id}`,
     `POST /api/v1/users/me/devices/forget-remembered`, and for administrators
     `GET /api/v1/tenants/{tenant_id}/users/{id}/devices` and
-    `DELETE …/users/{id}/devices/{device_id}`. Sessions show `device_id`. GraphQL has the
+    `DELETE …/users/{id}/devices/{device_id}`. Sessions show `device_id` (empty on
+    applications that do not track devices). GraphQL has the
     same fields (`myDevices`, `userDevices`, `renameMyDevice`, `removeMyDevice`,
     `forgetRememberedDevices`, `removeUserDevice`); gRPC adds them to `AccountService` and
     a new `DeviceService`. Device tokens do not rotate; see `docs/security.md`.
@@ -33,8 +40,10 @@ breaking changes; they are marked **Breaking**.
     30; 0, the default, is off). Remembering needs `CHABI_MFA_KEY`. New migrations add the
     `devices` table and new columns on `tenants` and `sessions` (on MongoDB, a `devices`
     collection and new indexes). **Creating the index `idx_sessions_device` on a large
-    `sessions` table can make sign-ins wait on PostgreSQL** while it is built. Cached
-    tenants move to a new cache kind, so copies cached by older servers are not read. New
+    `sessions` table can make sign-ins wait on PostgreSQL** while it is built. The
+    migrations also add `track_devices` to `applications`. Cached tenants and applications
+    move to new cache kinds, so copies cached by older servers are not read. Disabling a
+    user also ends the trust of their remembered devices. New
     audit events: `user.device.new`, `user.device.evicted`, `user.device.remembered`,
     `user.mfa.skipped`, `user.devices.forgotten`, `user.device.renamed` and
     `user.device.removed`. A user keeps at most 50 devices; a new one past that replaces

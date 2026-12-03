@@ -59,7 +59,7 @@ service AccountService {
   // another user is reported as NOT_FOUND.
   rpc RevokeMySession(RevokeMySessionRequest) returns (RevokeMySessionResponse);
 
-  // ListMyDevices lists the caller's known devices, most recently seen first.
+  // ListMyDevices lists the caller's known devices, newest first.
   rpc ListMyDevices(ListMyDevicesRequest) returns (ListMyDevicesResponse);
 
   // RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
