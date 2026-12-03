@@ -17,7 +17,7 @@ type TenantInput struct {
 	Slug   *string
 	Name   *string
 	Status *string
-	// MFARememberDays is only read by UpdateTenant.
+	// MFARememberDays is set by UpdateTenant; CreateTenant refuses it.
 	MFARememberDays *int
 }
 
@@ -25,6 +25,9 @@ type TenantInput struct {
 func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
 	if in.Slug == nil || !slugRe.MatchString(*in.Slug) {
 		return nil, domain.Invalid("slug", "must be 2-63 lowercase letters, digits or hyphens")
+	}
+	if in.MFARememberDays != nil {
+		return nil, domain.Invalid("mfa_remember_days", "is set by updating the tenant after creation")
 	}
 	name, err := validateDisplayName("name", deref(in.Name), true)
 	if err != nil {
@@ -286,7 +289,8 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 	return s.store.ListUsers(ctx, tenantID, f, p)
 }
 
-// UpdateUser edits profile fields. Disabling a user revokes all their sessions.
+// UpdateUser edits profile fields. Disabling a user revokes all their sessions
+// and ends the trust of their remembered devices.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, tenantID, id)
 	if err != nil {
@@ -316,6 +320,7 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 		if _, err := s.store.RevokeUserSessions(ctx, tenantID, id, "", s.now()); err != nil {
 			return nil, err
 		}
+		s.forgetDevices(ctx, tenantID, id, "disabled", m)
 	}
 	s.audit(ctx, tenantID, "user.updated", m, u.ID, map[string]string{"status": u.Status})
 	return u, nil

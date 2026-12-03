@@ -27,10 +27,7 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	if req.MFARememberDays != nil {
-		return domain.Invalid("mfa_remember_days", "is set by updating the tenant after creation")
-	}
-	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name}, m)
+	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name, MFARememberDays: req.MFARememberDays}, m)
 	if err != nil {
 		return err
 	}

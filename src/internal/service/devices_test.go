@@ -329,6 +329,12 @@ func TestTenantRememberDaysIsValidated(t *testing.T) {
 	if tn.MFARememberDays != 30 || tn.Name != "acme" {
 		t.Fatalf("tenant = %+v", tn)
 	}
+	// It is set by updating a tenant, never on creation.
+	_, err = w.Svc.CreateTenant(ctx, service.TenantInput{Slug: ptr("beta"), Name: ptr("beta"), MFARememberDays: ptr(7)}, meta)
+	wantField(t, err, "mfa_remember_days")
+	if _, n, err := w.Store.ListTenants(ctx, store.Page{}); err != nil || n != 1 {
+		t.Fatalf("%d tenants (%v), the refused one must not be stored", n, err)
+	}
 }
 
 // ---- remembering a device ----
@@ -493,6 +499,12 @@ func TestRememberedDevicesAreForgotten(t *testing.T) {
 			must(w.t, w.Svc.ResetUserMFA(ctx, w.tenant.ID, w.user.ID, meta))
 			w.p = w.principal(w.login(w.user.Email))
 			w.enrol()
+		},
+		"user disabled": func(w *mfaWorld, _ *service.DeviceGrant) {
+			for _, status := range []string{domain.StatusDisabled, domain.StatusActive} {
+				_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, w.user.ID, service.UserInput{Status: ptr(status)}, meta)
+				must(w.t, err)
+			}
 		},
 		"forget all": func(w *mfaWorld, _ *service.DeviceGrant) {
 			must(w.t, w.Svc.ForgetRememberedDevices(ctx, w.p, meta))

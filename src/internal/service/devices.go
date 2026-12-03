@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -161,7 +162,7 @@ func (s *Service) newDevice(ctx context.Context, app *domain.Application, u *dom
 		s.notifyNewDevice(ctx, app, u, d)
 	}
 	s.audit(ctx, u.TenantID, "user.device.new", m, u.ID, map[string]string{"device_id": d.ID, "client_id": app.ClientID,
-		"notified": map[bool]string{true: "true", false: "false"}[notify]})
+		"notified": strconv.FormatBool(notify)})
 	return d, token, nil
 }
 
