@@ -45,6 +45,9 @@ type MFAStatus struct {
 	Enabled           bool       `json:"enabled"`
 	EnabledAt         *time.Time `json:"enabled_at,omitempty"`
 	RecoveryCodesLeft int        `json:"recovery_codes_left"`
+	// WebAuthnCredentials counts the live security keys (0 while WebAuthn
+	// is off).
+	WebAuthnCredentials int `json:"webauthn_credentials"`
 }
 
 // TOTPSetup holds the new secret. It is shown only once.
@@ -338,7 +341,17 @@ func (s *Service) MFAStatus(ctx context.Context, p *Principal) (*MFAStatus, erro
 	if err != nil || rec == nil {
 		return &MFAStatus{}, err
 	}
-	return &MFAStatus{Enabled: true, EnabledAt: rec.ConfirmedAt, RecoveryCodesLeft: len(rec.RecoveryHashes)}, nil
+	st := &MFAStatus{Enabled: true, EnabledAt: rec.ConfirmedAt, RecoveryCodesLeft: len(rec.RecoveryHashes)}
+	if s.webauthn != nil {
+		live, keys, err := s.liveKeys(ctx, p.TenantID, p.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if live != nil && live.ID == rec.ID {
+			st.WebAuthnCredentials = len(keys)
+		}
+	}
+	return st, nil
 }
 
 // confirmPassword checks the caller's password again before a password or MFA
