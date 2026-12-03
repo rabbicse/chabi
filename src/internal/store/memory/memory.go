@@ -33,6 +33,9 @@ type Store struct {
 	opaqueLogins       map[string]*domain.OPAQUELogin        // by ID
 	webauthn           map[string]*domain.WebAuthnCredential // by ID
 	webauthnChallenges map[string]*domain.WebAuthnChallenge  // by ID
+	idps               map[string]*domain.IdentityProvider   // by tenant ID, 0x00 and provider
+	extIdentities      map[string]*domain.ExternalIdentity   // by ID
+	extLogins          map[string]*domain.ExternalLogin      // by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -58,6 +61,9 @@ func New() *Store {
 		opaqueLogins:       map[string]*domain.OPAQUELogin{},
 		webauthn:           map[string]*domain.WebAuthnCredential{},
 		webauthnChallenges: map[string]*domain.WebAuthnChallenge{},
+		idps:               map[string]*domain.IdentityProvider{},
+		extIdentities:      map[string]*domain.ExternalIdentity{},
+		extLogins:          map[string]*domain.ExternalLogin{},
 	}
 }
 
@@ -405,6 +411,11 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.mfa, id)
 	s.deleteWebAuthnLocked(func(c *domain.WebAuthnCredential) bool { return c.UserID == id })
 	delete(s.opaque, opaqueKey(tenantID, id))
+	for xid, x := range s.extIdentities {
+		if x.UserID == id {
+			delete(s.extIdentities, xid)
+		}
+	}
 	for sid, sess := range s.sessions {
 		if sess.UserID == id {
 			s.deleteSessionLocked(sid)
@@ -1006,5 +1017,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredSSOLocked(before)
 	n += s.deleteExpiredOPAQUELoginsLocked(before)
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
+	n += s.deleteExpiredExternalLoginsLocked(before)
 	return n, nil
 }
