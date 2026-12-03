@@ -69,6 +69,16 @@ type Meta struct {
 	RequestID string
 	ActorType string // "user", "application", "root", "anonymous"
 	ActorID   string
+	// DeviceToken is the device_token a sign-in sent, or "". It must never be
+	// logged or audited.
+	DeviceToken string
+	// RememberDevice asks the MFA step of a sign-in to remember the device.
+	RememberDevice bool
+
+	// mfaID is the MFA record whose step this sign-in has just completed.
+	mfaID string
+	// deviceID is the device the session is to be opened on.
+	deviceID string
 }
 
 type Service struct {

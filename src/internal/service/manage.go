@@ -17,6 +17,8 @@ type TenantInput struct {
 	Slug   *string
 	Name   *string
 	Status *string
+	// MFARememberDays is only read by UpdateTenant.
+	MFARememberDays *int
 }
 
 // CreateTenant creates a tenant and seeds its admin permission and role.
@@ -77,11 +79,17 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		}
 		t.Status = *in.Status
 	}
+	if in.MFARememberDays != nil {
+		if *in.MFARememberDays < 0 || *in.MFARememberDays > MaxMFARememberDays {
+			return nil, domain.Invalid("mfa_remember_days", "must be between 0 and "+itoa(MaxMFARememberDays))
+		}
+		t.MFARememberDays = *in.MFARememberDays
+	}
 	t.UpdatedAt = s.now()
 	if err := s.store.UpdateTenant(ctx, t); err != nil {
 		return nil, err
 	}
-	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status})
+	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
 	return t, nil
 }
 

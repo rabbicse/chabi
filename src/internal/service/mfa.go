@@ -142,6 +142,7 @@ func (s *Service) completeMFA(ctx context.Context, app *domain.Application, toke
 		return nil, m, err
 	}
 	u.LastLoginAt, u.LockedUntil = &now, nil
+	m.mfaID = rec.ID
 	return u, m, nil
 }
 
@@ -277,6 +278,7 @@ func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, 
 		s.audit(ctx, rec.TenantID, "user.mfa.failed", m, rec.UserID, nil)
 		if locked {
 			s.audit(ctx, rec.TenantID, "user.mfa.locked", m, rec.UserID, nil)
+			s.forgetDevices(ctx, rec.TenantID, rec.UserID, "mfa_locked", m)
 		}
 	}
 	if err == nil && recovery {
@@ -510,6 +512,7 @@ func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code s
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.mfa.disabled", m, u.ID, nil)
+	s.forgetDevices(ctx, u.TenantID, u.ID, "mfa_disabled", m)
 	s.notifyMFA(ctx, u, "turned off")
 	return nil
 }
@@ -532,6 +535,7 @@ func (s *Service) ResetUserMFA(ctx context.Context, tenantID, userID string, m M
 		return err
 	}
 	s.audit(ctx, tenantID, "user.mfa.reset", m, userID, nil)
+	s.forgetDevices(ctx, tenantID, userID, "mfa_reset", m)
 	s.notifyMFA(ctx, u, "turned off")
 	return nil
 }
@@ -578,6 +582,10 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	if err != nil {
 		return nil, err
 	}
+	m, device, err := s.useDevice(ctx, app, u, m)
+	if err != nil {
+		return nil, err
+	}
 	code, err := s.issueCode(ctx, app, req, u, m)
 	if err != nil {
 		return nil, err
@@ -587,5 +595,5 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 		return nil, err
 	}
 	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
-		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer}, nil
+		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer, Device: device}, nil
 }

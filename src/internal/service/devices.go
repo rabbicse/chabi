@@ -1,0 +1,365 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
+)
+
+// Known devices. Chabi sets no cookies, so an app recognises its device by a
+// device token: the sign-in that first sees the device returns it once, and
+// the app sends it back as device_token with later sign-ins. Only its hash is
+// stored. A token that is unknown, removed, or another user's counts as no
+// token, and the sign-in makes a new device, so a token's answer never says
+// whether it exists.
+//
+// The token does not change: an app that loses a response, or two tabs that
+// sign in at once, would otherwise lose their device. On its own it opens
+// nothing. It only lets the MFA step be skipped, with the password, while the
+// device is remembered.
+//
+// A device is remembered when the user finishes the MFA step with
+// remember_device and the tenant's mfa_remember_days is above 0. Its trust
+// carries a stamp bound to the user's password hash and MFA record, so it ends
+// when either changes, whichever way, as well as on the explicit clears.
+//
+// Device tokens must never be logged or audited.
+
+const (
+	// MaxDevicesPerUser is how many devices a user keeps. A new device past it
+	// replaces the least recently seen one, preferring one with no active session.
+	MaxDevicesPerUser = 50
+	// MaxMFARememberDays is the highest mfa_remember_days a tenant can set.
+	MaxMFARememberDays = 30
+	// NewDeviceSubject is the subject of the email about a new device.
+	NewDeviceSubject = "New sign-in to your account"
+
+	// maxDeviceTokenBytes bounds the device_token a request may send: a longer
+	// one is no token.
+	maxDeviceTokenBytes = 512
+	macDeviceTrust      = "device trust"
+)
+
+// DeviceGrant is the device a sign-in was opened on. Token is set only when
+// the sign-in made the device: the app must keep it and send it as
+// device_token from then on. It is never shown again.
+type DeviceGrant struct {
+	ID    string `json:"id"`
+	Token string `json:"token,omitempty"`
+}
+
+// knownDevice returns the device that token names if it belongs to u, and nil
+// for no token, an unknown one or another user's.
+func (s *Service) knownDevice(ctx context.Context, u *domain.User, token string) (*domain.Device, error) {
+	if token == "" || len(token) > maxDeviceTokenBytes {
+		return nil, nil
+	}
+	d, err := s.store.GetDeviceByHash(ctx, security.HashToken(token))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if d.TenantID != u.TenantID || d.UserID != u.ID {
+		return nil, nil
+	}
+	return d, nil
+}
+
+// useDevice ties a sign-in that has passed every step to a device: the one
+// m.DeviceToken names, or a new one. It returns m with the device for
+// openSession. If the MFA step was just completed with remember_device, it
+// remembers the device.
+func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (Meta, *DeviceGrant, error) {
+	now := s.now()
+	d, err := s.knownDevice(ctx, u, m.DeviceToken)
+	if err != nil {
+		return m, nil, err
+	}
+	grant := &DeviceGrant{}
+	if d != nil {
+		err := s.store.TouchDevice(ctx, u.TenantID, u.ID, d.ID, now, m.IP, truncate(m.UserAgent, 256))
+		if errors.Is(err, domain.ErrNotFound) {
+			d = nil // removed just now
+		} else if err != nil {
+			return m, nil, err
+		}
+	}
+	if d == nil {
+		if d, grant.Token, err = s.newDevice(ctx, app, u, m); err != nil {
+			return m, nil, err
+		}
+	}
+	grant.ID = d.ID
+	if m.mfaID != "" && m.RememberDevice {
+		s.rememberDevice(ctx, u, d.ID, m)
+	}
+	m.deviceID = d.ID
+	return m, grant, nil
+}
+
+// newDevice stores a new device for u and returns it with its token. The
+// user is told by email unless it is their only device.
+func (s *Service) newDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Device, string, error) {
+	existing, total, err := s.store.ListDevices(ctx, u.TenantID, u.ID, store.Page{})
+	if err != nil {
+		return nil, "", err
+	}
+	if total >= MaxDevicesPerUser {
+		if err := s.evictDevices(ctx, u, existing, total-MaxDevicesPerUser+1, m); err != nil {
+			return nil, "", err
+		}
+	}
+	now := s.now()
+	token := security.NewToken("chd_")
+	d := &domain.Device{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Name: DeviceName(m.UserAgent),
+		CreatedAt: now, LastSeenAt: now, LastIP: m.IP, UserAgent: truncate(m.UserAgent, 256), TokenHash: security.HashToken(token)}
+	if err := s.store.CreateDevice(ctx, d); err != nil {
+		return nil, "", err
+	}
+	notify := total > 0
+	if notify {
+		s.notifyNewDevice(ctx, app, u, d)
+	}
+	s.audit(ctx, u.TenantID, "user.device.new", m, u.ID, map[string]string{"device_id": d.ID, "client_id": app.ClientID,
+		"notified": map[bool]string{true: "true", false: "false"}[notify]})
+	return d, token, nil
+}
+
+// evictDevices removes n of the user's devices to make room: the least
+// recently seen ones with no active session first, then the least recently
+// seen ones. Removing a device revokes its sessions.
+func (s *Service) evictDevices(ctx context.Context, u *domain.User, devices []*domain.Device, n int, m Meta) error {
+	sessions, _, err := s.store.ListSessions(ctx, u.TenantID, store.SessionFilter{UserID: u.ID, ActiveOnly: true, Now: s.now()}, store.Page{})
+	if err != nil {
+		return err
+	}
+	busy := map[string]bool{}
+	for _, x := range sessions {
+		busy[x.DeviceID] = true
+	}
+	order := append([]*domain.Device{}, devices...)
+	sort.SliceStable(order, func(i, j int) bool {
+		if busy[order[i].ID] != busy[order[j].ID] {
+			return !busy[order[i].ID]
+		}
+		if !order[i].LastSeenAt.Equal(order[j].LastSeenAt) {
+			return order[i].LastSeenAt.Before(order[j].LastSeenAt)
+		}
+		return order[i].ID < order[j].ID
+	})
+	for _, d := range order[:min(n, len(order))] {
+		revoked, err := s.store.DeleteDevice(ctx, u.TenantID, u.ID, d.ID, s.now())
+		if errors.Is(err, domain.ErrNotFound) {
+			continue // removed meanwhile
+		}
+		if err != nil {
+			return err
+		}
+		s.audit(ctx, u.TenantID, "user.device.evicted", m, u.ID, map[string]string{"device_id": d.ID, "sessions_revoked": itoa(revoked)})
+	}
+	return nil
+}
+
+// notifyNewDevice tells the user about a sign-in from a new device. The email
+// names the device only by its name, which comes from a fixed list, so it
+// carries no text that the person signing in chose, other than their IP
+// address.
+func (s *Service) notifyNewDevice(ctx context.Context, app *domain.Application, u *domain.User, d *domain.Device) {
+	if s.mail == nil {
+		return
+	}
+	body := "Your account was just signed in to from a device it had not used before.\n\n" +
+		"Device: " + d.Name + "\n" +
+		"IP address: " + d.LastIP + "\n" +
+		"Time: " + d.CreatedAt.Format(time.RFC1123) + "\n" +
+		"Application: " + app.Name + "\n\n" +
+		"If this was you, you can ignore this email.\n" +
+		"If it was not, remove the device from your account, change your password and contact support.\n"
+	s.deliver(ctx, mailer.Message{To: u.Email, Subject: NewDeviceSubject, Body: body})
+}
+
+// trustStamp binds a device's trust to the user's password hash and MFA
+// record at the time it was granted.
+func (s *Service) trustStamp(deviceID string, u *domain.User, mfaID string) string {
+	return s.vault.MAC(macDeviceTrust, u.TenantID, u.ID, deviceID, u.PasswordHash, mfaID)
+}
+
+// rememberDevice lets the user skip the MFA step on the device for the
+// tenant's mfa_remember_days. The caller has just completed the MFA step with
+// the record m.mfaID. Failing to remember is logged: it only means the code is
+// asked for next time.
+func (s *Service) rememberDevice(ctx context.Context, u *domain.User, deviceID string, m Meta) {
+	if s.vault == nil {
+		return
+	}
+	t, err := s.store.GetTenant(ctx, u.TenantID)
+	if err != nil {
+		s.log.Warn("device not remembered", "user_id", u.ID, "error", err)
+		return
+	}
+	if t.MFARememberDays <= 0 {
+		return
+	}
+	until := s.now().Add(time.Duration(min(t.MFARememberDays, MaxMFARememberDays)) * 24 * time.Hour)
+	if err := s.store.SetDeviceTrust(ctx, u.TenantID, u.ID, deviceID, until, s.trustStamp(deviceID, u, m.mfaID)); err != nil {
+		s.log.Warn("device not remembered", "user_id", u.ID, "error", err)
+		return
+	}
+	s.audit(ctx, u.TenantID, "user.device.remembered", m, u.ID, map[string]string{"device_id": deviceID,
+		"trusted_until": until.Format(time.RFC3339)})
+}
+
+// trustedDevice reports whether the user, who has just proved their password,
+// may skip the MFA step on the device m.DeviceToken names. Any doubt, an error
+// included, means no.
+func (s *Service) trustedDevice(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, m Meta) bool {
+	if s.vault == nil || rec == nil || m.DeviceToken == "" {
+		return false
+	}
+	d, err := s.knownDevice(ctx, u, m.DeviceToken)
+	if err != nil {
+		s.log.Warn("remembered device not checked", "user_id", u.ID, "error", err)
+		return false
+	}
+	if d == nil || d.TrustedUntil == nil || !s.now().Before(*d.TrustedUntil) || d.TrustStamp == "" {
+		return false
+	}
+	// Read from the database, not a cache: turning the option off must apply at once.
+	t, err := s.store.GetTenant(ctx, u.TenantID)
+	if err != nil || t.MFARememberDays <= 0 {
+		return false
+	}
+	if !security.ConstantTimeEqual(d.TrustStamp, s.trustStamp(d.ID, u, rec.ID)) {
+		return false
+	}
+	s.audit(ctx, u.TenantID, "user.mfa.skipped", m, u.ID, map[string]string{"device_id": d.ID, "client_id": app.ClientID})
+	return true
+}
+
+// forgetDevices ends the trust of every device of the user. It runs after the
+// change that calls for it has happened, so a failure is logged rather than
+// undoing that change; the trust stamp ends trust on password and MFA changes
+// anyway.
+func (s *Service) forgetDevices(ctx context.Context, tenantID, userID, reason string, m Meta) {
+	n, err := s.store.ClearDeviceTrust(context.WithoutCancel(ctx), tenantID, userID)
+	if err != nil {
+		s.log.Error("remembered devices not forgotten", "user_id", userID, "reason", reason, "error", err)
+		return
+	}
+	if n > 0 {
+		s.audit(ctx, tenantID, "user.devices.forgotten", m, userID, map[string]string{"reason": reason, "devices": itoa(n)})
+	}
+}
+
+// touchSessionDevice records a refresh as a use of the session's device.
+func (s *Service) touchSessionDevice(ctx context.Context, sess *domain.Session, m Meta) {
+	if sess.DeviceID == "" {
+		return
+	}
+	err := s.store.TouchDevice(ctx, sess.TenantID, sess.UserID, sess.DeviceID, s.now(), m.IP, truncate(m.UserAgent, 256))
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		s.log.Warn("device use not recorded", "session_id", sess.ID, "error", err)
+	}
+}
+
+// DeviceName names a device from its user agent, using only words from a
+// fixed list, such as "Firefox on Windows". It does not try to be exact.
+func DeviceName(userAgent string) string {
+	pick := func(list [][2]string) string {
+		for _, x := range list {
+			if strings.Contains(userAgent, x[0]) {
+				return x[1]
+			}
+		}
+		return ""
+	}
+	// Order matters: Edge and Opera say Chrome, Chrome says Safari, Android
+	// says Linux, and iPhones say Mac OS X.
+	browser := pick([][2]string{{"Edg/", "Edge"}, {"OPR/", "Opera"}, {"Firefox/", "Firefox"}, {"FxiOS/", "Firefox"},
+		{"CriOS/", "Chrome"}, {"Chrome/", "Chrome"}, {"Safari/", "Safari"}})
+	system := pick([][2]string{{"iPhone", "iPhone"}, {"iPad", "iPad"}, {"Android", "Android"}, {"Windows", "Windows"},
+		{"CrOS", "ChromeOS"}, {"Mac OS X", "macOS"}, {"Macintosh", "macOS"}, {"Linux", "Linux"}})
+	switch {
+	case browser != "" && system != "":
+		return browser + " on " + system
+	case browser != "":
+		return browser
+	case system != "":
+		return system
+	}
+	return "Unknown device"
+}
+
+func validateDeviceName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	switch {
+	case name == "":
+		return "", domain.Invalid("name", "is required")
+	case !utf8.ValidString(name):
+		return "", domain.Invalid("name", "must be valid UTF-8")
+	case utf8.RuneCountInString(name) > domain.MaxDeviceNameLength:
+		return "", domain.Invalid("name", "must be at most "+itoa(domain.MaxDeviceNameLength)+" characters")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", domain.Invalid("name", "must not contain control characters")
+		}
+	}
+	return name, nil
+}
+
+// ---- managing devices ----
+
+// ListDevices lists a user's devices. Check who is asking first.
+func (s *Service) ListDevices(ctx context.Context, tenantID, userID string, p store.Page) ([]*domain.Device, int, error) {
+	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
+		return nil, 0, err
+	}
+	return s.store.ListDevices(ctx, tenantID, userID, p)
+}
+
+// RenameDevice renames one of the caller's devices.
+func (s *Service) RenameDevice(ctx context.Context, p *Principal, id, name string, m Meta) (*domain.Device, error) {
+	name, err := validateDeviceName(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.RenameDevice(ctx, p.TenantID, p.UserID, id, name); err != nil {
+		return nil, err
+	}
+	s.audit(ctx, p.TenantID, "user.device.renamed", m, p.UserID, map[string]string{"device_id": id})
+	return s.store.GetDevice(ctx, p.TenantID, p.UserID, id)
+}
+
+// RemoveDevice removes a device of the user and revokes all of its sessions.
+// It is how users remove their own devices and administrators anyone's in
+// their tenant: check who is asking first.
+func (s *Service) RemoveDevice(ctx context.Context, tenantID, userID, id string, m Meta) error {
+	n, err := s.store.DeleteDevice(ctx, tenantID, userID, id, s.now())
+	if err != nil {
+		return err
+	}
+	s.audit(ctx, tenantID, "user.device.removed", m, userID, map[string]string{"device_id": id, "sessions_revoked": itoa(n)})
+	return nil
+}
+
+// ForgetRememberedDevices ends the trust of every device of the caller, so
+// that each of them asks for the MFA step again.
+func (s *Service) ForgetRememberedDevices(ctx context.Context, p *Principal, m Meta) error {
+	n, err := s.store.ClearDeviceTrust(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return err
+	}
+	s.audit(ctx, p.TenantID, "user.devices.forgotten", m, p.UserID, map[string]string{"reason": "user_request", "devices": itoa(n)})
+	return nil
+}

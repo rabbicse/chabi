@@ -144,6 +144,8 @@ type Authorization struct {
 	// ExpiresIn is the code's lifetime in seconds.
 	ExpiresIn int64  `json:"expires_in"`
 	Issuer    string `json:"iss"`
+	// Device is the device the code's session is on.
+	Device *DeviceGrant `json:"device,omitempty"`
 }
 
 // RedirectURL appends params, the request's state and the issuer (RFC 9207,
