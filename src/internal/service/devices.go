@@ -117,6 +117,26 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 	return m, grant, nil
 }
 
+// onDevice runs open, which opens the sign-in's session, on the device that
+// useDevice picks. If that device is removed or evicted before the session is
+// stored, the store refuses the session with ErrNotFound; open then runs once
+// more, on a new device.
+func (s *Service) onDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta, open func(Meta) error) (Meta, *DeviceGrant, error) {
+	m, device, err := s.useDevice(ctx, app, u, m)
+	if err != nil {
+		return m, nil, err
+	}
+	err = open(m)
+	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" {
+		m.DeviceToken, m.deviceID = "", ""
+		if m, device, err = s.useDevice(ctx, app, u, m); err != nil {
+			return m, nil, err
+		}
+		err = open(m)
+	}
+	return m, device, err
+}
+
 // newDevice stores a new device for u and returns it with its token. The
 // user is told by email unless it is their only device.
 func (s *Service) newDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Device, string, error) {

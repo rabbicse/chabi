@@ -236,11 +236,11 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
-	m, device, err := s.useDevice(ctx, app, u, m)
-	if err != nil {
-		return nil, nil, err
-	}
-	sess, err := s.openSession(ctx, app, u, m)
+	var sess *domain.Session
+	m, device, err := s.onDevice(ctx, app, u, m, func(m Meta) (err error) {
+		sess, err = s.openSession(ctx, app, u, m)
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}

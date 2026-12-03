@@ -582,11 +582,11 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	if err != nil {
 		return nil, err
 	}
-	m, device, err := s.useDevice(ctx, app, u, m)
-	if err != nil {
-		return nil, err
-	}
-	code, err := s.issueCode(ctx, app, req, u, m)
+	var code string
+	m, device, err := s.onDevice(ctx, app, u, m, func(m Meta) (err error) {
+		code, err = s.issueCode(ctx, app, req, u, m)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
