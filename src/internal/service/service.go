@@ -79,8 +79,12 @@ type Meta struct {
 	mfaID string
 	// deviceID is the device the session is to be opened on.
 	deviceID string
-	// mfaSkipped means the sign-in skipped the MFA step on a remembered device.
-	mfaSkipped bool
+	// skippedOn is the remembered device on which the sign-in skipped the MFA
+	// step. The session must be opened on that device, or not at all.
+	skippedOn string
+	// loginPending means the first step passed but the sign-in is recorded
+	// (last_login_at) only once its session is open, because it skipped MFA.
+	loginPending bool
 }
 
 type Service struct {

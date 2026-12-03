@@ -105,6 +105,15 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 			return m, nil, err
 		}
 	}
+	if m.skippedOn != "" && (d == nil || d.ID != m.skippedOn) {
+		// The device that let the sign-in skip MFA has gone since the trust
+		// check, perhaps removed by the user as lost. A new device must not
+		// inherit the skip.
+		if err := s.mfaAfterAll(ctx, app, u); err != nil {
+			return m, nil, err
+		}
+		m.skippedOn = "" // MFA was turned off meanwhile: nothing is skipped
+	}
 	if d == nil {
 		if d, grant.Token, err = s.newDevice(ctx, app, u, m); err != nil {
 			return m, nil, err
@@ -118,39 +127,64 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 	return m, grant, nil
 }
 
-// onDevice runs open, which opens the sign-in's session, on the device that
-// useDevice picks. If that device is removed or evicted before the session is
-// stored, the store refuses the session with ErrNotFound; open then runs once
-// more, on a new device.
+// openOnDevice opens the session of a sign-in that has passed every step, on
+// the device that useDevice picks. If that device is removed or evicted before
+// the session is stored, the store refuses the session with ErrNotFound; if
+// the device is indeed gone, the session is opened once more, on a new device.
+// Nothing else is retried.
 //
-// A sign-in that skipped the MFA step because that device was remembered is
-// not moved to a new device: the removal may be the user disowning a lost
-// device, and only the remembered device could skip the step. It asks for the
-// MFA step instead, as if the device had never been remembered.
-func (s *Service) onDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta, open func(Meta) error) (Meta, *DeviceGrant, error) {
+// A sign-in that skipped the MFA step on a remembered device is only ever
+// opened on that device: if it has gone, useDevice asks for the MFA step
+// instead. Only once the session is open is the skip audited and the sign-in
+// recorded as the user's last.
+func (s *Service) openOnDevice(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (Meta, *domain.Session, *DeviceGrant, error) {
 	m, device, err := s.useDevice(ctx, app, u, m)
 	if err != nil {
-		return m, nil, err
+		return m, nil, nil, err
 	}
-	err = open(m)
-	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" && m.mfaSkipped {
-		rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
-		if err != nil {
-			return m, nil, err
-		}
-		if rec != nil {
-			return m, nil, s.requireMFA(app, u, rec)
-		}
-		// MFA was turned off meanwhile, so the step is no longer needed.
-	}
-	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" {
+	sess, err := s.openSession(ctx, app, u, m)
+	if errors.Is(err, domain.ErrNotFound) && m.deviceID != "" && s.deviceGone(ctx, u, m.deviceID) {
 		m.DeviceToken, m.deviceID = "", ""
 		if m, device, err = s.useDevice(ctx, app, u, m); err != nil {
-			return m, nil, err
+			return m, nil, nil, err
 		}
-		err = open(m)
+		sess, err = s.openSession(ctx, app, u, m)
 	}
-	return m, device, err
+	if err != nil {
+		return m, nil, nil, err
+	}
+	if m.loginPending {
+		now := s.now()
+		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+			s.log.Warn("last sign-in not recorded", "user_id", u.ID, "error", err)
+		} else {
+			u.LastLoginAt = &now
+		}
+	}
+	if m.skippedOn != "" {
+		s.audit(ctx, u.TenantID, "user.mfa.skipped", m, u.ID, map[string]string{"device_id": m.skippedOn, "client_id": app.ClientID})
+	}
+	return m, sess, device, nil
+}
+
+// deviceGone reports whether the user's device id no longer exists.
+func (s *Service) deviceGone(ctx context.Context, u *domain.User, id string) bool {
+	_, err := s.store.GetDevice(ctx, u.TenantID, u.ID, id)
+	return errors.Is(err, domain.ErrNotFound)
+}
+
+// mfaAfterAll is the answer to a sign-in that may no longer skip the MFA
+// step: the MFA challenge, as if the device had never been remembered. It is
+// nil if the user has turned MFA off meanwhile.
+func (s *Service) mfaAfterAll(ctx context.Context, app *domain.Application, u *domain.User) error {
+	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return nil
+	}
+	return s.requireMFA(app, u, rec)
 }
 
 // newDevice stores a new device for u and returns it with its token. The
@@ -262,36 +296,35 @@ func (s *Service) rememberDevice(ctx context.Context, u *domain.User, deviceID s
 		"trusted_until": until.Format(time.RFC3339)})
 }
 
-// trustedDevice reports whether the user, who has just proved their password,
-// may skip the MFA step on the device m.DeviceToken names. Any doubt, an error
-// included, means no.
-func (s *Service) trustedDevice(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, m Meta) bool {
+// trustedDevice returns the ID of the device m.DeviceToken names if the user,
+// who has just proved their password, may skip the MFA step on it, and ""
+// otherwise. Any doubt, an error included, means no.
+func (s *Service) trustedDevice(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, m Meta) string {
 	if s.vault == nil || rec == nil || m.DeviceToken == "" || !app.TrackDevices {
-		return false
+		return ""
 	}
 	// A locked MFA clears trust, but in case that failed or raced a grant,
 	// the lock itself also stops the skip.
 	if rec.LockedUntil != nil && s.now().Before(*rec.LockedUntil) {
-		return false
+		return ""
 	}
 	d, err := s.knownDevice(ctx, u, m.DeviceToken)
 	if err != nil {
 		s.log.Warn("remembered device not checked", "user_id", u.ID, "error", err)
-		return false
+		return ""
 	}
 	if d == nil || d.TrustedUntil == nil || !s.now().Before(*d.TrustedUntil) || d.TrustStamp == "" {
-		return false
+		return ""
 	}
 	// Read from the database, not a cache: turning the option off must apply at once.
 	t, err := s.store.GetTenant(ctx, u.TenantID)
 	if err != nil || t.MFARememberDays <= 0 {
-		return false
+		return ""
 	}
 	if !security.ConstantTimeEqual(d.TrustStamp, s.trustStamp(d.ID, u, rec.ID)) {
-		return false
+		return ""
 	}
-	s.audit(ctx, u.TenantID, "user.mfa.skipped", m, u.ID, map[string]string{"device_id": d.ID, "client_id": app.ClientID})
-	return true
+	return d.ID
 }
 
 // forgetDevices ends the trust of every device of the user. It runs after the
@@ -309,9 +342,10 @@ func (s *Service) forgetDevices(ctx context.Context, tenantID, userID, reason st
 	}
 }
 
-// touchSessionDevice records a refresh as a use of the session's device.
-func (s *Service) touchSessionDevice(ctx context.Context, sess *domain.Session, m Meta) {
-	if sess.DeviceID == "" {
+// touchSessionDevice records a refresh as a use of the session's device, unless
+// the application no longer tracks devices.
+func (s *Service) touchSessionDevice(ctx context.Context, app *domain.Application, sess *domain.Session, m Meta) {
+	if sess.DeviceID == "" || !app.TrackDevices {
 		return
 	}
 	err := s.store.TouchDevice(ctx, sess.TenantID, sess.UserID, sess.DeviceID, s.now(), m.IP, truncate(m.UserAgent, 256))

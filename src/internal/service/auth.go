@@ -236,11 +236,7 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
-	var sess *domain.Session
-	m, device, err := s.onDevice(ctx, app, u, m, func(m Meta) (err error) {
-		sess, err = s.openSession(ctx, app, u, m)
-		return err
-	})
+	m, sess, device, err := s.openOnDevice(ctx, app, u, m)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -310,16 +306,23 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 	if err != nil {
 		return nil, m, err
 	}
-	if mfa != nil && !s.trustedDevice(ctx, app, u, mfa, m) {
+	if mfa != nil {
 		// This resets only the count of wrong passwords. Wrong codes have
 		// their own count, which a password cannot reset. They have not
 		// signed in yet, so the last sign-in time stays the same.
 		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 			return nil, m, err
 		}
-		return nil, m, s.requireMFA(app, u, mfa)
+		u.LockedUntil = nil
+		device := s.trustedDevice(ctx, app, u, mfa, m)
+		if device == "" {
+			return nil, m, s.requireMFA(app, u, mfa)
+		}
+		// The skip holds only if the session opens on that device, so it
+		// is recorded, with the sign-in, by openOnDevice.
+		m.skippedOn, m.loginPending = device, true
+		return u, m, nil
 	}
-	m.mfaSkipped = mfa != nil
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
 		return nil, m, err
 	}
@@ -504,7 +507,7 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	if err := s.store.TouchSession(ctx, sess.ID, sess.LastUsedAt, sess.ExpiresAt); err != nil {
 		return nil, err
 	}
-	s.touchSessionDevice(ctx, sess, m)
+	s.touchSessionDevice(ctx, app, sess, m)
 	tokens, err := s.issueTokens(ctx, app, u, sess)
 	if err != nil {
 		return nil, err

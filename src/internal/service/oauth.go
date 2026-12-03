@@ -191,14 +191,10 @@ func (s *Service) AuthorizeWithPassword(ctx context.Context, req AuthorizeReques
 	})
 }
 
-// issueCode opens a session for a user who has completed every sign-in step,
-// and returns a single-use authorization code bound to the application,
-// redirect URI and PKCE challenge. The caller has already validated app and req.
-func (s *Service) issueCode(ctx context.Context, app *domain.Application, req AuthorizeRequest, u *domain.User, m Meta) (string, error) {
-	sess, err := s.openSession(ctx, app, u, m)
-	if err != nil {
-		return "", err
-	}
+// issueCode returns a single-use authorization code for sess, a session just
+// opened for a user who has completed every sign-in step, bound to the
+// application, redirect URI and PKCE challenge. The caller has already validated app and req.
+func (s *Service) issueCode(ctx context.Context, app *domain.Application, req AuthorizeRequest, u *domain.User, sess *domain.Session, m Meta) (string, error) {
 	now := s.now()
 	code := security.NewToken("chc_")
 	if err := s.store.CreateAuthorizationCode(ctx, &domain.AuthorizationCode{
