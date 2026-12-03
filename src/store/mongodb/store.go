@@ -264,7 +264,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 	return update(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
-		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("updated_at", t.UpdatedAt)))
+		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
+		eq("updated_at", t.UpdatedAt)))
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -376,6 +377,10 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 	return s.deleteWithSessions(ctx, parent{s.users, owned(tenantID, id)}, byUser, byUser,
 		func(ctx context.Context) error {
 			if _, err := s.verificationTokens.DeleteMany(ctx, bson.D{eq("user_id", id)}); err != nil {
+				return err
+			}
+			// No device can be added once the user is closed.
+			if _, err := s.devices.DeleteMany(ctx, byUser); err != nil {
 				return err
 			}
 			_, err := s.legacyCredentials.DeleteOne(ctx, bson.D{eq("_id", id)})
@@ -641,8 +646,11 @@ func toSession(d *sessionDoc) *domain.Session {
 }
 
 func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
-	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x),
-		parent{s.users, owned(x.TenantID, x.UserID)}, parent{s.applications, owned(x.TenantID, x.ApplicationID)})
+	parents := []parent{{s.users, owned(x.TenantID, x.UserID)}, {s.applications, owned(x.TenantID, x.ApplicationID)}}
+	if x.DeviceID != "" {
+		parents = append(parents, s.deviceParent(x.TenantID, x.UserID, x.DeviceID))
+	}
+	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x), parents...)
 }
 
 func (s *Store) GetSession(ctx context.Context, id string) (*domain.Session, error) {

@@ -46,7 +46,7 @@ const (
 // increase it whenever the record's fields change.
 const (
 	ApplicationKind = "application:2"
-	TenantKind      = "tenant:2"
+	TenantKind      = "tenant:3"
 )
 
 // Cache is the shared server, as cache.Guard presents it.

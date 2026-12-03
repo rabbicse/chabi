@@ -31,6 +31,7 @@ type Store struct {
 	ssoByHash    map[string]*domain.SSOSession        // by token hash
 	opaque       map[string]*domain.OPAQUERecord      // by tenant ID and user ID
 	opaqueLogins map[string]*domain.OPAQUELogin       // by ID
+	devices      map[string]*domain.Device            // by ID
 	audit        []*domain.AuditEvent
 }
 
@@ -54,6 +55,7 @@ func New() *Store {
 		ssoByHash:    map[string]*domain.SSOSession{},
 		opaque:       map[string]*domain.OPAQUERecord{},
 		opaqueLogins: map[string]*domain.OPAQUELogin{},
+		devices:      map[string]*domain.Device{},
 	}
 }
 
@@ -399,6 +401,11 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.legacy, id)
 	delete(s.mfa, id)
 	delete(s.opaque, opaqueKey(tenantID, id))
+	for did, d := range s.devices {
+		if d.UserID == id {
+			delete(s.devices, did)
+		}
+	}
 	for sid, sess := range s.sessions {
 		if sess.UserID == id {
 			s.deleteSessionLocked(sid)
@@ -671,6 +678,11 @@ func (s *Store) deleteSessionLocked(id string) {
 func (s *Store) CreateSession(_ context.Context, x *domain.Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if x.DeviceID != "" {
+		if _, err := s.deviceLocked(x.TenantID, x.UserID, x.DeviceID); err != nil {
+			return err
+		}
+	}
 	c := cloneSession(x)
 	if c.AuthTime.IsZero() {
 		c.AuthTime = c.CreatedAt

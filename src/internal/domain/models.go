@@ -31,6 +31,9 @@ type Tenant struct {
 	// SSOApplicationID is the application that holds shared sign-ins, or "".
 	// Only SetTenantSSOApplication changes it.
 	SSOApplicationID string `json:"sso_application_id,omitempty"`
+	// MFARememberDays is how many days a user may skip the MFA step on a
+	// device they asked to remember. 0 turns remembering off.
+	MFARememberDays int `json:"mfa_remember_days"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an
@@ -107,11 +110,39 @@ type Session struct {
 	// from a shared sign-in copies its time. If it is not set, stores return
 	// CreatedAt.
 	AuthTime time.Time `json:"-"`
+	// DeviceID is the known device the session was opened on, or "". It may
+	// name a device that has since been removed; removing a device revokes
+	// its sessions.
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // Active reports whether the session can still be used at the given time.
 func (s *Session) Active(now time.Time) bool {
 	return s.RevokedAt == nil && now.Before(s.ExpiresAt)
+}
+
+// MaxDeviceNameLength is the longest device name, in characters.
+const MaxDeviceNameLength = 64
+
+// Device is a known device of a user: the app on it holds a device token, of
+// which only the SHA-256 hash is stored. The token and its hash never appear in
+// any response except the sign-in that created the device, which returns the
+// token once.
+type Device struct {
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenant_id"`
+	UserID     string    `json:"user_id"`
+	Name       string    `json:"name"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	LastIP     string    `json:"last_ip"`
+	UserAgent  string    `json:"user_agent"`
+	// TrustedUntil is set while the user may skip the MFA step on this device.
+	TrustedUntil *time.Time `json:"trusted_until"`
+	// TrustStamp binds the trust to the password and MFA setup it was granted
+	// under. See service.trustStamp.
+	TrustStamp string `json:"-"`
+	TokenHash  string `json:"-"`
 }
 
 // RefreshToken stores only the SHA-256 of the opaque token handed to clients.

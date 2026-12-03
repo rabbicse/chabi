@@ -65,6 +65,7 @@ func (s *Store) indexes() []index {
 		{s.sessions, asc("application_id"), false},
 		{s.sessions, asc("expires_at"), false},
 		{s.sessions, asc("sso_session_id"), false},
+		{s.sessions, asc("device_id"), false},
 		{s.refreshTokens, asc("token_hash"), true},
 		{s.refreshTokens, asc("session_id"), false},
 		{s.refreshTokens, asc("expires_at"), false},
@@ -82,6 +83,8 @@ func (s *Store) indexes() []index {
 		{s.ssoSessions, asc("application_id"), false},
 		{s.ssoSessions, asc("expires_at"), false},
 		{s.opaqueLogins, asc("expires_at"), false},
+		{s.devices, asc("token_hash"), true},
+		{s.devices, newest("tenant_id", "user_id"), false},
 	}
 }
 

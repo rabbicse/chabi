@@ -21,6 +21,7 @@ type tenantDoc struct {
 	UpdatedAt time.Time `bson:"updated_at"`
 
 	SSOApplicationID string `bson:"sso_application_id"`
+	MFARememberDays  int    `bson:"mfa_remember_days"`
 }
 
 type applicationDoc struct {
@@ -108,6 +109,7 @@ type sessionDoc struct {
 	RevokedAt     *time.Time `bson:"revoked_at"`
 	SSOSessionID  string     `bson:"sso_session_id"`
 	AuthTime      time.Time  `bson:"auth_time"`
+	DeviceID      string     `bson:"device_id"`
 }
 
 type refreshTokenDoc struct {
@@ -238,4 +240,18 @@ type opaqueLoginDoc struct {
 	State         string     `bson:"state"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	UsedAt        *time.Time `bson:"used_at"`
+}
+
+type deviceDoc struct {
+	ID           string     `bson:"_id"`
+	TenantID     string     `bson:"tenant_id"`
+	UserID       string     `bson:"user_id"`
+	Name         string     `bson:"name"`
+	CreatedAt    time.Time  `bson:"created_at"`
+	LastSeenAt   time.Time  `bson:"last_seen_at"`
+	LastIP       string     `bson:"last_ip"`
+	UserAgent    string     `bson:"user_agent"`
+	TrustedUntil *time.Time `bson:"trusted_until"`
+	TrustStamp   string     `bson:"trust_stamp"`
+	TokenHash    string     `bson:"token_hash"`
 }

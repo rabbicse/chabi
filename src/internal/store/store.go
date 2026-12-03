@@ -123,6 +123,9 @@ type Store interface {
 	UnassignRole(ctx context.Context, tenantID, userID, roleID string) error
 	ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error)
 
+	// CreateSession returns domain.ErrNotFound if s.DeviceID is set and does
+	// not name a device of s.UserID in s.TenantID. A session for a device that
+	// DeleteDevice removes at the same time is either refused or revoked by it.
 	CreateSession(ctx context.Context, s *domain.Session) error
 	GetSession(ctx context.Context, id string) (*domain.Session, error)
 	ListSessions(ctx context.Context, tenantID string, f SessionFilter, p Page) ([]*domain.Session, int, error)
@@ -180,6 +183,30 @@ type Store interface {
 	// domain.ErrNotFound. Its answer includes every end that finished before
 	// it was called.
 	CheckSSOSession(ctx context.Context, tenantID, userID, id string) error
+
+	// CreateDevice returns domain.ErrNotFound unless the user is in
+	// d.TenantID, and domain.ErrConflict if the ID or token hash is used.
+	CreateDevice(ctx context.Context, d *domain.Device) error
+	// GetDevice returns domain.ErrNotFound unless the device belongs to the
+	// user in the tenant.
+	GetDevice(ctx context.Context, tenantID, userID, id string) (*domain.Device, error)
+	// GetDeviceByHash finds a device of any tenant by its token hash. The
+	// caller must check that it belongs to the user signing in.
+	GetDeviceByHash(ctx context.Context, tokenHash string) (*domain.Device, error)
+	// ListDevices lists the user's devices, newest first.
+	ListDevices(ctx context.Context, tenantID, userID string, p Page) ([]*domain.Device, int, error)
+	RenameDevice(ctx context.Context, tenantID, userID, id, name string) error
+	// TouchDevice records a use. It never moves the last-seen time back.
+	TouchDevice(ctx context.Context, tenantID, userID, id string, seen time.Time, ip, userAgent string) error
+	// SetDeviceTrust sets TrustedUntil and TrustStamp of one device.
+	SetDeviceTrust(ctx context.Context, tenantID, userID, id string, until time.Time, stamp string) error
+	// ClearDeviceTrust clears TrustedUntil and TrustStamp of every device of
+	// the user and returns how many were trusted.
+	ClearDeviceTrust(ctx context.Context, tenantID, userID string) (int, error)
+	// DeleteDevice deletes the device, then revokes every session opened on
+	// it and returns how many it revoked. It returns domain.ErrNotFound
+	// unless the device belongs to the user in the tenant.
+	DeleteDevice(ctx context.Context, tenantID, userID, id string, at time.Time) (int, error)
 
 	CreateRefreshToken(ctx context.Context, t *domain.RefreshToken) error
 	GetRefreshTokenByHash(ctx context.Context, hash string) (*domain.RefreshToken, error)

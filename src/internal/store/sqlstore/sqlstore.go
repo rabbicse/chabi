@@ -246,12 +246,12 @@ func list[T any](ctx context.Context, s *Store, cols, table, where string, args 
 
 // ---- tenants ----
 
-const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id"
+const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days"
 
 func scanTenant(r scanner) (*domain.Tenant, error) {
 	var t domain.Tenant
 	var c, u int64
-	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID); err != nil {
+	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMs(c), fromMs(u)
@@ -259,8 +259,8 @@ func scanTenant(r scanner) (*domain.Tenant, error) {
 }
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?)",
-		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID)
+	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?)",
+		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays)
 	return err
 }
 
@@ -273,8 +273,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 }
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
-	return s.execOne(ctx, "UPDATE tenants SET slug = ?, name = ?, status = ?, updated_at = ? WHERE id = ?",
-		t.Slug, t.Name, t.Status, ms(t.UpdatedAt), t.ID)
+	return s.execOne(ctx, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, updated_at = ? WHERE id = ?",
+		t.Slug, t.Name, t.Status, t.MFARememberDays, ms(t.UpdatedAt), t.ID)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -658,14 +658,14 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 
 // ---- sessions ----
 
-const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time"
+const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id"
 
 func scanSession(r scanner) (*domain.Session, error) {
 	var x domain.Session
 	var c, l, e int64
 	var rev, authTime sql.NullInt64
 	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.IP, &x.UserAgent, &c, &l, &e, &rev,
-		&x.SSOSessionID, &authTime); err != nil {
+		&x.SSOSessionID, &authTime, &x.DeviceID); err != nil {
 		return nil, mapErr(err)
 	}
 	x.CreatedAt, x.LastUsedAt, x.ExpiresAt, x.RevokedAt = fromMs(c), fromMs(l), fromMs(e), fromNullMs(rev)
@@ -681,10 +681,19 @@ func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
 	if !x.AuthTime.IsZero() {
 		authTime = nullMs(&x.AuthTime)
 	}
-	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+	if x.DeviceID != "" {
+		// Checking first saves an insert that would be undone.
+		if err := s.deviceExists(ctx, x.TenantID, x.UserID, x.DeviceID); err != nil {
+			return err
+		}
+	}
+	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		x.ID, x.TenantID, x.UserID, x.ApplicationID, x.IP, x.UserAgent, ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt), nullMs(x.RevokedAt),
-		x.SSOSessionID, authTime)
-	return err
+		x.SSOSessionID, authTime, x.DeviceID)
+	if err != nil || x.DeviceID == "" {
+		return err
+	}
+	return s.checkSessionDevice(ctx, x)
 }
 
 func (s *Store) GetSession(ctx context.Context, id string) (*domain.Session, error) {

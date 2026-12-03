@@ -530,8 +530,8 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		{cached.ApplicationKind, "application:2", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
 			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool"},
-		{cached.TenantKind, "tenant:2", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
-			"SSOApplicationID string"},
+		{cached.TenantKind, "tenant:3", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
+			"SSOApplicationID string, MFARememberDays int"},
 	} {
 		var fields []string
 		for _, f := range reflect.VisibleFields(reflect.TypeOf(c.record)) {
