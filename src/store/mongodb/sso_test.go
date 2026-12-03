@@ -48,7 +48,7 @@ func TestMongoOldRecords(t *testing.T) {
 	}
 	a, err := st.GetApplication(ctx, "t1", "a1")
 	must(t, err)
-	if a.ClientID != "app_1" || a.RefreshTokenTTL != 3600 || a.SSOEnabled {
+	if a.ClientID != "app_1" || a.RefreshTokenTTL != 3600 || a.SSOEnabled || a.TrackDevices {
 		t.Errorf("application = %+v", a)
 	}
 	s, err := st.GetSession(ctx, "s1")

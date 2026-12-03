@@ -69,7 +69,7 @@ func checkOldRecords(t *testing.T, st store.Store) {
 	}
 	if a.Name != "Web" || a.Type != domain.AppConfidential || a.ClientID != "app_1" || a.ClientSecretHash != "hash" ||
 		len(a.RedirectURIs) != 1 || a.RedirectURIs[0] != "https://a.test/cb" || a.AccessTokenTTL != 900 ||
-		a.RefreshTokenTTL != 3600 || a.Status != domain.StatusActive || a.SSOEnabled {
+		a.RefreshTokenTTL != 3600 || a.Status != domain.StatusActive || a.SSOEnabled || a.TrackDevices {
 		t.Errorf("application = %+v", a)
 	}
 	u, err := st.GetUser(ctx, "t1", "u1")

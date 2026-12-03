@@ -2,6 +2,10 @@
 -- so each one has a default. Migration numbers need not be consecutive: the
 -- runner applies, in name order, every file not yet in schema_migrations.
 
+-- Whether the application's sign-ins use known devices. Off for every
+-- application that exists, so their sign-ins behave as before.
+ALTER TABLE applications ADD COLUMN track_devices BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- How many days a user may skip the MFA step on a remembered device. 0 is off.
 ALTER TABLE tenants ADD COLUMN mfa_remember_days INTEGER NOT NULL DEFAULT 0;
 

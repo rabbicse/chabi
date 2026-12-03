@@ -3,6 +3,8 @@
 -- again: each ALTER TABLE makes one change, and Chabi ignores the error for a
 -- column or index that already exists.
 
+ALTER TABLE applications ADD COLUMN track_devices BOOLEAN NOT NULL DEFAULT FALSE;
+
 ALTER TABLE tenants ADD COLUMN mfa_remember_days INT NOT NULL DEFAULT 0;
 
 ALTER TABLE sessions ADD COLUMN device_id VARCHAR(255) NOT NULL DEFAULT '';

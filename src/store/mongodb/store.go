@@ -300,7 +300,7 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
-		eq("status", a.Status), eq("updated_at", a.UpdatedAt)))
+		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("updated_at", a.UpdatedAt)))
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {

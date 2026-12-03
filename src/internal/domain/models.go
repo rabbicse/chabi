@@ -55,6 +55,10 @@ type Application struct {
 	// SSOEnabled lets users open this application from a shared sign-in. Only
 	// SetApplicationSSO changes it.
 	SSOEnabled bool `json:"sso_enabled,omitempty"`
+	// TrackDevices ties this application's sign-ins to known devices: device
+	// tokens, the new-device email and remembering a device for MFA. Off by
+	// default, so that apps written before known devices are unchanged.
+	TrackDevices bool `json:"track_devices"`
 }
 
 type User struct {

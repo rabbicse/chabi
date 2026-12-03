@@ -170,7 +170,7 @@ jobs:
             TestPostgresDevicesMigrationKeepsData TestMySQLDevicesMigrationKeepsData TestMySQLDevicesMigrationResumes \
             TestMySQLDevicesMigrationResumes/after_0_statements TestMySQLDevicesMigrationResumes/after_1_statements \
             TestMySQLDevicesMigrationResumes/after_2_statements TestMySQLDevicesMigrationResumes/after_3_statements \
-            TestMySQLDevicesMigrationResumes/after_4_statements \
+            TestMySQLDevicesMigrationResumes/after_4_statements TestMySQLDevicesMigrationResumes/after_5_statements \
             TestMongoNothingOutlivesItsParent/device_and_user TestMongoNothingOutlivesItsParent/session_and_device \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \

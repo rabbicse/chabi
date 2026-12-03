@@ -16,9 +16,11 @@ import (
 var undoDevices = map[string][]string{
 	sqlstore.DialectMySQL: {"DROP TABLE devices", "ALTER TABLE sessions DROP INDEX idx_sessions_device",
 		"ALTER TABLE sessions DROP COLUMN device_id", "ALTER TABLE tenants DROP COLUMN mfa_remember_days",
+		"ALTER TABLE applications DROP COLUMN track_devices",
 		"DELETE FROM schema_migrations WHERE version = '0006_devices'"},
 	sqlstore.DialectPostgres: {"DROP TABLE devices", "DROP INDEX idx_sessions_device",
 		"ALTER TABLE sessions DROP COLUMN device_id", "ALTER TABLE tenants DROP COLUMN mfa_remember_days",
+		"ALTER TABLE applications DROP COLUMN track_devices",
 		"DELETE FROM schema_migrations WHERE version = '0009_devices'"},
 }
 
@@ -82,7 +84,7 @@ func TestMySQLDevicesMigrationResumes(t *testing.T) {
 			stmts = append(stmts, stmt)
 		}
 	}
-	if len(stmts) != 4 {
+	if len(stmts) != 5 {
 		t.Fatalf("the migration has %d statements; update this test", len(stmts))
 	}
 	for done := range len(stmts) + 1 {
@@ -141,6 +143,7 @@ func checkMySQLDevicesSchema(t *testing.T, db *sql.DB) {
 		return query(`SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT) FROM information_schema.COLUMNS
 			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '` + table + `' AND COLUMN_NAME = '` + name + `'`)
 	}
+	want("application column", column("applications", "track_devices"), "track_devices tinyint(1) NO 0")
 	want("tenant column", column("tenants", "mfa_remember_days"), "mfa_remember_days int NO 0")
 	want("session column", column("sessions", "device_id"), "device_id varchar(255) NO ")
 	want("session index", query(`SELECT CONCAT_WS(' ', INDEX_NAME, NON_UNIQUE, COLUMN_NAME) FROM information_schema.STATISTICS

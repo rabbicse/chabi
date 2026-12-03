@@ -284,14 +284,14 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled"
+const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, track_devices"
 
 func scanApp(r scanner) (*domain.Application, error) {
 	var a domain.Application
 	var redirects, origins string
 	var c, u int64
 	if err := r.Scan(&a.ID, &a.TenantID, &a.Name, &a.Type, &a.ClientID, &a.ClientSecretHash, &redirects, &origins,
-		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled); err != nil {
+		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.TrackDevices); err != nil {
 		return nil, mapErr(err)
 	}
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
@@ -300,9 +300,9 @@ func scanApp(r scanner) (*domain.Application, error) {
 }
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
-	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.TenantID, a.Name, a.Type, a.ClientID, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled)
+		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled, a.TrackDevices)
 	return err
 }
 
@@ -320,9 +320,9 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 
 func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
 	return s.execOne(ctx, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
-		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
+		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, track_devices = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
 		a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.UpdatedAt), a.TenantID, a.ID)
+		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, ms(a.UpdatedAt), a.TenantID, a.ID)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
