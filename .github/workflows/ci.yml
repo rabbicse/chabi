@@ -167,6 +167,11 @@ jobs:
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
             TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
             TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
+            TestPostgresDevicesMigrationKeepsData TestMySQLDevicesMigrationKeepsData TestMySQLDevicesMigrationResumes \
+            TestMySQLDevicesMigrationResumes/after_0_statements TestMySQLDevicesMigrationResumes/after_1_statements \
+            TestMySQLDevicesMigrationResumes/after_2_statements TestMySQLDevicesMigrationResumes/after_3_statements \
+            TestMySQLDevicesMigrationResumes/after_4_statements \
+            TestMongoNothingOutlivesItsParent/device_and_user TestMongoNothingOutlivesItsParent/session_and_device \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
