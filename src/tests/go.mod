@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/bytemare/ksf v0.5.0
 	github.com/bytemare/opaque v0.18.0
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbicse/chabi/src/transport/grpc v0.0.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1
