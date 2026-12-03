@@ -123,8 +123,8 @@ func TestMySQLSchema(t *testing.T) {
 		FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()`).Scan(&fks, &cascades); err != nil {
 		t.Fatal(err)
 	}
-	if fks != 33 || cascades != fks {
-		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 33 of each", fks, cascades)
+	if fks != 37 || cascades != fks {
+		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 37 of each", fks, cascades)
 	}
 	var wrong int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.COLUMNS
