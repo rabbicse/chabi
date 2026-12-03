@@ -69,6 +69,27 @@ func testIdentityProviders(t *testing.T, f fixture) {
 	wantErr(t, f.st.DeleteIdentityProvider(ctx, other.ID, domain.ProviderGoogle), domain.ErrNotFound)
 	wantErr(t, f.st.PutIdentityProvider(ctx, f.idp("no-such-tenant", domain.ProviderGoogle)), domain.ErrNotFound)
 
+	// The same provider in two tenants is two configurations.
+	og := f.idp(other.ID, domain.ProviderGoogle)
+	og.ClientID, og.ClientSecret, og.Enabled, og.AllowedDomains = "other-id", "other-secret", false, []string{"beta.test"}
+	must(t, f.st.PutIdentityProvider(ctx, og))
+	for tenantID, want := range map[string]*domain.IdentityProvider{tn.ID: again, other.ID: og} {
+		x, err := f.st.GetIdentityProvider(ctx, tenantID, domain.ProviderGoogle)
+		must(t, err)
+		if x.ClientID != want.ClientID || x.ClientSecret != want.ClientSecret || x.Enabled != want.Enabled ||
+			!reflect.DeepEqual(x.AllowedDomains, want.AllowedDomains) && len(x.AllowedDomains)+len(want.AllowedDomains) != 0 {
+			t.Fatalf("tenant %s reads %+v, want its own %+v", tenantID, x, want)
+		}
+	}
+	must(t, f.st.DeleteIdentityProvider(ctx, other.ID, domain.ProviderGoogle))
+	x, err := f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle)
+	must(t, err)
+	if x.ClientID != "new-id" || x.ClientSecret != "new-secret" {
+		t.Fatalf("deleting the other tenant's provider changed this one: %+v", x)
+	}
+	_, err = f.st.GetIdentityProvider(ctx, other.ID, domain.ProviderGoogle)
+	wantErr(t, err, domain.ErrNotFound)
+
 	must(t, f.st.DeleteIdentityProvider(ctx, tn.ID, domain.ProviderGoogle))
 	wantErr(t, f.st.DeleteIdentityProvider(ctx, tn.ID, domain.ProviderGoogle), domain.ErrNotFound)
 	_, err = f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle)
@@ -158,6 +179,18 @@ func testExternalIdentitiesAreUnique(t *testing.T, f fixture) {
 	wantErr(t, f.st.CreateExternalIdentity(ctx, f.extID(u2, domain.ProviderGoogle, "sub-1", 0)), domain.ErrConflict)
 	wantErr(t, f.st.CreateExternalIdentity(ctx, f.extID(u1, domain.ProviderGoogle, "sub-2", 0)), domain.ErrConflict)
 
+	for name, u := range map[string]*domain.User{"u1": u1, "u2": u2} {
+		list, err := f.st.ListExternalIdentities(ctx, tn.ID, u.ID)
+		must(t, err)
+		want := 0
+		if name == "u1" {
+			want = 1
+		}
+		if len(list) != want {
+			t.Fatalf("after refused creates %s has %d identities, want %d", name, len(list), want)
+		}
+	}
+
 	// The same subject in another tenant or provider is a different account.
 	must(t, f.st.CreateExternalIdentity(ctx, f.extID(ou, domain.ProviderGoogle, "sub-1", 0)))
 	must(t, f.st.CreateExternalIdentity(ctx, f.extID(u2, domain.ProviderGitHub, "sub-1", 0)))
@@ -202,8 +235,44 @@ func testExternalIdentityRace(t *testing.T, f fixture) {
 	if won != 1 {
 		t.Fatalf("%d users linked the subject, want exactly 1", won)
 	}
+
+	// One user, eight subjects of the same provider: at most one identity per
+	// (tenant, user, provider).
+	u := f.user(tn.ID, "one@example.com")
+	errs = make([]error, n)
+	start = make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = f.st.CreateExternalIdentity(ctx, f.extID(u, domain.ProviderGitHub, "subject-"+string(rune('a'+i)), 0))
+		}()
+	}
+	close(start)
+	wg.Wait()
+	won = 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, domain.ErrConflict):
+			t.Fatalf("link %d: got error %v, want %v", i+1, err, domain.ErrConflict)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d subjects were linked to one user, want exactly 1", won)
+	}
+	list, err := f.st.ListExternalIdentities(ctx, tn.ID, u.ID)
+	must(t, err)
+	if len(list) != 1 {
+		t.Fatalf("the user has %d identities of one provider, want 1", len(list))
+	}
 }
 
+// extLogin is an external login. ApplicationID and LinkUserID are random on
+// purpose and match no row: external logins have no foreign keys, because
+// they expire in 10 minutes.
 func (f fixture) extLogin(tenantID, id string) *domain.ExternalLogin {
 	return &domain.ExternalLogin{ID: id, TenantID: tenantID, ApplicationID: security.NewID(), Provider: domain.ProviderGoogle,
 		RedirectURI: "https://app.test/callback", Verifier: "sealed-verifier", Nonce: "sealed-nonce",
@@ -241,6 +310,17 @@ func testExternalLogins(t *testing.T, f fixture) {
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("consume %s: got %v, want %v", name, err, domain.ErrNotFound)
 		}
+	}
+	// One millisecond before expiry works. A consume refused at expiry leaves
+	// the login unused, so a consume before expiry still works.
+	edge := f.extLogin(tn.ID, "login-edge")
+	must(t, f.st.CreateExternalLogin(ctx, edge))
+	_, err = f.st.ConsumeExternalLogin(ctx, edge.ID, edge.ExpiresAt)
+	wantErr(t, err, domain.ErrNotFound)
+	late, err := f.st.ConsumeExternalLogin(ctx, edge.ID, edge.ExpiresAt.Add(-time.Millisecond))
+	must(t, err)
+	if late.UsedAt == nil || !late.UsedAt.Equal(edge.ExpiresAt.Add(-time.Millisecond)) {
+		t.Fatalf("UsedAt = %v", late.UsedAt)
 	}
 	_, err = f.st.ConsumeExternalLogin(ctx, "missing", at)
 	wantErr(t, err, domain.ErrNotFound)
