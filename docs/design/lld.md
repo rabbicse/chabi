@@ -890,8 +890,9 @@ erDiagram
   that the device still belongs to the session's user; if not, it deletes the session
   and returns `ErrNotFound`. `DeleteDevice` deletes the device and then revokes the
   sessions on it, so a session created at the same moment is caught by one of the two.
-  The service retries a sign-in refused that way once, on a new device, unless the
-  sign-in skipped MFA on the removed device; that one answers `mfa_required` instead.
+  The service retries the session (never the authorization code) once, on a new
+  device, if `GetDevice` confirms the device is gone, unless the sign-in skipped MFA
+  on that device; that one answers `mfa_required` instead.
 - `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
   devices were remembered, and `DeleteDevice` how many sessions it revoked.
 

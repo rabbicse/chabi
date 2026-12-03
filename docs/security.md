@@ -204,6 +204,15 @@ Protections:
   administrator disables the user.
 - **Only applications that track devices use them.** A non-tracking application never
   reads a device token and never skips the MFA step, whatever trust a device has.
+  `track_devices` is cached with the rest of the application, so in the
+  [rare cases](deployment.md#if-redis-fails) where an instance uses an old copy, it can
+  keep honouring trust after `track_devices` is turned off for up to `CHABI_CACHE_TTL`
+  (30 seconds by default), plus any clock difference. Setting the tenant's
+  `mfa_remember_days` to 0 is read from the main database and stops every skip at once.
+- **A skip counts only on the remembered device.** The session of a sign-in that skipped
+  the MFA step is opened on that device or not at all: if the device is removed at any
+  point after the trust check, the sign-in answers `mfa_required` instead. The skip
+  (`user.mfa.skipped`) and the sign-in time are recorded only once the session is open.
 - **Only a completed MFA step with `remember_device` sets trust.** A sign-in that skipped
   the step does not extend it.
 - **Removing a device signs out every session on it,** and a session being opened on a
@@ -211,9 +220,12 @@ Protections:
   then checks that the device still exists (on MongoDB, with the same parent check as
   other records). A sign-in refused that way is retried once on a new device, so it
   neither fails nor lands on the removed one, unless it skipped the MFA step on that
-  device: then it answers `mfa_required` as if the device had never been remembered,
-  and only a completed MFA step finishes it. The retry can send a second new-device
-  email if the first new device was the one removed.
+  device (see above). It is retried only if the device is really gone, and only the
+  session is retried, never the authorization code, so no sign-in stores two sessions.
+  The retry can send a second new-device email if the first new device was the one
+  removed.
+- **A refresh on an application that no longer tracks devices** leaves the session's
+  device as it was.
 
 Limits:
 

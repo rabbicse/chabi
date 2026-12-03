@@ -159,13 +159,15 @@ consent screen. **Single sign-on, social login and passkeys are
 - Email verification and password reset
 - Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
 - "Remember this device" for two-step sign-in, if the tenant allows it (up to 30 days)
+  and the application tracks devices
 - Brute-force lockout, account disable, admin unlock
 
 **Tokens and sessions**
 - RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
 - Rotating refresh tokens with reuse detection
-- Known devices: list, rename and remove them (removing signs the device out), with an
-  email on a sign-in from a new device
+- Known devices, for each application that turns them on (off by default): list, rename
+  and remove them (removing signs the device out), with an email on a sign-in from a new
+  device
 - Per-device sessions you can list and revoke
 - Live token introspection
 
