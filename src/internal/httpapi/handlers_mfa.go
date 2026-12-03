@@ -19,6 +19,7 @@ func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 		clientFields
 		MFAToken string `json:"mfa_token"`
 		MFACode  string `json:"mfa_code"`
+		deviceFields
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -27,7 +28,7 @@ func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	tokens, u, err := a.svc.LoginMFA(r.Context(), app, req.MFAToken, req.MFACode, metaFrom(r))
+	tokens, u, err := a.svc.LoginMFA(r.Context(), app, req.MFAToken, req.MFACode, signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err
 	}

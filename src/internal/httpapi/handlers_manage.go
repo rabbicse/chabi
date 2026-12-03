@@ -14,6 +14,8 @@ type tenantRequest struct {
 	Slug   *string `json:"slug"`
 	Name   *string `json:"name"`
 	Status *string `json:"status"`
+	// MFARememberDays can only be changed, not set at creation.
+	MFARememberDays *int `json:"mfa_remember_days"`
 }
 
 func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
@@ -24,6 +26,9 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
 	var req tenantRequest
 	if err := decode(w, r, &req); err != nil {
 		return err
+	}
+	if req.MFARememberDays != nil {
+		return domain.Invalid("mfa_remember_days", "is set by updating the tenant after creation")
 	}
 	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name}, m)
 	if err != nil {
@@ -74,7 +79,7 @@ func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
 	if req.Slug != nil {
 		return domain.Invalid("slug", "cannot be changed after creation")
 	}
-	t, err := a.svc.UpdateTenant(r.Context(), r.PathValue("tenant_id"), service.TenantInput{Name: req.Name, Status: req.Status}, m)
+	t, err := a.svc.UpdateTenant(r.Context(), r.PathValue("tenant_id"), service.TenantInput{Name: req.Name, Status: req.Status, MFARememberDays: req.MFARememberDays}, m)
 	if err != nil {
 		return err
 	}

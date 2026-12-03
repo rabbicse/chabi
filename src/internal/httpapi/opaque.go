@@ -112,8 +112,9 @@ func (a *API) opaqueLoginFinish(w http.ResponseWriter, r *http.Request) error {
 	}
 	var req struct {
 		clientFields
-		LoginID string `json:"login_id"`
-		KE3     string `json:"ke3"`
+		LoginID     string `json:"login_id"`
+		KE3         string `json:"ke3"`
+		DeviceToken string `json:"device_token"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -126,7 +127,7 @@ func (a *API) opaqueLoginFinish(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	tokens, u, err := a.svc.OPAQUELoginFinish(r.Context(), app, req.LoginID, ke3, metaFrom(r))
+	tokens, u, err := a.svc.OPAQUELoginFinish(r.Context(), app, req.LoginID, ke3, signInMeta(r, deviceFields{DeviceToken: req.DeviceToken}))
 	if err != nil {
 		return err
 	}
