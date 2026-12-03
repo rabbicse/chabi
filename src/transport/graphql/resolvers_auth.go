@@ -32,6 +32,7 @@ func (r *resolver) Register(ctx context.Context, args struct {
 func (r *resolver) Login(ctx context.Context, args struct {
 	clientArgs
 	Email, Password string
+	DeviceToken     *string
 }) (*loginResult, error) {
 	c, err := r.throttled(ctx)
 	if err != nil {
@@ -41,17 +42,19 @@ func (r *resolver) Login(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	t, u, err := r.svc.Login(ctx, app, args.Email, args.Password, c.meta)
+	t, u, err := r.svc.Login(ctx, app, args.Email, args.Password, signInMeta(c.meta, args.DeviceToken, nil))
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
+	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
 }
 
 // LoginMfa is the second step of Login.
 func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	clientArgs
 	MfaToken, MfaCode string
+	DeviceToken       *string
+	RememberDevice    *bool
 }) (*loginResult, error) {
 	c, err := r.throttled(ctx)
 	if err != nil {
@@ -61,11 +64,11 @@ func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	t, u, err := r.svc.LoginMFA(ctx, app, args.MfaToken, args.MfaCode, c.meta)
+	t, u, err := r.svc.LoginMFA(ctx, app, args.MfaToken, args.MfaCode, signInMeta(c.meta, args.DeviceToken, args.RememberDevice))
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
+	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
 }
 
 func (r *resolver) Refresh(ctx context.Context, args struct {

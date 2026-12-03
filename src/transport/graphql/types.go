@@ -20,12 +20,13 @@ import (
 type tenant struct {
 	ID                   graphql.ID
 	Slug, Name, Status   string
+	MfaRememberDays      int32
 	CreatedAt, UpdatedAt graphql.Time
 }
 
 func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
-		CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
+		MfaRememberDays: i32(int64(t.MFARememberDays)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
 }
 
 type application struct {
@@ -97,6 +98,7 @@ func newRole(r *domain.Role) *role {
 
 type session struct {
 	ID, TenantID, UserID, ApplicationID graphql.ID
+	DeviceID                            *graphql.ID
 	IP, UserAgent                       string
 	CreatedAt, LastUsedAt, ExpiresAt    graphql.Time
 	RevokedAt                           *graphql.Time
@@ -104,7 +106,7 @@ type session struct {
 
 func newSession(s *domain.Session) *session {
 	return &session{ID: graphql.ID(s.ID), TenantID: graphql.ID(s.TenantID), UserID: graphql.ID(s.UserID),
-		ApplicationID: graphql.ID(s.ApplicationID), IP: s.IP, UserAgent: s.UserAgent,
+		ApplicationID: graphql.ID(s.ApplicationID), DeviceID: optional(graphql.ID(s.DeviceID)), IP: s.IP, UserAgent: s.UserAgent,
 		CreatedAt: ts(s.CreatedAt), LastUsedAt: ts(s.LastUsedAt), ExpiresAt: ts(s.ExpiresAt), RevokedAt: optionalTime(s.RevokedAt)}
 }
 
@@ -149,6 +151,33 @@ func newTokens(t *service.Tokens, scope string) *tokens {
 type loginResult struct {
 	Tokens *tokens
 	User   *user
+	Device *deviceGrant
+}
+
+type deviceGrant struct {
+	ID    graphql.ID
+	Token *string
+}
+
+func newDeviceGrant(g *service.DeviceGrant) *deviceGrant {
+	if g == nil {
+		return nil
+	}
+	return &deviceGrant{ID: graphql.ID(g.ID), Token: optional(g.Token)}
+}
+
+// device has no field for the device's token, its hash or its trust stamp.
+type device struct {
+	ID, TenantID, UserID    graphql.ID
+	Name, LastIP, UserAgent string
+	CreatedAt, LastSeenAt   graphql.Time
+	TrustedUntil            *graphql.Time
+}
+
+func newDevice(d *domain.Device) *device {
+	return &device{ID: graphql.ID(d.ID), TenantID: graphql.ID(d.TenantID), UserID: graphql.ID(d.UserID),
+		Name: d.Name, LastIP: d.LastIP, UserAgent: d.UserAgent, CreatedAt: ts(d.CreatedAt), LastSeenAt: ts(d.LastSeenAt),
+		TrustedUntil: optionalTime(d.TrustedUntil)}
 }
 
 type mfaStatus struct {
@@ -194,6 +223,7 @@ type authorization struct {
 	RedirectTo  string
 	ExpiresIn   int32
 	Iss         string
+	Device      *deviceGrant
 }
 
 // connection is one page of a list.

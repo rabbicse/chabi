@@ -56,14 +56,20 @@ func (r *resolver) Tenant(ctx context.Context, args struct{ ID graphql.ID }) (*t
 }
 
 func (r *resolver) UpdateTenant(ctx context.Context, args struct {
-	ID           graphql.ID
-	Name, Status *string
+	ID              graphql.ID
+	Name, Status    *string
+	MfaRememberDays *int32
 }) (*tenant, error) {
 	m, err := r.root(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t, err := r.svc.UpdateTenant(ctx, string(args.ID), service.TenantInput{Name: args.Name, Status: args.Status}, m)
+	var days *int
+	if args.MfaRememberDays != nil {
+		n := int(*args.MfaRememberDays)
+		days = &n
+	}
+	t, err := r.svc.UpdateTenant(ctx, string(args.ID), service.TenantInput{Name: args.Name, Status: args.Status, MFARememberDays: days}, m)
 	if err != nil {
 		return nil, err
 	}
