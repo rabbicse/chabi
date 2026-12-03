@@ -87,8 +87,10 @@ func (s *Service) activeMFA(ctx context.Context, tenantID, userID string) (*doma
 }
 
 // requireMFA returns the error that asks for the second step. The caller has
-// just checked the password.
-func (s *Service) requireMFA(app *domain.Application, u *domain.User, rec *domain.MFA) error {
+// just checked the password. Its details say "webauthn": "true" when the user
+// can use a key with this application: a verifier is wired, the application
+// has a relying party and the user has a live key for its RP ID.
+func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA) error {
 	if s.vault == nil {
 		return errors.New("mfa: a user with MFA cannot sign in because CHABI_MFA_KEY is not set")
 	}
@@ -100,47 +102,70 @@ func (s *Service) requireMFA(app *domain.Application, u *domain.User, rec *domai
 	e := *domain.ErrMFARequired
 	e.Details = map[string]string{"mfa_token": s.vault.Seal(sealChallenge, app.ID, raw),
 		"expires_in": itoa(int(MFATokenTTL.Seconds()))}
+	keys, err := s.loginKeys(ctx, app, rec)
+	if err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		e.Details["webauthn"] = "true"
+	}
 	return &e
+}
+
+// openMFAToken checks an mfa_token and returns its user and their MFA record.
+// It uses nothing up and counts nothing.
+func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, error) {
+	if s.vault == nil {
+		return nil, nil, domain.ErrMFAUnavailable
+	}
+	raw, err := s.vault.Open(sealChallenge, app.ID, token)
+	if err != nil {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	var ch mfaChallenge
+	if err := json.Unmarshal(raw, &ch); err != nil {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	if ch.TenantID != app.TenantID || s.now().UnixMilli() >= ch.Expires {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rec == nil || rec.ID != ch.MFAID {
+		return nil, nil, domain.ErrInvalidMFAToken
+	}
+	return u, rec, nil
 }
 
 // completeMFA checks both the mfa_token and the code, and uses up the code.
 func (s *Service) completeMFA(ctx context.Context, app *domain.Application, token, code string, m Meta) (*domain.User, Meta, error) {
-	if s.vault == nil {
-		return nil, m, domain.ErrMFAUnavailable
-	}
-	raw, err := s.vault.Open(sealChallenge, app.ID, token)
-	if err != nil {
-		return nil, m, domain.ErrInvalidMFAToken
-	}
-	var ch mfaChallenge
-	if err := json.Unmarshal(raw, &ch); err != nil {
-		return nil, m, domain.ErrInvalidMFAToken
-	}
-	now := s.now()
-	if ch.TenantID != app.TenantID || now.UnixMilli() >= ch.Expires {
-		return nil, m, domain.ErrInvalidMFAToken
-	}
-	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil, m, domain.ErrInvalidMFAToken
-	}
+	u, rec, err := s.openMFAToken(ctx, app, token)
 	if err != nil {
 		return nil, m, err
-	}
-	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
-		return nil, m, domain.ErrInvalidMFAToken
-	}
-	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
-	if err != nil {
-		return nil, m, err
-	}
-	if rec == nil || rec.ID != ch.MFAID {
-		return nil, m, domain.ErrInvalidMFAToken
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {
 		return nil, m, err
 	}
+	return s.secondStepDone(ctx, u, m)
+}
+
+// secondStepDone finishes a sign-in whose second step has just succeeded: it
+// clears the count of wrong passwords and records the sign-in time.
+func (s *Service) secondStepDone(ctx context.Context, u *domain.User, m Meta) (*domain.User, Meta, error) {
+	now := s.now()
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
 		return nil, m, err
 	}
@@ -166,6 +191,28 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 	})
 }
 
+// LoginSecondStep is the second step of Login: an mfa_token with either a
+// code (LoginMFA) or a security key's answer to a challenge from
+// BeginWebAuthnLogin. It refuses input that mixes them or carries a first
+// step's fields. While WebAuthn is off, input with any WebAuthn field is not
+// found, as if the fields did not exist.
+func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+	if in.webAuthn() {
+		if err := s.checkWebAuthnInput(in); err != nil {
+			return nil, nil, err
+		}
+		u, m, err := s.completeWebAuthn(ctx, app, in.MFAToken, in.WebAuthnChallengeID, in.WebAuthnCredential, m)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.signIn(ctx, app, u, m)
+	}
+	if in.MFAToken == "" || in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
+		return nil, nil, errMixedSteps
+	}
+	return s.LoginMFA(ctx, app, in.MFAToken, in.MFACode, m)
+}
+
 // SignInInput is what an application sends to sign a user in: either an email
 // and password or, for the second step, an mfa_token and a code.
 type SignInInput struct {
@@ -175,16 +222,50 @@ type SignInInput struct {
 	// and password.
 	OPAQUELoginID string
 	KE3           []byte
+	// WebAuthnChallengeID and WebAuthnCredential finish the second step with
+	// a security key in place of MFACode, together with MFAToken.
+	WebAuthnChallengeID string
+	WebAuthnCredential  []byte
 }
 
-var errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
-	"send opaque_login_id and ke3 together, without email, password, mfa_token or mfa_code")
+func (in SignInInput) webAuthn() bool {
+	return in.WebAuthnChallengeID != "" || len(in.WebAuthnCredential) > 0
+}
+
+var (
+	errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
+		"send opaque_login_id and ke3 together, without email, password, mfa_token or mfa_code")
+	errMixedSteps = domain.E(domain.KindInvalid, "invalid_request",
+		"send either email and password, or mfa_token and mfa_code, but not both")
+	errMixedWebAuthn = domain.E(domain.KindInvalid, "invalid_request",
+		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
+)
+
+// checkWebAuthnInput refuses WebAuthn fields while WebAuthn is off, and input
+// that does not have exactly an mfa_token and both WebAuthn fields.
+func (s *Service) checkWebAuthnInput(in SignInInput) error {
+	if s.webauthn == nil {
+		return domain.ErrNotFound
+	}
+	if in.MFAToken == "" || in.WebAuthnChallengeID == "" || len(in.WebAuthnCredential) == 0 || in.MFACode != "" ||
+		in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
+		return errMixedWebAuthn
+	}
+	return nil
+}
 
 // AuthorizeUser runs the step of the authorization request that in is for:
-// AuthorizeWithPassword, AuthorizeWithOPAQUE or AuthorizeWithMFA. It refuses
-// input that mixes them. While OPAQUE is off, input with any OPAQUE field is
-// not found, as if the fields did not exist.
+// AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA or
+// AuthorizeWithWebAuthn. It refuses input that mixes them. While OPAQUE or
+// WebAuthn is off, input with any of its fields is not found, as if the fields
+// did not exist.
 func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.webAuthn() {
+		if err := s.checkWebAuthnInput(in); err != nil {
+			return nil, err
+		}
+		return s.AuthorizeWithWebAuthn(ctx, req, in.MFAToken, in.WebAuthnChallengeID, in.WebAuthnCredential, origin, m)
+	}
 	if in.OPAQUELoginID != "" || len(in.KE3) > 0 {
 		if s.opaque == nil {
 			return nil, domain.ErrNotFound
@@ -198,8 +279,7 @@ func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in Si
 		return s.AuthorizeWithPassword(ctx, req, in.Email, in.Password, origin, m)
 	}
 	if in.MFAToken == "" || in.Email != "" || in.Password != "" {
-		return nil, domain.E(domain.KindInvalid, "invalid_request",
-			"send either email and password, or mfa_token and mfa_code, but not both")
+		return nil, errMixedSteps
 	}
 	return s.AuthorizeWithMFA(ctx, req, in.MFAToken, in.MFACode, origin, m)
 }
@@ -244,20 +324,7 @@ func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, 
 		return errors.New("mfa: the stored secret cannot be decrypted; check CHABI_MFA_KEY")
 	}
 
-	locked := false
-	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
-		now := s.now()
-		if cur.LockedUntil != nil && now.Before(*cur.LockedUntil) {
-			return lockedError(*cur.LockedUntil, now)
-		}
-		cur.Failures++
-		cur.LockedUntil, locked = nil, false
-		if cur.Failures%s.opt.MaxFailedLogins == 0 {
-			until := now.Add(s.mfaLock(cur.Failures / s.opt.MaxFailedLogins))
-			cur.LockedUntil, locked = &until, true
-		}
-		return nil
-	}, s.store.UpdateMFA)
+	locked, err := s.countMFAGuess(ctx, rec)
 	if err != nil {
 		return err
 	}
@@ -277,15 +344,50 @@ func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, 
 		return nil
 	}, save)
 	if errors.Is(err, domain.ErrInvalidMFACode) {
-		s.audit(ctx, rec.TenantID, "user.mfa.failed", m, rec.UserID, nil)
-		if locked {
-			s.audit(ctx, rec.TenantID, "user.mfa.locked", m, rec.UserID, nil)
-		}
+		s.mfaGuessFailed(ctx, rec, locked, m)
 	}
 	if err == nil && recovery {
 		s.audit(ctx, rec.TenantID, "user.mfa.recovery_code_used", m, rec.UserID, nil)
 	}
 	return err
+}
+
+// countMFAGuess counts a guess at the second step (a code or a key) on the
+// MFA record, before it is checked, and locks the record at every
+// MaxFailedLogins-th guess in a row. It refuses with account_locked while the
+// record is locked, without counting. locked reports whether this guess
+// locked it.
+func (s *Service) countMFAGuess(ctx context.Context, rec *domain.MFA) (locked bool, err error) {
+	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
+		now := s.now()
+		if cur.LockedUntil != nil && now.Before(*cur.LockedUntil) {
+			return lockedError(*cur.LockedUntil, now)
+		}
+		cur.Failures++
+		cur.LockedUntil, locked = nil, false
+		if cur.Failures%s.opt.MaxFailedLogins == 0 {
+			until := now.Add(s.mfaLock(cur.Failures / s.opt.MaxFailedLogins))
+			cur.LockedUntil, locked = &until, true
+		}
+		return nil
+	}, s.store.UpdateMFA)
+	return locked, err
+}
+
+// clearMFAGuesses clears the count of guesses after a right one.
+func (s *Service) clearMFAGuesses(ctx context.Context, rec *domain.MFA) error {
+	return s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
+		cur.Failures, cur.LockedUntil = 0, nil
+		return nil
+	}, s.store.UpdateMFA)
+}
+
+// mfaGuessFailed audits a counted guess that was wrong, and the lock it set.
+func (s *Service) mfaGuessFailed(ctx context.Context, rec *domain.MFA, locked bool, m Meta) {
+	s.audit(ctx, rec.TenantID, "user.mfa.failed", m, rec.UserID, nil)
+	if locked {
+		s.audit(ctx, rec.TenantID, "user.mfa.locked", m, rec.UserID, nil)
+	}
 }
 
 // mfaLock returns how long the nth lock in a row lasts. Each is twice as long

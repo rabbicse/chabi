@@ -311,3 +311,195 @@ func (s *Service) notifyWebAuthn(ctx context.Context, u *domain.User, change str
 		Body: "A security key was " + change + " for two-step sign-in to your account.\n\n" +
 			"If this was not you, reset your password and contact support.\n"})
 }
+
+// WebAuthnStart is the answer to the first part of signing in with a key.
+type WebAuthnStart struct {
+	ChallengeID string
+	PublicKey   fido.RequestOptions
+	ExpiresIn   int
+}
+
+// loginKeys returns the user's live keys for the application's RP ID: the
+// keys a sign-in to app may use. It returns none while WebAuthn is off, when
+// the application has no relying party, or when rec is no longer the user's
+// active MFA record.
+func (s *Service) loginKeys(ctx context.Context, app *domain.Application, rec *domain.MFA) ([]*domain.WebAuthnCredential, error) {
+	if s.webauthn == nil {
+		return nil, nil
+	}
+	rp, err := relyingParty(app)
+	if err != nil {
+		return nil, nil
+	}
+	live, keys, err := s.liveKeys(ctx, rec.TenantID, rec.UserID)
+	if err != nil || live == nil || live.ID != rec.ID {
+		return nil, err
+	}
+	var out []*domain.WebAuthnCredential
+	for _, k := range keys {
+		if k.RPID == rp.ID {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+// BeginWebAuthnLogin starts the second step of a sign-in with a key. It
+// checks the mfa_token as the code step does, but uses nothing up and counts
+// nothing. The challenge it creates works once, for this user, application
+// and MFA record, within WebAuthnChallengeTTL.
+func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Application, mfaToken string, m Meta) (*WebAuthnStart, error) {
+	if s.webauthn == nil {
+		return nil, domain.ErrNotFound
+	}
+	u, rec, err := s.openMFAToken(ctx, app, mfaToken)
+	if err != nil {
+		return nil, err
+	}
+	rp, err := relyingParty(app)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	if rec.LockedUntil != nil && now.Before(*rec.LockedUntil) {
+		return nil, lockedError(*rec.LockedUntil, now)
+	}
+	keys, err := s.loginKeys(ctx, app, rec)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, domain.ErrWebAuthnNotAvailable
+	}
+
+	raw := security.RandomBytes(webAuthnChallengeLen)
+	challengeID := security.NewToken("wch_")
+	if err := s.store.CreateWebAuthnChallenge(ctx, &domain.WebAuthnChallenge{
+		ID: security.HashToken(challengeID), TenantID: u.TenantID, UserID: u.ID, ApplicationID: app.ID,
+		MFAID: rec.ID, Kind: domain.WebAuthnLogin, Challenge: raw, ExpiresAt: now.Add(WebAuthnChallengeTTL),
+	}); err != nil {
+		return nil, err
+	}
+	return &WebAuthnStart{ChallengeID: challengeID, ExpiresIn: int(WebAuthnChallengeTTL.Seconds()),
+		PublicKey: fido.RequestOptions{Challenge: b64url(raw), RPID: rp.ID, AllowCredentials: descriptors(keys, rp.ID),
+			UserVerification: "preferred", Timeout: webAuthnTimeoutMillis}}, nil
+}
+
+// completeWebAuthn checks the mfa_token and a key's answer to a challenge
+// from BeginWebAuthnLogin, in this order, which must not change:
+//
+//  1. open the mfa_token (as completeMFA);
+//  2. use up the challenge, which must be this user's, application's and
+//     MFA record's, for signing in;
+//  3. count a guess on the MFA record, as a code does (same count, same lock);
+//  4. find the key among the user's live keys for the application's RP ID;
+//  5. verify the answer;
+//  6. apply the sign count rule;
+//  7. clear the count of guesses;
+//  8. record the use, if the sign count has not moved since step 4;
+//  9. clear the count of wrong passwords (secondStepDone).
+//
+// The guess is counted before it is checked, so answers sent at the same
+// moment cannot all be checked before any is counted. Every failure from step
+// 2 on is the same invalid_webauthn_credential, so an answer does not tell
+// whose key, which RP ID or which check it failed.
+func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application, mfaToken, challengeID string, credential []byte, m Meta) (*domain.User, Meta, error) {
+	if s.webauthn == nil {
+		return nil, m, domain.ErrNotFound
+	}
+	u, rec, err := s.openMFAToken(ctx, app, mfaToken)
+	if err != nil {
+		return nil, m, err
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+
+	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), s.now())
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, m, domain.ErrInvalidWebAuthnCredential
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	if ch.Kind != domain.WebAuthnLogin || ch.TenantID != u.TenantID || ch.UserID != u.ID ||
+		ch.ApplicationID != app.ID || ch.MFAID != rec.ID {
+		return nil, m, domain.ErrInvalidWebAuthnCredential
+	}
+	rp, err := relyingParty(app)
+	if err != nil {
+		return nil, m, err
+	}
+
+	locked, err := s.countMFAGuess(ctx, rec)
+	if err != nil {
+		return nil, m, err
+	}
+	failed := func() (*domain.User, Meta, error) {
+		s.mfaGuessFailed(ctx, rec, locked, m)
+		return nil, m, domain.ErrInvalidWebAuthnCredential
+	}
+
+	key, err := s.findLoginKey(ctx, app, rec, credential)
+	if err != nil {
+		return nil, m, err
+	}
+	if key == nil {
+		return failed()
+	}
+	count, _, err := s.webauthn.VerifyAssertion(rp, ch.Challenge, fido.Credential{
+		ID: key.CredentialID, PublicKey: key.PublicKey, AAGUID: key.AAGUID, SignCount: key.SignCount,
+		Transports: key.Transports, BackupEligible: key.BackupEligible, BackupState: key.BackupState,
+	}, credential)
+	if err != nil {
+		return failed()
+	}
+	// Synced passkeys always report 0, so 0 after 0 is fine. Otherwise the
+	// count must go up, or there may be a copy of the key.
+	if (key.SignCount != 0 || count != 0) && count <= key.SignCount {
+		s.audit(ctx, u.TenantID, "user.mfa.webauthn_clone_suspected", m, u.ID, map[string]string{"key_id": key.ID})
+		return failed()
+	}
+
+	if err := s.clearMFAGuesses(ctx, rec); err != nil {
+		return nil, m, err
+	}
+	switch err := s.store.UseWebAuthnCredential(ctx, u.TenantID, u.ID, key.ID, key.SignCount, count, s.now()); {
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrNotFound):
+		// Another sign-in used the key since it was read, or it was removed.
+		s.mfaGuessFailed(ctx, rec, false, m)
+		return nil, m, domain.ErrInvalidWebAuthnCredential
+	case err != nil:
+		return nil, m, err
+	}
+	return s.secondStepDone(ctx, u, m)
+}
+
+// findLoginKey returns the key a response names, if it is one of the user's
+// live keys for the application's RP ID, or nil.
+func (s *Service) findLoginKey(ctx context.Context, app *domain.Application, rec *domain.MFA, credential []byte) (*domain.WebAuthnCredential, error) {
+	if !jsonObject(credential) {
+		return nil, nil
+	}
+	id, err := fido.ResponseID(credential)
+	if err != nil {
+		return nil, nil
+	}
+	keys, err := s.loginKeys(ctx, app, rec)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		if bytes.Equal(k.CredentialID, id) {
+			return k, nil
+		}
+	}
+	return nil, nil
+}
+
+// AuthorizeWithWebAuthn is AuthorizeWithMFA with a key's answer to a
+// challenge from BeginWebAuthnLogin in place of a code. The request and the
+// origin are checked before anything is used up.
+func (s *Service) AuthorizeWithWebAuthn(ctx context.Context, req AuthorizeRequest, mfaToken, challengeID string, credential []byte, origin string, m Meta) (*Authorization, error) {
+	return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
+		return s.completeWebAuthn(ctx, app, mfaToken, challengeID, credential, m)
+	})
+}
