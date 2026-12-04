@@ -240,7 +240,14 @@ paths:
         If the user has turned on multi-factor authentication (MFA), the right password
         opens no session. It answers `401 mfa_required`, with an `mfa_token` and its
         lifetime in seconds (`expires_in`) in `error.details`. Finish signing in with
-        `POST /api/v1/auth/login/mfa`.
+        `POST /api/v1/auth/login/mfa`. The exception is a device the user chose to
+        remember at the MFA step: its `device_token` signs in with the password alone
+        while the tenant's `mfa_remember_days` allow it and the application tracks devices.
+
+        If the application tracks devices (`track_devices`), every session is on a device,
+        returned as `device`. Send its `token` as `device_token` on later sign-ins from the
+        same device; see `DeviceGrant`. Otherwise there is no `device`, and `device_token`
+        and `remember_device` are ignored.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -254,6 +261,7 @@ paths:
                   properties:
                     email: { type: string, format: email }
                     password: { type: string, format: password }
+                    device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
         "200":
           description: Signed in
@@ -321,6 +329,8 @@ paths:
                       type: string
                       description: From `POST /api/v1/auth/login/mfa/webauthn`. Works once.
                     webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+                    device_token: { $ref: "#/components/schemas/DeviceToken" }
+                    remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
         "200":
           description: Signed in
@@ -661,6 +671,7 @@ paths:
                   properties:
                     login_id: { type: string }
                     ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
+                    device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
         "200":
           description: Signed in
@@ -859,6 +870,11 @@ paths:
         or either with `mfa_code`, `email`, `password` or the OPAQUE fields, answers
         `400 invalid_request`. The request and the origin are checked before the challenge
         is used. While WebAuthn is off, a request with either field answers `404 not_found`.
+
+        `device_token` and `remember_device` work as at `POST /api/v1/auth/login` and
+        `POST /api/v1/auth/login/mfa`. If the application tracks devices, the session the
+        code is for is opened on that device, and the answer's `device` names it; the token
+        endpoint returns no `device`.
       security: []
       requestBody:
         required: true
@@ -905,6 +921,8 @@ paths:
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                 webauthn_challenge_id: { type: string, description: New; see above. }
                 webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+                device_token: { $ref: "#/components/schemas/DeviceToken" }
+                remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
         "200":
           description: Authorization code
@@ -1474,6 +1492,81 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/users/me/devices:
+    get:
+      tags: [Self-service]
+      operationId: listMyDevices
+      summary: Your known devices
+      description: Every device you have signed in on, newest first. Device tokens are never shown.
+      security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200": { $ref: "#/components/responses/DeviceList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/users/me/devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    patch:
+      tags: [Self-service]
+      operationId: renameMyDevice
+      summary: Rename one of your devices
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: Trimmed; 1 to 64 characters, with no control characters.
+      responses:
+        "200":
+          description: Renamed device
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Device" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Self-service]
+      operationId: removeMyDevice
+      summary: Remove one of your devices
+      description: |
+        Removes the device and signs out every session on it. Its device token stops
+        working: the next sign-in there makes a new device (and sends the new-device email).
+      security: [{ userToken: [] }]
+      responses:
+        "204": { description: Device removed and its sessions revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/users/me/devices/forget-remembered:
+    post:
+      tags: [Self-service]
+      operationId: forgetRememberedDevices
+      summary: Make every device ask for MFA again
+      description: |
+        Ends the trust of every device you chose to remember at the MFA step. The devices
+        and their sessions stay.
+      security: [{ userToken: [] }]
+      responses:
+        "204": { description: No device is remembered }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/tenants:
     post:
@@ -1552,7 +1645,7 @@ paths:
     patch:
       tags: [Tenants]
       operationId: updateTenant
-      summary: Rename or suspend a tenant
+      summary: Rename, suspend or configure a tenant
       description: |
         Root only. Suspending a tenant immediately rejects its applications' credentials and
         its users' tokens on Chabi's API and through introspection.
@@ -1566,6 +1659,7 @@ paths:
               properties:
                 name: { type: string, maxLength: 200 }
                 status: { type: string, enum: [active, suspended] }
+                mfa_remember_days: { $ref: "#/components/schemas/MFARememberDays" }
       responses:
         "200":
           description: Updated tenant
@@ -1848,6 +1942,41 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/MFAConflict" }
+  /api/v1/tenants/{tenant_id}/users/{id}/devices:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Users]
+      operationId: listUserDevices
+      summary: List a user's devices
+      description: Newest first. Device tokens are never shown.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200": { $ref: "#/components/responses/DeviceList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/users/{id}/devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - $ref: "#/components/parameters/DeviceID"
+    delete:
+      tags: [Users]
+      operationId: removeUserDevice
+      summary: Remove a user's device
+      description: Removes the device and revokes every session on it, as a user can for their own.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Device removed and its sessions revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/users/{id}/roles:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -2174,6 +2303,11 @@ components:
       scheme: bearer
       description: The value of `CHABI_ADMIN_KEY`.
   parameters:
+    DeviceID:
+      name: device_id
+      in: path
+      required: true
+      schema: { type: string }
     TenantID:
       name: tenant_id
       in: path
@@ -2348,6 +2482,15 @@ components:
             properties:
               data: { $ref: "#/components/schemas/Application" }
               meta: { $ref: "#/components/schemas/Meta" }
+    DeviceList:
+      description: Devices, newest first
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { type: array, items: { $ref: "#/components/schemas/Device" } }
+              meta: { $ref: "#/components/schemas/Meta" }
     SessionList:
       description: Sessions, newest first
       content:
@@ -2423,6 +2566,10 @@ components:
         refresh_token: { type: string, description: Opaque and single use., example: chr_... }
         refresh_expires_in: { type: integer, description: Seconds until the session expires if unused. }
         session_id: { type: string, format: uuid }
+        device:
+          allOf:
+            - $ref: "#/components/schemas/DeviceGrant"
+          description: Set by a sign-in on an application that tracks devices (not by refresh or the token endpoint).
     Authorization:
       type: object
       description: The authorization response of the authorization code flow.
@@ -2436,6 +2583,55 @@ components:
           description: "`redirect_uri` with `code`, `state` and `iss` appended."
         expires_in: { type: integer, example: 60 }
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
+        device: { $ref: "#/components/schemas/DeviceGrant" }
+    DeviceToken:
+      type: string
+      maxLength: 512
+      description: |
+        The `device.token` an earlier sign-in on this device returned. A token that is
+        unknown, removed, too long or another user's is treated as no token: a new device is
+        made, never an error.
+    RememberDevice:
+      type: boolean
+      description: |
+        At the MFA step, done with a code or a security key: let this device sign in with
+        the password alone for the tenant's `mfa_remember_days`. Ignored while that is 0, and by applications that do not track
+        devices. A password change or reset, turning MFA off, an administrator's MFA reset,
+        a lock, disabling the user, removing the device and `forget-remembered` all end it.
+    MFARememberDays:
+      type: integer
+      minimum: 0
+      maximum: 30
+      description: |
+        Days a device chosen at the MFA step may skip it. 0 (the default) turns
+        remembering off and stops existing remembered devices from skipping it.
+    DeviceGrant:
+      type: object
+      description: |
+        The device the session is on, on an application that tracks devices. `token` is
+        present only when this sign-in made the device: keep it in the app's own storage
+        and send it as `device_token` from then on.
+        It is shown once and does not change. A sign-in on a new device, when the user
+        already had one, sends the user an email.
+      properties:
+        id: { type: string, format: uuid }
+        token: { type: string, example: chd_... }
+    Device:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        name: { type: string, description: "From the user agent at first, such as `Chrome on macOS`, until renamed." }
+        created_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time, description: The last sign-in or refresh on the device. }
+        last_ip: { type: string }
+        user_agent: { type: string }
+        trusted_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: While in the future, the device may skip the MFA step. Null when not remembered.
     MFACode:
       type: string
       description: |
@@ -2598,6 +2794,7 @@ components:
         slug: { type: string }
         name: { type: string }
         status: { type: string, enum: [active, suspended] }
+        mfa_remember_days: { $ref: "#/components/schemas/MFARememberDays" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationInput:
@@ -2630,6 +2827,15 @@ components:
             only when the relying party ID is `localhost`, or
             `android:apk-key-hash:<43 base64url characters>`.
           items: { type: string }
+        track_devices: { $ref: "#/components/schemas/TrackDevices" }
+    TrackDevices:
+      type: boolean
+      default: false
+      description: |
+        Turns on known devices for this application's sign-ins: the
+        `device` in sign-in answers, `device_token`, the new-device email and remembering
+        a device for MFA. Off by default, and while it is off those sign-ins work as they
+        did before known devices, ignoring `device_token` and `remember_device`.
     Application:
       type: object
       properties:
@@ -2645,6 +2851,7 @@ components:
         status: { type: string, enum: [active, disabled] }
         webauthn_rp_id: { type: string, description: The WebAuthn relying party ID; empty when security keys are off for the application. }
         webauthn_origins: { type: array, items: { type: string } }
+        track_devices: { $ref: "#/components/schemas/TrackDevices" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationWithSecret:
@@ -2701,6 +2908,7 @@ components:
         tenant_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         application_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid, description: Absent for sessions opened before devices existed or by an application that does not track devices. }
         ip: { type: string }
         user_agent: { type: string }
         created_at: { type: string, format: date-time }

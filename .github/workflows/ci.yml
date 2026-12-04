@@ -174,6 +174,11 @@ jobs:
             TestPostgresConformance/WebAuthnApplicationFields TestPostgresConformance/WebAuthnCredentials TestPostgresConformance/WebAuthnCredentialIDsAreUnique TestPostgresConformance/WebAuthnDeadKeys TestPostgresConformance/WebAuthnUseRace TestPostgresConformance/WebAuthnChallenges TestPostgresConformance/WebAuthnChallengeRace TestPostgresConformance/WebAuthnDeletes \
             TestPgBouncerConformance/WebAuthnApplicationFields TestPgBouncerConformance/WebAuthnCredentials TestPgBouncerConformance/WebAuthnCredentialIDsAreUnique TestPgBouncerConformance/WebAuthnDeadKeys TestPgBouncerConformance/WebAuthnUseRace TestPgBouncerConformance/WebAuthnChallenges TestPgBouncerConformance/WebAuthnChallengeRace TestPgBouncerConformance/WebAuthnDeletes \
             TestMySQLConformance/WebAuthnApplicationFields TestMySQLConformance/WebAuthnCredentials TestMySQLConformance/WebAuthnCredentialIDsAreUnique TestMySQLConformance/WebAuthnDeadKeys TestMySQLConformance/WebAuthnUseRace TestMySQLConformance/WebAuthnChallenges TestMySQLConformance/WebAuthnChallengeRace TestMySQLConformance/WebAuthnDeletes \
+            TestPostgresDevicesMigrationKeepsData TestMySQLDevicesMigrationKeepsData TestMySQLDevicesMigrationResumes \
+            TestMySQLDevicesMigrationResumes/after_0_statements TestMySQLDevicesMigrationResumes/after_1_statements \
+            TestMySQLDevicesMigrationResumes/after_2_statements TestMySQLDevicesMigrationResumes/after_3_statements \
+            TestMySQLDevicesMigrationResumes/after_4_statements TestMySQLDevicesMigrationResumes/after_5_statements \
+            TestMongoNothingOutlivesItsParent/device_and_user TestMongoNothingOutlivesItsParent/session_and_device \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \

@@ -239,7 +239,7 @@ func (h *harness) tenant(slug string) (string, string) {
 	r := h.ok(h.gql(adminKey, `mutation($slug: String!) { createTenant(slug: $slug, name: $slug) { id } }`, M{"slug": slug}))
 	id := r.str("createTenant.id")
 	app := h.ok(h.gql(adminKey, `mutation($t: ID!) {
-		createApplication(tenantId: $t, input: {name: "web"}) { application { clientId } clientSecret }
+		createApplication(tenantId: $t, input: {name: "web", trackDevices: true}) { application { clientId } clientSecret }
 	}`, M{"t": id}))
 	return id, app.str("createApplication.application.clientId") + ":" + app.str("createApplication.clientSecret")
 }

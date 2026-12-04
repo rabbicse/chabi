@@ -72,6 +72,22 @@ type Meta struct {
 	RequestID string
 	ActorType string // "user", "application", "root", "anonymous"
 	ActorID   string
+	// DeviceToken is the device_token a sign-in sent, or "". It must never be
+	// logged or audited.
+	DeviceToken string
+	// RememberDevice asks the MFA step of a sign-in to remember the device.
+	RememberDevice bool
+
+	// mfaID is the MFA record whose step this sign-in has just completed.
+	mfaID string
+	// deviceID is the device the session is to be opened on.
+	deviceID string
+	// skippedOn is the remembered device on which the sign-in skipped the MFA
+	// step. The session must be opened on that device, or not at all.
+	skippedOn string
+	// loginPending means the first step passed but the sign-in is recorded
+	// (last_login_at) only once its session is open, because it skipped MFA.
+	loginPending bool
 }
 
 type Service struct {

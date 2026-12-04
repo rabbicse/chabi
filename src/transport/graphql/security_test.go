@@ -54,6 +54,8 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { deleteRole(tenantId: $t, id: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { setRolePermissions(tenantId: $t, id: $id, permissions: []) { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { revokeSession(tenantId: $t, id: $id) }`},
+	{query: `query($t: ID!, $id: ID!) { userDevices(tenantId: $t, userId: $id) { total } }`},
+	{query: `mutation($t: ID!, $id: ID!) { removeUserDevice(tenantId: $t, userId: $id, deviceId: $id) }`},
 	{query: `{ tenants { total } }`, rootOnly: true},
 	{query: `mutation { createTenant(slug: "mine", name: "Mine") { id } }`, rootOnly: true},
 	{query: `mutation($t: ID!) { updateTenant(id: $t, status: "suspended") { id } }`, rootOnly: true},
@@ -83,6 +85,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"loginMfa": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
 		"myWebauthnCredentials": true, "beginWebauthnRegistration": true, "confirmWebauthnRegistration": true,
 		"removeWebauthnCredential": true, "beginWebauthnLogin": true,
+		"myDevices": true, "renameMyDevice": true, "removeMyDevice": true, "forgetRememberedDevices": true,
 	}
 	for _, root := range []string{"Query", "Mutation"} {
 		for _, f := range schema.AST().Types[root].(*ast.ObjectTypeDefinition).Fields {

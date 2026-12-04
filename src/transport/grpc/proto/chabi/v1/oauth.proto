@@ -102,6 +102,10 @@ message AuthorizeRequest {
   // browser's PublicKeyCredential as JSON. Send them together with mfa_token.
   string webauthn_challenge_id = 15;
   string webauthn_credential_json = 16;
+  // As in LoginRequest.
+  string device_token = 17;
+  // As in LoginMFARequest.
+  bool remember_device = 18;
 }
 
 message AuthorizeResponse {
@@ -118,6 +122,8 @@ message AuthorizeResponse {
   int64 expires_in = 5;
   // The issuer identifier of this Chabi installation.
   string iss = 6;
+  // The device the code's session is on. Token returns no device.
+  DeviceGrant device = 7;
 }
 
 message TokenRequest {

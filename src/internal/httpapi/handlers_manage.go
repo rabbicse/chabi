@@ -14,6 +14,8 @@ type tenantRequest struct {
 	Slug   *string `json:"slug"`
 	Name   *string `json:"name"`
 	Status *string `json:"status"`
+	// MFARememberDays can only be changed, not set at creation.
+	MFARememberDays *int `json:"mfa_remember_days"`
 }
 
 func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
@@ -25,7 +27,7 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name}, m)
+	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name, MFARememberDays: req.MFARememberDays}, m)
 	if err != nil {
 		return err
 	}
@@ -74,7 +76,7 @@ func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
 	if req.Slug != nil {
 		return domain.Invalid("slug", "cannot be changed after creation")
 	}
-	t, err := a.svc.UpdateTenant(r.Context(), r.PathValue("tenant_id"), service.TenantInput{Name: req.Name, Status: req.Status}, m)
+	t, err := a.svc.UpdateTenant(r.Context(), r.PathValue("tenant_id"), service.TenantInput{Name: req.Name, Status: req.Status, MFARememberDays: req.MFARememberDays}, m)
 	if err != nil {
 		return err
 	}
@@ -94,12 +96,13 @@ type applicationRequest struct {
 	Status          *string   `json:"status"`
 	WebAuthnRPID    *string   `json:"webauthn_rp_id"`
 	WebAuthnOrigins *[]string `json:"webauthn_origins"`
+	TrackDevices    *bool     `json:"track_devices"`
 }
 
 func (q applicationRequest) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: q.Name, Type: q.Type, RedirectURIs: q.RedirectURIs, AllowedOrigins: q.AllowedOrigins,
 		AccessTokenTTL: q.AccessTokenTTL, RefreshTokenTTL: q.RefreshTokenTTL, Status: q.Status,
-		WebAuthnRPID: q.WebAuthnRPID, WebAuthnOrigins: q.WebAuthnOrigins}
+		WebAuthnRPID: q.WebAuthnRPID, WebAuthnOrigins: q.WebAuthnOrigins, TrackDevices: q.TrackDevices}
 }
 
 // applicationWithSecret is returned only by create and rotate-secret.

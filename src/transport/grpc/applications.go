@@ -26,10 +26,11 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 		return nil, err
 	}
 	name, typ := req.GetName(), req.GetType()
-	redirectURIs, origins := req.GetRedirectUris(), req.GetAllowedOrigins()
+	redirectURIs, origins, track := req.GetRedirectUris(), req.GetAllowedOrigins(), req.GetTrackDevices()
 	in := service.ApplicationInput{
 		Name: &name, Type: &typ, RedirectURIs: &redirectURIs, AllowedOrigins: &origins,
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds,
+		TrackDevices: &track,
 	}
 	// Empty means not set, so that setting only one of the two is refused.
 	if rp := req.GetWebauthnRpId(); rp != "" {
@@ -80,6 +81,7 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
 		WebAuthnRPID: req.WebauthnRpId, WebAuthnOrigins: replacement(req.GetWebauthnOrigins()),
+		TrackDevices: req.TrackDevices,
 	}, m)
 	if err != nil {
 		return nil, err

@@ -48,6 +48,7 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		OPAQUELoginID       string `json:"opaque_login_id"`
 		KE3                 string `json:"ke3"`
 		keyFields
+		deviceFields
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -72,7 +73,7 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
 		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3, WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred},
-		r.Header.Get("Origin"), metaFrom(r))
+		r.Header.Get("Origin"), signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err
 	}

@@ -43,7 +43,7 @@ func each[T, M any](in []T, convert func(T) M) []M {
 
 func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
 	return &chabipb.Tenant{
-		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status,
+		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status, MfaRememberDays: int32(t.MFARememberDays),
 		CreatedAt: timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt),
 	}
 }
@@ -53,7 +53,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
-		Status: a.Status, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
+		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
 		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins,
 	}
 }
@@ -83,11 +83,27 @@ func roleMsg(r *domain.Role) *chabipb.Role {
 
 func sessionMsg(s *domain.Session) *chabipb.Session {
 	return &chabipb.Session{
-		Id: s.ID, TenantId: s.TenantID, UserId: s.UserID, ApplicationId: s.ApplicationID,
+		Id: s.ID, TenantId: s.TenantID, UserId: s.UserID, ApplicationId: s.ApplicationID, DeviceId: s.DeviceID,
 		Ip: s.IP, UserAgent: s.UserAgent,
 		CreatedAt: timestamp(s.CreatedAt), LastUsedAt: timestamp(s.LastUsedAt),
 		ExpiresAt: timestamp(s.ExpiresAt), RevokedAt: optionalTimestamp(s.RevokedAt),
 	}
+}
+
+// deviceMsg has no field for the device's token, its hash or its trust stamp.
+func deviceMsg(d *domain.Device) *chabipb.Device {
+	return &chabipb.Device{
+		Id: d.ID, TenantId: d.TenantID, UserId: d.UserID, Name: d.Name,
+		CreatedAt: timestamp(d.CreatedAt), LastSeenAt: timestamp(d.LastSeenAt),
+		LastIp: d.LastIP, UserAgent: d.UserAgent, TrustedUntil: optionalTimestamp(d.TrustedUntil),
+	}
+}
+
+func deviceGrantMsg(g *service.DeviceGrant) *chabipb.DeviceGrant {
+	if g == nil {
+		return nil
+	}
+	return &chabipb.DeviceGrant{Id: g.ID, Token: g.Token}
 }
 
 func auditEventMsg(e *domain.AuditEvent) *chabipb.AuditEvent {

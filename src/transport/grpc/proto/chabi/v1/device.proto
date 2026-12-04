@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// DeviceService lets an administrator see and remove the known devices of a
+// tenant's users. It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/users/{id}/devices. Users manage their own
+// devices with AccountService.
+//
+// Every RPC needs "authorization: Bearer <credential>" metadata, where the
+// credential is the root admin key or the access token of an administrator
+// of the tenant named in the request. An administrator of another tenant
+// gets PERMISSION_DENIED.
+service DeviceService {
+  // ListUserDevices lists a user's devices, newest first.
+  rpc ListUserDevices(ListUserDevicesRequest) returns (ListUserDevicesResponse);
+
+  // RemoveUserDevice removes a user's device and revokes every session on it.
+  rpc RemoveUserDevice(RemoveUserDeviceRequest) returns (RemoveUserDeviceResponse);
+}
+
+message ListUserDevicesRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 3;
+  // Number of devices to skip.
+  int32 offset = 4;
+}
+
+message ListUserDevicesResponse {
+  repeated Device devices = 1;
+  // Number of devices in total, across all pages.
+  int64 total = 2;
+}
+
+message RemoveUserDeviceRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string device_id = 3;
+}
+
+message RemoveUserDeviceResponse {}

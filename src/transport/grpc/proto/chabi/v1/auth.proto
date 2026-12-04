@@ -39,7 +39,14 @@ service AuthService {
   // If the user has multi-factor authentication (MFA) turned on, the right
   // password opens no session. The call fails with UNAUTHENTICATED, reason
   // "mfa_required", and the error metadata holds "mfa_token" and its lifetime
-  // in seconds ("expires_in"). Finish with LoginMFA.
+  // in seconds ("expires_in"). Finish with LoginMFA. The exception is a
+  // device the user chose to remember at the MFA step: its device_token signs
+  // in with the password alone while the tenant's mfa_remember_days allow it.
+  //
+  // If the application tracks devices (track_devices), every session is on a
+  // device, named in the response's device. Keep its token and send it as
+  // device_token on later sign-ins from that device. Otherwise device is
+  // unset, and device_token and remember_device are ignored.
   rpc Login(LoginRequest) returns (LoginResponse);
 
   // LoginMFA finishes signing in with a code from the authenticator app or a
@@ -118,11 +125,17 @@ message LoginRequest {
   string client_secret = 2;
   string email = 3;
   string password = 4;
+  // The device.token an earlier sign-in on this device returned. A token that
+  // is unknown, removed, longer than 512 bytes or another user's counts as
+  // none: the sign-in makes a new device. It is never an error.
+  string device_token = 5;
 }
 
 message LoginResponse {
   Tokens tokens = 1;
   User user = 2;
+  // The device the session is on.
+  DeviceGrant device = 3;
 }
 
 message LoginMFARequest {
@@ -138,6 +151,12 @@ message LoginMFARequest {
   string webauthn_challenge_id = 5;
   // The browser's PublicKeyCredential as JSON (its toJSON() form).
   string webauthn_credential_json = 6;
+  // As in LoginRequest.
+  string device_token = 7;
+  // Let this device skip the MFA step for the tenant's mfa_remember_days,
+  // whether the step is done with mfa_code or a security key. Ignored while
+  // that is 0.
+  bool remember_device = 8;
 }
 
 message BeginWebAuthnLoginRequest {
@@ -160,6 +179,8 @@ message BeginWebAuthnLoginResponse {
 message LoginMFAResponse {
   Tokens tokens = 1;
   User user = 2;
+  // The device the session is on.
+  DeviceGrant device = 3;
 }
 
 message RefreshRequest {

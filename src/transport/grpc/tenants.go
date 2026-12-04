@@ -53,7 +53,12 @@ func (a *api) UpdateTenant(ctx context.Context, req *chabipb.UpdateTenantRequest
 	if err != nil {
 		return nil, err
 	}
-	t, err := a.svc.UpdateTenant(ctx, req.GetTenantId(), service.TenantInput{Name: req.Name, Status: req.Status}, m)
+	var days *int
+	if req.MfaRememberDays != nil {
+		n := int(*req.MfaRememberDays)
+		days = &n
+	}
+	t, err := a.svc.UpdateTenant(ctx, req.GetTenantId(), service.TenantInput{Name: req.Name, Status: req.Status, MFARememberDays: days}, m)
 	if err != nil {
 		return nil, err
 	}

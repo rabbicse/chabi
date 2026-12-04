@@ -135,6 +135,11 @@ func session(u *domain.User, a *domain.Application) *domain.Session {
 		CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(time.Hour)}
 }
 
+func device(u *domain.User) *domain.Device {
+	return &domain.Device{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Name: "d", CreatedAt: now,
+		LastSeenAt: now, TokenHash: security.NewID()}
+}
+
 func refreshToken(s *domain.Session) *domain.RefreshToken {
 	return &domain.RefreshToken{ID: security.NewID(), SessionID: s.ID, TokenHash: security.NewID(), CreatedAt: now, ExpiresAt: s.ExpiresAt}
 }
@@ -187,6 +192,8 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 		"code and application":              {"authorization_codes", "sessions"},
 		"verification token and user":       {"verification_tokens", "users"},
 		"legacy credential and user":        {"legacy_credentials", "users"},
+		"device and user":                   {"devices", "users"},
+		"session and device":                {"sessions", "devices"},
 	}
 	cases := map[string]func(t *testing.T) (remove, create func(context.Context) error, left func() int64){
 		"session and application": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
@@ -250,6 +257,28 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 					return err
 				},
 				func() int64 { return count(t, st.legacyCredentials, bson.D{eq("_id", u.ID)}) }
+		},
+		"device and user": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			u := addUser(t, st, tenant)
+			return func(ctx context.Context) error { return st.DeleteUser(ctx, tenant, u.ID) },
+				func(ctx context.Context) error { return st.CreateDevice(ctx, device(u)) },
+				func() int64 { return count(t, st.devices, bson.D{eq("user_id", u.ID)}) }
+		},
+		// A device's sessions are revoked, not deleted, so only an active one
+		// would outlive it.
+		"session and device": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			d := device(p.user)
+			must(t, st.CreateDevice(t.Context(), d))
+			return func(ctx context.Context) error {
+					_, err := st.DeleteDevice(ctx, tenant, p.user.ID, d.ID, now)
+					return err
+				},
+				func(ctx context.Context) error {
+					s := session(p.user, p.app)
+					s.DeviceID = d.ID
+					return st.CreateSession(ctx, s)
+				},
+				func() int64 { return count(t, st.sessions, bson.D{eq("device_id", d.ID), eq("revoked_at", nil)}) }
 		},
 	}
 	for name, setup := range cases {
