@@ -34,6 +34,9 @@ type Store struct {
 	devices            map[string]*domain.Device             // by ID
 	webauthn           map[string]*domain.WebAuthnCredential // by ID
 	webauthnChallenges map[string]*domain.WebAuthnChallenge  // by ID
+	idps               map[string]*domain.IdentityProvider   // by tenant ID, 0x00 and provider
+	extIdentities      map[string]*domain.ExternalIdentity   // by ID
+	extLogins          map[string]*domain.ExternalLogin      // by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -60,6 +63,9 @@ func New() *Store {
 		devices:            map[string]*domain.Device{},
 		webauthn:           map[string]*domain.WebAuthnCredential{},
 		webauthnChallenges: map[string]*domain.WebAuthnChallenge{},
+		idps:               map[string]*domain.IdentityProvider{},
+		extIdentities:      map[string]*domain.ExternalIdentity{},
+		extLogins:          map[string]*domain.ExternalLogin{},
 	}
 }
 
@@ -407,6 +413,11 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.mfa, id)
 	s.deleteWebAuthnLocked(func(c *domain.WebAuthnCredential) bool { return c.UserID == id })
 	delete(s.opaque, opaqueKey(tenantID, id))
+	for xid, x := range s.extIdentities {
+		if x.UserID == id {
+			delete(s.extIdentities, xid)
+		}
+	}
 	for did, d := range s.devices {
 		if d.UserID == id {
 			delete(s.devices, did)
@@ -459,6 +470,17 @@ func (s *Store) ClearLoginFailures(_ context.Context, tenantID, userID string, l
 	if lastLogin != nil {
 		u.LastLoginAt = timePtr(lastLogin)
 	}
+	return nil
+}
+
+func (s *Store) RecordLogin(_ context.Context, tenantID, userID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, err := s.userLocked(tenantID, userID)
+	if err != nil {
+		return err
+	}
+	u.LastLoginAt = timePtr(&at)
 	return nil
 }
 
@@ -1018,5 +1040,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredSSOLocked(before)
 	n += s.deleteExpiredOPAQUELoginsLocked(before)
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
+	n += s.deleteExpiredExternalLoginsLocked(before)
 	return n, nil
 }

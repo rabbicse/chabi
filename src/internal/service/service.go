@@ -21,6 +21,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/social"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/jwt"
 )
@@ -56,6 +57,11 @@ type Options struct {
 	// progress. Both nil means the feature is off.
 	OPAQUE    pake.Server
 	OPAQUEKey []byte
+	// SocialKey is CHABI_SOCIAL_KEY: it turns on social sign-in and seals
+	// provider client secrets. Social is the provider client; nil means
+	// social.Default() once SocialKey is set, and it needs SocialKey.
+	SocialKey []byte
+	Social    *social.Client
 	// WebAuthn turns on security keys as a second factor. Nil means off.
 	WebAuthn      fido.Verifier
 	EmailTokenTTL time.Duration
@@ -88,6 +94,9 @@ type Meta struct {
 	// loginPending means the first step passed but the sign-in is recorded
 	// (last_login_at) only once its session is open, because it skipped MFA.
 	loginPending bool
+	// pendingFactor is the first step of a sign-in with loginPending: only
+	// after the password does recording it clear the count of wrong passwords.
+	pendingFactor firstFactor
 }
 
 type Service struct {
@@ -101,6 +110,9 @@ type Service struct {
 	// opaque and opaqueVault are nil unless OPAQUE sign-in is on.
 	opaque      pake.Server
 	opaqueVault *security.Vault
+	// socialVault and social are nil unless social sign-in is on.
+	socialVault *security.Vault
+	social      *social.Client
 	// webauthn is nil unless security keys are on.
 	webauthn fido.Verifier
 	log      *slog.Logger
@@ -173,6 +185,22 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 			return nil, err
 		}
 		s.opaque, s.opaqueVault = opt.OPAQUE, v
+	}
+	if len(opt.SocialKey) > 0 {
+		secret, err := hkdf.Key(sha256.New, opt.SocialKey, nil, "chabi social vault v1", 32)
+		if err != nil {
+			return nil, errors.New("service: cannot derive the social vault key")
+		}
+		v, err := security.NewVault(hex.EncodeToString(secret))
+		if err != nil {
+			return nil, err
+		}
+		s.socialVault, s.social = v, opt.Social
+		if s.social == nil {
+			s.social = social.Default()
+		}
+	} else if opt.Social != nil {
+		return nil, errors.New("service: Social needs SocialKey")
 	}
 	s.webauthn = opt.WebAuthn
 	h, err := s.hasher.Hash(security.NewToken(""))

@@ -330,3 +330,53 @@ type WebAuthnChallenge struct {
 	ExpiresAt     time.Time
 	UsedAt        *time.Time
 }
+
+// Social sign-in providers.
+const (
+	ProviderGoogle = "google"
+	ProviderGitHub = "github"
+)
+
+// IdentityProvider is a tenant's configuration of one social sign-in
+// provider. ClientSecret is sealed; never log, audit or return it.
+type IdentityProvider struct {
+	TenantID       string
+	Provider       string
+	ClientID       string
+	ClientSecret   string
+	Enabled        bool
+	AllowSignUp    bool
+	AllowedDomains []string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// ExternalIdentity links a user to an account at a social provider. Subject
+// is the provider's stable identifier, never the email.
+type ExternalIdentity struct {
+	ID         string
+	TenantID   string
+	UserID     string
+	Provider   string
+	Subject    string
+	Email      string
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
+}
+
+// ExternalLogin is the state of one sign-in or link in progress at a
+// provider. It is single use. ID is a hash of the state the browser holds;
+// Verifier, Nonce and AuthorizeRequest are sealed. Never log or audit them.
+type ExternalLogin struct {
+	ID               string
+	TenantID         string
+	ApplicationID    string
+	Provider         string
+	RedirectURI      string
+	Verifier         string
+	Nonce            string
+	LinkUserID       string // "" for a sign-in
+	AuthorizeRequest string
+	ExpiresAt        time.Time
+	UsedAt           *time.Time
+}

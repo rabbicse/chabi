@@ -48,11 +48,12 @@ const defaultTimeout = 15 * time.Second
 type Store struct {
 	client *mongo.Client
 
-	tenants, applications, users, permissions, roles   *mongo.Collection
-	sessions, refreshTokens, verificationTokens, codes *mongo.Collection
-	legacyCredentials, auditEvents, ssoSessions        *mongo.Collection
-	opaqueLogins, devices                              *mongo.Collection
-	webauthnCredentials, webauthnChallenges            *mongo.Collection
+	tenants, applications, users, permissions, roles      *mongo.Collection
+	sessions, refreshTokens, verificationTokens, codes    *mongo.Collection
+	legacyCredentials, auditEvents, ssoSessions           *mongo.Collection
+	opaqueLogins, devices                                 *mongo.Collection
+	webauthnCredentials, webauthnChallenges               *mongo.Collection
+	identityProviders, externalIdentities, externalLogins *mongo.Collection
 }
 
 // Open connects to the replica set and database named by dsn, such as
@@ -97,6 +98,9 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 		opaqueLogins:        db.Collection("opaque_logins"),
 		webauthnCredentials: db.Collection("webauthn_credentials"),
 		webauthnChallenges:  db.Collection("webauthn_challenges"),
+		identityProviders:   db.Collection("identity_providers"),
+		externalIdentities:  db.Collection("external_identities"),
+		externalLogins:      db.Collection("external_logins"),
 		devices:             db.Collection("devices"),
 	}, nil
 }

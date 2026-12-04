@@ -44,6 +44,29 @@ status="$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH "$T/applications/$app
 [ "$status" = 200 ] || { echo "error: turning on security keys for the application returned $status" >&2; exit 1; }
 echo "turned on security keys for the application (relying party localhost, origin http://localhost:3000)"
 
+# Sign in with Google (new, not independently reviewed). Only when Chabi has a
+# social key: CHABI_SOCIAL_KEY must have been set on the server, and is set in
+# this script's environment to say so. The application gets the callback URL
+# registered, and the tenant gets a Google provider with PLACEHOLDER
+# credentials: they let the sign-in start and reach Google's address, nothing
+# more. A real sign-in needs a client ID and secret from the Google Cloud
+# Console (see the README). The existing redirect URI is kept.
+social=""
+if [ -n "${CHABI_SOCIAL_KEY:-}" ]; then
+  app_origin="${APP_ORIGIN:-http://localhost:3000}"
+  uris="\"$app_origin/auth/callback\""
+  [ -n "${CHABI_VERIFY_REDIRECT_URI:-}" ] && uris="\"$CHABI_VERIFY_REDIRECT_URI\",$uris"
+  status="$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH "$T/applications/$app_id" "${auth[@]}" \
+    -H "Content-Type: application/json" -d "{\"redirect_uris\":[$uris]}")"
+  [ "$status" = 200 ] || { echo "error: registering the callback URL returned $status" >&2; exit 1; }
+  status="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$T/identity-providers/google" "${auth[@]}" \
+    -H "Content-Type: application/json" \
+    -d '{"client_id":"placeholder-google-client-id.apps.googleusercontent.com","client_secret":"placeholder-google-client-secret","enabled":true,"allow_sign_up":false}')"
+  [ "$status" = 200 ] || { echo "error: configuring the Google provider returned $status" >&2; exit 1; }
+  social="google"
+  echo "registered $app_origin/auth/callback and configured Google with placeholder credentials"
+fi
+
 umask 077 # both files hold the client secret
 cat > "$here/api/.env" <<ENV
 CHABI_URL=$CHABI_URL
@@ -65,5 +88,6 @@ CHABI_CLIENT_SECRET=$CHABI_CLIENT_SECRET
 API_URL=http://127.0.0.1:9020
 APP_ORIGIN=${APP_ORIGIN:-http://localhost:3000}
 SESSION_SECRET=$secret
+SOCIAL_PROVIDERS=$social
 ENV
 echo "wrote $here/api/.env and $here/web/.env"

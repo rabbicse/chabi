@@ -61,6 +61,7 @@ type harness struct {
 	roles    chabipb.RoleServiceClient
 	sessions chabipb.SessionServiceClient
 	audit    chabipb.AuditServiceClient
+	idp      chabipb.IdentityProviderServiceClient
 }
 
 // deps wires a service on the in-memory store the way server.Run does.
@@ -104,7 +105,7 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 		account: chabipb.NewAccountServiceClient(conn), tenants: chabipb.NewTenantServiceClient(conn),
 		apps: chabipb.NewApplicationServiceClient(conn), users: chabipb.NewUserServiceClient(conn),
 		roles: chabipb.NewRoleServiceClient(conn), sessions: chabipb.NewSessionServiceClient(conn),
-		audit: chabipb.NewAuditServiceClient(conn),
+		audit: chabipb.NewAuditServiceClient(conn), idp: chabipb.NewIdentityProviderServiceClient(conn),
 	}
 }
 

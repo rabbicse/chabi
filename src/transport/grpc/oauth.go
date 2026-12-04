@@ -32,6 +32,7 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
 		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
+		ExternalState: req.GetExternalState(), ExternalCode: req.GetExternalCode(),
 		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, header(ctx, "origin"),
 		signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {

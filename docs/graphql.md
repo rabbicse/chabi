@@ -51,11 +51,12 @@ Credentials travel in HTTP headers, exactly as for REST.
 
 | Fields | Credential |
 |---|---|
-| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential` | `Authorization: Bearer <access token>` |
+| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`, `myExternalIdentities`, `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -187,7 +188,9 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
 `authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
-`beginWebauthnRegistration`, `confirmWebauthnRegistration` and `removeWebauthnCredential`.
+`beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
+`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink` and
+`unlinkExternalIdentity`. `myExternalIdentities` is not limited.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
@@ -383,6 +386,43 @@ While the server has no verifier, these fields and arguments fail with `not_foun
 The errors are the same as on REST: `invalid_webauthn_credential`,
 `invalid_webauthn_registration`, `webauthn_not_configured`, `webauthn_not_available`,
 `too_many_webauthn_credentials` and `webauthn_credential_exists`.
+
+### Sign in with Google or GitHub
+
+**New, not independently reviewed.** The same as the [REST flow](authentication.md#sign-in-with-google-or-github),
+with the same rules and the same error codes (`invalid_external_state`,
+`external_sign_in_failed`, `external_account_not_linked`, `external_identity_in_use`,
+`last_sign_in_method`, `provider_not_configured`, `invalid_redirect_uri`, `conflict`,
+`social_login_unavailable`). While the server has no `CHABI_SOCIAL_KEY`, every field below
+fails with `not_found`, except the administration fields, which fail with
+`social_login_unavailable`.
+
+- **Administration** (`identityProviders(tenantId)`, `setIdentityProvider(tenantId, provider,
+  input)`, `deleteIdentityProvider(tenantId, provider)`): `IdentityProviderInput` has
+  `clientId`, `clientSecret`, `enabled`, `allowSignUp` and `allowedDomains`. Fields left out keep
+  their value. The type has no field for the secret, only `clientSecretSet`.
+- **Sign-in:** `startExternalLogin(provider, redirectUri, clientId, clientSecret, authorize)`
+  returns `authorizationUrl`, `state` and `expiresIn`. Send the browser to the URL, and
+  when the provider sends it back to `redirectUri`, call
+  `finishExternalLogin(provider, state, code, clientId, clientSecret, deviceToken)`. The
+  answer is a `LoginResult`, as `login` returns, or `mfa_required`; a remembered device
+  skips MFA as after a password.
+- **With the authorization code flow,** pass `authorize` (an `ExternalAuthorizeInput`: the
+  authorization request without credentials) to the start, and finish with `authorize`, sending
+  `externalState` and `externalCode` with the same request fields and none of `email`,
+  `password`, `mfaToken`, `mfaCode` or the WebAuthn fields (`invalid_request`).
+- **Linking:** `myExternalIdentities` lists the linked accounts, `startExternalLink(provider,
+  redirectUri, password)` and `finishExternalLink(provider, state, code)` link one, and
+  `unlinkExternalIdentity(id, password)` removes one.
+
+```graphql
+mutation {
+  startExternalLogin(provider: "google", redirectUri: "https://app.example.com/social",
+                     clientId: "app_…", clientSecret: "…") {
+    authorizationUrl state expiresIn
+  }
+}
+```
 
 ### Read the signed-in user
 

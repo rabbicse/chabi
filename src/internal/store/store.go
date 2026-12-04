@@ -106,6 +106,9 @@ type Store interface {
 	LockUser(ctx context.Context, tenantID, userID string, until time.Time) error
 	// ClearLoginFailures resets the counter and lock; a non-nil lastLogin is recorded.
 	ClearLoginFailures(ctx context.Context, tenantID, userID string, lastLogin *time.Time) error
+	// RecordLogin sets the last sign-in time and leaves the counter and the
+	// lock as they are. It returns domain.ErrNotFound if there is no such user.
+	RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error
 
 	CreatePermission(ctx context.Context, p *domain.Permission) error
 	ListPermissions(ctx context.Context, tenantID string, p Page) ([]*domain.Permission, int, error)
@@ -279,10 +282,44 @@ type Store interface {
 	// domain.ErrNotFound.
 	ConsumeWebAuthnChallenge(ctx context.Context, id string, at time.Time) (*domain.WebAuthnChallenge, error)
 
+	// PutIdentityProvider inserts or replaces the provider of (TenantID,
+	// Provider), keeping an existing CreatedAt. It returns domain.ErrNotFound
+	// if the tenant does not exist.
+	PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider) error
+	// GetIdentityProvider returns domain.ErrNotFound if there is none.
+	GetIdentityProvider(ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, error)
+	// ListIdentityProviders returns the tenant's providers ordered by name.
+	ListIdentityProviders(ctx context.Context, tenantID string) ([]*domain.IdentityProvider, error)
+	// DeleteIdentityProvider returns domain.ErrNotFound if there is none.
+	DeleteIdentityProvider(ctx context.Context, tenantID, provider string) error
+
+	// CreateExternalIdentity returns domain.ErrNotFound unless the user is in
+	// x.TenantID, and domain.ErrConflict on a duplicate ID, on a second
+	// identity for (tenant, provider, subject) or on a second one of the same
+	// provider for the user.
+	CreateExternalIdentity(ctx context.Context, x *domain.ExternalIdentity) error
+	// GetExternalIdentity returns domain.ErrNotFound if there is none.
+	GetExternalIdentity(ctx context.Context, tenantID, provider, subject string) (*domain.ExternalIdentity, error)
+	// ListExternalIdentities returns the user's identities, oldest first.
+	ListExternalIdentities(ctx context.Context, tenantID, userID string) ([]*domain.ExternalIdentity, error)
+	// UseExternalIdentity sets Email and LastUsedAt. It returns
+	// domain.ErrNotFound if there is no such identity.
+	UseExternalIdentity(ctx context.Context, tenantID, id, email string, at time.Time) error
+	// DeleteExternalIdentity returns domain.ErrNotFound if the user has no
+	// such identity.
+	DeleteExternalIdentity(ctx context.Context, tenantID, userID, id string) error
+	// CreateExternalLogin returns domain.ErrConflict on a duplicate ID.
+	CreateExternalLogin(ctx context.Context, l *domain.ExternalLogin) error
+	// ConsumeExternalLogin atomically sets UsedAt on an unused login that
+	// expires after at and returns it. Otherwise it returns
+	// domain.ErrNotFound.
+	ConsumeExternalLogin(ctx context.Context, id string, at time.Time) (*domain.ExternalLogin, error)
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
-	// DeleteExpired removes expired tokens, authorization codes, sessions and
-	// OPAQUE logins and WebAuthn challenges.
+	// DeleteExpired removes expired tokens, authorization codes, sessions,
+	// OPAQUE logins, WebAuthn challenges and external logins. DeleteUser
+	// removes the user's external identities.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }

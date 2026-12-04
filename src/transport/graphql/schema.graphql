@@ -57,6 +57,13 @@ type Query {
   """
   myWebauthnCredentials: [WebauthnCredential!]
 
+  """
+  The provider accounts (Google, GitHub) the signed-in user has linked. New,
+  not independently reviewed. Fails with not_found while the server has no
+  CHABI_SOCIAL_KEY.
+  """
+  myExternalIdentities: [ExternalIdentity!]
+
   "The signed-in user's active sessions."
   mySessions(limit: Int, offset: Int): SessionConnection
 
@@ -71,6 +78,13 @@ type Query {
 
   applications(tenantId: ID!, limit: Int, offset: Int): ApplicationConnection
   application(tenantId: ID!, id: ID!): Application
+
+  """
+  The tenant's social sign-in providers. The client secret is never shown.
+  Needs an administrator of the tenant. Fails with social_login_unavailable
+  while the server has no CHABI_SOCIAL_KEY.
+  """
+  identityProviders(tenantId: ID!): [IdentityProvider!]
 
   "Users of a tenant, optionally filtered by part of the email address or by status."
   users(tenantId: ID!, email: String, status: String, limit: Int, offset: Int): UserConnection
@@ -170,6 +184,47 @@ type Mutation {
   """
   resetPassword(token: String!, newPassword: String!): Boolean
 
+  # ---- social sign-in (Google, GitHub). New, not independently reviewed. ----
+  # All of these fail with not_found while the server has no CHABI_SOCIAL_KEY.
+
+  """
+  Starts a sign-in at a provider ("google" or "github"). The provider sends
+  the browser back to redirectUri, which must be one of the application's
+  redirect URIs; the application then calls finishExternalLogin with the
+  state and the code it received. Without authorize this is the direct flow
+  and the application authenticates (clientId and clientSecret, or HTTP
+  Basic). With authorize it is the start of an authorize request, which a
+  public application makes from its allowed origin without a secret; finish
+  it with authorize, sending externalState and externalCode. Rate limited.
+  """
+  startExternalLogin(provider: String!, redirectUri: String!, clientId: String!, clientSecret: String, authorize: ExternalAuthorizeInput): ExternalLoginStart
+
+  """
+  Finishes a sign-in from startExternalLogin. The answer is that of login,
+  including mfa_required for a user with MFA (finish with loginMfa). A
+  provider account that is not linked to a user signs up a new user only when
+  the provider allows it; an existing user is never found by email
+  (external_account_not_linked). deviceToken works as in login: a device the
+  user chose to remember skips the MFA step here too. Rate limited.
+  """
+  finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String, deviceToken: String): LoginResult
+
+  """
+  Starts linking the signed-in user's account to one at a provider. Needs the
+  password. Rate limited.
+  """
+  startExternalLink(provider: String!, redirectUri: String!, password: String): ExternalLoginStart
+
+  "Finishes a link from startExternalLink. Rate limited."
+  finishExternalLink(provider: String!, state: String!, code: String!): ExternalIdentity
+
+  """
+  Unlinks one of the signed-in user's provider accounts. Needs the password,
+  and fails with last_sign_in_method when it is the user's only way to sign
+  in. Returns true. Rate limited.
+  """
+  unlinkExternalIdentity(id: ID!, password: String): Boolean
+
   # ---- OAuth 2.0 ----
 
   """
@@ -264,6 +319,17 @@ type Mutation {
 
   "Returns true."
   deleteApplication(tenantId: ID!, id: ID!): Boolean
+
+  """
+  Creates or changes the tenant's configuration of a social sign-in provider
+  ("google" or "github"). Omitted fields keep their value; creating needs
+  clientId and clientSecret. Needs an administrator of the tenant. Fails with
+  social_login_unavailable while the server has no CHABI_SOCIAL_KEY.
+  """
+  setIdentityProvider(tenantId: ID!, provider: String!, input: IdentityProviderInput!): IdentityProvider
+
+  "Removes the configuration. Returns true."
+  deleteIdentityProvider(tenantId: ID!, provider: String!): Boolean
 
   """
   Replaces the client secret of a confidential application. The previous
@@ -364,10 +430,46 @@ input AuthorizeInput {
   webauthnChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
   webauthnCredential: String
+  """
+  The state and the code that finish a social sign-in started with
+  startExternalLogin (with authorize). Send them together, with the same
+  request fields as at the start, and none of email, password, mfaToken,
+  mfaCode or the WebAuthn fields: mixing fails with invalid_request.
+  """
+  externalState: String
+  externalCode: String
   "As in login."
   deviceToken: String
   "As in loginMfa."
   rememberDevice: Boolean
+}
+
+"""
+The authorization request a social sign-in is started for: the fields of
+AuthorizeInput that are not credentials.
+"""
+input ExternalAuthorizeInput {
+  redirectUri: String!
+  responseType: String
+  state: String
+  scope: String
+  nonce: String
+  prompt: String
+  maxAge: Int
+  codeChallenge: String!
+  codeChallengeMethod: String!
+}
+
+"A tenant's configuration of one provider. Fields left out keep their value."
+input IdentityProviderInput {
+  clientId: String
+  "Write-only: sealed when stored and never returned."
+  clientSecret: String
+  enabled: Boolean
+  "Whether a provider account that is not linked may sign up a new user. Off by default."
+  allowSignUp: Boolean
+  "Google only: the hosted domains (hd) that may sign in. Empty means any."
+  allowedDomains: [String!]
 }
 
 enum GrantType {
@@ -606,6 +708,38 @@ type WebauthnRegistration {
   publicKey: String!
   "Seconds left to confirm."
   expiresIn: Int!
+}
+
+"Where to send the browser to sign in at a provider."
+type ExternalLoginStart {
+  "The provider's authorization URL."
+  authorizationUrl: String!
+  "Names this sign-in in the finish. Single use."
+  state: String!
+  "Seconds left to finish."
+  expiresIn: Int!
+}
+
+"A provider account linked to a user. The provider's own identifier is not shown."
+type ExternalIdentity {
+  id: ID!
+  provider: String!
+  email: String!
+  createdAt: Time!
+  "Null until the account has been used to sign in."
+  lastUsedAt: Time
+}
+
+"A tenant's configuration of one provider. The client secret is write-only: only whether it is set is shown."
+type IdentityProvider {
+  provider: String!
+  clientId: String!
+  clientSecretSet: Boolean!
+  enabled: Boolean!
+  allowSignUp: Boolean!
+  allowedDomains: [String!]!
+  createdAt: Time!
+  updatedAt: Time!
 }
 
 "A challenge for signing in with a security key."

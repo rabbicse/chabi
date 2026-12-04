@@ -455,6 +455,10 @@ func (s *Store) ClearLoginFailures(ctx context.Context, tenantID, userID string,
 		ms(*lastLogin), tenantID, userID)
 }
 
+func (s *Store) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	return s.execOne(ctx, "UPDATE users SET last_login_at = ? WHERE tenant_id = ? AND id = ?", ms(at), tenantID, userID)
+}
+
 // ---- permissions & roles ----
 
 const permCols = "id, tenant_id, name, description, created_at"
@@ -1009,5 +1013,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	}
 	// So do WebAuthn challenges.
 	n, err = s.exec(ctx, "DELETE FROM webauthn_challenges WHERE expires_at < ?", ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// And social logins, used or not.
+	n, err = s.exec(ctx, "DELETE FROM external_logins WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }

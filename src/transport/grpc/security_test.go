@@ -29,6 +29,7 @@ var (
 	managementFiles = []protoreflect.FileDescriptor{
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
+		chabipb.File_chabi_v1_identity_provider_proto,
 		chabipb.File_chabi_v1_device_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
@@ -66,16 +67,17 @@ func (h *harness) invoke(ctx context.Context, m protoreflect.MethodDescriptor, t
 
 func TestPrivilegeChecks(t *testing.T) {
 	// A verifier is wired, so the security key RPCs identify their caller
-	// (without one they answer not_found first; see TestWebAuthnErrors).
-	h := newHarness(t, withWebAuthn(true))
+	// (without one they answer not_found first; see TestWebAuthnErrors). The
+	// same holds for social sign-in, which needs a key (see TestSocialOffWithoutKey).
+	h := newHarness(t, withSocialKey(withWebAuthn(true)))
 	tid, c := h.tenant("acme")
 	uid, tok := h.user(c, "mallory@example.com")
 	mallory := h.bearer(tok.GetAccessToken())
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 34 {
-		t.Fatalf("the management API has %d RPCs, want 34", len(management))
+	if len(management) != 37 {
+		t.Fatalf("the management API has %d RPCs, want 37", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -290,6 +292,7 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 					t.Errorf("%s.%s: a hash must never be part of the API", msg.Name(), field)
 				case msg.Name() == "BeginTOTPResponse" && field == "secret":
 					totpSecrets++
+				case msg.Name() == "IdentityProvider" && field == "client_secret_set": // a bool: whether a secret is stored
 				case strings.Contains(field, "secret") && !isRequest && !secretResponses[msg.Name()]:
 					t.Errorf("%s.%s: only create and rotate may return a client secret", msg.Name(), field)
 				case strings.Contains(field, "password") && !isRequest:
@@ -315,7 +318,7 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	clock := testutil.NewClock() // stands still unless advanced
 	limiter := ratelimit.New(60, 5)
 	limiter.SetClock(clock.Now)
-	h := newHarness(t, func(s *setup) { s.limiter = limiter })
+	h := newHarness(t, withSocialKey(func(s *setup) { s.limiter = limiter }))
 	_, c := h.tenant("acme")
 
 	limited := 0
@@ -337,13 +340,14 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 14 {
-		t.Fatalf("AuthService and OAuthService have %d RPCs, want 14", len(credential))
+	if len(credential) != 16 {
+		t.Fatalf("AuthService and OAuthService have %d RPCs, want 16", len(credential))
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
 		"DisableMFA": true, "ChangePassword": true, "ListMyWebAuthnCredentials": true, "BeginWebAuthnRegistration": true,
-		"ConfirmWebAuthnRegistration": true, "RemoveWebAuthnCredential": true}
+		"ConfirmWebAuthnRegistration": true, "RemoveWebAuthnCredential": true,
+		"StartExternalLink": true, "FinishExternalLink": true, "UnlinkExternalIdentity": true}
 	var unlimited []protoreflect.MethodDescriptor
 	for _, m := range methodsOf(accountFiles) {
 		if account[m.Name()] {
@@ -352,8 +356,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 14+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-14, len(account))
+	if len(credential) != 16+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-16, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

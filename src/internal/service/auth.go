@@ -286,14 +286,47 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 			}
 		}
 	}
-	return s.afterFirstFactor(ctx, app, u, m)
+	return s.afterFirstFactor(ctx, app, u, m, passwordFactor)
+}
+
+// firstFactor is what the first step of a sign-in proved.
+type firstFactor int
+
+const (
+	// passwordFactor is the password, checked directly or by OPAQUE.
+	passwordFactor firstFactor = iota
+	// externalFactor is an account at a social provider. It says nothing
+	// about the password, so it must never reset the count of wrong ones:
+	// whoever holds the provider account could otherwise guess passwords
+	// without ever reaching the lock.
+	externalFactor
+)
+
+// clearsPasswordCount reports whether a sign-in with this first step resets
+// the count of wrong passwords.
+func (f firstFactor) clearsPasswordCount() bool { return f == passwordFactor }
+
+// recordSignIn records a completed sign-in at now. After the password it
+// also clears the count of wrong passwords and the lock; after another first
+// step it leaves them as they are.
+func (s *Service) recordSignIn(ctx context.Context, u *domain.User, f firstFactor, now time.Time) error {
+	if f.clearsPasswordCount() {
+		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+			return err
+		}
+		u.LockedUntil = nil
+	} else if err := s.store.RecordLogin(ctx, u.TenantID, u.ID, now); err != nil {
+		return err
+	}
+	u.LastLoginAt = &now
+	return nil
 }
 
 // afterFirstFactor finishes the first step of a sign-in once the user has
-// proved their password, whichever way: it applies the status, verification
-// and MFA rules and clears the count of wrong passwords. For a user with MFA,
-// it returns ErrMFARequired instead of the user.
-func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.User, Meta, error) {
+// proved it with f: it applies the status, verification and MFA rules and,
+// after the password, clears the count of wrong passwords. For a user with
+// MFA, it returns ErrMFARequired instead of the user.
+func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application, u *domain.User, m Meta, f firstFactor) (*domain.User, Meta, error) {
 	now := s.now()
 	// Status is only revealed to callers who proved knowledge of the password.
 	if u.Status != domain.StatusActive {
@@ -307,27 +340,29 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		return nil, m, err
 	}
 	if mfa != nil {
-		// This resets only the count of wrong passwords. Wrong codes have
-		// their own count, which a password cannot reset. They have not
-		// signed in yet, so the last sign-in time stays the same.
-		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
-			return nil, m, err
+		// After the password, this resets only the count of wrong
+		// passwords. Wrong codes have their own count, which a password
+		// cannot reset. They have not signed in yet, so the last sign-in
+		// time stays the same.
+		if f.clearsPasswordCount() {
+			if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+				return nil, m, err
+			}
+			u.LockedUntil = nil
 		}
-		u.LockedUntil = nil
 		device := s.trustedDevice(ctx, app, u, mfa, m)
 		if device == "" {
-			return nil, m, s.requireMFA(ctx, app, u, mfa)
+			return nil, m, s.requireMFA(ctx, app, u, mfa, f)
 		}
 		// The skip holds only if the session opens on that device, so it
-		// is recorded, with the sign-in, by openOnDevice.
-		m.skippedOn, m.loginPending = device, true
+		// is recorded, with the sign-in, by openOnDevice, which needs the
+		// first factor to know whether to clear the wrong-password count.
+		m.skippedOn, m.loginPending, m.pendingFactor = device, true, f
 		return u, m, nil
 	}
-	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
 	}
-	u.LastLoginAt, u.LockedUntil = &now, nil
-
 	return u, m, nil
 }
 
@@ -335,15 +370,15 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 // towards a lock. It does not reset the count when the password is right.
 // rehash means the stored hash should be updated to the current settings.
 //
-// No password matches the hash of a user whose password is an OPAQUE record
-// (domain.OPAQUEHashPrefix); the dummy hash is checked instead, so the answer
+// No password matches a user who has none (hasNoPassword: an OPAQUE record
+// or no password at all, as after a social sign-up); the dummy hash is checked instead, so the answer
 // takes as long as for any other wrong password.
 func (s *Service) checkPassword(ctx context.Context, u *domain.User, password, clientID string, m Meta) (rehash bool, err error) {
 	if err := s.checkLock(ctx, u, clientID, m); err != nil {
 		return false, err
 	}
 	ok := false
-	if strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix) {
+	if hasNoPassword(u) {
 		s.hasher.Verify(password, s.dummyHash)
 	} else {
 		ok, rehash = s.hasher.Verify(password, u.PasswordHash)
@@ -859,4 +894,11 @@ func containsString(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// hasNoPassword reports a user with no password to check: one whose password
+// is an OPAQUE record (domain.OPAQUEHashPrefix) or who never set one, as after
+// signing up with a social provider.
+func hasNoPassword(u *domain.User) bool {
+	return u.PasswordHash == "" || strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix)
 }

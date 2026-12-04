@@ -151,9 +151,9 @@ The rest of the goal (clients for apps, GraphQL and gRPC) is on the
 
 Chabi signs people in to **your own** applications. Choose something else if you need
 other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on, social login and passwordless passkeys are
-[planned](docs/roadmap.md), but not built yet.** Security keys work as a second factor
-(new, not independently reviewed).
+consent screen. **Single sign-on and passwordless passkeys are
+[planned](docs/roadmap.md), but not built yet.** Security keys work as a second factor, and
+users can sign in with Google or GitHub (both new, not independently reviewed).
 
 ## Features
 
@@ -506,6 +506,7 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_KEYS_ENCRYPTION_KEY` | *(unset)* | Encrypts the signing keys at rest; at least 32 characters |
 | `CHABI_MFA_KEY` | *(unset)* | Turns on two-step sign-in; at least 32 characters. [Do not change or lose it](docs/deployment.md#the-mfa-key) |
 | `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) (experimental); base64 of at least 32 random bytes. Back it up apart from the database; do not change or lose it |
+| `CHABI_SOCIAL_KEY` | *(unset)* | Turns on [sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github) (new, not independently reviewed); base64 of at least 32 random bytes. Back it up apart from the database; do not change or lose it |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
@@ -536,8 +537,9 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), known devices and remembering them for MFA, access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified. Signing in with a passkey alone is not built |
+| **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
-| **Planned** | Single sign-on across applications, passwordless passkeys (signing in with a passkey alone), social and external identity providers, an admin console, SDKs |
+| **Planned** | Single sign-on across applications, passwordless passkeys (signing in with a passkey alone), generic OpenID Connect identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 

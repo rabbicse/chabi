@@ -77,6 +77,12 @@ server settings, so never point them at a server that anything else uses.
   parent is open, insert, then re-check with a linearizable read and undo on failure.
   Deletes first mark the parent `closed`. Indexes are the whole schema (`schema.go`) and
   cannot be partial.
+- **Social login** (Google and GitHub; new, not independently reviewed) lives in
+  `internal/social`, standard library and `src/jwt` only, with fake providers in
+  `internal/social/socialtest`. The use cases are `internal/service/social*.go`. It is served
+  by all three transports and is off unless `CHABI_SOCIAL_KEY` is set. The provider
+  endpoints are fixed in code (`social.Production`); tests never call the real providers.
+  Docs and comments must not claim OpenID Connect certification or conformance for it.
 - **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
   applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
   versioned kinds (`application:4`, `tenant:3`): bump the version when those structs gain

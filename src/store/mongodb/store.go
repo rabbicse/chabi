@@ -384,6 +384,9 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 			if _, err := s.webauthnCredentials.DeleteMany(ctx, byUser); err != nil {
 				return err
 			}
+			if _, err := s.externalIdentities.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
 			// No device can be added once the user is closed.
 			if _, err := s.devices.DeleteMany(ctx, byUser); err != nil {
 				return err
@@ -410,6 +413,10 @@ func (s *Store) ClearLoginFailures(ctx context.Context, tenantID, userID string,
 		fields = append(fields, eq("last_login_at", *lastLogin))
 	}
 	return update(ctx, s.users, owned(tenantID, userID), set(fields...))
+}
+
+func (s *Store) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	return update(ctx, s.users, owned(tenantID, userID), set(eq("last_login_at", at)))
 }
 
 // ---- multi-factor authentication ----
@@ -908,5 +915,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredWebAuthnChallenges(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredExternalLogins(ctx, before)
 	return total + n, err
 }

@@ -21,6 +21,12 @@ export function config() {
     apiUrl: (process.env.API_URL ?? "http://127.0.0.1:9020").replace(/\/+$/, ""),
     appOrigin,
     sessionSecret,
+    // Providers whose "Continue with ..." buttons are shown: a comma-separated
+    // list of google and github. Empty (the default) hides the buttons.
+    socialProviders: (process.env.SOCIAL_PROVIDERS ?? "")
+      .split(",")
+      .map((p) => p.trim().toLowerCase())
+      .filter((p, i, all) => ["google", "github"].includes(p) && all.indexOf(p) === i),
     // Secure cookies need HTTPS. Plain http is only for local development.
     secureCookies: appOrigin.startsWith("https://"),
     // Refresh the access token when it has less than this many seconds left.

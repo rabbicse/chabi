@@ -43,6 +43,9 @@ type Config struct {
 	// OPAQUEKey is the decoded CHABI_OPAQUE_KEY (at least 32 bytes). Nil means
 	// OPAQUE sign-in is off.
 	OPAQUEKey []byte
+	// SocialKey is the decoded CHABI_SOCIAL_KEY (at least 32 bytes). Nil means
+	// social sign-in is off.
+	SocialKey []byte
 	RSABits   int
 	AdminKey  string
 
@@ -194,6 +197,7 @@ func load(get func(string) string) (*Config, error) {
 		}
 	}
 	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
+	c.SocialKey = l.opaqueKey("CHABI_SOCIAL_KEY")
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
 	if len(l.errs) > 0 {

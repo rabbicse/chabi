@@ -42,7 +42,11 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   bindings, and mobile examples that use it (stage 3); and the same operations over
   GraphQL and gRPC (stage 4). The design needs an independent review before anyone relies
   on it. See [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
-- **Social and external identity providers** (sign in with an upstream OAuth/OIDC provider).
+- **Generic OpenID Connect identity providers.** Google and GitHub are
+  [done](authentication.md#sign-in-with-google-or-github) (new, not independently
+  reviewed). Next: any OpenID Connect provider that a tenant names, with discovery,
+  configured per tenant. Today the providers' endpoints are fixed in the code. Also missing:
+  an independent review, and a tenant setting that requires a provider.
 - **Memory-hard password hashing** (Argon2id) as an opt-in, via a build that accepts
   the dependency.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can

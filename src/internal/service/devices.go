@@ -109,7 +109,7 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 		// The device that let the sign-in skip MFA has gone since the trust
 		// check, perhaps removed by the user as lost. A new device must not
 		// inherit the skip.
-		if err := s.mfaAfterAll(ctx, app, u); err != nil {
+		if err := s.mfaAfterAll(ctx, app, u, m.pendingFactor); err != nil {
 			return m, nil, err
 		}
 		m.skippedOn = "" // MFA was turned off meanwhile: nothing is skipped
@@ -154,11 +154,10 @@ func (s *Service) openOnDevice(ctx context.Context, app *domain.Application, u *
 		return m, nil, nil, err
 	}
 	if m.loginPending {
-		now := s.now()
-		if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+		// Only after the password does this clear the count of wrong
+		// passwords; after a social first step it records the time alone.
+		if err := s.recordSignIn(ctx, u, m.pendingFactor, s.now()); err != nil {
 			s.log.Warn("last sign-in not recorded", "user_id", u.ID, "error", err)
-		} else {
-			u.LastLoginAt = &now
 		}
 	}
 	if m.skippedOn != "" {
@@ -176,7 +175,7 @@ func (s *Service) deviceGone(ctx context.Context, u *domain.User, id string) boo
 // mfaAfterAll is the answer to a sign-in that may no longer skip the MFA
 // step: the MFA challenge, as if the device had never been remembered. It is
 // nil if the user has turned MFA off meanwhile.
-func (s *Service) mfaAfterAll(ctx context.Context, app *domain.Application, u *domain.User) error {
+func (s *Service) mfaAfterAll(ctx context.Context, app *domain.Application, u *domain.User, f firstFactor) error {
 	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return err
@@ -184,7 +183,7 @@ func (s *Service) mfaAfterAll(ctx context.Context, app *domain.Application, u *d
 	if rec == nil {
 		return nil
 	}
-	return s.requireMFA(ctx, app, u, rec)
+	return s.requireMFA(ctx, app, u, rec, f)
 }
 
 // newDevice stores a new device for u and returns it with its token. The
