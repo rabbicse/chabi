@@ -44,6 +44,11 @@ breaking changes; they are marked **Breaking**.
     `identity_provider.updated` and `identity_provider.deleted`. Sign-in and link start and
     finish and unlink are rate limited like the other credential endpoints. See
     `docs/authentication.md`.
+  - **Example:** the full-stack example (`examples/fullstack`) shows "Continue with Google" and
+    "Continue with GitHub" on its sign-in page when `SOCIAL_PROVIDERS` is set, and
+    `configure.sh` sets it up with placeholder Google credentials when `CHABI_SOCIAL_KEY` is
+    set. The client secret stays on the Next.js server, and a callback that does not match
+    the sealed state cookie is refused before Chabi is called.
   - **Users without a password:** a sign-up with a provider creates a user with no password.
     A password sign-in is refused for such a user, counted and as slow as a wrong password,
     and password reset sets a first password. The check that keeps a user's last way to sign

@@ -301,3 +301,76 @@ test("the second step refuses a wrong code", async ({ browser }) => {
     await context.close();
   }
 });
+
+// Social sign-in needs CHABI_SOCIAL_KEY on Chabi when configure.sh runs, which
+// then lists the providers in SOCIAL_PROVIDERS. Without it the buttons are
+// absent and these tests are skipped, except in CI, where they must run.
+async function googleButtonOrSkip(page: Page) {
+  await page.goto("/signin");
+  const button = page.getByRole("link", { name: "Continue with Google" });
+  const present = (await button.count()) > 0;
+  test.skip(!present && !process.env.CI, "social sign-in is not configured (set CHABI_SOCIAL_KEY, then run configure.sh)");
+  await expect(button).toBeVisible();
+  return button;
+}
+
+test("sign in with Google goes to Google with PKCE", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    // Nothing may reach Google or GitHub. Playwright cannot see the hops of a
+    // server redirect, so the app's own start route is fetched without following
+    // its redirect: the Location header (the authorization request) is kept, and
+    // the browser is sent back to the sign-in page instead. Any request that
+    // still goes to a Google or GitHub host is aborted and counted.
+    const providerHosts = /^https:\/\/([^/]*\.)?(google\.com|googleapis\.com|gstatic\.com|github\.com)\//;
+    const leaked: string[] = [];
+    await page.route(providerHosts, (route) => {
+      leaked.push(new URL(route.request().url()).host);
+      return route.abort();
+    });
+    let authorization = "";
+    await page.route("**/auth/external/google", async (route) => {
+      const res = await route.fetch({ maxRedirects: 0 });
+      authorization = res.headers()["location"] ?? "";
+      return route.fulfill({ response: res, headers: { ...res.headers(), location: "http://localhost:3000/signin" } });
+    });
+    const button = await googleButtonOrSkip(page);
+    await button.click();
+    await expect(page).toHaveURL(signInPath);
+    expect(authorization, "the start route redirects").not.toBe("");
+    expect(leaked, "no request reaches a provider").toEqual([]);
+
+    const url = new URL(authorization);
+    expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(url.searchParams.get("client_id")).toBeTruthy();
+    expect(url.searchParams.get("redirect_uri")).toBe("http://localhost:3000/auth/callback");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toBeTruthy();
+    expect(url.searchParams.get("nonce")).toBeTruthy();
+    expect(url.searchParams.get("state")).toBeTruthy();
+    expect(url.searchParams.get("response_type")).toBe("code");
+    expect(url.searchParams.get("client_secret")).toBeNull();
+
+    // The state is also held in a sealed httpOnly cookie, for the callback to compare.
+    const cookie = (await context.cookies()).find((c) => c.name === "chabi-social");
+    expect(cookie?.httpOnly).toBe(true);
+    expect(cookie?.value.includes(url.searchParams.get("state") ?? "-")).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a forged callback is refused", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await googleButtonOrSkip(page);
+    await page.goto("/auth/callback?code=x&state=y"); // no state cookie: this browser never started a sign-in
+    await expect(page).toHaveURL(signInPath);
+    await expect(page.getByRole("alert").filter({ hasText: "could not be completed" })).toBeVisible();
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-session")).toBe(false);
+    expect(names.includes("chabi-mfa")).toBe(false);
+  } finally {
+    await context.close();
+  }
+});

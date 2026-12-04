@@ -33,6 +33,13 @@ export const messages: Record<string, string> = {
   invalid_webauthn_registration: "The security key could not be added. Start again.",
   key_unsupported: "This browser cannot use security keys.",
   key_cancelled: "No security key was used. Try again.",
+  invalid_external_state: "That sign-in could not be completed: it expired, was already used or did not start in this browser. Try again.",
+  external_sign_in_failed: "The sign-in with that provider failed. Try again, or use your email and password.",
+  external_account_not_linked: "That account is not linked to a user here. Sign in with your email and password, or ask for an account.",
+  external_email_unverified: "That provider has not verified the email address of the account. Verify it there, or use another way to sign in.",
+  provider_not_configured: "That provider is not set up for this app.",
+  social_login_unavailable: "Signing in with a provider is not available on this server.",
+  social_cancelled: "Sign-in with the provider was cancelled.",
   mfa_enabled: "Two-step sign-in is on.",
   key_removed: "Security key removed.",
 };

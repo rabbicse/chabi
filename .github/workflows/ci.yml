@@ -375,6 +375,12 @@ jobs:
           # value for this job.
           CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
         run: |
+          # Social sign-in needs a key too: a random one for this job, masked
+          # in the log and passed to the next step for configure.sh.
+          CHABI_SOCIAL_KEY="$(openssl rand -base64 32)"
+          echo "::add-mask::$CHABI_SOCIAL_KEY"
+          echo "CHABI_SOCIAL_KEY=$CHABI_SOCIAL_KEY" >> "$GITHUB_ENV"
+          export CHABI_SOCIAL_KEY
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
