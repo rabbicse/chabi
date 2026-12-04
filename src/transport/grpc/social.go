@@ -47,7 +47,7 @@ func externalIdentityMsg(x service.ExternalIdentityView) *chabipb.ExternalIdenti
 func identityProviderMsg(v service.IdentityProviderView) *chabipb.IdentityProvider {
 	return &chabipb.IdentityProvider{Provider: v.Provider, ClientId: v.ClientID, ClientSecretSet: v.ClientSecretSet,
 		Enabled: v.Enabled, AllowSignUp: v.AllowSignUp, AllowedDomains: v.AllowedDomains,
-		CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt)}
+		CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt), Etag: service.ETag(v)}
 }
 
 // StartExternalLogin starts a sign-in at a provider. Without authorize it is
@@ -163,6 +163,9 @@ func (a *api) SetIdentityProvider(ctx context.Context, req *chabipb.SetIdentityP
 			values = []string{}
 		}
 		in.AllowedDomains = &values
+	}
+	if _, err := (condition{IfMatch: req.IfMatch, IfNoneMatch: req.IfNoneMatch}).apply(&m); err != nil {
+		return nil, err
 	}
 	v, err := a.svc.SetIdentityProvider(ctx, req.GetTenantId(), req.GetProvider(), in, m)
 	if err != nil {

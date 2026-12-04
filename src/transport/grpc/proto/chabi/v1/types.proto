@@ -28,6 +28,8 @@ message Tenant {
   google.protobuf.Timestamp updated_at = 6;
   // Days a device remembered at the MFA step may skip it; 0 is off.
   int32 mfa_remember_days = 7;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 8;
 }
 
 // Application is a registered client of a tenant. Any application of a tenant
@@ -64,6 +66,8 @@ message Application {
   // Whether the application's sign-ins use known devices: devices, the
   // new-device email and remembering a device for MFA. Off by default.
   bool track_devices = 15;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 16;
 }
 
 // WebAuthnCredential is one of a user's security keys.
@@ -93,6 +97,8 @@ message User {
   google.protobuf.Timestamp last_login_at = 8;
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp updated_at = 10;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 11;
 }
 
 // Permission is a named capability that roles grant, such as "orders:read".
@@ -117,6 +123,8 @@ message Role {
   repeated string permissions = 5;
   google.protobuf.Timestamp created_at = 6;
   google.protobuf.Timestamp updated_at = 7;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 8;
 }
 
 // Session is one sign-in on one device. Refresh tokens rotate inside it, and

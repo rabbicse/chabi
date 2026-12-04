@@ -25,6 +25,10 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if err != nil {
 		return nil, err
 	}
+	rep, err := idempotent(req.IdempotencyKey).apply(&m)
+	if err != nil {
+		return nil, err
+	}
 	name, typ := req.GetName(), req.GetType()
 	redirectURIs, origins, track := req.GetRedirectUris(), req.GetAllowedOrigins(), req.GetTrackDevices()
 	in := service.ApplicationInput{
@@ -43,7 +47,7 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreateApplicationResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
+	return &chabipb.CreateApplicationResponse{Application: applicationMsg(app), ClientSecret: secret, Replayed: *rep}, nil
 }
 
 func (a *api) ListApplications(ctx context.Context, req *chabipb.ListApplicationsRequest) (*chabipb.ListApplicationsResponse, error) {
@@ -75,6 +79,9 @@ func (a *api) GetApplication(ctx context.Context, req *chabipb.GetApplicationReq
 func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicationRequest) (*chabipb.UpdateApplicationResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
+		return nil, err
+	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
 	app, err := a.svc.UpdateApplication(ctx, req.GetTenantId(), req.GetId(), service.ApplicationInput{

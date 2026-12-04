@@ -15,13 +15,17 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	rep, err := idempotent(req.IdempotencyKey).apply(&m)
+	if err != nil {
+		return nil, err
+	}
 	email, pw, name, verified := req.GetEmail(), req.GetPassword(), req.GetName(), req.GetEmailVerified()
 	u, err := a.svc.AdminCreateUser(ctx, req.GetTenantId(),
 		service.UserInput{Email: &email, Password: &pw, Name: &name, EmailVerified: &verified}, m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreateUserResponse{User: userMsg(u)}, nil
+	return &chabipb.CreateUserResponse{User: userMsg(u), Replayed: *rep}, nil
 }
 
 func (a *api) ListUsers(ctx context.Context, req *chabipb.ListUsersRequest) (*chabipb.ListUsersResponse, error) {
@@ -54,6 +58,9 @@ func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabip
 func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*chabipb.UpdateUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
+		return nil, err
+	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
 	u, err := a.svc.UpdateUser(ctx, req.GetTenantId(), req.GetId(),
