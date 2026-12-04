@@ -237,14 +237,14 @@ func (s *ssoStore) SetTenantSSOApplication(ctx context.Context, tenantID, applic
 	return s.Store.SetTenantSSOApplication(ctx, tenantID, applicationID, at)
 }
 
-func (s *ssoStore) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
+func (s *ssoStore) UpdateTenant(ctx context.Context, t *domain.Tenant, read time.Time) error {
 	s.record("update")
-	return s.Store.UpdateTenant(ctx, t)
+	return s.Store.UpdateTenant(ctx, t, read)
 }
 
-func (s *ssoStore) UpdateApplication(ctx context.Context, a *domain.Application) error {
+func (s *ssoStore) UpdateApplication(ctx context.Context, a *domain.Application, read time.Time) error {
 	s.record("update")
-	return s.Store.UpdateApplication(ctx, a)
+	return s.Store.UpdateApplication(ctx, a, read)
 }
 
 func (s *ssoStore) DeleteApplication(ctx context.Context, tenantID, id string) error {

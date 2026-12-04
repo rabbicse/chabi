@@ -93,7 +93,7 @@ func (w *ssoWorld) auditMentions(secret string) bool {
 	return false
 }
 
-func wantCode(t *testing.T, err error, code string) {
+func wantSSOCode(t *testing.T, err error, code string) {
 	t.Helper()
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != code {
@@ -221,7 +221,7 @@ func TestSSOOnlyTheCurrentSignInApp(t *testing.T) {
 			a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.signIn.ID)
 			must(w.t, err)
 			a.Type = domain.AppPublic
-			must(w.t, w.Store.UpdateApplication(ctx, a))
+			must(w.t, w.Store.UpdateApplication(ctx, a, a.UpdatedAt))
 			return &stale
 		}, "invalid_client"},
 	}
@@ -232,9 +232,9 @@ func TestSSOOnlyTheCurrentSignInApp(t *testing.T) {
 			caller := c.change(w)
 			for _, in := range []service.SSOInput{creds(w.user), tokenOnly(a.SSOToken), again(w.user, a.SSOToken)} {
 				_, err := w.Svc.SSOAuthorize(ctx, caller, w.req(), in, "", meta)
-				wantCode(t, err, c.want)
+				wantSSOCode(t, err, c.want)
 			}
-			wantCode(t, w.Svc.SSOLogout(ctx, caller, a.SSOToken, "", meta), c.want)
+			wantSSOCode(t, w.Svc.SSOLogout(ctx, caller, a.SSOToken, "", meta), c.want)
 			if n, _ := w.st.counts(); n != 1 || w.events("user.login.failed") != 0 {
 				t.Fatal("a refused caller started a shared sign-in or had a password checked")
 			}
@@ -304,7 +304,7 @@ func TestSSOChecksTheRequestFirst(t *testing.T) {
 			for _, in := range []service.SSOInput{wrong, tokenOnly(a.SSOToken), again(w.user, a.SSOToken)} {
 				before := w.sessionsOf(w.user.ID)
 				_, err := w.sso(req, in)
-				wantCode(t, err, c.want)
+				wantSSOCode(t, err, c.want)
 				if w.sessionsOf(w.user.ID) != before {
 					t.Fatal("a refused request opened a session")
 				}
@@ -326,7 +326,7 @@ func (w *ssoWorld) storeRedirects(uris ...string) {
 	a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.target.ID)
 	must(w.t, err)
 	a.RedirectURIs = uris
-	must(w.t, w.Store.UpdateApplication(ctx, a))
+	must(w.t, w.Store.UpdateApplication(ctx, a, a.UpdatedAt))
 }
 
 // prompt and max_age follow OpenID Connect Core 3.1.2.1, for a shared sign-in
@@ -338,7 +338,7 @@ func TestSSOPromptAndMaxAge(t *testing.T) {
 	maxAge0 := w.req()
 	maxAge0.MaxAge = ptr(int64(0))
 	_, err := w.sso(maxAge0, tokenOnly(a.SSOToken))
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	w.Clock.Advance(30 * time.Minute)
 	tok, signIn, none := tokenOnly(a.SSOToken), creds(w.user), service.SSOInput{}
 	cases := []struct {
@@ -441,7 +441,7 @@ func TestSSOTokenRefusals(t *testing.T) {
 				req := w.req()
 				req.Prompt = prompt
 				_, err := w.sso(req, tokenOnly(send))
-				wantCode(t, err, "login_required")
+				wantSSOCode(t, err, "login_required")
 			}
 			if w.sessionsOf(w.user.ID) != before || w.events("sso.used") != 0 {
 				t.Fatal("a refused sso_token opened a session")
@@ -456,7 +456,7 @@ func (w *ssoWorld) storeUser(change func(*domain.User)) {
 	u, err := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID)
 	must(w.t, err)
 	change(u)
-	must(w.t, w.Store.UpdateUser(ctx, u))
+	must(w.t, w.Store.UpdateUser(ctx, u, time.Time{}))
 }
 
 // The security stamp covers the password and the MFA record, and is compared
@@ -473,7 +473,7 @@ func TestSSOSecurityStamp(t *testing.T) {
 		must(t, err)
 		w.storeUser(func(u *domain.User) { u.PasswordHash = h })
 		_, err = w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 		w.storeUser(func(u *domain.User) { u.PasswordHash = old })
 		_, err = w.use(a.SSOToken)
 		must(t, err)
@@ -491,7 +491,7 @@ func TestSSOSecurityStamp(t *testing.T) {
 			t.Fatal("the end step did not fail")
 		}
 		_, err := w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 		// Signing in again, with the code, renews it with the new stamp.
 		b := w.signInWithMFA(w.req(), a.SSOToken, secret)
 		if y := w.shared(b.SSOToken); y.ID != x.ID || y.SecurityStamp == x.SecurityStamp {
@@ -514,7 +514,7 @@ func TestSSOSecurityStamp(t *testing.T) {
 		rec.ID = security.NewID()
 		must(t, w.Store.CreateMFA(ctx, rec))
 		_, err = w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 	})
 }
 
@@ -531,7 +531,7 @@ func TestSSOTimeLimits(t *testing.T) {
 		}
 		w.Clock.Advance(time.Hour)
 		_, err := w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 	})
 	t.Run("total", func(t *testing.T) {
 		w := newSSOWorld(t)
@@ -550,7 +550,7 @@ func TestSSOTimeLimits(t *testing.T) {
 		must(t, err)
 		w.Clock.Advance(time.Millisecond)
 		_, err = w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 	})
 	t.Run("options", func(t *testing.T) {
 		w := newSSOWorldWith(t, func(o *service.Options) { o.SSOTTL, o.SSOIdleTTL = 2*time.Hour, 30*time.Minute })
@@ -560,7 +560,7 @@ func TestSSOTimeLimits(t *testing.T) {
 		}
 		w.Clock.Advance(30 * time.Minute)
 		_, err := w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 	})
 }
 
@@ -593,7 +593,7 @@ func TestSSOSignInAgain(t *testing.T) {
 			t.Fatal("signing in again changed or ended the older session")
 		}
 		_, err = w.use(a.SSOToken)
-		wantCode(t, err, "login_required")
+		wantSSOCode(t, err, "login_required")
 		if created, renewed := w.st.counts(); created != 1 || renewed != 1 || w.events("sso.renewed") != 1 {
 			t.Fatalf("created %d and renewed %d, want 1 and 1", created, renewed)
 		}
@@ -632,7 +632,7 @@ func TestSSOSignInAgainAfterExpiry(t *testing.T) {
 	x := w.shared(a.SSOToken)
 	w.Clock.Advance(9 * time.Hour)
 	_, err := w.use(a.SSOToken)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	b, err := w.sso(w.req(), again(w.user, a.SSOToken))
 	must(t, err)
 	if y := w.shared(b.SSOToken); y.ID != x.ID || !y.ExpiresAt.Equal(w.Clock.Now().Add(8*time.Hour)) {
@@ -683,7 +683,7 @@ func TestSSOSignInAgainIgnoresUnusableTokens(t *testing.T) {
 			}
 			// The other app's token cannot be used here either.
 			_, err = w.use(send)
-			wantCode(t, err, "login_required")
+			wantSSOCode(t, err, "login_required")
 		})
 	}
 }
@@ -734,7 +734,7 @@ func TestSSOWithMFA(t *testing.T) {
 	req := w.req()
 	req.Prompt = "none"
 	_, err = w.sso(req, service.SSOInput{SignIn: service.SignInInput{MFAToken: mfaToken, MFACode: totp(secret, w)}})
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 
 	// The second step, with bob's old token: bob's shared sign-in ends.
 	b, err := w.sso(w.req(), service.SSOInput{SSOToken: a.SSOToken,
@@ -849,7 +849,7 @@ func TestSSOLogout(t *testing.T) {
 	must(t, w.logout(security.NewToken("chso_")))
 	must(t, w.logout(""))
 	_, err = w.use(a.SSOToken)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 }
 
 // A logout that could not revoke every session says so, so the sign-in app
@@ -914,11 +914,11 @@ func TestSSONeverUsesTheLookup(t *testing.T) {
 	}
 	must(t, w.Svc.SetApplicationSSO(ctx, w.tenant.ID, w.target.ID, false, meta))
 	_, err = w.use(a.SSOToken)
-	wantCode(t, err, "sso_not_allowed")
+	wantSSOCode(t, err, "sso_not_allowed")
 	must(t, w.Svc.SetApplicationSSO(ctx, w.tenant.ID, w.target.ID, true, meta))
 	must(t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, "", meta))
 	_, err = w.sso(w.req(), creds(w.user))
-	wantCode(t, err, "sso_not_allowed")
+	wantSSOCode(t, err, "sso_not_allowed")
 }
 
 // A remembered device never skips the MFA step of a sign-in through the

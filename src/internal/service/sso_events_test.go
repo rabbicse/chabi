@@ -239,7 +239,7 @@ func TestWhatEndsASharedSignIn(t *testing.T) {
 			_, err := w.Svc.Refresh(ctx, w.target, old, meta)
 			must(w.t, err)
 			_, err = w.Svc.Refresh(ctx, w.target, old, meta)
-			wantCode(w.t, err, "refresh_token_reused")
+			wantSSOCode(w.t, err, "refresh_token_reused")
 		}, revoked: []string{"s1"}, keptWorks: true, reopen: true},
 		"code used twice": {run: func(sc *scene) {
 			w := sc.w
@@ -425,7 +425,7 @@ func TestEndUserSSO(t *testing.T) {
 	}
 	sc.check(t, allOfAda, adaSSOOnly, true)
 	_, err := w.use(sc.token1)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	// Again: nothing left to end, still fine.
 	must(t, w.Svc.EndUserSSO(ctx, w.tenant.ID, w.user.ID, meta))
 }
@@ -435,7 +435,7 @@ func TestEndUserSSO(t *testing.T) {
 func TestSessionListShowsSharedSignIns(t *testing.T) {
 	sc := newScene(t, false)
 	w := sc.w
-	list, _, err := w.Svc.ListSessions(ctx, w.tenant.ID, w.user.ID, true, store.Page{})
+	list, _, err := w.Svc.ListSessions(ctx, w.tenant.ID, w.user.ID, true, service.PageRequest{Limit: 100})
 	must(t, err)
 	got := map[string]bool{}
 	for _, s := range list {

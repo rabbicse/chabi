@@ -9,6 +9,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 func (f fixture) idp(tenantID, provider string) *domain.IdentityProvider {
@@ -27,8 +28,8 @@ func testIdentityProviders(t *testing.T, f fixture) {
 	tn, other := f.tenant("acme"), f.tenant("beta")
 	g, gh := f.idp(tn.ID, domain.ProviderGoogle), f.idp(tn.ID, domain.ProviderGitHub)
 	gh.AllowedDomains = nil
-	must(t, f.st.PutIdentityProvider(ctx, gh))
-	must(t, f.st.PutIdentityProvider(ctx, g))
+	must(t, f.st.PutIdentityProvider(ctx, gh, store.PutCondition{}))
+	must(t, f.st.PutIdentityProvider(ctx, g, store.PutCondition{}))
 
 	got, err := f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle)
 	must(t, err)
@@ -50,7 +51,7 @@ func testIdentityProviders(t *testing.T, f fixture) {
 	again := f.idp(tn.ID, domain.ProviderGoogle)
 	again.ClientID, again.ClientSecret, again.Enabled, again.AllowSignUp, again.AllowedDomains = "new-id", "new-secret", false, false, nil
 	again.CreatedAt, again.UpdatedAt = ts(time.Hour), ts(2*time.Hour).Add(789*time.Millisecond)
-	must(t, f.st.PutIdentityProvider(ctx, again))
+	must(t, f.st.PutIdentityProvider(ctx, again, store.PutCondition{}))
 	got, err = f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle)
 	must(t, err)
 	if got.ClientID != "new-id" || got.ClientSecret != "new-secret" || got.Enabled || got.AllowSignUp ||
@@ -67,12 +68,12 @@ func testIdentityProviders(t *testing.T, f fixture) {
 		t.Fatalf("other tenant lists %d providers", len(list))
 	}
 	wantErr(t, f.st.DeleteIdentityProvider(ctx, other.ID, domain.ProviderGoogle), domain.ErrNotFound)
-	wantErr(t, f.st.PutIdentityProvider(ctx, f.idp("no-such-tenant", domain.ProviderGoogle)), domain.ErrNotFound)
+	wantErr(t, f.st.PutIdentityProvider(ctx, f.idp("no-such-tenant", domain.ProviderGoogle), store.PutCondition{}), domain.ErrNotFound)
 
 	// The same provider in two tenants is two configurations.
 	og := f.idp(other.ID, domain.ProviderGoogle)
 	og.ClientID, og.ClientSecret, og.Enabled, og.AllowedDomains = "other-id", "other-secret", false, []string{"beta.test"}
-	must(t, f.st.PutIdentityProvider(ctx, og))
+	must(t, f.st.PutIdentityProvider(ctx, og, store.PutCondition{}))
 	for tenantID, want := range map[string]*domain.IdentityProvider{tn.ID: again, other.ID: og} {
 		x, err := f.st.GetIdentityProvider(ctx, tenantID, domain.ProviderGoogle)
 		must(t, err)
@@ -433,7 +434,7 @@ func testUsersWithoutPassword(t *testing.T, f fixture) {
 		t.Fatalf("GetUserByEmail = %+v", got)
 	}
 	got.Name, got.UpdatedAt = "Renamed", ts(time.Minute)
-	must(t, f.st.UpdateUser(ctx, got))
+	must(t, f.st.UpdateUser(ctx, got, time.Time{}))
 	got, err = f.st.GetUser(ctx, tn.ID, u.ID)
 	must(t, err)
 	if got.PasswordHash != "" || got.Name != "Renamed" {

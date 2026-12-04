@@ -9,7 +9,6 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
-	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // The structs in this file are what the schema's object types resolve from,
@@ -22,11 +21,12 @@ type tenant struct {
 	Slug, Name, Status   string
 	MfaRememberDays      int32
 	CreatedAt, UpdatedAt graphql.Time
+	Etag                 string
 }
 
 func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
-		MfaRememberDays: i32(int64(t.MFARememberDays)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
+		MfaRememberDays: i32(int64(t.MFARememberDays)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
 }
 
 type application struct {
@@ -41,6 +41,7 @@ type application struct {
 	CreatedAt, UpdatedAt   graphql.Time
 	WebauthnRPID           string
 	WebauthnOrigins        []string
+	Etag                   string
 }
 
 func newApplication(a *domain.Application) *application {
@@ -48,7 +49,7 @@ func newApplication(a *domain.Application) *application {
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
 		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
-		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins)}
+		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), Etag: service.ETag(a)}
 }
 
 // applicationWithSecret is returned only by createApplication and
@@ -56,6 +57,7 @@ func newApplication(a *domain.Application) *application {
 type applicationWithSecret struct {
 	Application  *application
 	ClientSecret *string
+	Replayed     bool
 }
 
 type user struct {
@@ -64,17 +66,23 @@ type user struct {
 	EmailVerified            bool
 	LockedUntil, LastLoginAt *graphql.Time
 	CreatedAt, UpdatedAt     graphql.Time
+	Etag                     string
 }
 
 func newUser(u *domain.User) *user {
 	return &user{ID: graphql.ID(u.ID), TenantID: graphql.ID(u.TenantID), Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt),
-		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt)}
+		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: service.ETag(u)}
 }
 
 type profile struct {
 	User               *user
 	Roles, Permissions []string
+	Etag               string
+}
+
+func newProfile(p *service.Profile) *profile {
+	return &profile{User: newUser(p.User), Roles: p.Roles, Permissions: p.Permissions, Etag: service.ProfileETag(p)}
 }
 
 type permission struct {
@@ -93,11 +101,12 @@ type role struct {
 	Name, Description    string
 	Permissions          []string
 	CreatedAt, UpdatedAt graphql.Time
+	Etag                 string
 }
 
 func newRole(r *domain.Role) *role {
 	return &role{ID: graphql.ID(r.ID), TenantID: graphql.ID(r.TenantID), Name: r.Name, Description: r.Description,
-		Permissions: r.Permissions, CreatedAt: ts(r.CreatedAt), UpdatedAt: ts(r.UpdatedAt)}
+		Permissions: r.Permissions, CreatedAt: ts(r.CreatedAt), UpdatedAt: ts(r.UpdatedAt), Etag: service.ETag(r)}
 }
 
 type session struct {
@@ -260,10 +269,15 @@ type authorization struct {
 type connection[T any] struct {
 	Items                []*T
 	Total, Limit, Offset int32
+	NextCursor           *string
 }
 
-func newConnection[D, T any](items []*D, convert func(*D) *T, total int, p store.Page) *connection[T] {
-	return &connection[T]{Items: convertAll(items, convert), Total: i32(int64(total)), Limit: i32(int64(p.Limit)), Offset: i32(int64(p.Offset))}
+func newConnection[D, T any](items []*D, convert func(*D) *T, info service.PageInfo, p service.PageRequest) *connection[T] {
+	c := &connection[T]{Items: convertAll(items, convert), Total: i32(int64(info.Total)), Limit: i32(int64(p.Limit)), Offset: i32(int64(p.Offset))}
+	if info.NextCursor != "" {
+		c.NextCursor = &info.NextCursor
+	}
+	return c
 }
 
 func convertAll[D, T any](items []*D, convert func(*D) *T) []*T {
@@ -365,6 +379,7 @@ type identityProvider struct {
 	AllowedDomains  []string
 	CreatedAt       graphql.Time
 	UpdatedAt       graphql.Time
+	Etag            string
 }
 
 func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
@@ -373,5 +388,5 @@ func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
 		d = []string{}
 	}
 	return &identityProvider{Provider: v.Provider, ClientID: v.ClientID, ClientSecretSet: v.ClientSecretSet, Enabled: v.Enabled,
-		AllowSignUp: v.AllowSignUp, AllowedDomains: d, CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt)}
+		AllowSignUp: v.AllowSignUp, AllowedDomains: d, CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt), Etag: service.ETag(v)}
 }

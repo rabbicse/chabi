@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/guard"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -355,4 +357,53 @@ func TestTutorialAPIIsOffByDefault(t *testing.T) {
 	}
 	h.expect(h.do("GET", "/authorize", "", nil), 404, "route_not_found")
 	h.expect(h.do("GET", "/health", "", nil), 404, "route_not_found")
+}
+
+// The compatibility API is for migration only, so every response from it says
+// so (RFC 9745 Deprecation, RFC 8594 Sunset), including errors and rate limits.
+func TestTutorialAPIIsMarkedDeprecated(t *testing.T) {
+	h := newHarness(t, func(c *httpapi.Config) { c.LegacyClientID = "app_missing" })
+	for _, r := range []response{
+		h.do("GET", "/health", "", nil),
+		h.do("POST", "/login/challenge", "", M{}),
+		h.do("POST", "/token", "", "not json"),
+		h.do("GET", "/token", "", nil), // 405
+	} {
+		if got := r.Header.Get("Deprecation"); got != "@1796342400" {
+			t.Fatalf("Deprecation = %q (status %d)", got, r.Status)
+		}
+		if got := r.Header.Get("Link"); !strings.Contains(got, `rel="deprecation"`) ||
+			!strings.Contains(got, "docs/legacy-tutorial-api.md") {
+			t.Fatalf("Link = %q", got)
+		}
+		if got := r.Header.Get("Sunset"); got != "" {
+			t.Fatalf("Sunset sent without a configured date: %q", got)
+		}
+	}
+	// Chabi's own API is not deprecated.
+	for _, p := range []string{"/livez", "/.well-known/openid-configuration"} {
+		if r := h.do("GET", p, "", nil); r.Header.Get("Deprecation") != "" || r.Header.Get("Sunset") != "" {
+			t.Fatalf("%s carries deprecation headers", p)
+		}
+	}
+
+	// A rate-limited answer is still marked.
+	h = newHarness(t, func(c *httpapi.Config) { c.LegacyClientID = "app_missing"; c.Limiter = ratelimit.New(1, 2) })
+	limited := false
+	for i := 0; i < 5 && !limited; i++ {
+		r := h.do("POST", "/login/challenge", "", M{})
+		limited = r.Status == 429
+		if r.Header.Get("Deprecation") == "" {
+			t.Fatalf("status %d without Deprecation", r.Status)
+		}
+	}
+	if !limited {
+		t.Fatal("never rate limited")
+	}
+
+	sunset := time.Date(2027, 6, 30, 0, 0, 0, 0, time.UTC)
+	h = newHarness(t, func(c *httpapi.Config) { c.LegacyClientID = "app_missing"; c.LegacySunset = sunset })
+	if got := h.do("GET", "/health", "", nil).Header.Get("Sunset"); got != "Wed, 30 Jun 2027 00:00:00 GMT" {
+		t.Fatalf("Sunset = %q", got)
+	}
 }

@@ -59,10 +59,15 @@ message CreatePermissionRequest {
   string name = 2;
   // Optional; at most 500 characters.
   string description = 3;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 4;
 }
 
 message CreatePermissionResponse {
   Permission permission = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListPermissionsRequest {
@@ -71,12 +76,18 @@ message ListPermissionsRequest {
   int32 limit = 2;
   // Number of permissions to skip.
   int32 offset = 3;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
 }
 
 message ListPermissionsResponse {
   repeated Permission permissions = 1;
   // Number of permissions in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message DeletePermissionRequest {
@@ -94,10 +105,15 @@ message CreateRoleRequest {
   string description = 3;
   // Names of permissions that already exist in the tenant.
   repeated string permissions = 4;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 5;
 }
 
 message CreateRoleResponse {
   Role role = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListRolesRequest {
@@ -106,12 +122,18 @@ message ListRolesRequest {
   int32 limit = 2;
   // Number of roles to skip.
   int32 offset = 3;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
 }
 
 message ListRolesResponse {
   repeated Role roles = 1;
   // Number of roles in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message GetRoleRequest {
@@ -129,6 +151,9 @@ message UpdateRoleRequest {
   string id = 2;
   optional string name = 3;
   optional string description = 4;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 5;
 }
 
 message UpdateRoleResponse {
@@ -149,6 +174,9 @@ message SetRolePermissionsRequest {
   // Names of permissions that already exist in the tenant. The role grants
   // exactly these afterwards; an empty list removes them all.
   repeated string permissions = 3;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 4;
 }
 
 message SetRolePermissionsResponse {

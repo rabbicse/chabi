@@ -142,8 +142,9 @@ func TestPgBouncerConformance(t *testing.T) {
 		}
 	}
 	storetest.Run(t, func(t *testing.T) store.Store {
-		// One shared schema: empty it between subtests (cascades to every table).
-		if _, err := db.Exec("TRUNCATE tenants CASCADE"); err != nil {
+		// One shared schema: empty it between subtests (tenants cascades to
+		// every table but idempotency_keys, which has no foreign key).
+		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys CASCADE"); err != nil {
 			t.Fatal(err)
 		}
 		return noClose{st}

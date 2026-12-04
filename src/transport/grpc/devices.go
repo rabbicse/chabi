@@ -26,11 +26,11 @@ func (a *api) ListMyDevices(ctx context.Context, req *chabipb.ListMyDevicesReque
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListDevices(ctx, p.TenantID, p.UserID, pg)
+	list, info, err := a.svc.ListDevices(ctx, p.TenantID, p.UserID, pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListMyDevicesResponse{Devices: each(list, deviceMsg), Total: int64(total)}, nil
+	return &chabipb.ListMyDevicesResponse{Devices: each(list, deviceMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) RenameMyDevice(ctx context.Context, req *chabipb.RenameMyDeviceRequest) (*chabipb.RenameMyDeviceResponse, error) {
@@ -75,11 +75,11 @@ func (a *api) ListUserDevices(ctx context.Context, req *chabipb.ListUserDevicesR
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListDevices(ctx, req.GetTenantId(), req.GetUserId(), pg)
+	list, info, err := a.svc.ListDevices(ctx, req.GetTenantId(), req.GetUserId(), pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListUserDevicesResponse{Devices: each(list, deviceMsg), Total: int64(total)}, nil
+	return &chabipb.ListUserDevicesResponse{Devices: each(list, deviceMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) RemoveUserDevice(ctx context.Context, req *chabipb.RemoveUserDeviceRequest) (*chabipb.RemoveUserDeviceResponse, error) {

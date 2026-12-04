@@ -65,6 +65,9 @@ message CreateApplicationRequest {
   // Turns known devices on for the application's sign-ins. Off by default;
   // while off, device_token and remember_device are ignored.
   bool track_devices = 10;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 11;
 }
 
 message CreateApplicationResponse {
@@ -72,6 +75,8 @@ message CreateApplicationResponse {
   // The client secret of a confidential application, in plain text. It is
   // shown only here; store it now. Empty for a public application.
   string client_secret = 2;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 3;
 }
 
 message ListApplicationsRequest {
@@ -80,12 +85,18 @@ message ListApplicationsRequest {
   int32 limit = 2;
   // Number of applications to skip.
   int32 offset = 3;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
 }
 
 message ListApplicationsResponse {
   repeated Application applications = 1;
   // Number of applications in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message GetApplicationRequest {
@@ -115,6 +126,9 @@ message UpdateApplicationRequest {
   StringList webauthn_origins = 10;
   // Turns known devices on or off for the application's sign-ins.
   optional bool track_devices = 11;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 12;
 }
 
 message UpdateApplicationResponse {

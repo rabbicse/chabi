@@ -66,6 +66,7 @@ type response struct {
 			RequestID  string `json:"request_id"`
 			Pagination *struct {
 				Limit, Offset, Total int
+				NextCursor           string `json:"next_cursor"`
 			} `json:"pagination"`
 		} `json:"meta"`
 	}

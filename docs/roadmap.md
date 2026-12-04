@@ -58,7 +58,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   the current enveloped one.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
 - **Webhooks and audit export** for SIEM integration.
-- **`Idempotency-Key`** support on creation endpoints.
 - **An admin console** (web UI) over the management API.
 - **Published SDKs** for languages other than Go; today the other languages are served
   by documented examples.

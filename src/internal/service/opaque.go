@@ -412,9 +412,16 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, s.now()); err != nil {
+	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		// A user whose password hash names a record that was never stored
-		// could never sign in, and would hold the email.
+		// could never sign in, and would hold the email: deleted, also when
+		// the user kept changing and the retries ran out (errKeptChanging),
+		// since sign-up's own hash is still on it. Only a user whose
+		// password another request has set meanwhile (errPasswordChanged)
+		// can sign in with that password, so it is kept.
+		if err == errPasswordChanged {
+			return nil, err
+		}
 		if derr := s.store.DeleteUser(context.WithoutCancel(ctx), u.TenantID, u.ID); derr != nil {
 			s.log.Error("user without an OPAQUE record not deleted", "user_id", u.ID, "error", derr)
 		}
@@ -424,6 +431,19 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
 	s.sendVerification(ctx, u)
 	return u, nil
+}
+
+// storeOPAQUERecord stores rec as u's password, with the compare-and-swap
+// and retry rule of passwordCAS.
+func (s *Service) storeOPAQUERecord(ctx context.Context, u *domain.User, rec *domain.OPAQUERecord) error {
+	return s.passwordCAS(ctx, u, func(u *domain.User, read time.Time) error {
+		at := s.touch(read)
+		if err := s.store.SetOPAQUERecord(ctx, rec, at, read); err != nil {
+			return err
+		}
+		u.PasswordHash, u.UpdatedAt = rec.PasswordHash(), at
+		return nil
+	})
 }
 
 // signedInUser requires a user who signed in within RecentSignIn: the
@@ -510,7 +530,7 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 		return errBadRegistrationID
 	}
 	now := s.now()
-	if err := s.store.SetOPAQUERecord(ctx, rec, now); err != nil {
+	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		return err
 	}
 	keep, keepErr := s.keepSession(ctx, p, m)
@@ -587,21 +607,26 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	if t.TenantID != reg.TenantID || t.UserID != reg.UserID {
 		return domain.ErrInvalidVerification
 	}
-	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
-	if err != nil {
-		return domain.ErrInvalidVerification
-	}
-	if !u.EmailVerified {
-		// Using the token proves control of the mailbox. This comes first, so
-		// that the last write of the password hash is the one that stores the
-		// record with it.
-		u.EmailVerified, u.UpdatedAt = true, now
-		if err := s.store.UpdateUser(ctx, u); err != nil {
-			return err
+	// Using the token proves control of the mailbox. This comes first, so
+	// that the last write of the password hash is the one that stores the
+	// record with it.
+	var u *domain.User
+	err = writeCAS(false, func() (err error) {
+		if u, err = s.store.GetUser(ctx, t.TenantID, t.UserID); err != nil {
+			return domain.ErrInvalidVerification
 		}
+		if u.EmailVerified {
+			return nil
+		}
+		read := u.UpdatedAt
+		u.EmailVerified, u.UpdatedAt = true, s.touch(read)
+		return s.store.UpdateUser(ctx, u, read)
+	})
+	if err != nil {
+		return err
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, now); errors.Is(err, domain.ErrNotFound) {
+	if err := s.storeOPAQUERecord(ctx, u, rec); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err

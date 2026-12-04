@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // idpID is the _id of a provider configuration. The unique index on
@@ -25,14 +26,34 @@ func toIdentityProvider(d *identityProviderDoc) *domain.IdentityProvider {
 // PutIdentityProvider creates or replaces a configuration; CreatedAt of an
 // existing one stays. Tenants are never deleted, so checking that the tenant
 // exists is enough. Two upserts of a new document at once can make one fail
-// with a duplicate key, so that one runs again, and then updates.
-func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider) error {
+// with a duplicate key, so that one runs again, and then updates. With
+// cond.MustNotExist it only inserts, and the unique _id refuses a second one;
+// with cond.Expect it only updates one whose updated_at is Expect.
+func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := cond.Validate(); err != nil {
+		return err
+	}
 	if err := exists(ctx, s.tenants, bson.D{eq("_id", p.TenantID)}); err != nil {
 		return err
 	}
 	domains := p.AllowedDomains
 	if domains == nil {
 		domains = []string{}
+	}
+	id := idpID(p.TenantID, p.Provider)
+	if cond.MustNotExist {
+		err := insert(ctx, s.identityProviders, &identityProviderDoc{ID: id, TenantID: p.TenantID, Provider: p.Provider,
+			ClientID: p.ClientID, ClientSecret: p.ClientSecret, Enabled: p.Enabled, AllowSignUp: p.AllowSignUp,
+			AllowedDomains: domains, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt})
+		if errors.Is(err, domain.ErrConflict) {
+			return store.ErrStale
+		}
+		return err
+	}
+	if !cond.Expect.IsZero() {
+		return updateCAS(ctx, s.identityProviders, bson.D{eq("_id", id)}, set(
+			eq("client_id", p.ClientID), eq("client_secret", p.ClientSecret), eq("enabled", p.Enabled),
+			eq("allow_sign_up", p.AllowSignUp), eq("allowed_domains", domains), eq("updated_at", p.UpdatedAt)), cond.Expect)
 	}
 	change, err := encode(bson.D{
 		eq("$set", bson.D{eq("tenant_id", p.TenantID), eq("provider", p.Provider), eq("client_id", p.ClientID),
@@ -43,7 +64,6 @@ func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvi
 	if err != nil {
 		return err
 	}
-	id := idpID(p.TenantID, p.Provider)
 	for attempt := 0; ; attempt++ {
 		_, err = s.identityProviders.UpdateOne(ctx, bson.D{eq("_id", id)}, change, options.UpdateOne().SetUpsert(true))
 		if err = mapErr(err); !errors.Is(err, domain.ErrConflict) || attempt >= 2 {

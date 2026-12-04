@@ -70,9 +70,9 @@ func testSSOSettings(t *testing.T, f fixture) {
 
 	// An edit that started before the settings changed must not undo them.
 	oldTenant.Name, oldTenant.UpdatedAt = "New name", ts(2*time.Minute)
-	must(t, f.st.UpdateTenant(ctx, oldTenant))
+	must(t, f.st.UpdateTenant(ctx, oldTenant, time.Time{}))
 	oldApp.Name, oldApp.UpdatedAt = "new-name", ts(2*time.Minute)
-	must(t, f.st.UpdateApplication(ctx, oldApp))
+	must(t, f.st.UpdateApplication(ctx, oldApp, time.Time{}))
 	check(a.ID, true, ts(2*time.Minute))
 	gotTenant, err := f.st.GetTenant(ctx, tn.ID)
 	must(t, err)
@@ -87,8 +87,8 @@ func testSSOSettings(t *testing.T, f fixture) {
 	must(t, f.st.SetApplicationSSO(ctx, tn.ID, a.ID, false, ts(3*time.Minute)))
 	check("", false, ts(3*time.Minute))
 	gotTenant.UpdatedAt, gotApp.UpdatedAt = ts(4*time.Minute), ts(4*time.Minute)
-	must(t, f.st.UpdateTenant(ctx, gotTenant))
-	must(t, f.st.UpdateApplication(ctx, gotApp))
+	must(t, f.st.UpdateTenant(ctx, gotTenant, time.Time{}))
+	must(t, f.st.UpdateApplication(ctx, gotApp, time.Time{}))
 	check("", false, ts(4*time.Minute))
 
 	wantErr(t, f.st.SetTenantSSOApplication(ctx, "missing", a.ID, ts(5*time.Minute)), domain.ErrNotFound)

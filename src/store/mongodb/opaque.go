@@ -11,11 +11,12 @@ import (
 )
 
 // SetOPAQUERecord replaces the user's record, and the password hash that
-// names it, in one update of the user document.
-func (s *Store) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
-	return update(ctx, s.users, owned(r.TenantID, r.UserID), set(
+// names it, in one update of the user document; with a non-zero expect,
+// only while the user's updated_at is expect.
+func (s *Store) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
+	return updateCAS(ctx, s.users, owned(r.TenantID, r.UserID), set(
 		eq("opaque", opaqueRecordDoc{ID: r.ID, Suite: r.Suite, Record: r.Record, CreatedAt: r.CreatedAt}),
-		eq("password_hash", r.PasswordHash()), eq("updated_at", updatedAt)))
+		eq("password_hash", r.PasswordHash()), eq("updated_at", updatedAt)), expect)
 }
 
 func (s *Store) GetOPAQUERecord(ctx context.Context, tenantID, userID string) (*domain.OPAQUERecord, error) {

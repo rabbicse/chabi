@@ -510,15 +510,15 @@ func TestRolesReachTokensAndIntrospection(t *testing.T) {
 
 	_, err = w.Svc.CreateRole(ctx, w.tenant.ID, "ghost", "", []string{"does:not-exist"}, meta)
 	wantField(t, err, "permissions")
-	if _, n, _ := w.Svc.ListRoles(ctx, w.tenant.ID, store.Page{Limit: 10}); n != 2 { // chabi-admin + editor
-		t.Fatalf("a role with invalid permissions was left behind: %d roles", n)
+	if _, n, _ := w.Svc.ListRoles(ctx, w.tenant.ID, service.PageRequest{Limit: 10}); n.Total != 2 { // chabi-admin + editor
+		t.Fatalf("a role with invalid permissions was left behind: %d roles", n.Total)
 	}
 }
 
 func TestReservedAdminObjectsAreProtected(t *testing.T) {
 	w := newWorld(t, nil)
-	roles, _, _ := w.Svc.ListRoles(ctx, w.tenant.ID, store.Page{Limit: 10})
-	perms, _, _ := w.Svc.ListPermissions(ctx, w.tenant.ID, store.Page{Limit: 10})
+	roles, _, _ := w.Svc.ListRoles(ctx, w.tenant.ID, service.PageRequest{Limit: 10})
+	perms, _, _ := w.Svc.ListPermissions(ctx, w.tenant.ID, service.PageRequest{Limit: 10})
 	if len(roles) != 1 || roles[0].Name != domain.RoleAdmin || len(perms) != 1 || perms[0].Name != domain.PermissionAdmin {
 		t.Fatalf("tenant was not seeded with its admin role: %+v %+v", roles, perms)
 	}
@@ -823,7 +823,7 @@ func TestTenantIsolation(t *testing.T) {
 	_, _, err = w.Svc.RotateApplicationSecret(ctx, other.ID, w.app.ID, meta)
 	wantErr(t, err, domain.ErrNotFound)
 
-	rolesA, _, _ := w.Svc.ListRoles(ctx, w.tenant.ID, store.Page{Limit: 10})
+	rolesA, _, _ := w.Svc.ListRoles(ctx, w.tenant.ID, service.PageRequest{Limit: 10})
 	wantErr(t, w.Svc.AssignRole(ctx, other.ID, b.ID, rolesA[0].ID, meta), domain.ErrNotFound)
 
 	p := &service.Principal{UserID: a.ID, TenantID: w.tenant.ID, Permissions: []string{domain.PermissionAdmin}}

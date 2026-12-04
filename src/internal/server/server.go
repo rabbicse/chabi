@@ -431,7 +431,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		AdminKey: cfg.AdminKey, TrustProxyHeaders: cfg.TrustProxyHeaders, CORSAllowedOrigins: cfg.CORSAllowedOrigins,
 		Limiter: shared.limiter, MetricsEnabled: cfg.MetricsEnabled, ExtraMetrics: shared.metrics,
 		HSTS: strings.HasPrefix(cfg.Issuer, "https://"), Version: version, OpenAPI: api.OpenAPI,
-		LegacyClientID: legacyClient,
+		LegacyClientID: legacyClient, LegacySunset: cfg.LegacyTutorialSunset,
 	}, log)
 
 	// Extensions stop when the HTTP server does, whichever fails first.

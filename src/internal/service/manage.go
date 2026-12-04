@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,27 @@ type TenantInput struct {
 }
 
 // CreateTenant creates a tenant and seeds its admin permission and role.
+// m.IdempotencyKey makes it idempotent.
 func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
+	var t *domain.Tenant
+	err := s.idempotent(ctx, m, opTenantCreate, "", in,
+		func() (id string, err error) {
+			if t, err = s.createTenant(ctx, in, m); err != nil {
+				return "", err
+			}
+			return t.ID, nil
+		},
+		func(id string) (err error) {
+			t, err = s.store.GetTenant(ctx, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (s *Service) createTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
 	if in.Slug == nil || !slugRe.MatchString(*in.Slug) {
 		return nil, domain.Invalid("slug", "must be 2-63 lowercase letters, digits or hyphens")
 	}
@@ -51,7 +72,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*do
 	if err := s.store.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}); err != nil {
+	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}, s.touch(role.UpdatedAt), role.UpdatedAt); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.created", m, t.ID, nil)
@@ -62,34 +83,42 @@ func (s *Service) GetTenant(ctx context.Context, id string) (*domain.Tenant, err
 	return s.store.GetTenant(ctx, id)
 }
 
-func (s *Service) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant, int, error) {
-	return s.store.ListTenants(ctx, p)
+func (s *Service) ListTenants(ctx context.Context, req PageRequest) ([]*domain.Tenant, PageInfo, error) {
+	return listPage(req, listScope("tenants"), func(t *domain.Tenant) store.Cursor { return store.Cursor{CreatedAt: t.CreatedAt, ID: t.ID} },
+		func(p store.Page) ([]*domain.Tenant, int, error) { return s.store.ListTenants(ctx, p) })
 }
 
 func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m Meta) (*domain.Tenant, error) {
-	t, err := s.store.GetTenant(ctx, id)
+	var t *domain.Tenant
+	err := writeCAS(m.IfMatch != "", func() (err error) {
+		if t, err = s.store.GetTenant(ctx, id); err != nil {
+			return err
+		}
+		if err := checkIfMatch(m.IfMatch, t); err != nil {
+			return err
+		}
+		read := t.UpdatedAt
+		if in.Name != nil {
+			if t.Name, err = validateDisplayName("name", *in.Name, true); err != nil {
+				return err
+			}
+		}
+		if in.Status != nil {
+			if *in.Status != domain.StatusActive && *in.Status != domain.StatusSuspended {
+				return domain.Invalid("status", "must be active or suspended")
+			}
+			t.Status = *in.Status
+		}
+		if in.MFARememberDays != nil {
+			if *in.MFARememberDays < 0 || *in.MFARememberDays > MaxMFARememberDays {
+				return domain.Invalid("mfa_remember_days", "must be between 0 and "+itoa(MaxMFARememberDays))
+			}
+			t.MFARememberDays = *in.MFARememberDays
+		}
+		t.UpdatedAt = s.touch(read)
+		return s.store.UpdateTenant(ctx, t, read)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if in.Name != nil {
-		if t.Name, err = validateDisplayName("name", *in.Name, true); err != nil {
-			return nil, err
-		}
-	}
-	if in.Status != nil {
-		if *in.Status != domain.StatusActive && *in.Status != domain.StatusSuspended {
-			return nil, domain.Invalid("status", "must be active or suspended")
-		}
-		t.Status = *in.Status
-	}
-	if in.MFARememberDays != nil {
-		if *in.MFARememberDays < 0 || *in.MFARememberDays > MaxMFARememberDays {
-			return nil, domain.Invalid("mfa_remember_days", "must be between 0 and "+itoa(MaxMFARememberDays))
-		}
-		t.MFARememberDays = *in.MFARememberDays
-	}
-	t.UpdatedAt = s.now()
-	if err := s.store.UpdateTenant(ctx, t); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
@@ -174,8 +203,32 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 }
 
 // CreateApplication registers an application. For confidential applications
-// the returned secret is shown exactly once; only its hash is stored.
+// the returned secret is shown exactly once; only its hash is stored, so a
+// public application, and a replay under m.IdempotencyKey (which makes the
+// create idempotent), return "".
 func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
+	var (
+		a      *domain.Application
+		secret string
+	)
+	err := s.idempotent(ctx, m, opApplicationCreate, tenantID, in,
+		func() (id string, err error) {
+			if a, secret, err = s.createApplication(ctx, tenantID, in, m); err != nil {
+				return "", err
+			}
+			return a.ID, nil
+		},
+		func(id string) (err error) {
+			a, err = s.store.GetApplication(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, "", err
+	}
+	return a, secret, nil
+}
+
+func (s *Service) createApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
 	typ := deref(in.Type)
 	if typ == "" {
 		typ = domain.AppConfidential
@@ -216,33 +269,44 @@ func (s *Service) GetApplication(ctx context.Context, tenantID, id string) (*dom
 	return s.store.GetApplication(ctx, tenantID, id)
 }
 
-func (s *Service) ListApplications(ctx context.Context, tenantID string, p store.Page) ([]*domain.Application, int, error) {
-	return s.store.ListApplications(ctx, tenantID, p)
+func (s *Service) ListApplications(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Application, PageInfo, error) {
+	return listPage(req, listScope("applications", tenantID), func(a *domain.Application) store.Cursor { return store.Cursor{CreatedAt: a.CreatedAt, ID: a.ID} },
+		func(p store.Page) ([]*domain.Application, int, error) {
+			return s.store.ListApplications(ctx, tenantID, p)
+		})
 }
 
 func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in ApplicationInput, m Meta) (*domain.Application, error) {
-	a, err := s.store.GetApplication(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	if in.Type != nil && *in.Type != a.Type {
-		return nil, domain.Invalid("type", "cannot be changed after creation")
-	}
-	if err := s.applyAppInput(a, in); err != nil {
-		return nil, err
-	}
-	if a.SSOEnabled {
-		// Checked again at each sign-in, as SetApplicationSSO may run at the
-		// same time.
-		if err := checkSSORedirects(a.RedirectURIs); err != nil {
-			return nil, err
+	var a *domain.Application
+	err := writeCAS(m.IfMatch != "", func() (err error) {
+		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
+			return err
 		}
-	}
-	a.UpdatedAt = s.now()
-	if err := s.store.UpdateApplication(ctx, a); err != nil {
+		if err := checkIfMatch(m.IfMatch, a); err != nil {
+			return err
+		}
+		read := a.UpdatedAt
+		if in.Type != nil && *in.Type != a.Type {
+			return domain.Invalid("type", "cannot be changed after creation")
+		}
+		if err := s.applyAppInput(a, in); err != nil {
+			return err
+		}
+		if a.SSOEnabled {
+			// Checked again at each sign-in, as SetApplicationSSO may run at
+			// the same time.
+			if err := checkSSORedirects(a.RedirectURIs); err != nil {
+				return err
+			}
+		}
+		a.UpdatedAt = s.touch(read)
+		err = s.store.UpdateApplication(ctx, a, read)
 		if errors.Is(err, domain.ErrConflict) {
-			return nil, domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
+			return domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
 		}
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.originsVersion.Add(1)
@@ -294,16 +358,20 @@ func (s *Service) DeleteApplication(ctx context.Context, tenantID, id string, m 
 
 // RotateApplicationSecret replaces the client secret; the old one stops working immediately.
 func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id string, m Meta) (*domain.Application, string, error) {
-	a, err := s.store.GetApplication(ctx, tenantID, id)
-	if err != nil {
-		return nil, "", err
-	}
-	if a.Type != domain.AppConfidential {
-		return nil, "", domain.E(domain.KindInvalid, "not_confidential", "public applications have no client secret")
-	}
 	secret := security.NewToken("chs_")
-	a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.now()
-	if err := s.store.UpdateApplication(ctx, a); err != nil {
+	var a *domain.Application
+	err := writeCAS(false, func() (err error) {
+		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
+			return err
+		}
+		if a.Type != domain.AppConfidential {
+			return domain.E(domain.KindInvalid, "not_confidential", "public applications have no client secret")
+		}
+		read := a.UpdatedAt
+		a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.touch(read)
+		return s.store.UpdateApplication(ctx, a, read)
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	s.audit(ctx, tenantID, "application.secret_rotated", m, a.ID, nil)
@@ -332,7 +400,30 @@ type UserInput struct {
 }
 
 // AdminCreateUser creates a user on behalf of an administrator.
+// m.IdempotencyKey makes it idempotent; the password is left out of the
+// request's fingerprint, so a retry that differs only in it replays.
 func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
+	scrubbed := in
+	scrubbed.Password = nil
+	var u *domain.User
+	err := s.idempotent(ctx, m, opUserCreate, tenantID, scrubbed,
+		func() (id string, err error) {
+			if u, err = s.adminCreateUser(ctx, tenantID, in, m); err != nil {
+				return "", err
+			}
+			return u.ID, nil
+		},
+		func(id string) (err error) {
+			u, err = s.store.GetUser(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
 	if _, err := s.store.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -348,8 +439,9 @@ func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*domain.Use
 	return s.store.GetUser(ctx, tenantID, id)
 }
 
-func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, p store.Page) ([]*domain.User, int, error) {
-	return s.store.ListUsers(ctx, tenantID, f, p)
+func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*domain.User, PageInfo, error) {
+	return listPage(req, listScope("users", tenantID, f.Email, f.Status), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
+		func(p store.Page) ([]*domain.User, int, error) { return s.store.ListUsers(ctx, tenantID, f, p) })
 }
 
 // UpdateUser edits profile fields. Disabling a user ends their shared
@@ -357,28 +449,48 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
-	u, err := s.store.GetUser(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	if in.Name != nil {
-		if u.Name, err = validateDisplayName("name", *in.Name, false); err != nil {
-			return nil, err
-		}
-	}
-	if in.EmailVerified != nil {
-		u.EmailVerified = *in.EmailVerified
-	}
+	return s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return u, nil })
+}
+
+// updateUser is UpdateUser with If-Match compared against view(u), the
+// representation the caller's API returns for the user read.
+func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta, view func(*domain.User) (any, error)) (*domain.User, error) {
+	var u *domain.User
 	disabled := false
-	if in.Status != nil {
-		if *in.Status != domain.StatusActive && *in.Status != domain.StatusDisabled {
-			return nil, domain.Invalid("status", "must be active or disabled")
+	err := writeCAS(m.IfMatch != "", func() (err error) {
+		if u, err = s.store.GetUser(ctx, tenantID, id); err != nil {
+			return err
 		}
-		disabled = *in.Status == domain.StatusDisabled && u.Status != domain.StatusDisabled
-		u.Status = *in.Status
-	}
-	u.UpdatedAt = s.now()
-	if err := s.store.UpdateUser(ctx, u); err != nil {
+		if m.IfMatch != "" {
+			current, err := view(u)
+			if err != nil {
+				return err
+			}
+			if err := checkIfMatch(m.IfMatch, current); err != nil {
+				return err
+			}
+		}
+		read := u.UpdatedAt
+		if in.Name != nil {
+			if u.Name, err = validateDisplayName("name", *in.Name, false); err != nil {
+				return err
+			}
+		}
+		if in.EmailVerified != nil {
+			u.EmailVerified = *in.EmailVerified
+		}
+		disabled = false
+		if in.Status != nil {
+			if *in.Status != domain.StatusActive && *in.Status != domain.StatusDisabled {
+				return domain.Invalid("status", "must be active or disabled")
+			}
+			disabled = *in.Status == domain.StatusDisabled && u.Status != domain.StatusDisabled
+			u.Status = *in.Status
+		}
+		u.UpdatedAt = s.touch(read)
+		return s.store.UpdateUser(ctx, u, read)
+	})
+	if err != nil {
 		return nil, err
 	}
 	var ssoErr error
@@ -420,7 +532,43 @@ func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (
 
 // ---- permissions & roles ----
 
+// CreatePermission creates a permission. m.IdempotencyKey makes it
+// idempotent.
 func (s *Service) CreatePermission(ctx context.Context, tenantID, name, description string, m Meta) (*domain.Permission, error) {
+	input := struct{ Name, Description string }{name, description}
+	var p *domain.Permission
+	err := s.idempotent(ctx, m, opPermissionCreate, tenantID, input,
+		func() (id string, err error) {
+			if p, err = s.createPermission(ctx, tenantID, name, description, m); err != nil {
+				return "", err
+			}
+			return p.ID, nil
+		},
+		func(id string) (err error) {
+			p, err = s.getPermission(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// getPermission finds a permission by ID; a tenant has few.
+func (s *Service) getPermission(ctx context.Context, tenantID, id string) (*domain.Permission, error) {
+	all, _, err := s.store.ListPermissions(ctx, tenantID, store.Page{})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (s *Service) createPermission(ctx context.Context, tenantID, name, description string, m Meta) (*domain.Permission, error) {
 	if !nameRe.MatchString(name) {
 		return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
 	}
@@ -444,8 +592,11 @@ func (s *Service) CreatePermission(ctx context.Context, tenantID, name, descript
 	return p, nil
 }
 
-func (s *Service) ListPermissions(ctx context.Context, tenantID string, p store.Page) ([]*domain.Permission, int, error) {
-	return s.store.ListPermissions(ctx, tenantID, p)
+func (s *Service) ListPermissions(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Permission, PageInfo, error) {
+	return listPage(req, listScope("permissions", tenantID), func(x *domain.Permission) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} },
+		func(p store.Page) ([]*domain.Permission, int, error) {
+			return s.store.ListPermissions(ctx, tenantID, p)
+		})
 }
 
 func (s *Service) DeletePermission(ctx context.Context, tenantID, id string, m Meta) error {
@@ -465,7 +616,35 @@ func (s *Service) DeletePermission(ctx context.Context, tenantID, id string, m M
 	return nil
 }
 
+// CreateRole creates a role with the given permissions. m.IdempotencyKey
+// makes it idempotent.
 func (s *Service) CreateRole(ctx context.Context, tenantID, name, description string, permissions []string, m Meta) (*domain.Role, error) {
+	input := struct {
+		Name, Description string
+		Permissions       []string
+	}{name, description, permissions}
+	if len(permissions) == 0 {
+		input.Permissions = nil // none and an empty list are the same request
+	}
+	var r *domain.Role
+	err := s.idempotent(ctx, m, opRoleCreate, tenantID, input,
+		func() (id string, err error) {
+			if r, err = s.createRole(ctx, tenantID, name, description, permissions, m); err != nil {
+				return "", err
+			}
+			return r.ID, nil
+		},
+		func(id string) (err error) {
+			r, err = s.store.GetRole(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Service) createRole(ctx context.Context, tenantID, name, description string, permissions []string, m Meta) (*domain.Role, error) {
 	if !nameRe.MatchString(name) {
 		return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
 	}
@@ -482,8 +661,28 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 		return nil, err
 	}
 	if len(permissions) > 0 {
-		if err := s.setRolePermissions(ctx, tenantID, r.ID, permissions); err != nil {
-			_ = s.store.DeleteRole(ctx, tenantID, r.ID)
+		// Another administrator may edit the role as soon as it exists, so
+		// this is an update like any other: on the role as read, re-applied
+		// to a fresh read if it changed.
+		attempts := 0
+		err := writeCAS(false, func() error {
+			attempts++
+			cur := r
+			if attempts > 1 {
+				fresh, err := s.store.GetRole(ctx, tenantID, r.ID)
+				if err != nil {
+					return err
+				}
+				cur = fresh
+			}
+			return s.setRolePermissions(ctx, tenantID, r.ID, permissions, s.touch(cur.UpdatedAt), cur.UpdatedAt)
+		})
+		if err != nil {
+			// Delete the role only if no one else has changed it: a role
+			// another request has edited is theirs too.
+			if attempts == 1 {
+				_ = s.store.DeleteRole(ctx, tenantID, r.ID)
+			}
 			return nil, err
 		}
 	}
@@ -491,8 +690,10 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 	return s.store.GetRole(ctx, tenantID, r.ID)
 }
 
-func (s *Service) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
-	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names)
+// setRolePermissions replaces a role's permissions and sets its updated_at
+// to at; a non-zero expect makes the write conditional on updated_at.
+func (s *Service) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
+	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names, at, expect)
 	if errors.Is(err, domain.ErrNotFound) {
 		if _, rerr := s.store.GetRole(ctx, tenantID, roleID); rerr != nil {
 			return rerr
@@ -506,34 +707,43 @@ func (s *Service) GetRole(ctx context.Context, tenantID, id string) (*domain.Rol
 	return s.store.GetRole(ctx, tenantID, id)
 }
 
-func (s *Service) ListRoles(ctx context.Context, tenantID string, p store.Page) ([]*domain.Role, int, error) {
-	return s.store.ListRoles(ctx, tenantID, p)
+func (s *Service) ListRoles(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Role, PageInfo, error) {
+	return listPage(req, listScope("roles", tenantID), func(r *domain.Role) store.Cursor { return store.Cursor{CreatedAt: r.CreatedAt, ID: r.ID} },
+		func(p store.Page) ([]*domain.Role, int, error) { return s.store.ListRoles(ctx, tenantID, p) })
 }
 
 func (s *Service) UpdateRole(ctx context.Context, tenantID, id string, name, description *string, m Meta) (*domain.Role, error) {
-	r, err := s.store.GetRole(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	if name != nil && *name != r.Name {
-		if r.Name == domain.RoleAdmin {
-			return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role cannot be renamed")
+	var r *domain.Role
+	err := writeCAS(m.IfMatch != "", func() (err error) {
+		if r, err = s.store.GetRole(ctx, tenantID, id); err != nil {
+			return err
 		}
-		if !nameRe.MatchString(*name) {
-			return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
+		if err := checkIfMatch(m.IfMatch, r); err != nil {
+			return err
 		}
-		r.Name = *name
-	}
-	if description != nil {
-		if r.Description, err = validateText("description", *description, 500); err != nil {
-			return nil, err
+		read := r.UpdatedAt
+		if name != nil && *name != r.Name {
+			if r.Name == domain.RoleAdmin {
+				return domain.E(domain.KindForbidden, "reserved", "the built-in admin role cannot be renamed")
+			}
+			if !nameRe.MatchString(*name) {
+				return domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
+			}
+			r.Name = *name
 		}
-	}
-	r.UpdatedAt = s.now()
-	if err := s.store.UpdateRole(ctx, r); err != nil {
+		if description != nil {
+			if r.Description, err = validateText("description", *description, 500); err != nil {
+				return err
+			}
+		}
+		r.UpdatedAt = s.touch(read)
+		err = s.store.UpdateRole(ctx, r, read)
 		if errors.Is(err, domain.ErrConflict) {
-			return nil, domain.E(domain.KindConflict, "name_taken", "a role with this name already exists")
+			return domain.E(domain.KindConflict, "name_taken", "a role with this name already exists")
 		}
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "role.updated", m, r.ID, nil)
@@ -556,14 +766,20 @@ func (s *Service) DeleteRole(ctx context.Context, tenantID, id string, m Meta) e
 }
 
 func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string, m Meta) (*domain.Role, error) {
-	r, err := s.store.GetRole(ctx, tenantID, roleID)
+	err := writeCAS(m.IfMatch != "", func() error {
+		r, err := s.store.GetRole(ctx, tenantID, roleID)
+		if err != nil {
+			return err
+		}
+		if err := checkIfMatch(m.IfMatch, r); err != nil {
+			return err
+		}
+		if r.Name == domain.RoleAdmin && !containsString(names, domain.PermissionAdmin) {
+			return domain.E(domain.KindForbidden, "reserved", "the built-in admin role must keep the chabi:admin permission")
+		}
+		return s.setRolePermissions(ctx, tenantID, roleID, names, s.touch(r.UpdatedAt), r.UpdatedAt)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if r.Name == domain.RoleAdmin && !containsString(names, domain.PermissionAdmin) {
-		return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role must keep the chabi:admin permission")
-	}
-	if err := s.setRolePermissions(ctx, tenantID, roleID, names); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": strings.Join(names, " ")})
@@ -595,8 +811,11 @@ func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([
 
 // ---- sessions & audit ----
 
-func (s *Service) ListSessions(ctx context.Context, tenantID, userID string, activeOnly bool, p store.Page) ([]*domain.Session, int, error) {
-	return s.store.ListSessions(ctx, tenantID, store.SessionFilter{UserID: userID, ActiveOnly: activeOnly, Now: s.now()}, p)
+func (s *Service) ListSessions(ctx context.Context, tenantID, userID string, activeOnly bool, req PageRequest) ([]*domain.Session, PageInfo, error) {
+	f := store.SessionFilter{UserID: userID, ActiveOnly: activeOnly, Now: s.now()}
+	return listPage(req, listScope("sessions", tenantID, userID, strconv.FormatBool(activeOnly)),
+		func(x *domain.Session) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} },
+		func(p store.Page) ([]*domain.Session, int, error) { return s.store.ListSessions(ctx, tenantID, f, p) })
 }
 
 // RevokeSession revokes a session of the tenant. A non-empty userID further
@@ -612,8 +831,11 @@ func (s *Service) RevokeSession(ctx context.Context, tenantID, userID, sessionID
 	return s.revokeSession(ctx, sess, m, "session.revoked")
 }
 
-func (s *Service) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
-	return s.store.ListAuditEvents(ctx, tenantID, f, p)
+func (s *Service) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, req PageRequest) ([]*domain.AuditEvent, PageInfo, error) {
+	return listPage(req, listScope("audit", tenantID, f.Type, f.ActorID), func(e *domain.AuditEvent) store.Cursor { return store.Cursor{CreatedAt: e.CreatedAt, ID: e.ID} },
+		func(p store.Page) ([]*domain.AuditEvent, int, error) {
+			return s.store.ListAuditEvents(ctx, tenantID, f, p)
+		})
 }
 
 // PurgeExpired deletes expired tokens and sessions.
@@ -622,9 +844,54 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 	return s.store.DeleteExpired(ctx, s.now().Add(-24*time.Hour))
 }
 
-// UpdateProfile lets a user change their own display name.
-func (s *Service) UpdateProfile(ctx context.Context, p *Principal, name string, m Meta) (*domain.User, error) {
-	return s.UpdateUser(ctx, p.TenantID, p.UserID, UserInput{Name: &name}, m)
+// Profile is the signed-in user as /users/me shows it in every transport:
+// the user with the names of their roles and permissions, read live.
+type Profile struct {
+	*domain.User
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"permissions"`
+}
+
+// ProfileETag is the entity tag of a profile. It covers the roles and
+// permissions as well as the user, so a role assigned or a permission added
+// to a role changes it; UpdateProfile compares If-Match against it.
+func ProfileETag(p *Profile) string { return ETag(p) }
+
+// profileOf is u's profile, with u's roles and permissions read now.
+func (s *Service) profileOf(ctx context.Context, u *domain.User) (*Profile, error) {
+	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	if perms == nil {
+		perms = []string{}
+	}
+	return &Profile{User: u, Roles: roles, Permissions: perms}, nil
+}
+
+// GetProfile is the profile of the principal's user.
+func (s *Service) GetProfile(ctx context.Context, p *Principal) (*Profile, error) {
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return s.profileOf(ctx, u)
+}
+
+// UpdateProfile lets a user change their own display name. m.IfMatch is
+// compared against the ProfileETag of the profile, not the user's tag, and
+// the updated profile is returned.
+func (s *Service) UpdateProfile(ctx context.Context, p *Principal, name string, m Meta) (*Profile, error) {
+	u, err := s.updateUser(ctx, p.TenantID, p.UserID, UserInput{Name: &name}, m, func(u *domain.User) (any, error) {
+		return s.profileOf(ctx, u)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.profileOf(ctx, u)
 }
 
 func deref(s *string) string {

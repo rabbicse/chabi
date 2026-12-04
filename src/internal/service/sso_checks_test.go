@@ -29,7 +29,7 @@ func TestSSOEmailNoLongerVerified(t *testing.T) {
 	w.storeUser(func(u *domain.User) { u.EmailVerified = false })
 	before := w.sessionsOf(w.user.ID)
 	_, err := w.use(a.SSOToken)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	if w.sessionsOf(w.user.ID) != before {
 		t.Fatal("a user whose email is no longer verified opened a session")
 	}
@@ -44,7 +44,7 @@ func TestSSOEndedRefusedBeforeTouch(t *testing.T) {
 	w.st.touchAnything = true
 	before := w.sessionsOf(w.user.ID)
 	_, err := w.use(a.SSOToken)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	if w.sessionsOf(w.user.ID) != before {
 		t.Fatal("an ended shared sign-in opened a session")
 	}
@@ -125,7 +125,7 @@ func TestSSOTargetChangedDuringUse(t *testing.T) {
 					in = again(w.user, a.SSOToken)
 				}
 				b, err := w.sso(w.req(), in)
-				wantCode(t, err, "sso_not_allowed")
+				wantSSOCode(t, err, "sso_not_allowed")
 				if b != nil {
 					t.Fatal("a code was returned")
 				}
@@ -157,7 +157,7 @@ func TestSSOOnlyAPasswordFirstStep(t *testing.T) {
 				app, err := w.Store.GetApplication(ctx, w.tenant.ID, w.signIn.ID)
 				must(w.t, err)
 				app.RedirectURIs = append(app.RedirectURIs, socialCallback)
-				must(w.t, w.Store.UpdateApplication(ctx, app))
+				must(w.t, w.Store.UpdateApplication(ctx, app, app.UpdatedAt))
 				w.configure(w.tenant.ID, "google", false)
 				w.link(w.user.ID, "google", googleAda.Sub)
 				st, err := w.Svc.StartExternalLogin(ctx, app, "google", socialCallback, meta)
@@ -173,7 +173,7 @@ func TestSSOOnlyAPasswordFirstStep(t *testing.T) {
 				now := w.Clock.Now()
 				rec := &domain.OPAQUERecord{ID: security.NewID(), TenantID: w.tenant.ID, UserID: w.user.ID, Suite: pake.Suite,
 					Record: security.RandomBytes(32), CreatedAt: now}
-				must(w.t, w.Store.SetOPAQUERecord(ctx, rec, now))
+				must(w.t, w.Store.SetOPAQUERecord(ctx, rec, now, time.Time{}))
 				st, err := w.Svc.OPAQUELoginStart(ctx, w.signIn, w.user.Email, ke1, meta)
 				must(w.t, err)
 				tok, u, err := w.Svc.OPAQUELoginFinish(ctx, w.signIn, st.LoginID, proof(rec.Record, ke1), meta)
@@ -191,7 +191,7 @@ func TestSSOOnlyAPasswordFirstStep(t *testing.T) {
 			code := totp(secret, w)
 			before := w.sessionsOf(w.user.ID)
 			_, err := w.sso(w.req(), service.SSOInput{SignIn: service.SignInInput{MFAToken: token, MFACode: code}})
-			wantCode(t, err, "invalid_request")
+			wantSSOCode(t, err, "invalid_request")
 			if n, _ := w.st.counts(); n != 0 || w.sessionsOf(w.user.ID) != before {
 				t.Fatal("a refused first step started a shared sign-in or opened a session")
 			}

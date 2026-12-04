@@ -32,10 +32,15 @@ message CreateTenantRequest {
   // 2 to 63 lowercase letters, digits or hyphens; unique.
   string slug = 1;
   string name = 2;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 3;
 }
 
 message CreateTenantResponse {
   Tenant tenant = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListTenantsRequest {
@@ -43,12 +48,18 @@ message ListTenantsRequest {
   int32 limit = 1;
   // Number of tenants to skip.
   int32 offset = 2;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 3;
 }
 
 message ListTenantsResponse {
   repeated Tenant tenants = 1;
   // Number of tenants in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message GetTenantRequest {
@@ -68,6 +79,9 @@ message UpdateTenantRequest {
   // Days, 0 to 30, a device remembered at the MFA step may skip it. 0 turns
   // remembering off.
   optional int32 mfa_remember_days = 4;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 5;
 }
 
 message UpdateTenantResponse {

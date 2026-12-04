@@ -402,11 +402,14 @@ func validateDeviceName(raw string) (string, error) {
 // ---- managing devices ----
 
 // ListDevices lists a user's devices. Check who is asking first.
-func (s *Service) ListDevices(ctx context.Context, tenantID, userID string, p store.Page) ([]*domain.Device, int, error) {
+func (s *Service) ListDevices(ctx context.Context, tenantID, userID string, req PageRequest) ([]*domain.Device, PageInfo, error) {
 	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
-		return nil, 0, err
+		return nil, PageInfo{}, err
 	}
-	return s.store.ListDevices(ctx, tenantID, userID, p)
+	return listPage(req, listScope("devices", tenantID, userID), func(d *domain.Device) store.Cursor { return store.Cursor{CreatedAt: d.CreatedAt, ID: d.ID} },
+		func(p store.Page) ([]*domain.Device, int, error) {
+			return s.store.ListDevices(ctx, tenantID, userID, p)
+		})
 }
 
 // RenameDevice renames one of the caller's devices.

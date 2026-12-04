@@ -204,23 +204,16 @@ func (a *API) resetPassword(w http.ResponseWriter, r *http.Request) error {
 
 // ---- self-service ----
 
-type profile struct {
-	*domain.User
-	Roles       []string `json:"roles"`
-	Permissions []string `json:"permissions"`
-}
-
 func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 	p, _, err := a.user(r)
 	if err != nil {
 		return err
 	}
-	u, err := a.svc.GetUser(r.Context(), p.TenantID, p.UserID)
+	pr, err := a.svc.GetProfile(r.Context(), p)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, profile{User: u, Roles: orEmpty(p.Roles), Permissions: orEmpty(p.Permissions)})
-	return nil
+	return readTagged(w, r, pr, service.ProfileETag(pr))
 }
 
 func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
@@ -237,11 +230,11 @@ func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
 	if req.Name == nil {
 		return domain.Invalid("name", "is required")
 	}
-	u, err := a.svc.UpdateProfile(r.Context(), p, *req.Name, m)
+	pr, err := a.svc.UpdateProfile(r.Context(), p, *req.Name, m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, u)
+	respondTagged(w, r, http.StatusOK, pr, service.ProfileETag(pr))
 	return nil
 }
 
@@ -273,11 +266,11 @@ func (a *API) mySessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListSessions(r.Context(), p.TenantID, p.UserID, true, pg)
+	list, info, err := a.svc.ListSessions(r.Context(), p.TenantID, p.UserID, true, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 

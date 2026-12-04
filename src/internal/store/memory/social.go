@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 func idpKey(tenantID, provider string) string { return tenantID + "\x00" + provider }
@@ -28,14 +29,26 @@ func cloneExternalLogin(l *domain.ExternalLogin) *domain.ExternalLogin {
 	return &c
 }
 
-func (s *Store) PutIdentityProvider(_ context.Context, p *domain.IdentityProvider) error {
+func (s *Store) PutIdentityProvider(_ context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := cond.Validate(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tenants[p.TenantID] == nil {
 		return domain.ErrNotFound
 	}
 	c := cloneIdentityProvider(p)
-	if old := s.idps[idpKey(p.TenantID, p.Provider)]; old != nil {
+	old := s.idps[idpKey(p.TenantID, p.Provider)]
+	switch {
+	case old != nil && cond.MustNotExist:
+		return store.ErrStale
+	case old == nil && !cond.Expect.IsZero():
+		return domain.ErrNotFound
+	case old != nil && stale(old.UpdatedAt, cond.Expect):
+		return store.ErrStale
+	}
+	if old != nil {
 		c.CreatedAt = old.CreatedAt
 	}
 	s.idps[idpKey(p.TenantID, p.Provider)] = c

@@ -27,6 +27,27 @@ var legacyPaths = map[string]bool{
 // credential rate limit covers it too.
 func (a *API) legacyPath(path string) bool { return a.cfg.LegacyClientID != "" && legacyPaths[path] }
 
+// legacyDeprecated is when the compatibility API was marked deprecated, sent as
+// an RFC 9745 Deprecation date: 2026-12-04T00:00:00Z.
+const legacyDeprecated = "@1796342400"
+
+const legacyDeprecationLink = `<https://github.com/rabbicse/chabi/blob/master/docs/legacy-tutorial-api.md#migrating-to-chabis-api>; rel="deprecation"; type="text/html"`
+
+// markLegacyDeprecated adds the Deprecation, Link and, when configured, Sunset
+// headers to a response from the compatibility API, before anything (a rate
+// limit included) can answer it.
+func (a *API) markLegacyDeprecated(w http.ResponseWriter, path string) {
+	if a.cfg.LegacyClientID == "" || (!legacyPaths[path] && path != "/health") {
+		return
+	}
+	h := w.Header()
+	h.Set("Deprecation", legacyDeprecated)
+	h.Add("Link", legacyDeprecationLink)
+	if !a.cfg.LegacySunset.IsZero() {
+		h.Set("Sunset", a.cfg.LegacySunset.UTC().Format(http.TimeFormat))
+	}
+}
+
 func (a *API) legacyRoutes() {
 	a.handle("GET /health", a.legacyHealth)
 	a.handle("POST /users/register", a.legacyRegister)

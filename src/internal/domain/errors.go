@@ -16,6 +16,8 @@ const (
 	KindConflict
 	KindLocked
 	KindRateLimited
+	KindPreconditionFailed
+	KindUnprocessable
 )
 
 // Error is a stable, machine-readable error. Code is part of the public API.

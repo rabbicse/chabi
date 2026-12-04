@@ -201,10 +201,10 @@ func (s *Store) write(ctx context.Context, key string, apply func(context.Contex
 	token := security.NewToken("")
 	beginErr := s.cache.BeginWrite(ctx, key, token, hold)
 	if err := apply(ctx); err != nil {
-		// These two mean nothing was written. After any other error, such as
-		// a timeout, the write may still be applied, so leave caching blocked
+		// These mean nothing was written. After any other error, such as a
+		// timeout, the write may still be applied, so leave caching blocked
 		// until the fence expires.
-		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) || errors.Is(err, store.ErrStale) {
 			_ = s.cache.EndWrite(ctx, key, token, nil, s.opt.TTL, hold)
 		} else if beginErr != nil {
 			s.clearLater(key, beginErr)
@@ -231,9 +231,9 @@ func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
 		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, t.ID) })
 }
 
-func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
+func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
 	return s.write(ctx, s.tenantKey(t.ID),
-		func(ctx context.Context) error { return s.Store.UpdateTenant(ctx, t) },
+		func(ctx context.Context) error { return s.Store.UpdateTenant(ctx, t, expect) },
 		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, t.ID) })
 }
 
@@ -252,9 +252,9 @@ func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) er
 }
 
 // UpdateApplication relies on a client ID never changing.
-func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
+func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
 	return s.write(ctx, s.appKey(a.ClientID),
-		func(ctx context.Context) error { return s.Store.UpdateApplication(ctx, a) },
+		func(ctx context.Context) error { return s.Store.UpdateApplication(ctx, a, expect) },
 		func(ctx context.Context) ([]byte, error) { return s.loadApp(ctx, a.ClientID) })
 }
 

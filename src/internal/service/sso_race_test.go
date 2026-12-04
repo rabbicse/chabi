@@ -57,7 +57,7 @@ func TestSSOLogoutDuringUse(t *testing.T) {
 			b, err := w.use(a.SSOToken)
 			if step != beforeCode {
 				// The logout ended it before the check after saving the session.
-				wantCode(t, err, "login_required")
+				wantSSOCode(t, err, "login_required")
 			} else if err != nil {
 				t.Fatal(err)
 			}
@@ -88,7 +88,7 @@ func TestSSOLogoutDuringRenewal(t *testing.T) {
 			if getsCode {
 				must(t, err)
 			} else {
-				wantCode(t, err, "login_required")
+				wantSSOCode(t, err, "login_required")
 			}
 			if !w.ended(x) {
 				t.Fatal("the shared sign-in was made to work again")
@@ -110,7 +110,7 @@ func TestSSOTwoRenewalsAtOnce(t *testing.T) {
 	before := w.sessionsOf(w.user.ID)
 	first, err := w.sso(w.req(), again(w.user, a.SSOToken))
 	must(t, secondErr)
-	wantCode(t, err, "login_required")
+	wantSSOCode(t, err, "login_required")
 	if first != nil || w.shared(second.SSOToken).ID != x.ID {
 		t.Fatal("the loser got an answer, or the winner did not renew")
 	}
@@ -215,7 +215,7 @@ func TestSSOChangeDuringSignIn(t *testing.T) {
 					// one, so the renewal itself fails.
 					want = "login_required"
 				}
-				wantCode(t, err, want)
+				wantSSOCode(t, err, want)
 				if a != nil {
 					t.Fatal("a code was returned")
 				}

@@ -63,10 +63,15 @@ message CreateUserRequest {
   string name = 4;
   // Marks the address as already verified.
   bool email_verified = 5;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 6;
 }
 
 message CreateUserResponse {
   User user = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListUsersRequest {
@@ -80,12 +85,18 @@ message ListUsersRequest {
   string email = 4;
   // Filter: "active" or "disabled". Empty means no filter.
   string status = 5;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 6;
 }
 
 message ListUsersResponse {
   repeated User users = 1;
   // Number of matching users in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message GetUserRequest {
@@ -105,6 +116,9 @@ message UpdateUserRequest {
   // "active" or "disabled".
   optional string status = 4;
   optional bool email_verified = 5;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 6;
 }
 
 message UpdateUserResponse {

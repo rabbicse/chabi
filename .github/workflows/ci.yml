@@ -189,6 +189,15 @@ jobs:
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes TestMongoConformance/Devices TestMongoConformance/DeviceSessions TestMongoConformance/DeviceRemovalRace TestMongoConformance/TenantMFARememberDays \
             TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
+            TestPostgresConformance/ConditionalUpdate TestPostgresConformance/ConditionalUpdate/opaque_record TestPostgresConformance/ConditionalUpdateRace TestPostgresConformance/PutIdentityProviderMustNotExist TestPostgresConformance/RepresentationsRoundTrip TestPostgresConformance/CursorPaging \
+            TestPgBouncerConformance/ConditionalUpdate TestPgBouncerConformance/ConditionalUpdate/opaque_record TestPgBouncerConformance/ConditionalUpdateRace TestPgBouncerConformance/PutIdentityProviderMustNotExist TestPgBouncerConformance/RepresentationsRoundTrip TestPgBouncerConformance/CursorPaging \
+            TestMySQLConformance/ConditionalUpdate TestMySQLConformance/ConditionalUpdate/opaque_record TestMySQLConformance/ConditionalUpdateRace TestMySQLConformance/PutIdentityProviderMustNotExist TestMySQLConformance/RepresentationsRoundTrip TestMySQLConformance/CursorPaging \
+            TestMongoConformance/ConditionalUpdate TestMongoConformance/ConditionalUpdate/opaque_record TestMongoConformance/ConditionalUpdateRace TestMongoConformance/PutIdentityProviderMustNotExist TestMongoConformance/RepresentationsRoundTrip TestMongoConformance/CursorPaging TestMongoCASMissIsStale \
+            TestPostgresConformance/IdempotencyRecords TestPostgresConformance/IdempotencyReserveIsAtomic TestPostgresConformance/IdempotencyTakeoverFencesOldToken TestPostgresConformance/IdempotencyExpiry \
+            TestPgBouncerConformance/IdempotencyRecords TestPgBouncerConformance/IdempotencyReserveIsAtomic TestPgBouncerConformance/IdempotencyTakeoverFencesOldToken TestPgBouncerConformance/IdempotencyExpiry \
+            TestMySQLConformance/IdempotencyRecords TestMySQLConformance/IdempotencyReserveIsAtomic TestMySQLConformance/IdempotencyTakeoverFencesOldToken TestMySQLConformance/IdempotencyExpiry \
+            TestMongoConformance/IdempotencyRecords TestMongoConformance/IdempotencyReserveIsAtomic TestMongoConformance/IdempotencyTakeoverFencesOldToken TestMongoConformance/IdempotencyExpiry \
+            TestMySQLIdempotencyMigrationResumes TestMySQLIdempotencyMigrationResumes/after_0_statements TestMySQLIdempotencyMigrationResumes/after_1_statements \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
@@ -352,6 +361,99 @@ jobs:
         if: failure()
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.
         run: cat "$RUNNER_TEMP/example.log" || true
+
+  quickstart:
+    # Every program in examples/quickstart, run twice against a real Chabi, on
+    # the runtime versions the docs name as the minimum: Node.js 22, Go 1.24,
+    # Java 17, Python 3.11 and .NET 10, and the runner's Ruby ("a recent Ruby").
+    name: Quick start programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - name: Start Chabi
+        # A random admin key, masked in the log; the programs must never print
+        # it. The rate limits are raised because twelve runs sign in from one
+        # address. Chabi's log is discarded: its "log" mailer prints live tokens.
+        env:
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$CHABI_ADMIN_KEY"
+          echo "CHABI_ADMIN_KEY=$CHABI_ADMIN_KEY" >> "$GITHUB_ENV"
+          export CHABI_ADMIN_KEY
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24.x"
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Run every program twice
+        working-directory: examples/quickstart
+        run: |
+          set -euo pipefail
+          go vet main.go
+          check() { # name command...
+            local name="$1" run out; shift
+            for run in 1 2; do
+              if ! out="$("$@" 2>&1)"; then
+                echo "$out"; echo "::error::the $name quick start failed (run $run)"; exit 1
+              fi
+              echo "$out"
+              grep -q '^4\. The token belongs to ada-.*@example\.com (status: active)$' <<<"$out" \
+                || { echo "::error::the $name quick start did not print step 4"; exit 1; }
+              if grep -qF "$CHABI_ADMIN_KEY" <<<"$out"; then
+                echo "::error::the $name quick start printed the admin key"; exit 1
+              fi
+              # The programs know the client secret only at run time, so check
+              # for a whole token instead: a JWT's header and payload.
+              if grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}' <<<"$out"; then
+                echo "::error::the $name quick start printed an access token"; exit 1
+              fi
+            done
+          }
+          check Node.js node quickstart.mjs
+          check Go go run main.go
+          check Java "${JAVA_HOME_17_X64:?}/bin/java" QuickStart.java
+          check C# dotnet run quickstart.cs
+          check Python python3 quickstart.py
+          check Ruby ruby quickstart.rb
+          node --version; go version; "$JAVA_HOME_17_X64/bin/java" -version 2>&1 | head -n 1
+          dotnet --version; python3 --version; ruby --version
+      - name: Each program fails with a clear message
+        working-directory: examples/quickstart
+        run: |
+          set -uo pipefail
+          expect() { # message command...
+            local message="$1" out; shift
+            if out="$("$@" 2>&1)"; then echo "::error::'$*' succeeded"; exit 1; fi
+            grep -qF "$message" <<<"$out" || { echo "$out"; echo "::error::'$*' did not say: $message"; exit 1; }
+          }
+          for cmd in "node quickstart.mjs" "go run main.go" "$JAVA_HOME_17_X64/bin/java QuickStart.java" \
+                     "dotnet run quickstart.cs" "python3 quickstart.py" "ruby quickstart.rb"; do
+            CHABI_ADMIN_KEY= expect "Error: CHABI_ADMIN_KEY is not set" $cmd
+            CHABI_URL=http://127.0.0.1:1 expect "Error: Chabi is not reachable at http://127.0.0.1:1" $cmd
+            CHABI_ADMIN_KEY=wrong expect "failed (HTTP 401): invalid_token" $cmd
+          done
 
   fullstack:
     # The Next.js + Go example end to end: a production build of the web app,
