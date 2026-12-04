@@ -570,6 +570,97 @@ sequenceDiagram
 - **What is audited:** `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`,
   `user.mfa.webauthn_clone_suspected`, and `user.mfa.failed` and `user.mfa.locked` as for codes.
 
+### 5.9 Sign in with Google or GitHub
+
+**New, not independently reviewed.** A provider account is a first factor next to the
+password, in the same place `afterFirstFactor` ends every first step. The provider clients
+(`internal/social`) use only the standard library and `src/jwt`; the use cases
+(`service/social.go`, `social_link.go`, `social_admin.go`) call them through `social.Client`,
+which `server.Extension.Social` can replace in a test. With no `CHABI_SOCIAL_KEY` there is no
+vault, every user method returns `not_found` before anything is read (`SocialEnabled`), the
+`authorize` fields too, and the administration methods return `social_login_unavailable`.
+
+```mermaid
+sequenceDiagram
+    participant A as App
+    participant K as Chabi
+    participant P as Provider
+    A->>K: start (provider, redirect_uri, optional authorize request)
+    K->>K: redirect_uri must be the application's, exactly
+    K->>K: state, PKCE verifier, nonce; store ExternalLogin (sealed)
+    K-->>A: authorization_url, state, expires_in
+    A->>P: browser goes to authorization_url, then back to redirect_uri
+    A->>K: finish (state, code)
+    K->>K: ConsumeExternalLogin: use the state up, whatever follows
+    K->>K: bound to application, provider, flow, user, request?
+    K->>K: redirect_uri still the application's?
+    K->>P: exchange the code (verifier, client secret)
+    P-->>K: ID token (Google) or user and emails (GitHub)
+    K->>K: verify, normalize the email
+    K->>K: find the link by (tenant, provider, subject)
+    K->>K: afterFirstFactor: status, email verified, MFA
+    K-->>A: tokens, or mfa_required
+```
+
+- **The state is the key of the stored login.** The token is `chx_` and 256 random bits.
+  Its SHA-256 is the row's ID, so a database copy holds no usable state. The row holds the
+  tenant, application, provider, `redirect_uri` and the user (`link_user_id`, empty for a
+  sign-in), and the verifier (32 random bytes, base64url), the nonce (`chn_`) and the
+  authorization request, each sealed with the vault, with the row's ID as the context.
+  It lasts 10 minutes.
+- **`ConsumeExternalLogin` is one conditional update** (`used_at IS NULL AND expires_at > now`).
+  Of two finishes with one state, one gets the row. It is used up before the binding is
+  checked, so a wrong guess burns the state.
+- **Binding.** The row's tenant, application and `link_user_id` must equal the finishing
+  call's. The direct flow must name the same provider in the path and have no authorization
+  request. The code flow compares the sealed request with the finishing request: both are
+  `json.Marshal` of the same struct, so they are equal exactly when every field is.
+- **`redirect_uri` is compared exactly** with the application's list at the start and with the
+  stored one at the finish. Providers are sent the stored one.
+- **Exchange.** Google: POST to the token endpoint, then the ID token is verified (RS256, `kid`
+  in the cached keys, `iss`, a single `aud`, `azp`, `exp`, `iat` within 5 minutes, nonce in
+  constant time, `email_verified` as the JSON `true`, `hd` in `allowed_domains`). GitHub: POST
+  to the token endpoint with `Accept: application/json` (a 200 with an `error` member is a
+  refusal), then `GET /user` and `GET /user/emails`; the subject is the numeric `id`, the email
+  the one entry that is both `primary` and `verified`. Every call has a 10 second timeout,
+  follows no redirect and reads at most 1 MiB. A refusal is a `*social.Failure` with a fixed
+  `Reason`; nothing the provider sent is put in it.
+- **Google's keys** are cached in the client for up to an hour. An unknown `kid` refetches
+  once, and a fetch is not repeated within a minute, whether it worked or not, so a flood of
+  unknown `kid` values cannot flood Google. Several sign-ins that find the same stale set
+  share one fetch.
+- **Finding the user.** The link `(tenant, provider, subject)` names the user. With no link, an
+  email that has an account is refused (`email_in_use`), and with none, sign-up must be on for
+  the provider (`sign_up_off`). A sign-up creates a user with the verified email, no password
+  hash and `email_verified`, then the link; if the link fails, the user is deleted again, so
+  there is no user without their link. The user's own email and verification are never changed
+  by a sign-in: the provider's email is stored on the link (`UseExternalIdentity` also records
+  `last_used_at`).
+- **A user with no password hash** is refused by the password check, which still runs a hash
+  (`dummyHash`) and counts the failure, so it costs and locks like any wrong password. The
+  last-sign-in-method check is `PasswordHash == "" && one link`; an OPAQUE record is a
+  password hash. It counts every link, so one whose provider was turned off or removed counts
+  too. Reset sets a first password.
+- **The wrong-password count.** `afterFirstFactor` takes the kind of first factor. Only a
+  password (or OPAQUE) clears the count of wrong passwords. A social sign-in does not, with
+  or without MFA, and finishing it with a code or a security key does not either; nor does a
+  skip on a remembered device, whose deferred sign-in record (`Meta.pendingFactor`, used by
+  `openOnDevice`) carries the first factor. `confirmPassword`
+  (used by link start and unlink) is a password check and clears it as for any password
+  change. A link is not a sign-in: it records no sign-in time.
+- **Audit.** `user.external.signed_up`, `user.external.linked`, `user.external.unlinked` and
+  `user.external.failed`. The last has the metadata `reason` and `client_id`, for every refusal
+  after the state is used up. The reasons come from the code (`externalFailed`, the
+  provider `Failure`s, and the code of a refusal after the first factor such as
+  `account_locked`); they are listed in [the authentication guide](../authentication.md#audit-trail).
+  Nothing the provider sent is audited or logged. Administration is audited as
+  `identity_provider.updated` and `identity_provider.deleted`.
+- **Throttling.** Start, finish, link start, link finish and unlink are credential endpoints:
+  `access.Gate` counts them per client address in REST, GraphQL and gRPC. Listing links is not.
+- **The admin sees no secret.** `IdentityProviderView` has `ClientSecretSet` and nothing else;
+  the secret is sealed with the vault, tied to the tenant and provider, and opened only to
+  call the provider.
+
 ## 6. Tokens and keys
 
 ### Claims
@@ -647,9 +738,13 @@ at a time with an atomic rename.
 | OPAQUE `login_id` | `chl_` + 256 random bits | SHA-256; the expected MAC is stored with it, AES-256-GCM |
 | OPAQUE `registration_id` | AES-256-GCM ciphertext | Not stored |
 | OPAQUE record | Uploaded by the client | As uploaded; not the password |
+| Social sign-in `state` | `chx_` + 256 random bits | SHA-256 |
+| Social PKCE verifier, nonce and authorization request | 32 random bytes in base64url; `chn_` + 256 random bits; JSON | AES-256-GCM, tied to the state's row |
+| Provider client secret | From the provider | AES-256-GCM, tied to its tenant and provider |
 
 The three MFA secrets use separate encryption and MAC keys, both derived from
-`CHABI_MFA_KEY`. The OPAQUE ones use keys derived from `CHABI_OPAQUE_KEY`.
+`CHABI_MFA_KEY`. The OPAQUE ones use keys derived from `CHABI_OPAQUE_KEY`, and the social
+sign-in ones from `CHABI_SOCIAL_KEY`.
 Without `CHABI_MFA_KEY`, a database copy cannot be used to check guesses at recovery codes.
 
 A fast hash is safe for random 256-bit values, because there are too many to guess.
@@ -1012,6 +1107,60 @@ erDiagram
 - `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
   devices were remembered, and `DeleteDevice` how many sessions it revoked.
 
+**Sign in with Google or GitHub** (new) adds three tables (migration `0010_social` on PostgreSQL
+and SQLite, `0007_social` on MySQL). See [Sign in with Google or GitHub](#59-sign-in-with-google-or-github).
+
+```mermaid
+erDiagram
+    tenants ||--o{ identity_providers : ""
+    tenants ||--o{ external_identities : ""
+    users ||--o{ external_identities : ""
+    tenants ||--o{ external_logins : ""
+
+    identity_providers {
+        text tenant_id PK,FK
+        text provider PK "google or github"
+        text client_id
+        text client_secret "sealed"
+        text allowed_domains "JSON list"
+        bool enabled
+        bool allow_sign_up
+        bigint created_at
+        bigint updated_at
+    }
+    external_identities {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text provider
+        text subject "the provider's identifier, never the email"
+        text email "the provider's, when last used"
+        bigint created_at
+        bigint last_used_at "nullable"
+    }
+    external_logins {
+        text id PK "SHA-256 of the state"
+        text tenant_id FK
+        text application_id "not a foreign key"
+        text provider
+        text redirect_uri
+        text verifier "sealed"
+        text nonce "sealed"
+        text link_user_id "empty for a sign-in; not a foreign key"
+        text authorize_request "sealed; empty for the direct flow"
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+```
+
+- `external_identities` is unique on `(tenant_id, provider, subject)`, so a provider account
+  links to one user, and on `(tenant_id, user_id, provider)`, so a user has one account per
+  provider. Rows go with their user and tenant.
+- `external_logins` rows are not foreign keys to anything but the tenant: one lives 10 minutes
+  and only expires. Cleanup deletes expired ones, used or not.
+- A provider's configuration is replaced as a whole by `PutIdentityProvider`; `created_at` of an
+  existing one stays.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
@@ -1024,6 +1173,7 @@ erDiagram
 | `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
 | `idx_opaque_logins_expires` | `opaque_logins (expires_at)` |
 | `idx_user_mfa_id` | `user_mfa (id)`, unique |
+| `idx_external_logins_expires` | `external_logins (expires_at)` |
 | `idx_webauthn_credentials_user`, `idx_webauthn_challenges_expires` | `webauthn_credentials (tenant_id, user_id)`, `webauthn_challenges (expires_at)` |
 | `idx_sessions_device` | `sessions (device_id)` |
 | `idx_devices_user` | `devices (tenant_id, user_id)` |
@@ -1140,6 +1290,12 @@ linearizable read, and undo on failure). Turning MFA off unsets `mfa` first, the
 keys, and ignores a failure of that delete: the leftover key never counts, and registering
 the same authenticator again replaces it. Applications have the two new fields in their
 document, and an older application without them has no relying party.
+
+**Social sign-in** (new) uses three collections: `identity_providers` (unique on
+`(tenant_id, provider)`), `external_identities` (unique on `(tenant_id, provider, subject)`
+and on `(tenant_id, user_id, provider)`) and `external_logins`, indexed on `expires_at`. A
+link is a child of its user, so it is inserted with `insertChild`. A login is a plain insert,
+and `ConsumeExternalLogin` is one conditional update. Cleanup deletes expired logins.
 
 **OPAQUE records** are an `opaque` field of the user document, so a record can never
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
@@ -1278,6 +1434,7 @@ Everything that Chabi keeps in memory:
 | Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
 | Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
 | HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
+| Google's signing keys, for social sign-in | `social.Client` | Mutex | Separate: each instance fetches its own | Fetched again |
 | Legacy challenges and login tokens (2 min) | `service.legacyState` | Mutex | **Must return to the same instance** | Lost |
 | Emails being sent | Background goroutines | – | Separate | Lost |
 | Dummy password hash | `Service.dummyHash` | Never changes after startup | Separate, with no effect | Created again |
@@ -1316,6 +1473,9 @@ until it expires. The new refresh token does not work, because the session is re
 | Security keys: challenge lifetime, and the `timeout` in the options | 5 min and 300,000 ms (fixed) |
 | Security keys: keys for each user, origins for each application, size of a credential | 10, 20 and 64 KiB |
 | OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
+| Social sign-in: lifetime of a state, calls to a provider, size of a provider's answer | 10 min, 10 s and 1 MiB (fixed) |
+| Social sign-in: Google's ID token age, clock difference, key cache, refetch interval | 5 min, 1 min, 1 h and 1 min (fixed) |
+| Social sign-in: domains for each Google configuration | 20 |
 | Recovery codes | 10 for each user (fixed) |
 | Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
@@ -1338,14 +1498,15 @@ until it expires. The new refresh token does not work, because the session is re
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
 | MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced`, `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`, **`user.mfa.webauthn_clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
+| Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
 needs the right password first, so it can mean that someone else knows it.
-`user.mfa.skipped` also needs the right password, together with a remembered device's
-token. Mistakes and
+`user.mfa.skipped` also needs the right password (or a social sign-in), together with a
+remembered device's token. Mistakes and
 retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
 
@@ -1363,6 +1524,7 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | Fuzz | The JWT parser and stored password hash parser |
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
 | WebAuthn module (`webauthn`) | Registration and sign-in with a software authenticator (`softkey`, not for production) with ES256 and EdDSA keys, and the `none` and `packed` statement formats; refusal of a wrong origin, RP ID hash, challenge, signature, missing user presence, wrong type, cross-origin and unsupported algorithms; Android and localhost origins |
+| Social sign-in (`internal/social`) | Google's ID token rules and GitHub's email rule, each refused when broken; the verifier; the timeout, redirect and size limits; the production endpoints. Fake providers (`socialtest`) sign real tokens; the real providers are never called |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

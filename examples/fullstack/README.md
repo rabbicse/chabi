@@ -91,6 +91,32 @@ deleting anyone's note.
 | `writer` | `notes:read`, `notes:write` | Also add notes and delete their own |
 | `editor` | `notes:read`, `notes:write` | Also delete any note and see reports |
 
+### Sign in with Google or GitHub (new, not independently reviewed)
+
+The sign-in page shows "Continue with ..." buttons for the providers in `SOCIAL_PROVIDERS`
+(`google`, `github`; empty hides them). To try it, start Chabi with `CHABI_SOCIAL_KEY` set
+(base64 of at least 32 random bytes, for example `openssl rand -base64 32`) and run
+`configure.sh` with the same variable in its environment. It then registers
+`http://localhost:3000/auth/callback` with the application, configures Google for the tenant
+and sets `SOCIAL_PROVIDERS=google`.
+
+The credentials it uses are **placeholders** (`placeholder-google-client-id.apps.googleusercontent.com`):
+the button takes you to Google, which rejects them. For a working sign-in, create an OAuth client
+in the Google Cloud Console (type "Web application", with `http://localhost:3000/auth/callback`
+as an authorized redirect URI) and put its ID and secret into the tenant with
+`PUT /api/v1/tenants/{tenant_id}/identity-providers/google` (see the
+[API reference](../../src/api/openapi.yaml)); GitHub works the same way from a GitHub OAuth app.
+New users sign up with a provider only if the provider is configured with `allow_sign_up`.
+
+How it flows: the button is a plain link to `/auth/external/google` on this app's server, which asks
+Chabi (with the client secret, which never reaches the browser) where to send the user, keeps
+Chabi's `state` in a sealed httpOnly `SameSite=Lax` cookie for 10 minutes, and redirects to the
+provider. The provider sends the browser to `/auth/callback`, which refuses the request unless
+`state` equals the cookie (compared in constant time), then finishes the sign-in with Chabi and
+seals the tokens into the session cookie, or continues to the second step if the user has two-step
+sign-in. The state cookie is cleared whatever the outcome. The browser tests check the first
+redirect without contacting Google, and that a callback this browser did not start is refused.
+
 ### Settings
 
 Each app reads a `.env` file in its own directory. `configure.sh` writes both from
@@ -105,7 +131,7 @@ cp examples/fullstack/web/.env.example examples/fullstack/web/.env
 | File | Holds |
 |---|---|
 | [`api/.env.example`](api/.env.example) | `CHABI_URL`, `CHABI_ISSUER`, `CHABI_CLIENT_ID` (the audience to require), `API_ADDR`. No secret. |
-| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`. Server-side only; nothing is `NEXT_PUBLIC_`. |
+| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`, optional `SOCIAL_PROVIDERS`. Server-side only; nothing is `NEXT_PUBLIC_`. |
 
 Both `.env` files are ignored by git. Variables set in the environment override them.
 

@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// IdentityProviderService configures a tenant's social sign-in providers
+// (Google and GitHub; new, not independently reviewed). It is the gRPC form
+// of the REST routes under /api/v1/tenants/{tenant_id}/identity-providers.
+//
+// Every RPC needs the root admin key or an administrator of the tenant, sent
+// as "authorization: Bearer <token>". While the server has no
+// CHABI_SOCIAL_KEY, every RPC fails with PERMISSION_DENIED, reason
+// "social_login_unavailable".
+service IdentityProviderService {
+  // SetIdentityProvider creates or changes the configuration of one
+  // provider. Fields that are not set keep their value; creating needs
+  // client_id and client_secret. The secret is write-only: it is stored
+  // sealed and never returned.
+  rpc SetIdentityProvider(SetIdentityProviderRequest) returns (SetIdentityProviderResponse);
+
+  // ListIdentityProviders lists the tenant's configured providers.
+  rpc ListIdentityProviders(ListIdentityProvidersRequest) returns (ListIdentityProvidersResponse);
+
+  // DeleteIdentityProvider removes a provider's configuration. Accounts
+  // linked to it stay on record but cannot sign in until it is configured
+  // again.
+  rpc DeleteIdentityProvider(DeleteIdentityProviderRequest) returns (DeleteIdentityProviderResponse);
+}
+
+// IdentityProvider is a tenant's configuration of one provider. It has no
+// field for the client secret: only whether one is set is shown.
+message IdentityProvider {
+  // "google" or "github".
+  string provider = 1;
+  string client_id = 2;
+  bool client_secret_set = 3;
+  bool enabled = 4;
+  // Whether a provider account that is not linked may sign up a new user.
+  bool allow_sign_up = 5;
+  // Google only: the hosted domains (hd) that may sign in. Empty means any.
+  repeated string allowed_domains = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+// SetIdentityProviderRequest changes only the fields that are set.
+message SetIdentityProviderRequest {
+  string tenant_id = 1;
+  string provider = 2;
+  optional string client_id = 3;
+  // Write-only.
+  optional string client_secret = 4;
+  optional bool enabled = 5;
+  // Off by default.
+  optional bool allow_sign_up = 6;
+  // Set with no values to clear the list.
+  StringList allowed_domains = 7;
+}
+
+message SetIdentityProviderResponse {
+  IdentityProvider identity_provider = 1;
+}
+
+message ListIdentityProvidersRequest {
+  string tenant_id = 1;
+}
+
+message ListIdentityProvidersResponse {
+  repeated IdentityProvider identity_providers = 1;
+}
+
+message DeleteIdentityProviderRequest {
+  string tenant_id = 1;
+  string provider = 2;
+}
+
+message DeleteIdentityProviderResponse {}

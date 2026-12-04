@@ -31,6 +31,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/social"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
@@ -109,6 +110,10 @@ type Extension struct {
 	// WebAuthn verifies security-key responses. Nil means this extension
 	// does not provide it.
 	WebAuthn fido.Verifier
+	// Social replaces the provider client of social sign-in, so a test can
+	// point it at a fake provider. Nil means this extension does not provide
+	// it; no configuration changes a provider endpoint.
+	Social *social.Client
 }
 
 // Main is the entry point shared by every Chabi binary. It returns the
@@ -352,6 +357,10 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	if err != nil {
 		return err
 	}
+	socialC, err := socialClient(exts)
+	if err != nil {
+		return err
+	}
 	st, err := openStore(ctx, cfg, log, false, exts)
 	if err != nil {
 		return err
@@ -402,7 +411,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
-		WebAuthn: webauthn,
+		WebAuthn: webauthn, SocialKey: cfg.SocialKey, Social: socialC,
 	}, log)
 	if err != nil {
 		return err
@@ -580,6 +589,25 @@ func opaqueServer(cfg *config.Config, exts []Extension) (pake.Server, error) {
 		return nil, fmt.Errorf("start OPAQUE (CHABI_OPAQUE_KEY): %w", err)
 	}
 	return p, nil
+}
+
+// socialClient returns the provider client of the one extension that provides
+// it, or nil when none does.
+func socialClient(exts []Extension) (*social.Client, error) {
+	var provider *Extension
+	for i := range exts {
+		if exts[i].Social == nil {
+			continue
+		}
+		if provider != nil {
+			return nil, fmt.Errorf("both the %q and %q extensions provide the social sign-in client", provider.Name, exts[i].Name)
+		}
+		provider = &exts[i]
+	}
+	if provider == nil {
+		return nil, nil
+	}
+	return provider.Social, nil
 }
 
 // webauthnVerifier returns the WebAuthn verifier of the one extension that

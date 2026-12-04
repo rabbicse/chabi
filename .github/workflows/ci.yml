@@ -179,11 +179,16 @@ jobs:
             TestMySQLDevicesMigrationResumes/after_2_statements TestMySQLDevicesMigrationResumes/after_3_statements \
             TestMySQLDevicesMigrationResumes/after_4_statements TestMySQLDevicesMigrationResumes/after_5_statements \
             TestMongoNothingOutlivesItsParent/device_and_user TestMongoNothingOutlivesItsParent/session_and_device \
+            TestMySQLSocialMigrationResumes TestMySQLSocialMigrationResumes/after_0_statements TestMySQLSocialMigrationResumes/after_1_statements TestMySQLSocialMigrationResumes/after_2_statements TestMySQLSocialMigrationResumes/after_3_statements \
+            TestPostgresConformance/IdentityProviders TestPostgresConformance/ExternalIdentities TestPostgresConformance/ExternalIdentitiesAreUnique TestPostgresConformance/ExternalIdentityRace TestPostgresConformance/ExternalLogins TestPostgresConformance/ExternalLoginRace TestPostgresConformance/ExternalDeletes TestPostgresConformance/UsersWithoutPassword \
+            TestPgBouncerConformance/IdentityProviders TestPgBouncerConformance/ExternalIdentities TestPgBouncerConformance/ExternalIdentitiesAreUnique TestPgBouncerConformance/ExternalIdentityRace TestPgBouncerConformance/ExternalLogins TestPgBouncerConformance/ExternalLoginRace TestPgBouncerConformance/ExternalDeletes TestPgBouncerConformance/UsersWithoutPassword \
+            TestMySQLConformance/IdentityProviders TestMySQLConformance/ExternalIdentities TestMySQLConformance/ExternalIdentitiesAreUnique TestMySQLConformance/ExternalIdentityRace TestMySQLConformance/ExternalLogins TestMySQLConformance/ExternalLoginRace TestMySQLConformance/ExternalDeletes TestMySQLConformance/UsersWithoutPassword \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes TestMongoConformance/Devices TestMongoConformance/DeviceSessions TestMongoConformance/DeviceRemovalRace TestMongoConformance/TenantMFARememberDays \
+            TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
@@ -375,6 +380,12 @@ jobs:
           # value for this job.
           CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
         run: |
+          # Social sign-in needs a key too: a random one for this job, masked
+          # in the log and passed to the next step for configure.sh.
+          CHABI_SOCIAL_KEY="$(openssl rand -base64 32)"
+          echo "::add-mask::$CHABI_SOCIAL_KEY"
+          echo "CHABI_SOCIAL_KEY=$CHABI_SOCIAL_KEY" >> "$GITHUB_ENV"
+          export CHABI_SOCIAL_KEY
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done

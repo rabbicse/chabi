@@ -64,7 +64,7 @@ service OAuthService {
 
 // AuthorizeRequest is an OAuth 2.0 authorization request together with the
 // user's credentials: either email and password or, to finish signing in a
-// user who has MFA, mfa_token and mfa_code. Mixing them is refused with
+// user who has MFA, mfa_token and mfa_code, or external_state and external_code. Mixing them is refused with
 // INVALID_ARGUMENT, reason "invalid_request".
 message AuthorizeRequest {
   string client_id = 1;
@@ -106,6 +106,14 @@ message AuthorizeRequest {
   string device_token = 17;
   // As in LoginMFARequest.
   bool remember_device = 18;
+  // A social sign-in (new, not independently reviewed) instead of email and
+  // password: the state from AuthService.StartExternalLogin (started with
+  // authorize) and the code the provider sent back. Send them together, with
+  // the same request fields as at the start, and none of email, password,
+  // mfa_token, mfa_code or the security key fields: mixing is refused with
+  // "invalid_request". device_token works with them as with a password.
+  string external_state = 19;
+  string external_code = 20;
 }
 
 message AuthorizeResponse {

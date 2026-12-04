@@ -10,6 +10,65 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Sign in with Google or GitHub. New, not independently reviewed, off by default.** Users
+  can sign up, sign in and link their accounts with Google or GitHub, over REST, GraphQL and
+  gRPC. Chabi is a client of the providers' authorization code flow with PKCE and, for
+  Google, a checked ID token (RS256, issuer, audience, nonce, `email_verified`, and `hd`
+  against the tenant's allowed domains). GitHub's email must be primary and verified. This
+  is not an OpenID Connect certification claim. Your app sends the user to the
+  `authorization_url` Chabi returns and brings the provider's `code` and the `state` back;
+  Chabi serves no page and never redirects. **A provider account signs in only the user it
+  is linked to: it is never matched by email.** Signing up is off by default for each
+  provider and tenant. A user with MFA still gives a code or a security key, unless the
+  application tracks devices and the user sends the `device_token` of a device remembered
+  for MFA, which skips the step as after a password. A social sign-in does not reset the
+  wrong-password count, even when it skips MFA on a remembered device.
+  - **For apps:** new REST routes `POST /api/v1/auth/external/{provider}/start` and
+    `/finish`, `GET /api/v1/users/me/external-identities`, `POST
+    /api/v1/users/me/external-identities/{provider}/start` and `/finish`, `POST
+    /api/v1/users/me/external-identities/{id}/remove`, and, for tenant administrators,
+    `GET /api/v1/tenants/{tenant_id}/identity-providers` and `PUT` and `DELETE` on
+    `/api/v1/tenants/{tenant_id}/identity-providers/{provider}`. The client secret is
+    write-only. `POST /api/v1/oauth/authorize` also accepts `external_state` and
+    `external_code` in place of `email` and `password` (gRPC `AuthorizeRequest` fields 19
+    and 20, GraphQL `externalState` and `externalCode`); mixing them with other credentials
+    is `invalid_request`. The finish (`POST /api/v1/auth/external/{provider}/finish`,
+    GraphQL `finishExternalLogin`, gRPC `FinishExternalLoginRequest` field 6) accepts
+    `device_token` and answers with `device`, as a password sign-in does. GraphQL has `startExternalLogin`, `finishExternalLogin`,
+    `myExternalIdentities`, `startExternalLink`, `finishExternalLink`,
+    `unlinkExternalIdentity`, `identityProviders`, `setIdentityProvider` and
+    `deleteIdentityProvider`, and gRPC the matching RPCs, with the new
+    `IdentityProviderService`. New error codes: `social_login_unavailable` and
+    `external_account_not_linked` (403), `provider_not_configured`,
+    `external_identity_in_use` and `last_sign_in_method` (409), `external_sign_in_failed`
+    (401) and `invalid_external_state` (400). Linking needs the password (or a recent
+    sign-in for a user without one), and the user gets an email when an account is linked or
+    unlinked. New audit events: `user.external.signed_up`, `user.external.linked`,
+    `user.external.unlinked`, `user.external.failed` (with a `reason`),
+    `identity_provider.updated` and `identity_provider.deleted`. Sign-in and link start and
+    finish and unlink are rate limited like the other credential endpoints. See
+    `docs/authentication.md`.
+  - **Example:** the full-stack example (`examples/fullstack`) shows "Continue with Google" and
+    "Continue with GitHub" on its sign-in page when `SOCIAL_PROVIDERS` is set, and
+    `configure.sh` sets it up with placeholder Google credentials when `CHABI_SOCIAL_KEY` is
+    set. The client secret stays on the Next.js server, and a callback that does not match
+    the sealed state cookie is refused before Chabi is called.
+  - **Users without a password:** a sign-up with a provider creates a user with no password.
+    A password sign-in is refused for such a user, counted and as slow as a wrong password,
+    and password reset sets a first password. The check that keeps a user's last way to sign
+    in counts every linked account, including one whose provider was later turned off.
+  - **For operators:** set `CHABI_SOCIAL_KEY` (base64 of at least 32 random bytes) to turn it
+    on; without it the user routes answer `404 not_found` and configuring a provider answers
+    `403 social_login_unavailable`. Keep the key apart from the database and do not change or
+    lose it: it seals the providers' client secrets. Chabi needs outbound HTTPS to Google
+    and GitHub. New migrations `0010_social.sql` (PostgreSQL and SQLite) and
+    `0007_social.sql` (MySQL) add the tables `identity_providers`, `external_identities` and
+    `external_logins`; MongoDB gets three collections and their indexes. Older servers can
+    keep running during the update.
+  - **Limits:** Chabi trusts the provider's email verification, a compromised provider
+    account signs in unless the user has MFA, GitHub's access token is discarded but not
+    revoked, and the tests use fake providers and never call the real ones. See
+    `docs/security.md`. Only Google and GitHub are supported.
 - **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
   certified.** After the password, a user who has MFA can sign in with a security key or
   passkey in place of a code, over REST, GraphQL and gRPC. **It is a second factor only:**

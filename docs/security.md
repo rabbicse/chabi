@@ -81,6 +81,9 @@ What Chabi does **not** give you yet, so you can plan around it:
 | OPAQUE records, if [OPAQUE sign-in](#opaque-sign-in-experimental) is on | The registration record the client uploaded | Not the password. Guessing passwords against it needs `CHABI_OPAQUE_KEY` too. |
 | OPAQUE sign-ins in progress | The value the proof must match, AES-256-GCM with a key derived from `CHABI_OPAQUE_KEY` | Tied to its sign-in, used once, and lasts 2 minutes. |
 | `CHABI_OPAQUE_KEY` | Not stored; read from the environment | With this key and the database, someone can guess the passwords of OPAQUE users offline. Keep it apart from the database and its backups. |
+| Provider client secrets, if [social sign-in](#sign-in-with-google-or-github) is on | AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Tied to its tenant and provider. Write-only: never returned, audited or logged. |
+| Social sign-ins in progress | The state as a SHA-256 hash; the PKCE verifier, nonce and authorization request AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Used once, and lasts 10 minutes. |
+| `CHABI_SOCIAL_KEY` | Not stored; read from the environment | With this key and the database, someone can read the providers' client secrets. Keep it apart from the database and its backups. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
@@ -186,7 +189,9 @@ device, which the app names with a device token. What a device token can do:
   sign-in counts as new (and sends the new-device email).
 - **With the user's password, while the device is remembered, it skips the MFA step.**
   This is the point of remembering, and its cost: for up to the tenant's
-  `mfa_remember_days`, the password and a copy of that token are enough to sign in.
+  `mfa_remember_days`, the password and a copy of that token are enough to sign in. A
+  [social sign-in](#sign-in-with-google-or-github) counts as the first step here too, so a
+  linked provider account and a copy of that token are also enough.
   Tenants choose this; it is off by default. Every skip is audited as
   `user.mfa.skipped` with the device's ID.
 
@@ -331,6 +336,83 @@ Limits:
   fails. It never counts, and is removed when the same authenticator is added again.
 - **Phone and browser support, and how an Android app or iOS app is tied to your domain, are
   not tested** with real devices.
+
+## Sign in with Google or GitHub
+
+[Signing in with Google or GitHub](authentication.md#sign-in-with-google-or-github) is
+**new and not independently reviewed**, and off unless `CHABI_SOCIAL_KEY` is set. It is a
+client of the providers' authorization code flow with PKCE, with a checked ID token for
+Google. Chabi makes no claim of OpenID Connect certification or conformance for it, and is
+not an OpenID Provider for this feature. The code is in `internal/social`, which uses only
+the standard library and Chabi's own `jwt` package.
+
+What it protects against, and how:
+
+- **No takeover by email.** A provider account signs in only the user it is linked to. An
+  address that already has an account is never signed in or linked by a provider account;
+  the owner signs in and links it, after the password. A test creates the account first and
+  checks that the provider sign-in is refused.
+- **Signing up is off by default** for each provider and tenant. A provider account that is
+  not linked and may not sign up is refused.
+- **The state is single use, bound and short.** It is random, lasts 10 minutes, and is used
+  up by the finish whatever the result. It is bound to the application, the provider, the
+  flow (sign-in or link), the user who started a link, and, in the authorization code flow,
+  the authorization request. Only its hash is stored, and the PKCE verifier and nonce are
+  stored sealed.
+- **PKCE with S256 is used for both providers,** and the verifier is sent at the token
+  exchange. For Google the ID token must carry the nonce of this sign-in.
+- **The ID token is checked** before anything in it is used: RS256 only, signature against
+  Google's keys, issuer, audience (only your client ID), `azp`, expiry, issue time, nonce,
+  `email_verified` as the JSON `true`, and `hd` against the tenant's `allowed_domains`.
+  GitHub's email must be both primary and verified.
+- **Outbound calls are limited.** Fixed endpoints, 10 seconds, no redirects followed, bodies
+  read up to 1 MiB, non-2xx answers and GitHub's 200-with-`error` refused.
+- **The callback must be registered.** `redirect_uri` is compared character for character with
+  the application's `redirect_uris` at the start and again at the finish.
+- **MFA still applies,** to a code or a security key. A locked or disabled user stays out.
+- **Linking and unlinking need the password** (or a recent sign-in for a user without one).
+  The only way in cannot be unlinked.
+- **Secrets stay secret.** Provider client secrets are stored sealed with `CHABI_SOCIAL_KEY`
+  and never returned, audited or logged. Codes, states, verifiers, nonces, ID tokens,
+  provider tokens and provider response bodies are not logged or audited either. Only a
+  fixed reason goes to the log and audit trail.
+- **Every provider failure is one answer,** `external_sign_in_failed`, so a client learns
+  nothing about the provider's side. The reason is in the audit trail.
+- **The credential endpoints are rate limited** per IP in REST, GraphQL and gRPC: sign-in
+  start and finish, link start and finish, and unlink. Listing linked accounts is not.
+- **Without the key,** the user routes answer `404` and the admin calls answer `403`
+  `social_login_unavailable`.
+
+Limits:
+
+- **Chabi trusts the provider's email verification.** It accepts an email that Google or
+  GitHub says is verified. If a provider verifies addresses badly, a sign-up with that
+  address gets an account. Sign-up is off until a tenant turns it on.
+- **A compromised provider account signs in,** unless the user has MFA. With MFA, the
+  provider account alone is not enough, but any MFA weakness still applies.
+- **No automatic linking.** A user who has a password account and later uses their Google
+  account gets `external_account_not_linked` until they link it. This is on purpose.
+- **GitHub tokens are discarded, not revoked.** Chabi uses GitHub's access token for two
+  reads and forgets it. The token stays valid at GitHub until it expires or the user revokes
+  the app there. Chabi stores no provider token for Google either.
+- **A social-only user can be locked out by failed passwords,** as a password user can.
+  Anyone who knows the email can fail password sign-ins, which are refused and counted
+  the same, until the account locks. Locks expire, and an administrator can clear them. A
+  provider sign-in of a locked user is refused too.
+- **The last sign-in method check counts every linked account,** including one whose provider
+  was turned off or removed later. A user without a password can be left with only a link
+  that cannot sign in. [Password reset](authentication.md#password-reset) is the way back.
+- **The provider's email is not the user's email.** The link keeps the email the provider
+  sent when it was linked, and a changed email at the provider does not change the user's.
+- **Provider keys are cached.** Google's signing keys are cached for up to an hour and
+  refetched at most once a minute, so a key Google withdraws can still verify tokens for
+  that long.
+- **Changing or losing `CHABI_SOCIAL_KEY`** makes the stored client secrets and pending
+  sign-ins unreadable. Configure the providers again.
+- **The tests use fake providers.** The real Google and GitHub are never called, so the
+  providers' own behavior (their consent screens, rate limits, changes to their APIs) is
+  not tested.
+- **New, not independently reviewed.** Treat it as such until it has had an outside review.
 
 ## OPAQUE sign-in (experimental)
 
@@ -481,8 +563,9 @@ cross-tenant introspection and refresh.
 
 Security-relevant events are recorded per tenant with actor, target, IP address, user
 agent and request ID: sign-ins and failures, lockouts, refreshes, reuse detection,
-logouts, password and email changes, new, remembered and removed devices, skipped MFA
-steps, and every administrative change. Read them at
+logouts, password and email changes, social sign-ins, links and failures
+(`user.external.*`), new, remembered and removed devices, skipped MFA steps, and every
+administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
 
 A failure to write an audit event is logged but does not fail the operation, so the
@@ -525,6 +608,8 @@ These are decisions, with their cost stated.
   alone. See [known devices](#known-devices).
 - **OPAQUE sign-in is experimental and has limits** of its own. See
   [OPAQUE sign-in](#opaque-sign-in-experimental).
+- **Sign in with Google or GitHub is new and has limits** of its own. See
+  [Sign in with Google or GitHub](#sign-in-with-google-or-github).
 - **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
   access token is usable by whoever holds it until it expires.
 - **The password blocklist is a fixed list** of about 46,000 entries compiled into the
@@ -658,6 +743,10 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Leave `CHABI_OPAQUE_KEY` unset unless you accept an experimental sign-in that has
       not been independently reviewed. If you set it, use a secret manager, give every
       instance the same value and back it up apart from the database.
+- [ ] Leave `CHABI_SOCIAL_KEY` unset unless you want sign-in with Google or GitHub, which is
+      new and not independently reviewed. If you set it, use a secret manager, give every
+      instance the same value and back it up apart from the database. Leave `allow_sign_up`
+      off for a provider unless you accept the accounts it creates.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites

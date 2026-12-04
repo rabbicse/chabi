@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { BrandMark } from "@/components/Icon";
 import { Notice } from "@/components/Notice";
 import { getViewer } from "@/lib/auth";
+import { config } from "@/lib/config";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -11,6 +12,9 @@ export default async function SignIn({ searchParams }: Props) {
   if (await getViewer()) redirect("/dashboard");
   // The return path is re-validated by the route handler; here it only fills a hidden field.
   const next = typeof params.next === "string" ? params.next : "";
+  const providers = config().socialProviders;
+  const nextQuery = next ? `?next=${encodeURIComponent(next)}` : "";
+  const names: Record<string, string> = { google: "Google", github: "GitHub" };
   return (
     <div className="auth">
       <section className="auth-form">
@@ -32,6 +36,17 @@ export default async function SignIn({ searchParams }: Props) {
           </label>
           <button type="submit" className="button button-block">Sign in</button>
         </form>
+        {providers.length > 0 && (
+          <div className="form" aria-label="Other ways to sign in">
+            {/* Plain links: the server starts the sign-in and redirects to the provider. */}
+            {providers.map((p) => (
+              <a key={p} href={`/auth/external/${p}${nextQuery}`} className="button button-block">
+                Continue with {names[p]}
+              </a>
+            ))}
+            <p className="field-label">Sign in with a provider is new and has not been independently reviewed.</p>
+          </div>
+        )}
         <p className="auth-switch">
           New here? <Link href="/signup">Create an account</Link>
         </p>

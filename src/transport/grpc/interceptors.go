@@ -130,7 +130,8 @@ var credentialServices = []string{
 
 // credentialMethods are the RPCs of other services that take the current
 // password or an MFA code. They correspond to REST's
-// /api/v1/users/me/password and the routes below /api/v1/users/me/mfa/ (which include the security key routes).
+// /api/v1/users/me/password, the routes below /api/v1/users/me/mfa/ (which include the security key routes)
+// and those below /api/v1/users/me/external-identities/.
 var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ChangePassword":          true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
@@ -142,6 +143,12 @@ var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginWebAuthnRegistration":   true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmWebAuthnRegistration": true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RemoveWebAuthnCredential":    true,
+
+	// REST throttles everything below /api/v1/users/me/external-identities/
+	// (the list is the route without the slash and is not throttled).
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/StartExternalLink":      true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/FinishExternalLink":     true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/UnlinkExternalIdentity": true,
 }
 
 func takesCredentials(method string) bool {

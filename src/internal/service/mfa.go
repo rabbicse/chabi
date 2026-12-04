@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -66,6 +65,17 @@ type mfaChallenge struct {
 	MFAID    string `json:"m"`
 	Password string `json:"p"`
 	Expires  int64  `json:"e"`
+	// External marks a first step at a social provider rather than the
+	// password, so the second step does not reset the count of wrong
+	// passwords either. Tokens without it are a password's.
+	External bool `json:"x,omitempty"`
+}
+
+func (ch *mfaChallenge) firstFactor() firstFactor {
+	if ch.External {
+		return externalFactor
+	}
+	return passwordFactor
 }
 
 func mfaOwner(m *domain.MFA) string { return m.TenantID + "/" + m.UserID + "/" + m.ID }
@@ -90,12 +100,13 @@ func (s *Service) activeMFA(ctx context.Context, tenantID, userID string) (*doma
 // just checked the password. Its details say "webauthn": "true" when the user
 // can use a key with this application: a verifier is wired, the application
 // has a relying party and the user has a live key for its RP ID.
-func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA) error {
+func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, f firstFactor) error {
 	if s.vault == nil {
 		return errors.New("mfa: a user with MFA cannot sign in because CHABI_MFA_KEY is not set")
 	}
 	raw, err := json.Marshal(mfaChallenge{TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID,
-		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli()})
+		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli(),
+		External: f == externalFactor})
 	if err != nil {
 		return err
 	}
@@ -113,46 +124,46 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 	return &e
 }
 
-// openMFAToken checks an mfa_token and returns its user and their MFA record.
-// It uses nothing up and counts nothing.
-func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, error) {
+// openMFAToken checks an mfa_token and returns its user, their MFA record and
+// what the first step proved. It uses nothing up and counts nothing.
+func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, firstFactor, error) {
 	if s.vault == nil {
-		return nil, nil, domain.ErrMFAUnavailable
+		return nil, nil, 0, domain.ErrMFAUnavailable
 	}
 	raw, err := s.vault.Open(sealChallenge, app.ID, token)
 	if err != nil {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	var ch mfaChallenge
 	if err := json.Unmarshal(raw, &ch); err != nil {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	if ch.TenantID != app.TenantID || s.now().UnixMilli() >= ch.Expires {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if rec == nil || rec.ID != ch.MFAID {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
-	return u, rec, nil
+	return u, rec, ch.firstFactor(), nil
 }
 
 // completeMFA checks both the mfa_token and the code, and uses up the code.
 func (s *Service) completeMFA(ctx context.Context, app *domain.Application, token, code string, m Meta) (*domain.User, Meta, error) {
-	u, rec, err := s.openMFAToken(ctx, app, token)
+	u, rec, first, err := s.openMFAToken(ctx, app, token)
 	if err != nil {
 		return nil, m, err
 	}
@@ -160,19 +171,18 @@ func (s *Service) completeMFA(ctx context.Context, app *domain.Application, toke
 	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, rec, m)
+	return s.secondStepDone(ctx, u, rec, m, first)
 }
 
 // secondStepDone finishes a sign-in whose second step, with a code or a
-// security key, has just succeeded on the MFA record rec: it clears the count
-// of wrong passwords, records the sign-in time and notes rec in m, so that
-// remember_device can remember the device whichever way the step was done.
-func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domain.MFA, m Meta) (*domain.User, Meta, error) {
-	now := s.now()
-	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+// security key, has just succeeded on the MFA record rec: it records the
+// sign-in time and, if the first step was the password, clears the count of
+// wrong passwords. It notes rec in m, so that remember_device can remember
+// the device whichever way the step was done.
+func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domain.MFA, m Meta, first firstFactor) (*domain.User, Meta, error) {
+	if err := s.recordSignIn(ctx, u, first, s.now()); err != nil {
 		return nil, m, err
 	}
-	u.LastLoginAt, u.LockedUntil = &now, nil
 	m.mfaID = rec.ID
 	return u, m, nil
 }
@@ -200,9 +210,16 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // BeginWebAuthnLogin. It refuses input that mixes them or carries a first
 // step's fields. Input without WebAuthn or first-step fields goes to LoginMFA
 // unchanged, so a missing mfa_token stays invalid_mfa_token. While WebAuthn
-// is off, input with any WebAuthn field is not found, as if the fields did
-// not exist.
+// (or social sign-in) is off, input with any WebAuthn (or external) field is
+// not found, as if the fields did not exist.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+	// A social sign-in finishes at its own route, never here.
+	if in.external() {
+		if s.socialVault == nil {
+			return nil, nil, domain.ErrNotFound
+		}
+		return nil, nil, errMixedSecondStep
+	}
 	if in.webAuthn() {
 		if err := s.checkWebAuthnInput(in); err != nil {
 			if errors.Is(err, errMixedWebAuthn) {
@@ -235,11 +252,17 @@ type SignInInput struct {
 	// a security key in place of MFACode, together with MFAToken.
 	WebAuthnChallengeID string
 	WebAuthnCredential  []byte
+	// ExternalState and ExternalCode finish a social sign-in started with
+	// StartExternalAuthorize, in place of every other field: the state from
+	// the start and the code the provider sent back.
+	ExternalState, ExternalCode string
 }
 
 func (in SignInInput) webAuthn() bool {
 	return in.WebAuthnChallengeID != "" || len(in.WebAuthnCredential) > 0
 }
+
+func (in SignInInput) external() bool { return in.ExternalState != "" || in.ExternalCode != "" }
 
 var (
 	errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
@@ -248,6 +271,8 @@ var (
 		"send either email and password, or mfa_token and mfa_code, but not both")
 	errMixedWebAuthn = domain.E(domain.KindInvalid, "invalid_request",
 		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
+	errMixedExternal = domain.E(domain.KindInvalid, "invalid_request",
+		"send external_state and external_code together, without email, password, mfa_token, mfa_code, OPAQUE or WebAuthn fields")
 	// errMixedSecondStep is LoginSecondStep's: its callers have no first-step
 	// fields to send.
 	errMixedSecondStep = domain.E(domain.KindInvalid, "invalid_request",
@@ -268,11 +293,21 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 }
 
 // AuthorizeUser runs the step of the authorization request that in is for:
-// AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA or
-// AuthorizeWithWebAuthn. It refuses input that mixes them. While OPAQUE or
-// WebAuthn is off, input with any of its fields is not found, as if the fields
-// did not exist.
+// AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA,
+// AuthorizeWithWebAuthn or AuthorizeWithExternal. It refuses input that mixes
+// them. While OPAQUE, WebAuthn or social sign-in is off, input with any of its
+// fields is not found, as if the fields did not exist.
 func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.external() {
+		if s.socialVault == nil {
+			return nil, domain.ErrNotFound
+		}
+		if in.ExternalState == "" || in.ExternalCode == "" || in.Email != "" || in.Password != "" ||
+			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() {
+			return nil, errMixedExternal
+		}
+		return s.AuthorizeWithExternal(ctx, req, in.ExternalState, in.ExternalCode, origin, m)
+	}
 	if in.webAuthn() {
 		if err := s.checkWebAuthnInput(in); err != nil {
 			return nil, err
@@ -476,15 +511,15 @@ func (s *Service) MFAStatus(ctx context.Context, p *Principal) (*MFAStatus, erro
 // change, so a stolen access token is not enough. Wrong guesses count towards
 // the same lock as sign-in.
 //
-// A user whose password is an OPAQUE record has no password to send, so for
-// them the password is ignored, and the caller's session must instead have
+// A user without a password (an OPAQUE record, or none, as after a social
+// sign-up) has no password to send, so for them the password is ignored, and the caller's session must instead have
 // signed in within RecentSignIn.
 func (s *Service) confirmPassword(ctx context.Context, p *Principal, password string, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix) {
+	if hasNoPassword(u) {
 		if err := s.recentSignIn(ctx, p); err != nil {
 			return nil, err
 		}
@@ -689,23 +724,9 @@ func (s *Service) unlockMFA(ctx context.Context, tenantID, userID string) error 
 // authenticate and returns a code.
 func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin string,
 	authenticate func(*domain.Application) (*domain.User, Meta, error)) (*Authorization, error) {
-	if req.ResponseType == "" {
-		req.ResponseType = "code"
-	}
-	app, err := s.AuthorizeClient(ctx, req)
-	if errors.Is(err, domain.ErrInvalidClient) {
-		// Not a failed authentication (nothing secret was presented): the
-		// client_id simply does not name a usable application.
-		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
-	}
+	app, err := s.checkAuthorizeRequest(ctx, &req, origin)
 	if err != nil {
 		return nil, err
-	}
-	if origin != "" && !containsString(app.AllowedOrigins, origin) {
-		return nil, domain.ErrOriginNotAllowed
-	}
-	if code, desc := ValidateAuthorizeRequest(req); code != "" {
-		return nil, domain.E(domain.KindInvalid, code, desc)
 	}
 	u, m, err := authenticate(app)
 	if err != nil {
@@ -725,4 +746,34 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	}
 	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
 		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer, Device: device}, nil
+}
+
+// defaultResponseType sets response_type to code when the request has none.
+func defaultResponseType(req *AuthorizeRequest) {
+	if req.ResponseType == "" {
+		req.ResponseType = "code"
+	}
+}
+
+// checkAuthorizeRequest checks an authorization request before anyone signs
+// in: the application and redirect URI, the browser's origin and the request
+// itself. It sets the default response_type in req.
+func (s *Service) checkAuthorizeRequest(ctx context.Context, req *AuthorizeRequest, origin string) (*domain.Application, error) {
+	defaultResponseType(req)
+	app, err := s.AuthorizeClient(ctx, *req)
+	if errors.Is(err, domain.ErrInvalidClient) {
+		// Not a failed authentication (nothing secret was presented): the
+		// client_id simply does not name a usable application.
+		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if origin != "" && !containsString(app.AllowedOrigins, origin) {
+		return nil, domain.ErrOriginNotAllowed
+	}
+	if code, desc := ValidateAuthorizeRequest(*req); code != "" {
+		return nil, domain.E(domain.KindInvalid, code, desc)
+	}
+	return app, nil
 }

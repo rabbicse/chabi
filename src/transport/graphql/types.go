@@ -330,3 +330,48 @@ func deref[T any](p *T) (v T) {
 	}
 	return v
 }
+
+// ---- social sign-in ----
+
+type externalLoginStart struct {
+	AuthorizationURL string
+	State            string
+	ExpiresIn        int32
+}
+
+func newExternalLoginStart(s *service.ExternalStart) *externalLoginStart {
+	return &externalLoginStart{AuthorizationURL: s.AuthorizationURL, State: s.State, ExpiresIn: i32(int64(s.ExpiresIn))}
+}
+
+type externalIdentity struct {
+	ID         graphql.ID
+	Provider   string
+	Email      string
+	CreatedAt  graphql.Time
+	LastUsedAt *graphql.Time
+}
+
+func newExternalIdentity(x *service.ExternalIdentityView) *externalIdentity {
+	return &externalIdentity{ID: graphql.ID(x.ID), Provider: x.Provider, Email: x.Email, CreatedAt: ts(x.CreatedAt), LastUsedAt: optionalTime(x.LastUsedAt)}
+}
+
+// identityProvider has no field for the client secret, which is write-only.
+type identityProvider struct {
+	Provider        string
+	ClientID        string
+	ClientSecretSet bool
+	Enabled         bool
+	AllowSignUp     bool
+	AllowedDomains  []string
+	CreatedAt       graphql.Time
+	UpdatedAt       graphql.Time
+}
+
+func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
+	d := v.AllowedDomains
+	if d == nil {
+		d = []string{}
+	}
+	return &identityProvider{Provider: v.Provider, ClientID: v.ClientID, ClientSecretSet: v.ClientSecretSet, Enabled: v.Enabled,
+		AllowSignUp: v.AllowSignUp, AllowedDomains: d, CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt)}
+}

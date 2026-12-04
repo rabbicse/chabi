@@ -277,6 +277,46 @@ type webAuthnChallengeDoc struct {
 	UsedAt        *time.Time `bson:"used_at"`
 }
 
+// identityProviderDoc is keyed by tenant and provider. AllowedDomains is always
+// an array, never null.
+type identityProviderDoc struct {
+	ID             string    `bson:"_id"`
+	TenantID       string    `bson:"tenant_id"`
+	Provider       string    `bson:"provider"`
+	ClientID       string    `bson:"client_id"`
+	ClientSecret   string    `bson:"client_secret"`
+	Enabled        bool      `bson:"enabled"`
+	AllowSignUp    bool      `bson:"allow_sign_up"`
+	AllowedDomains []string  `bson:"allowed_domains"`
+	CreatedAt      time.Time `bson:"created_at"`
+	UpdatedAt      time.Time `bson:"updated_at"`
+}
+
+type externalIdentityDoc struct {
+	ID         string     `bson:"_id"`
+	TenantID   string     `bson:"tenant_id"`
+	UserID     string     `bson:"user_id"`
+	Provider   string     `bson:"provider"`
+	Subject    string     `bson:"subject"`
+	Email      string     `bson:"email"`
+	CreatedAt  time.Time  `bson:"created_at"`
+	LastUsedAt *time.Time `bson:"last_used_at"`
+}
+
+type externalLoginDoc struct {
+	ID               string     `bson:"_id"`
+	TenantID         string     `bson:"tenant_id"`
+	ApplicationID    string     `bson:"application_id"`
+	Provider         string     `bson:"provider"`
+	RedirectURI      string     `bson:"redirect_uri"`
+	Verifier         string     `bson:"verifier"`
+	Nonce            string     `bson:"nonce"`
+	LinkUserID       string     `bson:"link_user_id"`
+	AuthorizeRequest string     `bson:"authorize_request"`
+	ExpiresAt        time.Time  `bson:"expires_at"`
+	UsedAt           *time.Time `bson:"used_at"`
+}
+
 type deviceDoc struct {
 	ID           string     `bson:"_id"`
 	TenantID     string     `bson:"tenant_id"`

@@ -261,3 +261,31 @@ func TestOPAQUEKey(t *testing.T) {
 		}
 	}
 }
+
+func TestSocialKey(t *testing.T) {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i*5 + 3)
+	}
+	if c, err := load(env(nil)); err != nil || c.SocialKey != nil {
+		t.Fatalf("unset: key %v, error %v", c.SocialKey, err)
+	}
+	for name, enc := range map[string]string{
+		"std":          base64.StdEncoding.EncodeToString(raw),
+		"url":          base64.URLEncoding.EncodeToString(raw),
+		"std unpadded": base64.RawStdEncoding.EncodeToString(raw),
+		"url unpadded": base64.RawURLEncoding.EncodeToString(raw),
+	} {
+		c, err := load(env(map[string]string{"CHABI_SOCIAL_KEY": enc}))
+		if err != nil || len(c.SocialKey) < 32 || !bytes.HasPrefix(c.SocialKey, raw) {
+			t.Errorf("%s: key %x, error %v", name, c.SocialKey, err)
+		}
+	}
+	short := base64.StdEncoding.EncodeToString(raw[:31])
+	for name, v := range map[string]string{"31 bytes": short, "bad base64": "not*base64*but-long-enough-to-look-like-a-key!!"} {
+		_, err := load(env(map[string]string{"CHABI_SOCIAL_KEY": v}))
+		if err == nil || !strings.Contains(err.Error(), "CHABI_SOCIAL_KEY") || strings.Contains(err.Error(), v) {
+			t.Errorf("%s: got error %v", name, err)
+		}
+	}
+}

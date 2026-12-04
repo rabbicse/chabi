@@ -41,6 +41,7 @@ chabi/
 │   │   ├── security/             password hashing, random tokens, signing key ring
 │   │   ├── pake/                 interface to the OPAQUE server in src/opaque (the core cannot import it)
 │   │   ├── fido/                 interface to the WebAuthn verifier in src/webauthn (the core cannot import it)
+│   │   ├── social/               Google and GitHub clients for social sign-in (new, not independently reviewed): standard library and src/jwt only; socialtest/ holds fake providers for tests
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
@@ -173,12 +174,16 @@ erDiagram
     SESSION ||--o{ REFRESH_TOKEN : rotates
     USER ||--o{ VERIFICATION_TOKEN : "email verify / password reset"
     SESSION ||--o{ AUTHORIZATION_CODE : "PKCE-bound, single use"
+    TENANT ||--o{ IDENTITY_PROVIDER : "configures Google / GitHub"
+    USER ||--o{ EXTERNAL_IDENTITY : "linked provider accounts"
 
     TENANT { text id PK  text slug UK  text status }
     APPLICATION { text id PK  text client_id UK  text client_secret_hash  text type  text allowed_origins }
     USER { text id PK  text email "unique per tenant"  text password_hash  int failed_logins  bigint locked_until }
     SESSION { text id PK  bigint expires_at  bigint revoked_at }
     REFRESH_TOKEN { text token_hash UK  bigint used_at }
+    IDENTITY_PROVIDER { text tenant_id PK  text provider PK  text client_secret "sealed"  bool allow_sign_up }
+    EXTERNAL_IDENTITY { text id PK  text provider UK  text subject UK  text email }
 ```
 
 Decisions worth knowing:
@@ -192,6 +197,10 @@ Decisions worth knowing:
   stored is the session they point to (`sid`).
 - **Permissions are a catalogue, roles reference them.** A role cannot be given a
   permission that does not exist in its tenant.
+- **A provider account is found by the provider's own identifier, never by email.**
+  `external_identities` is unique on tenant, provider and `subject`, so signing in with
+  Google or GitHub finds the one user it is linked to. Sign-ins in progress are a third
+  table, `external_logins`. See the [low-level design](design/lld.md#59-sign-in-with-google-or-github).
 - **Timestamps are Unix milliseconds and lists are JSON text**, so one schema runs
   unchanged on SQLite and PostgreSQL.
 
@@ -246,6 +255,6 @@ The pieces that planned features plug into already exist:
 | Planned | Hooks into |
 |---|---|
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
-| Social / external identity providers | A second credential type next to the password on `User` |
+| More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
 | Passwordless passkeys (security keys as a second factor are built) | The stored keys and the `internal/fido` verifier. Signing in with no password would need its own start and finish steps; the second-step code (`service/webauthn.go`) does not do that |
 | Webhooks, SIEM export | `service.audit`, the single place every security event passes through |

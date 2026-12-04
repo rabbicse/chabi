@@ -110,6 +110,20 @@ export const chabi = {
   sessions: (accessToken: string) => call<ChabiSession[]>("GET", "/api/v1/users/me/sessions", { bearer: accessToken }),
   revokeSession: (accessToken: string, id: string) =>
     call<void>("DELETE", `/api/v1/users/me/sessions/${encodeURIComponent(id)}`, { bearer: accessToken }),
+  // Sign in with Google or GitHub (new, not independently reviewed). The client
+  // secret goes only from this server to Chabi; the browser is sent to the
+  // provider, and the code it brings back is exchanged here.
+  externalStart: (provider: string, redirectUri: string) =>
+    call<{ authorization_url: string; state: string; expires_in: number }>(
+      "POST",
+      `/api/v1/auth/external/${encodeURIComponent(provider)}/start`,
+      { asClient: true, body: { redirect_uri: redirectUri } },
+    ),
+  externalFinish: (provider: string, state: string, code: string) =>
+    call<TokenResponse>("POST", `/api/v1/auth/external/${encodeURIComponent(provider)}/finish`, {
+      asClient: true,
+      body: { state, code },
+    }),
   // Second step of sign-in. The mfa_token stays on this server (sealed in a cookie).
   loginMFA: (mfaToken: string, step: { mfa_code: string } | { webauthn_challenge_id: string; webauthn_credential: unknown }) =>
     call<TokenResponse>("POST", "/api/v1/auth/login/mfa", { asClient: true, body: { mfa_token: mfaToken, ...step } }),
