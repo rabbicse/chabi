@@ -554,3 +554,22 @@ func TestIdentityProviderSecretNotExposed(t *testing.T) {
 		t.Fatal("the client secret reached a response or the log")
 	}
 }
+
+// FinishExternalLogin takes a device_token and answers with the device, as
+// Login does.
+func TestSocialFinishTakesADeviceToken(t *testing.T) {
+	h := newSocialHarness(t, true, nil)
+	h.configure("google", true)
+	st := h.startSignIn("google")
+	first := must(h.finishSignIn("google", st, h.consent(st, googleGrace)))(t)
+	id, token := first.GetDevice().GetId(), first.GetDevice().GetToken()
+	if id == "" || token == "" {
+		t.Fatalf("the first sign-in must return its new device: %v", first.GetDevice())
+	}
+	st = h.startSignIn("google")
+	again := must(h.auth.FinishExternalLogin(h.basic(h.client), &chabipb.FinishExternalLoginRequest{Provider: "google",
+		State: st.state, Code: h.consent(st, googleGrace), DeviceToken: token}))(t)
+	if again.GetDevice().GetId() != id || again.GetDevice().GetToken() != "" {
+		t.Fatalf("got device %v, want %q without its token", again.GetDevice(), id)
+	}
+}

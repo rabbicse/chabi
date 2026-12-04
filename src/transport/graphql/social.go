@@ -95,6 +95,7 @@ func (r *resolver) StartExternalLogin(ctx context.Context, args struct {
 func (r *resolver) FinishExternalLogin(ctx context.Context, args struct {
 	Provider, State, Code, ClientID string
 	ClientSecret                    *string
+	DeviceToken                     *string
 }) (*loginResult, error) {
 	c, err := r.throttled(ctx)
 	if err != nil {
@@ -107,11 +108,11 @@ func (r *resolver) FinishExternalLogin(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	t, u, err := r.svc.FinishExternalLogin(ctx, app, args.Provider, args.State, args.Code, c.meta)
+	t, u, err := r.svc.FinishExternalLogin(ctx, app, args.Provider, args.State, args.Code, signInMeta(c.meta, args.DeviceToken, nil))
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u)}, nil
+	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
 }
 
 // MyExternalIdentities takes no credential, so it is not rate limited, as

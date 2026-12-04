@@ -110,6 +110,10 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"OPAQUELogins":                   testOPAQUELogins,
 		"OPAQUEConsumeRace":              testOPAQUEConsumeRace,
 		"OPAQUEDeletes":                  testOPAQUEDeletes,
+		"Devices":                        testDevices,
+		"DeviceSessions":                 testDeviceSessions,
+		"DeviceRemovalRace":              testDeviceRemovalRace,
+		"TenantMFARememberDays":          testTenantMFARememberDays,
 		"WebAuthnApplicationFields":      testWebAuthnApplicationFields,
 		"WebAuthnCredentials":            testWebAuthnCredentials,
 		"WebAuthnCredentialIDsAreUnique": testWebAuthnCredentialIDsAreUnique,
@@ -170,14 +174,26 @@ func testApplications(t *testing.T, f fixture) {
 
 	got, err := f.st.GetApplicationByClientID(ctx, a.ClientID)
 	must(t, err)
-	if got.ID != a.ID || len(got.RedirectURIs) != 1 || got.AllowedOrigins[0] != "https://web.test" || got.ClientSecretHash != "x" {
+	if got.ID != a.ID || len(got.RedirectURIs) != 1 || got.AllowedOrigins[0] != "https://web.test" || got.ClientSecretHash != "x" || got.TrackDevices {
 		t.Fatalf("unexpected application %+v", got)
 	}
-	got.AllowedOrigins, got.Status, got.ClientSecretHash = []string{"https://new.test"}, domain.StatusDisabled, "y"
+	tracking := *a
+	tracking.ID, tracking.ClientID, tracking.Name, tracking.TrackDevices = security.NewID(), "tracking", "tracking", true
+	tracking.AllowedOrigins = nil
+	must(t, f.st.CreateApplication(ctx, &tracking))
+	if x, err := f.st.GetApplication(ctx, tn.ID, tracking.ID); err != nil || !x.TrackDevices {
+		t.Fatalf("TrackDevices was not stored: %+v, %v", x, err)
+	}
+	got.AllowedOrigins, got.Status, got.ClientSecretHash, got.TrackDevices = []string{"https://new.test"}, domain.StatusDisabled, "y", true
 	must(t, f.st.UpdateApplication(ctx, got))
 	got, _ = f.st.GetApplication(ctx, tn.ID, a.ID)
-	if got.Status != domain.StatusDisabled || got.ClientSecretHash != "y" {
+	if got.Status != domain.StatusDisabled || got.ClientSecretHash != "y" || !got.TrackDevices {
 		t.Fatal("application not updated")
+	}
+	got.TrackDevices = false
+	must(t, f.st.UpdateApplication(ctx, got))
+	if got, _ = f.st.GetApplication(ctx, tn.ID, a.ID); got.TrackDevices {
+		t.Fatal("TrackDevices was not turned off")
 	}
 	origins, err := f.st.ListAllowedOrigins(ctx)
 	must(t, err)
@@ -185,7 +201,7 @@ func testApplications(t *testing.T, f fixture) {
 		t.Fatalf("disabled applications must not contribute origins, got %v", origins)
 	}
 	_, total, _ := f.st.ListApplications(ctx, tn.ID, store.Page{Limit: 10})
-	if total != 1 {
+	if total != 2 {
 		t.Fatalf("total=%d", total)
 	}
 	must(t, f.st.DeleteApplication(ctx, tn.ID, a.ID))

@@ -1,32 +1,35 @@
 version: 2
 updates:
+  # Every Go module, in one entry. The modules build against each other through
+  # replace directives, so a library they share must move in all of them at once:
+  # a bump in one module alone leaves the others untidy and CI fails.
+  # - group-by: dependency-name puts one dependency's update for every directory
+  #   in one pull request.
+  # - dependency-type: all also updates modules that list the library only as
+  #   "// indirect", which is how most of them see the shared libraries.
   - package-ecosystem: gomod
-    directory: /src/cmd/chabi
+    directories:
+      - /src/cache/redis
+      - /src/store/mongodb
+      - /src/opaque
+      - /src/webauthn
+      - /src/transport/graphql
+      - /src/transport/grpc
+      - /src/cmd/chabi
+      - /src/adapters/gin
+      - /src/tests
     schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/cache/redis
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/store/mongodb
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/opaque
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/webauthn
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/transport/graphql
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/transport/grpc
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/adapters/gin
-    schedule: { interval: weekly }
-  - package-ecosystem: gomod
-    directory: /src/tests
-    schedule: { interval: weekly }
+    allow:
+      - dependency-type: all
+    groups:
+      go-modules:
+        group-by: dependency-name
+        patterns: ["*"]
+    ignore:
+      # bytemare/opaque v0.18.0 is built on the ecc v0.9 API. ecc v0.10 changed
+      # HashToScalar and HashToGroup, so src/opaque stops compiling. Remove this
+      # when a bytemare/opaque release supports ecc v0.10.
+      - dependency-name: github.com/bytemare/ecc
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

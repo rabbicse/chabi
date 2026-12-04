@@ -404,8 +404,9 @@ fails with `not_found`, except the administration fields, which fail with
 - **Sign-in:** `startExternalLogin(provider, redirectUri, clientId, clientSecret, authorize)`
   returns `authorizationUrl`, `state` and `expiresIn`. Send the browser to the URL, and
   when the provider sends it back to `redirectUri`, call
-  `finishExternalLogin(provider, state, code, clientId, clientSecret)`. The answer is a
-  `LoginResult`, as `login` returns, or `mfa_required`.
+  `finishExternalLogin(provider, state, code, clientId, clientSecret, deviceToken)`. The
+  answer is a `LoginResult`, as `login` returns, or `mfa_required`; a remembered device
+  skips MFA as after a password.
 - **With the authorization code flow,** pass `authorize` (an `ExternalAuthorizeInput`: the
   authorization request without credentials) to the start, and finish with `authorize`, sending
   `externalState` and `externalCode` with the same request fields and none of `email`,

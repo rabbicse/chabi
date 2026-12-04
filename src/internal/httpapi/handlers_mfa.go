@@ -25,6 +25,7 @@ func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 		MFAToken string `json:"mfa_token"`
 		MFACode  string `json:"mfa_code"`
 		keyFields
+		deviceFields
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -38,7 +39,7 @@ func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	tokens, u, err := a.svc.LoginSecondStep(r.Context(), app, service.SignInInput{MFAToken: req.MFAToken, MFACode: req.MFACode,
-		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred}, metaFrom(r))
+		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred}, signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err
 	}

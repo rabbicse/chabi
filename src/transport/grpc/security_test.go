@@ -30,6 +30,7 @@ var (
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 		chabipb.File_chabi_v1_identity_provider_proto,
+		chabipb.File_chabi_v1_device_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -75,8 +76,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 35 {
-		t.Fatalf("the management API has %d RPCs, want 35", len(management))
+	if len(management) != 37 {
+		t.Fatalf("the management API has %d RPCs, want 37", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -296,6 +297,8 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 					t.Errorf("%s.%s: only create and rotate may return a client secret", msg.Name(), field)
 				case strings.Contains(field, "password") && !isRequest:
 					t.Errorf("%s.%s: a password must never be returned", msg.Name(), field)
+				case strings.Contains(field, "token") && msg.Name() == "Device":
+					t.Errorf("%s.%s: a device token is shown only once, in DeviceGrant", msg.Name(), field)
 				}
 				if field == "client_secret" && secretResponses[msg.Name()] {
 					seen++

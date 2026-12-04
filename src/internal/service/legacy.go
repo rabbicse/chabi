@@ -194,6 +194,7 @@ func (s *Service) LegacyVerify(ctx context.Context, app *domain.Application, use
 				return "", err
 			}
 			s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
+			s.forgetDevices(ctx, u.TenantID, u.ID, "locked", m)
 		}
 		return "", domain.ErrInvalidCredentials
 	}

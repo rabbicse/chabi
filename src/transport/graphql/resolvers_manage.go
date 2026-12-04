@@ -56,14 +56,20 @@ func (r *resolver) Tenant(ctx context.Context, args struct{ ID graphql.ID }) (*t
 }
 
 func (r *resolver) UpdateTenant(ctx context.Context, args struct {
-	ID           graphql.ID
-	Name, Status *string
+	ID              graphql.ID
+	Name, Status    *string
+	MfaRememberDays *int32
 }) (*tenant, error) {
 	m, err := r.root(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t, err := r.svc.UpdateTenant(ctx, string(args.ID), service.TenantInput{Name: args.Name, Status: args.Status}, m)
+	var days *int
+	if args.MfaRememberDays != nil {
+		n := int(*args.MfaRememberDays)
+		days = &n
+	}
+	t, err := r.svc.UpdateTenant(ctx, string(args.ID), service.TenantInput{Name: args.Name, Status: args.Status, MFARememberDays: days}, m)
 	if err != nil {
 		return nil, err
 	}
@@ -81,13 +87,14 @@ type applicationInput struct {
 	Status                 *string
 	WebauthnRPID           *string
 	WebauthnOrigins        *[]string
+	TrackDevices           *bool
 }
 
 func (in applicationInput) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: in.Name, Type: in.Type, RedirectURIs: in.RedirectURIs,
 		AllowedOrigins: in.AllowedOrigins, AccessTokenTTL: widen(in.AccessTokenTTLSeconds),
 		RefreshTokenTTL: widen(in.RefreshTokenTTLSeconds), Status: in.Status,
-		WebAuthnRPID: in.WebauthnRPID, WebAuthnOrigins: in.WebauthnOrigins}
+		WebAuthnRPID: in.WebauthnRPID, WebAuthnOrigins: in.WebauthnOrigins, TrackDevices: in.TrackDevices}
 }
 
 func widen(n *int32) *int64 {

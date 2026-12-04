@@ -91,11 +91,12 @@ func (a *api) FinishExternalLogin(ctx context.Context, req *chabipb.FinishExtern
 	if err != nil {
 		return nil, err
 	}
-	tokens, u, err := a.svc.FinishExternalLogin(ctx, app, req.GetProvider(), req.GetState(), req.GetCode(), meta(ctx))
+	tokens, u, err := a.svc.FinishExternalLogin(ctx, app, req.GetProvider(), req.GetState(), req.GetCode(),
+		signInMeta(ctx, req.GetDeviceToken(), false))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.FinishExternalLoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.FinishExternalLoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
 }
 
 // ListMyExternalIdentities takes no credential, so it is not rate limited, as

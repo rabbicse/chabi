@@ -20,11 +20,11 @@ func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chab
 		return nil, err
 	}
 	tokens, u, err := a.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
-		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, meta(ctx))
+		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
 }
 
 func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabipb.GetMyMFAResponse, error) {

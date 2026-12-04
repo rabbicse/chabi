@@ -27,11 +27,11 @@ and do not use the envelope.
 |---|---|---|
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
 | OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
-| A user's own account | `/api/v1/users/me*` | User access token |
+| A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Sign in with Google or GitHub (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
 | Tenants | `/api/v1/tenants` | Root admin key |
-| Applications, users, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
+| Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 
 ## Requests
 

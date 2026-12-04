@@ -43,17 +43,17 @@ func TestMongoOldRecords(t *testing.T) {
 
 	tn, err := st.GetTenant(ctx, "t1")
 	must(t, err)
-	if tn.Slug != "acme" || tn.SSOApplicationID != "" || !tn.UpdatedAt.Equal(at(2000)) {
+	if tn.Slug != "acme" || tn.SSOApplicationID != "" || tn.MFARememberDays != 0 || !tn.UpdatedAt.Equal(at(2000)) {
 		t.Errorf("tenant = %+v", tn)
 	}
 	a, err := st.GetApplication(ctx, "t1", "a1")
 	must(t, err)
-	if a.ClientID != "app_1" || a.RefreshTokenTTL != 3600 || a.SSOEnabled {
+	if a.ClientID != "app_1" || a.RefreshTokenTTL != 3600 || a.SSOEnabled || a.TrackDevices {
 		t.Errorf("application = %+v", a)
 	}
 	s, err := st.GetSession(ctx, "s1")
 	must(t, err)
-	if s.UserID != "u1" || !s.LastUsedAt.Equal(at(4000)) || s.SSOSessionID != "" || !s.AuthTime.Equal(at(3000)) {
+	if s.UserID != "u1" || !s.LastUsedAt.Equal(at(4000)) || s.SSOSessionID != "" || s.DeviceID != "" || !s.AuthTime.Equal(at(3000)) {
 		t.Errorf("session = %+v, want no link and the creation time as its auth time", s)
 	}
 	list, _, err := st.ListSessions(ctx, "t1", store.SessionFilter{}, store.Page{Limit: 10})

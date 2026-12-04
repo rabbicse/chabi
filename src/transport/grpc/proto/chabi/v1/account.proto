@@ -101,6 +101,23 @@ service AccountService {
   // RevokeMySession signs out one of the caller's sessions. A session of
   // another user is reported as NOT_FOUND.
   rpc RevokeMySession(RevokeMySessionRequest) returns (RevokeMySessionResponse);
+
+  // ListMyDevices lists the caller's known devices, newest first.
+  rpc ListMyDevices(ListMyDevicesRequest) returns (ListMyDevicesResponse);
+
+  // RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
+  // trimmed, no control characters. A device of another user is reported as
+  // NOT_FOUND.
+  rpc RenameMyDevice(RenameMyDeviceRequest) returns (RenameMyDeviceResponse);
+
+  // RemoveMyDevice removes one of the caller's devices and revokes every
+  // session on it. A device of another user is reported as NOT_FOUND.
+  rpc RemoveMyDevice(RemoveMyDeviceRequest) returns (RemoveMyDeviceResponse);
+
+  // ForgetRememberedDevices makes every device of the caller that was
+  // remembered at the MFA step ask for it again. The devices and their
+  // sessions stay.
+  rpc ForgetRememberedDevices(ForgetRememberedDevicesRequest) returns (ForgetRememberedDevicesResponse);
 }
 
 message GetMeRequest {}
@@ -292,3 +309,35 @@ message RevokeMySessionRequest {
 }
 
 message RevokeMySessionResponse {}
+
+message ListMyDevicesRequest {
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 1;
+  // Number of devices to skip.
+  int32 offset = 2;
+}
+
+message ListMyDevicesResponse {
+  repeated Device devices = 1;
+  // Number of devices in total, across all pages.
+  int64 total = 2;
+}
+
+message RenameMyDeviceRequest {
+  string device_id = 1;
+  string name = 2;
+}
+
+message RenameMyDeviceResponse {
+  Device device = 1;
+}
+
+message RemoveMyDeviceRequest {
+  string device_id = 1;
+}
+
+message RemoveMyDeviceResponse {}
+
+message ForgetRememberedDevicesRequest {}
+
+message ForgetRememberedDevicesResponse {}

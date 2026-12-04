@@ -25,8 +25,8 @@ type TenantServiceClient interface {
 	ListTenants(ctx context.Context, in *ListTenantsRequest, opts ...grpc.CallOption) (*ListTenantsResponse, error)
 	// GetTenant returns one tenant. Root, or an administrator of the tenant.
 	GetTenant(ctx context.Context, in *GetTenantRequest, opts ...grpc.CallOption) (*GetTenantResponse, error)
-	// UpdateTenant changes a tenant's name or status. Root only. The slug
-	// cannot be changed.
+	// UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
+	// only. The slug cannot be changed.
 	UpdateTenant(ctx context.Context, in *UpdateTenantRequest, opts ...grpc.CallOption) (*UpdateTenantResponse, error)
 }
 
@@ -85,8 +85,8 @@ type TenantServiceServer interface {
 	ListTenants(context.Context, *ListTenantsRequest) (*ListTenantsResponse, error)
 	// GetTenant returns one tenant. Root, or an administrator of the tenant.
 	GetTenant(context.Context, *GetTenantRequest) (*GetTenantResponse, error)
-	// UpdateTenant changes a tenant's name or status. Root only. The slug
-	// cannot be changed.
+	// UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
+	// only. The slug cannot be changed.
 	UpdateTenant(context.Context, *UpdateTenantRequest) (*UpdateTenantResponse, error)
 }
 

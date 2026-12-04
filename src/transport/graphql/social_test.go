@@ -442,3 +442,31 @@ func TestIdentityProviderSecretNotExposed(t *testing.T) {
 		t.Fatal("the client secret reached a response or the log")
 	}
 }
+
+// finishExternalLogin takes a deviceToken and answers with the device, as
+// login does.
+func TestSocialFinishTakesADeviceToken(t *testing.T) {
+	h := newSocialHarness(t, true, nil)
+	h.configure("google", true)
+	app := h.ok(h.gql(adminKey, `mutation($t: ID!, $u: [String!]) {
+		createApplication(tenantId: $t, input: {name: "tracking", redirectUris: $u, trackDevices: true}) { application { clientId } clientSecret }
+	}`, M{"t": h.tenantID, "u": []string{socialCallback}}))
+	h.client = app.str("createApplication.application.clientId") + ":" + app.str("createApplication.clientSecret")
+	const finish = `mutation($p: String!, $st: String!, $code: String!, $c: String!, $d: String) {
+		finishExternalLogin(provider: $p, state: $st, code: $code, clientId: $c, deviceToken: $d) {
+			tokens { accessToken } device { id token }
+		}
+	}`
+	st := h.startSignIn("google")
+	first := h.ok(h.gql(h.client, finish, M{"p": "google", "st": st.state, "code": h.consent(st, googleGrace), "c": h.clientID()}))
+	id, token := first.str("finishExternalLogin.device.id"), first.str("finishExternalLogin.device.token")
+	if id == "" || token == "" {
+		t.Fatalf("the first sign-in must return its new device: %s", first.Raw)
+	}
+	h.seen = append(h.seen, token)
+	st = h.startSignIn("google")
+	again := h.ok(h.gql(h.client, finish, M{"p": "google", "st": st.state, "code": h.consent(st, googleGrace), "c": h.clientID(), "d": token}))
+	if again.str("finishExternalLogin.device.id") != id || again.at("finishExternalLogin.device.token") != nil {
+		t.Fatalf("want device %q without its token: %s", id, again.Raw)
+	}
+}

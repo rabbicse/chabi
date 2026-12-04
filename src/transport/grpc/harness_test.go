@@ -137,7 +137,7 @@ func (h *harness) tenant(slug string) (tenantID string, c client) {
 	h.t.Helper()
 	tn := must(h.tenants.CreateTenant(h.root(), &chabipb.CreateTenantRequest{Slug: slug, Name: slug}))(h.t)
 	tenantID = tn.GetTenant().GetId()
-	app := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tenantID, Name: "web"}))(h.t)
+	app := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tenantID, Name: "web", TrackDevices: true}))(h.t)
 	return tenantID, client{app.GetApplication().GetClientId(), app.GetClientSecret()}
 }
 

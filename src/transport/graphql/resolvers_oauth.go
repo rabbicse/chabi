@@ -23,6 +23,8 @@ type authorizeInput struct {
 	WebauthnChallengeID                *string
 	WebauthnCredential                 *string
 	ExternalState, ExternalCode        *string
+	DeviceToken                        *string
+	RememberDevice                     *bool
 }
 
 // Authorize checks the user's credentials and issues an authorization code.
@@ -51,12 +53,12 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 	}, service.SignInInput{Email: deref(in.Email), Password: deref(in.Password),
 		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode),
 		ExternalState: deref(in.ExternalState), ExternalCode: deref(in.ExternalCode),
-		WebAuthnChallengeID: deref(in.WebauthnChallengeID), WebAuthnCredential: cred}, c.origin, c.meta)
+		WebAuthnChallengeID: deref(in.WebauthnChallengeID), WebAuthnCredential: cred}, c.origin, signInMeta(c.meta, in.DeviceToken, in.RememberDevice))
 	if err != nil {
 		return nil, err
 	}
 	return &authorization{Code: res.Code, State: optional(res.State), RedirectURI: res.RedirectURI, RedirectTo: res.RedirectTo,
-		ExpiresIn: i32(res.ExpiresIn), Iss: res.Issuer}, nil
+		ExpiresIn: i32(res.ExpiresIn), Iss: res.Issuer, Device: newDeviceGrant(res.Device)}, nil
 }
 
 // The values of the GrantType enum.

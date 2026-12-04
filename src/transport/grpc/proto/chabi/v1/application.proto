@@ -62,6 +62,9 @@ message CreateApplicationRequest {
   // Relying party for security keys (WebAuthn): set both or neither.
   string webauthn_rp_id = 8;
   repeated string webauthn_origins = 9;
+  // Turns known devices on for the application's sign-ins. Off by default;
+  // while off, device_token and remember_device are ignored.
+  bool track_devices = 10;
 }
 
 message CreateApplicationResponse {
@@ -110,6 +113,8 @@ message UpdateApplicationRequest {
   optional string status = 8;
   optional string webauthn_rp_id = 9;
   StringList webauthn_origins = 10;
+  // Turns known devices on or off for the application's sign-ins.
+  optional bool track_devices = 11;
 }
 
 message UpdateApplicationResponse {

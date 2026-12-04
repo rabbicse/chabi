@@ -42,8 +42,9 @@ func (a *API) register(w http.ResponseWriter, r *http.Request) error {
 func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		clientFields
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		DeviceToken string `json:"device_token"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -52,7 +53,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	tokens, u, err := a.svc.Login(r.Context(), app, req.Email, req.Password, metaFrom(r))
+	tokens, u, err := a.svc.Login(r.Context(), app, req.Email, req.Password, signInMeta(r, deviceFields{DeviceToken: req.DeviceToken}))
 	if err != nil {
 		return err
 	}

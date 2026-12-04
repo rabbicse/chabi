@@ -85,8 +85,9 @@ func (a *API) finishExternal(w http.ResponseWriter, r *http.Request) error {
 	}
 	var req struct {
 		clientFields
-		State string `json:"state"`
-		Code  string `json:"code"`
+		State       string `json:"state"`
+		Code        string `json:"code"`
+		DeviceToken string `json:"device_token"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -95,7 +96,8 @@ func (a *API) finishExternal(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	tokens, u, err := a.svc.FinishExternalLogin(r.Context(), app, r.PathValue("provider"), req.State, req.Code, metaFrom(r))
+	tokens, u, err := a.svc.FinishExternalLogin(r.Context(), app, r.PathValue("provider"), req.State, req.Code,
+		signInMeta(r, deviceFields{DeviceToken: req.DeviceToken}))
 	if err != nil {
 		return err
 	}

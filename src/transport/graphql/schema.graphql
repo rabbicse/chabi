@@ -67,6 +67,9 @@ type Query {
   "The signed-in user's active sessions."
   mySessions(limit: Int, offset: Int): SessionConnection
 
+  "The signed-in user's known devices, newest first."
+  myDevices(limit: Int, offset: Int): DeviceConnection
+
   # ---- management (root admin key, or an administrator of the tenant) ----
 
   "All tenants. Root admin key only."
@@ -97,6 +100,9 @@ type Query {
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int): SessionConnection
 
+  "Known devices of one user, newest first."
+  userDevices(tenantId: ID!, userId: ID!, limit: Int, offset: Int): DeviceConnection
+
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int): AuditEventConnection
 }
@@ -111,9 +117,17 @@ type Mutation {
   Signs a user in with email and password and opens a session. If the user
   has MFA turned on, it opens no session: it fails with mfa_required, and
   details holds an mfa_token and its lifetime in seconds (expires_in). Finish
-  with loginMfa.
+  with loginMfa. The exception is a device the user chose to remember at the
+  MFA step: its deviceToken signs in with the password alone while the
+  tenant's mfaRememberDays allow it.
+
+  If the application tracks devices (trackDevices), deviceToken is the
+  device.token an earlier sign-in on this device returned. An unknown, removed
+  or another user's token counts as none: the sign-in makes a new device, and
+  result.device.token is its token. Otherwise result.device is null and
+  deviceToken and rememberDevice are ignored.
   """
-  login(email: String!, password: String!, clientId: String, clientSecret: String): LoginResult
+  login(email: String!, password: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
 
   """
   Finishes signing in with a code from the authenticator app or a recovery
@@ -123,8 +137,10 @@ type Mutation {
   beginWebauthnLogin and the browser): mixing them fails with
   invalid_request. The WebAuthn arguments are new, not independently
   reviewed, and fail with not_found while the server has no WebAuthn support.
+  rememberDevice lets this device skip this step for the tenant's
+  mfaRememberDays (ignored while that is 0), with a code or a security key.
   """
-  loginMfa(mfaToken: String!, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String): LoginResult
+  loginMfa(mfaToken: String!, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String, deviceToken: String, rememberDevice: Boolean): LoginResult
 
   """
   Starts the second step of a sign-in with a security key. Use the mfa_token
@@ -188,9 +204,10 @@ type Mutation {
   including mfa_required for a user with MFA (finish with loginMfa). A
   provider account that is not linked to a user signs up a new user only when
   the provider allows it; an existing user is never found by email
-  (external_account_not_linked). Rate limited.
+  (external_account_not_linked). deviceToken works as in login: a device the
+  user chose to remember skips the MFA step here too. Rate limited.
   """
-  finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String): LoginResult
+  finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String, deviceToken: String): LoginResult
 
   """
   Starts linking the signed-in user's account to one at a provider. Needs the
@@ -267,13 +284,29 @@ type Mutation {
   "Revokes one of the signed-in user's sessions. Returns true."
   revokeMySession(sessionId: ID!): Boolean
 
+  "Renames one of the signed-in user's devices: 1 to 64 characters, trimmed, no control characters."
+  renameMyDevice(deviceId: ID!, name: String!): Device
+
+  "Removes one of the signed-in user's devices and revokes every session on it. Returns true."
+  removeMyDevice(deviceId: ID!): Boolean
+
+  """
+  Makes every device of the signed-in user that was remembered at the MFA
+  step ask for it again. The devices and their sessions stay. Returns true.
+  """
+  forgetRememberedDevices: Boolean
+
   # ---- management (root admin key, or an administrator of the tenant) ----
 
   "Root admin key only."
   createTenant(slug: String!, name: String!): Tenant
 
-  "Root admin key only. status is active or suspended."
-  updateTenant(id: ID!, name: String, status: String): Tenant
+  """
+  Root admin key only. status is active or suspended. mfaRememberDays (0 to
+  30, 0 turns it off) is how long a device remembered at the MFA step may
+  skip it.
+  """
+  updateTenant(id: ID!, name: String, status: String, mfaRememberDays: Int): Tenant
 
   """
   Registers an application. The result carries the client secret of a
@@ -350,6 +383,9 @@ type Mutation {
 
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
+
+  "Removes a user's device and revokes every session on it. Returns true."
+  removeUserDevice(tenantId: ID!, userId: ID!, deviceId: ID!): Boolean
 }
 
 # ---- inputs ----
@@ -402,6 +438,10 @@ input AuthorizeInput {
   """
   externalState: String
   externalCode: String
+  "As in login."
+  deviceToken: String
+  "As in loginMfa."
+  rememberDevice: Boolean
 }
 
 """
@@ -475,6 +515,12 @@ input ApplicationInput {
   webauthnRpId: String
   "Origins that may use security keys, such as \"https://app.example.com\"."
   webauthnOrigins: [String!]
+  """
+  Turns known devices on for the application's sign-ins: devices, the
+  new-device email and remembering a device for MFA. Off by default; while
+  off, deviceToken and rememberDevice are ignored.
+  """
+  trackDevices: Boolean
 }
 
 # ---- results ----
@@ -486,6 +532,8 @@ type Tenant {
   name: String!
   "active or suspended."
   status: String!
+  "Days a device remembered at the MFA step may skip it; 0 is off."
+  mfaRememberDays: Int!
   createdAt: Time!
   updatedAt: Time!
 }
@@ -504,6 +552,8 @@ type Application {
   refreshTokenTtlSeconds: Int!
   "active or disabled."
   status: String!
+  "Whether the application's sign-ins use known devices."
+  trackDevices: Boolean!
   createdAt: Time!
   updatedAt: Time!
   "Relying party ID for security keys (WebAuthn); empty when not set."
@@ -566,6 +616,8 @@ type Session {
   tenantId: ID!
   userId: ID!
   applicationId: ID!
+  "Null for sessions opened before devices existed or by an application that does not track devices."
+  deviceId: ID
   ip: String!
   userAgent: String!
   createdAt: Time!
@@ -609,6 +661,32 @@ type Tokens {
 type LoginResult {
   tokens: Tokens!
   user: User!
+  device: DeviceGrant
+}
+
+"""
+The device a sign-in's session is on. token is set only when the sign-in made
+the device: keep it and send it as deviceToken from then on. It is shown once.
+"""
+type DeviceGrant {
+  id: ID!
+  token: String
+}
+
+"A device a user has signed in on. Its token is never shown."
+type Device {
+  id: ID!
+  tenantId: ID!
+  userId: ID!
+  "From the user agent at first, such as \"Chrome on macOS\", until renamed."
+  name: String!
+  createdAt: Time!
+  "The last sign-in or refresh on the device."
+  lastSeenAt: Time!
+  lastIp: String!
+  userAgent: String!
+  "While in the future, the device may skip the MFA step."
+  trustedUntil: Time
 }
 
 type MfaStatus {
@@ -730,6 +808,8 @@ type Authorization {
   expiresIn: Int!
   "The issuer identifier of this server."
   iss: String!
+  "The device the code's session is on."
+  device: DeviceGrant
 }
 
 # ---- lists ----
@@ -774,6 +854,13 @@ type RoleConnection {
 
 type SessionConnection {
   items: [Session!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+}
+
+type DeviceConnection {
+  items: [Device!]!
   total: Int!
   limit: Int!
   offset: Int!

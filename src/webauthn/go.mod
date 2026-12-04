@@ -3,7 +3,7 @@ module github.com/rabbicse/chabi/src/webauthn
 go 1.26.0
 
 require (
-	github.com/fxamacker/cbor/v2 v2.9.4
+	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/rabbicse/chabi/src v0.0.0
 )

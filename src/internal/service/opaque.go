@@ -521,6 +521,7 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 		return err
 	}
 	s.audit(ctx, p.TenantID, "user.opaque.registered", m, p.UserID, nil)
+	s.forgetDevices(ctx, p.TenantID, p.UserID, "password_changed", m)
 	return nil
 }
 
@@ -611,5 +612,6 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
+	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
 	return nil
 }

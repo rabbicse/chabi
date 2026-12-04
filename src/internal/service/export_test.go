@@ -11,3 +11,6 @@ import (
 func ProviderSettings(s *Service, ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, social.Settings, error) {
 	return s.providerSettings(ctx, tenantID, provider)
 }
+
+// KnownDevice exposes knownDevice to the tests in package service_test.
+var KnownDevice = (*Service).knownDevice

@@ -643,7 +643,9 @@ sequenceDiagram
   too. Reset sets a first password.
 - **The wrong-password count.** `afterFirstFactor` takes the kind of first factor. Only a
   password (or OPAQUE) clears the count of wrong passwords. A social sign-in does not, with
-  or without MFA, and finishing it with a code or a security key does not either. `confirmPassword`
+  or without MFA, and finishing it with a code or a security key does not either; nor does a
+  skip on a remembered device, whose deferred sign-in record (`Meta.pendingFactor`, used by
+  `openOnDevice`) carries the first factor. `confirmPassword`
   (used by link start and unlink) is a password check and clears it as for any password
   change. A link is not a sign-in: it records no sign-in time.
 - **Audit.** `user.external.signed_up`, `user.external.linked`, `user.external.unlinked` and
@@ -801,6 +803,7 @@ erDiagram
         bigint created_at
         bigint updated_at
         boolean sso_enabled
+        boolean track_devices
     }
     users {
         text id PK
@@ -1067,6 +1070,43 @@ erDiagram
 - Challenges are not foreign keys to anything but the tenant: one lives 5 minutes and only
   expires. Cleanup deletes expired ones, and only those.
 
+**Known devices** add a table and three columns (migration `0009_devices` on PostgreSQL
+and SQLite, `0006_devices` on MySQL): `applications.track_devices` (false, the default, is
+off), `tenants.mfa_remember_days` (0 is off) and `sessions.device_id` (empty for sessions
+saved before it or opened by an application that does not track devices). See
+[known devices](../authentication.md#known-devices).
+
+```mermaid
+erDiagram
+    tenants ||--o{ devices : ""
+    users ||--o{ devices : ""
+
+    devices {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text name
+        text token_hash UK "SHA-256 of the device token"
+        bigint created_at
+        bigint last_seen_at
+        text last_ip
+        text user_agent
+        bigint trusted_until "nullable"
+        text trust_stamp "HMAC; empty when not remembered"
+    }
+```
+
+- `sessions.device_id` is deliberately not a foreign key. Removing a device revokes its
+  sessions rather than deleting them. `CreateSession` stores the session and then checks
+  that the device still belongs to the session's user; if not, it deletes the session
+  and returns `ErrNotFound`. `DeleteDevice` deletes the device and then revokes the
+  sessions on it, so a session created at the same moment is caught by one of the two.
+  The service retries the session (never the authorization code) once, on a new
+  device, if `GetDevice` confirms the device is gone, unless the sign-in skipped MFA
+  on that device; that one answers `mfa_required` instead.
+- `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
+  devices were remembered, and `DeleteDevice` how many sessions it revoked.
+
 **Sign in with Google or GitHub** (new) adds three tables (migration `0010_social` on PostgreSQL
 and SQLite, `0007_social` on MySQL). See [Sign in with Google or GitHub](#59-sign-in-with-google-or-github).
 
@@ -1135,6 +1175,8 @@ erDiagram
 | `idx_user_mfa_id` | `user_mfa (id)`, unique |
 | `idx_external_logins_expires` | `external_logins (expires_at)` |
 | `idx_webauthn_credentials_user`, `idx_webauthn_challenges_expires` | `webauthn_credentials (tenant_id, user_id)`, `webauthn_challenges (expires_at)` |
+| `idx_sessions_device` | `sessions (device_id)` |
+| `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
 
 Primary keys and unique rules have indexes too.
@@ -1259,6 +1301,12 @@ and `ConsumeExternalLogin` is one conditional update. Cleanup deletes expired lo
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
 in progress are in their own collection, `opaque_logins`, indexed on `expires_at`. They
 are plain inserts: they have no parent that a delete must wait for.
+
+**Known devices** are in their own collection, `devices`, indexed on `token_hash` (unique)
+and `(tenant_id, user_id)`; `sessions.device_id` is indexed too. A device is a child of its
+user, and a session on a device is also a child of the device, so creating either uses the
+parent check above. Removing a device closes it, revokes its sessions, then deletes it.
+Deleting a user deletes their devices.
 
 **Only deletes use transactions,** and only after closing the records that other requests
 might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it
@@ -1429,6 +1477,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in: Google's ID token age, clock difference, key cache, refetch interval | 5 min, 1 min, 1 h and 1 min (fixed) |
 | Social sign-in: domains for each Google configuration | 20 |
 | Recovery codes | 10 for each user (fixed) |
+| Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
+| Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
@@ -1447,13 +1497,16 @@ until it expires. The new refresh token does not work, because the session is re
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
 | MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced`, `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`, **`user.mfa.webauthn_clone_suspected`** |
+| Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
-needs the right password first, so it can mean that someone else knows it. Mistakes and
+needs the right password first, so it can mean that someone else knows it.
+`user.mfa.skipped` also needs the right password (or a social sign-in), together with a
+remembered device's token. Mistakes and
 retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
 

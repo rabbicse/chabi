@@ -394,3 +394,31 @@ func TestIdentityProvidersNeedTenantAdmin(t *testing.T) {
 		t.Fatalf("list: %s", views.Raw)
 	}
 }
+
+// The finish takes a device_token and answers with the device, as
+// /auth/login does.
+func TestSocialFinishTakesADeviceToken(t *testing.T) {
+	h := newSocialHarness(t, true, nil)
+	h.allowCallbacks()
+	h.configure("google", true)
+	device := func(r response) (id, token string) {
+		var out struct {
+			Device struct{ ID, Token string } `json:"device"`
+		}
+		json.Unmarshal(r.Body.Data, &out)
+		return out.Device.ID, out.Device.Token
+	}
+
+	st := h.startSignIn("google")
+	id, token := device(h.expect(h.finishSignIn("google", st, h.consent(st, googleGrace)), 200, ""))
+	if id == "" || token == "" {
+		t.Fatal("the first sign-in must return its new device")
+	}
+	h.seen = append(h.seen, token)
+	st = h.startSignIn("google")
+	again := h.expect(h.do("POST", extPath+"/google/finish", h.client,
+		M{"state": st.State, "code": h.consent(st, googleGrace), "device_token": token}), 200, "")
+	if gotID, gotToken := device(again); gotID != id || gotToken != "" {
+		t.Fatalf("got device %q (token %q), want %q without its token: %s", gotID, gotToken, id, again.Raw)
+	}
+}

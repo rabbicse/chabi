@@ -24,6 +24,8 @@ type Tokens struct {
 	SessionID        string `json:"session_id,omitempty"`
 	// IDToken is set by the authorization code flow when the openid scope was requested.
 	IDToken string `json:"id_token,omitempty"`
+	// Device is set by a sign-in: the device its session is on.
+	Device *DeviceGrant `json:"device,omitempty"`
 }
 
 // Principal is an authenticated caller of Chabi's own API.
@@ -234,7 +236,7 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
-	sess, err := s.openSession(ctx, app, u, m)
+	m, sess, device, err := s.openOnDevice(ctx, app, u, m)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -242,6 +244,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
+	tokens.Device = device
 	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, map[string]string{"session_id": sess.ID, "client_id": app.ClientID})
 	return tokens, u, nil
 }
@@ -345,8 +348,17 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 			if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 				return nil, m, err
 			}
+			u.LockedUntil = nil
 		}
-		return nil, m, s.requireMFA(ctx, app, u, mfa, f)
+		device := s.trustedDevice(ctx, app, u, mfa, m)
+		if device == "" {
+			return nil, m, s.requireMFA(ctx, app, u, mfa, f)
+		}
+		// The skip holds only if the session opens on that device, so it
+		// is recorded, with the sign-in, by openOnDevice, which needs the
+		// first factor to know whether to clear the wrong-password count.
+		m.skippedOn, m.loginPending, m.pendingFactor = device, true, f
+		return u, m, nil
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
@@ -422,6 +434,7 @@ func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, fail
 			return err
 		}
 		s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
+		s.forgetDevices(ctx, u.TenantID, u.ID, "locked", m)
 	}
 	return nil
 }
@@ -430,7 +443,7 @@ func (s *Service) openSession(ctx context.Context, app *domain.Application, u *d
 	now := s.now()
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: app.ID,
 		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now,
-		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second)}
+		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second), DeviceID: m.deviceID}
 	return sess, s.store.CreateSession(ctx, sess)
 }
 
@@ -529,6 +542,7 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	if err := s.store.TouchSession(ctx, sess.ID, sess.LastUsedAt, sess.ExpiresAt); err != nil {
 		return nil, err
 	}
+	s.touchSessionDevice(ctx, app, sess, m)
 	tokens, err := s.issueTokens(ctx, app, u, sess)
 	if err != nil {
 		return nil, err
@@ -831,6 +845,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
+	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
 	return nil
 }
 
@@ -868,6 +883,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, nex
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.password.changed", m, u.ID, nil)
+	s.forgetDevices(ctx, u.TenantID, u.ID, "password_changed", m)
 	return nil
 }
 

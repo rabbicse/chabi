@@ -45,8 +45,8 @@ const (
 // The kinds name records in cache keys. The number is the record's version:
 // increase it whenever the record's fields change.
 const (
-	ApplicationKind = "application:3"
-	TenantKind      = "tenant:2"
+	ApplicationKind = "application:4"
+	TenantKind      = "tenant:3"
 )
 
 // Cache is the shared server, as cache.Guard presents it.

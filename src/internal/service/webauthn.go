@@ -471,7 +471,7 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	case err != nil:
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, m, first)
+	return s.secondStepDone(ctx, u, rec, m, first)
 }
 
 // findLoginKey returns the key a response names, if it is one of the user's

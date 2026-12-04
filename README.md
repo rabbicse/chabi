@@ -39,6 +39,12 @@
 
 ---
 
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@32584a7fb69c27e775b9a88e3132b86548408c54/assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-preview.gif" alt="Animated preview: how CHABI works. Your app's own sign-in screen, the password check, MFA, tokens, permissions in the token, and what Chabi stores." width="720"></a>
+  <br>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@32584a7fb69c27e775b9a88e3132b86548408c54/assets/video/chabi-explainer.mp4">▶ Watch the full video with narration</a></b> (92 seconds, MP4, 4 MB): sign-in, MFA, tokens, roles and permissions, and what is stored.</sub>
+</p>
+
 Chabi is a self-hosted identity server for your own applications. It handles accounts,
 sign-in, sessions, tokens, roles and tenants. **Your app keeps its own sign-in screens.**
 Chabi serves no pages, sets no cookies and never redirects a browser.
@@ -159,11 +165,16 @@ users can sign in with Google or GitHub (both new, not independently reviewed).
 - Registration, login, profile, password change
 - Email verification and password reset
 - Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
+- "Remember this device" for two-step sign-in, if the tenant allows it (up to 30 days)
+  and the application tracks devices
 - Brute-force lockout, account disable, admin unlock
 
 **Tokens and sessions**
 - RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
 - Rotating refresh tokens with reuse detection
+- Known devices, for each application that turns them on (off by default): list, rename
+  and remove them (removing signs the device out), with an email on a sign-in from a new
+  device
 - Per-device sessions you can list and revoke
 - Live token introspection
 
@@ -523,7 +534,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 
 | Status | What |
 |---|---|
-| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
+| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), known devices and remembering them for MFA, access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified. Signing in with a passkey alone is not built |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |

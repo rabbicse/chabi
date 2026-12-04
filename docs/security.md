@@ -88,6 +88,8 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
 | Client addresses for shared rate limits, if Redis is on | HMAC-SHA256 in Redis key names | Shared limits are not encrypted or protected from changes. |
+| Device tokens | SHA-256 | 256 random bits, shown once, when the device is first seen. |
+| Remembered-device trust | An HMAC-SHA256 stamp, with a key derived from `CHABI_MFA_KEY` | Binds the trust to the device, the user's password hash and their MFA record. |
 | Access tokens | Not stored | |
 
 With key encryption on, a copy of the key directory (a backup, a volume snapshot) is
@@ -124,9 +126,11 @@ so a memory-hard KDF can be added later without a forced password reset.
 ## Multi-factor authentication
 
 Users can add a [second step](authentication.md#multi-factor-authentication) to sign-in:
-an authenticator app code (TOTP) or a recovery code. The main protections are:
+an authenticator app code (TOTP), a recovery code or a
+[security key](#security-keys-webauthn). The main protections are:
 
-- **It cannot be skipped.** Direct sign-in and the authorization code flow use the same
+- **It cannot be skipped,** except on a [remembered device](#known-devices) when the tenant
+  allows it (below). Direct sign-in and the authorization code flow use the same
   checks. Legacy sign-in has no second step, so it refuses users who have MFA. If the
   database fails, the key is missing, or a secret cannot be decrypted, sign-in fails. It
   never falls back to only the password.
@@ -170,6 +174,106 @@ It also has limits:
   cannot be used twice.
 - **`CHABI_MFA_KEY` cannot be changed** while anyone uses MFA. See
   [the MFA key](deployment.md#the-mfa-key).
+- **A remembered device skips the step,** if the tenant allows it. See
+  [known devices](#known-devices).
+
+## Known devices
+
+An application can turn on [known devices](authentication.md#known-devices) with
+`track_devices`; it is off by default. The setting is the application's, so the person
+signing in cannot turn it off. On a tracking application, every session is on a known
+device, which the app names with a device token. What a device token can do:
+
+- **On its own, nothing.** It opens no session and is not a credential. Without
+  remembering, it only decides which device a session is listed under, and whether a
+  sign-in counts as new (and sends the new-device email).
+- **With the user's password, while the device is remembered, it skips the MFA step.**
+  This is the point of remembering, and its cost: for up to the tenant's
+  `mfa_remember_days`, the password and a copy of that token are enough to sign in. A
+  [social sign-in](#sign-in-with-google-or-github) counts as the first step here too, so a
+  linked provider account and a copy of that token are also enough.
+  Tenants choose this; it is off by default. Every skip is audited as
+  `user.mfa.skipped` with the device's ID.
+
+Protections:
+
+- **Only the hash is stored,** and the token is never shown again, listed, audited or
+  logged.
+- **Another user's, an unknown or a removed token counts as none:** the sign-in makes a
+  new device. The answer does not say which it was.
+- **Trust is checked after the password,** and only for a device of that user, with a
+  `trusted_until` in the future, while the user's MFA is not locked, while the tenant's `mfa_remember_days` is above 0 (read
+  from the main database, so setting it to 0 applies at once, even with Redis), and with
+  a trust stamp that matches. Anything else, a database error included, asks for the
+  code.
+- **The trust stamp** is an HMAC of the device, the user's password hash and their MFA
+  record, with a key derived from `CHABI_MFA_KEY`. Changing the password, or turning MFA
+  off and on again, ends every device's trust even if clearing it failed. Trust is also
+  cleared explicitly on those changes, on an account or MFA lock, on removing the device,
+  on `forget-remembered`, when an administrator turns the user's MFA off, and when an
+  administrator disables the user.
+- **Only applications that track devices use them.** A non-tracking application never
+  reads a device token and never skips the MFA step, whatever trust a device has.
+  `track_devices` is cached with the rest of the application, so in the
+  [rare cases](deployment.md#if-redis-fails) where an instance uses an old copy, it can
+  keep honouring trust after `track_devices` is turned off for up to `CHABI_CACHE_TTL`
+  (30 seconds by default), plus any clock difference. Setting the tenant's
+  `mfa_remember_days` to 0 is read from the main database and stops every skip at once.
+- **A skip counts only on the remembered device.** The session of a sign-in that skipped
+  the MFA step is opened on that device or not at all: if the device is removed at any
+  point after the trust check, the sign-in answers `mfa_required` instead. The skip
+  (`user.mfa.skipped`) and the sign-in time are recorded only once the session is open.
+- **Only a completed MFA step with `remember_device` sets trust,** whether it was done
+  with a code or a security key. A sign-in that skipped the step does not extend it. A
+  lock set by wrong codes or wrong security-key answers ends the trust.
+- **Removing a device signs out every session on it,** and a session being opened on a
+  device at the same moment is refused or removed: each database stores the session and
+  then checks that the device still exists (on MongoDB, with the same parent check as
+  other records). A sign-in refused that way is retried once on a new device, so it
+  neither fails nor lands on the removed one, unless it skipped the MFA step on that
+  device (see above). It is retried only if the device is really gone, and only the
+  session is retried, never the authorization code, so no sign-in stores two sessions.
+  The retry can send a second new-device email if the first new device was the one
+  removed.
+- **A refresh on an application that no longer tracks devices** leaves the session's
+  device as it was. Refresh reads the application through the same cache, so in the
+  [rare cases](deployment.md#if-redis-fails) described for `track_devices` above, an
+  instance with an old copy can still record the refresh on the
+  device for up to `CHABI_CACHE_TTL`.
+
+Limits:
+
+- **The token does not change.** A copy keeps working, for as long as the device exists,
+  as described above. Rotating it on each sign-in would lose the device whenever an app
+  missed a response, or two tabs signed in at once. Remove the device, or call
+  `forget-remembered`, to end a copy's use.
+- **It is not bound to the hardware.** Chabi cannot tell a copied token from the real
+  device, and the device's name comes from the user agent, which the client chooses.
+- **A grant can race a clear.** An MFA step with `remember_device` that finishes while
+  `forget-remembered` or a lock runs may set trust just after it was cleared. Password and
+  MFA changes are covered by the stamp, and a locked MFA step is never skipped while the
+  lock lasts. Users can see `trusted_until` in their device list.
+- **If clearing fails, the change still happens.** The failure is logged. After a lock,
+  that means the trust is back once the lock ends.
+- **Devices do not expire by age.** They last until the user, an administrator or the
+  limit of 50 per user removes them, or the user is deleted. Past the limit, a new device
+  replaces the least recently seen one without an active session, or else the least
+  recently seen one, and signs it out (`user.device.evicted`). Someone who can sign in as
+  the user can therefore push out their remembered devices.
+- **Only tracking applications send the new-device email.** Someone who has the password
+  (and passes the MFA step, if the user has one) can sign in through an application of
+  the same tenant that does not track devices, and the user gets no email. The sign-in
+  is still audited. Turn `track_devices` on for every application of a tenant if the
+  email must cover every sign-in.
+- **Trust is not bound to the application.** Devices are the user's, so a device
+  remembered through one tracking application skips the MFA step in every tracking
+  application of the tenant.
+- **Refreshing records the refresh caller as the device's last IP address and user
+  agent.** For an app that refreshes from its own server (a backend for frontend), that
+  is the server, not the user's browser.
+- **The new-device email is sent after every sign-in step has passed,** so it tells the
+  user about a sign-in that succeeded, not one that was tried. It has the device's name,
+  the IP address and the application's name, and no token.
 
 ## Security keys (WebAuthn)
 
@@ -459,7 +563,8 @@ cross-tenant introspection and refresh.
 Security-relevant events are recorded per tenant with actor, target, IP address, user
 agent and request ID: sign-ins and failures, lockouts, refreshes, reuse detection,
 logouts, password and email changes, social sign-ins, links and failures
-(`user.external.*`), and every administrative change. Read them at
+(`user.external.*`), new, remembered and removed devices, skipped MFA steps, and every
+administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
 
 A failure to write an audit event is logged but does not fail the operation, so the
@@ -498,6 +603,8 @@ These are decisions, with their cost stated.
   attribution. Use tenant administrators for routine work.
 - **MFA has limits,** including phishing and lockouts. See
   [multi-factor authentication](#multi-factor-authentication).
+- **Device tokens do not rotate,** and a remembered device skips MFA with the password
+  alone. See [known devices](#known-devices).
 - **OPAQUE sign-in is experimental and has limits** of its own. See
   [OPAQUE sign-in](#opaque-sign-in-experimental).
 - **Sign in with Google or GitHub is new and has limits** of its own. See

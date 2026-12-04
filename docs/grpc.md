@@ -211,6 +211,9 @@ user with [MFA](authentication.md#multi-factor-authentication), send it again wi
 `mfa_token` and `mfa_code` (or `webauthn_challenge_id` and `webauthn_credential_json`) in
 place of the email and password. To finish a [social sign-in](#sign-in-with-google-or-github),
 send `external_state` (field 19) and `external_code` (field 20) in place of them.
+`device_token` (field 17) and `remember_device` (field 18) work as in `Login` and
+`LoginMFA`: if the application tracks devices, the response's `device` names the device
+the code's session is on ([known devices](authentication.md#known-devices)).
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
@@ -238,6 +241,10 @@ A user's own account. Caller: the user.
 | `UnlinkExternalIdentity` | `POST /api/v1/users/me/external-identities/{id}/remove` |
 | `ListMySessions` | `GET /api/v1/users/me/sessions` |
 | `RevokeMySession` | `DELETE /api/v1/users/me/sessions/{session_id}` |
+| `ListMyDevices` | `GET /api/v1/users/me/devices` |
+| `RenameMyDevice` | `PATCH /api/v1/users/me/devices/{device_id}` |
+| `RemoveMyDevice` | `DELETE /api/v1/users/me/devices/{device_id}` |
+| `ForgetRememberedDevices` | `POST /api/v1/users/me/devices/forget-remembered` |
 
 #### Security keys (WebAuthn)
 
@@ -270,8 +277,9 @@ answers `PERMISSION_DENIED`, reason `social_login_unavailable`.
 - **Sign-in:** `StartExternalLogin(client_id, client_secret, provider, redirect_uri, authorize)`
   returns `authorization_url`, `state` and `expires_in`. Send the browser to the URL, and when
   the provider sends it back to `redirect_uri`, call `FinishExternalLogin(client_id,
-  client_secret, provider, state, code)`. It returns `tokens` and `user`, or fails with
-  `mfa_required`. With `authorize` (an `ExternalAuthorizeParams`), only `client_id` is used,
+  client_secret, provider, state, code, device_token)`. It returns `tokens`, `user` and
+  `device`, as `Login` does, or fails with `mfa_required`; a remembered device skips MFA as
+  after a password. With `authorize` (an `ExternalAuthorizeParams`), only `client_id` is used,
   and the sign-in finishes with `OAuthService.Authorize` sending `external_state` and
   `external_code` with the same request fields, and none of `email`, `password`,
   `mfa_token`, `mfa_code` or the security key fields (`INVALID_ARGUMENT`, reason `invalid_request`).
@@ -346,6 +354,13 @@ The client secret is returned only by `CreateApplication` and
 |---|---|
 | `ListSessions` | `GET …/sessions` |
 | `RevokeSession` | `DELETE …/sessions/{id}` |
+
+### DeviceService
+
+| RPC | REST |
+|---|---|
+| `ListUserDevices` | `GET …/users/{id}/devices` |
+| `RemoveUserDevice` | `DELETE …/users/{id}/devices/{device_id}` |
 
 ### AuditService
 
