@@ -47,6 +47,8 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		MFACode             string `json:"mfa_code"`
 		OPAQUELoginID       string `json:"opaque_login_id"`
 		KE3                 string `json:"ke3"`
+		ExternalState       string `json:"external_state"`
+		ExternalCode        string `json:"external_code"`
 		keyFields
 	}
 	if err := decode(w, r, &req); err != nil {
@@ -71,7 +73,8 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		State: req.State, Scope: req.Scope, Nonce: req.Nonce, Prompt: req.Prompt, MaxAge: req.MaxAge,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
-		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3, WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred},
+		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3, ExternalState: req.ExternalState, ExternalCode: req.ExternalCode,
+		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred},
 		r.Header.Get("Origin"), metaFrom(r))
 	if err != nil {
 		return err

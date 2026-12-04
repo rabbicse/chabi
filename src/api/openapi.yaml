@@ -18,7 +18,8 @@ info:
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
     **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
-    `/api/v1/users/me/mfa/*` and `/api/v1/users/me/opaque/*` are limited per client IP and
+    `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*` and
+    `/api/v1/users/me/external-identities/*` are limited per client IP and
     answer `429 rate_limited` with a `Retry-After` header.
   license:
     name: GPL-3.0
@@ -48,6 +49,17 @@ tags:
       `webauthn_origins` are set. Chabi trusts no attestation: any authenticator whose
       response verifies is accepted. It is not FIDO certified. While off, every route and
       every WebAuthn field answers `404 not_found`.
+  - name: Social sign-in
+    description: |
+      New, not independently reviewed, and off unless `CHABI_SOCIAL_KEY` is set: signing in,
+      signing up and linking with a Google or GitHub account, through the provider's
+      authorization code flow with PKCE (for Google also a nonce and a verified ID token). It
+      is not an OpenID Connect certification claim. A provider account signs in only the user
+      it is linked to; it is never matched to a user by email. The application sends the user
+      to the `authorization_url` itself and brings the provider's `code` and the `state`
+      back to the finish; Chabi serves no page and never redirects. While off, every user
+      route answers `404 not_found` whatever the request, and a tenant administrator's call
+      to configure a provider answers `403 social_login_unavailable`.
   - name: Account recovery
     description: Email verification and password reset.
   - name: Self-service
@@ -820,6 +832,119 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/external/{provider}/start:
+    parameters:
+      - $ref: "#/components/parameters/Provider"
+    post:
+      tags: [Social sign-in]
+      operationId: startExternalSignIn
+      summary: Start signing in with Google or GitHub (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset,
+        whatever the request.** Returns where to send the user (`authorization_url`) and the
+        `state` that `POST /api/v1/auth/external/{provider}/finish` needs, within `expires_in`
+        seconds (ten minutes). The state works once and is bound to this application, this
+        provider and, if `authorize` is sent, that authorization request.
+
+        `redirect_uri` is where the provider sends the browser back to. It must be one of the
+        application's registered `redirect_uris`, character for character; it is checked
+        again at the finish.
+
+        Without `authorize`, the application authenticates as at `POST /api/v1/auth/login`.
+        With `authorize`, the sign-in ends at `POST /api/v1/oauth/authorize` (send
+        `external_state` and `external_code` with the same authorization request). The
+        request is checked now as that endpoint checks it, no client secret is sent, and
+        the call must come from one of the application's `allowed_origins`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [redirect_uri]
+                  properties:
+                    redirect_uri: { type: string, description: Where the provider sends the browser back to. }
+                    authorize:
+                      type: object
+                      description: The authorization request to finish at `POST /api/v1/oauth/authorize`.
+                      required: [redirect_uri, code_challenge, code_challenge_method]
+                      properties:
+                        redirect_uri: { type: string }
+                        response_type: { type: string, enum: [code] }
+                        state: { type: string, maxLength: 512 }
+                        scope: { type: string, maxLength: 512 }
+                        nonce: { type: string, maxLength: 512 }
+                        prompt: { type: string, maxLength: 512 }
+                        max_age: { type: integer, format: int64, minimum: 0 }
+                        code_challenge: { type: string }
+                        code_challenge_method: { type: string, enum: [S256] }
+      responses:
+        "200": { $ref: "#/components/responses/ExternalStart" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+        "409": { $ref: "#/components/responses/SocialConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/external/{provider}/finish:
+    parameters:
+      - $ref: "#/components/parameters/Provider"
+    post:
+      tags: [Social sign-in]
+      operationId: finishExternalSignIn
+      summary: Finish signing in with Google or GitHub (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
+        Send the `state` from the start and the `code` the provider sent back. The state is
+        used up whatever happens next, so a failed sign-in starts again. The answer is that
+        of `POST /api/v1/auth/login`, including `401 mfa_required` for a user with MFA, who
+        finishes at `POST /api/v1/auth/login/mfa`.
+
+        An unknown, expired, used or foreign state answers `400 invalid_external_state`.
+        Every failure on the provider's side (the code refused, an ID token that does not
+        verify, an email the provider has not verified, a domain the tenant does not allow,
+        the provider unreachable) is the one code `401 external_sign_in_failed`. A provider
+        account that is not linked signs up a new user only if the tenant allows it, and
+        otherwise answers `403 external_account_not_linked`; it never signs in a user who
+        has the same email.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [state, code]
+                  properties:
+                    state: { type: string }
+                    code: { type: string, description: The provider's authorization code. }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/Tokens"
+                      - type: object
+                        properties:
+                          user: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+        "409": { $ref: "#/components/responses/SocialConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/authorize:
     post:
       tags: [OAuth 2.0]
@@ -859,6 +984,14 @@ paths:
         or either with `mfa_code`, `email`, `password` or the OPAQUE fields, answers
         `400 invalid_request`. The request and the origin are checked before the challenge
         is used. While WebAuthn is off, a request with either field answers `404 not_found`.
+
+        **Social sign-in (new, not independently reviewed):** after
+        `POST /api/v1/auth/external/{provider}/start` with an `authorize` object, send the same
+        authorization request with `external_state` and `external_code` in place of every
+        other credential field. Sending only one of them, or either with another credential
+        field, answers `400 invalid_request`. The answer is that of a password sign-in,
+        including `401 mfa_required`. While social sign-in is off, a request with either field
+        answers `404 not_found`.
       security: []
       requestBody:
         required: true
@@ -868,8 +1001,8 @@ paths:
               type: object
               description: |
                 Send either `email` and `password`, `opaque_login_id` and `ke3`,
-                `mfa_token` and `mfa_code`, or `mfa_token`, `webauthn_challenge_id` and
-                `webauthn_credential`.
+                `mfa_token` and `mfa_code`, `mfa_token`, `webauthn_challenge_id` and
+                `webauthn_credential`, or `external_state` and `external_code`.
               required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
@@ -905,6 +1038,8 @@ paths:
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                 webauthn_challenge_id: { type: string, description: New; see above. }
                 webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+                external_state: { type: string, description: New; see above. }
+                external_code: { type: string, description: New; see above. }
       responses:
         "200":
           description: Authorization code
@@ -931,8 +1066,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: |
-            OPAQUE fields while OPAQUE is off, or WebAuthn fields while WebAuthn is off
-            (`not_found`).
+            OPAQUE fields while OPAQUE is off, WebAuthn fields while WebAuthn is off, or
+            external fields while social sign-in is off (`not_found`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1443,6 +1578,132 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/external-identities:
+    get:
+      tags: [Social sign-in]
+      operationId: listExternalIdentities
+      summary: The Google and GitHub accounts linked to you (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
+        At most one account per provider. The provider's own identifier is not shown.
+      security: [{ userToken: [] }]
+      responses:
+        "200":
+          description: The linked accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/ExternalIdentity" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+  /api/v1/users/me/external-identities/{provider}/start:
+    parameters:
+      - $ref: "#/components/parameters/Provider"
+    post:
+      tags: [Social sign-in]
+      operationId: startExternalLink
+      summary: Start linking a Google or GitHub account (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
+        Needs the password (or, for a user without one, a recent sign-in), as a password
+        change does. The answer is that of `POST /api/v1/auth/external/{provider}/start`;
+        finish at `POST /api/v1/users/me/external-identities/{provider}/finish` by the same
+        user, at the same application. A provider the user has already linked answers
+        `409 conflict`. `redirect_uri` must be registered on the application that issued
+        the access token (`400 invalid_redirect_uri`).
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [redirect_uri]
+              properties:
+                redirect_uri: { type: string, description: Where the provider sends the browser back to. }
+                password: { type: string, format: password, description: Not needed by a user without a password. }
+      responses:
+        "200": { $ref: "#/components/responses/ExternalStart" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+        "409": { $ref: "#/components/responses/SocialConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/external-identities/{provider}/finish:
+    parameters:
+      - $ref: "#/components/parameters/Provider"
+    post:
+      tags: [Social sign-in]
+      operationId: finishExternalLink
+      summary: Finish linking a Google or GitHub account (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
+        Send the `state` from the start and the `code` the provider sent back. A provider
+        account that another user has linked answers `409 external_identity_in_use`. The
+        user is emailed. Linking opens no session and is not a sign-in.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state, code]
+              properties:
+                state: { type: string }
+                code: { type: string }
+      responses:
+        "201":
+          description: Linked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ExternalIdentity" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+        "409": { $ref: "#/components/responses/SocialConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/external-identities/{id}/remove:
+    post:
+      tags: [Social sign-in]
+      operationId: removeExternalIdentity
+      summary: Unlink a Google or GitHub account (new)
+      description: |
+        **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset,
+        or if the user has no such link.** Needs the password (or, for a user without one, a
+        recent sign-in). The only way to sign in cannot be removed
+        (`409 last_sign_in_method`). The user is emailed.
+      security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, format: password, description: Not needed by a user without a password. }
+      responses:
+        "204": { description: The link was removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/SocialOff" }
+        "409": { $ref: "#/components/responses/SocialConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/sessions:
@@ -2157,6 +2418,87 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/identity-providers:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Social sign-in]
+      operationId: listIdentityProviders
+      summary: The tenant's Google and GitHub configuration (new)
+      description: |
+        **New, not independently reviewed; `403 social_login_unavailable` while
+        `CHABI_SOCIAL_KEY` is unset.** The client secret is never returned:
+        `client_secret_set` says whether one is stored.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: The configured providers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/IdentityProvider" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/identity-providers/{provider}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/Provider"
+    put:
+      tags: [Social sign-in]
+      operationId: setIdentityProvider
+      summary: Configure Google or GitHub for the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 social_login_unavailable` while
+        `CHABI_SOCIAL_KEY` is unset.** Creates or changes the configuration; fields left out
+        keep what is stored. Creating needs `client_id` and `client_secret`. The secret is
+        stored sealed and never returned. A provider is used only while `enabled`; new users
+        sign up with it only if `allow_sign_up`, which is off by default.
+        `allowed_domains` (Google only; empty means any) limits sign-in to Google Workspace
+        domains: the ID token's `hd` must be one of them.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_id: { type: string, maxLength: 255 }
+                client_secret: { type: string, maxLength: 512, format: password, description: Write-only. }
+                enabled: { type: boolean }
+                allow_sign_up: { type: boolean, default: false }
+                allowed_domains: { type: array, items: { type: string }, maxItems: 20 }
+      responses:
+        "200":
+          description: The configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/IdentityProvider" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Social sign-in]
+      operationId: deleteIdentityProvider
+      summary: Remove Google or GitHub from the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 social_login_unavailable` while
+        `CHABI_SOCIAL_KEY` is unset.** Accounts already linked stay, but cannot sign in until
+        the provider is configured again.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: The configuration was removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
 components:
   securitySchemes:
@@ -2184,6 +2526,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema: { type: string, enum: [google, github] }
     Limit:
       name: limit
       in: query
@@ -2208,7 +2555,8 @@ components:
         Malformed or invalid request. Codes: `invalid_json`, `validation_failed` (with
         per-field `details`), `unsupported_media_type`, `invalid_input`,
         `invalid_verification_token`, `not_confidential`, `invalid_request`,
-        `invalid_webauthn_registration`. Bodies over 1 MiB answer 413
+        `invalid_webauthn_registration`, `invalid_external_state`, `invalid_redirect_uri`.
+        Bodies over 1 MiB answer 413
         `payload_too_large`.
       content:
         application/json:
@@ -2224,7 +2572,7 @@ components:
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
         `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`,
-        `recent_sign_in_required`.
+        `recent_sign_in_required`, `external_sign_in_failed`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -2236,7 +2584,8 @@ components:
     Forbidden:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
-        `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`.
+        `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
+        `social_login_unavailable`, `external_account_not_linked`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -2295,6 +2644,38 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    SocialOff:
+      description: |
+        Social sign-in is off (`CHABI_SOCIAL_KEY` is unset), whatever the request, or the
+        resource does not exist (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    SocialConflict:
+      description: |
+        The request does not fit the state of the provider or the user. Codes:
+        `provider_not_configured` (the tenant has not configured this provider, or has turned
+        it off), `external_identity_in_use` (the provider account is linked to another user),
+        `last_sign_in_method` (it is the user's only way to sign in) and `conflict` (the
+        user has already linked this provider).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ExternalStart:
+      description: Where to send the user
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                type: object
+                required: [authorization_url, state, expires_in]
+                properties:
+                  authorization_url: { type: string, description: The provider's authorization endpoint with the request's parameters. }
+                  state: { type: string, description: Needed at the finish. Works once. }
+                  expires_in: { type: integer, example: 600, description: Seconds left to finish. }
+              meta: { $ref: "#/components/schemas/Meta" }
     OPAQUERegistration:
       description: The server's answer to the registration request
       content:
@@ -2358,6 +2739,27 @@ components:
               data: { type: array, items: { $ref: "#/components/schemas/Session" } }
               meta: { $ref: "#/components/schemas/Meta" }
   schemas:
+    ExternalIdentity:
+      type: object
+      required: [id, provider, email, created_at]
+      properties:
+        id: { type: string }
+        provider: { type: string, enum: [google, github] }
+        email: { type: string, description: The provider's verified email when the account was linked. }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: Absent until the account signs in. }
+    IdentityProvider:
+      type: object
+      required: [provider, client_id, client_secret_set, enabled, allow_sign_up, allowed_domains, created_at, updated_at]
+      properties:
+        provider: { type: string, enum: [google, github] }
+        client_id: { type: string }
+        client_secret_set: { type: boolean, description: The secret itself is never returned. }
+        enabled: { type: boolean }
+        allow_sign_up: { type: boolean }
+        allowed_domains: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Meta:
       type: object
       required: [request_id]

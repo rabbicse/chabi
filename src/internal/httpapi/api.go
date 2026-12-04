@@ -124,6 +124,9 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/opaque/register/finish", a.opaqueSignUpFinish)
 	a.handle("POST /api/v1/auth/opaque/reset/start", a.opaqueResetStart)
 	a.handle("POST /api/v1/auth/opaque/reset/finish", a.opaqueResetFinish)
+	// Social sign-in (Google, GitHub): not_found while CHABI_SOCIAL_KEY is unset.
+	a.handle("POST /api/v1/auth/external/{provider}/start", a.startExternal)
+	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
 	a.handle("POST /api/v1/oauth/token", a.oauthToken)
 	a.handle("GET /api/v1/oauth/userinfo", a.userinfo)
@@ -149,6 +152,10 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/users/me/mfa/webauthn/confirm", a.confirmKey)
 	a.handle("GET /api/v1/users/me/mfa/webauthn", a.listKeys)
 	a.handle("POST /api/v1/users/me/mfa/webauthn/{id}/remove", a.removeKey)
+	a.handle("GET /api/v1/users/me/external-identities", a.listExternalIdentities)
+	a.handle("POST /api/v1/users/me/external-identities/{provider}/start", a.startExternalLink)
+	a.handle("POST /api/v1/users/me/external-identities/{provider}/finish", a.finishExternalLink)
+	a.handle("POST /api/v1/users/me/external-identities/{id}/remove", a.removeExternalIdentity)
 	a.handle("GET /api/v1/users/me/sessions", a.mySessions)
 	a.handle("DELETE /api/v1/users/me/sessions/{session_id}", a.revokeMySession)
 
@@ -191,6 +198,10 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)
 	a.handle("GET "+t+"/audit-events", a.listAuditEvents)
+
+	a.handle("PUT "+t+"/identity-providers/{provider}", a.setIdentityProvider)
+	a.handle("GET "+t+"/identity-providers", a.listIdentityProviders)
+	a.handle("DELETE "+t+"/identity-providers/{provider}", a.deleteIdentityProvider)
 }
 
 // ---- operations ----
