@@ -47,11 +47,11 @@ func (a *api) ListUsers(ctx context.Context, req *chabipb.ListUsersRequest) (*ch
 		return nil, err
 	}
 	filter := store.UserFilter{Email: req.GetEmail(), Status: req.GetStatus()}
-	list, total, err := a.svc.ListUsers(ctx, req.GetTenantId(), filter, pg)
+	list, info, err := a.svc.ListUsers(ctx, req.GetTenantId(), filter, pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListUsersResponse{Users: each(list, userMsg), Total: int64(total)}, nil
+	return &chabipb.ListUsersResponse{Users: each(list, userMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabipb.GetUserResponse, error) {

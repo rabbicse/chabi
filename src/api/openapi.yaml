@@ -1783,6 +1783,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200": { $ref: "#/components/responses/SessionList" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1813,6 +1814,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200": { $ref: "#/components/responses/DeviceList" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1925,6 +1927,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Tenants, newest first
@@ -2056,6 +2059,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Applications, newest first
@@ -2187,6 +2191,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
         - name: email
           in: query
           description: Case-insensitive substring match on the email address.
@@ -2309,6 +2314,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200": { $ref: "#/components/responses/DeviceList" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2430,6 +2436,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Permissions, newest first
@@ -2497,6 +2504,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Roles, newest first
@@ -2602,6 +2610,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
         - name: user_id
           in: query
           schema: { type: string }
@@ -2639,6 +2648,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
         - name: type
           in: query
           description: Exact event type, for example `user.login.failed` or `token.reuse_detected`.
@@ -2808,6 +2818,15 @@ components:
       name: offset
       in: query
       schema: { type: integer, minimum: 0, default: 0 }
+    Cursor:
+      name: cursor
+      in: query
+      description: |
+        The `next_cursor` of the previous page of this same list (same path, same filters):
+        the page starts right after the last item of that page, so items added or removed in
+        between are neither repeated nor skipped. Cannot be combined with `offset`; an
+        empty value or a cursor from another list answers `400 validation_failed`.
+      schema: { type: string, minLength: 1, maxLength: 512 }
     IfMatch:
       name: If-Match
       in: header
@@ -3146,6 +3165,9 @@ components:
             limit: { type: integer }
             offset: { type: integer }
             total: { type: integer, description: Total matching rows before paging. }
+            next_cursor:
+              type: string
+              description: Send as `cursor` to get the next page. Absent on the last page.
     Error:
       type: object
       required: [error, meta]

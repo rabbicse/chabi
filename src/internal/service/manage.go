@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,8 +83,9 @@ func (s *Service) GetTenant(ctx context.Context, id string) (*domain.Tenant, err
 	return s.store.GetTenant(ctx, id)
 }
 
-func (s *Service) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant, int, error) {
-	return s.store.ListTenants(ctx, p)
+func (s *Service) ListTenants(ctx context.Context, req PageRequest) ([]*domain.Tenant, PageInfo, error) {
+	return listPage(req, listScope("tenants"), func(t *domain.Tenant) store.Cursor { return store.Cursor{CreatedAt: t.CreatedAt, ID: t.ID} },
+		func(p store.Page) ([]*domain.Tenant, int, error) { return s.store.ListTenants(ctx, p) })
 }
 
 func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m Meta) (*domain.Tenant, error) {
@@ -260,8 +262,11 @@ func (s *Service) GetApplication(ctx context.Context, tenantID, id string) (*dom
 	return s.store.GetApplication(ctx, tenantID, id)
 }
 
-func (s *Service) ListApplications(ctx context.Context, tenantID string, p store.Page) ([]*domain.Application, int, error) {
-	return s.store.ListApplications(ctx, tenantID, p)
+func (s *Service) ListApplications(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Application, PageInfo, error) {
+	return listPage(req, listScope("applications", tenantID), func(a *domain.Application) store.Cursor { return store.Cursor{CreatedAt: a.CreatedAt, ID: a.ID} },
+		func(p store.Page) ([]*domain.Application, int, error) {
+			return s.store.ListApplications(ctx, tenantID, p)
+		})
 }
 
 func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in ApplicationInput, m Meta) (*domain.Application, error) {
@@ -387,8 +392,9 @@ func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*domain.Use
 	return s.store.GetUser(ctx, tenantID, id)
 }
 
-func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, p store.Page) ([]*domain.User, int, error) {
-	return s.store.ListUsers(ctx, tenantID, f, p)
+func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*domain.User, PageInfo, error) {
+	return listPage(req, listScope("users", tenantID, f.Email, f.Status), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
+		func(p store.Page) ([]*domain.User, int, error) { return s.store.ListUsers(ctx, tenantID, f, p) })
 }
 
 // UpdateUser edits profile fields. Disabling a user revokes all their sessions
@@ -530,8 +536,11 @@ func (s *Service) createPermission(ctx context.Context, tenantID, name, descript
 	return p, nil
 }
 
-func (s *Service) ListPermissions(ctx context.Context, tenantID string, p store.Page) ([]*domain.Permission, int, error) {
-	return s.store.ListPermissions(ctx, tenantID, p)
+func (s *Service) ListPermissions(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Permission, PageInfo, error) {
+	return listPage(req, listScope("permissions", tenantID), func(x *domain.Permission) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} },
+		func(p store.Page) ([]*domain.Permission, int, error) {
+			return s.store.ListPermissions(ctx, tenantID, p)
+		})
 }
 
 func (s *Service) DeletePermission(ctx context.Context, tenantID, id string, m Meta) error {
@@ -642,8 +651,9 @@ func (s *Service) GetRole(ctx context.Context, tenantID, id string) (*domain.Rol
 	return s.store.GetRole(ctx, tenantID, id)
 }
 
-func (s *Service) ListRoles(ctx context.Context, tenantID string, p store.Page) ([]*domain.Role, int, error) {
-	return s.store.ListRoles(ctx, tenantID, p)
+func (s *Service) ListRoles(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Role, PageInfo, error) {
+	return listPage(req, listScope("roles", tenantID), func(r *domain.Role) store.Cursor { return store.Cursor{CreatedAt: r.CreatedAt, ID: r.ID} },
+		func(p store.Page) ([]*domain.Role, int, error) { return s.store.ListRoles(ctx, tenantID, p) })
 }
 
 func (s *Service) UpdateRole(ctx context.Context, tenantID, id string, name, description *string, m Meta) (*domain.Role, error) {
@@ -745,8 +755,11 @@ func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([
 
 // ---- sessions & audit ----
 
-func (s *Service) ListSessions(ctx context.Context, tenantID, userID string, activeOnly bool, p store.Page) ([]*domain.Session, int, error) {
-	return s.store.ListSessions(ctx, tenantID, store.SessionFilter{UserID: userID, ActiveOnly: activeOnly, Now: s.now()}, p)
+func (s *Service) ListSessions(ctx context.Context, tenantID, userID string, activeOnly bool, req PageRequest) ([]*domain.Session, PageInfo, error) {
+	f := store.SessionFilter{UserID: userID, ActiveOnly: activeOnly, Now: s.now()}
+	return listPage(req, listScope("sessions", tenantID, userID, strconv.FormatBool(activeOnly)),
+		func(x *domain.Session) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} },
+		func(p store.Page) ([]*domain.Session, int, error) { return s.store.ListSessions(ctx, tenantID, f, p) })
 }
 
 // RevokeSession revokes a session of the tenant. A non-empty userID further
@@ -762,8 +775,11 @@ func (s *Service) RevokeSession(ctx context.Context, tenantID, userID, sessionID
 	return s.revokeSession(ctx, sess, m, "session.revoked")
 }
 
-func (s *Service) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
-	return s.store.ListAuditEvents(ctx, tenantID, f, p)
+func (s *Service) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, req PageRequest) ([]*domain.AuditEvent, PageInfo, error) {
+	return listPage(req, listScope("audit", tenantID, f.Type, f.ActorID), func(e *domain.AuditEvent) store.Cursor { return store.Cursor{CreatedAt: e.CreatedAt, ID: e.ID} },
+		func(p store.Page) ([]*domain.AuditEvent, int, error) {
+			return s.store.ListAuditEvents(ctx, tenantID, f, p)
+		})
 }
 
 // PurgeExpired deletes expired tokens and sessions.

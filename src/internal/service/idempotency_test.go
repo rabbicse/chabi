@@ -141,7 +141,7 @@ func TestIdempotencyKeyReusedWithOtherInput(t *testing.T) {
 	wantCode(t, err, domain.KindUnprocessable, "idempotency_key_reused")
 	_, err = w.Svc.CreatePermission(ctx, w.tenant.ID, "docs:read", "other description", keyed("k"))
 	wantCode(t, err, domain.KindUnprocessable, "idempotency_key_reused")
-	all, _, err := w.Svc.ListPermissions(ctx, w.tenant.ID, store.Page{})
+	all, _, err := w.Svc.ListPermissions(ctx, w.tenant.ID, service.PageRequest{})
 	must(t, err)
 	for _, p := range all {
 		if p.Name == "docs:write" {

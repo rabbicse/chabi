@@ -42,11 +42,11 @@ func (r *resolver) Tenants(ctx context.Context, args pageArgs) (*connection[tena
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListTenants(ctx, pg)
+	items, info, err := r.svc.ListTenants(ctx, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newTenant, total, pg), nil
+	return newConnection(items, newTenant, info, pg), nil
 }
 
 func (r *resolver) Tenant(ctx context.Context, args struct{ ID graphql.ID }) (*tenant, error) {
@@ -147,11 +147,11 @@ func (r *resolver) Applications(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListApplications(ctx, tenantID, pg)
+	items, info, err := r.svc.ListApplications(ctx, tenantID, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newApplication, total, pg), nil
+	return newConnection(items, newApplication, info, pg), nil
 }
 
 func (r *resolver) Application(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*application, error) {
@@ -242,11 +242,11 @@ func (r *resolver) Users(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListUsers(ctx, tenantID, store.UserFilter{Email: deref(args.Email), Status: deref(args.Status)}, pg)
+	items, info, err := r.svc.ListUsers(ctx, tenantID, store.UserFilter{Email: deref(args.Email), Status: deref(args.Status)}, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newUser, total, pg), nil
+	return newConnection(items, newUser, info, pg), nil
 }
 
 func (r *resolver) User(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*user, error) {
@@ -373,11 +373,11 @@ func (r *resolver) Permissions(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListPermissions(ctx, tenantID, pg)
+	items, info, err := r.svc.ListPermissions(ctx, tenantID, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newPermission, total, pg), nil
+	return newConnection(items, newPermission, info, pg), nil
 }
 
 func (r *resolver) DeletePermission(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {
@@ -421,11 +421,11 @@ func (r *resolver) Roles(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListRoles(ctx, tenantID, pg)
+	items, info, err := r.svc.ListRoles(ctx, tenantID, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newRole, total, pg), nil
+	return newConnection(items, newRole, info, pg), nil
 }
 
 func (r *resolver) Role(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*role, error) {
@@ -502,11 +502,11 @@ func (r *resolver) Sessions(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListSessions(ctx, tenantID, string(deref(args.UserID)), deref(args.Active), pg)
+	items, info, err := r.svc.ListSessions(ctx, tenantID, string(deref(args.UserID)), deref(args.Active), pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newSession, total, pg), nil
+	return newConnection(items, newSession, info, pg), nil
 }
 
 func (r *resolver) RevokeSession(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {
@@ -530,9 +530,9 @@ func (r *resolver) AuditEvents(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListAuditEvents(ctx, tenantID, store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID)}, pg)
+	items, info, err := r.svc.ListAuditEvents(ctx, tenantID, store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID)}, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newAuditEvent, total, pg), nil
+	return newConnection(items, newAuditEvent, info, pg), nil
 }

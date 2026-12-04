@@ -36,11 +36,11 @@ func (a *API) myDevices(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListDevices(r.Context(), p.TenantID, p.UserID, pg)
+	list, info, err := a.svc.ListDevices(r.Context(), p.TenantID, p.UserID, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -94,11 +94,11 @@ func (a *API) listUserDevices(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListDevices(r.Context(), tenantID, r.PathValue("id"), pg)
+	list, info, err := a.svc.ListDevices(r.Context(), tenantID, r.PathValue("id"), pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 

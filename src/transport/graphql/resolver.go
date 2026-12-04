@@ -8,7 +8,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
-	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // resolver is the root resolver: one method per field of Query and Mutation.
@@ -77,10 +76,11 @@ func (r *resolver) tenantAdmin(ctx context.Context, tenantID graphql.ID) (string
 
 type pageArgs struct {
 	Limit, Offset *int32
+	Cursor        *string
 }
 
-func (a pageArgs) page() (store.Page, error) {
-	p := store.Page{Limit: 20}
+func (a pageArgs) page() (service.PageRequest, error) {
+	p := service.PageRequest{Limit: 20}
 	if a.Limit != nil {
 		if *a.Limit < 1 || *a.Limit > 100 {
 			return p, domain.Invalid("limit", "must be an integer between 1 and 100")
@@ -92,6 +92,11 @@ func (a pageArgs) page() (store.Page, error) {
 			return p, domain.Invalid("offset", "must be a non-negative integer")
 		}
 		p.Offset = int(*a.Offset)
+	}
+	if a.Cursor != nil {
+		if p.Cursor = *a.Cursor; p.Cursor == "" {
+			return p, domain.Invalid("cursor", "must not be empty")
+		}
 	}
 	return p, nil
 }

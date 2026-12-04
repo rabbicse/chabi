@@ -85,12 +85,18 @@ message ListUsersRequest {
   string email = 4;
   // Filter: "active" or "disabled". Empty means no filter.
   string status = 5;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 6;
 }
 
 message ListUsersResponse {
   repeated User users = 1;
   // Number of matching users in total, across all pages.
   int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
 }
 
 message GetUserRequest {

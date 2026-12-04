@@ -10,15 +10,16 @@ import (
 	"strings"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
-	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 const maxBodyBytes = 1 << 20
 
 type pagination struct {
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-	Total  int `json:"total"`
+	Limit      int    `json:"limit"`
+	Offset     int    `json:"offset"`
+	Total      int    `json:"total"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type meta struct {
@@ -50,9 +51,9 @@ func respond(w http.ResponseWriter, r *http.Request, status int, data any) {
 	writeJSON(w, status, envelope{Data: data, Meta: meta{RequestID: requestID(r)}})
 }
 
-func respondPage(w http.ResponseWriter, r *http.Request, data any, p store.Page, total int) {
+func respondPage(w http.ResponseWriter, r *http.Request, data any, p service.PageRequest, info service.PageInfo) {
 	writeJSON(w, http.StatusOK, envelope{Data: data, Meta: meta{RequestID: requestID(r),
-		Pagination: &pagination{Limit: p.Limit, Offset: p.Offset, Total: total}}})
+		Pagination: &pagination{Limit: p.Limit, Offset: p.Offset, Total: info.Total, NextCursor: info.NextCursor}}})
 }
 
 func statusFor(kind domain.Kind) int {
@@ -137,8 +138,8 @@ func jsonErr(err error) string {
 	return "malformed JSON"
 }
 
-func pageFrom(r *http.Request) (store.Page, error) {
-	p := store.Page{Limit: 20}
+func pageFrom(r *http.Request) (service.PageRequest, error) {
+	p := service.PageRequest{Limit: 20}
 	q := r.URL.Query()
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -153,6 +154,11 @@ func pageFrom(r *http.Request) (store.Page, error) {
 			return p, domain.Invalid("offset", "must be a non-negative integer")
 		}
 		p.Offset = n
+	}
+	if q.Has("cursor") {
+		if p.Cursor = q.Get("cursor"); p.Cursor == "" {
+			return p, domain.Invalid("cursor", "must not be empty")
+		}
 	}
 	return p, nil
 }

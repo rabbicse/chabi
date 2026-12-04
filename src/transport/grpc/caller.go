@@ -5,9 +5,10 @@ import (
 	"net/http"
 	"strings"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
-	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // This file reads the caller's credentials from the request metadata and
@@ -71,11 +72,12 @@ func (a *api) client(ctx context.Context, req clientCredentials, requireConfiden
 type paged interface {
 	GetLimit() int32
 	GetOffset() int32
+	GetCursor() string
 }
 
 // pageOf reads the page of a list request. A limit of 0 selects the default.
-func pageOf(req paged) (store.Page, error) {
-	p := store.Page{Limit: 20, Offset: int(req.GetOffset())}
+func pageOf(req paged) (service.PageRequest, error) {
+	p := service.PageRequest{Limit: 20, Offset: int(req.GetOffset()), Cursor: req.GetCursor()}
 	if l := req.GetLimit(); l != 0 {
 		if l < 1 || l > 100 {
 			return p, domain.Invalid("limit", "must be an integer between 1 and 100")
@@ -84,6 +86,13 @@ func pageOf(req paged) (store.Page, error) {
 	}
 	if p.Offset < 0 {
 		return p, domain.Invalid("offset", "must be a non-negative integer")
+	}
+	// A cursor field that is present but empty is refused, never read as absent.
+	if c, ok := req.(interface{ ProtoReflect() protoreflect.Message }); ok {
+		m := c.ProtoReflect()
+		if f := m.Descriptor().Fields().ByName("cursor"); f != nil && m.Has(f) && p.Cursor == "" {
+			return p, domain.Invalid("cursor", "must not be empty")
+		}
 	}
 	return p, nil
 }
