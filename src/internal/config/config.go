@@ -67,6 +67,9 @@ type Config struct {
 	// LegacyTutorialClientID enables the tutorial-compatibility API when set.
 	LegacyTutorialAPI      bool
 	LegacyTutorialClientID string
+	// LegacyTutorialSunset is the date the compatibility API is planned to go
+	// away, sent in its Sunset header. Zero sends none.
+	LegacyTutorialSunset time.Time
 
 	RateLimitPerMinute int
 	RateLimitBurst     int
@@ -156,6 +159,7 @@ func load(get func(string) string) (*Config, error) {
 
 		LegacyTutorialAPI:      l.bool("CHABI_LEGACY_TUTORIAL_API", false),
 		LegacyTutorialClientID: l.str("CHABI_LEGACY_TUTORIAL_CLIENT_ID", ""),
+		LegacyTutorialSunset:   l.date("CHABI_LEGACY_TUTORIAL_SUNSET"),
 
 		RateLimitPerMinute: l.int("CHABI_RATE_LIMIT_PER_MINUTE", 60),
 		RateLimitBurst:     l.int("CHABI_RATE_LIMIT_BURST", 20),
@@ -409,6 +413,23 @@ func (l *loader) dur(key string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// date reads a calendar date (2027-06-30, midnight UTC) or an RFC 3339 time.
+func (l *loader) date(key string) time.Time {
+	v, name := l.lookup(key)
+	if v == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.DateOnly, v); err == nil {
+		return t
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		l.errs = append(l.errs, fmt.Errorf("%s must be a date such as 2027-06-30", name))
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
 func (l *loader) list(key string) []string {

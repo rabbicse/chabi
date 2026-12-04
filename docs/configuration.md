@@ -135,6 +135,7 @@ application through the API.
 |---|---|---|
 | `CHABI_LEGACY_TUTORIAL_API` | `false` | Serve the original auth-tutorial endpoints. Migration only; see [legacy-tutorial-api.md](legacy-tutorial-api.md). |
 | `CHABI_LEGACY_TUTORIAL_CLIENT_ID` | | Required with the above: the confidential application legacy users belong to. |
+| `CHABI_LEGACY_TUTORIAL_SUNSET` | | A date (`2027-06-30`, midnight UTC) or RFC 3339 time when you plan to turn the mode off. Sent as the `Sunset` header on its responses; none is sent while unset. |
 
 ## Transports
 

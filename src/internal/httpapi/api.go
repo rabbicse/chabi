@@ -31,6 +31,9 @@ type Config struct {
 	// LegacyClientID, when set, enables the tutorial-compatibility API. It
 	// names the application whose tenant legacy registrations and logins use.
 	LegacyClientID string
+	// LegacySunset, when not zero, is sent as the compatibility API's Sunset
+	// date (RFC 8594).
+	LegacySunset time.Time
 }
 
 type API struct {

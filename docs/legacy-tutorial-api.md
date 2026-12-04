@@ -30,6 +30,20 @@ two things:
 Legacy registrations and logins use that application's tenant. Chabi logs a warning
 at startup while the mode is on.
 
+Every response from these endpoints, errors and rate limits included, marks the mode as
+deprecated, so client logs and HTTP tooling can show it:
+
+```http
+Deprecation: @1796342400
+Link: <https://github.com/rabbicse/chabi/blob/master/docs/legacy-tutorial-api.md#migrating-to-chabis-api>; rel="deprecation"; type="text/html"
+Sunset: Wed, 30 Jun 2027 00:00:00 GMT
+```
+
+`Deprecation` (RFC 9745) is the date the mode was marked deprecated, 2026-12-04. `Sunset`
+(RFC 8594) is sent only when you set `CHABI_LEGACY_TUTORIAL_SUNSET=2027-06-30`; pick the
+date you plan to turn the mode off. Chabi does not stop serving the endpoints on that date
+by itself.
+
 The tutorial hard-coded a client `client-123` / `secret`. Chabi generates client
 credentials, so update the client configuration to the generated `client_id` and
 `client_secret`.
