@@ -334,6 +334,10 @@ breaking changes; they are marked **Breaking**.
   `If-Match` (additive; GraphQL and gRPC list items already had it).
 - **`PATCH /api/v1/users/me` also returns `roles` and `permissions`**, like `GET` (additive).
 - **Setting a role's permissions changes the role's `updated_at`** (and so its tag).
+- **An application with no WebAuthn origins shows `"webauthn_origins": []`** on SQLite,
+  PostgreSQL, MySQL and MongoDB, where it could show `null` before. Its tag changes once
+  after the upgrade, so an `If-Match` with a tag read before the upgrade answers `412`;
+  read the application again for the new tag.
 - **Breaking: access tokens are signed with RS512 by default.** They were always RS256.
   `CHABI_ACCESS_TOKEN_ALG` chooses RS256, RS384 or RS512. Services that accept only
   RS256, including Go services on the 0.2.0 `guard` or `jwt` package, refuse the new
