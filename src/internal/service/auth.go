@@ -324,15 +324,15 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 // towards a lock. It does not reset the count when the password is right.
 // rehash means the stored hash should be updated to the current settings.
 //
-// No password matches the hash of a user whose password is an OPAQUE record
-// (domain.OPAQUEHashPrefix); the dummy hash is checked instead, so the answer
+// No password matches a user who has none (hasNoPassword: an OPAQUE record
+// or no password at all, as after a social sign-up); the dummy hash is checked instead, so the answer
 // takes as long as for any other wrong password.
 func (s *Service) checkPassword(ctx context.Context, u *domain.User, password, clientID string, m Meta) (rehash bool, err error) {
 	if err := s.checkLock(ctx, u, clientID, m); err != nil {
 		return false, err
 	}
 	ok := false
-	if strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix) {
+	if hasNoPassword(u) {
 		s.hasher.Verify(password, s.dummyHash)
 	} else {
 		ok, rehash = s.hasher.Verify(password, u.PasswordHash)
@@ -844,4 +844,11 @@ func containsString(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// hasNoPassword reports a user with no password to check: one whose password
+// is an OPAQUE record (domain.OPAQUEHashPrefix) or who never set one, as after
+// signing up with a social provider.
+func hasNoPassword(u *domain.User) bool {
+	return u.PasswordHash == "" || strings.HasPrefix(u.PasswordHash, domain.OPAQUEHashPrefix)
 }
