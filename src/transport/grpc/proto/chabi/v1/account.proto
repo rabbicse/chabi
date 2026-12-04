@@ -13,9 +13,9 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // Every RPC needs "authorization: Bearer <access token>" metadata. The root
 // admin key is refused (PERMISSION_DENIED): it has no user identity.
 //
-// BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes and DisableMFA take a
-// password or a code, so they also count against the per-address limit on
-// credential requests.
+// BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
+// security key RPCs take a password or a code, so they also count against the
+// per-address limit on credential requests.
 service AccountService {
   // GetMe returns the caller's profile with their current roles and
   // permissions.
@@ -51,6 +51,26 @@ service AccountService {
   // DisableMFA turns MFA off.
   rpc DisableMFA(DisableMFARequest) returns (DisableMFAResponse);
 
+  // Security keys (WebAuthn) as a second factor. New, not independently
+  // reviewed. While the server has no WebAuthn support, these four RPCs
+  // fail with NOT_FOUND (reason "not_found") whatever the request.
+
+  // ListMyWebAuthnCredentials lists the caller's security keys.
+  rpc ListMyWebAuthnCredentials(ListMyWebAuthnCredentialsRequest) returns (ListMyWebAuthnCredentialsResponse);
+
+  // BeginWebAuthnRegistration starts adding a security key. It needs the
+  // password and one MFA code, which is used up. Finish with
+  // ConfirmWebAuthnRegistration within 5 minutes.
+  rpc BeginWebAuthnRegistration(BeginWebAuthnRegistrationRequest) returns (BeginWebAuthnRegistrationResponse);
+
+  // ConfirmWebAuthnRegistration finishes adding a security key with the
+  // browser's answer to the options from BeginWebAuthnRegistration.
+  rpc ConfirmWebAuthnRegistration(ConfirmWebAuthnRegistrationRequest) returns (ConfirmWebAuthnRegistrationResponse);
+
+  // RemoveWebAuthnCredential removes one of the caller's security keys. It
+  // needs the password.
+  rpc RemoveWebAuthnCredential(RemoveWebAuthnCredentialRequest) returns (RemoveWebAuthnCredentialResponse);
+
   // ListMySessions lists the caller's active sessions, one per signed-in
   // device.
   rpc ListMySessions(ListMySessionsRequest) returns (ListMySessionsResponse);
@@ -58,6 +78,23 @@ service AccountService {
   // RevokeMySession signs out one of the caller's sessions. A session of
   // another user is reported as NOT_FOUND.
   rpc RevokeMySession(RevokeMySessionRequest) returns (RevokeMySessionResponse);
+
+  // ListMyDevices lists the caller's known devices, newest first.
+  rpc ListMyDevices(ListMyDevicesRequest) returns (ListMyDevicesResponse);
+
+  // RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
+  // trimmed, no control characters. A device of another user is reported as
+  // NOT_FOUND.
+  rpc RenameMyDevice(RenameMyDeviceRequest) returns (RenameMyDeviceResponse);
+
+  // RemoveMyDevice removes one of the caller's devices and revokes every
+  // session on it. A device of another user is reported as NOT_FOUND.
+  rpc RemoveMyDevice(RemoveMyDeviceRequest) returns (RemoveMyDeviceResponse);
+
+  // ForgetRememberedDevices makes every device of the caller that was
+  // remembered at the MFA step ask for it again. The devices and their
+  // sessions stay.
+  rpc ForgetRememberedDevices(ForgetRememberedDevicesRequest) returns (ForgetRememberedDevicesResponse);
 }
 
 message GetMeRequest {}
@@ -93,6 +130,8 @@ message GetMyMFAResponse {
   // Set only when MFA is on.
   google.protobuf.Timestamp enabled_at = 2;
   int32 recovery_codes_left = 3;
+  // Number of security keys (0 while the server has no WebAuthn support).
+  int32 webauthn_credentials = 4;
 }
 
 message BeginTOTPRequest {
@@ -135,6 +174,47 @@ message DisableMFARequest {
 
 message DisableMFAResponse {}
 
+message ListMyWebAuthnCredentialsRequest {}
+
+message ListMyWebAuthnCredentialsResponse {
+  repeated WebAuthnCredential credentials = 1;
+}
+
+message BeginWebAuthnRegistrationRequest {
+  string password = 1;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 2;
+}
+
+message BeginWebAuthnRegistrationResponse {
+  // Names this registration in ConfirmWebAuthnRegistration.
+  string registration_id = 1;
+  // The PublicKeyCredentialCreationOptions as JSON, for
+  // navigator.credentials.create().
+  string public_key_json = 2;
+  // Seconds left to confirm.
+  int64 expires_in = 3;
+}
+
+message ConfirmWebAuthnRegistrationRequest {
+  string registration_id = 1;
+  // A name for the key, 1 to 64 characters.
+  string name = 2;
+  // The browser's PublicKeyCredential as JSON (its toJSON() form).
+  string credential_json = 3;
+}
+
+message ConfirmWebAuthnRegistrationResponse {
+  WebAuthnCredential credential = 1;
+}
+
+message RemoveWebAuthnCredentialRequest {
+  string id = 1;
+  string password = 2;
+}
+
+message RemoveWebAuthnCredentialResponse {}
+
 message ListMySessionsRequest {
   // Page size, 1 to 100. 0 means the default of 20.
   int32 limit = 1;
@@ -153,3 +233,35 @@ message RevokeMySessionRequest {
 }
 
 message RevokeMySessionResponse {}
+
+message ListMyDevicesRequest {
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 1;
+  // Number of devices to skip.
+  int32 offset = 2;
+}
+
+message ListMyDevicesResponse {
+  repeated Device devices = 1;
+  // Number of devices in total, across all pages.
+  int64 total = 2;
+}
+
+message RenameMyDeviceRequest {
+  string device_id = 1;
+  string name = 2;
+}
+
+message RenameMyDeviceResponse {
+  Device device = 1;
+}
+
+message RemoveMyDeviceRequest {
+  string device_id = 1;
+}
+
+message RemoveMyDeviceResponse {}
+
+message ForgetRememberedDevicesRequest {}
+
+message ForgetRememberedDevicesResponse {}

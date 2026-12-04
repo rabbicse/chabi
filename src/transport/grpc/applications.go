@@ -26,11 +26,20 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 		return nil, err
 	}
 	name, typ := req.GetName(), req.GetType()
-	redirectURIs, origins := req.GetRedirectUris(), req.GetAllowedOrigins()
-	app, secret, err := a.svc.CreateApplication(ctx, req.GetTenantId(), service.ApplicationInput{
+	redirectURIs, origins, track := req.GetRedirectUris(), req.GetAllowedOrigins(), req.GetTrackDevices()
+	in := service.ApplicationInput{
 		Name: &name, Type: &typ, RedirectURIs: &redirectURIs, AllowedOrigins: &origins,
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds,
-	}, m)
+		TrackDevices: &track,
+	}
+	// Empty means not set, so that setting only one of the two is refused.
+	if rp := req.GetWebauthnRpId(); rp != "" {
+		in.WebAuthnRPID = &rp
+	}
+	if o := req.GetWebauthnOrigins(); len(o) > 0 {
+		in.WebAuthnOrigins = &o
+	}
+	app, secret, err := a.svc.CreateApplication(ctx, req.GetTenantId(), in, m)
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +80,8 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 	app, err := a.svc.UpdateApplication(ctx, req.GetTenantId(), req.GetId(), service.ApplicationInput{
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
+		WebAuthnRPID: req.WebauthnRpId, WebAuthnOrigins: replacement(req.GetWebauthnOrigins()),
+		TrackDevices: req.TrackDevices,
 	}, m)
 	if err != nil {
 		return nil, err

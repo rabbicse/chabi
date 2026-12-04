@@ -51,7 +51,18 @@ type mfaHarness struct {
 
 func newMFAHarness(t *testing.T, mod func(*httpapi.Config)) *mfaHarness {
 	t.Helper()
-	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { o.MFAKey, o.MaxFailedLogins = strings.Repeat("m", 32), 5 })
+	return newMFAHarnessWith(t, nil, mod)
+}
+
+// newMFAHarnessWith is newMFAHarness with more service options.
+func newMFAHarnessWith(t *testing.T, opt func(*service.Options), mod func(*httpapi.Config)) *mfaHarness {
+	t.Helper()
+	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) {
+		o.MFAKey, o.MaxFailedLogins = strings.Repeat("m", 32), 5
+		if opt != nil {
+			opt(o)
+		}
+	})
 	h := &mfaHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}}
 	cfg := httpapi.Config{AdminKey: adminKey, Version: "test"}
 	if mod != nil {

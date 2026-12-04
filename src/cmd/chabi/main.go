@@ -14,6 +14,7 @@ import (
 	mongostore "github.com/rabbicse/chabi/src/store/mongodb"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
+	"github.com/rabbicse/chabi/src/webauthn"
 
 	_ "github.com/go-sql-driver/mysql" // registers the "mysql" driver
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver (PostgreSQL)
@@ -27,7 +28,9 @@ func main() {
 	// REST is built in. GraphQL is mounted on the HTTP listener; gRPC runs
 	// its own listener when CHABI_GRPC_ADDR is set. MongoDB is used when
 	// CHABI_DB_DRIVER is mongodb, and Redis when CHABI_REDIS_URL is set. OPAQUE sign-in is
-	// on when CHABI_OPAQUE_KEY is set.
+	// on when CHABI_OPAQUE_KEY is set. WebAuthn provides the verifier that checks security-key
+	// responses.
 	os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr,
-		graphqlapi.Extension(), grpcapi.Extension(), mongostore.Extension(), rediscache.Extension(), opaque.Extension()))
+		graphqlapi.Extension(), grpcapi.Extension(), mongostore.Extension(), rediscache.Extension(), opaque.Extension(),
+		webauthn.Extension()))
 }

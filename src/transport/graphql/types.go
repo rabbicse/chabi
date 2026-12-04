@@ -20,12 +20,13 @@ import (
 type tenant struct {
 	ID                   graphql.ID
 	Slug, Name, Status   string
+	MfaRememberDays      int32
 	CreatedAt, UpdatedAt graphql.Time
 }
 
 func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
-		CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
+		MfaRememberDays: i32(int64(t.MFARememberDays)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
 }
 
 type application struct {
@@ -36,14 +37,18 @@ type application struct {
 	AccessTokenTTLSeconds  int32
 	RefreshTokenTTLSeconds int32
 	Status                 string
+	TrackDevices           bool
 	CreatedAt, UpdatedAt   graphql.Time
+	WebauthnRPID           string
+	WebauthnOrigins        []string
 }
 
 func newApplication(a *domain.Application) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
-		Status: a.Status, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt)}
+		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
+		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins)}
 }
 
 // applicationWithSecret is returned only by createApplication and
@@ -97,6 +102,7 @@ func newRole(r *domain.Role) *role {
 
 type session struct {
 	ID, TenantID, UserID, ApplicationID graphql.ID
+	DeviceID                            *graphql.ID
 	IP, UserAgent                       string
 	CreatedAt, LastUsedAt, ExpiresAt    graphql.Time
 	RevokedAt                           *graphql.Time
@@ -104,7 +110,7 @@ type session struct {
 
 func newSession(s *domain.Session) *session {
 	return &session{ID: graphql.ID(s.ID), TenantID: graphql.ID(s.TenantID), UserID: graphql.ID(s.UserID),
-		ApplicationID: graphql.ID(s.ApplicationID), IP: s.IP, UserAgent: s.UserAgent,
+		ApplicationID: graphql.ID(s.ApplicationID), DeviceID: optional(graphql.ID(s.DeviceID)), IP: s.IP, UserAgent: s.UserAgent,
 		CreatedAt: ts(s.CreatedAt), LastUsedAt: ts(s.LastUsedAt), ExpiresAt: ts(s.ExpiresAt), RevokedAt: optionalTime(s.RevokedAt)}
 }
 
@@ -149,12 +155,65 @@ func newTokens(t *service.Tokens, scope string) *tokens {
 type loginResult struct {
 	Tokens *tokens
 	User   *user
+	Device *deviceGrant
+}
+
+type deviceGrant struct {
+	ID    graphql.ID
+	Token *string
+}
+
+func newDeviceGrant(g *service.DeviceGrant) *deviceGrant {
+	if g == nil {
+		return nil
+	}
+	return &deviceGrant{ID: graphql.ID(g.ID), Token: optional(g.Token)}
+}
+
+// device has no field for the device's token, its hash or its trust stamp.
+type device struct {
+	ID, TenantID, UserID    graphql.ID
+	Name, LastIP, UserAgent string
+	CreatedAt, LastSeenAt   graphql.Time
+	TrustedUntil            *graphql.Time
+}
+
+func newDevice(d *domain.Device) *device {
+	return &device{ID: graphql.ID(d.ID), TenantID: graphql.ID(d.TenantID), UserID: graphql.ID(d.UserID),
+		Name: d.Name, LastIP: d.LastIP, UserAgent: d.UserAgent, CreatedAt: ts(d.CreatedAt), LastSeenAt: ts(d.LastSeenAt),
+		TrustedUntil: optionalTime(d.TrustedUntil)}
 }
 
 type mfaStatus struct {
-	Enabled           bool
-	EnabledAt         *graphql.Time
-	RecoveryCodesLeft int32
+	Enabled             bool
+	EnabledAt           *graphql.Time
+	RecoveryCodesLeft   int32
+	WebauthnCredentials int32
+}
+
+// webauthnRegistration, webauthnLoginChallenge: PublicKey is the options as
+// JSON.
+type webauthnRegistration struct {
+	RegistrationID, PublicKey string
+	ExpiresIn                 int32
+}
+
+type webauthnLoginChallenge struct {
+	ChallengeID, PublicKey string
+	ExpiresIn              int32
+}
+
+type webauthnCredential struct {
+	ID         graphql.ID
+	Name       string
+	CreatedAt  graphql.Time
+	LastUsedAt *graphql.Time
+	BackedUp   bool
+}
+
+func newWebauthnCredential(k service.WebAuthnKey) *webauthnCredential {
+	return &webauthnCredential{ID: graphql.ID(k.ID), Name: k.Name, CreatedAt: ts(k.CreatedAt),
+		LastUsedAt: optionalTime(k.LastUsedAt), BackedUp: k.BackedUp}
 }
 
 type totpSetup struct {
@@ -194,6 +253,7 @@ type authorization struct {
 	RedirectTo  string
 	ExpiresIn   int32
 	Iss         string
+	Device      *deviceGrant
 }
 
 // connection is one page of a list.
@@ -252,6 +312,14 @@ func optional[T comparable](v T) *T {
 }
 
 // i32 converts to GraphQL's 32-bit Int, saturating instead of wrapping.
+// orEmpty keeps a list that must not be null from being nil.
+func orEmpty(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
+}
+
 func i32(n int64) int32 {
 	return int32(min(max(n, math.MinInt32), math.MaxInt32))
 }

@@ -39,6 +39,12 @@
 
 ---
 
+<p align="center">
+  <a href="assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-poster.png" alt="Watch: how CHABI works, a 92-second narrated video" width="720"></a>
+  <br>
+  <sub>How CHABI works in 92 seconds: sign-in, MFA, tokens, roles and permissions, and what is stored. Narrated, with sound.</sub>
+</p>
+
 Chabi is a self-hosted identity server for your own applications. It handles accounts,
 sign-in, sessions, tokens, roles and tenants. **Your app keeps its own sign-in screens.**
 Chabi serves no pages, sets no cookies and never redirects a browser.
@@ -145,8 +151,9 @@ The rest of the goal (clients for apps, GraphQL and gRPC) is on the
 
 Chabi signs people in to **your own** applications. Choose something else if you need
 other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on, social login and passkeys are
-[planned](docs/roadmap.md), but not built yet.**
+consent screen. **Single sign-on, social login and passwordless passkeys are
+[planned](docs/roadmap.md), but not built yet.** Security keys work as a second factor
+(new, not independently reviewed).
 
 ## Features
 
@@ -158,11 +165,16 @@ consent screen. **Single sign-on, social login and passkeys are
 - Registration, login, profile, password change
 - Email verification and password reset
 - Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
+- "Remember this device" for two-step sign-in, if the tenant allows it (up to 30 days)
+  and the application tracks devices
 - Brute-force lockout, account disable, admin unlock
 
 **Tokens and sessions**
 - RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
 - Rotating refresh tokens with reuse detection
+- Known devices, for each application that turns them on (off by default): list, rename
+  and remove them (removing signs the device out), with an email on a sign-in from a new
+  device
 - Per-device sessions you can list and revoke
 - Live token introspection
 
@@ -521,10 +533,11 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 
 | Status | What |
 |---|---|
-| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
+| **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), known devices and remembering them for MFA, access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
+| **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified. Signing in with a passkey alone is not built |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
-| **Planned** | Single sign-on across applications, passkeys / WebAuthn, social and external identity providers, an admin console, SDKs |
+| **Planned** | Single sign-on across applications, passwordless passkeys (signing in with a passkey alone), social and external identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 
@@ -552,7 +565,8 @@ are separate so that the core has no third-party dependencies:
 | Redis cache and shared rate limits | `/src/cache/redis` | a Redis client |
 | MongoDB store | `/src/store/mongodb` | the MongoDB driver |
 | OPAQUE sign-in (experimental) | `/src/opaque` | an OPAQUE library and its elliptic-curve and Argon2id packages |
-| Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, plus the MongoDB, Redis, OPAQUE, GraphQL and gRPC modules |
+| WebAuthn verifier for security keys (new, not independently reviewed) | `/src/webauthn` | go-webauthn |
+| Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, plus the MongoDB, Redis, OPAQUE, WebAuthn, GraphQL and gRPC modules |
 | Gin adapter | `/src/adapters/gin` | Gin |
 | Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, an OPAQUE client, and PostgreSQL, MySQL and MongoDB drivers |
 

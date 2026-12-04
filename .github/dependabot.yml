@@ -12,6 +12,14 @@ updates:
   - package-ecosystem: gomod
     directory: /src/opaque
     schedule: { interval: weekly }
+    ignore:
+      # bytemare/opaque v0.18.0 is built on the ecc v0.9 API. ecc v0.10 changed
+      # HashToScalar and HashToGroup, so the module stops compiling. Remove this
+      # when a bytemare/opaque release supports ecc v0.10.
+      - dependency-name: github.com/bytemare/ecc
+  - package-ecosystem: gomod
+    directory: /src/webauthn
+    schedule: { interval: weekly }
   - package-ecosystem: gomod
     directory: /src/transport/graphql
     schedule: { interval: weekly }

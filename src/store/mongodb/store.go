@@ -264,7 +264,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
 	return update(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
-		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("updated_at", t.UpdatedAt)))
+		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
+		eq("updated_at", t.UpdatedAt)))
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -299,7 +300,8 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
-		eq("status", a.Status), eq("updated_at", a.UpdatedAt)))
+		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("updated_at", a.UpdatedAt),
+		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)))
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -378,6 +380,14 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 			if _, err := s.verificationTokens.DeleteMany(ctx, bson.D{eq("user_id", id)}); err != nil {
 				return err
 			}
+			// The user is closed, so no key can be added any more.
+			if _, err := s.webauthnCredentials.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
+			// No device can be added once the user is closed.
+			if _, err := s.devices.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
 			_, err := s.legacyCredentials.DeleteOne(ctx, bson.D{eq("_id", id)})
 			return err
 		})
@@ -452,7 +462,15 @@ func (s *Store) UpdateMFA(ctx context.Context, m *domain.MFA) error {
 }
 
 func (s *Store) DeleteMFA(ctx context.Context, m *domain.MFA) error {
-	return s.changeMFA(ctx, m, bson.D{eq("$unset", bson.D{eq("mfa", "")})})
+	if err := s.changeMFA(ctx, m, bson.D{eq("$unset", bson.D{eq("mfa", "")})}); err != nil {
+		return err
+	}
+	// Dead keys never count: a key is live only while its MFA record is the
+	// user's current one, so a failure here, or a stop before it, leaves rows
+	// that nothing reads and that re-registering the same key replaces.
+	_, _ = s.webauthnCredentials.DeleteMany(context.WithoutCancel(ctx),
+		bson.D{eq("tenant_id", m.TenantID), eq("user_id", m.UserID), eq("mfa_id", m.ID)})
+	return nil
 }
 
 // ---- permissions & roles ----
@@ -641,8 +659,11 @@ func toSession(d *sessionDoc) *domain.Session {
 }
 
 func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
-	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x),
-		parent{s.users, owned(x.TenantID, x.UserID)}, parent{s.applications, owned(x.TenantID, x.ApplicationID)})
+	parents := []parent{{s.users, owned(x.TenantID, x.UserID)}, {s.applications, owned(x.TenantID, x.ApplicationID)}}
+	if x.DeviceID != "" {
+		parents = append(parents, s.deviceParent(x.TenantID, x.UserID, x.DeviceID))
+	}
+	return insertChild(ctx, s.sessions, x.ID, (*sessionDoc)(x), parents...)
 }
 
 func (s *Store) GetSession(ctx context.Context, id string) (*domain.Session, error) {
@@ -882,5 +903,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredOPAQUELogins(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredWebAuthnChallenges(ctx, before)
 	return total + n, err
 }

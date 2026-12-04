@@ -28,11 +28,11 @@ func (a *api) Login(ctx context.Context, req *chabipb.LoginRequest) (*chabipb.Lo
 	if err != nil {
 		return nil, err
 	}
-	tokens, u, err := a.svc.Login(ctx, app, req.GetEmail(), req.GetPassword(), meta(ctx))
+	tokens, u, err := a.svc.Login(ctx, app, req.GetEmail(), req.GetPassword(), signInMeta(ctx, req.GetDeviceToken(), false))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.LoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.LoginResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
 }
 
 func (a *api) Refresh(ctx context.Context, req *chabipb.RefreshRequest) (*chabipb.RefreshResponse, error) {

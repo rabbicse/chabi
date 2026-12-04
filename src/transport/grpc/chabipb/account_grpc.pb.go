@@ -44,12 +44,37 @@ type AccountServiceClient interface {
 	RegenerateRecoveryCodes(ctx context.Context, in *RegenerateRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateRecoveryCodesResponse, error)
 	// DisableMFA turns MFA off.
 	DisableMFA(ctx context.Context, in *DisableMFARequest, opts ...grpc.CallOption) (*DisableMFAResponse, error)
+	// ListMyWebAuthnCredentials lists the caller's security keys.
+	ListMyWebAuthnCredentials(ctx context.Context, in *ListMyWebAuthnCredentialsRequest, opts ...grpc.CallOption) (*ListMyWebAuthnCredentialsResponse, error)
+	// BeginWebAuthnRegistration starts adding a security key. It needs the
+	// password and one MFA code, which is used up. Finish with
+	// ConfirmWebAuthnRegistration within 5 minutes.
+	BeginWebAuthnRegistration(ctx context.Context, in *BeginWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*BeginWebAuthnRegistrationResponse, error)
+	// ConfirmWebAuthnRegistration finishes adding a security key with the
+	// browser's answer to the options from BeginWebAuthnRegistration.
+	ConfirmWebAuthnRegistration(ctx context.Context, in *ConfirmWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*ConfirmWebAuthnRegistrationResponse, error)
+	// RemoveWebAuthnCredential removes one of the caller's security keys. It
+	// needs the password.
+	RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error)
 	// RevokeMySession signs out one of the caller's sessions. A session of
 	// another user is reported as NOT_FOUND.
 	RevokeMySession(ctx context.Context, in *RevokeMySessionRequest, opts ...grpc.CallOption) (*RevokeMySessionResponse, error)
+	// ListMyDevices lists the caller's known devices, newest first.
+	ListMyDevices(ctx context.Context, in *ListMyDevicesRequest, opts ...grpc.CallOption) (*ListMyDevicesResponse, error)
+	// RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
+	// trimmed, no control characters. A device of another user is reported as
+	// NOT_FOUND.
+	RenameMyDevice(ctx context.Context, in *RenameMyDeviceRequest, opts ...grpc.CallOption) (*RenameMyDeviceResponse, error)
+	// RemoveMyDevice removes one of the caller's devices and revokes every
+	// session on it. A device of another user is reported as NOT_FOUND.
+	RemoveMyDevice(ctx context.Context, in *RemoveMyDeviceRequest, opts ...grpc.CallOption) (*RemoveMyDeviceResponse, error)
+	// ForgetRememberedDevices makes every device of the caller that was
+	// remembered at the MFA step ask for it again. The devices and their
+	// sessions stay.
+	ForgetRememberedDevices(ctx context.Context, in *ForgetRememberedDevicesRequest, opts ...grpc.CallOption) (*ForgetRememberedDevicesResponse, error)
 }
 
 type accountServiceClient struct {
@@ -132,6 +157,42 @@ func (c *accountServiceClient) DisableMFA(ctx context.Context, in *DisableMFAReq
 	return out, nil
 }
 
+func (c *accountServiceClient) ListMyWebAuthnCredentials(ctx context.Context, in *ListMyWebAuthnCredentialsRequest, opts ...grpc.CallOption) (*ListMyWebAuthnCredentialsResponse, error) {
+	out := new(ListMyWebAuthnCredentialsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyWebAuthnCredentials", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) BeginWebAuthnRegistration(ctx context.Context, in *BeginWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*BeginWebAuthnRegistrationResponse, error) {
+	out := new(BeginWebAuthnRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/BeginWebAuthnRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ConfirmWebAuthnRegistration(ctx context.Context, in *ConfirmWebAuthnRegistrationRequest, opts ...grpc.CallOption) (*ConfirmWebAuthnRegistrationResponse, error) {
+	out := new(ConfirmWebAuthnRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ConfirmWebAuthnRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error) {
+	out := new(RemoveWebAuthnCredentialResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RemoveWebAuthnCredential", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error) {
 	out := new(ListMySessionsResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMySessions", in, out, opts...)
@@ -144,6 +205,42 @@ func (c *accountServiceClient) ListMySessions(ctx context.Context, in *ListMySes
 func (c *accountServiceClient) RevokeMySession(ctx context.Context, in *RevokeMySessionRequest, opts ...grpc.CallOption) (*RevokeMySessionResponse, error) {
 	out := new(RevokeMySessionResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RevokeMySession", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ListMyDevices(ctx context.Context, in *ListMyDevicesRequest, opts ...grpc.CallOption) (*ListMyDevicesResponse, error) {
+	out := new(ListMyDevicesResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyDevices", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RenameMyDevice(ctx context.Context, in *RenameMyDeviceRequest, opts ...grpc.CallOption) (*RenameMyDeviceResponse, error) {
+	out := new(RenameMyDeviceResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RenameMyDevice", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RemoveMyDevice(ctx context.Context, in *RemoveMyDeviceRequest, opts ...grpc.CallOption) (*RemoveMyDeviceResponse, error) {
+	out := new(RemoveMyDeviceResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RemoveMyDevice", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ForgetRememberedDevices(ctx context.Context, in *ForgetRememberedDevicesRequest, opts ...grpc.CallOption) (*ForgetRememberedDevicesResponse, error) {
+	out := new(ForgetRememberedDevicesResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ForgetRememberedDevices", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +277,37 @@ type AccountServiceServer interface {
 	RegenerateRecoveryCodes(context.Context, *RegenerateRecoveryCodesRequest) (*RegenerateRecoveryCodesResponse, error)
 	// DisableMFA turns MFA off.
 	DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error)
+	// ListMyWebAuthnCredentials lists the caller's security keys.
+	ListMyWebAuthnCredentials(context.Context, *ListMyWebAuthnCredentialsRequest) (*ListMyWebAuthnCredentialsResponse, error)
+	// BeginWebAuthnRegistration starts adding a security key. It needs the
+	// password and one MFA code, which is used up. Finish with
+	// ConfirmWebAuthnRegistration within 5 minutes.
+	BeginWebAuthnRegistration(context.Context, *BeginWebAuthnRegistrationRequest) (*BeginWebAuthnRegistrationResponse, error)
+	// ConfirmWebAuthnRegistration finishes adding a security key with the
+	// browser's answer to the options from BeginWebAuthnRegistration.
+	ConfirmWebAuthnRegistration(context.Context, *ConfirmWebAuthnRegistrationRequest) (*ConfirmWebAuthnRegistrationResponse, error)
+	// RemoveWebAuthnCredential removes one of the caller's security keys. It
+	// needs the password.
+	RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error)
 	// RevokeMySession signs out one of the caller's sessions. A session of
 	// another user is reported as NOT_FOUND.
 	RevokeMySession(context.Context, *RevokeMySessionRequest) (*RevokeMySessionResponse, error)
+	// ListMyDevices lists the caller's known devices, newest first.
+	ListMyDevices(context.Context, *ListMyDevicesRequest) (*ListMyDevicesResponse, error)
+	// RenameMyDevice renames one of the caller's devices: 1 to 64 characters,
+	// trimmed, no control characters. A device of another user is reported as
+	// NOT_FOUND.
+	RenameMyDevice(context.Context, *RenameMyDeviceRequest) (*RenameMyDeviceResponse, error)
+	// RemoveMyDevice removes one of the caller's devices and revokes every
+	// session on it. A device of another user is reported as NOT_FOUND.
+	RemoveMyDevice(context.Context, *RemoveMyDeviceRequest) (*RemoveMyDeviceResponse, error)
+	// ForgetRememberedDevices makes every device of the caller that was
+	// remembered at the MFA step ask for it again. The devices and their
+	// sessions stay.
+	ForgetRememberedDevices(context.Context, *ForgetRememberedDevicesRequest) (*ForgetRememberedDevicesResponse, error)
 }
 
 // UnimplementedAccountServiceServer should be embedded to have forward compatible implementations.
@@ -216,11 +338,35 @@ func (UnimplementedAccountServiceServer) RegenerateRecoveryCodes(context.Context
 func (UnimplementedAccountServiceServer) DisableMFA(context.Context, *DisableMFARequest) (*DisableMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DisableMFA not implemented")
 }
+func (UnimplementedAccountServiceServer) ListMyWebAuthnCredentials(context.Context, *ListMyWebAuthnCredentialsRequest) (*ListMyWebAuthnCredentialsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListMyWebAuthnCredentials not implemented")
+}
+func (UnimplementedAccountServiceServer) BeginWebAuthnRegistration(context.Context, *BeginWebAuthnRegistrationRequest) (*BeginWebAuthnRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) ConfirmWebAuthnRegistration(context.Context, *ConfirmWebAuthnRegistrationRequest) (*ConfirmWebAuthnRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ConfirmWebAuthnRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveWebAuthnCredential not implemented")
+}
 func (UnimplementedAccountServiceServer) ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListMySessions not implemented")
 }
 func (UnimplementedAccountServiceServer) RevokeMySession(context.Context, *RevokeMySessionRequest) (*RevokeMySessionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RevokeMySession not implemented")
+}
+func (UnimplementedAccountServiceServer) ListMyDevices(context.Context, *ListMyDevicesRequest) (*ListMyDevicesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListMyDevices not implemented")
+}
+func (UnimplementedAccountServiceServer) RenameMyDevice(context.Context, *RenameMyDeviceRequest) (*RenameMyDeviceResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RenameMyDevice not implemented")
+}
+func (UnimplementedAccountServiceServer) RemoveMyDevice(context.Context, *RemoveMyDeviceRequest) (*RemoveMyDeviceResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveMyDevice not implemented")
+}
+func (UnimplementedAccountServiceServer) ForgetRememberedDevices(context.Context, *ForgetRememberedDevicesRequest) (*ForgetRememberedDevicesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ForgetRememberedDevices not implemented")
 }
 
 // UnsafeAccountServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -378,6 +524,78 @@ func _AccountService_DisableMFA_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_ListMyWebAuthnCredentials_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyWebAuthnCredentialsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListMyWebAuthnCredentials(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ListMyWebAuthnCredentials",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListMyWebAuthnCredentials(ctx, req.(*ListMyWebAuthnCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_BeginWebAuthnRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginWebAuthnRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).BeginWebAuthnRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/BeginWebAuthnRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).BeginWebAuthnRegistration(ctx, req.(*BeginWebAuthnRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ConfirmWebAuthnRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmWebAuthnRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ConfirmWebAuthnRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ConfirmWebAuthnRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ConfirmWebAuthnRegistration(ctx, req.(*ConfirmWebAuthnRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RemoveWebAuthnCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveWebAuthnCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RemoveWebAuthnCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RemoveWebAuthnCredential",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RemoveWebAuthnCredential(ctx, req.(*RemoveWebAuthnCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListMySessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMySessionsRequest)
 	if err := dec(in); err != nil {
@@ -410,6 +628,78 @@ func _AccountService_RevokeMySession_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AccountServiceServer).RevokeMySession(ctx, req.(*RevokeMySessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ListMyDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListMyDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ListMyDevices",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListMyDevices(ctx, req.(*ListMyDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RenameMyDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenameMyDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RenameMyDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RenameMyDevice",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RenameMyDevice(ctx, req.(*RenameMyDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RemoveMyDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveMyDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RemoveMyDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RemoveMyDevice",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RemoveMyDevice(ctx, req.(*RemoveMyDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ForgetRememberedDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ForgetRememberedDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ForgetRememberedDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ForgetRememberedDevices",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ForgetRememberedDevices(ctx, req.(*ForgetRememberedDevicesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -454,12 +744,44 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _AccountService_DisableMFA_Handler,
 		},
 		{
+			MethodName: "ListMyWebAuthnCredentials",
+			Handler:    _AccountService_ListMyWebAuthnCredentials_Handler,
+		},
+		{
+			MethodName: "BeginWebAuthnRegistration",
+			Handler:    _AccountService_BeginWebAuthnRegistration_Handler,
+		},
+		{
+			MethodName: "ConfirmWebAuthnRegistration",
+			Handler:    _AccountService_ConfirmWebAuthnRegistration_Handler,
+		},
+		{
+			MethodName: "RemoveWebAuthnCredential",
+			Handler:    _AccountService_RemoveWebAuthnCredential_Handler,
+		},
+		{
 			MethodName: "ListMySessions",
 			Handler:    _AccountService_ListMySessions_Handler,
 		},
 		{
 			MethodName: "RevokeMySession",
 			Handler:    _AccountService_RevokeMySession_Handler,
+		},
+		{
+			MethodName: "ListMyDevices",
+			Handler:    _AccountService_ListMyDevices_Handler,
+		},
+		{
+			MethodName: "RenameMyDevice",
+			Handler:    _AccountService_RenameMyDevice_Handler,
+		},
+		{
+			MethodName: "RemoveMyDevice",
+			Handler:    _AccountService_RemoveMyDevice_Handler,
+		},
+		{
+			MethodName: "ForgetRememberedDevices",
+			Handler:    _AccountService_ForgetRememberedDevices_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

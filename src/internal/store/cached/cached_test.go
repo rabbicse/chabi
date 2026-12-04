@@ -112,9 +112,13 @@ func newEnv(t *testing.T) *env {
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	e := &env{t: t, db: &countingStore{Store: memory.New()}, redis: &flaky{Memory: cachetest.NewMemory()}, sealer: sealer, clock: testutil.NewClock(),
-		tenant: &domain.Tenant{ID: "ten_1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now},
+		// Every field that was added later is set, so that the lookups that
+		// compare a cached copy with these show the field survives the cache.
+		tenant: &domain.Tenant{ID: "ten_1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now,
+			MFARememberDays: 30},
 		app: &domain.Application{ID: "app_1", TenantID: "ten_1", Name: "Web", Type: domain.AppConfidential, ClientID: "client-1",
 			ClientSecretHash: "hash-1", RedirectURIs: []string{"https://app.example/cb"}, AllowedOrigins: []string{},
+			WebAuthnRPID: "app.example", WebAuthnOrigins: []string{"https://app.example"}, TrackDevices: true,
 			AccessTokenTTL: 900, RefreshTokenTTL: 3600, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}}
 	if err := e.db.CreateTenant(t.Context(), e.tenant); err != nil {
 		t.Fatal(err)
@@ -527,11 +531,12 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		record         any
 		fields         string
 	}{
-		{cached.ApplicationKind, "application:2", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
+		{cached.ApplicationKind, "application:4", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
-			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool"},
-		{cached.TenantKind, "tenant:2", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
-			"SSOApplicationID string"},
+			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool, WebAuthnRPID string, WebAuthnOrigins []string, " +
+			"TrackDevices bool"},
+		{cached.TenantKind, "tenant:3", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
+			"SSOApplicationID string, MFARememberDays int"},
 	} {
 		var fields []string
 		for _, f := range reflect.VisibleFields(reflect.TypeOf(c.record)) {

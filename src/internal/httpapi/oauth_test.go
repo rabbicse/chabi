@@ -82,7 +82,8 @@ func pkceSetup(t *testing.T) (h *harness, tenantID, clientID string) {
 func spaSetup(h *harness) (tenantID, backend, clientID string) {
 	tenantID, backend = h.tenant("acme")
 	spa := h.expect(h.do("POST", "/api/v1/tenants/"+tenantID+"/applications", adminKey,
-		M{"name": "Acme <SPA>", "type": "public", "redirect_uris": []string{redirectURI}, "allowed_origins": []string{"https://app.example.com"}}), 201, "")
+		M{"name": "Acme <SPA>", "type": "public", "redirect_uris": []string{redirectURI}, "allowed_origins": []string{"https://app.example.com"},
+			"track_devices": true}), 201, "")
 	h.expect(h.do("POST", "/api/v1/auth/register", backend, M{"email": "ada@example.com", "password": password}), 201, "")
 	return tenantID, backend, spa.get(h.t, "client_id")
 }

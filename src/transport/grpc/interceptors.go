@@ -130,13 +130,18 @@ var credentialServices = []string{
 
 // credentialMethods are the RPCs of other services that take the current
 // password or an MFA code. They correspond to REST's
-// /api/v1/users/me/password and the routes below /api/v1/users/me/mfa/.
+// /api/v1/users/me/password and the routes below /api/v1/users/me/mfa/ (which include the security key routes).
 var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ChangePassword":          true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmTOTP":             true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RegenerateRecoveryCodes": true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/DisableMFA":              true,
+
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ListMyWebAuthnCredentials":   true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginWebAuthnRegistration":   true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmWebAuthnRegistration": true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RemoveWebAuthnCredential":    true,
 }
 
 func takesCredentials(method string) bool {

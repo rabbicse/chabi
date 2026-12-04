@@ -1,6 +1,10 @@
 package httpapi
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/rabbicse/chabi/src/internal/service"
+)
 
 // recoveryCodes is the only response that contains the recovery codes.
 type recoveryCodes struct {
@@ -13,21 +17,29 @@ type mfaRequest struct {
 	MFACode  string `json:"mfa_code"`
 }
 
-// loginMFA is the second step of login.
+// loginMFA is the second step of login: an mfa_token with a code, or with a
+// security key's answer to a challenge from beginKeyLogin.
 func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		clientFields
 		MFAToken string `json:"mfa_token"`
 		MFACode  string `json:"mfa_code"`
+		keyFields
+		deviceFields
 	}
 	if err := decode(w, r, &req); err != nil {
+		return err
+	}
+	cred, err := a.credential(req.keyFields)
+	if err != nil {
 		return err
 	}
 	app, err := a.client(r, req.ClientID, req.ClientSecret, false)
 	if err != nil {
 		return err
 	}
-	tokens, u, err := a.svc.LoginMFA(r.Context(), app, req.MFAToken, req.MFACode, metaFrom(r))
+	tokens, u, err := a.svc.LoginSecondStep(r.Context(), app, service.SignInInput{MFAToken: req.MFAToken, MFACode: req.MFACode,
+		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred}, signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err
 	}

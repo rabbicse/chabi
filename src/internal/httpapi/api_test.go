@@ -139,7 +139,7 @@ func (h *harness) tenant(slug string) (string, string) {
 	h.t.Helper()
 	tn := h.expect(h.do("POST", "/api/v1/tenants", adminKey, M{"slug": slug, "name": slug}), 201, "")
 	id := tn.get(h.t, "id")
-	app := h.expect(h.do("POST", "/api/v1/tenants/"+id+"/applications", adminKey, M{"name": "web"}), 201, "")
+	app := h.expect(h.do("POST", "/api/v1/tenants/"+id+"/applications", adminKey, M{"name": "web", "track_devices": true}), 201, "")
 	return id, app.get(h.t, "client_id") + ":" + app.get(h.t, "client_secret")
 }
 

@@ -59,7 +59,7 @@ func checkOldRecords(t *testing.T, st store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tn.Slug != "acme" || tn.Name != "Acme" || tn.Status != domain.StatusActive || tn.SSOApplicationID != "" ||
+	if tn.Slug != "acme" || tn.Name != "Acme" || tn.Status != domain.StatusActive || tn.SSOApplicationID != "" || tn.MFARememberDays != 0 ||
 		tn.CreatedAt.UnixMilli() != 1000 || tn.UpdatedAt.UnixMilli() != 2000 {
 		t.Errorf("tenant = %+v", tn)
 	}
@@ -69,7 +69,7 @@ func checkOldRecords(t *testing.T, st store.Store) {
 	}
 	if a.Name != "Web" || a.Type != domain.AppConfidential || a.ClientID != "app_1" || a.ClientSecretHash != "hash" ||
 		len(a.RedirectURIs) != 1 || a.RedirectURIs[0] != "https://a.test/cb" || a.AccessTokenTTL != 900 ||
-		a.RefreshTokenTTL != 3600 || a.Status != domain.StatusActive || a.SSOEnabled {
+		a.RefreshTokenTTL != 3600 || a.Status != domain.StatusActive || a.SSOEnabled || a.TrackDevices {
 		t.Errorf("application = %+v", a)
 	}
 	u, err := st.GetUser(ctx, "t1", "u1")
@@ -84,7 +84,7 @@ func checkOldRecords(t *testing.T, st store.Store) {
 		t.Fatal(err)
 	}
 	if s.UserID != "u1" || s.ApplicationID != "a1" || s.LastUsedAt.UnixMilli() != 4000 || s.ExpiresAt.UnixMilli() != 5000 ||
-		s.RevokedAt != nil || s.SSOSessionID != "" || !s.AuthTime.Equal(time.UnixMilli(3000)) {
+		s.RevokedAt != nil || s.SSOSessionID != "" || s.DeviceID != "" || !s.AuthTime.Equal(time.UnixMilli(3000)) {
 		t.Errorf("session = %+v, want no link and the creation time as its auth time", s)
 	}
 }

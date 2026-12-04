@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/fido"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -53,8 +54,10 @@ type Options struct {
 	// OPAQUE and OPAQUEKey turn on OPAQUE sign-in and must be set together:
 	// OPAQUEKey is CHABI_OPAQUE_KEY, which seals the state of a sign-in in
 	// progress. Both nil means the feature is off.
-	OPAQUE        pake.Server
-	OPAQUEKey     []byte
+	OPAQUE    pake.Server
+	OPAQUEKey []byte
+	// WebAuthn turns on security keys as a second factor. Nil means off.
+	WebAuthn      fido.Verifier
 	EmailTokenTTL time.Duration
 	ResetTokenTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.
@@ -69,6 +72,22 @@ type Meta struct {
 	RequestID string
 	ActorType string // "user", "application", "root", "anonymous"
 	ActorID   string
+	// DeviceToken is the device_token a sign-in sent, or "". It must never be
+	// logged or audited.
+	DeviceToken string
+	// RememberDevice asks the MFA step of a sign-in to remember the device.
+	RememberDevice bool
+
+	// mfaID is the MFA record whose step this sign-in has just completed.
+	mfaID string
+	// deviceID is the device the session is to be opened on.
+	deviceID string
+	// skippedOn is the remembered device on which the sign-in skipped the MFA
+	// step. The session must be opened on that device, or not at all.
+	skippedOn string
+	// loginPending means the first step passed but the sign-in is recorded
+	// (last_login_at) only once its session is open, because it skipped MFA.
+	loginPending bool
 }
 
 type Service struct {
@@ -82,7 +101,9 @@ type Service struct {
 	// opaque and opaqueVault are nil unless OPAQUE sign-in is on.
 	opaque      pake.Server
 	opaqueVault *security.Vault
-	log         *slog.Logger
+	// webauthn is nil unless security keys are on.
+	webauthn fido.Verifier
+	log      *slog.Logger
 	// dummyHash is verified against when a login names an unknown user, so
 	// both paths cost one PBKDF2 computation and do not differ in timing.
 	dummyHash string
@@ -153,6 +174,7 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 		}
 		s.opaque, s.opaqueVault = opt.OPAQUE, v
 	}
+	s.webauthn = opt.WebAuthn
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {
 		return nil, err

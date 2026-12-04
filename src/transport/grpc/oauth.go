@@ -21,19 +21,25 @@ var (
 // Authorize issues an authorization code in one call: the authorization
 // request and the user's credentials go in, the code comes back.
 func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*chabipb.AuthorizeResponse, error) {
+	cred, err := a.credential(req.GetWebauthnChallengeId(), req.GetWebauthnCredentialJson())
+	if err != nil {
+		return nil, err
+	}
 	res, err := a.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
 		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
-		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}, header(ctx, "origin"), meta(ctx))
+		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
+		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, header(ctx, "origin"),
+		signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
 	return &chabipb.AuthorizeResponse{
 		Code: res.Code, State: res.State, RedirectUri: res.RedirectURI, RedirectTo: res.RedirectTo,
-		ExpiresIn: res.ExpiresIn, Iss: res.Issuer,
+		ExpiresIn: res.ExpiresIn, Iss: res.Issuer, Device: deviceGrantMsg(res.Device),
 	}, nil
 }
 

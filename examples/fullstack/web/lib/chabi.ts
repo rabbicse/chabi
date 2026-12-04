@@ -91,6 +91,12 @@ export type ChabiSession = {
   expires_at: string;
 };
 
+export type MFAStatus = { enabled: boolean; recovery_codes_left: number; webauthn_credentials: number };
+export type SecurityKey = { id: string; name: string; created_at: string; last_used_at?: string; backed_up: boolean };
+
+/** Options for navigator.credentials.get or .create, in the JSON form the browser parses. Not secret. */
+export type PublicKeyOptions = Record<string, unknown>;
+
 export const chabi = {
   register: (email: string, password: string, name: string) =>
     call<unknown>("POST", "/api/v1/auth/register", { asClient: true, body: { email, password, name } }),
@@ -104,4 +110,31 @@ export const chabi = {
   sessions: (accessToken: string) => call<ChabiSession[]>("GET", "/api/v1/users/me/sessions", { bearer: accessToken }),
   revokeSession: (accessToken: string, id: string) =>
     call<void>("DELETE", `/api/v1/users/me/sessions/${encodeURIComponent(id)}`, { bearer: accessToken }),
+  // Second step of sign-in. The mfa_token stays on this server (sealed in a cookie).
+  loginMFA: (mfaToken: string, step: { mfa_code: string } | { webauthn_challenge_id: string; webauthn_credential: unknown }) =>
+    call<TokenResponse>("POST", "/api/v1/auth/login/mfa", { asClient: true, body: { mfa_token: mfaToken, ...step } }),
+  beginKeyLogin: (mfaToken: string) =>
+    call<{ challenge_id: string; public_key: PublicKeyOptions }>("POST", "/api/v1/auth/login/mfa/webauthn", {
+      asClient: true,
+      body: { mfa_token: mfaToken },
+    }),
+  // Managing the signed-in user's second factors.
+  mfaStatus: (accessToken: string) => call<MFAStatus>("GET", "/api/v1/users/me/mfa", { bearer: accessToken }),
+  beginTOTP: (accessToken: string, password: string) =>
+    call<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/users/me/mfa/totp", { bearer: accessToken, body: { password } }),
+  confirmTOTP: (accessToken: string, code: string) =>
+    call<{ recovery_codes: string[] }>("POST", "/api/v1/users/me/mfa/totp/confirm", { bearer: accessToken, body: { mfa_code: code } }),
+  keys: (accessToken: string) => call<SecurityKey[]>("GET", "/api/v1/users/me/mfa/webauthn", { bearer: accessToken }),
+  beginKey: (accessToken: string, password: string, code: string) =>
+    call<{ registration_id: string; public_key: PublicKeyOptions }>("POST", "/api/v1/users/me/mfa/webauthn", {
+      bearer: accessToken,
+      body: { password, mfa_code: code },
+    }),
+  confirmKey: (accessToken: string, registrationId: string, name: string, credential: unknown) =>
+    call<SecurityKey>("POST", "/api/v1/users/me/mfa/webauthn/confirm", {
+      bearer: accessToken,
+      body: { registration_id: registrationId, name, credential },
+    }),
+  removeKey: (accessToken: string, id: string, password: string) =>
+    call<void>("POST", `/api/v1/users/me/mfa/webauthn/${encodeURIComponent(id)}/remove`, { bearer: accessToken, body: { password } }),
 };

@@ -29,6 +29,7 @@ var (
 	managementFiles = []protoreflect.FileDescriptor{
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
+		chabipb.File_chabi_v1_device_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -64,15 +65,17 @@ func (h *harness) invoke(ctx context.Context, m protoreflect.MethodDescriptor, t
 }
 
 func TestPrivilegeChecks(t *testing.T) {
-	h := newHarness(t, nil)
+	// A verifier is wired, so the security key RPCs identify their caller
+	// (without one they answer not_found first; see TestWebAuthnErrors).
+	h := newHarness(t, withWebAuthn(true))
 	tid, c := h.tenant("acme")
 	uid, tok := h.user(c, "mallory@example.com")
 	mallory := h.bearer(tok.GetAccessToken())
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 32 {
-		t.Fatalf("the management API has %d RPCs, want 32", len(management))
+	if len(management) != 34 {
+		t.Fatalf("the management API has %d RPCs, want 34", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -291,6 +294,8 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 					t.Errorf("%s.%s: only create and rotate may return a client secret", msg.Name(), field)
 				case strings.Contains(field, "password") && !isRequest:
 					t.Errorf("%s.%s: a password must never be returned", msg.Name(), field)
+				case strings.Contains(field, "token") && msg.Name() == "Device":
+					t.Errorf("%s.%s: a device token is shown only once, in DeviceGrant", msg.Name(), field)
 				}
 				if field == "client_secret" && secretResponses[msg.Name()] {
 					seen++
@@ -332,12 +337,13 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 13 {
-		t.Fatalf("AuthService and OAuthService have %d RPCs, want 13", len(credential))
+	if len(credential) != 14 {
+		t.Fatalf("AuthService and OAuthService have %d RPCs, want 14", len(credential))
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
-		"DisableMFA": true, "ChangePassword": true}
+		"DisableMFA": true, "ChangePassword": true, "ListMyWebAuthnCredentials": true, "BeginWebAuthnRegistration": true,
+		"ConfirmWebAuthnRegistration": true, "RemoveWebAuthnCredential": true}
 	var unlimited []protoreflect.MethodDescriptor
 	for _, m := range methodsOf(accountFiles) {
 		if account[m.Name()] {
@@ -346,8 +352,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 13+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-13, len(account))
+	if len(credential) != 14+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-14, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

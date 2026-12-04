@@ -4,13 +4,14 @@
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 # The server binary is its own module: it carries the database drivers and
-# links MongoDB, Redis, OPAQUE and the GraphQL and gRPC transports, each a module too. All build
+# links MongoDB, Redis, OPAQUE, WebAuthn and the GraphQL and gRPC transports, each a module too. All build
 # against the dependency-free core module in src/, the build context:
 #   docker build -t chabi src
 COPY go.mod ./
 COPY cache/redis/go.mod cache/redis/go.sum ./cache/redis/
 COPY store/mongodb/go.mod store/mongodb/go.sum ./store/mongodb/
 COPY opaque/go.mod opaque/go.sum ./opaque/
+COPY webauthn/go.mod webauthn/go.sum ./webauthn/
 COPY transport/graphql/go.mod transport/graphql/go.sum ./transport/graphql/
 COPY transport/grpc/go.mod transport/grpc/go.sum ./transport/grpc/
 COPY cmd/chabi/go.mod cmd/chabi/go.sum ./cmd/chabi/

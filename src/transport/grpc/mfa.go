@@ -3,6 +3,7 @@ package grpcapi
 import (
 	"context"
 
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
@@ -10,15 +11,20 @@ import (
 // user or an administrator can change. Authorize handles its own second step.
 
 func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chabipb.LoginMFAResponse, error) {
+	cred, err := a.credential(req.GetWebauthnChallengeId(), req.GetWebauthnCredentialJson())
+	if err != nil {
+		return nil, err
+	}
 	app, err := a.client(ctx, req, false)
 	if err != nil {
 		return nil, err
 	}
-	tokens, u, err := a.svc.LoginMFA(ctx, app, req.GetMfaToken(), req.GetMfaCode(), meta(ctx))
+	tokens, u, err := a.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
+		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u)}, nil
+	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
 }
 
 func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabipb.GetMyMFAResponse, error) {
@@ -31,7 +37,7 @@ func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabip
 		return nil, err
 	}
 	return &chabipb.GetMyMFAResponse{Enabled: st.Enabled, EnabledAt: optionalTimestamp(st.EnabledAt),
-		RecoveryCodesLeft: int32(st.RecoveryCodesLeft)}, nil
+		RecoveryCodesLeft: int32(st.RecoveryCodesLeft), WebauthnCredentials: int32(st.WebAuthnCredentials)}, nil
 }
 
 func (a *api) BeginTOTP(ctx context.Context, req *chabipb.BeginTOTPRequest) (*chabipb.BeginTOTPResponse, error) {

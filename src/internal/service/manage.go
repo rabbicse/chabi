@@ -17,12 +17,17 @@ type TenantInput struct {
 	Slug   *string
 	Name   *string
 	Status *string
+	// MFARememberDays is set by UpdateTenant; CreateTenant refuses it.
+	MFARememberDays *int
 }
 
 // CreateTenant creates a tenant and seeds its admin permission and role.
 func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
 	if in.Slug == nil || !slugRe.MatchString(*in.Slug) {
 		return nil, domain.Invalid("slug", "must be 2-63 lowercase letters, digits or hyphens")
+	}
+	if in.MFARememberDays != nil {
+		return nil, domain.Invalid("mfa_remember_days", "is set by updating the tenant after creation")
 	}
 	name, err := validateDisplayName("name", deref(in.Name), true)
 	if err != nil {
@@ -77,11 +82,17 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		}
 		t.Status = *in.Status
 	}
+	if in.MFARememberDays != nil {
+		if *in.MFARememberDays < 0 || *in.MFARememberDays > MaxMFARememberDays {
+			return nil, domain.Invalid("mfa_remember_days", "must be between 0 and "+itoa(MaxMFARememberDays))
+		}
+		t.MFARememberDays = *in.MFARememberDays
+	}
 	t.UpdatedAt = s.now()
 	if err := s.store.UpdateTenant(ctx, t); err != nil {
 		return nil, err
 	}
-	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status})
+	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
 	return t, nil
 }
 
@@ -95,6 +106,12 @@ type ApplicationInput struct {
 	AccessTokenTTL  *int64
 	RefreshTokenTTL *int64
 	Status          *string
+	// WebAuthnRPID and WebAuthnOrigins set the relying party; both must end
+	// up set, or both empty.
+	WebAuthnRPID    *string
+	WebAuthnOrigins *[]string
+	// TrackDevices turns known devices on or off for the application.
+	TrackDevices *bool
 }
 
 func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err error) {
@@ -119,11 +136,26 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 	if in.RefreshTokenTTL != nil {
 		a.RefreshTokenTTL = *in.RefreshTokenTTL
 	}
+	if in.WebAuthnRPID != nil {
+		a.WebAuthnRPID = *in.WebAuthnRPID
+	}
+	if in.WebAuthnOrigins != nil {
+		a.WebAuthnOrigins = *in.WebAuthnOrigins
+	}
+	if a.WebAuthnOrigins == nil {
+		a.WebAuthnOrigins = []string{}
+	}
+	if a.WebAuthnOrigins, err = canonicalWebAuthnOrigins(a.WebAuthnRPID, a.WebAuthnOrigins); err != nil {
+		return err
+	}
 	if a.AccessTokenTTL < 60 || a.AccessTokenTTL > 86400 {
 		return domain.Invalid("access_token_ttl_seconds", "must be between 60 and 86400")
 	}
 	if a.RefreshTokenTTL <= a.AccessTokenTTL || a.RefreshTokenTTL > 365*86400 {
 		return domain.Invalid("refresh_token_ttl_seconds", "must be longer than the access token TTL and at most one year")
+	}
+	if in.TrackDevices != nil {
+		a.TrackDevices = *in.TrackDevices
 	}
 	if in.Status != nil {
 		if *in.Status != domain.StatusActive && *in.Status != domain.StatusDisabled {
@@ -273,7 +305,8 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 	return s.store.ListUsers(ctx, tenantID, f, p)
 }
 
-// UpdateUser edits profile fields. Disabling a user revokes all their sessions.
+// UpdateUser edits profile fields. Disabling a user revokes all their sessions
+// and ends the trust of their remembered devices.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, tenantID, id)
 	if err != nil {
@@ -303,6 +336,7 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 		if _, err := s.store.RevokeUserSessions(ctx, tenantID, id, "", s.now()); err != nil {
 			return nil, err
 		}
+		s.forgetDevices(ctx, tenantID, id, "disabled", m)
 	}
 	s.audit(ctx, tenantID, "user.updated", m, u.ID, map[string]string{"status": u.Status})
 	return u, nil

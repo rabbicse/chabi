@@ -10,6 +10,84 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
+  certified.** After the password, a user who has MFA can sign in with a security key or
+  passkey in place of a code, over REST, GraphQL and gRPC. **It is a second factor only:**
+  signing in with a passkey alone (passwordless) is not built and stays on the roadmap.
+  Chabi checks the origin, the relying party ID, the challenge, the signature and user
+  presence, and trusts no attestation. Adding a key needs MFA with an authenticator app,
+  the password and a code; removing one needs the password. A user has up to 10 keys, and
+  they stop working when MFA is turned off or reset. The `chabi` command always includes the
+  verifier (the new `src/webauthn` module, built on go-webauthn v0.18.2); a build without it
+  answers `404 not_found` on every WebAuthn route and field.
+  - **For apps:** applications have two new fields, `webauthn_rp_id` and `webauthn_origins`
+    (in REST, GraphQL `webauthnRpId` and `webauthnOrigins`, and gRPC). Keys work for an
+    application only when both are set; setting just one is `validation_failed`. New REST
+    routes: `GET` and `POST /api/v1/users/me/mfa/webauthn`, `POST
+    /api/v1/users/me/mfa/webauthn/confirm`, `POST /api/v1/users/me/mfa/webauthn/{id}/remove`
+    and `POST /api/v1/auth/login/mfa/webauthn`. `POST /api/v1/auth/login/mfa` and
+    `POST /api/v1/oauth/authorize` also accept `webauthn_challenge_id` and
+    `webauthn_credential` in place of `mfa_code`; mixing them is `invalid_request`. The
+    `mfa_required` answer has `details.webauthn: "true"` when the user has a key for the
+    application. `GET /api/v1/users/me/mfa` now returns `webauthn_credentials`. GraphQL has
+    `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`,
+    `removeWebauthnCredential` and `beginWebauthnLogin`, and gRPC has the matching RPCs.
+    **GraphQL's `loginMfa(mfaCode:)` changed from `String!` to `String`.** Queries that pass
+    a code still work, but generated client types now see it as nullable. New error codes:
+    `webauthn_not_configured`, `webauthn_not_available`, `too_many_webauthn_credentials` and
+    `webauthn_credential_exists` (409), `invalid_webauthn_credential` (401) and
+    `invalid_webauthn_registration` (400). New audit events: `user.mfa.webauthn_added`,
+    `user.mfa.webauthn_removed` and `user.mfa.webauthn_clone_suspected`. Users get an email
+    when a key is added or removed. See `docs/authentication.md`.
+  - **For operators:** new migrations `0008_webauthn.sql` (PostgreSQL and SQLite) and
+    `0005_webauthn.sql` (MySQL) add two columns to `applications` and the tables
+    `webauthn_credentials` and `webauthn_challenges`; MongoDB gets two collections and
+    their indexes. Older servers can keep running during the update. **The cached
+    application record is now `application:4`** (it also gains known devices' field,
+    below), so a shared Redis cache refills after the upgrade, and servers of different
+    versions do not read each other's cached applications. The new `src/webauthn` module is tagged with every release
+    (`src/webauthn/vX.Y.Z`).
+  - **Limits:** the tests use a software authenticator, not real devices. Chabi accepts any
+    RSA key size the library accepts. See `docs/security.md`.
+- **Known devices, for applications that turn them on.** An application with the new
+  `track_devices` setting (off by default; GraphQL `trackDevices`) opens every session on
+  a device, which the user can list, rename and remove; removing a device signs out every
+  session on it. A sign-in on a new device, when the user already has one, sends them an
+  email ("New sign-in to your account"). Tenants can let users skip the MFA step on a
+  device they choose to remember, for up to 30 days. It works through REST, GraphQL and
+  gRPC, and with every database. **Existing applications, and the apps in `examples/`,
+  need no change:** with `track_devices` off, sign-ins work as before, make no devices and
+  send no email. The setting is the application's, so the person signing in cannot turn it
+  off; but someone with the password can sign in through a non-tracking application of
+  the same tenant without an email (see `docs/security.md`).
+  - **For apps that turn it on:** the first sign-in on a device returns `device: {id, token}`. Keep the
+    token and send it as `device_token` with `POST /api/v1/auth/login`, `/login/mfa`,
+    `/opaque/login/finish` and `POST /api/v1/oauth/authorize`; an unknown or another
+    user's token simply makes a new device. **Update your app to keep and send it:** an
+    app that does not makes a new device at every sign-in, and from the second one on
+    the user gets a new-device email each time. `remember_device: true` at the MFA step (or
+    at `authorize` with `mfa_code`), done with a code or a security key, remembers the
+    device. New routes:
+    `GET /api/v1/users/me/devices`, `PATCH` and `DELETE /api/v1/users/me/devices/{device_id}`,
+    `POST /api/v1/users/me/devices/forget-remembered`, and for administrators
+    `GET /api/v1/tenants/{tenant_id}/users/{id}/devices` and
+    `DELETE …/users/{id}/devices/{device_id}`. Sessions show `device_id` (empty on
+    applications that do not track devices). GraphQL has the
+    same fields (`myDevices`, `userDevices`, `renameMyDevice`, `removeMyDevice`,
+    `forgetRememberedDevices`, `removeUserDevice`); gRPC adds them to `AccountService` and
+    a new `DeviceService`. Device tokens do not rotate; see `docs/security.md`.
+  - **For operators:** `PATCH /api/v1/tenants/{tenant_id}` takes `mfa_remember_days` (0 to
+    30; 0, the default, is off). Remembering needs `CHABI_MFA_KEY`. New migrations add the
+    `devices` table and new columns on `tenants` and `sessions` (on MongoDB, a `devices`
+    collection and new indexes). **Creating the index `idx_sessions_device` on a large
+    `sessions` table can make sign-ins wait on PostgreSQL** while it is built. The
+    migrations also add `track_devices` to `applications`. Cached tenants and applications
+    move to new cache kinds, so copies cached by older servers are not read. Disabling a
+    user also ends the trust of their remembered devices. New
+    audit events: `user.device.new`, `user.device.evicted`, `user.device.remembered`,
+    `user.mfa.skipped`, `user.devices.forgotten`, `user.device.renamed` and
+    `user.device.removed`. A user keeps at most 50 devices; a new one past that replaces
+    the least recently seen.
 - **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
   gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
   `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`

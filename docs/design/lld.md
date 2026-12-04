@@ -502,6 +502,74 @@ whatever the old marker allowed: a sign-in in progress, or an `mfa_token`.
 A user with a record has no password to confirm, so `confirmPassword` (before a password
 or MFA change) instead needs the caller's session to have signed in within 5 minutes.
 
+### 5.8 Security keys (WebAuthn)
+
+**New, not independently reviewed.** A security key is a second factor: it replaces the
+code in `completeMFA`'s place, after the password. Signing in with a passkey alone is not
+built. The use cases (`internal/service/webauthn.go`) never import the protocol: they call
+the `fido.Verifier` interface in `internal/fido`, which the `src/webauthn` module implements
+with go-webauthn (v0.18.2). `cmd/chabi` always wires it. With no verifier, every WebAuthn
+method returns `not_found` before anything is read, and so do the WebAuthn fields of
+`LoginMFA` and `Authorize`.
+
+An application uses keys only when it has both `webauthn_rp_id` and `webauthn_origins`
+(rules in `service/webauthn_rp.go`: a lowercase host name of at least two labels, or
+`localhost`; at most 20 origins, each `https://` with the RP ID or a subdomain,
+`http://localhost` only for `localhost`, or `android:apk-key-hash:` and 43 characters).
+
+```mermaid
+sequenceDiagram
+    participant A as App
+    participant K as Chabi
+    participant V as fido.Verifier
+    Note over A,K: Adding a key (user is signed in)
+    A->>K: password + MFA code
+    K->>K: check both, use the code up
+    K-->>A: registration_id + creation options
+    A->>K: registration_id, name, credential
+    K->>K: use up the challenge (user, app, MFA record, kind)
+    K->>V: VerifyRegistration
+    K->>K: save the key, email the user
+    Note over A,K: Signing in (after the password)
+    A->>K: mfa_token (BeginWebAuthnLogin)
+    K-->>A: challenge_id + request options
+    A->>K: mfa_token, challenge_id, credential
+    K->>K: open the mfa_token, use up the challenge
+    K->>K: count a failure, refuse if locked
+    K->>V: VerifyAssertion
+    K->>K: sign-count rule, clear failures, record the use
+```
+
+- **Counting comes before checking.** Finishing opens the `mfa_token`, uses up the challenge
+  (it must match the user, the application, kind `login` and the MFA record), counts a
+  failure on the MFA record (refusing while it is locked, with the same lock as codes), finds
+  the key by the response's `id` among the user's live keys for this RP ID, verifies, applies
+  the sign-count rule, clears the failures and records the use. Any failure on the way is
+  `invalid_webauthn_credential`.
+- **A challenge is single use.** `ConsumeWebAuthnChallenge` marks an unused, unexpired
+  challenge used in one update, so only one request can finish with it. It is 32 random
+  bytes and lasts 5 minutes; the options say `timeout: 300000`.
+- **Recording the use is a compare-and-set on the sign count** (`UseWebAuthnCredential`).
+  If another request changed it, this one fails.
+- **The sign-count rule:** if the saved or the new count is not zero and the new one is not
+  higher, the sign-in is refused and `user.mfa.webauthn_clone_suspected` is recorded. Zero
+  after zero is allowed, because many passkeys never count.
+- **A key counts only while its `mfa_id` is the user's current, confirmed MFA record.** SQL
+  deletes keys with the MFA record (a foreign key cascade). MongoDB has no foreign keys, so
+  it deletes them after unsetting `mfa` and ignores a failure there: the leftover row never
+  counts, because keys are found only under the current record, and registering the same
+  authenticator again replaces it. Deleting a user deletes the keys on every backend.
+- **Adding needs the password** (or a recent sign-in for an OPAQUE user) **and one MFA code,**
+  which is used up and counts towards the lock, as `RegenerateRecoveryCodes` does. Removing
+  needs the password. At most 10 keys are allowed, checked when adding starts and again when
+  it is confirmed, so concurrent confirmations can pass the limit slightly.
+- **The options** use ES256, EdDSA and RS256 in that order, `attestation: "none"`,
+  `residentKey` and `userVerification` "preferred", and exclude the user's own keys for this
+  RP ID. User presence is always required. Chabi trusts no attestation, and stores the
+  authenticator's AAGUID for display only. No minimum RSA key size is set.
+- **What is audited:** `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`,
+  `user.mfa.webauthn_clone_suspected`, and `user.mfa.failed` and `user.mfa.locked` as for codes.
+
 ## 6. Tokens and keys
 
 ### Claims
@@ -640,6 +708,7 @@ erDiagram
         bigint created_at
         bigint updated_at
         boolean sso_enabled
+        boolean track_devices
     }
     users {
         text id PK
@@ -858,6 +927,91 @@ erDiagram
   has no record, and no user when the email has no account, and a sign-in that outlives
   its user only expires. Cleanup deletes expired sign-ins, used or not.
 
+**Security keys (WebAuthn)** (new) add two columns to `applications` (`webauthn_rp_id`, empty
+when off, and `webauthn_origins`, a JSON list) and two tables (migration `0008_webauthn` on
+PostgreSQL and SQLite, `0005_webauthn` on MySQL). See
+[Security keys](#58-security-keys-webauthn).
+
+```mermaid
+erDiagram
+    user_mfa ||--o{ webauthn_credentials : ""
+    users ||--o{ webauthn_credentials : ""
+    tenants ||--o{ webauthn_credentials : ""
+    tenants ||--o{ webauthn_challenges : ""
+
+    webauthn_credentials {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text mfa_id FK "the MFA record; deleted with it"
+        text rp_id
+        text credential_id "base64url, no padding"
+        text public_key "standard base64"
+        text aaguid "for display only"
+        bigint sign_count
+        text transports
+        bool backup_eligible
+        bool backup_state
+        text name
+        bigint created_at
+        bigint last_used_at "nullable"
+    }
+    webauthn_challenges {
+        text id PK
+        text tenant_id FK
+        text user_id "not a foreign key"
+        text application_id "not a foreign key"
+        text mfa_id "not a foreign key"
+        text kind "register or login"
+        text challenge
+        bigint expires_at
+        bigint used_at "nullable"
+    }
+```
+
+- `(rp_id, credential_id)` is unique, whichever tenant holds it: the same authenticator
+  cannot be registered twice for one relying party. It can exist under two relying parties.
+- `user_mfa.id` gets a unique index too, so that a key can have a foreign key to it.
+- Challenges are not foreign keys to anything but the tenant: one lives 5 minutes and only
+  expires. Cleanup deletes expired ones, and only those.
+
+**Known devices** add a table and three columns (migration `0009_devices` on PostgreSQL
+and SQLite, `0006_devices` on MySQL): `applications.track_devices` (false, the default, is
+off), `tenants.mfa_remember_days` (0 is off) and `sessions.device_id` (empty for sessions
+saved before it or opened by an application that does not track devices). See
+[known devices](../authentication.md#known-devices).
+
+```mermaid
+erDiagram
+    tenants ||--o{ devices : ""
+    users ||--o{ devices : ""
+
+    devices {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text name
+        text token_hash UK "SHA-256 of the device token"
+        bigint created_at
+        bigint last_seen_at
+        text last_ip
+        text user_agent
+        bigint trusted_until "nullable"
+        text trust_stamp "HMAC; empty when not remembered"
+    }
+```
+
+- `sessions.device_id` is deliberately not a foreign key. Removing a device revokes its
+  sessions rather than deleting them. `CreateSession` stores the session and then checks
+  that the device still belongs to the session's user; if not, it deletes the session
+  and returns `ErrNotFound`. `DeleteDevice` deletes the device and then revokes the
+  sessions on it, so a session created at the same moment is caught by one of the two.
+  The service retries the session (never the authorization code) once, on a new
+  device, if `GetDevice` confirms the device is gone, unless the sign-in skipped MFA
+  on that device; that one answers `mfa_required` instead.
+- `TouchDevice` never moves `last_seen_at` back. `ClearDeviceTrust` returns how many
+  devices were remembered, and `DeleteDevice` how many sessions it revoked.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
@@ -869,6 +1023,10 @@ erDiagram
 | `idx_verification_tokens_expires` | `verification_tokens (expires_at)` |
 | `idx_authorization_codes_expires` | `authorization_codes (expires_at)` |
 | `idx_opaque_logins_expires` | `opaque_logins (expires_at)` |
+| `idx_user_mfa_id` | `user_mfa (id)`, unique |
+| `idx_webauthn_credentials_user`, `idx_webauthn_challenges_expires` | `webauthn_credentials (tenant_id, user_id)`, `webauthn_challenges (expires_at)` |
+| `idx_sessions_device` | `sessions (device_id)` |
+| `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
 
 Primary keys and unique rules have indexes too.
@@ -974,10 +1132,25 @@ finished earlier. Ending and revoking work in groups of 100 until nothing matche
 reads expired shared sign-ins in `_id` order, leaves out those with linked sessions, and
 deletes the rest only if they have still expired, so a renewal in between keeps the record.
 
+**Security keys** (new) are in a `webauthn_credentials` collection, and their challenges in
+`webauthn_challenges`, indexed on `expires_at`. The unique index on `(rp_id, credential_id)`
+is the one rule that cannot be partial. A key is a child of the user's MFA record, so it is
+inserted with `insertChild` (check the MFA record is open, insert, check again with a
+linearizable read, and undo on failure). Turning MFA off unsets `mfa` first, then deletes the
+keys, and ignores a failure of that delete: the leftover key never counts, and registering
+the same authenticator again replaces it. Applications have the two new fields in their
+document, and an older application without them has no relying party.
+
 **OPAQUE records** are an `opaque` field of the user document, so a record can never
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
 in progress are in their own collection, `opaque_logins`, indexed on `expires_at`. They
 are plain inserts: they have no parent that a delete must wait for.
+
+**Known devices** are in their own collection, `devices`, indexed on `token_hash` (unique)
+and `(tenant_id, user_id)`; `sessions.device_id` is indexed too. A device is a child of its
+user, and a session on a device is also a child of the device, so creating either uses the
+parent check above. Removing a device closes it, revokes its sessions, then deletes it.
+Deleting a user deletes their devices.
 
 **Only deletes use transactions,** and only after closing the records that other requests
 might change. If a request is cancelled, MongoDB can keep its transaction, and the locks it
@@ -1140,8 +1313,12 @@ until it expires. The new refresh token does not work, because the session is re
 | MFA lock | 15 min after 5 wrong codes, doubling after every 5 more, up to 24 h |
 | `mfa_token` lifetime, and time to finish MFA setup | 5 min and 10 min (fixed) |
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
+| Security keys: challenge lifetime, and the `timeout` in the options | 5 min and 300,000 ms (fixed) |
+| Security keys: keys for each user, origins for each application, size of a credential | 10, 20 and 64 KiB |
 | OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
 | Recovery codes | 10 for each user (fixed) |
+| Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
+| Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
@@ -1159,13 +1336,16 @@ until it expires. The new refresh token does not work, because the session is re
 | Accounts | `user.registered`, `user.register.duplicate`, `user.created`, `user.updated`, `user.deleted` |
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
-| MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced` |
+| MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced`, `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`, **`user.mfa.webauthn_clone_suspected`** |
+| Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
-needs the right password first, so it can mean that someone else knows it. Mistakes and
+needs the right password first, so it can mean that someone else knows it.
+`user.mfa.skipped` also needs the right password, together with a remembered device's
+token. Mistakes and
 retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
 
@@ -1182,6 +1362,7 @@ not cancel its audit write. If the write fails, Chabi logs the error and continu
 | `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
+| WebAuthn module (`webauthn`) | Registration and sign-in with a software authenticator (`softkey`, not for production) with ES256 and EdDSA keys, and the `none` and `packed` statement formats; refusal of a wrong origin, RP ID hash, challenge, signature, missing user presence, wrong type, cross-origin and unsupported algorithms; Android and localhost origins |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

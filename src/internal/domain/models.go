@@ -31,6 +31,9 @@ type Tenant struct {
 	// SSOApplicationID is the application that holds shared sign-ins, or "".
 	// Only SetTenantSSOApplication changes it.
 	SSOApplicationID string `json:"sso_application_id,omitempty"`
+	// MFARememberDays is how many days a user may skip the MFA step on a
+	// device they asked to remember. 0 turns remembering off.
+	MFARememberDays int `json:"mfa_remember_days"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an
@@ -52,6 +55,14 @@ type Application struct {
 	// SSOEnabled lets users open this application from a shared sign-in. Only
 	// SetApplicationSSO changes it.
 	SSOEnabled bool `json:"sso_enabled,omitempty"`
+	// WebAuthnRPID and WebAuthnOrigins are the relying party for security
+	// keys. WebAuthn is on for the application only when both are set.
+	WebAuthnRPID    string   `json:"webauthn_rp_id"`
+	WebAuthnOrigins []string `json:"webauthn_origins"`
+	// TrackDevices ties this application's sign-ins to known devices: device
+	// tokens, the new-device email and remembering a device for MFA. Off by
+	// default, so that apps written before known devices are unchanged.
+	TrackDevices bool `json:"track_devices"`
 }
 
 type User struct {
@@ -107,11 +118,39 @@ type Session struct {
 	// from a shared sign-in copies its time. If it is not set, stores return
 	// CreatedAt.
 	AuthTime time.Time `json:"-"`
+	// DeviceID is the known device the session was opened on, or "". It may
+	// name a device that has since been removed; removing a device revokes
+	// its sessions.
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // Active reports whether the session can still be used at the given time.
 func (s *Session) Active(now time.Time) bool {
 	return s.RevokedAt == nil && now.Before(s.ExpiresAt)
+}
+
+// MaxDeviceNameLength is the longest device name, in characters.
+const MaxDeviceNameLength = 64
+
+// Device is a known device of a user: the app on it holds a device token, of
+// which only the SHA-256 hash is stored. The token and its hash never appear in
+// any response except the sign-in that created the device, which returns the
+// token once.
+type Device struct {
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenant_id"`
+	UserID     string    `json:"user_id"`
+	Name       string    `json:"name"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	LastIP     string    `json:"last_ip"`
+	UserAgent  string    `json:"user_agent"`
+	// TrustedUntil is set while the user may skip the MFA step on this device.
+	TrustedUntil *time.Time `json:"trusted_until"`
+	// TrustStamp binds the trust to the password and MFA setup it was granted
+	// under. See service.trustStamp.
+	TrustStamp string `json:"-"`
+	TokenHash  string `json:"-"`
 }
 
 // RefreshToken stores only the SHA-256 of the opaque token handed to clients.
@@ -247,6 +286,47 @@ type OPAQUELogin struct {
 	ApplicationID string
 	RecordID      string // "" for a fake sign-in
 	State         string // sealed expected client MAC
+	ExpiresAt     time.Time
+	UsedAt        *time.Time
+}
+
+// WebAuthnCredential is a registered security key or passkey, used as a
+// second factor. It counts only while MFAID is the user's active, confirmed
+// MFA record. Never log or audit its key material.
+type WebAuthnCredential struct {
+	ID             string
+	TenantID       string
+	UserID         string
+	MFAID          string
+	RPID           string
+	CredentialID   []byte
+	PublicKey      []byte
+	AAGUID         []byte
+	SignCount      uint32
+	Transports     []string
+	BackupEligible bool
+	BackupState    bool
+	Name           string
+	CreatedAt      time.Time
+	LastUsedAt     *time.Time
+}
+
+// Kinds of WebAuthnChallenge.
+const (
+	WebAuthnRegister = "register"
+	WebAuthnLogin    = "login"
+)
+
+// WebAuthnChallenge is a challenge issued to a browser. It is single use.
+// ID is a hash of the identifier the client holds. Never log or audit it.
+type WebAuthnChallenge struct {
+	ID            string
+	TenantID      string
+	UserID        string
+	ApplicationID string
+	MFAID         string
+	Kind          string
+	Challenge     []byte
 	ExpiresAt     time.Time
 	UsedAt        *time.Time
 }
