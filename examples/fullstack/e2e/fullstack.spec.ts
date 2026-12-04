@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
@@ -30,6 +30,7 @@ import { expect, test, type Browser, type BrowserContext, type Page } from "@pla
 
 const signedInPath = /\/dashboard$/;
 const signInPath = /\/signin(\?.*)?$/;
+const secondStepPath = /\/signin\/mfa(\?.*)?$/;
 
 function newUser() {
   return {
@@ -174,6 +175,128 @@ test("page JavaScript cannot read the session", async ({ browser }) => {
     for (const [name, ok] of Object.entries(checks)) {
       expect(ok, name).toBe(true);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// RFC 6238 with the defaults an authenticator app uses: HMAC-SHA1, 30-second
+// steps, six digits. The secret is the base32 text the Security page shows.
+function totpCode(secret: string, at = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const key: number[] = [];
+  let bits = 0;
+  let acc = 0;
+  for (const ch of secret.replace(/[=\s]/g, "").toUpperCase()) {
+    acc = (acc << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      key.push((acc >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const mac = createHmac("sha1", Buffer.from(key)).update(counter).digest();
+  const offset = mac[mac.length - 1] & 0x0f;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+// Turns on two-step sign-in on the Security page and returns the recovery
+// codes. The password stays in a form until the secret appears.
+async function turnOnTotp(page: Page, user: { password: string }): Promise<string[]> {
+  await page.goto("/security");
+  await fillPassword(page, user.password);
+  await whileFilled("starting the authenticator setup", async () => {
+    await page.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await expect(page.getByLabel("Authenticator secret")).toBeVisible();
+  });
+  const secret = (await page.getByLabel("Authenticator secret").textContent()) ?? "";
+  await page.getByLabel("Code from the app").fill(totpCode(secret));
+  await page.getByRole("button", { name: "Turn on two-step sign-in" }).click();
+  const codes = (await page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem").allTextContents()).map((c) => c.trim());
+  expect(codes.length, "ten recovery codes are shown").toBe(10);
+  await page.getByRole("button", { name: "I have saved them" }).click();
+  await expect(page.getByRole("heading", { name: "Security keys" })).toBeVisible();
+  return codes;
+}
+
+// The password step of a user who has two-step sign-in: it ends on the second step, not the dashboard.
+async function passwordStep(page: Page, user: { email: string; password: string }) {
+  await page.goto("/signin");
+  await page.getByLabel("Email", { exact: true }).fill(user.email);
+  await fillPassword(page, user.password);
+  await whileFilled("sign in: submitting the password", () => page.getByRole("button", { name: "Sign in", exact: true }).click());
+  await whileFilled("sign in: reaching the second step", () => expect(page).toHaveURL(secondStepPath));
+}
+
+test("two-step sign-in with a security key", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    const user = newUser();
+    await signUp(page, user);
+    const recoveryCodes = await turnOnTotp(page, user);
+
+    // A virtual authenticator stands in for a hardware key: it answers the
+    // browser's WebAuthn calls and counts its signatures.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "usb",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+
+    // Adding a key needs the password and one code, which is used up.
+    await page.getByLabel("Name for the key").fill("Test key");
+    await fillPassword(page, user.password);
+    await page.getByLabel("Code", { exact: true }).fill(recoveryCodes[0]);
+    await whileFilled("adding the security key", async () => {
+      await page.getByRole("button", { name: "Add a security key" }).click();
+      await expect(page.getByText("Test key", { exact: true })).toBeVisible();
+    });
+    expect((await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length).toBe(1);
+
+    await signOut(page);
+    await passwordStep(page, user);
+    await page.getByRole("button", { name: "Use a security key" }).click();
+    await expect(page).toHaveURL(signedInPath);
+    await expect(page.getByRole("definition").filter({ hasText: user.email })).toBeVisible();
+
+    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+    expect(credentials[0].signCount, "the key signed the sign-in").toBeGreaterThanOrEqual(1);
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-mfa"), "the second-step cookie is gone").toBe(false);
+    expect(names.includes("chabi-session"), "the session cookie is set").toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the second step refuses a wrong code", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    const user = newUser();
+    await signUp(page, user);
+    await turnOnTotp(page, user);
+    await signOut(page);
+    await passwordStep(page, user);
+
+    // No key was added, so only codes are offered.
+    await expect(page.getByRole("button", { name: "Use a security key" })).toHaveCount(0);
+    await page.getByLabel("Code", { exact: true }).fill("000000");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("alert")).toContainText("That code is not right");
+    await expect(page).toHaveURL(secondStepPath);
+
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(signInPath);
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   } finally {
     await context.close();
   }

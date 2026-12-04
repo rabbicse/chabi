@@ -37,13 +37,16 @@ type application struct {
 	RefreshTokenTTLSeconds int32
 	Status                 string
 	CreatedAt, UpdatedAt   graphql.Time
+	WebauthnRPID           string
+	WebauthnOrigins        []string
 }
 
 func newApplication(a *domain.Application) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
-		Status: a.Status, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt)}
+		Status: a.Status, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
+		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins)}
 }
 
 // applicationWithSecret is returned only by createApplication and
@@ -152,9 +155,35 @@ type loginResult struct {
 }
 
 type mfaStatus struct {
-	Enabled           bool
-	EnabledAt         *graphql.Time
-	RecoveryCodesLeft int32
+	Enabled             bool
+	EnabledAt           *graphql.Time
+	RecoveryCodesLeft   int32
+	WebauthnCredentials int32
+}
+
+// webauthnRegistration, webauthnLoginChallenge: PublicKey is the options as
+// JSON.
+type webauthnRegistration struct {
+	RegistrationID, PublicKey string
+	ExpiresIn                 int32
+}
+
+type webauthnLoginChallenge struct {
+	ChallengeID, PublicKey string
+	ExpiresIn              int32
+}
+
+type webauthnCredential struct {
+	ID         graphql.ID
+	Name       string
+	CreatedAt  graphql.Time
+	LastUsedAt *graphql.Time
+	BackedUp   bool
+}
+
+func newWebauthnCredential(k service.WebAuthnKey) *webauthnCredential {
+	return &webauthnCredential{ID: graphql.ID(k.ID), Name: k.Name, CreatedAt: ts(k.CreatedAt),
+		LastUsedAt: optionalTime(k.LastUsedAt), BackedUp: k.BackedUp}
 }
 
 type totpSetup struct {
@@ -252,6 +281,14 @@ func optional[T comparable](v T) *T {
 }
 
 // i32 converts to GraphQL's 32-bit Int, saturating instead of wrapping.
+// orEmpty keeps a list that must not be null from being nil.
+func orEmpty(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
+}
+
 func i32(n int64) int32 {
 	return int32(min(max(n, math.MinInt32), math.MaxInt32))
 }

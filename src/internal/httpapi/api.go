@@ -108,6 +108,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/register", a.register)
 	a.handle("POST /api/v1/auth/login", a.login)
 	a.handle("POST /api/v1/auth/login/mfa", a.loginMFA)
+	// Security keys (WebAuthn): not_found while no verifier is wired.
+	a.handle("POST /api/v1/auth/login/mfa/webauthn", a.beginKeyLogin)
 	a.handle("POST /api/v1/auth/refresh", a.refresh)
 	a.handle("POST /api/v1/auth/logout", a.logout)
 	a.handle("POST /api/v1/auth/introspect", a.introspect)
@@ -143,6 +145,10 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/users/me/mfa/totp/confirm", a.confirmTOTP)
 	a.handle("POST /api/v1/users/me/mfa/recovery-codes", a.regenerateRecoveryCodes)
 	a.handle("POST /api/v1/users/me/mfa/disable", a.disableMFA)
+	a.handle("POST /api/v1/users/me/mfa/webauthn", a.beginKey)
+	a.handle("POST /api/v1/users/me/mfa/webauthn/confirm", a.confirmKey)
+	a.handle("GET /api/v1/users/me/mfa/webauthn", a.listKeys)
+	a.handle("POST /api/v1/users/me/mfa/webauthn/{id}/remove", a.removeKey)
 	a.handle("GET /api/v1/users/me/sessions", a.mySessions)
 	a.handle("DELETE /api/v1/users/me/sessions/{session_id}", a.revokeMySession)
 

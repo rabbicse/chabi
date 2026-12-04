@@ -228,10 +228,33 @@ type Store interface {
 	// domain.ErrNotFound.
 	ConsumeOPAQUELogin(ctx context.Context, id string, at time.Time) (*domain.OPAQUELogin, error)
 
+	// CreateWebAuthnCredential returns domain.ErrNotFound unless the user (in
+	// c.TenantID) has a confirmed MFA record (ConfirmedAt set) whose ID is
+	// c.MFAID, and domain.ErrConflict if a key with the same RPID and
+	// CredentialID exists, in any tenant.
+	CreateWebAuthnCredential(ctx context.Context, c *domain.WebAuthnCredential) error
+	// ListWebAuthnCredentials returns the keys of the MFA record mfaID, oldest
+	// first, for every RP ID.
+	ListWebAuthnCredentials(ctx context.Context, tenantID, userID, mfaID string) ([]*domain.WebAuthnCredential, error)
+	// GetWebAuthnCredential returns domain.ErrNotFound if there is no such key.
+	GetWebAuthnCredential(ctx context.Context, tenantID, userID, mfaID, rpID string, credentialID []byte) (*domain.WebAuthnCredential, error)
+	// DeleteWebAuthnCredential returns domain.ErrNotFound if there is no such key.
+	DeleteWebAuthnCredential(ctx context.Context, tenantID, userID, id string) error
+	// UseWebAuthnCredential sets SignCount to newCount and LastUsedAt to at,
+	// only if SignCount is still oldCount. Otherwise it returns
+	// domain.ErrConflict, or domain.ErrNotFound if the key is gone.
+	UseWebAuthnCredential(ctx context.Context, tenantID, userID, id string, oldCount, newCount uint32, at time.Time) error
+	// CreateWebAuthnChallenge returns domain.ErrConflict on a duplicate ID.
+	CreateWebAuthnChallenge(ctx context.Context, c *domain.WebAuthnChallenge) error
+	// ConsumeWebAuthnChallenge atomically sets UsedAt on an unused challenge
+	// that expires after at and returns it. Otherwise it returns
+	// domain.ErrNotFound.
+	ConsumeWebAuthnChallenge(ctx context.Context, id string, at time.Time) (*domain.WebAuthnChallenge, error)
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions and
-	// OPAQUE logins.
+	// OPAQUE logins and WebAuthn challenges.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }

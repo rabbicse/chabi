@@ -28,6 +28,7 @@ and do not use the envelope.
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
 | OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
 | A user's own account | `/api/v1/users/me*` | User access token |
+| Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Tenants | `/api/v1/tenants` | Root admin key |
 | Applications, users, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 
@@ -103,6 +104,7 @@ authorization endpoint serves HTML or redirects.
 | `invalid_input` | 400 | The input contains characters the database cannot store |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation on a public application |
+| `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `payload_too_large` | 413 | Body over 1 MiB |
 | `unauthenticated` | 401 | No bearer token |
 | `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
@@ -111,6 +113,7 @@ authorization endpoint serves HTML or redirects.
 | `mfa_required` | 401 | The password is right, but the user has MFA. `details` has an `mfa_token` and its lifetime in seconds (`expires_in`). See [signing in with MFA](authentication.md#signing-in). |
 | `invalid_mfa_token` | 401 | The `mfa_token` expired or cannot be used. Start again with the password. |
 | `invalid_mfa_code` | 401 | The MFA code is wrong or already used |
+| `invalid_webauthn_credential` | 401 | The security key's answer did not verify: wrong key or origin, an unknown key, a used or expired challenge, or a sign count that did not go up. It counts as a wrong code. See [security keys](authentication.md#security-keys-webauthn). |
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
 | `forbidden` | 403 | Caller lacks the right to do this |
@@ -129,6 +132,10 @@ authorization endpoint serves HTML or redirects.
 | `mfa_not_enabled` | 409 | The user does not have MFA |
 | `mfa_not_started` | 409 | No MFA setup is waiting, or it expired. Start again. |
 | `mfa_busy` | 409 | Other requests kept changing the user's MFA record. Try again. |
+| `webauthn_not_configured` | 409 | The application has no `webauthn_rp_id` and `webauthn_origins` |
+| `webauthn_not_available` | 409 | The user has no security key for this application's relying party. Use a code. |
+| `too_many_webauthn_credentials` | 409 | The user already has 10 security keys |
+| `webauthn_credential_exists` | 409 | This authenticator is already registered for this relying party |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |
@@ -169,6 +176,7 @@ There is no `Idempotency-Key` header support.
 
 `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
 `/api/v1/users/me/mfa/*` and `/api/v1/users/me/opaque/*` are limited per client IP; a `429` carries `Retry-After`.
+That includes the security-key routes, and the list of keys (`GET /api/v1/users/me/mfa/webauthn`).
 `GET /api/v1/users/me/mfa` is not limited. If the legacy API is on, its endpoints are
 limited too, except `GET /health`. Chabi does not limit other endpoints.
 

@@ -101,6 +101,7 @@ jobs:
             src/cache/redis/go.sum
             src/store/mongodb/go.sum
             src/opaque/go.sum
+            src/webauthn/go.sum
             src/tests/go.sum
       - name: Vet
         run: |
@@ -108,6 +109,7 @@ jobs:
           (cd src/cache/redis && go vet ./...)
           (cd src/store/mongodb && go vet ./...)
           (cd src/opaque && go vet ./...)
+          (cd src/webauthn && go vet ./...)
       - name: Start PgBouncer (transaction pooling, no prepared-statement support)
         run: |
           docker run -d --name pgbouncer --network host \
@@ -147,6 +149,7 @@ jobs:
           (cd src/cache/redis && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/store/mongodb && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/opaque && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
+          (cd src/webauthn && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
           .github/scripts/require-passed.sh "$log" \
             TestPostgresConformance TestPgBouncerConformance \
@@ -167,9 +170,15 @@ jobs:
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
             TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
             TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
+            TestMySQLWebAuthnMigrationResumes TestMySQLWebAuthnMigrationResumes/after_0_statements TestMySQLWebAuthnMigrationResumes/after_1_statements TestMySQLWebAuthnMigrationResumes/after_2_statements TestMySQLWebAuthnMigrationResumes/after_3_statements TestMySQLWebAuthnMigrationResumes/after_4_statements TestMySQLWebAuthnMigrationResumes/after_5_statements \
+            TestPostgresConformance/WebAuthnApplicationFields TestPostgresConformance/WebAuthnCredentials TestPostgresConformance/WebAuthnCredentialIDsAreUnique TestPostgresConformance/WebAuthnDeadKeys TestPostgresConformance/WebAuthnUseRace TestPostgresConformance/WebAuthnChallenges TestPostgresConformance/WebAuthnChallengeRace TestPostgresConformance/WebAuthnDeletes \
+            TestPgBouncerConformance/WebAuthnApplicationFields TestPgBouncerConformance/WebAuthnCredentials TestPgBouncerConformance/WebAuthnCredentialIDsAreUnique TestPgBouncerConformance/WebAuthnDeadKeys TestPgBouncerConformance/WebAuthnUseRace TestPgBouncerConformance/WebAuthnChallenges TestPgBouncerConformance/WebAuthnChallengeRace TestPgBouncerConformance/WebAuthnDeletes \
+            TestMySQLConformance/WebAuthnApplicationFields TestMySQLConformance/WebAuthnCredentials TestMySQLConformance/WebAuthnCredentialIDsAreUnique TestMySQLConformance/WebAuthnDeadKeys TestMySQLConformance/WebAuthnUseRace TestMySQLConformance/WebAuthnChallenges TestMySQLConformance/WebAuthnChallengeRace TestMySQLConformance/WebAuthnDeletes \
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
+            TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
+            TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
@@ -357,6 +366,9 @@ jobs:
         env:
           CHABI_RATE_LIMIT_PER_MINUTE: "100000"
           CHABI_RATE_LIMIT_BURST: "10000"
+          # Two-step sign-in (and so security keys) needs this key; a throwaway
+          # value for this job.
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
         run: |
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &

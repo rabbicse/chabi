@@ -10,6 +10,45 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
+  certified.** After the password, a user who has MFA can sign in with a security key or
+  passkey in place of a code, over REST, GraphQL and gRPC. **It is a second factor only:**
+  signing in with a passkey alone (passwordless) is not built and stays on the roadmap.
+  Chabi checks the origin, the relying party ID, the challenge, the signature and user
+  presence, and trusts no attestation. Adding a key needs MFA with an authenticator app,
+  the password and a code; removing one needs the password. A user has up to 10 keys, and
+  they stop working when MFA is turned off or reset. The `chabi` command always includes the
+  verifier (the new `src/webauthn` module, built on go-webauthn v0.18.2); a build without it
+  answers `404 not_found` on every WebAuthn route and field.
+  - **For apps:** applications have two new fields, `webauthn_rp_id` and `webauthn_origins`
+    (in REST, GraphQL `webauthnRpId` and `webauthnOrigins`, and gRPC). Keys work for an
+    application only when both are set; setting just one is `validation_failed`. New REST
+    routes: `GET` and `POST /api/v1/users/me/mfa/webauthn`, `POST
+    /api/v1/users/me/mfa/webauthn/confirm`, `POST /api/v1/users/me/mfa/webauthn/{id}/remove`
+    and `POST /api/v1/auth/login/mfa/webauthn`. `POST /api/v1/auth/login/mfa` and
+    `POST /api/v1/oauth/authorize` also accept `webauthn_challenge_id` and
+    `webauthn_credential` in place of `mfa_code`; mixing them is `invalid_request`. The
+    `mfa_required` answer has `details.webauthn: "true"` when the user has a key for the
+    application. `GET /api/v1/users/me/mfa` now returns `webauthn_credentials`. GraphQL has
+    `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`,
+    `removeWebauthnCredential` and `beginWebauthnLogin`, and gRPC has the matching RPCs.
+    **GraphQL's `loginMfa(mfaCode:)` changed from `String!` to `String`.** Queries that pass
+    a code still work, but generated client types now see it as nullable. New error codes:
+    `webauthn_not_configured`, `webauthn_not_available`, `too_many_webauthn_credentials` and
+    `webauthn_credential_exists` (409), `invalid_webauthn_credential` (401) and
+    `invalid_webauthn_registration` (400). New audit events: `user.mfa.webauthn_added`,
+    `user.mfa.webauthn_removed` and `user.mfa.webauthn_clone_suspected`. Users get an email
+    when a key is added or removed. See `docs/authentication.md`.
+  - **For operators:** new migrations `0008_webauthn.sql` (PostgreSQL and SQLite) and
+    `0005_webauthn.sql` (MySQL) add two columns to `applications` and the tables
+    `webauthn_credentials` and `webauthn_challenges`; MongoDB gets two collections and
+    their indexes. Older servers can keep running during the update. **The cached
+    application record is now `application:3`,** so a shared Redis cache refills after the
+    upgrade, and servers of different versions do not read each other's cached
+    applications. The new `src/webauthn` module is tagged with every release
+    (`src/webauthn/vX.Y.Z`).
+  - **Limits:** the tests use a software authenticator, not real devices. Chabi accepts any
+    RSA key size the library accepts. See `docs/security.md`.
 - **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
   gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
   `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`

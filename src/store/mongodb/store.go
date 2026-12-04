@@ -299,7 +299,8 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) er
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
-		eq("status", a.Status), eq("updated_at", a.UpdatedAt)))
+		eq("status", a.Status), eq("updated_at", a.UpdatedAt),
+		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)))
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -378,6 +379,10 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 			if _, err := s.verificationTokens.DeleteMany(ctx, bson.D{eq("user_id", id)}); err != nil {
 				return err
 			}
+			// The user is closed, so no key can be added any more.
+			if _, err := s.webauthnCredentials.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
 			_, err := s.legacyCredentials.DeleteOne(ctx, bson.D{eq("_id", id)})
 			return err
 		})
@@ -452,7 +457,15 @@ func (s *Store) UpdateMFA(ctx context.Context, m *domain.MFA) error {
 }
 
 func (s *Store) DeleteMFA(ctx context.Context, m *domain.MFA) error {
-	return s.changeMFA(ctx, m, bson.D{eq("$unset", bson.D{eq("mfa", "")})})
+	if err := s.changeMFA(ctx, m, bson.D{eq("$unset", bson.D{eq("mfa", "")})}); err != nil {
+		return err
+	}
+	// Dead keys never count: a key is live only while its MFA record is the
+	// user's current one, so a failure here, or a stop before it, leaves rows
+	// that nothing reads and that re-registering the same key replaces.
+	_, _ = s.webauthnCredentials.DeleteMany(context.WithoutCancel(ctx),
+		bson.D{eq("tenant_id", m.TenantID), eq("user_id", m.UserID), eq("mfa_id", m.ID)})
+	return nil
 }
 
 // ---- permissions & roles ----
@@ -882,5 +895,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredOPAQUELogins(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredWebAuthnChallenges(ctx, before)
 	return total + n, err
 }

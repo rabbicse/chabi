@@ -495,6 +495,31 @@ code.pill { font-family: var(--mono); font-size: 0.75rem; font-weight: 500; back
   max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+/* ---- security page --------------------------------------------------------- */
+
+.subhead { margin: 1.75rem 0 1rem; font-size: 1rem; }
+.secret {
+  margin: 0; padding: 0.75rem 0.9rem;
+  background: var(--surface-sunk); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1rem; letter-spacing: 0.08em; overflow-wrap: anywhere; user-select: all;
+}
+.recovery {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.5rem;
+}
+.recovery li { padding: 0.5rem 0.75rem; background: var(--surface-sunk); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.recovery code { font-size: 0.9375rem; letter-spacing: 0.04em; }
+.keys { list-style: none; margin: 0; padding: 0; }
+.key {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem;
+  padding: 0.85rem 0; border-top: 1px solid var(--line);
+}
+.key:first-child { border-top: 0; padding-top: 0; }
+.key > div:first-child { display: grid; gap: 0.15rem; }
+.key-remove { display: flex; align-items: center; gap: 0.5rem; }
+.key-remove input { min-height: 2.25rem; padding: 0.4rem 0.6rem; width: 11rem; }
+
 /* ---- responsive ------------------------------------------------------------ */
 
 @media (max-width: 960px) {

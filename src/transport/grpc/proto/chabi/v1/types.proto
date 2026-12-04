@@ -55,6 +55,20 @@ message Application {
   string status = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
+  // Relying party for security keys (WebAuthn): both fields are set, or
+  // neither. New, not independently reviewed.
+  string webauthn_rp_id = 13;
+  repeated string webauthn_origins = 14;
+}
+
+// WebAuthnCredential is one of a user's security keys.
+message WebAuthnCredential {
+  string id = 1;
+  string name = 2;
+  google.protobuf.Timestamp created_at = 3;
+  // Set once the key has been used to sign in.
+  google.protobuf.Timestamp last_used_at = 4;
+  bool backed_up = 5;
 }
 
 // User is an account of a tenant.

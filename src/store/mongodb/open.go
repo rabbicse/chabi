@@ -52,6 +52,7 @@ type Store struct {
 	sessions, refreshTokens, verificationTokens, codes *mongo.Collection
 	legacyCredentials, auditEvents, ssoSessions        *mongo.Collection
 	opaqueLogins                                       *mongo.Collection
+	webauthnCredentials, webauthnChallenges            *mongo.Collection
 }
 
 // Open connects to the replica set and database named by dsn, such as
@@ -80,20 +81,22 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 	}
 	db := client.Database(name)
 	return &Store{
-		client:             client,
-		tenants:            db.Collection("tenants"),
-		applications:       db.Collection("applications"),
-		users:              db.Collection("users"),
-		permissions:        db.Collection("permissions"),
-		roles:              db.Collection("roles"),
-		sessions:           db.Collection("sessions"),
-		refreshTokens:      db.Collection("refresh_tokens"),
-		verificationTokens: db.Collection("verification_tokens"),
-		codes:              db.Collection("authorization_codes"),
-		legacyCredentials:  db.Collection("legacy_credentials"),
-		auditEvents:        db.Collection("audit_events"),
-		ssoSessions:        db.Collection("sso_sessions"),
-		opaqueLogins:       db.Collection("opaque_logins"),
+		client:              client,
+		tenants:             db.Collection("tenants"),
+		applications:        db.Collection("applications"),
+		users:               db.Collection("users"),
+		permissions:         db.Collection("permissions"),
+		roles:               db.Collection("roles"),
+		sessions:            db.Collection("sessions"),
+		refreshTokens:       db.Collection("refresh_tokens"),
+		verificationTokens:  db.Collection("verification_tokens"),
+		codes:               db.Collection("authorization_codes"),
+		legacyCredentials:   db.Collection("legacy_credentials"),
+		auditEvents:         db.Collection("audit_events"),
+		ssoSessions:         db.Collection("sso_sessions"),
+		opaqueLogins:        db.Collection("opaque_logins"),
+		webauthnCredentials: db.Collection("webauthn_credentials"),
+		webauthnChallenges:  db.Collection("webauthn_challenges"),
 	}, nil
 }
 

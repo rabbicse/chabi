@@ -95,6 +95,10 @@ type ApplicationInput struct {
 	AccessTokenTTL  *int64
 	RefreshTokenTTL *int64
 	Status          *string
+	// WebAuthnRPID and WebAuthnOrigins set the relying party; both must end
+	// up set, or both empty.
+	WebAuthnRPID    *string
+	WebAuthnOrigins *[]string
 }
 
 func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err error) {
@@ -118,6 +122,18 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 	}
 	if in.RefreshTokenTTL != nil {
 		a.RefreshTokenTTL = *in.RefreshTokenTTL
+	}
+	if in.WebAuthnRPID != nil {
+		a.WebAuthnRPID = *in.WebAuthnRPID
+	}
+	if in.WebAuthnOrigins != nil {
+		a.WebAuthnOrigins = *in.WebAuthnOrigins
+	}
+	if a.WebAuthnOrigins == nil {
+		a.WebAuthnOrigins = []string{}
+	}
+	if a.WebAuthnOrigins, err = canonicalWebAuthnOrigins(a.WebAuthnRPID, a.WebAuthnOrigins); err != nil {
+		return err
 	}
 	if a.AccessTokenTTL < 60 || a.AccessTokenTTL > 86400 {
 		return domain.Invalid("access_token_ttl_seconds", "must be between 60 and 86400")

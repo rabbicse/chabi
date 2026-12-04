@@ -24,6 +24,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/cache"
 	"github.com/rabbicse/chabi/src/internal/config"
+	"github.com/rabbicse/chabi/src/internal/fido"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/pake"
@@ -105,6 +106,9 @@ type Extension struct {
 	// OPAQUE builds the password-proof server from CHABI_OPAQUE_KEY. Nil
 	// means this extension does not provide it.
 	OPAQUE pake.Factory
+	// WebAuthn verifies security-key responses. Nil means this extension
+	// does not provide it.
+	WebAuthn fido.Verifier
 }
 
 // Main is the entry point shared by every Chabi binary. It returns the
@@ -344,6 +348,10 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	if err != nil {
 		return err
 	}
+	webauthn, err := webauthnVerifier(exts)
+	if err != nil {
+		return err
+	}
 	st, err := openStore(ctx, cfg, log, false, exts)
 	if err != nil {
 		return err
@@ -394,6 +402,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
+		WebAuthn: webauthn,
 	}, log)
 	if err != nil {
 		return err
@@ -571,4 +580,23 @@ func opaqueServer(cfg *config.Config, exts []Extension) (pake.Server, error) {
 		return nil, fmt.Errorf("start OPAQUE (CHABI_OPAQUE_KEY): %w", err)
 	}
 	return p, nil
+}
+
+// webauthnVerifier returns the WebAuthn verifier of the one extension that
+// provides it, or nil when none does.
+func webauthnVerifier(exts []Extension) (fido.Verifier, error) {
+	var provider *Extension
+	for i := range exts {
+		if exts[i].WebAuthn == nil {
+			continue
+		}
+		if provider != nil {
+			return nil, fmt.Errorf("both the %q and %q extensions provide WebAuthn", provider.Name, exts[i].Name)
+		}
+		provider = &exts[i]
+	}
+	if provider == nil {
+		return nil, nil
+	}
+	return provider.WebAuthn, nil
 }

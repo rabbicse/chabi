@@ -13,9 +13,9 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // Every RPC needs "authorization: Bearer <access token>" metadata. The root
 // admin key is refused (PERMISSION_DENIED): it has no user identity.
 //
-// BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes and DisableMFA take a
-// password or a code, so they also count against the per-address limit on
-// credential requests.
+// BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
+// security key RPCs take a password or a code, so they also count against the
+// per-address limit on credential requests.
 service AccountService {
   // GetMe returns the caller's profile with their current roles and
   // permissions.
@@ -50,6 +50,26 @@ service AccountService {
 
   // DisableMFA turns MFA off.
   rpc DisableMFA(DisableMFARequest) returns (DisableMFAResponse);
+
+  // Security keys (WebAuthn) as a second factor. New, not independently
+  // reviewed. While the server has no WebAuthn support, these four RPCs
+  // fail with NOT_FOUND (reason "not_found") whatever the request.
+
+  // ListMyWebAuthnCredentials lists the caller's security keys.
+  rpc ListMyWebAuthnCredentials(ListMyWebAuthnCredentialsRequest) returns (ListMyWebAuthnCredentialsResponse);
+
+  // BeginWebAuthnRegistration starts adding a security key. It needs the
+  // password and one MFA code, which is used up. Finish with
+  // ConfirmWebAuthnRegistration within 5 minutes.
+  rpc BeginWebAuthnRegistration(BeginWebAuthnRegistrationRequest) returns (BeginWebAuthnRegistrationResponse);
+
+  // ConfirmWebAuthnRegistration finishes adding a security key with the
+  // browser's answer to the options from BeginWebAuthnRegistration.
+  rpc ConfirmWebAuthnRegistration(ConfirmWebAuthnRegistrationRequest) returns (ConfirmWebAuthnRegistrationResponse);
+
+  // RemoveWebAuthnCredential removes one of the caller's security keys. It
+  // needs the password.
+  rpc RemoveWebAuthnCredential(RemoveWebAuthnCredentialRequest) returns (RemoveWebAuthnCredentialResponse);
 
   // ListMySessions lists the caller's active sessions, one per signed-in
   // device.
@@ -93,6 +113,8 @@ message GetMyMFAResponse {
   // Set only when MFA is on.
   google.protobuf.Timestamp enabled_at = 2;
   int32 recovery_codes_left = 3;
+  // Number of security keys (0 while the server has no WebAuthn support).
+  int32 webauthn_credentials = 4;
 }
 
 message BeginTOTPRequest {
@@ -134,6 +156,47 @@ message DisableMFARequest {
 }
 
 message DisableMFAResponse {}
+
+message ListMyWebAuthnCredentialsRequest {}
+
+message ListMyWebAuthnCredentialsResponse {
+  repeated WebAuthnCredential credentials = 1;
+}
+
+message BeginWebAuthnRegistrationRequest {
+  string password = 1;
+  // A code from the authenticator app, or a recovery code.
+  string mfa_code = 2;
+}
+
+message BeginWebAuthnRegistrationResponse {
+  // Names this registration in ConfirmWebAuthnRegistration.
+  string registration_id = 1;
+  // The PublicKeyCredentialCreationOptions as JSON, for
+  // navigator.credentials.create().
+  string public_key_json = 2;
+  // Seconds left to confirm.
+  int64 expires_in = 3;
+}
+
+message ConfirmWebAuthnRegistrationRequest {
+  string registration_id = 1;
+  // A name for the key, 1 to 64 characters.
+  string name = 2;
+  // The browser's PublicKeyCredential as JSON (its toJSON() form).
+  string credential_json = 3;
+}
+
+message ConfirmWebAuthnRegistrationResponse {
+  WebAuthnCredential credential = 1;
+}
+
+message RemoveWebAuthnCredentialRequest {
+  string id = 1;
+  string password = 2;
+}
+
+message RemoveWebAuthnCredentialResponse {}
 
 message ListMySessionsRequest {
   // Page size, 1 to 100. 0 means the default of 20.

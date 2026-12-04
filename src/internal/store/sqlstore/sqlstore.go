@@ -284,25 +284,30 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled"
+const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, webauthn_rp_id, webauthn_origins"
 
 func scanApp(r scanner) (*domain.Application, error) {
 	var a domain.Application
 	var redirects, origins string
+	var rpOrigins sql.NullString
 	var c, u int64
 	if err := r.Scan(&a.ID, &a.TenantID, &a.Name, &a.Type, &a.ClientID, &a.ClientSecretHash, &redirects, &origins,
-		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled); err != nil {
+		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins); err != nil {
 		return nil, mapErr(err)
 	}
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
+	if rpOrigins.Valid {
+		a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
+	}
 	a.CreatedAt, a.UpdatedAt = fromMs(c), fromMs(u)
 	return &a, nil
 }
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
-	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.TenantID, a.Name, a.Type, a.ClientID, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled)
+		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled,
+		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins))
 	return err
 }
 
@@ -320,9 +325,10 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 
 func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
 	return s.execOne(ctx, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
-		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
+		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, updated_at = ?,
+		webauthn_rp_id = ?, webauthn_origins = ? WHERE tenant_id = ? AND id = ?`,
 		a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.UpdatedAt), a.TenantID, a.ID)
+		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.UpdatedAt), a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TenantID, a.ID)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -987,5 +993,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	}
 	// OPAQUE logins go whether or not they were used.
 	n, err = s.exec(ctx, "DELETE FROM opaque_logins WHERE expires_at < ?", ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// So do WebAuthn challenges.
+	n, err = s.exec(ctx, "DELETE FROM webauthn_challenges WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }

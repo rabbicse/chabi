@@ -39,7 +39,9 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 
 What Chabi does **not** give you yet, so you can plan around it:
 
-- **No passkeys, and MFA is each user's choice.** Tenants cannot require it yet
+- **No passwordless passkeys, and MFA is each user's choice.** Users can add
+  [security keys](#security-keys-webauthn) as a second factor (new, not independently
+  reviewed), but cannot sign in with a passkey alone. Tenants cannot require MFA yet
   ([roadmap](roadmap.md)). Authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
@@ -143,7 +145,8 @@ an authenticator app code (TOTP) or a recovery code. The main protections are:
 It also has limits:
 
 - **TOTP can be phished.** A fake sign-in page can pass on a password and code while the
-  code still works. Passkeys would prevent this, but are [not built yet](roadmap.md).
+  code still works. A [security key](#security-keys-webauthn) is checked against the origin,
+  but a user can still choose a code, so this stays until tenants can require keys.
 - **Tenants cannot require MFA,** and tokens do not say how the user signed in (there is
   no `amr` claim). Your APIs cannot tell whether a session used MFA.
 - **MFA applies when signing in.** Refreshing a session, and changing or resetting the
@@ -164,6 +167,68 @@ It also has limits:
   cannot be used twice.
 - **`CHABI_MFA_KEY` cannot be changed** while anyone uses MFA. See
   [the MFA key](deployment.md#the-mfa-key).
+
+## Security keys (WebAuthn)
+
+[Security keys and passkeys](authentication.md#security-keys-webauthn) can replace the code
+at the second step of sign-in. They are **new and not independently reviewed**, and Chabi
+makes no claim of FIDO certification or full WebAuthn conformance. They are a second factor
+only: the password still comes first, and signing in with a passkey alone is
+[not built](roadmap.md). The protocol is checked by the `src/webauthn` module, which uses
+the go-webauthn library; the core reaches it only through an interface.
+
+What they protect against, and how:
+
+- **A response made for another site does not verify.** Chabi checks the origin in the
+  browser's answer against the application's `webauthn_origins`, the relying party ID hash
+  against its `webauthn_rp_id`, the challenge, the signature, and that the user was present.
+  A look-alike site gets an answer that Chabi refuses. This is what these checks do. They do
+  not help if the user approves a key on a page that really has your origin, for example
+  after a script was injected into your app.
+- **A key cannot sign anyone in by itself.** A WebAuthn answer is accepted only together
+  with an unexpired `mfa_token`, which exists only after the right password. The same
+  checks apply to direct sign-in and the authorization code flow.
+- **A challenge works once.** It is random, lasts 5 minutes, is bound to the user, the
+  application and the MFA record, and is used up by the finishing step whatever the result.
+  A replayed answer fails.
+- **Guesses are counted before they are checked,** with the same count and lock as wrong
+  codes, so many answers sent at once do not give extra tries.
+- **Only the user's own keys work.** A key is looked up among the user's keys for the
+  application's relying party. Another user's key fails.
+- **Using a key is saved atomically.** If another request used the key at the same moment,
+  one of them fails.
+- **A sign count that goes back is refused,** and recorded as `user.mfa.webauthn_clone_suspected`.
+- **Adding a key needs the password and a code,** and removing one needs the password, so a
+  stolen access token alone cannot add a key of the attacker's. Users get an email for both.
+- **Keys end with MFA.** Turning MFA off, resetting it or setting it up again makes the keys
+  stop working, so an old key cannot come back with new codes.
+- **Every WebAuthn route is rate limited** per IP before anything is checked.
+- **Without the verifier, nothing is reachable:** every route and field answers `404`.
+
+Limits:
+
+- **No attestation trust.** Chabi accepts any authenticator whose response verifies. It
+  cannot restrict the makes or models users register. The authenticator's identifier is
+  stored but not used.
+- **TOTP and recovery codes stay.** A user needs MFA with an authenticator app first, and
+  still needs a code to turn MFA off or replace the recovery codes. A key does not replace
+  them, so anyone who can phish a code still has those paths. Where a key is available, users
+  can still choose a code at sign-in: Chabi does not require the key.
+- **Clone detection is partial.** The sign-count rule only works when the saved or the new
+  count is not zero. Many passkeys always send zero, and zero after zero is accepted.
+- **User verification is preferred, not required,** so a key without a PIN or biometric
+  check can pass. User presence is always required.
+- **The `mfa_required` answer tells someone who knows the password that the user has a key**
+  (`details.webauthn`).
+- **Keys can sit on a synced passkey provider.** A key reports whether it is backed up
+  (`backed_up`), and Chabi does not act on it.
+- **Up to 10 keys,** checked when adding starts and when it is confirmed. Requests sent at
+  once can slightly exceed it. Each needs the password and a fresh code.
+- **No minimum RSA key size** is set: Chabi accepts the sizes the library accepts.
+- **A stray key record can remain on MongoDB** if deleting keys after MFA is turned off
+  fails. It never counts, and is removed when the same authenticator is added again.
+- **Phone and browser support, and how an Android app or iOS app is tied to your domain, are
+  not tested** with real devices.
 
 ## OPAQUE sign-in (experimental)
 

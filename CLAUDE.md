@@ -16,7 +16,7 @@ All Go code is under `src/`. Run make there, or `make -C src <target>` from the 
 ```sh
 make check              # gofmt check, vet, zero-dependency check, every module's tests with -race (no Docker needed)
 make build && make run  # binary in src/bin/chabi; `run` serves :8080 with SQLite in src/data
-make test-unit          # core packages + OPAQUE module + Gin adapter
+make test-unit          # core packages + OPAQUE and WebAuthn modules + Gin adapter
 make test-functional    # REST (internal/httpapi), GraphQL and gRPC modules
 make test-e2e           # src/tests: real server processes, smoke library and command
 make test-integration   # needs PostgreSQL, PgBouncer, MySQL, MongoDB (replica set) and Redis; see below
@@ -26,7 +26,7 @@ make fuzz | vuln | cover
 ```
 
 **`src/` holds several Go modules** (`MODULES` in the Makefile: `.`, `cache/redis`,
-`store/mongodb`, `opaque`, `transport/graphql`, `transport/grpc`, `cmd/chabi`, `adapters/gin`,
+`store/mongodb`, `opaque`, `webauthn`, `transport/graphql`, `transport/grpc`, `cmd/chabi`, `adapters/gin`,
 `tests`). `go test ./...` from `src/` covers only the core module, so `cd` into a module to
 test it:
 
@@ -48,7 +48,7 @@ server settings, so never point them at a server that anything else uses.
 
 - **The core module (`github.com/rabbicse/chabi/src`) has zero third-party dependencies**;
   `make check-deps` fails otherwise. Anything that needs a dependency (SQL drivers,
-  MongoDB, Redis, GraphQL, gRPC, Gin, OPAQUE) lives in its own module that the core
+  MongoDB, Redis, GraphQL, gRPC, Gin, OPAQUE, WebAuthn) lives in its own module that the core
   never imports. Nested modules build against the checkout through `replace` directives.
 - **Layers:** `internal/domain` (entities, `*domain.Error` with stable codes) →
   `internal/service` (all use cases and policy; time comes from an injected clock, never
@@ -59,7 +59,7 @@ server settings, so never point them at a server that anything else uses.
 - **Wiring:** `internal/server.Extension` is how anything with dependencies plugs in (an
   HTTP handler, its own listener, a `Database` for a `CHABI_DB_DRIVER` name, or a shared
   cache). `src/cmd/chabi` (its own module) registers the SQL drivers and passes MongoDB,
-  Redis, GraphQL, gRPC and OPAQUE in as extensions. Configuration is all `CHABI_*`
+  Redis, GraphQL, gRPC, OPAQUE and WebAuthn in as extensions. Configuration is all `CHABI_*`
   environment variables (`internal/config`); `CHABI_DB_DRIVER` is `memory`, `sqlite`
   (default), `postgres`, `mysql` or `mongodb`.
 - **Storage contract:** `internal/store/storetest.Run` is one conformance suite that every
@@ -97,7 +97,10 @@ server settings, so never point them at a server that anything else uses.
 - Do not claim protocols, compliance or features that are not implemented and tested, in
   code comments or docs. OPAQUE sign-in is experimental (off by default, not independently
   reviewed) and REST only; the protocol lives in `src/opaque`, which the core reaches only
-  through `internal/pake`.
+  through `internal/pake`. WebAuthn security keys (a second factor only; new, not
+  independently reviewed) are in all three transports; the protocol lives in
+  `src/webauthn`, which the core reaches only through `internal/fido`. Passwordless passkeys
+  are not built.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
 - **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
   `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be

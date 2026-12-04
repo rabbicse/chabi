@@ -58,7 +58,8 @@ From the repository root:
 ```sh
 # 1. Chabi (in-memory database, fine for trying things out)
 export CHABI_ADMIN_KEY=$(openssl rand -hex 24)
-make -C src build && CHABI_DB_DRIVER=memory ./src/bin/chabi serve &
+# CHABI_MFA_KEY (32+ characters) is only needed for the Security page (two-step sign-in)
+make -C src build && CHABI_MFA_KEY=$(openssl rand -hex 24) CHABI_DB_DRIVER=memory ./src/bin/chabi serve &
 
 # 2. A tenant, an application, permissions and roles, then the example's settings
 ./examples/setup.sh
@@ -124,6 +125,16 @@ Run it once per minute at most: every request reaches Chabi from the web server'
 address, so repeated runs hit Chabi's per-IP rate limit (see
 [Client IP addresses](#client-ip-addresses)).
 
+The browser tests ([`e2e/`](e2e), Playwright with Chromium) cover sign-up, sign-in, the
+session cookie, and two-step sign-in with a security key (a virtual authenticator) and
+with a wrong code. They need the whole stack running, Chabi with `CHABI_MFA_KEY` set,
+and are not part of `verify.py`:
+
+```sh
+cd examples/fullstack/e2e && npm ci && npx playwright install chromium
+make -C src test-browser
+```
+
 ## How it works
 
 ### Sign-in
@@ -135,6 +146,34 @@ address, so repeated runs hit Chabi's per-IP rate limit (see
 3. Chabi returns an access token (a JWT, 60 seconds here) and a refresh token.
 4. The handler seals both into one cookie with AES-256-GCM and redirects to the
    dashboard. The browser stores an opaque blob it cannot read.
+
+### Two-step sign-in and security keys
+
+The **Security** page turns on two-step sign-in with an authenticator app (you type the
+secret in by hand; there is no QR code) and then lets the user add security keys
+(WebAuthn). A key is a **second factor after the password, not a way to sign in without
+one**. Chabi's WebAuthn support is new and not independently reviewed, and this example
+makes no claim of FIDO certification. It needs `CHABI_MFA_KEY` on the Chabi server, and
+`configure.sh` sets `webauthn_rp_id` to `localhost` and `webauthn_origins` to
+`http://localhost:3000` on the application. For another host, change both with
+`PATCH /api/v1/tenants/{tenant_id}/applications/{id}`.
+
+1. A user with two-step sign-in who types the right password gets `mfa_required` from
+   Chabi. `/auth/signin` keeps the `mfa_token` in a sealed, httpOnly cookie that lasts
+   5 minutes (`lib/mfa.ts`, sealed like the session, under its own context) and sends the
+   browser to `/signin/mfa`.
+2. A code is a plain form post to `/auth/mfa/code`. The **Use a security key** button
+   (a client component) asks `/auth/mfa/webauthn/start` for the key's options, calls
+   `navigator.credentials.get`, and posts `credential.toJSON()` to
+   `/auth/mfa/webauthn/finish`. The server adds the `mfa_token` and the client secret and
+   sets the session cookie. Page JavaScript sees only the options and the key's answer,
+   never a token or the `mfa_token`.
+3. Adding a key works the same way under `/security/webauthn/*`, with the user's access
+   token from the session cookie: the password and one code (a recovery code is fine)
+   start it, `navigator.credentials.create` runs in the browser, and the answer goes back
+   through the server. Removing a key needs the password.
+
+The browser test uses Chromium's virtual authenticator (see [Check it](#check-it)).
 
 ### Every request
 
@@ -187,7 +226,7 @@ map to a shared store such as Redis.
 |---|---|---|
 | **XSS stealing tokens** | No token is ever in the browser: the cookie is `HttpOnly`, and its contents are sealed. A script injected into the page cannot read or send a token. | `lib/session.ts` |
 | **XSS running at all** | React escapes everything it renders (no `dangerouslySetInnerHTML` anywhere). A nonce-based CSP with `'strict-dynamic'` blocks injected scripts, inline handlers and `javascript:` URLs; `object-src 'none'`, `base-uri 'none'`. Error messages come from a fixed list keyed by code, never from the URL. | `proxy.ts`, `lib/messages.ts` |
-| **CSRF** | `SameSite=Lax` cookie, plus an exact `Origin` check on every non-GET request. Every state change, sign-out included, is a `POST`. | `proxy.ts` |
+| **CSRF** | `SameSite=Lax` cookie, plus an exact `Origin` check on every non-GET request. Every state change, sign-out included, is a `POST`. The security page's scripts use `fetch` POSTs, which carry `Origin` too. | `proxy.ts` |
 | **Session theft over the network** | In production (`https://` origin): `Secure`, the `__Host-` prefix (no `Domain`, so subdomains cannot set or read it), and HSTS. | `lib/session.ts` |
 | **Cookie tampering or forgery** | AES-256-GCM with the cookie name as additional data; a changed byte fails authentication and the cookie is discarded. | `lib/session.ts` |
 | **Stolen refresh token** | Rotation on every use and reuse detection in Chabi. Sign-out and "sign out this session" revoke the session in Chabi, so copies of the cookie die too. | Chabi, `app/auth/signout` |
@@ -235,8 +274,8 @@ examples/fullstack/
 └── web/
     ├── .env.example    web app settings template
     ├── proxy.ts        CSRF check, CSP nonce, transparent refresh
-    ├── lib/            config, session sealing, Chabi client, refresh, API client
-    ├── components/     icons, navigation links, notices
-    └── app/            pages (signin, signup, dashboard, sessions, reports),
-                        route handlers (auth/*, notes/*, sessions/revoke) and globals.css
+    ├── lib/            config, session sealing, second-step cookie (mfa.ts), Chabi client, refresh, API client
+    ├── components/     icons, navigation links, notices, security-key and authenticator-app scripts
+    └── app/            pages (signin, signin/mfa, signup, dashboard, sessions, security, reports),
+                        route handlers (auth/*, notes/*, sessions/revoke, security/*) and globals.css
 ```

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/fido"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -53,8 +54,10 @@ type Options struct {
 	// OPAQUE and OPAQUEKey turn on OPAQUE sign-in and must be set together:
 	// OPAQUEKey is CHABI_OPAQUE_KEY, which seals the state of a sign-in in
 	// progress. Both nil means the feature is off.
-	OPAQUE        pake.Server
-	OPAQUEKey     []byte
+	OPAQUE    pake.Server
+	OPAQUEKey []byte
+	// WebAuthn turns on security keys as a second factor. Nil means off.
+	WebAuthn      fido.Verifier
 	EmailTokenTTL time.Duration
 	ResetTokenTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.
@@ -82,7 +85,9 @@ type Service struct {
 	// opaque and opaqueVault are nil unless OPAQUE sign-in is on.
 	opaque      pake.Server
 	opaqueVault *security.Vault
-	log         *slog.Logger
+	// webauthn is nil unless security keys are on.
+	webauthn fido.Verifier
+	log      *slog.Logger
 	// dummyHash is verified against when a login names an unknown user, so
 	// both paths cost one PBKDF2 computation and do not differ in timing.
 	dummyHash string
@@ -153,6 +158,7 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 		}
 		s.opaque, s.opaqueVault = opt.OPAQUE, v
 	}
+	s.webauthn = opt.WebAuthn
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {
 		return nil, err

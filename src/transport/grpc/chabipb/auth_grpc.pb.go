@@ -41,6 +41,13 @@ type AuthServiceClient interface {
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
 	LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error)
+	// BeginWebAuthnLogin starts the second step of a sign-in with a security
+	// key (new, not independently reviewed). Use the mfa_token from Login and
+	// the same application's credentials. It returns a challenge and the
+	// options for navigator.credentials.get(); finish with LoginMFA, sending
+	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
+	// the server has no WebAuthn support.
+	BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -103,6 +110,15 @@ func (c *authServiceClient) Login(ctx context.Context, in *LoginRequest, opts ..
 func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error) {
 	out := new(LoginMFAResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/LoginMFA", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error) {
+	out := new(BeginWebAuthnLoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginWebAuthnLogin", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +215,13 @@ type AuthServiceServer interface {
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
 	LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error)
+	// BeginWebAuthnLogin starts the second step of a sign-in with a security
+	// key (new, not independently reviewed). Use the mfa_token from Login and
+	// the same application's credentials. It returns a challenge and the
+	// options for navigator.credentials.get(); finish with LoginMFA, sending
+	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
+	// the server has no WebAuthn support.
+	BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -244,6 +267,9 @@ func (UnimplementedAuthServiceServer) Login(context.Context, *LoginRequest) (*Lo
 }
 func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LoginMFA not implemented")
+}
+func (UnimplementedAuthServiceServer) BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnLogin not implemented")
 }
 func (UnimplementedAuthServiceServer) Refresh(context.Context, *RefreshRequest) (*RefreshResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Refresh not implemented")
@@ -328,6 +354,24 @@ func _AuthService_LoginMFA_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).LoginMFA(ctx, req.(*LoginMFARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_BeginWebAuthnLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginWebAuthnLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).BeginWebAuthnLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/BeginWebAuthnLogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).BeginWebAuthnLogin(ctx, req.(*BeginWebAuthnLoginRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -476,6 +520,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "LoginMFA",
 			Handler:    _AuthService_LoginMFA_Handler,
+		},
+		{
+			MethodName: "BeginWebAuthnLogin",
+			Handler:    _AuthService_BeginWebAuthnLogin_Handler,
 		},
 		{
 			MethodName: "Refresh",

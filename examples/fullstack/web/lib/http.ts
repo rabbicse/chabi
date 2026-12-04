@@ -39,6 +39,31 @@ export function errorCode(err: unknown): string {
     if ("email" in err.details) return "invalid_email";
     if ("name" in err.details) return "invalid_name";
   }
-  const known = ["invalid_credentials", "account_locked", "account_disabled", "email_not_verified", "email_taken", "rate_limited", "unavailable"];
+  if (err.code === "invalid_mfa_token") return "mfa_expired";
+  const known = [
+    "invalid_credentials", "account_locked", "account_disabled", "email_not_verified", "email_taken", "rate_limited", "unavailable",
+    "invalid_mfa_code", "invalid_webauthn_credential", "mfa_unavailable", "mfa_busy", "webauthn_not_available",
+    "webauthn_not_configured", "webauthn_credential_exists", "too_many_webauthn_credentials", "invalid_webauthn_registration",
+  ];
   return known.includes(err.code) ? err.code : "unexpected";
+}
+
+/**
+ * The answer of a route that the page's script calls with fetch: a fixed
+ * message code and a status, never Chabi's own text.
+ */
+export function jsonError(err: unknown): NextResponse {
+  const status = err instanceof ChabiError && err.status >= 400 && err.status < 500 ? err.status : 502;
+  return NextResponse.json({ error: errorCode(err) }, { status });
+}
+
+/** The JSON object a script posted, or an empty one. */
+export async function jsonBody(request: Request): Promise<Record<string, unknown>> {
+  const body: unknown = await request.json().catch(() => null);
+  return body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+}
+
+export function text(body: Record<string, unknown>, name: string, maxLength: number): string {
+  const v = body[name];
+  return typeof v === "string" ? v.slice(0, maxLength) : "";
 }

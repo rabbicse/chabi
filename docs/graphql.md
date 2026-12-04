@@ -51,11 +51,11 @@ Credentials travel in HTTP headers, exactly as for REST.
 
 | Fields | Credential |
 |---|---|
-| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa` | `Authorization: Bearer <access token>` |
+| Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `loginMfa`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` replace the email and password. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -186,7 +186,8 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
 `authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
-`regenerateRecoveryCodes` and `disableMfa`.
+`regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
+`beginWebauthnRegistration`, `confirmWebauthnRegistration` and `removeWebauthnCredential`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
@@ -356,6 +357,32 @@ For `authorize`, send the same input again, with `mfaToken` and `mfaCode` in pla
 
 Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes` and `disableMfa`. Administrators use `resetUserMfa`.
+
+### Security keys (WebAuthn)
+
+**New, not independently reviewed.** The same as the [REST flow](authentication.md#security-keys-webauthn):
+a second factor only, for users who already have MFA, and only for applications that have
+both `webauthnRpId` and `webauthnOrigins` (set on `createApplication` and `updateApplication`).
+While the server has no verifier, these fields and arguments fail with `not_found`.
+
+- `beginWebauthnRegistration(password, mfaCode)` returns `registrationId`, `publicKey`
+  (the creation options as a JSON string) and `expiresIn`. Pass the parsed options to
+  `navigator.credentials.create`, then call
+  `confirmWebauthnRegistration(registrationId, name, credential)` with `credential.toJSON()`
+  as a JSON string.
+- `myWebauthnCredentials` lists the keys, and `removeWebauthnCredential(id, password)`
+  removes one. `myMfa { webauthnCredentials }` counts them.
+- To sign in, `login` or `authorize` fails with `mfa_required`. Call
+  `beginWebauthnLogin(mfaToken)` with the application's credentials, which returns
+  `challengeId` and `publicKey` (request options as a JSON string). After
+  `navigator.credentials.get`, send `loginMfa(mfaToken, webauthnChallengeId, webauthnCredential)`,
+  or the same fields to `authorize`. Send a code, or both WebAuthn arguments, not a mix
+  (`invalid_request`). `loginMfa`'s `mfaCode` is now optional (`String`, not `String!`), so
+  generated client types see it as nullable.
+
+The errors are the same as on REST: `invalid_webauthn_credential`,
+`invalid_webauthn_registration`, `webauthn_not_configured`, `webauthn_not_available`,
+`too_many_webauthn_credentials` and `webauthn_credential_exists`.
 
 ### Read the signed-in user
 

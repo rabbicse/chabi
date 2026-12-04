@@ -64,7 +64,9 @@ func (h *harness) invoke(ctx context.Context, m protoreflect.MethodDescriptor, t
 }
 
 func TestPrivilegeChecks(t *testing.T) {
-	h := newHarness(t, nil)
+	// A verifier is wired, so the security key RPCs identify their caller
+	// (without one they answer not_found first; see TestWebAuthnErrors).
+	h := newHarness(t, withWebAuthn(true))
 	tid, c := h.tenant("acme")
 	uid, tok := h.user(c, "mallory@example.com")
 	mallory := h.bearer(tok.GetAccessToken())
@@ -332,12 +334,13 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 13 {
-		t.Fatalf("AuthService and OAuthService have %d RPCs, want 13", len(credential))
+	if len(credential) != 14 {
+		t.Fatalf("AuthService and OAuthService have %d RPCs, want 14", len(credential))
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
-		"DisableMFA": true, "ChangePassword": true}
+		"DisableMFA": true, "ChangePassword": true, "ListMyWebAuthnCredentials": true, "BeginWebAuthnRegistration": true,
+		"ConfirmWebAuthnRegistration": true, "RemoveWebAuthnCredential": true}
 	var unlimited []protoreflect.MethodDescriptor
 	for _, m := range methodsOf(accountFiles) {
 		if account[m.Name()] {
@@ -346,8 +349,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 13+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-13, len(account))
+	if len(credential) != 14+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-14, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

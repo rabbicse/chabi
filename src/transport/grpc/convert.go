@@ -54,6 +54,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
 		Status: a.Status, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
+		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins,
 	}
 }
 

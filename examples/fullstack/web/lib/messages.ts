@@ -21,6 +21,20 @@ export const messages: Record<string, string> = {
   note_invalid: "A note needs 1 to 500 characters.",
   forbidden: "Your roles do not allow that. The notes API refused it.",
   session_revoked: "Session signed out.",
+  invalid_mfa_code: "That code is not right, or it was already used. Try the next code from your app, or a recovery code.",
+  invalid_webauthn_credential: "The security key was not accepted. Try again, or use a code.",
+  mfa_expired: "The second step took too long. Sign in again.",
+  mfa_unavailable: "This server has no key for two-step sign-in, so it cannot be turned on here.",
+  mfa_busy: "Your two-step settings changed at the same moment. Try again.",
+  webauthn_not_available: "You have no security key for this app. Use a code.",
+  webauthn_not_configured: "This app is not set up for security keys.",
+  webauthn_credential_exists: "That security key is already registered. Use another one.",
+  too_many_webauthn_credentials: "You have 10 security keys, the most allowed. Remove one first.",
+  invalid_webauthn_registration: "The security key could not be added. Start again.",
+  key_unsupported: "This browser cannot use security keys.",
+  key_cancelled: "No security key was used. Try again.",
+  mfa_enabled: "Two-step sign-in is on.",
+  key_removed: "Security key removed.",
 };
 
 export function message(code: string | string[] | undefined): string | null {
