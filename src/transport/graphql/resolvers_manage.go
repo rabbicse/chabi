@@ -16,9 +16,15 @@ import (
 
 // ---- tenants (root only, except reading your own) ----
 
-func (r *resolver) CreateTenant(ctx context.Context, args struct{ Slug, Name string }) (*tenant, error) {
+func (r *resolver) CreateTenant(ctx context.Context, args struct {
+	Slug, Name     string
+	IdempotencyKey *string
+}) (*tenant, error) {
 	m, err := r.root(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IdempotencyKey: args.IdempotencyKey}).apply(&m); err != nil {
 		return nil, err
 	}
 	t, err := r.svc.CreateTenant(ctx, service.TenantInput{Slug: &args.Slug, Name: &args.Name}, m)
@@ -59,9 +65,13 @@ func (r *resolver) UpdateTenant(ctx context.Context, args struct {
 	ID              graphql.ID
 	Name, Status    *string
 	MfaRememberDays *int32
+	IfMatch         *string
 }) (*tenant, error) {
 	m, err := r.root(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	var days *int
@@ -106,10 +116,15 @@ func widen(n *int32) *int64 {
 }
 
 func (r *resolver) CreateApplication(ctx context.Context, args struct {
-	TenantID graphql.ID
-	Input    applicationInput
+	TenantID       graphql.ID
+	Input          applicationInput
+	IdempotencyKey *string
 }) (*applicationWithSecret, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	replayed, err := (condition{IdempotencyKey: args.IdempotencyKey}).apply(&m)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +132,7 @@ func (r *resolver) CreateApplication(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &applicationWithSecret{Application: newApplication(app), ClientSecret: optional(secret)}, nil
+	return &applicationWithSecret{Application: newApplication(app), ClientSecret: optional(secret), Replayed: *replayed}, nil
 }
 
 func (r *resolver) Applications(ctx context.Context, args struct {
@@ -154,9 +169,13 @@ func (r *resolver) Application(ctx context.Context, args struct{ TenantID, ID gr
 func (r *resolver) UpdateApplication(ctx context.Context, args struct {
 	TenantID, ID graphql.ID
 	Input        applicationInput
+	IfMatch      *string
 }) (*application, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	app, err := r.svc.UpdateApplication(ctx, tenantID, string(args.ID), args.Input.input(), m)
@@ -193,9 +212,13 @@ func (r *resolver) CreateUser(ctx context.Context, args struct {
 	Email, Password string
 	Name            *string
 	EmailVerified   *bool
+	IdempotencyKey  *string
 }) (*user, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IdempotencyKey: args.IdempotencyKey}).apply(&m); err != nil {
 		return nil, err
 	}
 	u, err := r.svc.AdminCreateUser(ctx, tenantID,
@@ -242,9 +265,13 @@ func (r *resolver) UpdateUser(ctx context.Context, args struct {
 	TenantID, ID  graphql.ID
 	Name, Status  *string
 	EmailVerified *bool
+	IfMatch       *string
 }) (*user, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	u, err := r.svc.UpdateUser(ctx, tenantID, string(args.ID),
@@ -315,12 +342,16 @@ func (r *resolver) UnassignRole(ctx context.Context, args struct{ TenantID, User
 // ---- permissions & roles ----
 
 func (r *resolver) CreatePermission(ctx context.Context, args struct {
-	TenantID    graphql.ID
-	Name        string
-	Description *string
+	TenantID       graphql.ID
+	Name           string
+	Description    *string
+	IdempotencyKey *string
 }) (*permission, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IdempotencyKey: args.IdempotencyKey}).apply(&m); err != nil {
 		return nil, err
 	}
 	p, err := r.svc.CreatePermission(ctx, tenantID, args.Name, deref(args.Description), m)
@@ -358,13 +389,17 @@ func (r *resolver) DeletePermission(ctx context.Context, args struct{ TenantID, 
 }
 
 func (r *resolver) CreateRole(ctx context.Context, args struct {
-	TenantID    graphql.ID
-	Name        string
-	Description *string
-	Permissions *[]string
+	TenantID       graphql.ID
+	Name           string
+	Description    *string
+	Permissions    *[]string
+	IdempotencyKey *string
 }) (*role, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IdempotencyKey: args.IdempotencyKey}).apply(&m); err != nil {
 		return nil, err
 	}
 	v, err := r.svc.CreateRole(ctx, tenantID, args.Name, deref(args.Description), deref(args.Permissions), m)
@@ -408,9 +443,13 @@ func (r *resolver) Role(ctx context.Context, args struct{ TenantID, ID graphql.I
 func (r *resolver) UpdateRole(ctx context.Context, args struct {
 	TenantID, ID      graphql.ID
 	Name, Description *string
+	IfMatch           *string
 }) (*role, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	v, err := r.svc.UpdateRole(ctx, tenantID, string(args.ID), args.Name, args.Description, m)
@@ -431,9 +470,13 @@ func (r *resolver) DeleteRole(ctx context.Context, args struct{ TenantID, ID gra
 func (r *resolver) SetRolePermissions(ctx context.Context, args struct {
 	TenantID, ID graphql.ID
 	Permissions  []string
+	IfMatch      *string
 }) (*role, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	v, err := r.svc.SetRolePermissions(ctx, tenantID, string(args.ID), args.Permissions, m)

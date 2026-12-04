@@ -4,6 +4,8 @@ import (
 	"context"
 
 	graphql "github.com/graph-gophers/graphql-go"
+
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
 // Self-service: the fields REST serves under /api/v1/users/me. They act on
@@ -14,23 +16,33 @@ func (r *resolver) Me(ctx context.Context) (*profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := r.svc.GetUser(ctx, p.TenantID, p.UserID)
+	pr, err := r.svc.GetProfile(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	return &profile{User: newUser(u), Roles: p.Roles, Permissions: p.Permissions}, nil
+	return newProfile(pr), nil
 }
 
-func (r *resolver) UpdateMe(ctx context.Context, args struct{ Name string }) (*user, error) {
+// UpdateMe returns the user; its etag is the tag of the updated profile, the
+// one the next ifMatch of updateMe compares.
+func (r *resolver) UpdateMe(ctx context.Context, args struct {
+	Name    string
+	IfMatch *string
+}) (*user, error) {
 	p, m, err := r.user(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	pr, err := r.svc.UpdateProfile(ctx, p, args.Name, m)
 	if err != nil {
 		return nil, err
 	}
-	return newUser(pr.User), nil
+	u := newUser(pr.User)
+	u.Etag = service.ProfileETag(pr)
+	return u, nil
 }
 
 func (r *resolver) ChangePassword(ctx context.Context, args struct{ CurrentPassword, NewPassword string }) (*bool, error) {

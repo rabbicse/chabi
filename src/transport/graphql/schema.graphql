@@ -71,6 +71,13 @@ type Query {
   myDevices(limit: Int, offset: Int): DeviceConnection
 
   # ---- management (root admin key, or an administrator of the tenant) ----
+  #
+  # ifMatch (updates) and ifNoneMatch (setIdentityProvider: "*" only) are
+  # entity tags as the etag fields show them; "*" for ifMatch means any
+  # existing record. A tag that no longer matches fails with
+  # precondition_failed. idempotencyKey (the five creates) makes a retry
+  # return what the first request created. An argument sent as an empty string
+  # fails with validation_failed; null or omitted means not sent.
 
   "All tenants. Root admin key only."
   tenants(limit: Int, offset: Int): TenantConnection
@@ -241,7 +248,7 @@ type Mutation {
 
   # ---- self-service (bearer access token) ----
 
-  updateMe(name: String!): User
+  updateMe(name: String!, ifMatch: String): User
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
@@ -299,23 +306,23 @@ type Mutation {
   # ---- management (root admin key, or an administrator of the tenant) ----
 
   "Root admin key only."
-  createTenant(slug: String!, name: String!): Tenant
+  createTenant(slug: String!, name: String!, idempotencyKey: String): Tenant
 
   """
   Root admin key only. status is active or suspended. mfaRememberDays (0 to
   30, 0 turns it off) is how long a device remembered at the MFA step may
   skip it.
   """
-  updateTenant(id: ID!, name: String, status: String, mfaRememberDays: Int): Tenant
+  updateTenant(id: ID!, name: String, status: String, mfaRememberDays: Int, ifMatch: String): Tenant
 
   """
   Registers an application. The result carries the client secret of a
   confidential application; it is not shown again.
   """
-  createApplication(tenantId: ID!, input: ApplicationInput!): ApplicationWithSecret
+  createApplication(tenantId: ID!, input: ApplicationInput!, idempotencyKey: String): ApplicationWithSecret
 
   "Omitted fields keep their value."
-  updateApplication(tenantId: ID!, id: ID!, input: ApplicationInput!): Application
+  updateApplication(tenantId: ID!, id: ID!, input: ApplicationInput!, ifMatch: String): Application
 
   "Returns true."
   deleteApplication(tenantId: ID!, id: ID!): Boolean
@@ -326,7 +333,7 @@ type Mutation {
   clientId and clientSecret. Needs an administrator of the tenant. Fails with
   social_login_unavailable while the server has no CHABI_SOCIAL_KEY.
   """
-  setIdentityProvider(tenantId: ID!, provider: String!, input: IdentityProviderInput!): IdentityProvider
+  setIdentityProvider(tenantId: ID!, provider: String!, input: IdentityProviderInput!, ifMatch: String, ifNoneMatch: String): IdentityProvider
 
   "Removes the configuration. Returns true."
   deleteIdentityProvider(tenantId: ID!, provider: String!): Boolean
@@ -337,13 +344,13 @@ type Mutation {
   """
   rotateApplicationSecret(tenantId: ID!, id: ID!): ApplicationWithSecret
 
-  createUser(tenantId: ID!, email: String!, password: String!, name: String, emailVerified: Boolean): User
+  createUser(tenantId: ID!, email: String!, password: String!, name: String, emailVerified: Boolean, idempotencyKey: String): User
 
   """
   Omitted fields keep their value. status is active or disabled; disabling a
   user revokes all of their sessions.
   """
-  updateUser(tenantId: ID!, id: ID!, name: String, status: String, emailVerified: Boolean): User
+  updateUser(tenantId: ID!, id: ID!, name: String, status: String, emailVerified: Boolean, ifMatch: String): User
 
   "Returns true."
   deleteUser(tenantId: ID!, id: ID!): Boolean
@@ -364,22 +371,22 @@ type Mutation {
   "Returns true."
   unassignRole(tenantId: ID!, userId: ID!, roleId: ID!): Boolean
 
-  createPermission(tenantId: ID!, name: String!, description: String): Permission
+  createPermission(tenantId: ID!, name: String!, description: String, idempotencyKey: String): Permission
 
   "Returns true."
   deletePermission(tenantId: ID!, id: ID!): Boolean
 
   "permissions lists permission names that already exist in the tenant."
-  createRole(tenantId: ID!, name: String!, description: String, permissions: [String!]): Role
+  createRole(tenantId: ID!, name: String!, description: String, permissions: [String!], idempotencyKey: String): Role
 
   "Omitted fields keep their value."
-  updateRole(tenantId: ID!, id: ID!, name: String, description: String): Role
+  updateRole(tenantId: ID!, id: ID!, name: String, description: String, ifMatch: String): Role
 
   "Returns true."
   deleteRole(tenantId: ID!, id: ID!): Boolean
 
   "Replaces the permissions of a role with the named ones."
-  setRolePermissions(tenantId: ID!, id: ID!, permissions: [String!]!): Role
+  setRolePermissions(tenantId: ID!, id: ID!, permissions: [String!]!, ifMatch: String): Role
 
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
@@ -536,6 +543,12 @@ type Tenant {
   mfaRememberDays: Int!
   createdAt: Time!
   updatedAt: Time!
+  """
+  The entity tag of this representation, a quoted string. Pass it as ifMatch
+  to the update to make it fail with precondition_failed if the record has
+  changed since.
+  """
+  etag: String!
 }
 
 "A registered client of a tenant."
@@ -559,13 +572,21 @@ type Application {
   "Relying party ID for security keys (WebAuthn); empty when not set."
   webauthnRpId: String!
   webauthnOrigins: [String!]!
+  """
+  The entity tag of this representation, a quoted string. Pass it as ifMatch
+  to the update to make it fail with precondition_failed if the record has
+  changed since.
+  """
+  etag: String!
 }
 
 "An application together with a client secret that was just generated."
 type ApplicationWithSecret {
   application: Application!
-  "Null for public applications, which have no secret."
+  "Null for public applications, which have no secret, and on a replay of createApplication."
   clientSecret: String
+  "True when createApplication answered an idempotencyKey it had already seen: the application is the earlier one and clientSecret is null."
+  replayed: Boolean!
 }
 
 type User {
@@ -581,6 +602,12 @@ type User {
   lastLoginAt: Time
   createdAt: Time!
   updatedAt: Time!
+  """
+  The entity tag of this user, a quoted string, for the ifMatch of updateUser.
+  On the result of updateMe it is the tag of the profile instead (the same as
+  me.etag), which is what the ifMatch of updateMe compares.
+  """
+  etag: String!
 }
 
 type Profile {
@@ -589,6 +616,11 @@ type Profile {
   roles: [String!]!
   "Permission names carried by the access token."
   permissions: [String!]!
+  """
+  The entity tag of the profile, which covers the roles and permissions as
+  well as the user. It is what the ifMatch of updateMe compares.
+  """
+  etag: String!
 }
 
 type Permission {
@@ -608,6 +640,12 @@ type Role {
   permissions: [String!]!
   createdAt: Time!
   updatedAt: Time!
+  """
+  The entity tag of this representation, a quoted string. Pass it as ifMatch
+  to the update to make it fail with precondition_failed if the record has
+  changed since.
+  """
+  etag: String!
 }
 
 "One sign-in on one device. Refresh tokens rotate inside it."
@@ -740,6 +778,12 @@ type IdentityProvider {
   allowedDomains: [String!]!
   createdAt: Time!
   updatedAt: Time!
+  """
+  The entity tag of this representation, a quoted string. Pass it as ifMatch
+  to the update to make it fail with precondition_failed if the record has
+  changed since.
+  """
+  etag: String!
 }
 
 "A challenge for signing in with a security key."
