@@ -18,6 +18,9 @@ import (
 
 const redirectURI = "https://app.example/callback"
 
+// noNonce, as the expected nonce of env.google, means an empty nonce.
+const noNonce = "\x00"
+
 var t0 = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
 type env struct {
@@ -31,8 +34,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{t: t, f: socialtest.New(t), cur: t0, s: social.Settings{ClientID: "client-1", ClientSecret: "secret-1"}}
-	e.f.ClientSecret = "secret-1"
+	e := &env{t: t, f: socialtest.New(t), cur: t0, s: social.Settings{ClientID: "client-1", ClientSecret: socialtest.DefaultClientSecret}}
 	e.f.Now = e.now
 	e.c = e.f.Client(5 * time.Second)
 	return e
@@ -61,8 +63,11 @@ func (e *env) google(u socialtest.GoogleUser, expectNonce string) result {
 		e.t.Fatal(err)
 	}
 	code, _ := e.f.ConsentGoogle(authURL, u)
-	if expectNonce == "" {
+	switch expectNonce {
+	case "":
 		expectNonce = "nonce-1"
+	case noNonce:
+		expectNonce = ""
 	}
 	id, err := e.c.Exchange(context.Background(), social.Google, e.s, code, redirectURI, verifier, expectNonce, e.now())
 	return result{id, err, code}
@@ -197,6 +202,7 @@ func TestGoogleIDTokenRules(t *testing.T) {
 		{name: "bad_signature", tamper: func(e *env, h, c map[string]any) { h[socialtest.BadSignature] = true }, want: "id_token_signature"},
 		{name: "alg_none", tamper: func(e *env, h, c map[string]any) { h["alg"] = "none" }, want: "id_token_algorithm"},
 		{name: "alg_hs256", tamper: func(e *env, h, c map[string]any) { h["alg"] = "HS256" }, want: "id_token_algorithm"},
+		{name: "alg_rs512", tamper: func(e *env, h, c map[string]any) { h["alg"] = "RS512" }, want: "id_token_algorithm"},
 		{name: "unknown_kid", tamper: func(e *env, h, c map[string]any) { h["kid"] = "nope" }, want: "id_token_unknown_key"},
 		{name: "wrong_iss", tamper: func(e *env, h, c map[string]any) { c["iss"] = "https://evil.example" }, want: "id_token_issuer"},
 		{name: "iss_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "iss") }, want: "id_token_issuer"},
@@ -211,12 +217,14 @@ func TestGoogleIDTokenRules(t *testing.T) {
 		{name: "iat_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "iat") }, want: "id_token_iat"},
 		{name: "wrong_nonce", nonce: "another-nonce", want: "nonce_mismatch"},
 		{name: "nonce_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "nonce") }, want: "nonce_mismatch"},
+		{name: "empty_expected_nonce_and_no_claim", tamper: func(e *env, h, c map[string]any) { delete(c, "nonce") }, nonce: noNonce, want: "nonce_mismatch"},
 		{name: "email_unverified", user: socialtest.GoogleUser{Sub: "s", Email: "a@example.com"}, want: "email_unverified"},
 		{name: "email_verified_string", tamper: func(e *env, h, c map[string]any) { c["email_verified"] = "true" }, want: "id_token_malformed"}, // jwt.Verify's claim struct wants a bool,
 		{name: "email_verified_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "email_verified") }, want: "email_unverified"},
 		{name: "email_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "email") }, want: "id_token_claims"},
 		{name: "sub_missing", tamper: func(e *env, h, c map[string]any) { delete(c, "sub") }, want: "id_token_claims"},
 		{name: "hd_not_allowed", domain: []string{"corp.example"}, user: socialtest.GoogleUser{Sub: "s", Email: "a@x.example", HD: "x.example", EmailVerified: true}, want: "domain_not_allowed"},
+		{name: "hd_case_differs", domain: []string{"corp.example"}, user: socialtest.GoogleUser{Sub: "s", Email: "a@corp.example", HD: "CORP.example", EmailVerified: true}, want: "domain_not_allowed"},
 		{name: "hd_missing_when_required", domain: []string{"corp.example"}, want: "domain_not_allowed"},
 		{name: "hd_allowed_ok", domain: []string{"other.example", "corp.example"}, user: socialtest.GoogleUser{Sub: "s", Email: "a@corp.example", HD: "corp.example", EmailVerified: true}},
 		{name: "hd_any_when_empty_ok", user: socialtest.GoogleUser{Sub: "s", Email: "a@x.example", HD: "x.example", EmailVerified: true}},
@@ -333,7 +341,7 @@ func TestExchangeSendsVerifier(t *testing.T) {
 		t.Fatalf("token requests = %d", len(reqs))
 	}
 	for i, q := range reqs {
-		if q.Get("code_verifier") != verifier || q.Get("client_secret") != "secret-1" || q.Get("redirect_uri") != redirectURI || q.Get("client_id") != "client-1" || q.Get("code") == "" {
+		if q.Get("code_verifier") != verifier || q.Get("client_secret") != socialtest.DefaultClientSecret || q.Get("redirect_uri") != redirectURI || q.Get("client_id") != "client-1" || q.Get("code") == "" {
 			t.Errorf("request %d form = %v", i, q)
 		}
 	}
@@ -439,10 +447,228 @@ func TestExchangeRefusals(t *testing.T) {
 	if _, err := e.c.Exchange(context.Background(), "facebook", e.s, "c", redirectURI, "v", "n", e.now()); failure(t, err).Reason != "unknown_provider" {
 		t.Fatal("unknown provider")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := e.c.Exchange(ctx, social.GitHub, e.s, "c", redirectURI, "v", "", e.now())
-	failure(t, err)
+	for _, p := range []string{social.Google, social.GitHub} {
+		for name, s := range map[string]social.Settings{
+			"empty_client_id": {ClientSecret: "x"},
+			"empty_secret":    {ClientID: "x"},
+		} {
+			_, err := e.c.Exchange(context.Background(), p, s, "c", redirectURI, "v", "n", e.now())
+			if f := failure(t, err); f.Reason != "client_not_configured" {
+				t.Fatalf("%s %s: reason %q", p, name, f.Reason)
+			}
+		}
+	}
+	if len(e.f.TokenRequests()) != 0 {
+		t.Fatal("a request was sent without credentials")
+	}
+}
+
+func TestExchangeHonoursContext(t *testing.T) {
+	for _, provider := range []string{social.Google, social.GitHub} {
+		t.Run(provider, func(t *testing.T) {
+			e := newEnv(t)
+			e.f.Delay = 3 * time.Second
+			e.c = e.f.Client(30 * time.Second) // the client's own timeout must not be what ends the call
+			verifier, challenge := pkce()
+			authURL, _ := e.c.AuthorizationURL(provider, e.s, redirectURI, "st", challenge, "nonce-1")
+			var code string
+			if provider == social.Google {
+				code, _ = e.f.ConsentGoogle(authURL, alice)
+			} else {
+				code, _ = e.f.ConsentGitHub(authURL, socialtest.GitHubUser{ID: 1, Login: "u"})
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, err := e.c.Exchange(ctx, provider, e.s, code, redirectURI, verifier, "nonce-1", e.now())
+			if f := failure(t, err); f.Reason != "provider_timeout" {
+				t.Fatalf("reason = %q", f.Reason)
+			}
+			if time.Since(start) > 2*time.Second {
+				t.Fatal("the context deadline was ignored")
+			}
+		})
+	}
+}
+
+func TestBodyCapBoundary(t *testing.T) {
+	// A body of exactly 1 MiB is allowed; one byte more is not (see the oversized cases).
+	e := newEnv(t)
+	e.f.ExactBody = true
+	if r := e.google(alice, ""); r.err != nil {
+		t.Fatalf("google: %v", r.err)
+	}
+	ghUser := socialtest.GitHubUser{ID: 9, Login: "u", Emails: []socialtest.GitHubEmail{{Email: "u@example.com", Primary: true, Verified: true}}}
+	if r := e.github(ghUser); r.err != nil {
+		t.Fatalf("github: %v", r.err)
+	}
+}
+
+func TestFakeRequiresPKCE(t *testing.T) {
+	cases := map[string]string{
+		"no_challenge": "",
+		"plain_method": "plain",
+	}
+	for name, method := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			verifier, challenge := pkce()
+			authURL, _ := e.c.AuthorizationURL(social.GitHub, e.s, redirectURI, "st", challenge, "")
+			u, _ := url.Parse(authURL)
+			q := u.Query()
+			if name == "no_challenge" {
+				q.Del("code_challenge")
+			}
+			if method == "" {
+				q.Del("code_challenge_method")
+			} else {
+				q.Set("code_challenge_method", method)
+				q.Set("code_challenge", verifier) // plain would match a plain verifier
+			}
+			u.RawQuery = q.Encode()
+			code, _ := e.f.ConsentGitHub(u.String(), socialtest.GitHubUser{ID: 1, Login: "u"})
+			_, err := e.c.Exchange(context.Background(), social.GitHub, e.s, code, redirectURI, verifier, "", e.now())
+			if f := failure(t, err); f.Reason != "github_token_error" {
+				t.Fatalf("reason = %q", f.Reason)
+			}
+		})
+	}
+	t.Run("missing_verifier", func(t *testing.T) {
+		e := newEnv(t)
+		_, challenge := pkce()
+		authURL, _ := e.c.AuthorizationURL(social.GitHub, e.s, redirectURI, "st", challenge, "")
+		code, _ := e.f.ConsentGitHub(authURL, socialtest.GitHubUser{ID: 1, Login: "u"})
+		_, err := e.c.Exchange(context.Background(), social.GitHub, e.s, code, redirectURI, "", "", e.now())
+		if f := failure(t, err); f.Reason != "github_token_error" {
+			t.Fatalf("reason = %q", f.Reason)
+		}
+	})
+	t.Run("secret_must_match_exactly", func(t *testing.T) {
+		e := newEnv(t)
+		e.s.ClientSecret = "sealed-looking-value"
+		if r := e.google(alice, ""); r.err == nil {
+			t.Fatal("a secret other than the fake's was accepted")
+		}
+	})
+}
+
+func TestJWKSConcurrentRotation(t *testing.T) {
+	e := newEnv(t)
+	if r := e.google(alice, ""); r.err != nil {
+		t.Fatal(r.err)
+	}
+	e.f.RotateKey()
+	e.set(t0.Add(2 * time.Minute))
+	verifier, challenge := pkce()
+	const n = 8
+	codes := make([]string, n)
+	for i := range codes {
+		authURL, _ := e.c.AuthorizationURL(social.Google, e.s, redirectURI, "st", challenge, "nonce-1")
+		codes[i], _ = e.f.ConsentGoogle(authURL, alice)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = e.c.Exchange(context.Background(), social.Google, e.s, codes[i], redirectURI, verifier, "nonce-1", e.now())
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("exchange %d: %v", i, err)
+		}
+	}
+	if got := e.f.JWKSFetches(); got > 2 { // 1 initial + at most 1 refetch
+		t.Fatalf("fetches = %d, want at most 2", got)
+	}
+}
+
+func TestJWKSOutageIsRateLimited(t *testing.T) {
+	t.Run("no_cache", func(t *testing.T) {
+		e := newEnv(t)
+		e.f.Fail["google_jwks"] = 500
+		for i := 0; i < 5; i++ {
+			r := e.google(alice, "")
+			if f := failure(t, r.err); f.Reason != "provider_status" {
+				t.Fatalf("sign-in %d: reason %q", i, f.Reason)
+			}
+		}
+		if got := e.f.JWKSFetches(); got != 1 {
+			t.Fatalf("fetches = %d, want 1", got)
+		}
+		e.set(t0.Add(90 * time.Second))
+		e.f.Fail["google_jwks"] = 0
+		if r := e.google(alice, ""); r.err != nil {
+			t.Fatalf("after the outage: %v", r.err)
+		}
+		if got := e.f.JWKSFetches(); got != 2 {
+			t.Fatalf("fetches = %d, want 2", got)
+		}
+	})
+	t.Run("unknown_kid_with_cache", func(t *testing.T) {
+		e := newEnv(t)
+		if r := e.google(alice, ""); r.err != nil {
+			t.Fatal(r.err)
+		}
+		e.f.Fail["google_jwks"] = 500
+		e.f.TamperIDToken = func(h, c map[string]any) { h["kid"] = "nope" }
+		e.set(t0.Add(2 * time.Minute))
+		for i := 0; i < 5; i++ {
+			if r := e.google(alice, ""); r.err == nil {
+				t.Fatal("accepted")
+			}
+		}
+		if got := e.f.JWKSFetches(); got != 2 {
+			t.Fatalf("fetches = %d, want 2 (initial + one failed refetch)", got)
+		}
+	})
+}
+
+func TestJWKSWithoutSigningKeyKeepsCache(t *testing.T) {
+	bodies := map[string]string{
+		"empty_object": `{}`,
+		"null":         `null`,
+		"no_keys":      `{"keys":[]}`,
+		"ec_only":      `{"keys":[{"kty":"EC","kid":"k1","use":"sig","crv":"P-256","x":"AAAA","y":"AAAA"}]}`,
+		"enc_use_only": `{"keys":[{"kty":"RSA","kid":"k1","use":"enc","n":"AQAB","e":"AQAB"}]}`,
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			if r := e.google(alice, ""); r.err != nil {
+				t.Fatal(r.err)
+			}
+			e.f.JWKSBody = body
+			e.f.TamperIDToken = func(h, c map[string]any) { h["kid"] = "nope" }
+			e.set(t0.Add(2 * time.Minute))
+			r := e.google(alice, "") // unknown kid: refetch gets the bad set
+			if r.err == nil {
+				t.Fatal("accepted")
+			}
+			if got := e.f.JWKSFetches(); got != 2 {
+				t.Fatalf("fetches = %d, want 2", got)
+			}
+			e.f.JWKSBody, e.f.TamperIDToken = "", nil
+			e.set(t0.Add(2*time.Minute + 5*time.Second))
+			if r := e.google(alice, ""); r.err != nil {
+				t.Fatalf("the good cache was replaced: %v", r.err)
+			}
+			if got := e.f.JWKSFetches(); got != 2 {
+				t.Fatalf("fetches = %d, want 2", got)
+			}
+		})
+	}
+	t.Run("first_fetch_bad", func(t *testing.T) {
+		e := newEnv(t)
+		e.f.JWKSBody = `{}`
+		r := e.google(alice, "")
+		if f := failure(t, r.err); f.Reason != "provider_response" {
+			t.Fatalf("reason = %q", f.Reason)
+		}
+	})
 }
 
 func TestDefaultClient(t *testing.T) {

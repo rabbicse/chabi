@@ -72,7 +72,7 @@ func (c *Client) checkIDToken(ctx context.Context, s Settings, idToken, nonce st
 		return nil, fail("id_token_issuer")
 	}
 	// jwt.Verify checked that client_id is one of the audiences; there must be no other.
-	if len(claims.Audience) != 1 {
+	if len(claims.Audience) != 1 || claims.Audience[0] != s.ClientID {
 		return nil, fail("id_token_audience")
 	}
 	if extra.AuthorizedP != "" && extra.AuthorizedP != s.ClientID {
@@ -97,7 +97,8 @@ func (c *Client) checkIDToken(ctx context.Context, s Settings, idToken, nonce st
 	if len(s.AllowedDomains) > 0 {
 		ok := false
 		for _, d := range s.AllowedDomains {
-			if extra.HostedDomain != "" && strings.EqualFold(d, extra.HostedDomain) {
+			// Allowed domains are lowercase and Google signs hd: compare exactly.
+			if extra.HostedDomain != "" && d == extra.HostedDomain {
 				ok = true
 				break
 			}
@@ -111,21 +112,16 @@ func (c *Client) checkIDToken(ctx context.Context, s Settings, idToken, nonce st
 
 // verify runs jwt.Verify against the cached JWKS. An unknown key ID may mean
 // Google rotated its keys, so the set is refetched once (at most once a minute)
-// before giving up.
+// before giving up. If another sign-in already refetched since this one took
+// its keys, the current keys are used instead of fetching again.
 func (c *Client) verify(ctx context.Context, token string, val jwt.Validation, now time.Time) (*jwt.Claims, *Failure) {
-	keys, f := c.currentKeys(ctx, now, false)
+	keys, gen, f := c.currentKeys(ctx, now)
 	if f != nil {
 		return nil, f
 	}
 	claims, err := jwt.Verify(token, keys, val)
 	if errors.Is(err, jwt.ErrUnknownKey) {
-		var refetched bool
-		if keys, f = c.refetchIfStale(ctx, now); f != nil {
-			return nil, f
-		} else if keys != nil {
-			refetched = true
-		}
-		if refetched {
+		if keys = c.refetchIfStale(ctx, now, gen); keys != nil {
 			claims, err = jwt.Verify(token, keys, val)
 		}
 	}
@@ -153,37 +149,70 @@ func idTokenReason(err error) string {
 	return "id_token_malformed"
 }
 
-// currentKeys returns the cached key set, fetching it when there is none or it
-// is older than an hour.
-func (c *Client) currentKeys(ctx context.Context, now time.Time, force bool) (jwt.KeyFunc, *Failure) {
+// currentKeys returns the cached key set and its generation, fetching when
+// there is none or it is older than an hour. A failed fetch is not repeated
+// for a minute: the same reason is returned meanwhile. Keys older than an hour
+// are never used, but they are kept until a fetch succeeds.
+func (c *Client) currentKeys(ctx context.Context, now time.Time) (jwt.KeyFunc, int, *Failure) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.keys != nil && !force && now.Sub(c.fetchedAt) < jwksMaxAge {
-		return c.keys, nil
+	if c.keys != nil && now.Sub(c.fetchedAt) < jwksMaxAge {
+		return c.keys, c.gen, nil
 	}
-	return c.fetchLocked(ctx, now)
+	if c.attempted && c.lastFail != "" && now.Sub(c.lastAttempt) < jwksMinRefetch {
+		return nil, 0, fail(c.lastFail)
+	}
+	if f := c.fetchLocked(ctx, now); f != nil {
+		return nil, 0, f
+	}
+	return c.keys, c.gen, nil
 }
 
-// refetchIfStale fetches again when the last fetch is at least a minute old.
-// It returns nil keys, and no failure, when it is not.
-func (c *Client) refetchIfStale(ctx context.Context, now time.Time) (jwt.KeyFunc, *Failure) {
+// refetchIfStale returns fresh keys when another caller refetched since gen,
+// fetches when the last attempt is at least a minute old, and otherwise
+// returns nil. A failed fetch also returns nil, and keeps the previous keys.
+func (c *Client) refetchIfStale(ctx context.Context, now time.Time, gen int) jwt.KeyFunc {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now.Sub(c.fetchedAt) < jwksMinRefetch {
-		return nil, nil
+	if c.gen != gen {
+		return c.keys
 	}
-	return c.fetchLocked(ctx, now)
+	if now.Sub(c.lastAttempt) < jwksMinRefetch {
+		return nil
+	}
+	if c.fetchLocked(ctx, now) != nil {
+		return nil
+	}
+	return c.keys
 }
 
-func (c *Client) fetchLocked(ctx context.Context, now time.Time) (jwt.KeyFunc, *Failure) {
+// fetchLocked replaces the cache only with a set that holds a usable RSA
+// signing key. Callers hold c.mu.
+func (c *Client) fetchLocked(ctx context.Context, now time.Time) *Failure {
+	c.attempted, c.lastAttempt = true, now
 	raw, f := c.do(ctx, "GET", c.endpoints.GoogleJWKS, nil, map[string]string{"Accept": "application/json"})
-	if f != nil {
-		return nil, f
+	if f == nil {
+		var set jwt.JWKS
+		if json.Unmarshal(raw, &set) != nil || !hasSigningKey(set) {
+			f = fail("provider_response")
+		} else {
+			c.keys, c.fetchedAt, c.lastFail = set.KeyFunc(), now, ""
+			c.gen++
+			return nil
+		}
 	}
-	var set jwt.JWKS
-	if json.Unmarshal(raw, &set) != nil {
-		return nil, fail("provider_response")
+	c.lastFail = f.Reason
+	return f
+}
+
+func hasSigningKey(set jwt.JWKS) bool {
+	for _, k := range set.Keys {
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		if _, err := k.RSAPublicKey(); err == nil {
+			return true
+		}
 	}
-	c.keys, c.fetchedAt = set.KeyFunc(), now
-	return c.keys, nil
+	return false
 }

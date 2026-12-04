@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -43,6 +44,9 @@ type GitHubUser struct {
 	Emails      []GitHubEmail
 }
 
+// DefaultClientSecret is the client secret the fake expects unless Fake.ClientSecret is changed.
+const DefaultClientSecret = "fake-client-secret"
+
 // BadSignature, set to true in the header map given to TamperIDToken, makes
 // the fake corrupt the signature. The key is removed before encoding.
 const BadSignature = "_bad_signature"
@@ -58,14 +62,17 @@ type Fake struct {
 	// Fail maps an endpoint name (google_token, google_jwks, github_token,
 	// github_user, github_emails) to the HTTP status it answers with.
 	Fail map[string]int
-	// ClientSecret, when set, is the only client secret the token endpoints
-	// accept. When empty any non-empty secret is accepted.
+	// ClientSecret is the only client secret the token endpoints accept; it
+	// defaults to DefaultClientSecret.
 	ClientSecret string
+	// JWKSBody, when set, is served by the JWKS endpoint instead of the real key set.
+	JWKSBody string
 	// Delay holds every response back; BigBody pads valid responses to one
 	// byte over 1 MiB; Redirect answers 302; GitHubErrorIn200 makes the GitHub
 	// token endpoint answer 200 with an error (and a token, which must be ignored).
 	Delay            time.Duration
 	BigBody          bool
+	ExactBody        bool // like BigBody, but exactly 1 MiB, which is still allowed
 	Redirect         bool
 	GitHubErrorIn200 bool
 
@@ -88,6 +95,7 @@ type grant struct {
 	redirectURI string
 	nonce       string
 	challenge   string
+	method      string
 	used        bool
 }
 
@@ -108,7 +116,7 @@ func New(t testing.TB) *Fake {
 	})
 	key := firstKeyValue
 	f := &Fake{
-		Now: time.Now, Fail: map[string]int{}, key: key, kid: "k1",
+		Now: time.Now, Fail: map[string]int{}, ClientSecret: DefaultClientSecret, key: key, kid: "k1",
 		codes: map[string]*grant{}, tokens: map[string]*GitHubUser{},
 	}
 	mux := http.NewServeMux()
@@ -154,6 +162,7 @@ func (f *Fake) consent(authorizationURL string, g *grant) (string, string) {
 	}
 	q := parsed.Query()
 	g.clientID, g.redirectURI, g.nonce, g.challenge = q.Get("client_id"), q.Get("redirect_uri"), q.Get("nonce"), q.Get("code_challenge")
+	g.method = q.Get("code_challenge_method")
 	code := randHex(16)
 	f.mu.Lock()
 	f.codes[code] = g
@@ -191,7 +200,7 @@ func (f *Fake) TokenRequests() []url.Values {
 // gate applies the User-Agent rule (every outbound request sends "chabi"), Delay, Fail and Redirect. It reports whether the request is done.
 func (f *Fake) gate(w http.ResponseWriter, r *http.Request, name string) bool {
 	if r.Header.Get("User-Agent") != "chabi" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "user agent"}, false)
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "user agent"}, 0)
 		return true
 	}
 	f.mu.Lock()
@@ -205,7 +214,7 @@ func (f *Fake) gate(w http.ResponseWriter, r *http.Request, name string) bool {
 		}
 	}
 	if status != 0 {
-		writeJSON(w, status, map[string]any{"error": "failed"}, false)
+		writeJSON(w, status, map[string]any{"error": "failed"}, 0)
 		return true
 	}
 	if redirect {
@@ -215,18 +224,23 @@ func (f *Fake) gate(w http.ResponseWriter, r *http.Request, name string) bool {
 	return false
 }
 
-func (f *Fake) big() bool {
+// big is the size valid responses are padded to; 0 means no padding.
+func (f *Fake) big() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.BigBody
+	switch {
+	case f.BigBody:
+		return 1<<20 + 1
+	case f.ExactBody:
+		return 1 << 20
+	}
+	return 0
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any, pad bool) {
+func writeJSON(w http.ResponseWriter, status int, v any, pad int) {
 	b, _ := json.Marshal(v)
-	if pad {
-		for len(b) < 1<<20+1 {
-			b = append(b, ' ')
-		}
+	for len(b) < pad {
+		b = append(b, ' ')
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -252,15 +266,20 @@ func (f *Fake) redeem(r *http.Request, github bool) (*grant, string) {
 	g.used = true
 	secret := form.Get("client_secret")
 	switch {
-	case secret == "" || (f.ClientSecret != "" && secret != f.ClientSecret):
+	case secret == "" || secret != f.ClientSecret:
 		return nil, "incorrect_client_credentials"
 	case form.Get("client_id") != g.clientID:
 		return nil, "incorrect_client_credentials"
 	case form.Get("redirect_uri") != g.redirectURI:
 		return nil, "redirect_uri_mismatch"
 	}
-	sum := sha256.Sum256([]byte(form.Get("code_verifier")))
-	if g.challenge != "" && base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
+	// PKCE is mandatory: S256 only, and the verifier must match.
+	verifier := form.Get("code_verifier")
+	if g.challenge == "" || g.method != "S256" || verifier == "" {
+		return nil, "invalid_grant"
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	if base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
 		return nil, "invalid_grant"
 	}
 	return g, ""
@@ -272,7 +291,7 @@ func (f *Fake) googleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	g, problem := f.redeem(r, false)
 	if g == nil || r.PostForm.Get("grant_type") != "authorization_code" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": problem}, false)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": problem}, 0)
 		return
 	}
 	idToken := f.signIDToken(g)
@@ -313,6 +332,9 @@ func (f *Fake) signIDToken(g *grant) string {
 		if badSig {
 			sig[0] ^= 0xff
 		}
+	case "RS512":
+		sum := sha512.Sum512([]byte(input))
+		sig, _ = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA512, sum[:])
 	case "HS256":
 		// Signed with the public modulus as the secret: the classic confusion attack.
 		m := hmac.New(sha256.New, key.PublicKey.N.Bytes())
@@ -333,7 +355,13 @@ func (f *Fake) googleJWKS(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	jwk := jwt.PublicJWK(f.kid, &f.key.PublicKey)
+	override := f.JWKSBody
 	f.mu.Unlock()
+	if override != "" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(override))
+		return
+	}
 	jwk.Alg = string(jwt.RS256)
 	writeJSON(w, http.StatusOK, jwt.JWKS{Keys: []jwt.JWK{jwk}}, f.big())
 }
@@ -346,13 +374,13 @@ func (f *Fake) githubToken(w http.ResponseWriter, r *http.Request) {
 	errIn200 := f.GitHubErrorIn200
 	f.mu.Unlock()
 	if errIn200 {
-		writeJSON(w, http.StatusOK, map[string]any{"error": "bad_verification_code", "access_token": "gho_ignored"}, false)
+		writeJSON(w, http.StatusOK, map[string]any{"error": "bad_verification_code", "access_token": "gho_ignored"}, 0)
 		return
 	}
 	g, problem := f.redeem(r, true)
 	if g == nil || r.Header.Get("Accept") != "application/json" {
 		// GitHub answers 200 with an error object, not a 4xx.
-		writeJSON(w, http.StatusOK, map[string]any{"error": problem}, false)
+		writeJSON(w, http.StatusOK, map[string]any{"error": problem}, 0)
 		return
 	}
 	token := "gho_" + randHex(16)
@@ -372,7 +400,7 @@ func (f *Fake) githubUserFor(w http.ResponseWriter, r *http.Request) *GitHubUser
 	}
 	f.mu.Unlock()
 	if u == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"}, false)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"}, 0)
 	}
 	return u
 }

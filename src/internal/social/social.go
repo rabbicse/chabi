@@ -81,9 +81,13 @@ type Client struct {
 	endpoints Endpoints
 	http      *http.Client
 
-	mu        sync.Mutex // guards the JWKS cache
-	keys      jwt.KeyFunc
-	fetchedAt time.Time
+	mu          sync.Mutex // guards the JWKS cache
+	keys        jwt.KeyFunc
+	fetchedAt   time.Time // when keys were fetched
+	gen         int       // counts successful fetches
+	attempted   bool
+	lastAttempt time.Time // last fetch, successful or not
+	lastFail    string    // reason of the last attempt, "" if it succeeded
 }
 
 // New returns a client with its own http.Client: the given timeout and no
@@ -133,6 +137,10 @@ func (c *Client) AuthorizationURL(provider string, s Settings, redirectURI, stat
 // now drives every time rule, so tests can move it. Any provider-side problem
 // is a *Failure.
 func (c *Client) Exchange(ctx context.Context, provider string, s Settings, code, redirectURI, verifier, nonce string, now time.Time) (*Identity, error) {
+	// An empty client ID would switch the audience check off.
+	if s.ClientID == "" || s.ClientSecret == "" {
+		return nil, fail("client_not_configured")
+	}
 	switch provider {
 	case Google:
 		return c.exchangeGoogle(ctx, s, code, redirectURI, verifier, nonce, now)
