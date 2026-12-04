@@ -1,4 +1,4 @@
-// Chabi quick start in Java 11 or newer. Standard library only, nothing to install.
+// Chabi quick start in Java 17 or newer. Standard library only, nothing to install.
 //
 //   export CHABI_ADMIN_KEY=...   # the key Chabi was started with
 //   java QuickStart.java

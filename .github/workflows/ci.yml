@@ -355,8 +355,8 @@ jobs:
 
   quickstart:
     # Every program in examples/quickstart, run twice against a real Chabi, on
-    # the oldest runtime each README names where the runner has it: Node.js 18,
-    # Go 1.21, Java 11, Python 3.9, .NET 10, and the runner's Ruby.
+    # the runtime versions the docs name as the minimum: Node.js 22, Go 1.24,
+    # Java 17, Python 3.11 and .NET 10, and the runner's Ruby ("a recent Ruby").
     name: Quick start programs
     runs-on: ubuntu-latest
     env:
@@ -386,14 +386,14 @@ jobs:
           echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.21.x"
+          go-version: "1.24.x"
           cache: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 18
+          node-version: 22
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.9"
+          python-version: "3.11"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
@@ -418,11 +418,11 @@ jobs:
           }
           check Node.js node quickstart.mjs
           check Go go run main.go
-          check Java "${JAVA_HOME_11_X64:?}/bin/java" QuickStart.java
+          check Java "${JAVA_HOME_17_X64:?}/bin/java" QuickStart.java
           check C# dotnet run quickstart.cs
           check Python python3 quickstart.py
           check Ruby ruby quickstart.rb
-          node --version; go version; "$JAVA_HOME_11_X64/bin/java" -version 2>&1 | head -n 1
+          node --version; go version; "$JAVA_HOME_17_X64/bin/java" -version 2>&1 | head -n 1
           dotnet --version; python3 --version; ruby --version
       - name: Each program fails with a clear message
         working-directory: examples/quickstart
@@ -433,7 +433,7 @@ jobs:
             if out="$("$@" 2>&1)"; then echo "::error::'$*' succeeded"; exit 1; fi
             grep -qF "$message" <<<"$out" || { echo "$out"; echo "::error::'$*' did not say: $message"; exit 1; }
           }
-          for cmd in "node quickstart.mjs" "go run main.go" "$JAVA_HOME_11_X64/bin/java QuickStart.java" \
+          for cmd in "node quickstart.mjs" "go run main.go" "$JAVA_HOME_17_X64/bin/java QuickStart.java" \
                      "dotnet run quickstart.cs" "python3 quickstart.py" "ruby quickstart.rb"; do
             CHABI_ADMIN_KEY= expect "Error: CHABI_ADMIN_KEY is not set" $cmd
             CHABI_URL=http://127.0.0.1:1 expect "Error: Chabi is not reachable at http://127.0.0.1:1" $cmd

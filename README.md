@@ -320,21 +320,21 @@ Each example is one file in [`examples/quickstart`](examples/quickstart). In the
 terminal (it needs `CHABI_ADMIN_KEY`), download it and run it. On Windows, type
 `curl.exe` instead of `curl`.
 
-**Node.js** (18 or newer)
+**Node.js** (22 or newer)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
 node quickstart.mjs
 ```
 
-**Go** (1.21 or newer)
+**Go** (1.24 or newer)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
 go run main.go
 ```
 
-**Java** (11 or newer)
+**Java** (17 or newer)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
@@ -348,14 +348,14 @@ curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quic
 dotnet run quickstart.cs
 ```
 
-**Python** (3.9 or newer; on Windows, `python` or `py` instead of `python3`)
+**Python** (3.11 or newer; on Windows, `python` or `py` instead of `python3`)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.py
 python3 quickstart.py
 ```
 
-**Ruby**
+**Ruby** (a recent version)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.rb

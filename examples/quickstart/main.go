@@ -1,4 +1,4 @@
-// Chabi quick start in Go. Standard library only, no go.mod needed.
+// Chabi quick start in Go 1.24 or newer. Standard library only, no go.mod needed.
 //
 //	export CHABI_ADMIN_KEY=...   # the key Chabi was started with
 //	go run main.go

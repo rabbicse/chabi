@@ -52,12 +52,12 @@ from `https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstar
 
 | Language | File | Run |
 |---|---|---|
-| Node.js 18+ | [`quickstart.mjs`](../examples/quickstart/quickstart.mjs) | `node quickstart.mjs` |
-| Go 1.21+ | [`main.go`](../examples/quickstart/main.go) | `go run main.go` |
-| Java 11+ | [`QuickStart.java`](../examples/quickstart/QuickStart.java) | `java QuickStart.java` |
+| Node.js 22+ | [`quickstart.mjs`](../examples/quickstart/quickstart.mjs) | `node quickstart.mjs` |
+| Go 1.24+ | [`main.go`](../examples/quickstart/main.go) | `go run main.go` |
+| Java 17+ | [`QuickStart.java`](../examples/quickstart/QuickStart.java) | `java QuickStart.java` |
 | C# (.NET 10 SDK) | [`quickstart.cs`](../examples/quickstart/quickstart.cs) | `dotnet run quickstart.cs` |
-| Python 3.9+ | [`quickstart.py`](../examples/quickstart/quickstart.py) | `python3 quickstart.py` |
-| Ruby | [`quickstart.rb`](../examples/quickstart/quickstart.rb) | `ruby quickstart.rb` |
+| Python 3.11+ | [`quickstart.py`](../examples/quickstart/quickstart.py) | `python3 quickstart.py` |
+| Ruby (a recent version) | [`quickstart.rb`](../examples/quickstart/quickstart.rb) | `ruby quickstart.rb` |
 
 Each one creates a tenant and an application with the admin key, signs a user up, signs
 in, and asks Chabi who the access token belongs to:

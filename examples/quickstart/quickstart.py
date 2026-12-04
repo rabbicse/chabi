@@ -1,4 +1,4 @@
-"""Chabi quick start in Python 3.9 or newer. Standard library only.
+"""Chabi quick start in Python 3.11 or newer. Standard library only.
 
     export CHABI_ADMIN_KEY=...   # the key Chabi was started with
     python3 quickstart.py

@@ -18,12 +18,12 @@ same terminal, so that `CHABI_ADMIN_KEY` is set. Then:
 
 | Language | You need | Run |
 |---|---|---|
-| Node.js | Node.js 18 or newer | `node quickstart.mjs` |
-| Go | Go 1.21 or newer | `go run main.go` |
-| Java | Java 11 or newer | `java QuickStart.java` |
+| Node.js | Node.js 22 or newer | `node quickstart.mjs` |
+| Go | Go 1.24 or newer | `go run main.go` |
+| Java | Java 17 or newer | `java QuickStart.java` |
 | C# | .NET 10 SDK | `dotnet run quickstart.cs` |
-| Python | Python 3.9 or newer | `python3 quickstart.py` |
-| Ruby | Ruby 2.6 or newer | `ruby quickstart.rb` |
+| Python | Python 3.11 or newer | `python3 quickstart.py` |
+| Ruby | A recent Ruby | `ruby quickstart.rb` |
 
 Without a clone, download just the file you need, for example:
 

@@ -1,4 +1,4 @@
-// Chabi quick start in Node.js 18 or newer. No packages to install.
+// Chabi quick start in Node.js 22 or newer. No packages to install.
 //
 //   export CHABI_ADMIN_KEY=...   # the key Chabi was started with
 //   node quickstart.mjs
