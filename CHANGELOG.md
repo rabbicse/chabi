@@ -10,6 +10,14 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Cursor paging on every list,** over REST (`cursor` query parameter,
+  `meta.pagination.next_cursor`), GraphQL (`cursor` argument, `nextCursor`) and gRPC
+  (`optional string cursor`, `next_cursor`). A page starts right after the last item of
+  the previous one, so records deleted while a client pages through a list make it neither
+  repeat nor skip one, and records created meanwhile do not shift the pages, which
+  `offset` cannot promise. A cursor works only on the
+  list and filters it came from. Offset paging and `total` are unchanged.
+
 - **Sign in with Google or GitHub. New, not independently reviewed, off by default.** Users
   can sign up, sign in and link their accounts with Google or GitHub, over REST, GraphQL and
   gRPC. Chabi is a client of the providers' authorization code flow with PKCE and, for
