@@ -1026,6 +1026,48 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 			t.Fatalf("%d writes, %+v; want 2 writes keeping the other change", n, got)
 		}
 	})
+	t.Run("sign-up deletes the user when the retries run out", func(t *testing.T) {
+		// The hash sign-up set is still on the user, and names a record
+		// that was never stored: that user could never sign in.
+		w, s, _ := newStaleOPAQUEWorld(t)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		must(t, err)
+		s.reset(nil, true)
+		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+		wantConflict(t, err)
+		if n := s.writes.Load(); n != 3 {
+			t.Fatalf("%d record writes, want 3", n)
+		}
+		if _, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("a user without a record was left behind: %v", err)
+		}
+		if w.events("user.registered") != 0 {
+			t.Fatal("a failed sign-up was audited")
+		}
+		s.reset(nil, false)
+		u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+		must(t, err)
+		if got := w.user(u.ID); got.PasswordHash != w.record(u.ID).PasswordHash() {
+			t.Fatalf("finished again, %+v; want the record's hash", got)
+		}
+	})
+	t.Run("sign-up keeps a user whose password another request set", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		must(t, err)
+		s.reset(func() {
+			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
+			must(t, err)
+			v.PasswordHash, v.UpdatedAt = "set-elsewhere", v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateUser(ctx, v, time.Time{}))
+		}, false)
+		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+		wantConflict(t, err)
+		got, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
+		if err != nil || got.PasswordHash != "set-elsewhere" {
+			t.Fatalf("got %+v, %v; want the user kept with the other password", got, err)
+		}
+	})
 }
 
 // writeCAS retries only the store's stale signal, not the service's own

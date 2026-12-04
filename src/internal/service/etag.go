@@ -98,6 +98,13 @@ func checkIfMatch(h string, current any) error {
 var errKeptChanging = domain.E(domain.KindConflict, "conflict",
 	"the resource kept changing during the update; try again")
 
+// errPasswordChanged answers a password write whose user got another
+// password from another request in between. It has the code of
+// errKeptChanging, so clients see the same conflict; it is a separate value
+// so callers can tell that the password now on the user is not theirs.
+var errPasswordChanged = domain.E(domain.KindConflict, "conflict",
+	"the password was changed by another request during the update; try again")
+
 // maxWriteAttempts bounds how often an update without a precondition is
 // re-applied to a record that keeps changing.
 const maxWriteAttempts = 3
@@ -137,7 +144,8 @@ func isStoreStale(err error) bool {
 // compare-and-swap on read (u's updated_at), through writeCAS. If u changed
 // meanwhile, u is read again and write retried, but only while its password
 // hash is still the one first read: a password set by another request in
-// between is never overwritten (errKeptChanging).
+// between is never overwritten (errPasswordChanged). When u keeps changing
+// with its password hash untouched, the result is errKeptChanging.
 func (s *Service) passwordCAS(ctx context.Context, u *domain.User, write func(u *domain.User, read time.Time) error) error {
 	proven, first := u.PasswordHash, true
 	return writeCAS(false, func() error {
@@ -147,7 +155,7 @@ func (s *Service) passwordCAS(ctx context.Context, u *domain.User, write func(u 
 				return err
 			}
 			if fresh.PasswordHash != proven {
-				return errKeptChanging
+				return errPasswordChanged
 			}
 			*u = *fresh
 		}

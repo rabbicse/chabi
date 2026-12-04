@@ -414,9 +414,12 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	rec.UserID = u.ID
 	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		// A user whose password hash names a record that was never stored
-		// could never sign in, and would hold the email. A user whose
-		// password another request has set meanwhile is theirs: kept.
-		if err == errKeptChanging {
+		// could never sign in, and would hold the email: deleted, also when
+		// the user kept changing and the retries ran out (errKeptChanging),
+		// since sign-up's own hash is still on it. Only a user whose
+		// password another request has set meanwhile (errPasswordChanged)
+		// can sign in with that password, so it is kept.
+		if err == errPasswordChanged {
 			return nil, err
 		}
 		if derr := s.store.DeleteUser(context.WithoutCancel(ctx), u.TenantID, u.ID); derr != nil {
