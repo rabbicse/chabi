@@ -18,6 +18,9 @@ updates:
       - /src/cmd/chabi
       - /src/adapters/gin
       - /src/tests
+      # The Gin example builds against src/adapters/gin through a replace
+      # directive, so it must move with it.
+      - /examples/golang/gin
     schedule: { interval: weekly }
     allow:
       - dependency-type: all
