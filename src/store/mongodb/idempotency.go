@@ -33,8 +33,8 @@ const maxReserveAttempts = 5
 // replaces an abandoned or expired record; MongoDB applies updates of one
 // document one at a time and checks the filter again, so of several requests
 // taking it over exactly one matches. The others read the record that is
-// kept, with a local read: the winner's write may not be majority-committed
-// yet, and a majority read would not see it.
+// kept. If it keeps vanishing before it can be read, Reserve gives up with
+// domain.ErrConflict.
 func (s *Store) ReserveIdempotencyKey(ctx context.Context, r *domain.IdempotencyRecord, now time.Time) (*domain.IdempotencyRecord, error) {
 	doc := (*idempotencyDoc)(r)
 	for attempt := 1; ; attempt++ {
@@ -58,10 +58,20 @@ func (s *Store) ReserveIdempotencyKey(ctx context.Context, r *domain.Idempotency
 		if !errors.Is(err, domain.ErrNotFound) {
 			return nil, err
 		}
+		// The record that beat this one may not be majority-committed yet,
+		// so a majority read could miss it: read it locally from the
+		// primary. If a failover rolls that write back, this request has
+		// still been told the key is taken (it creates nothing), and the
+		// writer's own write was never acknowledged, so neither request
+		// creates the resource; a retry reserves the key again. No
+		// duplicate create is possible.
 		local := s.idempotencyKeys.Clone(options.Collection().SetReadConcern(readconcern.Local()))
 		d, err := findOne[idempotencyDoc](ctx, local, bson.D{eq("_id", r.ID)})
-		if !errors.Is(err, domain.ErrNotFound) || attempt == maxReserveAttempts {
+		if !errors.Is(err, domain.ErrNotFound) {
 			return (*domain.IdempotencyRecord)(d), err
+		}
+		if attempt == maxReserveAttempts {
+			return nil, domain.ErrConflict
 		}
 	}
 }

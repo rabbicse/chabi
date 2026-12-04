@@ -353,7 +353,9 @@ type Store interface {
 	// exists, it is replaced by r only if it is pending with a LeaseUntil
 	// before now, or if its ExpiresAt is before now; the replacement is one
 	// conditional write, so of several callers exactly one wins. existing is
-	// nil when r was stored, and otherwise the record that is kept.
+	// nil when r was stored, and otherwise the record that is kept. If the
+	// record is released again and again between the attempt to store r and
+	// the read of the kept one, it gives up with domain.ErrConflict.
 	ReserveIdempotencyKey(ctx context.Context, r *domain.IdempotencyRecord, now time.Time) (existing *domain.IdempotencyRecord, err error)
 	// CompleteIdempotencyKey marks the record done with resourceID, only if it
 	// is pending and holds token. Otherwise it returns ErrStale.
