@@ -1067,8 +1067,8 @@ erDiagram
 - Challenges are not foreign keys to anything but the tenant: one lives 5 minutes and only
   expires. Cleanup deletes expired ones, and only those.
 
-**Sign in with Google or GitHub** (new) adds three tables (migration `0009_social` on PostgreSQL
-and SQLite, `0006_social` on MySQL). See [Sign in with Google or GitHub](#59-sign-in-with-google-or-github).
+**Sign in with Google or GitHub** (new) adds three tables (migration `0010_social` on PostgreSQL
+and SQLite, `0007_social` on MySQL). See [Sign in with Google or GitHub](#59-sign-in-with-google-or-github).
 
 ```mermaid
 erDiagram

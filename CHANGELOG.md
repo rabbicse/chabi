@@ -57,8 +57,8 @@ breaking changes; they are marked **Breaking**.
     on; without it the user routes answer `404 not_found` and configuring a provider answers
     `403 social_login_unavailable`. Keep the key apart from the database and do not change or
     lose it: it seals the providers' client secrets. Chabi needs outbound HTTPS to Google
-    and GitHub. New migrations `0009_social.sql` (PostgreSQL and SQLite) and
-    `0006_social.sql` (MySQL) add the tables `identity_providers`, `external_identities` and
+    and GitHub. New migrations `0010_social.sql` (PostgreSQL and SQLite) and
+    `0007_social.sql` (MySQL) add the tables `identity_providers`, `external_identities` and
     `external_logins`; MongoDB gets three collections and their indexes. Older servers can
     keep running during the update.
   - **Limits:** Chabi trusts the provider's email verification, a compromised provider

@@ -13,7 +13,7 @@ import (
 // TestMySQLSocialMigrationResumes stops the migration after each of its
 // statements, as a crash would. The next run must finish it.
 func TestMySQLSocialMigrationResumes(t *testing.T) {
-	body, err := os.ReadFile("../../internal/store/sqlstore/migrations_mysql/0006_social.sql")
+	body, err := os.ReadFile("../../internal/store/sqlstore/migrations_mysql/0007_social.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestMySQLSocialMigrationResumes(t *testing.T) {
 			migrated(t, db, sqlstore.DialectMySQL)
 			for _, stmt := range []string{"DROP TABLE external_logins", "DROP TABLE external_identities",
 				"DROP TABLE identity_providers",
-				"DELETE FROM schema_migrations WHERE version = '0006_social'"} {
+				"DELETE FROM schema_migrations WHERE version = '0007_social'"} {
 				if _, err := db.Exec(stmt); err != nil {
 					t.Fatal(err)
 				}
@@ -53,8 +53,8 @@ func TestMySQLSocialMigrationResumes(t *testing.T) {
 				t.Fatal(err)
 			}
 			applied, err := st.Migrate(context.Background())
-			if err != nil || len(applied) != 1 || applied[0] != "0006_social" {
-				t.Fatalf("first run: applied %v, %v; want [0006_social]", applied, err)
+			if err != nil || len(applied) != 1 || applied[0] != "0007_social" {
+				t.Fatalf("first run: applied %v, %v; want [0007_social]", applied, err)
 			}
 			if applied, err := st.Migrate(context.Background()); err != nil || len(applied) != 0 {
 				t.Fatalf("second run: applied %v, %v; want nothing", applied, err)
