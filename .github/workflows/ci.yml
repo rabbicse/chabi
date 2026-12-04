@@ -193,6 +193,11 @@ jobs:
             TestPgBouncerConformance/ConditionalUpdate TestPgBouncerConformance/ConditionalUpdateRace TestPgBouncerConformance/PutIdentityProviderMustNotExist \
             TestMySQLConformance/ConditionalUpdate TestMySQLConformance/ConditionalUpdateRace TestMySQLConformance/PutIdentityProviderMustNotExist \
             TestMongoConformance/ConditionalUpdate TestMongoConformance/ConditionalUpdateRace TestMongoConformance/PutIdentityProviderMustNotExist \
+            TestPostgresConformance/IdempotencyRecords TestPostgresConformance/IdempotencyReserveIsAtomic TestPostgresConformance/IdempotencyTakeoverFencesOldToken TestPostgresConformance/IdempotencyExpiry \
+            TestPgBouncerConformance/IdempotencyRecords TestPgBouncerConformance/IdempotencyReserveIsAtomic TestPgBouncerConformance/IdempotencyTakeoverFencesOldToken TestPgBouncerConformance/IdempotencyExpiry \
+            TestMySQLConformance/IdempotencyRecords TestMySQLConformance/IdempotencyReserveIsAtomic TestMySQLConformance/IdempotencyTakeoverFencesOldToken TestMySQLConformance/IdempotencyExpiry \
+            TestMongoConformance/IdempotencyRecords TestMongoConformance/IdempotencyReserveIsAtomic TestMongoConformance/IdempotencyTakeoverFencesOldToken TestMongoConformance/IdempotencyExpiry \
+            TestMySQLIdempotencyMigrationResumes TestMySQLIdempotencyMigrationResumes/after_0_statements TestMySQLIdempotencyMigrationResumes/after_1_statements \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

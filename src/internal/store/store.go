@@ -349,11 +349,24 @@ type Store interface {
 	// domain.ErrNotFound.
 	ConsumeExternalLogin(ctx context.Context, id string, at time.Time) (*domain.ExternalLogin, error)
 
+	// ReserveIdempotencyKey inserts r, atomically. If a record with r.ID
+	// exists, it is replaced by r only if it is pending with a LeaseUntil
+	// before now, or if its ExpiresAt is before now; the replacement is one
+	// conditional write, so of several callers exactly one wins. existing is
+	// nil when r was stored, and otherwise the record that is kept.
+	ReserveIdempotencyKey(ctx context.Context, r *domain.IdempotencyRecord, now time.Time) (existing *domain.IdempotencyRecord, err error)
+	// CompleteIdempotencyKey marks the record done with resourceID, only if it
+	// is pending and holds token. Otherwise it returns ErrStale.
+	CompleteIdempotencyKey(ctx context.Context, id, token, resourceID string) error
+	// ReleaseIdempotencyKey deletes the record only if it is pending and holds
+	// token. Otherwise it does nothing and returns nil.
+	ReleaseIdempotencyKey(ctx context.Context, id, token string) error
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
-	// OPAQUE logins, WebAuthn challenges and external logins. DeleteUser
-	// removes the user's external identities.
+	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
+	// records. DeleteUser removes the user's external identities.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }

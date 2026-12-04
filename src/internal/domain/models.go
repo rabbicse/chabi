@@ -380,3 +380,27 @@ type ExternalLogin struct {
 	ExpiresAt        time.Time
 	UsedAt           *time.Time
 }
+
+// Idempotency record states.
+const (
+	IdempotencyPending = "pending"
+	IdempotencyDone    = "done"
+)
+
+// IdempotencyRecord remembers one use of an idempotency key on a create. ID
+// is a hash of the caller, tenant, operation and key; the raw key is never
+// stored. Fingerprint is a hash of the request without any password. Token
+// identifies the request that holds a pending record, so that only it can
+// complete or release the record. LeaseUntil is when another request may take
+// over a pending record whose holder seems to have died; ResourceID is the
+// created resource once the record is done.
+type IdempotencyRecord struct {
+	ID          string
+	Fingerprint string
+	State       string // IdempotencyPending or IdempotencyDone
+	Token       string
+	ResourceID  string
+	LeaseUntil  time.Time
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}

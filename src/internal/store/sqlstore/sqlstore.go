@@ -1072,5 +1072,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	}
 	// And social logins, used or not.
 	n, err = s.exec(ctx, "DELETE FROM external_logins WHERE expires_at < ?", ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// And idempotency records, done or not.
+	n, err = s.exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }
