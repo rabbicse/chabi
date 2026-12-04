@@ -280,7 +280,7 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 	// bound to the hash.
 	if rehash {
 		if h, err := s.hasher.Hash(password); err == nil {
-			u.PasswordHash, u.UpdatedAt = h, s.now()
+			u.PasswordHash, u.UpdatedAt = h, s.touch(u.UpdatedAt)
 			if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 				s.log.Warn("password rehash not stored", "user_id", u.ID, "error", err)
 			}
@@ -775,7 +775,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token string, m Meta) error 
 	if err != nil {
 		return domain.ErrInvalidVerification
 	}
-	u.EmailVerified, u.UpdatedAt = true, s.now()
+	u.EmailVerified, u.UpdatedAt = true, s.touch(u.UpdatedAt)
 	if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 		return err
 	}
@@ -857,7 +857,7 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	if err != nil {
 		return err
 	}
-	u.PasswordHash, u.UpdatedAt = hash, s.now()
+	u.PasswordHash, u.UpdatedAt = hash, s.touch(u.UpdatedAt)
 	if markVerified {
 		// Completing a reset proves control of the mailbox.
 		u.EmailVerified = true

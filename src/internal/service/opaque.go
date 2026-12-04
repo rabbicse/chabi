@@ -593,7 +593,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		// Using the token proves control of the mailbox. This comes first, so
 		// that the last write of the password hash is the one that stores the
 		// record with it.
-		u.EmailVerified, u.UpdatedAt = true, now
+		u.EmailVerified, u.UpdatedAt = true, s.touch(u.UpdatedAt)
 		if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 			return err
 		}

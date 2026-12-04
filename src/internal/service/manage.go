@@ -71,6 +71,10 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 	if err != nil {
 		return nil, err
 	}
+	if err := checkIfMatch(m.IfMatch, t); err != nil {
+		return nil, err
+	}
+	read := t.UpdatedAt
 	if in.Name != nil {
 		if t.Name, err = validateDisplayName("name", *in.Name, true); err != nil {
 			return nil, err
@@ -88,8 +92,8 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		}
 		t.MFARememberDays = *in.MFARememberDays
 	}
-	t.UpdatedAt = s.now()
-	if err := s.store.UpdateTenant(ctx, t, time.Time{}); err != nil {
+	t.UpdatedAt = s.touch(read)
+	if err := s.store.UpdateTenant(ctx, t, expectFor(m, read)); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
@@ -218,14 +222,18 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 	if err != nil {
 		return nil, err
 	}
+	if err := checkIfMatch(m.IfMatch, a); err != nil {
+		return nil, err
+	}
+	read := a.UpdatedAt
 	if in.Type != nil && *in.Type != a.Type {
 		return nil, domain.Invalid("type", "cannot be changed after creation")
 	}
 	if err := s.applyAppInput(a, in); err != nil {
 		return nil, err
 	}
-	a.UpdatedAt = s.now()
-	if err := s.store.UpdateApplication(ctx, a, time.Time{}); err != nil {
+	a.UpdatedAt = s.touch(read)
+	if err := s.store.UpdateApplication(ctx, a, expectFor(m, read)); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
 		}
@@ -255,7 +263,7 @@ func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id stri
 		return nil, "", domain.E(domain.KindInvalid, "not_confidential", "public applications have no client secret")
 	}
 	secret := security.NewToken("chs_")
-	a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.now()
+	a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.touch(a.UpdatedAt)
 	if err := s.store.UpdateApplication(ctx, a, time.Time{}); err != nil {
 		return nil, "", err
 	}
@@ -312,6 +320,10 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 	if err != nil {
 		return nil, err
 	}
+	if err := checkIfMatch(m.IfMatch, u); err != nil {
+		return nil, err
+	}
+	read := u.UpdatedAt
 	if in.Name != nil {
 		if u.Name, err = validateDisplayName("name", *in.Name, false); err != nil {
 			return nil, err
@@ -328,8 +340,8 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 		disabled = *in.Status == domain.StatusDisabled && u.Status != domain.StatusDisabled
 		u.Status = *in.Status
 	}
-	u.UpdatedAt = s.now()
-	if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
+	u.UpdatedAt = s.touch(read)
+	if err := s.store.UpdateUser(ctx, u, expectFor(m, read)); err != nil {
 		return nil, err
 	}
 	if disabled {
@@ -426,7 +438,7 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 		return nil, err
 	}
 	if len(permissions) > 0 {
-		if err := s.setRolePermissions(ctx, tenantID, r.ID, permissions); err != nil {
+		if err := s.setRolePermissions(ctx, tenantID, r.ID, permissions, r.UpdatedAt, time.Time{}); err != nil {
 			_ = s.store.DeleteRole(ctx, tenantID, r.ID)
 			return nil, err
 		}
@@ -435,8 +447,10 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 	return s.store.GetRole(ctx, tenantID, r.ID)
 }
 
-func (s *Service) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
-	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names, s.now(), time.Time{})
+// setRolePermissions replaces a role's permissions and sets its updated_at
+// to at; a non-zero expect makes the write conditional on updated_at.
+func (s *Service) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
+	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names, at, expect)
 	if errors.Is(err, domain.ErrNotFound) {
 		if _, rerr := s.store.GetRole(ctx, tenantID, roleID); rerr != nil {
 			return rerr
@@ -459,6 +473,10 @@ func (s *Service) UpdateRole(ctx context.Context, tenantID, id string, name, des
 	if err != nil {
 		return nil, err
 	}
+	if err := checkIfMatch(m.IfMatch, r); err != nil {
+		return nil, err
+	}
+	read := r.UpdatedAt
 	if name != nil && *name != r.Name {
 		if r.Name == domain.RoleAdmin {
 			return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role cannot be renamed")
@@ -473,8 +491,8 @@ func (s *Service) UpdateRole(ctx context.Context, tenantID, id string, name, des
 			return nil, err
 		}
 	}
-	r.UpdatedAt = s.now()
-	if err := s.store.UpdateRole(ctx, r, time.Time{}); err != nil {
+	r.UpdatedAt = s.touch(read)
+	if err := s.store.UpdateRole(ctx, r, expectFor(m, read)); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.E(domain.KindConflict, "name_taken", "a role with this name already exists")
 		}
@@ -504,10 +522,13 @@ func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID strin
 	if err != nil {
 		return nil, err
 	}
+	if err := checkIfMatch(m.IfMatch, r); err != nil {
+		return nil, err
+	}
 	if r.Name == domain.RoleAdmin && !containsString(names, domain.PermissionAdmin) {
 		return nil, domain.E(domain.KindForbidden, "reserved", "the built-in admin role must keep the chabi:admin permission")
 	}
-	if err := s.setRolePermissions(ctx, tenantID, roleID, names); err != nil {
+	if err := s.setRolePermissions(ctx, tenantID, roleID, names, s.touch(r.UpdatedAt), expectFor(m, r.UpdatedAt)); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": strings.Join(names, " ")})

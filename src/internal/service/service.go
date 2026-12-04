@@ -83,6 +83,11 @@ type Meta struct {
 	DeviceToken string
 	// RememberDevice asks the MFA step of a sign-in to remember the device.
 	RememberDevice bool
+	// IfMatch and IfNoneMatch are the raw If-Match and If-None-Match values
+	// (or GraphQL/gRPC arguments) of a write; "" means absent. The writes
+	// that support them say so; the others never read them.
+	IfMatch     string
+	IfNoneMatch string
 
 	// mfaID is the MFA record whose step this sign-in has just completed.
 	mfaID string

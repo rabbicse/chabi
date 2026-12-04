@@ -67,6 +67,14 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 	if !social.Supported(provider) {
 		return nil, domain.Invalid("provider", "must be google or github")
 	}
+	if m.IfNoneMatch != "" && strings.TrimSpace(m.IfNoneMatch) != "*" {
+		return nil, domain.Invalid("if_none_match", "must be *")
+	}
+	if m.IfMatch != "" {
+		if _, _, err := ParseETags(m.IfMatch); err != nil {
+			return nil, domain.Invalid("if_match", err.Error())
+		}
+	}
 	if _, err := s.store.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -75,15 +83,28 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 	if err != nil && !creating {
 		return nil, err
 	}
-	now := s.now()
+	// If-Match needs the provider to exist; If-None-Match: * needs it not to.
+	var cond store.PutCondition
+	switch {
+	case creating && m.IfMatch != "", !creating && m.IfNoneMatch != "":
+		return nil, errPreconditionFailed
+	case creating && m.IfNoneMatch != "":
+		cond.MustNotExist = true
+	case !creating && m.IfMatch != "":
+		if err := checkIfMatch(m.IfMatch, viewOf(cur)); err != nil {
+			return nil, err
+		}
+		cond.Expect = cur.UpdatedAt
+	}
 	var p domain.IdentityProvider
 	if creating {
-		p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true, CreatedAt: now}
+		now := s.now()
+		p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true, CreatedAt: now, UpdatedAt: now}
 	} else {
 		p = *cur
 		p.AllowedDomains = slices.Clone(cur.AllowedDomains)
+		p.UpdatedAt = s.touch(cur.UpdatedAt)
 	}
-	p.UpdatedAt = now
 
 	if in.ClientID != nil {
 		if err := validateProviderText("client_id", *in.ClientID, maxClientIDLen); err != nil {
@@ -114,7 +135,7 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 		}
 		p.AllowedDomains = d
 	}
-	if err := s.store.PutIdentityProvider(ctx, &p, store.PutCondition{}); err != nil {
+	if err := s.store.PutIdentityProvider(ctx, &p, cond); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "identity_provider.updated", m, provider, map[string]string{"provider": provider})
