@@ -40,9 +40,9 @@
 ---
 
 <p align="center">
-  <a href="assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-poster.png" alt="Watch: how CHABI works, a 92-second narrated video" width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@ca5951f7653ccab3a207e5985ceada0ffffe4966/assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-preview.gif" alt="Animated preview: how CHABI works. Your app's own sign-in screen, the password check, MFA, tokens, permissions in the token, and what Chabi stores." width="720"></a>
   <br>
-  <sub>How CHABI works in 92 seconds: sign-in, MFA, tokens, roles and permissions, and what is stored. Narrated, with sound.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@ca5951f7653ccab3a207e5985ceada0ffffe4966/assets/video/chabi-explainer.mp4">▶ Watch the full video with narration</a></b> (92 seconds, MP4, 4 MB): sign-in, MFA, tokens, roles and permissions, and what is stored.</sub>
 </p>
 
 Chabi is a self-hosted identity server for your own applications. It handles accounts,
