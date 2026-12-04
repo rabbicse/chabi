@@ -39,6 +39,12 @@
 
 ---
 
+<p align="center">
+  <a href="assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-poster.png" alt="Watch: how CHABI works, a 92-second narrated video" width="720"></a>
+  <br>
+  <sub>How CHABI works in 92 seconds: sign-in, MFA, tokens, roles and permissions, and what is stored. Narrated, with sound.</sub>
+</p>
+
 Chabi is a self-hosted identity server for your own applications. It handles accounts,
 sign-in, sessions, tokens, roles and tenants. **Your app keeps its own sign-in screens.**
 Chabi serves no pages, sets no cookies and never redirects a browser.
