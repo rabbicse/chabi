@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // send is harness.do with headers that may repeat: each value of hdr is sent
@@ -148,10 +152,39 @@ func TestETagHeaders(t *testing.T) {
 			before = after
 		}
 	}
-	// /users/me is the user: the same tag as the admin read of it.
-	me := etag(t, f.expect(f.do("GET", "/api/v1/users/me", f.access, nil), 200, ""))
-	if admin := etag(t, f.expect(f.do("GET", tp+"/users/"+f.userID, adminKey, nil), 200, "")); me != admin {
-		t.Fatalf("GET /users/me has ETag %s, the user %s", me, admin)
+	// /users/me shows the user's roles and permissions too, and so does its
+	// tag: a role assigned, or a permission added to one of the user's
+	// roles, changes it, though the user record (and its admin tag) stays.
+	me := func() string { return etag(t, f.expect(f.do("GET", "/api/v1/users/me", f.access, nil), 200, "")) }
+	adminTag := func() string { return etag(t, f.expect(f.do("GET", tp+"/users/"+f.userID, adminKey, nil), 200, "")) }
+	t0, admin0 := me(), adminTag()
+	if r := f.do("GET", "/api/v1/users/me", f.access, nil, "If-None-Match", t0); r.Status != http.StatusNotModified {
+		t.Fatalf("GET /users/me with its own tag: %d", r.Status)
+	}
+	f.expect(f.do("PUT", tp+"/users/"+f.userID+"/roles/"+f.roleID, adminKey, nil), 204, "")
+	t1 := me()
+	if t1 == t0 {
+		t.Fatal("assigning a role did not change the /users/me tag")
+	}
+	if adminTag() != admin0 {
+		t.Fatal("assigning a role changed the admin tag of the user")
+	}
+	f.expect(f.do("GET", "/api/v1/users/me", f.access, nil, "If-None-Match", t0), 200, "")
+	f.expect(f.do("PATCH", "/api/v1/users/me", f.access, M{"name": "Ada R"}, "If-Match", t0), 412, "precondition_failed")
+	f.expect(f.do("POST", tp+"/permissions", adminKey, M{"name": "docs:write"}), 201, "")
+	f.expect(f.do("PUT", tp+"/roles/"+f.roleID+"/permissions", adminKey, M{"permissions": []string{"docs:write"}}), 200, "")
+	t2 := me()
+	if t2 == t1 {
+		t.Fatal("a permission added to the user's role did not change the /users/me tag")
+	}
+	f.expect(f.do("GET", "/api/v1/users/me", f.access, nil, "If-None-Match", t1), 200, "")
+	f.expect(f.do("PATCH", "/api/v1/users/me", f.access, M{"name": "Ada R"}, "If-Match", t1), 412, "precondition_failed")
+	upd := f.expect(f.do("PATCH", "/api/v1/users/me", f.access, M{"name": "Ada R"}, "If-Match", t2), 200, "")
+	if etag(t, upd) != me() {
+		t.Fatal("PATCH /users/me does not return the tag a read gives")
+	}
+	if !strings.Contains(upd.Raw, `"docs:write"`) {
+		t.Fatalf("PATCH /users/me does not show the profile it tags: %s", upd.Raw)
 	}
 
 	// An identity provider has a tag on its PUT; the read after an update
@@ -316,7 +349,6 @@ func TestPreconditionOnUnsupportedRoute(t *testing.T) {
 		{"GET", "/api/v1/tenants", adminKey, nil},
 		{"GET", tp + "/identity-providers", adminKey, nil},
 		{"POST", "/api/v1/users/me/password", f.access, M{"current_password": password, "new_password": password + "!"}},
-		{"GET", "/livez", "", nil},
 	}
 	for _, c := range cases {
 		for _, hdr := range []string{"If-Match", "If-None-Match"} {
@@ -336,7 +368,6 @@ func TestPreconditionOnUnsupportedRoute(t *testing.T) {
 	}
 	// Without the headers the same routes work as before.
 	f.expect(f.do("DELETE", tp+"/roles/"+f.roleID, adminKey, nil), 204, "")
-	f.expect(f.do("GET", "/livez", "", nil), 200, "")
 }
 
 func TestIdempotencyKeyOverHTTP(t *testing.T) {
@@ -477,4 +508,29 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// TestConditionalHeadersIgnoredOutsideAPI: the refusal covers /api/v1 only.
+// Discovery, health and mounted handlers ignore the headers, as before.
+func TestConditionalHeadersIgnoredOutsideAPI(t *testing.T) {
+	env := testutil.NewEnv(t, memory.New(), nil)
+	api := httpapi.New(env.Svc, httpapi.Config{AdminKey: adminKey, Version: "test"}, testutil.Logger())
+	api.Mount("POST /graphql", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	h := &harness{t: t, env: env, srv: httptest.NewServer(api)}
+	t.Cleanup(h.srv.Close)
+	for _, hd := range []http.Header{{"If-Match": {"*"}}, {"If-None-Match": {""}}, {"Idempotency-Key": {"k"}}} {
+		if r := h.send("POST", "/graphql", "", M{"query": "{ __typename }"}, hd); r.Status != http.StatusOK {
+			t.Fatalf("POST /graphql with %v: %d %s", hd, r.Status, r.Raw)
+		}
+	}
+	for _, path := range []string{"/.well-known/jwks.json", "/.well-known/openid-configuration", "/livez", "/readyz"} {
+		for _, hd := range []http.Header{
+			{"If-None-Match": {`"AAAAAAAAAAAAAAAAAAAAAA"`}}, {"If-None-Match": {"*"}},
+			{"If-Match": {"*"}}, {"If-Match": {""}}, {"Idempotency-Key": {"k"}},
+		} {
+			if r := h.send("GET", path, "", nil, hd); r.Status != http.StatusOK {
+				t.Fatalf("GET %s with %v: %d %s", path, hd, r.Status, r.Raw)
+			}
+		}
+	}
 }

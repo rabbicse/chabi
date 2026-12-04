@@ -31,9 +31,11 @@ info:
     answers `412 precondition_failed`, and the write is applied only if the resource has
     not changed since that check. Setting an identity provider also takes
     `If-None-Match: *` (create only). An update without `If-Match` that keeps meeting
-    concurrent changes answers `409 conflict`. Every other route answers `400
+    concurrent changes answers `409 conflict`. The tag of `/users/me` covers the user's
+    roles and permissions too. Every other `/api/v1` route answers `400
     precondition_not_supported` to `If-Match` or `If-None-Match`, and an empty or malformed
-    value is `400 validation_failed` (field `if_match` or `if_none_match`).
+    value is `400 validation_failed` (field `if_match` or `if_none_match`). Routes outside
+    `/api/v1` ignore these headers.
 
     **Idempotency keys (new).** The creates of tenants, applications, users, permissions
     and roles take an `Idempotency-Key` header (1-255 visible ASCII characters), kept for
@@ -41,8 +43,8 @@ info:
     same body answers `201` with the resource as it is now and `Idempotent-Replayed: true`
     (a replayed application has no `client_secret`); with another body `422
     idempotency_key_reused`; while the first request is still running `409
-    idempotency_key_in_use`. Other routes answer `400 validation_failed` (field
-    `idempotency_key`) to the header. The status codes follow the IETF Idempotency-Key
+    idempotency_key_in_use`. Other `/api/v1` routes answer `400 validation_failed`
+    (field `idempotency_key`) to the header. The status codes follow the IETF Idempotency-Key
     draft; no conformance to it is claimed.
   license:
     name: GPL-3.0
@@ -1209,7 +1211,9 @@ paths:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Profile. The `ETag` is the user's, as on the update.
+          description: |
+            Profile. Its `ETag` covers the roles and permissions as well as the user, so
+            assigning a role or changing a role's permissions changes it.
           headers:
             ETag: { $ref: "#/components/headers/ETag" }
           content:
@@ -1220,6 +1224,7 @@ paths:
                   data: { $ref: "#/components/schemas/Profile" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
@@ -1241,7 +1246,7 @@ paths:
                 name: { type: string, maxLength: 200 }
       responses:
         "200":
-          description: Updated user
+          description: Your profile after the update, with its new `ETag`.
           headers:
             ETag: { $ref: "#/components/headers/ETag" }
           content:
@@ -1249,7 +1254,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  data: { $ref: "#/components/schemas/User" }
+                  data: { $ref: "#/components/schemas/Profile" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1951,6 +1956,7 @@ paths:
                   data: { $ref: "#/components/schemas/Tenant" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2072,6 +2078,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Application" }
         "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2208,6 +2215,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/TaggedUser" }
         "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2510,6 +2518,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Role" }
         "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }

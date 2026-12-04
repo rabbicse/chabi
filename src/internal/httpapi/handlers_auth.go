@@ -204,23 +204,16 @@ func (a *API) resetPassword(w http.ResponseWriter, r *http.Request) error {
 
 // ---- self-service ----
 
-type profile struct {
-	*domain.User
-	Roles       []string `json:"roles"`
-	Permissions []string `json:"permissions"`
-}
-
 func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 	p, _, err := a.user(r)
 	if err != nil {
 		return err
 	}
-	u, err := a.svc.GetUser(r.Context(), p.TenantID, p.UserID)
+	pr, err := a.svc.GetProfile(r.Context(), p)
 	if err != nil {
 		return err
 	}
-	// The tag is the user's, which is what If-Match on PATCH compares.
-	return readTagged(w, r, profile{User: u, Roles: orEmpty(p.Roles), Permissions: orEmpty(p.Permissions)}, service.ETag(u))
+	return readTagged(w, r, pr, service.ProfileETag(pr))
 }
 
 func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
@@ -237,11 +230,11 @@ func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
 	if req.Name == nil {
 		return domain.Invalid("name", "is required")
 	}
-	u, err := a.svc.UpdateProfile(r.Context(), p, *req.Name, m)
+	pr, err := a.svc.UpdateProfile(r.Context(), p, *req.Name, m)
 	if err != nil {
 		return err
 	}
-	respondTagged(w, r, http.StatusOK, u, service.ETag(u))
+	respondTagged(w, r, http.StatusOK, pr, service.ProfileETag(pr))
 	return nil
 }
 

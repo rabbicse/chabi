@@ -93,7 +93,9 @@ func conditionals(t *testing.T, w *world) []conditional {
 				return w.Svc.SetRolePermissions(ctx, tn.ID, r2.ID, []string{[]string{"docs:read", "docs:write"}[n.Add(1)%2]}, m)
 			}},
 		{"UpdateProfile", "user",
-			func(t *testing.T) any { return got(w.Svc.GetUser(ctx, tn.ID, self.ID)) },
+			func(t *testing.T) any {
+				return got(w.Svc.GetProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}))
+			},
 			func(m service.Meta) (any, error) {
 				return w.Svc.UpdateProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}, next(), m)
 			}},
@@ -350,6 +352,8 @@ func updatedAt(t *testing.T, update func(service.Meta) (any, error)) time.Time {
 	case *domain.Application:
 		return v.UpdatedAt
 	case *domain.User:
+		return v.UpdatedAt
+	case *service.Profile:
 		return v.UpdatedAt
 	case *domain.Role:
 		return v.UpdatedAt
@@ -631,6 +635,9 @@ func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testin
 		case *domain.User:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateUser(ctx, v, time.Time{}))
+		case *service.Profile:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
 		case *domain.Role:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateRole(ctx, v, time.Time{}))
@@ -1090,4 +1097,52 @@ func TestWriteCASRetriesOnlyTheStoreStale(t *testing.T) {
 		t.Fatalf("%d calls with a precondition, want 1", calls)
 	}
 	wantPrecondition(t, err)
+}
+
+// TestProfileETagCoversRoles: the profile tag changes when the user gets a
+// role or one of their roles a permission, and UpdateProfile refuses the
+// tag from before; the user's own tag is untouched by either.
+func TestProfileETagCoversRoles(t *testing.T) {
+	w := newSocialWorld(t)
+	tn := w.tenant
+	u := w.register("ada@example.com")
+	p := &service.Principal{TenantID: tn.ID, UserID: u.ID}
+	profile := func() string {
+		pr, err := w.Svc.GetProfile(ctx, p)
+		must(t, err)
+		return service.ProfileETag(pr)
+	}
+	userTag := func() string {
+		got, err := w.Svc.GetUser(ctx, tn.ID, u.ID)
+		must(t, err)
+		return service.ETag(got)
+	}
+	t0, user0 := profile(), userTag()
+	role, err := w.Svc.CreateRole(ctx, tn.ID, "editor", "", nil, meta)
+	must(t, err)
+	must(t, w.Svc.AssignRole(ctx, tn.ID, u.ID, role.ID, meta))
+	t1 := profile()
+	if t1 == t0 {
+		t.Fatal("a role assigned did not change the profile tag")
+	}
+	_, err = w.Svc.CreatePermission(ctx, tn.ID, "docs:write", "", meta)
+	must(t, err)
+	_, err = w.Svc.SetRolePermissions(ctx, tn.ID, role.ID, []string{"docs:write"}, meta)
+	must(t, err)
+	t2 := profile()
+	if t2 == t1 {
+		t.Fatal("a permission added to the user's role did not change the profile tag")
+	}
+	if userTag() != user0 {
+		t.Fatal("roles changed the user's own tag")
+	}
+	for _, stale := range []string{t0, t1, user0} {
+		_, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(stale))
+		wantPrecondition(t, err)
+	}
+	pr, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(t2))
+	must(t, err)
+	if service.ProfileETag(pr) != profile() || len(pr.Permissions) != 1 || pr.Permissions[0] != "docs:write" {
+		t.Fatalf("UpdateProfile returned %+v, tag %s; a read gives %s", pr, service.ProfileETag(pr), profile())
+	}
 }

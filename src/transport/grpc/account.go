@@ -29,11 +29,11 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if req.Name == nil {
 		return nil, domain.Invalid("name", "is required")
 	}
-	u, err := a.svc.UpdateProfile(ctx, p, req.GetName(), m)
+	pr, err := a.svc.UpdateProfile(ctx, p, req.GetName(), m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.UpdateMeResponse{User: userMsg(u)}, nil
+	return &chabipb.UpdateMeResponse{User: userMsg(pr.User)}, nil
 }
 
 func (a *api) ChangePassword(ctx context.Context, req *chabipb.ChangePasswordRequest) (*chabipb.ChangePasswordResponse, error) {

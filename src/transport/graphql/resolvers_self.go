@@ -26,11 +26,11 @@ func (r *resolver) UpdateMe(ctx context.Context, args struct{ Name string }) (*u
 	if err != nil {
 		return nil, err
 	}
-	u, err := r.svc.UpdateProfile(ctx, p, args.Name, m)
+	pr, err := r.svc.UpdateProfile(ctx, p, args.Name, m)
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newUser(pr.User), nil
 }
 
 func (r *resolver) ChangePassword(ctx context.Context, args struct{ CurrentPassword, NewPassword string }) (*bool, error) {

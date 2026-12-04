@@ -37,13 +37,16 @@ func clientIP(r *http.Request) string {
 	return v
 }
 
-// metaFrom describes the request to the service. The conditional and
-// idempotency headers are passed as sent: ServeHTTP has already refused them
-// on every route that does not take them, and refused them empty.
+// metaFrom describes the request to the service. On /api/v1 routes the
+// conditional and idempotency headers are passed as sent: ServeHTTP has
+// already refused them on every such route that does not take them, and
+// refused them empty. Elsewhere they are ignored and never reach the service.
 func metaFrom(r *http.Request) service.Meta {
 	m := callerMeta(r)
-	m.IfMatch, m.IfNoneMatch = headerList(r, hdrIfMatch), headerList(r, hdrIfNoneMatch)
-	m.IdempotencyKey = r.Header.Get(hdrIdempotencyKey)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		m.IfMatch, m.IfNoneMatch = headerList(r, hdrIfMatch), headerList(r, hdrIfNoneMatch)
+		m.IdempotencyKey = r.Header.Get(hdrIdempotencyKey)
+	}
 	return m
 }
 
@@ -164,9 +167,14 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := checkConditionalHeaders(r, pattern); err != nil {
-		a.respondError(w, r, err)
-		return
+	// Conditional and idempotency headers are refused, not ignored, on the
+	// /api/v1 routes that do not take them. Discovery, health, metrics and
+	// mounted handlers such as /graphql ignore them, as they always have.
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		if err := checkConditionalHeaders(r, pattern); err != nil {
+			a.respondError(w, r, err)
+			return
+		}
 	}
 	a.mux.ServeHTTP(w, r)
 }

@@ -394,14 +394,26 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // UpdateUser edits profile fields. Disabling a user revokes all their sessions
 // and ends the trust of their remembered devices.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
+	return s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return u, nil })
+}
+
+// updateUser is UpdateUser with If-Match compared against view(u), the
+// representation the caller's API returns for the user read.
+func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta, view func(*domain.User) (any, error)) (*domain.User, error) {
 	var u *domain.User
 	disabled := false
 	err := writeCAS(m.IfMatch != "", func() (err error) {
 		if u, err = s.store.GetUser(ctx, tenantID, id); err != nil {
 			return err
 		}
-		if err := checkIfMatch(m.IfMatch, u); err != nil {
-			return err
+		if m.IfMatch != "" {
+			current, err := view(u)
+			if err != nil {
+				return err
+			}
+			if err := checkIfMatch(m.IfMatch, current); err != nil {
+				return err
+			}
 		}
 		read := u.UpdatedAt
 		if in.Name != nil {
@@ -760,9 +772,54 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 	return s.store.DeleteExpired(ctx, s.now().Add(-24*time.Hour))
 }
 
-// UpdateProfile lets a user change their own display name.
-func (s *Service) UpdateProfile(ctx context.Context, p *Principal, name string, m Meta) (*domain.User, error) {
-	return s.UpdateUser(ctx, p.TenantID, p.UserID, UserInput{Name: &name}, m)
+// Profile is the signed-in user as /users/me shows it in every transport:
+// the user with the names of their roles and permissions, read live.
+type Profile struct {
+	*domain.User
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"permissions"`
+}
+
+// ProfileETag is the entity tag of a profile. It covers the roles and
+// permissions as well as the user, so a role assigned or a permission added
+// to a role changes it; UpdateProfile compares If-Match against it.
+func ProfileETag(p *Profile) string { return ETag(p) }
+
+// profileOf is u's profile, with u's roles and permissions read now.
+func (s *Service) profileOf(ctx context.Context, u *domain.User) (*Profile, error) {
+	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	if perms == nil {
+		perms = []string{}
+	}
+	return &Profile{User: u, Roles: roles, Permissions: perms}, nil
+}
+
+// GetProfile is the profile of the principal's user.
+func (s *Service) GetProfile(ctx context.Context, p *Principal) (*Profile, error) {
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return s.profileOf(ctx, u)
+}
+
+// UpdateProfile lets a user change their own display name. m.IfMatch is
+// compared against the ProfileETag of the profile, not the user's tag, and
+// the updated profile is returned.
+func (s *Service) UpdateProfile(ctx context.Context, p *Principal, name string, m Meta) (*Profile, error) {
+	u, err := s.updateUser(ctx, p.TenantID, p.UserID, UserInput{Name: &name}, m, func(u *domain.User) (any, error) {
+		return s.profileOf(ctx, u)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.profileOf(ctx, u)
 }
 
 func deref(s *string) string {
