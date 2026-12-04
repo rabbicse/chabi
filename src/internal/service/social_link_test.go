@@ -1,6 +1,8 @@
 package service_test
 
 import (
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -462,5 +464,45 @@ func TestExternalLinkOff(t *testing.T) {
 	wantErr(t, w.Svc.UnlinkExternalIdentity(ctx, p, "x", "wrong password", meta), domain.ErrNotFound)
 	if stored, _ := w.Store.GetUser(ctx, w.tenant.ID, p.UserID); stored.FailedLogins != 0 {
 		t.Fatal("an unavailable call checked the password")
+	}
+}
+
+// Two unlinks that both listed the same two identities must not remove both
+// of a password-less user's ways in.
+func TestExternalUnlinkRace(t *testing.T) {
+	w := newSocialSignInWorld(t)
+	w.configure(w.tenant.ID, "google", true)
+	w.configure(w.tenant.ID, "github", true)
+	tok, u, err := w.signInWith(w.app, googleAda)
+	must(t, err)
+	p := w.principal(tok)
+	w.link(u.ID, "github", "12345")
+	ids := w.identities(p)
+	if len(ids) != 2 {
+		t.Fatalf("identities %+v", ids)
+	}
+
+	// The first two lists wait for each other; later ones (the re-check) do not.
+	var n atomic.Int32
+	arrived := make(chan struct{})
+	w.rec.afterList = func() {
+		switch n.Add(1) {
+		case 1:
+			<-arrived
+		case 2:
+			close(arrived)
+		}
+	}
+	errs := make(chan error, 2)
+	for _, id := range []string{ids[0].ID, ids[1].ID} {
+		go func() { errs <- w.Svc.UnlinkExternalIdentity(ctx, p, id, "", meta) }()
+	}
+	e1, e2 := <-errs, <-errs
+	w.rec.afterList = nil
+	if len(w.identities(p)) < 1 {
+		t.Fatal("both unlinks went through: the user has no way to sign in")
+	}
+	if !errors.Is(e1, domain.ErrLastSignInMethod) && !errors.Is(e2, domain.ErrLastSignInMethod) {
+		t.Fatalf("want one refusal, got %v and %v", e1, e2)
 	}
 }

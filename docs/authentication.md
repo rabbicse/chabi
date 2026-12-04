@@ -800,8 +800,9 @@ curl -s -X POST $CHABI/api/v1/users/me/external-identities/github/finish \
   `409 external_identity_in_use` at the finish.
 - **Only the user who started a link can finish it,** at the application where it started.
   A finish with a token that has no user, such as the admin key, answers `403 forbidden`.
-- **Linking is not a sign-in.** It opens no session, records no sign-in and does not change
-  the count of wrong passwords.
+- **Linking is not a sign-in.** It opens no session. The password at the start is checked as
+  for a password change: a wrong one counts and a right one clears the count of wrong
+  passwords. The finish records no sign-in and does not change the count.
 - **The list does not show the provider's own identifier,** only `id`, `provider`, the
   provider's `email` when it was linked, `created_at` and `last_used_at` (absent until the
   account signs in). It lists links whose provider has since been turned off or removed.

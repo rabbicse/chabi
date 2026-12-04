@@ -163,8 +163,8 @@ requests that take credentials, like the REST routes under `/api/v1/auth` and
 `RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs of `AccountService`, and
 `StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
-error metadata. `ListMyExternalIdentities` and the other RPCs are not limited. That
-includes `StartExternalLogin` and `FinishExternalLogin`, which are `AuthService` RPCs.
+error metadata. `StartExternalLogin` and `FinishExternalLogin` are `AuthService` RPCs, so
+they are limited too. `ListMyExternalIdentities` and the other RPCs are not limited.
 
 ## Services
 

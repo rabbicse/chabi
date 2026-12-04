@@ -17,7 +17,9 @@ import (
 // one, a recent sign-in) and is finished by the same user at the same
 // application. A provider account links to one user only, and a user has at
 // most one account per provider. Nothing is ever linked by email. A link is
-// not a sign-in: it records no sign-in and changes no count of failures.
+// not a sign-in: the finish records no sign-in and does not change the count of
+// wrong passwords. The password at the start is checked as for a password
+// change: a wrong one counts and a right one clears the count.
 
 // ExternalIdentityView is a provider account linked to the caller. The
 // provider's subject is not shown.
@@ -154,12 +156,15 @@ func (s *Service) UnlinkExternalIdentity(ctx context.Context, p *Principal, id, 
 	if x == nil {
 		return domain.ErrNotFound
 	}
-	// Read, then delete (Ruling 13): two unlinks at once can still leave a
-	// user without a way in, who then resets their password.
 	if u.PasswordHash == "" && len(ids) == 1 {
 		return domain.ErrLastSignInMethod
 	}
 	if err := s.store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, x.ID); err != nil {
+		return err
+	}
+	// Another unlink may have run since the list. Check again after the
+	// delete, and put the link back if nothing is left to sign in with.
+	if err := s.keepLastSignInMethod(ctx, u, x); err != nil {
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID, map[string]string{"provider": x.Provider, "identity_id": x.ID})
@@ -185,4 +190,30 @@ func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, 
 	what := "A " + providerNames[provider] + " account was " + change + " your account"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
 		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
+}
+
+// keepLastSignInMethod restores x, the identity just deleted, if the user has
+// no password and no identity left, and returns ErrLastSignInMethod. Two
+// unlinks that both listed the same identities can each pass the first check;
+// the one that finds nothing left undoes its delete.
+func (s *Service) keepLastSignInMethod(ctx context.Context, u *domain.User, x *domain.ExternalIdentity) error {
+	ctx = context.WithoutCancel(ctx)
+	cur, err := s.store.GetUser(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	if cur.PasswordHash != "" {
+		return nil
+	}
+	left, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return nil
+	}
+	if err := s.store.CreateExternalIdentity(ctx, x); err != nil {
+		return err
+	}
+	return domain.ErrLastSignInMethod
 }

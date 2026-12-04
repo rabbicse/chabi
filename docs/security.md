@@ -297,7 +297,6 @@ Limits:
 - **The last sign-in method check counts every linked account,** including one whose provider
   was turned off or removed later. A user without a password can be left with only a link
   that cannot sign in. [Password reset](authentication.md#password-reset) is the way back.
-  Two unlinks at the same moment can also leave a user without a link.
 - **The provider's email is not the user's email.** The link keeps the email the provider
   sent when it was linked, and a changed email at the provider does not change the user's.
 - **Provider keys are cached.** Google's signing keys are cached for up to an hour and

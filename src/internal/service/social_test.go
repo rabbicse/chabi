@@ -52,6 +52,16 @@ type recordingStore struct {
 	identityErr error
 	// beforeCreateUser, when set, runs before a user is created.
 	beforeCreateUser func(u *domain.User)
+	// afterList, when set, runs after ListExternalIdentities has read.
+	afterList func()
+}
+
+func (r *recordingStore) ListExternalIdentities(ctx context.Context, tenantID, userID string) ([]*domain.ExternalIdentity, error) {
+	ids, err := r.Store.ListExternalIdentities(ctx, tenantID, userID)
+	if r.afterList != nil {
+		r.afterList()
+	}
+	return ids, err
 }
 
 func (r *recordingStore) CreateUser(ctx context.Context, u *domain.User) error {
