@@ -57,8 +57,10 @@ func (a *API) Mount(pattern string, h http.Handler) {
 }
 
 // RequestMeta describes the caller of a request that came through the API's
-// middleware: resolved client address, user agent and request ID.
-func RequestMeta(r *http.Request) service.Meta { return metaFrom(r) }
+// middleware: resolved client address, user agent and request ID. It never
+// carries the REST conditional or idempotency headers: other transports take
+// those as arguments.
+func RequestMeta(r *http.Request) service.Meta { return callerMeta(r) }
 
 // BearerToken extracts the bearer credential of a request, or "".
 func BearerToken(r *http.Request) string { return bearer(r) }

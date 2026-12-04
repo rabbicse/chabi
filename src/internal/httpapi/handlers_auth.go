@@ -219,8 +219,8 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, profile{User: u, Roles: orEmpty(p.Roles), Permissions: orEmpty(p.Permissions)})
-	return nil
+	// The tag is the user's, which is what If-Match on PATCH compares.
+	return readTagged(w, r, profile{User: u, Roles: orEmpty(p.Roles), Permissions: orEmpty(p.Permissions)}, service.ETag(u))
 }
 
 func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
@@ -241,7 +241,7 @@ func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, u)
+	respondTagged(w, r, http.StatusOK, u, service.ETag(u))
 	return nil
 }
 

@@ -211,7 +211,7 @@ func (a *API) setIdentityProvider(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, v)
+	respondTagged(w, r, http.StatusOK, v, service.ETag(v))
 	return nil
 }
 

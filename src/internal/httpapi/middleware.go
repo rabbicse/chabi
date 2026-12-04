@@ -37,7 +37,18 @@ func clientIP(r *http.Request) string {
 	return v
 }
 
+// metaFrom describes the request to the service. The conditional and
+// idempotency headers are passed as sent: ServeHTTP has already refused them
+// on every route that does not take them, and refused them empty.
 func metaFrom(r *http.Request) service.Meta {
+	m := callerMeta(r)
+	m.IfMatch, m.IfNoneMatch = headerList(r, hdrIfMatch), headerList(r, hdrIfNoneMatch)
+	m.IdempotencyKey = r.Header.Get(hdrIdempotencyKey)
+	return m
+}
+
+// callerMeta is the caller's address, user agent and request ID.
+func callerMeta(r *http.Request) service.Meta {
 	return service.Meta{IP: clientIP(r), UserAgent: r.UserAgent(), RequestID: requestID(r)}
 }
 
@@ -153,6 +164,10 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := checkConditionalHeaders(r, pattern); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
 	a.mux.ServeHTTP(w, r)
 }
 
@@ -168,14 +183,14 @@ func (a *API) cors(w http.ResponseWriter, r *http.Request) bool {
 	allowed := a.originAllowed(r.Context(), origin)
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed")
 	}
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
 	}
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, If-Match, If-None-Match, Idempotency-Key")
 		w.Header().Set("Access-Control-Max-Age", "600")
 	}
 	w.WriteHeader(http.StatusNoContent)
