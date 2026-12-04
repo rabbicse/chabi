@@ -398,3 +398,83 @@ func TestReplayOfDeletedResource(t *testing.T) {
 	_, _, err = w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("x")}, keyed("a"))
 	wantErr(t, err, domain.ErrNotFound)
 }
+
+// flakyComplete fails the first CompleteIdempotencyKey with an error that is
+// not ErrStale, then passes through; it counts the calls.
+type flakyComplete struct {
+	store.Store
+	calls atomic.Int32
+}
+
+func (f *flakyComplete) CompleteIdempotencyKey(c context.Context, id, token, resourceID string) error {
+	if f.calls.Add(1) == 1 {
+		return errors.New("connection reset")
+	}
+	return f.Store.CompleteIdempotencyKey(c, id, token, resourceID)
+}
+
+func TestIdempotencyCompleteIsRetried(t *testing.T) {
+	fs := &flakyComplete{Store: memory.New()}
+	env := testutil.NewEnv(t, fs, nil)
+	tn, err := env.Svc.CreateTenant(ctx, service.TenantInput{Slug: ptr("acme"), Name: ptr("acme")}, meta)
+	must(t, err)
+	p1, err := env.Svc.CreatePermission(ctx, tn.ID, "docs:read", "", keyed("k"))
+	must(t, err)
+	if n := fs.calls.Load(); n != 2 {
+		t.Fatalf("%d Complete calls, want 2", n)
+	}
+	m, r := replayed("k")
+	p2, err := env.Svc.CreatePermission(ctx, tn.ID, "docs:read", "", m)
+	must(t, err)
+	if p2.ID != p1.ID || !*r {
+		t.Fatalf("after a retried Complete: id %s (want %s), replayed %v", p2.ID, p1.ID, *r)
+	}
+}
+
+// panicStore panics in the first CreatePermission named docs:read.
+type panicStore struct {
+	store.Store
+	done atomic.Bool
+}
+
+func (p *panicStore) CreatePermission(c context.Context, perm *domain.Permission) error {
+	if perm.Name == "docs:read" && p.done.CompareAndSwap(false, true) {
+		panic("store exploded")
+	}
+	return p.Store.CreatePermission(c, perm)
+}
+
+func TestPanickingCreateReleasesKey(t *testing.T) {
+	ps := &panicStore{Store: memory.New()}
+	env := testutil.NewEnv(t, ps, nil)
+	tn, err := env.Svc.CreateTenant(ctx, service.TenantInput{Slug: ptr("acme"), Name: ptr("acme")}, meta)
+	must(t, err)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the create did not panic")
+			}
+		}()
+		_, _ = env.Svc.CreatePermission(ctx, tn.ID, "docs:read", "", keyed("k"))
+	}()
+	m, r := replayed("k")
+	_, err = env.Svc.CreatePermission(ctx, tn.ID, "docs:read", "", m)
+	must(t, err) // in use if the panic had left the key reserved
+	if *r {
+		t.Fatal("the retry after a panic was replayed")
+	}
+}
+
+func TestIdempotencyKeyNeedsACaller(t *testing.T) {
+	w := newWorld(t, nil)
+	noType, noID := keyed("k"), keyed("k")
+	noType.ActorType = ""
+	noID.ActorID = ""
+	for _, m := range []service.Meta{noType, noID} {
+		_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "docs:read", "", m)
+		wantField(t, err, "idempotency_key")
+	}
+	// Without a key, an unidentified caller is not refused here.
+	_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "docs:read", "", meta)
+	must(t, err)
+}

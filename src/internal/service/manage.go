@@ -194,10 +194,9 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 }
 
 // CreateApplication registers an application. For confidential applications
-// the returned secret is shown exactly once; only its hash is stored.
-// CreateApplication creates an application and returns its client secret,
-// "" for a public one. m.IdempotencyKey makes it idempotent; a replay
-// returns no secret, since only its hash is kept.
+// the returned secret is shown exactly once; only its hash is stored, so a
+// public application, and a replay under m.IdempotencyKey (which makes the
+// create idempotent), return "".
 func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
 	var (
 		a      *domain.Application

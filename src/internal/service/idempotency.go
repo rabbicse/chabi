@@ -18,6 +18,9 @@ const (
 	idempotencyKeyMax   = 255
 	idempotencyLifetime = 24 * time.Hour
 	idempotencyLease    = 60 * time.Second
+	// idempotencyCompleteRetries is how many more times a create that
+	// succeeded tries to mark its key done after an error.
+	idempotencyCompleteRetries = 2
 )
 
 // The operations that take an idempotency key.
@@ -86,6 +89,11 @@ func (s *Service) idempotent(ctx context.Context, m Meta, op, tenantID string, i
 	if !validIdempotencyKey(m.IdempotencyKey) {
 		return domain.Invalid("idempotency_key", "must be 1-255 visible ASCII characters")
 	}
+	// Keys are scoped to the caller; without one, every anonymous request
+	// would share a scope.
+	if m.ActorType == "" || m.ActorID == "" {
+		return domain.Invalid("idempotency_key", "needs an authenticated caller")
+	}
 	now := s.now()
 	rec := &domain.IdempotencyRecord{
 		ID: idempotencyID(m, tenantID, op), Fingerprint: fingerprint(input),
@@ -129,7 +137,14 @@ func (s *Service) idempotent(ctx context.Context, m Meta, op, tenantID string, i
 		return err
 	}
 	succeeded = true
-	if err := s.store.CompleteIdempotencyKey(bg, rec.ID, rec.Token, id); err != nil {
+	// A failure other than a stale token may be passing, so try again (as
+	// the same holder) before leaving the record pending until its lease
+	// ends, after which a retry could create a second resource.
+	err = s.store.CompleteIdempotencyKey(bg, rec.ID, rec.Token, id)
+	for i := 0; i < idempotencyCompleteRetries && err != nil && !errors.Is(err, store.ErrStale); i++ {
+		err = s.store.CompleteIdempotencyKey(bg, rec.ID, rec.Token, id)
+	}
+	if err != nil {
 		// The resource exists; it is the caller's answer either way. A stale
 		// token means the lease ran out and another request took the key
 		// over.
