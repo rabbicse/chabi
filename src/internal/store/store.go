@@ -106,6 +106,9 @@ type Store interface {
 	LockUser(ctx context.Context, tenantID, userID string, until time.Time) error
 	// ClearLoginFailures resets the counter and lock; a non-nil lastLogin is recorded.
 	ClearLoginFailures(ctx context.Context, tenantID, userID string, lastLogin *time.Time) error
+	// RecordLogin sets the last sign-in time and leaves the counter and the
+	// lock as they are. It returns domain.ErrNotFound if there is no such user.
+	RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error
 
 	CreatePermission(ctx context.Context, p *domain.Permission) error
 	ListPermissions(ctx context.Context, tenantID string, p Page) ([]*domain.Permission, int, error)

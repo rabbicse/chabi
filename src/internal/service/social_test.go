@@ -50,6 +50,15 @@ type recordingStore struct {
 	logins []domain.ExternalLogin
 	// identityErr, when set, is what CreateExternalIdentity returns.
 	identityErr error
+	// beforeCreateUser, when set, runs before a user is created.
+	beforeCreateUser func(u *domain.User)
+}
+
+func (r *recordingStore) CreateUser(ctx context.Context, u *domain.User) error {
+	if r.beforeCreateUser != nil {
+		r.beforeCreateUser(u)
+	}
+	return r.Store.CreateUser(ctx, u)
 }
 
 func (r *recordingStore) CreateExternalIdentity(ctx context.Context, x *domain.ExternalIdentity) error {
@@ -534,6 +543,125 @@ func TestExternalSignUpLinkFails(t *testing.T) {
 	must(t, err)
 }
 
+// A sign-up that loses the race for its email to another sign-up is refused
+// like any address that has an account.
+func TestExternalSignUpEmailTakenMeanwhile(t *testing.T) {
+	w := newSocialSignInWorld(t)
+	w.configure(w.tenant.ID, "google", true)
+	var other *domain.User
+	w.rec.beforeCreateUser = func(u *domain.User) {
+		w.rec.beforeCreateUser = nil
+		other = &domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, PasswordHash: "x",
+			Status: domain.StatusActive, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt}
+		must(t, w.rec.Store.CreateUser(ctx, other))
+	}
+	_, _, err := w.signInWith(w.app, googleAda)
+	wantErr(t, err, domain.ErrExternalAccountNotLinked)
+	if other == nil || w.userCount() != 1 || w.failures(w.tenant.ID, "email_in_use") != 1 || w.sessionsOf(other.ID) != 0 {
+		t.Fatal("want only the other user, no session and an email_in_use audit")
+	}
+	if _, err := w.Store.GetExternalIdentity(ctx, w.tenant.ID, "google", googleAda.Sub); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("the provider account was linked")
+	}
+}
+
+// A redirect URI removed from the application between start and finish is
+// not used: the code is not redeemed.
+func TestExternalRedirectRemovedBeforeFinish(t *testing.T) {
+	w := newSocialSignInWorld(t)
+	w.configure(w.tenant.ID, "google", true)
+	req, _ := authRequest(w.app)
+	direct := w.start(w.app, "google")
+	authorized, err := w.Svc.StartExternalAuthorize(ctx, req, "google", socialCallback, appOrigin, meta)
+	must(t, err)
+	a, err := w.Svc.UpdateApplication(ctx, w.tenant.ID, w.app.ID, service.ApplicationInput{RedirectURIs: &[]string{oauthCallback}}, meta)
+	must(t, err)
+	*w.app = *a
+
+	code, state := w.consent(direct, googleAda)
+	_, _, err = w.Svc.FinishExternalLogin(ctx, w.app, "google", state, code, meta)
+	wantErr(t, err, domain.ErrInvalidRedirectURI)
+	code, state = w.consent(authorized, googleAda)
+	_, err = w.Svc.AuthorizeUser(ctx, req, externalInput(state, code), appOrigin, meta)
+	wantErr(t, err, domain.ErrInvalidRedirectURI)
+	if len(w.fake.TokenRequests()) != 0 || w.userCount() != 0 || w.failures(w.tenant.ID, "redirect_uri_removed") != 2 {
+		t.Fatal("want no code redeemed, no user and two redirect_uri_removed audits")
+	}
+}
+
+// A social sign-in proves the provider account, not the password, so it must
+// not reset the count of wrong passwords: whoever holds the provider account
+// could otherwise guess passwords forever, one short of the lock each time.
+func TestExternalSignInKeepsPasswordCount(t *testing.T) {
+	wrong := func(w *world, email string) {
+		w.t.Helper()
+		_, _, err := w.Svc.Login(ctx, w.app, email, "wrong password guess", meta)
+		wantErr(w.t, err, domain.ErrInvalidCredentials)
+	}
+	count := func(w *world, userID string) int {
+		w.t.Helper()
+		u, err := w.Store.GetUser(ctx, w.tenant.ID, userID)
+		must(w.t, err)
+		return u.FailedLogins
+	}
+
+	t.Run("without_mfa", func(t *testing.T) {
+		w := newSocialSignInWorld(t) // locks at 3
+		w.configure(w.tenant.ID, "google", false)
+		ada := w.register("ada@example.com")
+		w.link(ada.ID, "google", googleAda.Sub)
+		wrong(w.world, ada.Email)
+		wrong(w.world, ada.Email)
+		w.Clock.Advance(time.Minute)
+		_, _, err := w.signInWith(w.app, googleAda)
+		must(t, err)
+		stored, _ := w.Store.GetUser(ctx, w.tenant.ID, ada.ID)
+		if stored.FailedLogins != 2 || stored.LastLoginAt == nil || !stored.LastLoginAt.Equal(w.Clock.Now()) {
+			t.Fatalf("want the count kept and the sign-in recorded: %+v", stored)
+		}
+		wrong(w.world, ada.Email)
+		_, _, err = w.Svc.Login(ctx, w.app, ada.Email, password, meta)
+		wantErr(t, err, domain.ErrAccountLocked)
+	})
+
+	t.Run("with_mfa", func(t *testing.T) {
+		fake := socialtest.New(t)
+		ww := newWebAuthnWorldWith(t, memory.New(), func(o *service.Options) {
+			withWebAuthn(o)
+			o.SocialKey, o.Social = socialKey, fake.Client(5*time.Second)
+		})
+		fake.Now = ww.Clock.Now
+		w := &socialWorld{world: ww.world, fake: fake}
+		w.allowRedirects(w.app)
+		w.configure(w.tenant.ID, "google", false)
+		w.link(ww.user.ID, "google", googleAda.Sub)
+		ww.addKey("YubiKey", "key-1") // locks at 5
+		for range 4 {
+			wrong(w.world, ww.user.Email)
+		}
+
+		// The first step and a code.
+		ww.Clock.Advance(time.Minute)
+		_, _, err := w.signInWith(w.app, googleAda)
+		token := challengeFrom(t, true, err)
+		_, _, err = w.Svc.LoginMFA(ctx, w.app, token, ww.code(), meta)
+		must(t, err)
+		// The first step and a security key.
+		ww.Clock.Advance(time.Minute)
+		_, _, err = w.signInWith(w.app, googleAda)
+		token = challengeFrom(t, true, err)
+		st := ww.startLogin(w.app, token)
+		_, _, err = ww.finishLogin(token, st, assertion(st, "key-1", 1))
+		must(t, err)
+		if n := count(w.world, ww.user.ID); n != 4 {
+			t.Fatalf("failed_logins=%d after social sign-ins, want 4", n)
+		}
+		wrong(w.world, ww.user.Email)
+		_, _, err = w.Svc.Login(ctx, w.app, ww.user.Email, password, meta)
+		wantErr(t, err, domain.ErrAccountLocked)
+	})
+}
+
 func TestExternalSignInRequiresMFA(t *testing.T) {
 	fake := socialtest.New(t)
 	ww := newWebAuthnWorldWith(t, memory.New(), func(o *service.Options) {
@@ -904,7 +1032,7 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	st := memory.New()
 	clock := testutil.NewClock()
 	svc, err := service.New(st, testutil.KeyRing(t), &mailer.Recorder{}, service.Options{Issuer: "https://id.test",
-		PBKDF2Iterations: 1000, SocialKey: socialKey, Social: fake.Client(5 * time.Second), Clock: clock.Now,
+		PBKDF2Iterations: 1000, SocialKey: socialKey, Social: fake.Client(5 * time.Second), Clock: clock.Now, MFAKey: mfaKey,
 		SynchronousMail: true}, slog.New(slog.NewTextHandler(&lockedWriter{w: &logs, mu: &logMu}, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	must(t, err)
 	fake.Now = clock.Now
@@ -915,17 +1043,22 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	w.configure(w.tenant.ID, "github", true)
 
 	var secrets []string
-	run := func(provider string, user any) error {
-		s := w.start(w.app, provider)
-		code, state := w.consent(s, user)
+	// consent approves at the provider and collects what the browser holds.
+	consent := func(s *service.ExternalStart, user any) (code, state string) {
+		code, state = w.consent(s, user)
 		q, _ := url.Parse(s.AuthorizationURL)
 		secrets = append(secrets, code, state, q.Query().Get("code_challenge"))
 		if n := q.Query().Get("nonce"); n != "" {
 			secrets = append(secrets, n)
 		}
+		return code, state
+	}
+	finishAt := func(provider, startedAt string, user any) error {
+		code, state := consent(w.start(w.app, startedAt), user)
 		_, _, err := w.Svc.FinishExternalLogin(ctx, w.app, provider, state, code, meta)
 		return err
 	}
+	run := func(provider string, user any) error { return finishAt(provider, provider, user) }
 	must(t, run("google", googleAda))
 	must(t, run("github", githubGrace))
 	w.Clock.Advance(time.Minute)
@@ -937,6 +1070,37 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	bob := googleAda
 	bob.Sub, bob.Email = "g-bob", "bob@example.com"
 	wantErr(t, run("google", bob), domain.ErrExternalAccountNotLinked)
+	// A state finished at the wrong provider.
+	wantErr(t, finishAt("github", "google", googleAda), domain.ErrInvalidExternalState)
+
+	// The code flow.
+	req, verifier := authRequest(w.app)
+	started, err := svc.StartExternalAuthorize(ctx, req, "google", socialCallback, appOrigin, meta)
+	must(t, err)
+	code, state := consent(started, googleAda)
+	res, err := svc.AuthorizeUser(ctx, req, externalInput(state, code), appOrigin, meta)
+	must(t, err)
+	secrets = append(secrets, res.Code)
+	_, _, err = svc.ExchangeCode(ctx, w.app, res.Code, oauthCallback, verifier, meta)
+	must(t, err)
+
+	// A user with MFA: mfa_required, then a code.
+	mfaUser := w.register("mfa@example.com")
+	p := w.principal(w.login("mfa@example.com"))
+	setup, err := svc.BeginTOTP(ctx, p, password, meta)
+	must(t, err)
+	secret := setupSecret(t, setup)
+	_, err = svc.ConfirmTOTP(ctx, p, security.TOTPCode(secret, security.TOTPStep(clock.Now())), meta)
+	must(t, err)
+	w.link(mfaUser.ID, "google", "g-mfa")
+	clock.Advance(time.Minute)
+	mfaGoogle := googleAda
+	mfaGoogle.Sub, mfaGoogle.Email = "g-mfa", "mfa@example.com"
+	err = run("google", mfaGoogle)
+	token := challengeFrom(t, true, err)
+	secrets = append(secrets, token)
+	_, _, err = svc.LoginMFA(ctx, w.app, token, security.TOTPCode(secret, security.TOTPStep(clock.Now())), meta)
+	must(t, err)
 
 	for _, form := range fake.TokenRequests() {
 		secrets = append(secrets, form.Get("code_verifier"))

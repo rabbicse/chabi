@@ -65,6 +65,17 @@ type mfaChallenge struct {
 	MFAID    string `json:"m"`
 	Password string `json:"p"`
 	Expires  int64  `json:"e"`
+	// External marks a first step at a social provider rather than the
+	// password, so the second step does not reset the count of wrong
+	// passwords either. Tokens without it are a password's.
+	External bool `json:"x,omitempty"`
+}
+
+func (ch *mfaChallenge) firstFactor() firstFactor {
+	if ch.External {
+		return externalFactor
+	}
+	return passwordFactor
 }
 
 func mfaOwner(m *domain.MFA) string { return m.TenantID + "/" + m.UserID + "/" + m.ID }
@@ -89,12 +100,13 @@ func (s *Service) activeMFA(ctx context.Context, tenantID, userID string) (*doma
 // just checked the password. Its details say "webauthn": "true" when the user
 // can use a key with this application: a verifier is wired, the application
 // has a relying party and the user has a live key for its RP ID.
-func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA) error {
+func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *domain.User, rec *domain.MFA, f firstFactor) error {
 	if s.vault == nil {
 		return errors.New("mfa: a user with MFA cannot sign in because CHABI_MFA_KEY is not set")
 	}
 	raw, err := json.Marshal(mfaChallenge{TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID,
-		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli()})
+		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli(),
+		External: f == externalFactor})
 	if err != nil {
 		return err
 	}
@@ -112,46 +124,46 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 	return &e
 }
 
-// openMFAToken checks an mfa_token and returns its user and their MFA record.
-// It uses nothing up and counts nothing.
-func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, error) {
+// openMFAToken checks an mfa_token and returns its user, their MFA record and
+// what the first step proved. It uses nothing up and counts nothing.
+func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, firstFactor, error) {
 	if s.vault == nil {
-		return nil, nil, domain.ErrMFAUnavailable
+		return nil, nil, 0, domain.ErrMFAUnavailable
 	}
 	raw, err := s.vault.Open(sealChallenge, app.ID, token)
 	if err != nil {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	var ch mfaChallenge
 	if err := json.Unmarshal(raw, &ch); err != nil {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	if ch.TenantID != app.TenantID || s.now().UnixMilli() >= ch.Expires {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
 	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if rec == nil || rec.ID != ch.MFAID {
-		return nil, nil, domain.ErrInvalidMFAToken
+		return nil, nil, 0, domain.ErrInvalidMFAToken
 	}
-	return u, rec, nil
+	return u, rec, ch.firstFactor(), nil
 }
 
 // completeMFA checks both the mfa_token and the code, and uses up the code.
 func (s *Service) completeMFA(ctx context.Context, app *domain.Application, token, code string, m Meta) (*domain.User, Meta, error) {
-	u, rec, err := s.openMFAToken(ctx, app, token)
+	u, rec, first, err := s.openMFAToken(ctx, app, token)
 	if err != nil {
 		return nil, m, err
 	}
@@ -159,17 +171,16 @@ func (s *Service) completeMFA(ctx context.Context, app *domain.Application, toke
 	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, m)
+	return s.secondStepDone(ctx, u, m, first)
 }
 
 // secondStepDone finishes a sign-in whose second step has just succeeded: it
-// clears the count of wrong passwords and records the sign-in time.
-func (s *Service) secondStepDone(ctx context.Context, u *domain.User, m Meta) (*domain.User, Meta, error) {
-	now := s.now()
-	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, &now); err != nil {
+// records the sign-in time and, if the first step was the password, clears
+// the count of wrong passwords.
+func (s *Service) secondStepDone(ctx context.Context, u *domain.User, m Meta, first firstFactor) (*domain.User, Meta, error) {
+	if err := s.recordSignIn(ctx, u, first, s.now()); err != nil {
 		return nil, m, err
 	}
-	u.LastLoginAt, u.LockedUntil = &now, nil
 	return u, m, nil
 }
 
@@ -725,13 +736,18 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer}, nil
 }
 
+// defaultResponseType sets response_type to code when the request has none.
+func defaultResponseType(req *AuthorizeRequest) {
+	if req.ResponseType == "" {
+		req.ResponseType = "code"
+	}
+}
+
 // checkAuthorizeRequest checks an authorization request before anyone signs
 // in: the application and redirect URI, the browser's origin and the request
 // itself. It sets the default response_type in req.
 func (s *Service) checkAuthorizeRequest(ctx context.Context, req *AuthorizeRequest, origin string) (*domain.Application, error) {
-	if req.ResponseType == "" {
-		req.ResponseType = "code"
-	}
+	defaultResponseType(req)
 	app, err := s.AuthorizeClient(ctx, *req)
 	if errors.Is(err, domain.ErrInvalidClient) {
 		// Not a failed authentication (nothing secret was presented): the

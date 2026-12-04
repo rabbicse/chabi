@@ -410,6 +410,10 @@ func (s *Store) ClearLoginFailures(ctx context.Context, tenantID, userID string,
 	return update(ctx, s.users, owned(tenantID, userID), set(fields...))
 }
 
+func (s *Store) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	return update(ctx, s.users, owned(tenantID, userID), set(eq("last_login_at", at)))
+}
+
 // ---- multi-factor authentication ----
 
 func (s *Store) CreateMFA(ctx context.Context, m *domain.MFA) error {

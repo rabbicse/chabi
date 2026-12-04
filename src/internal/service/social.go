@@ -82,11 +82,11 @@ func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Applicati
 	if !s.SocialEnabled() {
 		return nil, nil, domain.ErrNotFound
 	}
-	id, l, m, err := s.finishExternal(ctx, app, provider, state, code, "", nil, m)
+	id, p, m, err := s.finishExternal(ctx, app, provider, state, code, "", nil, m)
 	if err != nil {
 		return nil, nil, err
 	}
-	u, m, err := s.externalSignIn(ctx, app, l.Provider, id, m)
+	u, m, err := s.externalSignIn(ctx, app, p, id, m)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,16 +100,15 @@ func (s *Service) AuthorizeWithExternal(ctx context.Context, req AuthorizeReques
 	if !s.SocialEnabled() {
 		return nil, domain.ErrNotFound
 	}
-	// authorize sets the same default in its own copy.
-	if req.ResponseType == "" {
-		req.ResponseType = "code"
-	}
+	// authorize sets the same default in its own copy; the sealed request
+	// was stored with it.
+	defaultResponseType(&req)
 	return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
-		id, l, m, err := s.finishExternal(ctx, app, "", state, code, "", &req, m)
+		id, p, m, err := s.finishExternal(ctx, app, "", state, code, "", &req, m)
 		if err != nil {
 			return nil, m, err
 		}
-		return s.externalSignIn(ctx, app, l.Provider, id, m)
+		return s.externalSignIn(ctx, app, p, id, m)
 	})
 }
 
@@ -153,12 +152,12 @@ func (s *Service) startExternal(ctx context.Context, app *domain.Application, pr
 
 // finishExternal uses up the state, checks that it is finished where it was
 // started, and redeems code at the provider. It returns the provider's
-// identity, with the email normalized, and the login. provider is the one
-// the direct flow was finished at; the code flow (req not nil, with its
-// default response_type set) uses the state's. Every refusal after the state
-// is used up is audited.
+// identity, with the email normalized, and the provider's configuration (the
+// state's provider). provider is the one the direct flow was finished at;
+// the code flow (req not nil, with its default response_type set) uses the
+// state's. Every refusal after the state is used up is audited.
 func (s *Service) finishExternal(ctx context.Context, app *domain.Application, provider, state, code, linkUserID string,
-	req *AuthorizeRequest, m Meta) (*social.Identity, *domain.ExternalLogin, Meta, error) {
+	req *AuthorizeRequest, m Meta) (*social.Identity, *domain.IdentityProvider, Meta, error) {
 	if !s.SocialEnabled() {
 		return nil, nil, m, domain.ErrNotFound
 	}
@@ -170,7 +169,7 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	if err != nil {
 		return nil, nil, m, err
 	}
-	refuse := func(reason string, err error) (*social.Identity, *domain.ExternalLogin, Meta, error) {
+	refuse := func(reason string, err error) (*social.Identity, *domain.IdentityProvider, Meta, error) {
 		s.externalFailed(ctx, app, m, "", reason)
 		return nil, nil, m, err
 	}
@@ -181,7 +180,12 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	if !bound {
 		return refuse("state_mismatch", domain.ErrInvalidExternalState)
 	}
-	_, settings, err := s.providerSettings(ctx, app.TenantID, l.Provider)
+	// The code is redeemed at the redirect URI the start used, which must
+	// still be the application's.
+	if !containsString(app.RedirectURIs, l.RedirectURI) {
+		return refuse("redirect_uri_removed", domain.ErrInvalidRedirectURI)
+	}
+	p, settings, err := s.providerSettings(ctx, app.TenantID, l.Provider)
 	if errors.Is(err, domain.ErrProviderNotConfigured) {
 		return refuse("provider_not_configured", err)
 	}
@@ -214,7 +218,7 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 		return refuse("invalid_email", domain.ErrExternalSignInFailed)
 	}
 	id.Email = email
-	return id, l, m, nil
+	return id, p, m, nil
 }
 
 var errUnsealExternal = errors.New("social: the sign-in state cannot be decrypted; check that every instance has the same CHABI_SOCIAL_KEY")
@@ -247,10 +251,11 @@ func (s *Service) externalBound(l *domain.ExternalLogin, app *domain.Application
 }
 
 // externalSignIn finds the user the provider's identity signs in, or signs a
-// new one up, and applies the rules that follow the first factor. For a user
-// with MFA, it returns ErrMFARequired instead of the user.
-func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, provider string, id *social.Identity, m Meta) (*domain.User, Meta, error) {
-	x, err := s.store.GetExternalIdentity(ctx, app.TenantID, provider, id.Subject)
+// new one up, and applies the rules that follow the first factor. p is the
+// provider's configuration as finishExternal read it. For a user with MFA,
+// it returns ErrMFARequired instead of the user.
+func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, p *domain.IdentityProvider, id *social.Identity, m Meta) (*domain.User, Meta, error) {
+	x, err := s.store.GetExternalIdentity(ctx, app.TenantID, p.Provider, id.Subject)
 	if err == nil {
 		return s.linkedSignIn(ctx, app, x, id, m)
 	}
@@ -260,23 +265,19 @@ func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, p
 
 	// Not linked. An address that has an account is never signed in, nor
 	// linked, by a provider account: its owner must sign in and link it.
-	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, id.Email)
+	_, err = s.store.GetUserByEmail(ctx, app.TenantID, id.Email)
 	if err == nil {
-		s.externalFailed(ctx, app, m, existing.ID, "email_in_use")
+		s.externalFailed(ctx, app, m, "", "email_in_use")
 		return nil, m, domain.ErrExternalAccountNotLinked
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
 		return nil, m, err
 	}
-	p, err := s.store.GetIdentityProvider(ctx, app.TenantID, provider)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return nil, m, err
-	}
-	if err != nil || !p.Enabled || !p.AllowSignUp {
+	if !p.AllowSignUp {
 		s.externalFailed(ctx, app, m, "", "sign_up_off")
 		return nil, m, domain.ErrExternalAccountNotLinked
 	}
-	return s.externalSignUp(ctx, app, provider, id, m)
+	return s.externalSignUp(ctx, app, p.Provider, id, m)
 }
 
 // linkedSignIn signs in the user the identity x is linked to.
@@ -292,6 +293,8 @@ func (s *Service) linkedSignIn(ctx context.Context, app *domain.Application, x *
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	if err := s.checkLock(ctx, u, app.ClientID, m); err != nil {
+		// checkLock's user.login.failed is the record of the lock, as for
+		// every sign-in; user.external.failed is this sign-in's outcome.
 		s.externalRefused(ctx, app, m, u.ID, err)
 		return nil, m, err
 	}
@@ -300,7 +303,7 @@ func (s *Service) linkedSignIn(ctx context.Context, app *domain.Application, x *
 	if err := s.store.UseExternalIdentity(ctx, app.TenantID, x.ID, id.Email, s.now()); err != nil {
 		return nil, m, err
 	}
-	u, m, err = s.afterFirstFactor(ctx, app, u, m)
+	u, m, err = s.afterFirstFactor(ctx, app, u, m, externalFactor)
 	if err != nil {
 		s.externalRefused(ctx, app, m, x.UserID, err)
 	}
@@ -339,7 +342,7 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, app.TenantID, "user.external.signed_up", m, u.ID, map[string]string{"provider": provider, "client_id": app.ClientID})
-	return s.afterFirstFactor(ctx, app, u, m)
+	return s.afterFirstFactor(ctx, app, u, m, externalFactor)
 }
 
 // externalRefused audits a refusal of the rules that follow the first factor

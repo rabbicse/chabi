@@ -466,6 +466,17 @@ func (s *Store) ClearLoginFailures(_ context.Context, tenantID, userID string, l
 	return nil
 }
 
+func (s *Store) RecordLogin(_ context.Context, tenantID, userID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, err := s.userLocked(tenantID, userID)
+	if err != nil {
+		return err
+	}
+	u.LastLoginAt = timePtr(&at)
+	return nil
+}
+
 // ---- permissions & roles ----
 
 func (s *Store) CreatePermission(_ context.Context, p *domain.Permission) error {

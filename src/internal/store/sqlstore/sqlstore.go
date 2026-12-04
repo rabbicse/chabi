@@ -454,6 +454,10 @@ func (s *Store) ClearLoginFailures(ctx context.Context, tenantID, userID string,
 		ms(*lastLogin), tenantID, userID)
 }
 
+func (s *Store) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	return s.execOne(ctx, "UPDATE users SET last_login_at = ? WHERE tenant_id = ? AND id = ?", ms(at), tenantID, userID)
+}
+
 // ---- permissions & roles ----
 
 const permCols = "id, tenant_id, name, description, created_at"

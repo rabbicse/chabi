@@ -307,6 +307,20 @@ func testLoginCounters(t *testing.T, f fixture) {
 	_, err := f.st.IncrementFailedLogins(ctx, tn.ID, "missing")
 	wantErr(t, err, domain.ErrNotFound)
 
+	// RecordLogin records a sign-in and leaves the count and the lock alone.
+	if _, err := f.st.IncrementFailedLogins(ctx, tn.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	must(t, f.st.LockUser(ctx, tn.ID, u.ID, ts(3*time.Hour)))
+	must(t, f.st.RecordLogin(ctx, tn.ID, u.ID, ts(4*time.Hour)))
+	got, _ = f.st.GetUser(ctx, tn.ID, u.ID)
+	if got.FailedLogins != 1 || got.LockedUntil == nil || !got.LockedUntil.Equal(ts(3*time.Hour)) ||
+		got.LastLoginAt == nil || !got.LastLoginAt.Equal(ts(4*time.Hour)) {
+		t.Fatalf("RecordLogin: %+v", got)
+	}
+	wantErr(t, f.st.RecordLogin(ctx, tn.ID, "missing", ts(0)), domain.ErrNotFound)
+	must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
+
 	// Concurrent failures must all be counted.
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {

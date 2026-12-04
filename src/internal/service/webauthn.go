@@ -352,7 +352,7 @@ func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Applicatio
 	if s.webauthn == nil {
 		return nil, domain.ErrNotFound
 	}
-	u, rec, err := s.openMFAToken(ctx, app, mfaToken)
+	u, rec, _, err := s.openMFAToken(ctx, app, mfaToken)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +397,8 @@ func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Applicatio
 //  6. apply the sign count rule;
 //  7. clear the count of guesses;
 //  8. record the use, if the sign count has not moved since step 4;
-//  9. clear the count of wrong passwords (secondStepDone).
+//  9. clear the count of wrong passwords, if the first step was the
+//     password (secondStepDone).
 //
 // The guess is counted before it is checked, so answers sent at the same
 // moment cannot all be checked before any is counted. Every failure from step
@@ -407,7 +408,7 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	if s.webauthn == nil {
 		return nil, m, domain.ErrNotFound
 	}
-	u, rec, err := s.openMFAToken(ctx, app, mfaToken)
+	u, rec, first, err := s.openMFAToken(ctx, app, mfaToken)
 	if err != nil {
 		return nil, m, err
 	}
@@ -470,7 +471,7 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	case err != nil:
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, m)
+	return s.secondStepDone(ctx, u, m, first)
 }
 
 // findLoginKey returns the key a response names, if it is one of the user's

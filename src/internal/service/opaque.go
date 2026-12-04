@@ -244,7 +244,7 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 		return nil, m, err
 	}
-	return s.afterFirstFactor(ctx, app, u, m)
+	return s.afterFirstFactor(ctx, app, u, m, passwordFactor)
 }
 
 // recentSignIn requires that the caller's session was signed in to, with a
