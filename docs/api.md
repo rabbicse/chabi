@@ -151,7 +151,7 @@ authorization endpoint serves HTML or redirects.
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
 | `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), or an update kept colliding with other writes (see below) |
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
-| `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, or `If-None-Match: *` was sent to set an identity provider that exists |
+| `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
@@ -187,8 +187,12 @@ changes.
 **Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
 `GET /api/v1/users/me`, on the `201` of the creates of tenants, applications, users and
 roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
-`PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no tag, and
-neither does the creation of a permission.
+`PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
+`ETag` header, and the creation of a permission has no tag. An identity provider has no
+single `GET`, so each item of `GET /api/v1/tenants/{tenant_id}/identity-providers`
+carries its tag in an `etag` field, the same tag its `PUT` answers: an administrator can
+list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
+list's items carry tags.
 
 **`If-Match` on updates.** These seven operations accept it:
 
@@ -201,7 +205,9 @@ The update happens only if the resource's current tag is in the list you send (s
 comparison, so a weak tag, `W/"…"`, never matches). `*` matches any existing resource.
 A stale tag answers `412 precondition_failed`; the check and the write are one atomic
 step, so two clients holding the same tag cannot both succeed. An empty or malformed
-value answers `400 validation_failed`.
+value answers `400 validation_failed`. `If-Match` on an identity provider that is not configured
+answers `412 precondition_failed`, not `404`: the `PUT` would create it, and no current
+tag can match.
 
 **`If-None-Match` on reads.** The same single-resource `GET`s answer `304` with the
 `ETag` and no body when the tag in `If-None-Match` matches (weak comparison; `*`

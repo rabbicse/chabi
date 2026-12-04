@@ -29,12 +29,25 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if err != nil {
 		return nil, err
 	}
-	name, typ := req.GetName(), req.GetType()
-	redirectURIs, origins, track := req.GetRedirectUris(), req.GetAllowedOrigins(), req.GetTrackDevices()
-	in := service.ApplicationInput{
-		Name: &name, Type: &typ, RedirectURIs: &redirectURIs, AllowedOrigins: &origins,
-		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds,
-		TrackDevices: &track,
+	// The plain proto3 fields carry "", an empty list or false when the
+	// request leaves them out. They go to the service as absent (nil), as REST
+	// and GraphQL pass a field left out, so the same request has the same
+	// idempotency fingerprint in every transport; the service gives an absent
+	// field the same default.
+	name := req.GetName()
+	in := service.ApplicationInput{Name: &name,
+		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds}
+	if typ := req.GetType(); typ != "" {
+		in.Type = &typ
+	}
+	if uris := req.GetRedirectUris(); len(uris) > 0 {
+		in.RedirectURIs = &uris
+	}
+	if origins := req.GetAllowedOrigins(); len(origins) > 0 {
+		in.AllowedOrigins = &origins
+	}
+	if req.GetTrackDevices() {
+		in.TrackDevices = new(true)
 	}
 	// Empty means not set, so that setting only one of the two is refused.
 	if rp := req.GetWebauthnRpId(); rp != "" {

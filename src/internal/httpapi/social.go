@@ -224,8 +224,21 @@ func (a *API) listIdentityProviders(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, vs)
+	// The list is the only read of a provider, so each item carries the tag
+	// its PUT answers, for a later PUT with If-Match.
+	out := make([]taggedIdentityProvider, len(vs))
+	for i, v := range vs {
+		out[i] = taggedIdentityProvider{v, service.ETag(v)}
+	}
+	respond(w, r, http.StatusOK, out)
 	return nil
+}
+
+// taggedIdentityProvider is an item of the identity provider list: the view
+// and its entity tag, which is the tag of the view alone.
+type taggedIdentityProvider struct {
+	service.IdentityProviderView
+	ETag string `json:"etag"`
 }
 
 func (a *API) deleteIdentityProvider(w http.ResponseWriter, r *http.Request) error {

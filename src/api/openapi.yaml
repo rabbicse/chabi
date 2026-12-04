@@ -586,6 +586,7 @@ paths:
       responses:
         "204": { description: Email verified }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/password/forgot:
     post:
@@ -624,6 +625,7 @@ paths:
       responses:
         "204": { description: Password changed }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/opaque/login/start:
     post:
@@ -867,6 +869,7 @@ paths:
         "204": { description: Password reset }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/external/{provider}/start:
     parameters:
@@ -1287,6 +1290,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/opaque/start:
@@ -1348,6 +1352,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/mfa:
     get:
@@ -2142,6 +2147,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
 
   /api/v1/tenants/{tenant_id}/users:
     parameters:
@@ -2663,7 +2669,10 @@ paths:
       description: |
         **New, not independently reviewed; `403 social_login_unavailable` while
         `CHABI_SOCIAL_KEY` is unset.** The client secret is never returned:
-        `client_secret_set` says whether one is stored.
+        `client_secret_set` says whether one is stored. This list is the only read of a
+        provider, so, unlike other lists, each item carries its entity tag in `etag`: the
+        tag that provider's `PUT` answers in `ETag`, for a later `PUT` with `If-Match`.
+        The list itself has no `ETag` header.
       security: [{ adminKey: [] }, { userToken: [] }]
       responses:
         "200":
@@ -2673,7 +2682,17 @@ paths:
               schema:
                 type: object
                 properties:
-                  data: { type: array, items: { $ref: "#/components/schemas/IdentityProvider" } }
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/IdentityProvider"
+                        - type: object
+                          required: [etag]
+                          properties:
+                            etag:
+                              type: string
+                              description: The provider's strong entity tag, quotes included, as `PUT` returns it in `ETag`.
                   meta: { $ref: "#/components/schemas/Meta" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2834,8 +2853,10 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     UpdateConflict:
       description: |
-        `conflict`: without `If-Match`, the resource kept changing during the update; try
-        again. Updates that can break a uniqueness rule also answer `name_taken`.
+        `conflict`: the record kept changing during the write (on routes that take
+        `If-Match`, only when it is not sent), or, for a password write, another request
+        changed the password in between; try again. Updates that can break a uniqueness
+        rule also answer `name_taken`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

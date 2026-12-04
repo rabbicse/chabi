@@ -318,11 +318,20 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
-- **Updates without a precondition can now answer `409 conflict`.** An update to a tenant,
-  application, user or role, or a write to a user's password or verification state, is applied to the
-  version it read. If other writes keep landing in between, it is tried up to 3 times in
-  total and then answers `409 conflict` (GraphQL `extensions.code`, gRPC reason `conflict`).
-  Clients should retry a `409 conflict`.
+- **Writes without a precondition can now answer `409 conflict`.** Every write that reads
+  a tenant, application, user, role or identity provider and then changes it is applied
+  only to the version it read: the updates of tenants, applications, users, roles and the
+  signed-in user's profile, setting a role's permissions (also when a role is created with
+  permissions), setting an identity provider, rotating an application's secret, changing
+  and resetting a password (OPAQUE sign-up, switch and reset included), and confirming an
+  email address. If other writes keep landing in between, it is tried up to 3 times in
+  total and then answers `409 conflict` (GraphQL `extensions.code`, gRPC reason
+  `conflict`). A password write also answers `409 conflict` if another request changed the
+  password in between, rather than overwrite it. Clients should retry a `409 conflict`.
+- **Identity provider list items carry their tag.** Each item of
+  `GET /api/v1/tenants/{tenant_id}/identity-providers` has an `etag` field, the tag its
+  `PUT` answers, so an administrator can list the providers and then `PUT` one with
+  `If-Match` (additive; GraphQL and gRPC list items already had it).
 - **`PATCH /api/v1/users/me` also returns `roles` and `permissions`**, like `GET` (additive).
 - **Setting a role's permissions changes the role's `updated_at`** (and so its tag).
 - **Breaking: access tokens are signed with RS512 by default.** They were always RS256.

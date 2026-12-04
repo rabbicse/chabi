@@ -19,9 +19,19 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	email, pw, name, verified := req.GetEmail(), req.GetPassword(), req.GetName(), req.GetEmailVerified()
-	u, err := a.svc.AdminCreateUser(ctx, req.GetTenantId(),
-		service.UserInput{Email: &email, Password: &pw, Name: &name, EmailVerified: &verified}, m)
+	// name and email_verified are plain proto3 fields: "" and false are what
+	// a request that leaves them out carries. They go to the service as
+	// absent (nil), as REST and GraphQL pass a field left out, so the same
+	// request has the same idempotency fingerprint in every transport.
+	email, pw := req.GetEmail(), req.GetPassword()
+	in := service.UserInput{Email: &email, Password: &pw}
+	if name := req.GetName(); name != "" {
+		in.Name = &name
+	}
+	if req.GetEmailVerified() {
+		in.EmailVerified = new(true)
+	}
+	u, err := a.svc.AdminCreateUser(ctx, req.GetTenantId(), in, m)
 	if err != nil {
 		return nil, err
 	}

@@ -279,6 +279,41 @@ func TestIfMatchOverHTTP(t *testing.T) {
 	}
 }
 
+// TestIdentityProviderListCarriesTags: the list is REST's only read of an
+// identity provider, so each item carries the tag its PUT answers, and that
+// tag works as If-Match.
+func TestIdentityProviderListCarriesTags(t *testing.T) {
+	f := newConditionalFixture(t)
+	list := func() map[string]string {
+		t.Helper()
+		r := f.expect(f.do("GET", "/api/v1/tenants/"+f.tenantID+"/identity-providers", adminKey, nil), 200, "")
+		var items []map[string]any
+		if err := json.Unmarshal(r.Body.Data, &items); err != nil {
+			t.Fatal(err)
+		}
+		tags := map[string]string{}
+		for _, it := range items {
+			tag, _ := it["etag"].(string)
+			if !tagRe.MatchString(tag) {
+				t.Fatalf("list item without a strong etag: %s", r.Raw)
+			}
+			tags[it["provider"].(string)] = tag
+		}
+		return tags
+	}
+	google, github := etag(t, f.configure("google", true)), etag(t, f.configure("github", false))
+	if got := list(); got["google"] != google || got["github"] != github {
+		t.Fatalf("list tags %v, PUT tags google %s github %s", got, google, github)
+	}
+	upd := f.expect(f.send("PUT", f.idpPath("google"), adminKey, M{"enabled": false},
+		http.Header{"If-Match": {list()["google"]}}), 200, "")
+	if got := list(); got["google"] != etag(t, upd) || got["github"] != github {
+		t.Fatalf("after an update the list has %v, the PUT answered %s", got, etag(t, upd))
+	}
+	f.expect(f.send("PUT", f.idpPath("google"), adminKey, M{"enabled": true},
+		http.Header{"If-Match": {google}}), 412, "precondition_failed")
+}
+
 // TestIfMatchWeakTagRefused: a weak tag never satisfies If-Match, even when
 // its opaque part is the current tag.
 func TestIfMatchWeakTagRefused(t *testing.T) {
