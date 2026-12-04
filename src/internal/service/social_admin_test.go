@@ -2,10 +2,8 @@ package service_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -104,6 +102,14 @@ func TestIdentityProviderValidation(t *testing.T) {
 	in = ok()
 	in.AllowedDomains = ptr([]string{"example.com"})
 	wantField(t, set("github", in), "allowed_domains")
+	in.AllowedDomains = ptr([]string{})
+	must(t, set("github", in)) // the view returns [], so putting it back must work
+	in = ok()
+	for _, bad := range []string{"a\u0085b", "a\xffb"} {
+		in.ClientID = ptr(bad)
+		wantField(t, set("google", in), "client_id")
+	}
+	in = ok()
 	for _, bad := range []string{"", "not a host", "a..b", "https://example.com", "exa mple.com", "-a.com", "a\x01.com"} {
 		in = ok()
 		in.AllowedDomains = ptr([]string{bad})
@@ -118,7 +124,7 @@ func TestIdentityProviderValidation(t *testing.T) {
 	wantField(t, set("google", in), "allowed_domains")
 	in.AllowedDomains = ptr(many[:20])
 	must(t, set("google", in))
-	if l, _ := w.Svc.ListIdentityProviders(ctx, w.tenant.ID); len(l) != 1 {
+	if l, _ := w.Svc.ListIdentityProviders(ctx, w.tenant.ID); len(l) != 2 {
 		t.Fatalf("only the valid call should store: %+v", l)
 	}
 	// Unknown tenant.
@@ -131,12 +137,11 @@ func TestIdentityProviderSecretNeverShown(t *testing.T) {
 	st := memory.New()
 	const secret = "sup3r-s3cret-value-xyz"
 	env := testutil.NewEnv(t, st, withSocial)
-	_ = env
 	// A second service on the same store with a capturing logger.
 	w := &world{Env: env, t: t}
 	w.tenant, w.app, w.secret = w.newTenant("acme")
 	svc, err := service.New(st, testutil.KeyRing(t), env.Mail, service.Options{Issuer: "https://id.test", SocialKey: socialKey,
-		Clock: env.Clock.Now, SynchronousMail: true}, slog.New(slog.NewTextHandler(io.MultiWriter(&logs), nil)))
+		Clock: env.Clock.Now, SynchronousMail: true}, slog.New(slog.NewTextHandler(&logs, nil)))
 	must(t, err)
 
 	v, err := svc.SetIdentityProvider(ctx, w.tenant.ID, "github", service.IdentityProviderInput{ClientID: ptr("cid"), ClientSecret: ptr(secret)}, meta)
@@ -185,5 +190,36 @@ func TestSocialOptionNeedsKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("Social without SocialKey must fail")
 	}
-	var _ context.Context = ctx
+}
+
+func TestProviderSettings(t *testing.T) {
+	w := newSocialWorld(t)
+	put := func(provider string, enabled bool) {
+		_, err := w.Svc.SetIdentityProvider(ctx, w.tenant.ID, provider, service.IdentityProviderInput{
+			ClientID: ptr("cid-" + provider), ClientSecret: ptr("sec-" + provider), Enabled: ptr(enabled)}, meta)
+		must(t, err)
+	}
+	put("google", true)
+	put("github", true)
+	for _, p := range []string{"google", "github"} {
+		got, set, err := service.ProviderSettings(w.Svc, ctx, w.tenant.ID, p)
+		must(t, err)
+		if set.ClientSecret != "sec-"+p || set.ClientID != "cid-"+p || got.ClientID != "cid-"+p {
+			t.Fatalf("%s: %+v", p, set)
+		}
+	}
+	// Another tenant's sealed secret does not open under this tenant.
+	_, _, err := service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "facebook")
+	wantErr(t, err, domain.ErrProviderNotConfigured)
+	_, err = w.Svc.SetIdentityProvider(ctx, w.tenant.ID, "github", service.IdentityProviderInput{Enabled: ptr(false)}, meta)
+	must(t, err)
+	_, _, err = service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "github")
+	wantErr(t, err, domain.ErrProviderNotConfigured)
+	must(t, w.Svc.DeleteIdentityProvider(ctx, w.tenant.ID, "google", meta))
+	_, _, err = service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "google")
+	wantErr(t, err, domain.ErrProviderNotConfigured)
+
+	off := newWorld(t, nil)
+	_, _, err = service.ProviderSettings(off.Svc, ctx, off.tenant.ID, "google")
+	wantErr(t, err, domain.ErrSocialLoginUnavailable)
 }

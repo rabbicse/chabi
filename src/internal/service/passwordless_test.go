@@ -92,6 +92,11 @@ func TestPasswordlessUser(t *testing.T) {
 	_, err = w.Svc.BeginTOTP(ctx, pr, "", meta)
 	wantErr(t, err, domain.ErrRecentSignInRequired)
 
+	// A recent sign-in is enough to set a first password (Ruling 17).
+	w.Clock.Advance(-service.RecentSignIn - time.Second)
+	must(t, w.Svc.ChangePassword(ctx, pr, "", "first password 123", meta))
+	w.Clock.Advance(service.RecentSignIn + time.Second)
+
 	// Reset sets a password, and password sign-in then works.
 	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
 	must(t, w.Svc.ResetPassword(ctx, w.lastToken("chp_"), password, meta))

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
@@ -182,8 +184,8 @@ func validateProviderText(field, v string, max int) error {
 		return domain.Invalid(field, "must be at most "+itoa(max)+" bytes")
 	}
 	for _, r := range v {
-		if r < 0x20 || r == 0x7f {
-			return domain.Invalid(field, "must not contain control characters")
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return domain.Invalid(field, "must not contain control characters or invalid UTF-8")
 		}
 	}
 	return nil
@@ -191,7 +193,10 @@ func validateProviderText(field, v string, max int) error {
 
 func validateAllowedDomains(provider string, in []string) ([]string, error) {
 	if provider != domain.ProviderGoogle {
-		return nil, domain.Invalid("allowed_domains", "only google supports allowed domains")
+		if len(in) > 0 {
+			return nil, domain.Invalid("allowed_domains", "only google supports allowed domains")
+		}
+		return []string{}, nil
 	}
 	if len(in) > maxAllowedDomains {
 		return nil, domain.Invalid("allowed_domains", "at most "+itoa(maxAllowedDomains)+" domains")
