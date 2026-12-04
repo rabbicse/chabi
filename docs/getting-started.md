@@ -1,18 +1,85 @@
 # Getting started
 
-This guide gets a complete application running on Chabi in about ten minutes, then
-shows how to build your own. It assumes you know how to run a Go program and a Node.js
-app; it does not assume you know OAuth.
+This guide has two parts. **The quick start** (section 1) takes about five minutes:
+start Chabi with Docker and run one small program in your language. **The full way**
+(sections 2 to 7) gets a complete web application running on Chabi in about ten more
+minutes, then shows how to build your own and what to check before you go live. It does
+not assume you know OAuth.
 
-- [1. What you are building](#1-what-you-are-building)
-- [2. Pick the shape of your app](#2-pick-the-shape-of-your-app)
-- [3. Run the full-stack example](#3-run-the-full-stack-example)
-- [4. Follow one request through the system](#4-follow-one-request-through-the-system)
-- [5. Build your own app](#5-build-your-own-app)
-- [6. Before you go live](#6-before-you-go-live)
+**Quick start**
+
+- [1. Quick start: five minutes](#1-quick-start-five-minutes)
+
+**The full way**
+
+- [2. What you are building](#2-what-you-are-building)
+- [3. Pick the shape of your app](#3-pick-the-shape-of-your-app)
+- [4. Run the full-stack example](#4-run-the-full-stack-example)
+- [5. Follow one request through the system](#5-follow-one-request-through-the-system)
+- [6. Build your own app](#6-build-your-own-app)
+- [7. Before you go live](#7-before-you-go-live)
 - [Troubleshooting](#troubleshooting)
 
-## 1. What you are building
+## 1. Quick start: five minutes
+
+**You need:** Docker, and one of Node.js, Go, Java, .NET 10, Python or Ruby.
+
+**Start Chabi.** The admin key is the password for Chabi's management API; make a random
+one. On macOS or Linux:
+
+```sh
+export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
+until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done; echo "Chabi is ready"
+```
+
+On Windows, in PowerShell 7:
+
+```powershell
+$env:CHABI_ADMIN_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
+do { Start-Sleep 1 } until ($(try { Invoke-RestMethod http://localhost:8080/readyz } catch {})); "Chabi is ready"
+```
+
+If Docker cannot pull the image, build it from the source with
+`docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"`
+and run the `docker run` line again.
+
+**Run the program for your language**, in the same terminal. Each is one file in
+[`examples/quickstart`](../examples/quickstart) with no packages to install. Download it
+from `https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/<file>`
+(for example with `curl -fsSO`; `curl.exe` on Windows), or use a clone:
+
+| Language | File | Run |
+|---|---|---|
+| Node.js 18+ | [`quickstart.mjs`](../examples/quickstart/quickstart.mjs) | `node quickstart.mjs` |
+| Go 1.21+ | [`main.go`](../examples/quickstart/main.go) | `go run main.go` |
+| Java 11+ | [`QuickStart.java`](../examples/quickstart/QuickStart.java) | `java QuickStart.java` |
+| C# (.NET 10 SDK) | [`quickstart.cs`](../examples/quickstart/quickstart.cs) | `dotnet run quickstart.cs` |
+| Python 3.9+ | [`quickstart.py`](../examples/quickstart/quickstart.py) | `python3 quickstart.py` |
+| Ruby | [`quickstart.rb`](../examples/quickstart/quickstart.rb) | `ruby quickstart.rb` |
+
+Each one creates a tenant and an application with the admin key, signs a user up, signs
+in, and asks Chabi who the access token belongs to:
+
+```
+1. Created tenant "quickstart-9b960f" and application app_aa36338d19a242c4befa39114e654a58
+2. Signed up ada-9b960f@example.com
+3. Signed in and got an access token (eyJhbGci..., 1142 characters)
+4. The token belongs to ada-9b960f@example.com (status: active)
+5. Chabi works! Next:
+   ...
+```
+
+Read the file next: every request is explained in plain words. When you are done, remove
+Chabi and its data with `docker rm -f -v chabi`.
+
+That is the quick start. **The rest of this guide is the full way:** a real web app with
+sign-in pages, sessions, roles and an API that checks tokens, then your own app, then
+going live. It runs Chabi from source instead of Docker, so stop the container first
+(`docker rm -f -v chabi`) to free port 8080.
+
+## 2. What you are building
 
 Chabi is an identity server with no user interface. Your app keeps its own sign-up
 and sign-in screens, and Chabi does the security-critical work behind them:
@@ -34,7 +101,7 @@ Three words you will see everywhere:
 - **Access token**: proof of who the user is and what they may do, valid for minutes.
   Your API checks it on every request.
 
-## 2. Pick the shape of your app
+## 3. Pick the shape of your app
 
 | Your app | Use | Why | Example |
 |---|---|---|---|
@@ -46,7 +113,7 @@ Three words you will see everywhere:
 
 If in doubt, build a BFF. The rest of this guide does.
 
-## 3. Run the full-stack example
+## 4. Run the full-stack example
 
 The example is a notes app: a Next.js front end that is also the BFF, a Go API that
 enforces permissions, and Chabi.
@@ -108,7 +175,7 @@ cd examples/fullstack/web && npm run build && SESSION_REFRESH_LEEWAY_SECONDS=58 
 python3 examples/fullstack/verify.py http://localhost:3000
 ```
 
-## 4. Follow one request through the system
+## 5. Follow one request through the system
 
 What happens when you press **Add** on the dashboard:
 
@@ -149,7 +216,7 @@ Sign-in is the same shape: the form posts the email and password to the Next.js
 server, which calls `POST /api/v1/auth/login` with the client secret and puts the
 returned tokens in the cookie.
 
-## 5. Build your own app
+## 6. Build your own app
 
 Steps for any stack, with the example as the reference implementation.
 
@@ -202,7 +269,7 @@ Steps for any stack, with the example as the reference implementation.
     [security.md](security.md#building-a-secure-browser-app) for the full list of
     browser defences and why each matters.
 
-## 6. Before you go live
+## 7. Before you go live
 
 For Chabi (details in [deployment.md](deployment.md)):
 
@@ -218,8 +285,8 @@ For Chabi (details in [deployment.md](deployment.md)):
 
 For your app:
 
-- [ ] Cookie flags as in step 5, and `APP_ORIGIN`/your site origin set to the `https://`
-      URL.
+- [ ] Cookie flags as in item 5 of [Build your own app](#6-build-your-own-app), and
+      `APP_ORIGIN`/your site origin set to the `https://` URL.
 - [ ] Session secret from a secret store; different in every environment.
 - [ ] Access-token lifetime of a few minutes; the refresh token does the rest.
 - [ ] CSP, `X-Frame-Options`/`frame-ancestors`, `nosniff` and HSTS on every response.

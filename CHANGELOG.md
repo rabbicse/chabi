@@ -10,6 +10,12 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **A five-minute quick start.** [`examples/quickstart`](examples/quickstart) has one small
+  program each in Node.js, Go, Java, C# (.NET 10), Python and Ruby, with no packages to
+  install, that creates a tenant and an application, signs a user up and in and calls
+  `GET /api/v1/users/me`. The README quick start and `docs/getting-started.md` now start
+  with Docker and these programs; the curl script and the full-stack guide follow as the
+  full way. CI runs every program against a real Chabi.
 - **Sign in with Google or GitHub. New, not independently reviewed, off by default.** Users
   can sign up, sign in and link their accounts with Google or GitHub, over REST, GraphQL and
   gRPC. Chabi is a client of the providers' authorization code flow with PKCE and, for

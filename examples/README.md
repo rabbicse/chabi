@@ -8,6 +8,11 @@ different languages, so you can read the one closest to your stack. There are al
 None of them needs Go. Chabi is reached over HTTP; the only thing an application has
 to do in its own language is call a few REST endpoints and verify a signed JWT.
 
+**New to Chabi? Start with [`quickstart`](quickstart).** One small file per language
+(Node.js, Go, Java, C#, Python and Ruby) with no packages to install: it signs a user up
+and in and calls Chabi with the token, in about a minute. The
+[README quick start](../README.md#quick-start) shows how to start Chabi for it.
+
 **Building a web app?** Start with [`fullstack`](fullstack): a Next.js front end and
 backend for frontend, a Go API, and Chabi, with tokens kept out of the browser
 entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end checks
@@ -16,6 +21,7 @@ entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end
 
 | Example | Stack | Port |
 |---|---|---|
+| [`quickstart`](quickstart) | One dependency-free file each in Node.js, Go, Java, C#, Python and Ruby: sign up, sign in, call the API | – |
 | [`fullstack`](fullstack) | Next.js (React) BFF + Go API, httpOnly sessions, roles | 3000 (web), 9020 (API) |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |

@@ -282,28 +282,123 @@ See also the [repository layout and Go modules](docs/architecture.md).
 
 ## Quick start
 
-You need Docker, `curl`, `jq` and `openssl`. Paste this into a terminal. It starts
-Chabi, creates a tenant and an application, signs a user up and in, and then uses
-that one token over REST and GraphQL:
+Two steps, about five minutes: start Chabi with Docker, then run one small program in
+your language that signs a user up and in. You need Docker and one of Node.js, Go, Java,
+.NET, Python or Ruby. There are no packages to install.
+
+### 1. Start Chabi
+
+The **admin key** is the password for Chabi's management API. Make a random one, start
+Chabi with it, and wait until Chabi is ready.
+
+macOS or Linux:
 
 ```sh
-# 1. Start Chabi
 export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
 docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done
+until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done; echo "Chabi is ready"
+```
+
+Windows (PowerShell 7):
+
+```powershell
+$env:CHABI_ADMIN_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
+do { Start-Sleep 1 } until ($(try { Invoke-RestMethod http://localhost:8080/readyz } catch {})); "Chabi is ready"
+```
+
+If Docker cannot pull the image, build it from the source instead (a minute or two),
+then run the `docker run` line again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
+### 2. Run the example in your language
+
+Each example is one file in [`examples/quickstart`](examples/quickstart). In the same
+terminal (it needs `CHABI_ADMIN_KEY`), download it and run it. On Windows, type
+`curl.exe` instead of `curl`.
+
+**Node.js** (18 or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
+node quickstart.mjs
+```
+
+**Go** (1.21 or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
+go run main.go
+```
+
+**Java** (11 or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
+java QuickStart.java
+```
+
+**C#** (.NET 10 SDK)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.cs
+dotnet run quickstart.cs
+```
+
+**Python** (3.9 or newer; on Windows, `python` or `py` instead of `python3`)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.py
+python3 quickstart.py
+```
+
+**Ruby**
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.rb
+ruby quickstart.rb
+```
+
+Every one prints the same five lines:
+
+```
+1. Created tenant "quickstart-9b960f" and application app_aa36338d19a242c4befa39114e654a58
+2. Signed up ada-9b960f@example.com
+3. Signed in and got an access token (eyJhbGci..., 1142 characters)
+4. The token belongs to ada-9b960f@example.com (status: active)
+5. Chabi works! Next:
+   ...
+```
+
+That is the whole idea of Chabi: your app sends the sign-up and sign-in requests, gets an
+access token back, and uses it. Open the file to see each request, explained step by
+step. If you see `Error: ...` instead, the [quick start README](examples/quickstart#output)
+says what to do.
+
+When you are done, remove Chabi and its data with `docker rm -f -v chabi`.
+
+### The full way: the same thing with curl, over REST, GraphQL and gRPC
+
+This shows the raw requests, and that one token works over every API. It needs `curl`
+and `jq`, and Chabi from step 1 still running:
+
+```sh
 K=http://localhost:8080; JSON="Content-Type: application/json"; ADMIN="Authorization: Bearer $CHABI_ADMIN_KEY"
 
-# 2. A tenant and an application
+# 1. A tenant and an application
 TENANT=$(curl -s $K/api/v1/tenants -H "$ADMIN" -H "$JSON" -d '{"slug":"acme","name":"Acme"}' | jq -r .data.id)
 APP=$(curl -s $K/api/v1/tenants/$TENANT/applications -H "$ADMIN" -H "$JSON" -d '{"name":"web","type":"confidential"}')
 CLIENT="$(jq -r .data.client_id <<<"$APP"):$(jq -r .data.client_secret <<<"$APP")"
 
-# 3. Sign a user up and in: the requests your own forms would send
+# 2. Sign a user up and in: the requests your own forms would send
 CREDS='{"email":"ada@example.com","password":"correct horse battery"}'
 curl -s $K/api/v1/auth/register -u "$CLIENT" -H "$JSON" -d "$CREDS" >/dev/null
 TOKEN=$(curl -s $K/api/v1/auth/login -u "$CLIENT" -H "$JSON" -d "$CREDS" | jq -r .data.access_token)
 
-# 4. One token, every API
+# 3. One token, every API
 curl -s $K/api/v1/users/me -H "Authorization: Bearer $TOKEN" | jq -c '.data | {email, status}'
 curl -s $K/graphql -H "Authorization: Bearer $TOKEN" -H "$JSON" -d '{"query":"{ me { user { email status } } }"}'
 ```
@@ -324,8 +419,9 @@ grpcurl -plaintext -H "authorization: Bearer $TOKEN" localhost:9090 chabi.v1.Acc
 { "user": { "id": "dfb4f587-…", "tenantId": "000598dc-…", "email": "ada@example.com", "status": "active", … } }
 ```
 
-Clean up with `docker rm -f chabi`. The [API walkthrough](docs/walkthrough.md)
-explains every call, and adds roles, permissions, refresh and sign-out.
+The tenant's slug must be unique, so to run this a second time, change `acme`. The
+[API walkthrough](docs/walkthrough.md) explains every call, and adds roles, permissions,
+refresh and sign-out.
 
 **Next:**
 
@@ -382,7 +478,11 @@ proxy that does. See [GraphQL and gRPC examples](docs/walkthrough.md#one-core-th
 
 ## Examples
 
-**Start with the [full-stack Next.js and Go app](examples/fullstack).** Its backend keeps
+**For a first look**, the [quick start programs](examples/quickstart) sign a user up and
+in from one dependency-free file in Node.js, Go, Java, C#, Python or Ruby (see the
+[quick start](#quick-start)).
+
+**Then build on the [full-stack Next.js and Go app](examples/fullstack).** Its backend keeps
 tokens in an encrypted, `HttpOnly` cookie, so JavaScript in the browser never sees them.
 It includes sign-up, sign-in, automatic refresh, sessions and role-based pages. CI runs
 its end-to-end checks.
