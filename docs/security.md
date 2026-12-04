@@ -123,9 +123,11 @@ so a memory-hard KDF can be added later without a forced password reset.
 ## Multi-factor authentication
 
 Users can add a [second step](authentication.md#multi-factor-authentication) to sign-in:
-an authenticator app code (TOTP) or a recovery code. The main protections are:
+an authenticator app code (TOTP), a recovery code or a
+[security key](#security-keys-webauthn). The main protections are:
 
-- **It cannot be skipped.** Direct sign-in and the authorization code flow use the same
+- **It cannot be skipped,** except on a [remembered device](#known-devices) when the tenant
+  allows it (below). Direct sign-in and the authorization code flow use the same
   checks. Legacy sign-in has no second step, so it refuses users who have MFA. If the
   database fails, the key is missing, or a secret cannot be decrypted, sign-in fails. It
   never falls back to only the password.
