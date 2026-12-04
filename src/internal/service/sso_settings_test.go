@@ -35,8 +35,64 @@ type ssoStore struct {
 	// hooks run once, at the named step (see at), as another request running
 	// at that moment would.
 	hooks map[string]func()
-	// lookupGate, if set, runs before every GetSSOSessionByHash.
+	// lookupGate, if set, runs after every GetSSOSessionByHash has read, so
+	// that it can hold requests that have all read the same record.
 	lookupGate func()
+	// fail names reads that fail once each, as a timeout would (see failOnce).
+	fail map[string]bool
+	// touchAnything makes TouchSSOSession succeed without storing anything,
+	// as a store that does not check that the shared sign-in has ended would.
+	touchAnything bool
+}
+
+// failOnce makes the next call of each named read (GetTenant,
+// GetApplication, GetUser, GetMFA or CheckSSOSession) fail with a timeout.
+func (s *ssoStore) failOnce(names ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail == nil {
+		s.fail = map[string]bool{}
+	}
+	for _, n := range names {
+		s.fail[n] = true
+	}
+}
+
+// failing reports whether the call name must fail now, and forgets it.
+func (s *ssoStore) failing(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.fail[name]
+	delete(s.fail, name)
+	return f
+}
+
+func (s *ssoStore) GetTenant(ctx context.Context, id string) (*domain.Tenant, error) {
+	if s.failing("GetTenant") {
+		return nil, context.DeadlineExceeded
+	}
+	return s.Store.GetTenant(ctx, id)
+}
+
+func (s *ssoStore) GetApplication(ctx context.Context, tenantID, id string) (*domain.Application, error) {
+	if s.failing("GetApplication") {
+		return nil, context.DeadlineExceeded
+	}
+	return s.Store.GetApplication(ctx, tenantID, id)
+}
+
+func (s *ssoStore) GetUser(ctx context.Context, tenantID, id string) (*domain.User, error) {
+	if s.failing("GetUser") {
+		return nil, context.DeadlineExceeded
+	}
+	return s.Store.GetUser(ctx, tenantID, id)
+}
+
+func (s *ssoStore) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
+	if s.failing("GetMFA") {
+		return nil, context.DeadlineExceeded
+	}
+	return s.Store.GetMFA(ctx, tenantID, userID)
 }
 
 // Steps at which a hook can run.
@@ -119,10 +175,11 @@ func (s *ssoStore) GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash 
 	s.mu.Lock()
 	gate := s.lookupGate
 	s.mu.Unlock()
+	x, err := s.Store.GetSSOSessionByHash(ctx, tenantID, tokenHash)
 	if gate != nil {
 		gate()
 	}
-	return s.Store.GetSSOSessionByHash(ctx, tenantID, tokenHash)
+	return x, err
 }
 
 func (s *ssoStore) CreateSSOSession(ctx context.Context, x *domain.SSOSession) error {
@@ -150,6 +207,12 @@ func (s *ssoStore) RenewSSOSession(ctx context.Context, x *domain.SSOSession, ol
 }
 
 func (s *ssoStore) TouchSSOSession(ctx context.Context, tenantID, id, tokenHash string, lastUsed time.Time) error {
+	s.mu.Lock()
+	anything := s.touchAnything
+	s.mu.Unlock()
+	if anything {
+		return nil
+	}
 	if err := s.Store.TouchSSOSession(ctx, tenantID, id, tokenHash, lastUsed); err != nil {
 		return err
 	}
@@ -229,6 +292,9 @@ func (s *ssoStore) CheckSSOSession(ctx context.Context, tenantID, userID, id str
 	s.mu.Lock()
 	s.ssoCheck++
 	s.mu.Unlock()
+	if s.failing("CheckSSOSession") {
+		return context.DeadlineExceeded
+	}
 	return s.Store.CheckSSOSession(ctx, tenantID, userID, id)
 }
 

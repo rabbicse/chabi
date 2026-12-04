@@ -204,6 +204,12 @@ func TestSSOOnlyTheCurrentSignInApp(t *testing.T) {
 			must(w.t, w.Svc.DeleteApplication(ctx, w.tenant.ID, w.signIn.ID, meta))
 			return w.signIn
 		}, "invalid_client"},
+		"another app's client_id": {func(w *ssoWorld) *domain.Application {
+			// The right ID and secret hash, but not the sign-in app's client ID.
+			odd := *w.signIn
+			odd.ClientID = w.app.ClientID
+			return &odd
+		}, "invalid_client"},
 		"public app": {func(w *ssoWorld) *domain.Application {
 			// Stored as the sign-in app behind the service's back.
 			must(w.t, w.Store.SetTenantSSOApplication(ctx, w.tenant.ID, w.target.ID, w.Clock.Now()))
@@ -271,6 +277,12 @@ func TestSSOChecksTheRequestFirst(t *testing.T) {
 		}, "sso_not_allowed"},
 		"another redirect not https": {func(w *ssoWorld, r *service.AuthorizeRequest) {
 			w.storeRedirects(ssoRedirect, "com.example.app:/cb")
+		}, "sso_not_allowed"},
+		"another redirect without a host": {func(w *ssoWorld, r *service.AuthorizeRequest) {
+			w.storeRedirects(ssoRedirect, "https:///cb")
+		}, "sso_not_allowed"},
+		"another redirect with a fragment": {func(w *ssoWorld, r *service.AuthorizeRequest) {
+			w.storeRedirects(ssoRedirect, ssoRedirect+"#x")
 		}, "sso_not_allowed"},
 		"no PKCE":           {func(w *ssoWorld, r *service.AuthorizeRequest) { r.CodeChallenge = "" }, "invalid_request"},
 		"plain PKCE":        {func(w *ssoWorld, r *service.AuthorizeRequest) { r.CodeChallengeMethod = "plain" }, "invalid_request"},

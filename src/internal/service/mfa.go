@@ -69,11 +69,17 @@ type mfaChallenge struct {
 	// password, so the second step does not reset the count of wrong
 	// passwords either. Tokens without it are a password's.
 	External bool `json:"x,omitempty"`
+	// OPAQUE marks a first step with OPAQUE, which single sign-on does not
+	// accept.
+	OPAQUE bool `json:"o,omitempty"`
 }
 
 func (ch *mfaChallenge) firstFactor() firstFactor {
-	if ch.External {
+	switch {
+	case ch.External:
 		return externalFactor
+	case ch.OPAQUE:
+		return opaqueFactor
 	}
 	return passwordFactor
 }
@@ -106,7 +112,7 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 	}
 	raw, err := json.Marshal(mfaChallenge{TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID,
 		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli(),
-		External: f == externalFactor})
+		External: f == externalFactor, OPAQUE: f == opaqueFactor})
 	if err != nil {
 		return err
 	}
@@ -163,9 +169,20 @@ func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, tok
 
 // completeMFA checks both the mfa_token and the code, and uses up the code.
 func (s *Service) completeMFA(ctx context.Context, app *domain.Application, token, code string, m Meta) (*domain.User, Meta, error) {
+	return s.completeMFAStep(ctx, app, token, code, m, false)
+}
+
+// completeMFAStep is completeMFA. With passwordOnly, as single sign-on asks,
+// it refuses an mfa_token whose first step was not the password checked
+// directly (a social or OPAQUE sign-in) with errSSOFirstStep, before the code
+// is checked or used.
+func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, token, code string, m Meta, passwordOnly bool) (*domain.User, Meta, error) {
 	u, rec, first, err := s.openMFAToken(ctx, app, token)
 	if err != nil {
 		return nil, m, err
+	}
+	if passwordOnly && first != passwordFactor {
+		return nil, m, errSSOFirstStep
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {

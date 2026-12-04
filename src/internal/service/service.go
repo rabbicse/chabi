@@ -68,8 +68,10 @@ type Options struct {
 	ResetTokenTTL time.Duration
 	// SSOTTL is how long a shared sign-in lasts after the user signed in
 	// (default 8 hours); using it never extends that. SSOIdleTTL ends it
-	// sooner if it is not used (default 1 hour, or SSOTTL if shorter). It
-	// cannot be longer than SSOTTL.
+	// sooner if it is not used. It cannot be longer than SSOTTL. When it is
+	// left at zero, New uses 1 hour, or SSOTTL if that is shorter; Chabi's
+	// configuration always sets it (CHABI_SSO_IDLE_TTL, default 1 hour) and
+	// refuses to start if it is longer than CHABI_SSO_TTL.
 	SSOTTL     time.Duration
 	SSOIdleTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.

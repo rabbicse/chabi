@@ -1004,14 +1004,29 @@ The rules (stage 2, `internal/service/sso*.go`):
   is audited with `incomplete=true`. The security stamp (user ID, password hash and
   confirmed MFA record ID) still refuses the shared sign-in after a password or MFA
   change. The administrator's call, or saving a disabled user again, finishes it.
-- **Sessions list** whether they came from a shared sign-in (`Session.FromSharedSignIn`),
-  never which one: `sso_session_id` and `auth_time` stay out of the JSON.
+- **The checks after saving the session** (the shared sign-in, the tenant and its
+  sign-in app, the user, then the target application) revoke the new session and return
+  no code if any fails. The shared sign-in is ended too only when a check shows it can no
+  longer be used. A read that fails, or a target application changed meanwhile (single
+  sign-on turned off, disabled, a redirect URI removed or not `https`), ends nothing else.
+- **The service can tell** whether a session came from a shared sign-in
+  (`Session.FromSharedSignIn`), never which one: `sso_session_id` and `auth_time` stay
+  out of the JSON. No API shows it yet; stage 3 serves it.
 - **Known limits:**
   - Sessions opened through single sign-on ignore device tokens: they open on no device,
     and a remembered device never skips MFA on that path. The call comes from the sign-in
     app's server, so a relayed device token would prove nothing.
-  - Single sign-on accepts only email and password, or `mfa_token` and `mfa_code`. A user
-    whose only second step is a security key cannot sign in through it.
+  - Single sign-on accepts only email and password, or `mfa_token` and `mfa_code`, and
+    only an `mfa_token` from an email and password first step (not from a social or
+    OPAQUE sign-in at the sign-in app). A user whose only second step is a security key
+    cannot sign in through it.
+  - Setting the tenant's sign-in app again to the same application ends every shared
+    sign-in, but a sign-in that read the tenant before and stores its new shared sign-in
+    after that end would not see it in the sign-in app. So a new shared sign-in also
+    needs the tenant's `updated_at` to be unchanged since the sign-in read it; any other
+    change to the tenant at that moment refuses that sign-in too (`login_required`).
+    `updated_at` is stored to the millisecond, so a change within the same millisecond as
+    the tenant's previous one is not seen.
   - A password sign-in through the sign-in app whose password check finished before an
     administrator's `EndUserSSO` can still start a new shared sign-in after it: the call
     ends what exists, and changes nothing that sign-in relies on.

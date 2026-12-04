@@ -293,18 +293,22 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 type firstFactor int
 
 const (
-	// passwordFactor is the password, checked directly or by OPAQUE.
+	// passwordFactor is the password, checked directly.
 	passwordFactor firstFactor = iota
 	// externalFactor is an account at a social provider. It says nothing
 	// about the password, so it must never reset the count of wrong ones:
 	// whoever holds the provider account could otherwise guess passwords
 	// without ever reaching the lock.
 	externalFactor
+	// opaqueFactor is the password, proved by OPAQUE. It counts as the
+	// password everywhere except single sign-on, which accepts only
+	// passwordFactor.
+	opaqueFactor
 )
 
 // clearsPasswordCount reports whether a sign-in with this first step resets
 // the count of wrong passwords.
-func (f firstFactor) clearsPasswordCount() bool { return f == passwordFactor }
+func (f firstFactor) clearsPasswordCount() bool { return f != externalFactor }
 
 // recordSignIn records a completed sign-in at now. After the password it
 // also clears the count of wrong passwords and the lock; after another first

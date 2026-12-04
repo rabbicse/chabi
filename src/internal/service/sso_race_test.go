@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -163,6 +164,18 @@ func TestSSOChangeDuringSignIn(t *testing.T) {
 		"sign-in app changed": {func(w *ssoWorld) {
 			must(w.t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, w.app.ID, meta))
 		}, "sso_not_allowed"},
+		// Setting the same app again ends every shared sign-in too, but
+		// leaves the tenant's sign-in app as the sign-in read: only the
+		// tenant's change time shows it.
+		"sign-in app set again": {func(w *ssoWorld) {
+			w.Clock.Advance(time.Second)
+			must(w.t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, w.signIn.ID, meta))
+		}, "login_required"},
+		"sign-in app cleared and set again": {func(w *ssoWorld) {
+			w.Clock.Advance(time.Second)
+			must(w.t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, "", meta))
+			must(w.t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, w.signIn.ID, meta))
+		}, "login_required"},
 		"sign-in app cleared": {func(w *ssoWorld) {
 			must(w.t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, "", meta))
 		}, "sso_not_allowed"},
