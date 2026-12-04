@@ -50,6 +50,9 @@ const (
 	afterCreateSession  = "after-create-session"  // CreateSession of a linked session, after storing
 	beforeCreateSession = "before-create-session" // CreateSession of a linked session, before storing
 	beforeCode          = "before-code"           // CreateAuthorizationCode, before storing
+	beforeCheck         = "before-check"          // CheckSSOSession, before reading
+	beforeDetach        = "before-detach"         // DetachSession, before storing
+	afterDetach         = "after-detach"          // DetachSession, after storing
 )
 
 // at arranges for fn to run once at step.
@@ -211,7 +214,18 @@ func filterCall(call string, f store.SSOFilter) string {
 	return call
 }
 
+func (s *ssoStore) DetachSession(ctx context.Context, tenantID, userID, id, ssoSessionID string, now time.Time) error {
+	s.record("detach")
+	s.run(beforeDetach)
+	if err := s.Store.DetachSession(ctx, tenantID, userID, id, ssoSessionID, now); err != nil {
+		return err
+	}
+	s.run(afterDetach)
+	return nil
+}
+
 func (s *ssoStore) CheckSSOSession(ctx context.Context, tenantID, userID, id string) error {
+	s.run(beforeCheck)
 	s.mu.Lock()
 	s.ssoCheck++
 	s.mu.Unlock()

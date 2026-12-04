@@ -288,7 +288,7 @@ func (s *Service) DeleteApplication(ctx context.Context, tenantID, id string, m 
 		return nil
 	}
 	revoked, err := s.store.RevokeSSOSessions(ctx, tenantID, store.SSOFilter{All: true}, now)
-	s.auditSSOEnded(ctx, tenantID, "sign_in_app_deleted", ended, revoked, err, m)
+	s.auditSSOEnded(ctx, tenantID, tenantID, "sign_in_app_deleted", ended, revoked, err, m)
 	return err
 }
 
@@ -352,8 +352,10 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 	return s.store.ListUsers(ctx, tenantID, f, p)
 }
 
-// UpdateUser edits profile fields. Disabling a user revokes all their sessions
-// and ends the trust of their remembered devices.
+// UpdateUser edits profile fields. Disabling a user ends their shared
+// sign-ins, revokes all their sessions and ends the trust of their remembered
+// devices. Shared sign-ins are ended on every update that leaves the user
+// disabled, so that saving again finishes an end that failed.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
 	u, err := s.store.GetUser(ctx, tenantID, id)
 	if err != nil {
@@ -379,6 +381,10 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 	if err := s.store.UpdateUser(ctx, u); err != nil {
 		return nil, err
 	}
+	var ssoErr error
+	if u.Status == domain.StatusDisabled {
+		ssoErr = s.endUserSSO(ctx, tenantID, id, "user_disabled", m)
+	}
 	if disabled {
 		if _, err := s.store.RevokeUserSessions(ctx, tenantID, id, "", s.now()); err != nil {
 			return nil, err
@@ -386,6 +392,9 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 		s.forgetDevices(ctx, tenantID, id, "disabled", m)
 	}
 	s.audit(ctx, tenantID, "user.updated", m, u.ID, map[string]string{"status": u.Status})
+	if ssoErr != nil {
+		return nil, ssoErr
+	}
 	return u, nil
 }
 

@@ -126,17 +126,8 @@ func (s *Service) endTenantSSO(ctx context.Context, tenantID string, at time.Tim
 // audited as sso.ended with the reason.
 func (s *Service) endTenantSSOFor(ctx context.Context, tenantID, reason string, m Meta) error {
 	ended, revoked, err := s.endTenantSSO(ctx, tenantID, s.now())
-	s.auditSSOEnded(ctx, tenantID, reason, ended, revoked, err, m)
+	s.auditSSOEnded(ctx, tenantID, tenantID, reason, ended, revoked, err, m)
 	return err
-}
-
-func (s *Service) auditSSOEnded(ctx context.Context, tenantID, reason string, ended, revoked int, err error, m Meta) {
-	md := map[string]string{"reason": reason, "sso_sessions_ended": strconv.Itoa(ended), "sessions_revoked": strconv.Itoa(revoked)}
-	if err != nil {
-		md["incomplete"] = "true"
-		s.log.Error("shared sign-ins not fully ended", "tenant_id", tenantID, "reason", reason, "error", err)
-	}
-	s.audit(ctx, tenantID, "sso.ended", m, tenantID, md)
 }
 
 // isSignInApp reports whether applicationID is the tenant's sign-in app,

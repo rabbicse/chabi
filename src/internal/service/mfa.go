@@ -577,8 +577,8 @@ func busy(err error) error {
 }
 
 // ConfirmTOTP turns MFA on and returns the recovery codes, which are shown only
-// once. It ends the user's other sessions because they opened with only a
-// password.
+// once. It ends the user's shared sign-ins and other sessions because they
+// opened with only a password. The caller's session is kept (see keepSession).
 func (s *Service) ConfirmTOTP(ctx context.Context, p *Principal, code string, m Meta) ([]string, error) {
 	if s.vault == nil {
 		return nil, domain.ErrMFAUnavailable
@@ -617,8 +617,15 @@ func (s *Service) ConfirmTOTP(ctx context.Context, p *Principal, code string, m 
 	}
 	s.audit(ctx, u.TenantID, "user.mfa.enabled", m, u.ID, nil)
 	// MFA is on now, and this is the only chance to show the codes. If this
-	// fails or the request is cancelled, still return them.
-	if _, err := s.store.RevokeUserSessions(context.WithoutCancel(ctx), u.TenantID, u.ID, p.SessionID, now); err != nil {
+	// fails or the request is cancelled, still return them. A shared sign-in
+	// left over is refused by its security stamp.
+	bg := context.WithoutCancel(ctx)
+	keep, err := s.keepSession(bg, p, m)
+	if err != nil {
+		s.log.Error("the session that turned MFA on was not checked", "user_id", u.ID, "error", err)
+	}
+	_ = s.endUserSSO(bg, u.TenantID, u.ID, "mfa_enabled", m) // logged and audited
+	if _, err := s.store.RevokeUserSessions(bg, u.TenantID, u.ID, keptID(p, keep), now); err != nil {
 		s.log.Error("other sessions not ended after MFA was turned on", "user_id", u.ID, "error", err)
 	}
 	s.notifyMFA(ctx, u, "turned on")
@@ -666,7 +673,9 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *Principal, pas
 	return codes, nil
 }
 
-// DisableMFA turns MFA off. It needs the password and a code.
+// DisableMFA turns MFA off. It needs the password and a code. It ends the
+// user's shared sign-ins and the sessions opened from them, except the
+// caller's (see keepSession); sessions opened normally are kept.
 func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code string, m Meta) error {
 	u, rec, err := s.confirmMFA(ctx, p, password, m)
 	if err != nil {
@@ -675,14 +684,17 @@ func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code s
 	if err := s.useMFACode(ctx, rec, code, m, s.store.DeleteMFA); err != nil {
 		return err
 	}
+	_, keepErr := s.keepSession(ctx, p, m)
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "mfa_disabled", m)
 	s.audit(ctx, u.TenantID, "user.mfa.disabled", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "mfa_disabled", m)
 	s.notifyMFA(ctx, u, "turned off")
-	return nil
+	return firstError(keepErr, ssoErr)
 }
 
 // ResetUserMFA lets an administrator turn MFA off for a user who has lost both
-// their authenticator app and recovery codes. Check who is asking first.
+// their authenticator app and recovery codes. Check who is asking first. It
+// ends the user's shared sign-ins and the sessions opened from them.
 func (s *Service) ResetUserMFA(ctx context.Context, tenantID, userID string, m Meta) error {
 	u, err := s.store.GetUser(ctx, tenantID, userID)
 	if err != nil {
@@ -698,10 +710,11 @@ func (s *Service) ResetUserMFA(ctx context.Context, tenantID, userID string, m M
 	if err := s.changeMFA(ctx, rec, func(*domain.MFA) error { return nil }, s.store.DeleteMFA); err != nil {
 		return err
 	}
+	ssoErr := s.endUserSSO(ctx, tenantID, userID, "mfa_reset", m)
 	s.audit(ctx, tenantID, "user.mfa.reset", m, userID, nil)
 	s.forgetDevices(ctx, tenantID, userID, "mfa_reset", m)
 	s.notifyMFA(ctx, u, "turned off")
-	return nil
+	return ssoErr
 }
 
 // unlockMFA clears the count of wrong codes.

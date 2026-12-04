@@ -470,7 +470,14 @@ func TestSSOSecurityStamp(t *testing.T) {
 		w := newSSOWorldWith(t, withMFA)
 		a := w.start(w.user)
 		x := w.shared(a.SSOToken)
+		// Turning MFA on also ends shared sign-ins; make that step fail, so
+		// that only the stamp is left to refuse it.
+		w.st.failEnd = true
 		secret := w.enrolMFA(w.user)
+		w.st.failEnd = false
+		if w.ended(x) {
+			t.Fatal("the end step did not fail")
+		}
 		_, err := w.use(a.SSOToken)
 		wantCode(t, err, "login_required")
 		// Signing in again, with the code, renews it with the new stamp.

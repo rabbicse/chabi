@@ -847,16 +847,19 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if err := s.setPassword(ctx, u, newPassword, true); err != nil {
 		return err
 	}
+	m.ActorType, m.ActorID = "user", u.ID
+	// Shared sign-ins end before the sessions, so that none opens a new one
+	// after. If that fails, the security stamp still refuses them.
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return nil
+	return ssoErr
 }
 
 func (s *Service) setPassword(ctx context.Context, u *domain.User, password string, markVerified bool) error {
@@ -875,7 +878,8 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	return s.store.UpdateUser(ctx, u)
 }
 
-// ChangePassword changes the caller's password and revokes their other sessions.
+// ChangePassword changes the caller's password, ends their shared sign-ins and
+// revokes their other sessions. The caller's session is kept (see keepSession).
 // Wrong passwords count towards the same lock as at sign-in, so a stolen access
 // token cannot be used to keep guessing.
 func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, next string, m Meta) error {
@@ -889,12 +893,14 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, nex
 	if err := s.setPassword(ctx, u, next, false); err != nil {
 		return err
 	}
-	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, p.SessionID, s.now()); err != nil {
+	keep, keepErr := s.keepSession(ctx, p, m)
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_changed", m)
+	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, keptID(p, keep), s.now()); err != nil {
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.password.changed", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_changed", m)
-	return nil
+	return firstError(keepErr, ssoErr)
 }
 
 func containsString(list []string, v string) bool {
