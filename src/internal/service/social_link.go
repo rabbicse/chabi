@@ -1,0 +1,188 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
+	"github.com/rabbicse/chabi/src/internal/security"
+)
+
+// Linking: a signed-in user links their own Google or GitHub account, lists
+// their links and removes them.
+//
+// A link starts only after the caller's password (or, for a user without
+// one, a recent sign-in) and is finished by the same user at the same
+// application. A provider account links to one user only, and a user has at
+// most one account per provider. Nothing is ever linked by email. A link is
+// not a sign-in: it records no sign-in and changes no count of failures.
+
+// ExternalIdentityView is a provider account linked to the caller. The
+// provider's subject is not shown.
+type ExternalIdentityView struct {
+	ID         string     `json:"id"`
+	Provider   string     `json:"provider"`
+	Email      string     `json:"email"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+}
+
+func externalIdentityView(x *domain.ExternalIdentity) ExternalIdentityView {
+	return ExternalIdentityView{ID: x.ID, Provider: x.Provider, Email: x.Email, CreatedAt: x.CreatedAt, LastUsedAt: x.LastUsedAt}
+}
+
+// StartExternalLink starts linking the caller's account to one at provider.
+// It needs the caller's password, as a password change does. A provider the
+// caller has already linked is ErrConflict, before anything is stored.
+func (s *Service) StartExternalLink(ctx context.Context, p *Principal, provider, redirectURI, password string, m Meta) (*ExternalStart, error) {
+	if !s.SocialEnabled() {
+		return nil, domain.ErrNotFound
+	}
+	u, err := s.confirmPassword(ctx, p, password, m)
+	if err != nil {
+		return nil, err
+	}
+	app, err := s.callerApp(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range ids {
+		if x.Provider == provider {
+			return nil, domain.ErrConflict
+		}
+	}
+	return s.startExternal(ctx, app, provider, redirectURI, u.ID, nil)
+}
+
+// FinishExternalLink finishes a link from StartExternalLink with the code
+// the provider sent back. The provider account must not be linked to anyone
+// (ErrExternalIdentityInUse if another user has it), and the caller must not
+// have linked this provider since the start (ErrConflict).
+func (s *Service) FinishExternalLink(ctx context.Context, p *Principal, provider, state, code string, m Meta) (*ExternalIdentityView, error) {
+	if !s.SocialEnabled() {
+		return nil, domain.ErrNotFound
+	}
+	// A sign-in's state is bound to no user, so a caller without one would
+	// match it.
+	if p.Root || p.UserID == "" {
+		return nil, domain.ErrForbidden
+	}
+	app, err := s.callerApp(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	id, idp, m, err := s.finishExternal(ctx, app, provider, state, code, p.UserID, nil, m)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	x := &domain.ExternalIdentity{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Provider: idp.Provider,
+		Subject: id.Subject, Email: id.Email, CreatedAt: s.now()}
+	err = s.store.CreateExternalIdentity(ctx, x)
+	if errors.Is(err, domain.ErrConflict) {
+		// The store refuses both a provider account linked to anyone and
+		// a second account of this provider for the user: tell them apart.
+		holder, gerr := s.store.GetExternalIdentity(ctx, u.TenantID, idp.Provider, id.Subject)
+		if gerr != nil && !errors.Is(gerr, domain.ErrNotFound) {
+			return nil, gerr
+		}
+		if gerr == nil && holder.UserID != u.ID {
+			s.externalFailed(ctx, app, m, u.ID, "identity_in_use")
+			return nil, domain.ErrExternalIdentityInUse
+		}
+		s.externalFailed(ctx, app, m, u.ID, "already_linked")
+		return nil, domain.ErrConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, u.TenantID, "user.external.linked", m, u.ID, map[string]string{"provider": x.Provider, "identity_id": x.ID})
+	s.notifyExternal(ctx, u, x.Provider, "linked to")
+	v := externalIdentityView(x)
+	return &v, nil
+}
+
+// ListExternalIdentities lists the caller's linked provider accounts, oldest
+// first, whether or not their providers are still configured.
+func (s *Service) ListExternalIdentities(ctx context.Context, p *Principal) ([]ExternalIdentityView, error) {
+	if !s.SocialEnabled() {
+		return nil, domain.ErrNotFound
+	}
+	ids, err := s.store.ListExternalIdentities(ctx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ExternalIdentityView, 0, len(ids))
+	for _, x := range ids {
+		out = append(out, externalIdentityView(x))
+	}
+	return out, nil
+}
+
+// UnlinkExternalIdentity removes one of the caller's linked accounts, whether
+// or not its provider is still configured. It needs the caller's password,
+// and refuses to remove the only way a user without a password signs in
+// (ErrLastSignInMethod). An OPAQUE record is a password.
+func (s *Service) UnlinkExternalIdentity(ctx context.Context, p *Principal, id, password string, m Meta) error {
+	if !s.SocialEnabled() {
+		return domain.ErrNotFound
+	}
+	u, err := s.confirmPassword(ctx, p, password, m)
+	if err != nil {
+		return err
+	}
+	ids, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	var x *domain.ExternalIdentity
+	for _, y := range ids {
+		if y.ID == id {
+			x = y
+			break
+		}
+	}
+	if x == nil {
+		return domain.ErrNotFound
+	}
+	// Read, then delete (Ruling 13): two unlinks at once can still leave a
+	// user without a way in, who then resets their password.
+	if u.PasswordHash == "" && len(ids) == 1 {
+		return domain.ErrLastSignInMethod
+	}
+	if err := s.store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, x.ID); err != nil {
+		return err
+	}
+	s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID, map[string]string{"provider": x.Provider, "identity_id": x.ID})
+	s.notifyExternal(ctx, u, x.Provider, "unlinked from")
+	return nil
+}
+
+// callerApp is the application the caller signed in at, which must be in the
+// caller's tenant.
+func (s *Service) callerApp(ctx context.Context, p *Principal) (*domain.Application, error) {
+	app, err := s.lookup.GetApplicationByClientID(ctx, p.ClientID)
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && app.TenantID != p.TenantID) {
+		return nil, domain.ErrInvalidClient
+	}
+	return app, err
+}
+
+var providerNames = map[string]string{domain.ProviderGoogle: "Google", domain.ProviderGitHub: "GitHub"}
+
+// notifyExternal tells the user a provider account was linked or unlinked,
+// in case someone else did it.
+func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, change string) {
+	what := "A " + providerNames[provider] + " account was " + change + " your account"
+	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
+		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
+}

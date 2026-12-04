@@ -390,7 +390,7 @@ func TestExternalStateIsBound(t *testing.T) {
 	tn2, app2, _ := w.newTenant("globex")
 	w.allowRedirects(app2)
 	w.configure(tn2.ID, "google", true)
-	ada := w.register("ada@example.com")
+	_, ada := w.signedIn("ada@example.com")
 	req, _ := authRequest(w.app)
 
 	direct := func() (code, state string) { return w.consent(w.start(w.app, "google"), googleAda) }
@@ -422,9 +422,7 @@ func TestExternalStateIsBound(t *testing.T) {
 		"other_tenant":   {direct, finish(app2, "google"), finish(w.app, "google")},
 		"other_provider": {direct, finish(w.app, "github"), finish(w.app, "google")},
 		"link_state_at_sign_in": {func() (string, string) {
-			st, err := service.StartExternal(w.Svc, ctx, w.app, "google", socialCallback, ada.ID)
-			must(t, err)
-			return w.consent(st, googleAda)
+			return w.startLink(ada, googleAda)
 		}, finish(w.app, "google"), nil},
 		"authorize_state_direct":    {authorized, finish(w.app, "google"), authorize(req)},
 		"direct_state_authorize":    {direct, authorize(req), finish(w.app, "google")},
@@ -1101,6 +1099,24 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	secrets = append(secrets, token)
 	_, _, err = svc.LoginMFA(ctx, w.app, token, security.TOTPCode(secret, security.TOTPStep(clock.Now())), meta)
 	must(t, err)
+
+	// Links: one that works, one refused after the provider, an unlink.
+	link := func(p *service.Principal, user any) error {
+		started, err := svc.StartExternalLink(ctx, p, providerOf(user), socialCallback, password, meta)
+		must(t, err)
+		code, state := consent(started, user)
+		_, err = svc.FinishExternalLink(ctx, p, providerOf(user), state, code, meta)
+		return err
+	}
+	_, linker := w.signedIn("link@example.com")
+	linkerGitHub := githubGrace
+	linkerGitHub.ID, linkerGitHub.Login = 424242, "linker"
+	must(t, link(linker, linkerGitHub))
+	wantErr(t, link(linker, googleAda), domain.ErrExternalIdentityInUse)
+	ids, err := svc.ListExternalIdentities(ctx, linker)
+	must(t, err)
+	must(t, svc.UnlinkExternalIdentity(ctx, linker, ids[0].ID, password, meta))
+	secrets = append(secrets, password)
 
 	for _, form := range fake.TokenRequests() {
 		secrets = append(secrets, form.Get("code_verifier"))
