@@ -262,6 +262,11 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if err != nil {
 		return nil, "", err
 	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, "", domain.ErrInvalidGrant
+	} else if err != nil {
+		return nil, "", err
+	}
 	u, err := s.store.GetUser(ctx, ac.TenantID, ac.UserID)
 	if errors.Is(err, domain.ErrNotFound) || (err == nil && u.Status != domain.StatusActive) {
 		return nil, "", domain.ErrInvalidGrant

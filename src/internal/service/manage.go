@@ -93,6 +93,13 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
+	if t.Status != domain.StatusActive {
+		// A suspended tenant's shared sign-ins end, with every session opened
+		// from them. Its other sessions stop working while it is suspended.
+		if err := s.endTenantSSOFor(ctx, t.ID, "tenant_suspended", m); err != nil {
+			return nil, err
+		}
+	}
 	return t, nil
 }
 
@@ -224,6 +231,13 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 	if err := s.applyAppInput(a, in); err != nil {
 		return nil, err
 	}
+	if a.SSOEnabled {
+		// Checked again at each sign-in, as SetApplicationSSO may run at the
+		// same time.
+		if err := checkSSORedirects(a.RedirectURIs); err != nil {
+			return nil, err
+		}
+	}
 	a.UpdatedAt = s.now()
 	if err := s.store.UpdateApplication(ctx, a); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
@@ -233,16 +247,49 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 	}
 	s.originsVersion.Add(1)
 	s.audit(ctx, tenantID, "application.updated", m, a.ID, nil)
+	if a.Status != domain.StatusActive {
+		// Disabling the sign-in app ends every shared sign-in of the tenant,
+		// with the sessions opened from them.
+		signIn, err := s.isSignInApp(ctx, tenantID, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if signIn {
+			if err := s.endTenantSSOFor(ctx, tenantID, "sign_in_app_disabled", m); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return a, nil
 }
 
+// DeleteApplication deletes an application with its sessions. Deleting the
+// tenant's sign-in app first ends every shared sign-in of the tenant, and
+// afterwards revokes the sessions opened from them in other applications.
+// The tenant keeps naming the deleted application until it is changed; no
+// sign-in can use it.
 func (s *Service) DeleteApplication(ctx context.Context, tenantID, id string, m Meta) error {
+	signIn, err := s.isSignInApp(ctx, tenantID, id)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	now, ended := s.now(), 0
+	if signIn {
+		if ended, err = s.store.EndSSOSessions(ctx, tenantID, store.SSOFilter{All: true}, now); err != nil {
+			return err
+		}
+	}
 	if err := s.store.DeleteApplication(ctx, tenantID, id); err != nil {
 		return err
 	}
 	s.originsVersion.Add(1)
 	s.audit(ctx, tenantID, "application.deleted", m, id, nil)
-	return nil
+	if !signIn {
+		return nil
+	}
+	revoked, err := s.store.RevokeSSOSessions(ctx, tenantID, store.SSOFilter{All: true}, now)
+	s.auditSSOEnded(ctx, tenantID, "sign_in_app_deleted", ended, revoked, err, m)
+	return err
 }
 
 // RotateApplicationSecret replaces the client secret; the old one stops working immediately.

@@ -412,6 +412,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
 		WebAuthn: webauthn, SocialKey: cfg.SocialKey, Social: socialC,
+		SSOTTL: cfg.SSOTTL, SSOIdleTTL: cfg.SSOIdleTTL,
 	}, log)
 	if err != nil {
 		return err

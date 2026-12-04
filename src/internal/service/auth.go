@@ -442,7 +442,7 @@ func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, fail
 func (s *Service) openSession(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Session, error) {
 	now := s.now()
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: app.ID,
-		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now,
+		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: now,
 		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second), DeviceID: m.deviceID}
 	return sess, s.store.CreateSession(ctx, sess)
 }
@@ -526,6 +526,11 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	}
 	if !now.Before(t.ExpiresAt) || !sess.Active(now) {
 		return nil, domain.ErrInvalidRefreshToken
+	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, domain.ErrInvalidRefreshToken
+	} else if err != nil {
+		return nil, err
 	}
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -620,6 +625,11 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, bo
 	}
 	if !sess.Active(s.now()) || sess.UserID != c.Subject || sess.TenantID != c.TenantID {
 		return nil, false, nil
+	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
 	}
 	u, err := s.store.GetUser(ctx, c.TenantID, c.Subject)
 	if errors.Is(err, domain.ErrNotFound) {

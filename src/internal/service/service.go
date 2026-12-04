@@ -66,6 +66,12 @@ type Options struct {
 	WebAuthn      fido.Verifier
 	EmailTokenTTL time.Duration
 	ResetTokenTTL time.Duration
+	// SSOTTL is how long a shared sign-in lasts after the user signed in
+	// (default 8 hours); using it never extends that. SSOIdleTTL ends it
+	// sooner if it is not used (default 1 hour, or SSOTTL if shorter). It
+	// cannot be longer than SSOTTL.
+	SSOTTL     time.Duration
+	SSOIdleTTL time.Duration
 	// SynchronousMail sends email inline instead of in the background.
 	SynchronousMail bool
 	Clock           func() time.Time
@@ -148,6 +154,11 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	def(&opt.LockoutDuration, 15*time.Minute)
 	def(&opt.EmailTokenTTL, 24*time.Hour)
 	def(&opt.ResetTokenTTL, time.Hour)
+	def(&opt.SSOTTL, 8*time.Hour)
+	def(&opt.SSOIdleTTL, min(time.Hour, opt.SSOTTL))
+	if opt.SSOIdleTTL > opt.SSOTTL {
+		return nil, errors.New("service: SSOIdleTTL cannot be longer than SSOTTL")
+	}
 	if opt.PasswordMinLength < 8 {
 		opt.PasswordMinLength = 8
 	}

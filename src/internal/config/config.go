@@ -64,6 +64,12 @@ type Config struct {
 	EmailVerificationURL     string
 	PasswordResetURL         string
 
+	// SSOTTL is how long a shared sign-in lasts after the user signed in.
+	// Using it never extends that. SSOIdleTTL ends it sooner if it is not
+	// used, and cannot be longer than SSOTTL.
+	SSOTTL     time.Duration
+	SSOIdleTTL time.Duration
+
 	// LegacyTutorialClientID enables the tutorial-compatibility API when set.
 	LegacyTutorialAPI      bool
 	LegacyTutorialClientID string
@@ -106,6 +112,9 @@ type Config struct {
 	// not exist, and a keyora.db from before the rename was used instead.
 	LegacyDBFile string
 }
+
+// MaxSSOTTL is the longest a shared sign-in can last.
+const MaxSSOTTL = 30 * 24 * time.Hour
 
 // legacyEnvPrefix is the variable prefix used before the rename to Chabi.
 const legacyEnvPrefix = "KEYORA_"
@@ -153,6 +162,8 @@ func load(get func(string) string) (*Config, error) {
 		RequireEmailVerification: l.bool("CHABI_REQUIRE_EMAIL_VERIFICATION", false),
 		EmailVerificationURL:     l.str("CHABI_EMAIL_VERIFICATION_URL", ""),
 		PasswordResetURL:         l.str("CHABI_PASSWORD_RESET_URL", ""),
+		SSOTTL:                   l.dur("CHABI_SSO_TTL", 8*time.Hour),
+		SSOIdleTTL:               l.dur("CHABI_SSO_IDLE_TTL", time.Hour),
 
 		LegacyTutorialAPI:      l.bool("CHABI_LEGACY_TUTORIAL_API", false),
 		LegacyTutorialClientID: l.str("CHABI_LEGACY_TUTORIAL_CLIENT_ID", ""),
@@ -274,6 +285,12 @@ func (c *Config) validate() []error {
 	}
 	if c.RefreshTokenTTL <= c.AccessTokenTTL {
 		bad("CHABI_REFRESH_TOKEN_TTL must be longer than the access token TTL")
+	}
+	if c.SSOTTL < time.Minute || c.SSOTTL > MaxSSOTTL {
+		bad("CHABI_SSO_TTL must be between 1m and %s", MaxSSOTTL)
+	}
+	if c.SSOIdleTTL < time.Minute || c.SSOIdleTTL > c.SSOTTL {
+		bad("CHABI_SSO_IDLE_TTL must be at least 1m and not longer than CHABI_SSO_TTL")
 	}
 	if c.PasswordMinLength < 8 {
 		bad("CHABI_PASSWORD_MIN_LENGTH must be at least 8")
