@@ -27,14 +27,27 @@ type SSOFilter struct {
 // longer matches the stored record: someone else changed it in between.
 var ErrStale = domain.E(domain.KindPreconditionFailed, "precondition_failed", "the resource was changed by another request")
 
+// ErrInvalidPutCondition is returned for a PutCondition that sets both
+// fields.
+var ErrInvalidPutCondition = domain.E(domain.KindInvalid, "invalid_put_condition", "a put cannot both expect a version and require that none exists")
+
 // PutCondition makes PutIdentityProvider conditional. The zero value writes
 // unconditionally. With Expect set, the provider must exist with that
 // updated_at (compared in milliseconds), otherwise ErrStale, or
 // domain.ErrNotFound if there is none. With MustNotExist, an existing provider
-// is ErrStale.
+// is ErrStale. Setting both is invalid: every store refuses it with
+// ErrInvalidPutCondition before reading or writing anything.
 type PutCondition struct {
 	Expect       time.Time
 	MustNotExist bool
+}
+
+// Validate returns ErrInvalidPutCondition if both fields are set.
+func (c PutCondition) Validate() error {
+	if c.MustNotExist && !c.Expect.IsZero() {
+		return ErrInvalidPutCondition
+	}
+	return nil
 }
 
 // ErrInvalidSSOFilter means that an SSOFilter did not set exactly one field.

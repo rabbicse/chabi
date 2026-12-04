@@ -116,6 +116,17 @@ func updateCAS(ctx context.Context, c *mongo.Collection, filter, change bson.D, 
 	if !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
+	return staleOrMissing(ctx, c, filter, expect)
+}
+
+// staleOrMissing returns domain.ErrNotFound if no record matches filter,
+// store.ErrStale if one does with an updated_at other than expect, and nil if
+// it has expect.
+func staleOrMissing(ctx context.Context, c *mongo.Collection, filter bson.D, expect time.Time) error {
+	err := exists(ctx, c, append(slices.Clone(filter), eq("updated_at", expect)))
+	if !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
 	if err := exists(ctx, c, filter); err != nil {
 		return err
 	}
@@ -609,6 +620,13 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 			return err
 		}
 		if len(perms) != len(names) {
+			// A stale write is reported as such, as the other stores do,
+			// before the unknown permission.
+			if !expect.IsZero() {
+				if err := staleOrMissing(ctx, s.roles, owned(tenantID, roleID), expect); err != nil {
+					return err
+				}
+			}
 			return domain.ErrNotFound
 		}
 		for _, p := range perms {

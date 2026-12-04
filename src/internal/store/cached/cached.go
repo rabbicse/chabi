@@ -201,10 +201,10 @@ func (s *Store) write(ctx context.Context, key string, apply func(context.Contex
 	token := security.NewToken("")
 	beginErr := s.cache.BeginWrite(ctx, key, token, hold)
 	if err := apply(ctx); err != nil {
-		// These two mean nothing was written. After any other error, such as
-		// a timeout, the write may still be applied, so leave caching blocked
+		// These mean nothing was written. After any other error, such as a
+		// timeout, the write may still be applied, so leave caching blocked
 		// until the fence expires.
-		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) || errors.Is(err, store.ErrStale) {
 			_ = s.cache.EndWrite(ctx, key, token, nil, s.opt.TTL, hold)
 		} else if beginErr != nil {
 			s.clearLater(key, beginErr)

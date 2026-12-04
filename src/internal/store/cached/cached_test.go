@@ -466,6 +466,29 @@ func TestUncertainWriteStopsCaching(t *testing.T) {
 	})
 }
 
+// A conditional write refused as stale wrote nothing, so it must not keep the
+// record out of the cache until the fence expires.
+func TestStaleWriteKeepsCaching(t *testing.T) {
+	eachMode(t, func(t *testing.T, mode cached.Mode) {
+		e := newEnv(t)
+		s := e.instance(mode)
+		e.lookup(t, s)
+		stale := e.app.UpdatedAt.Add(-time.Second)
+		if got := s.UpdateApplication(t.Context(), e.disabled(), stale); !errors.Is(got, store.ErrStale) {
+			t.Fatalf("got %v, want ErrStale", got)
+		}
+		before := e.db.lookups.Load()
+		for range 3 {
+			if got := e.lookup(t, s); got.Status != domain.StatusActive {
+				t.Fatal("a refused write changed the record")
+			}
+		}
+		if n := e.db.lookups.Load() - before; n != 1 {
+			t.Errorf("%d of 3 lookups used the main database, want 1 (then the cache)", n)
+		}
+	})
+}
+
 func TestForgedAndMovedEntriesAreIgnored(t *testing.T) {
 	e := newEnv(t)
 	s := e.instance(cached.Aside)

@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -12,12 +13,12 @@ import (
 )
 
 // casTarget is one kind of record that takes a conditional update. write
-// stores value in one field of the record id, with updated_at = at, if its
-// updated_at is expect (or always, for a zero expect). read returns the stored
-// updated_at and that field.
+// stores value in one field of the record id of tenantID, with updated_at =
+// at, if its updated_at is expect (or always, for a zero expect); a tenant
+// ignores tenantID. read returns the stored updated_at and that field.
 type casTarget struct {
 	id    string
-	write func(id, value string, at, expect time.Time) error
+	write func(tenantID, id, value string, at, expect time.Time) error
 	read  func(id string) (time.Time, string, error)
 }
 
@@ -40,7 +41,7 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 
 	return map[string]casTarget{
 		"tenant": {id: tn.ID,
-			write: func(id, v string, at, expect time.Time) error {
+			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *tn
 				c.ID, c.Name, c.UpdatedAt = id, v, at
 				return f.st.UpdateTenant(ctx, &c, expect)
@@ -53,9 +54,9 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, x.Name, nil
 			}},
 		"application": {id: a.ID,
-			write: func(id, v string, at, expect time.Time) error {
+			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *a
-				c.ID, c.Name, c.UpdatedAt = id, v, at
+				c.TenantID, c.ID, c.Name, c.UpdatedAt = tenantID, id, v, at
 				return f.st.UpdateApplication(ctx, &c, expect)
 			},
 			read: func(id string) (time.Time, string, error) {
@@ -66,9 +67,9 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, x.Name, nil
 			}},
 		"user": {id: u.ID,
-			write: func(id, v string, at, expect time.Time) error {
+			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *u
-				c.ID, c.Name, c.UpdatedAt = id, v, at
+				c.TenantID, c.ID, c.Name, c.UpdatedAt = tenantID, id, v, at
 				return f.st.UpdateUser(ctx, &c, expect)
 			},
 			read: func(id string) (time.Time, string, error) {
@@ -79,9 +80,9 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, x.Name, nil
 			}},
 		"role": {id: role.ID,
-			write: func(id, v string, at, expect time.Time) error {
+			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *role
-				c.ID, c.Name, c.UpdatedAt = id, v, at
+				c.TenantID, c.ID, c.Name, c.UpdatedAt = tenantID, id, v, at
 				return f.st.UpdateRole(ctx, &c, expect)
 			},
 			read: func(id string) (time.Time, string, error) {
@@ -92,8 +93,8 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, x.Name, nil
 			}},
 		"role permissions": {id: granted.ID,
-			write: func(id, v string, at, expect time.Time) error {
-				return f.st.SetRolePermissions(ctx, tn.ID, id, []string{v}, at, expect)
+			write: func(tenantID, id, v string, at, expect time.Time) error {
+				return f.st.SetRolePermissions(ctx, tenantID, id, []string{v}, at, expect)
 			},
 			read: func(id string) (time.Time, string, error) {
 				x, err := f.st.GetRole(ctx, tn.ID, id)
@@ -103,9 +104,9 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, strings.Join(x.Permissions, ","), nil
 			}},
 		"identity provider": {id: domain.ProviderGoogle,
-			write: func(provider, v string, at, expect time.Time) error {
+			write: func(tenantID, provider, v string, at, expect time.Time) error {
 				c := *idp
-				c.Provider, c.ClientID, c.UpdatedAt = provider, v, at
+				c.TenantID, c.Provider, c.ClientID, c.UpdatedAt = tenantID, provider, v, at
 				return f.st.PutIdentityProvider(ctx, &c, store.PutCondition{Expect: expect})
 			},
 			read: func(provider string) (time.Time, string, error) {
@@ -124,7 +125,7 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 // testConditionalUpdate checks the compare-and-swap of every update that
 // takes an expected updated_at.
 func testConditionalUpdate(t *testing.T, f fixture) {
-	tn := f.tenant("acme")
+	tn, other := f.tenant("acme"), f.tenant("beta")
 	missing := map[string]string{"identity provider": domain.ProviderGitHub}
 	// Milliseconds are part of the comparison.
 	at1, at2, at3 := ts(time.Minute).Add(456*time.Millisecond), ts(2*time.Minute).Add(789*time.Millisecond), ts(3*time.Minute)
@@ -141,28 +142,28 @@ func testConditionalUpdate(t *testing.T, f fixture) {
 			_, initial, err := c.read(c.id)
 			must(t, err)
 
-			wantErr(t, c.write(c.id, "stale", at1, ts(time.Second)), store.ErrStale)
+			wantErr(t, c.write(tn.ID, c.id, "stale", at1, ts(time.Second)), store.ErrStale)
 			want(ts(0), initial)
-			wantErr(t, c.write(c.id, "stale", at1, ts(time.Millisecond)), store.ErrStale)
+			wantErr(t, c.write(tn.ID, c.id, "stale", at1, ts(time.Millisecond)), store.ErrStale)
 			want(ts(0), initial)
 
-			must(t, c.write(c.id, "v1", at1, ts(0)))
+			must(t, c.write(tn.ID, c.id, "v1", at1, ts(0)))
 			want(at1, "v1")
 			// The expectation that just succeeded is now out of date.
-			wantErr(t, c.write(c.id, "v2", at2, ts(0)), store.ErrStale)
+			wantErr(t, c.write(tn.ID, c.id, "v2", at2, ts(0)), store.ErrStale)
 			want(at1, "v1")
 			// One millisecond off is stale too.
-			wantErr(t, c.write(c.id, "v2", at2, at1.Add(time.Millisecond)), store.ErrStale)
+			wantErr(t, c.write(tn.ID, c.id, "v2", at2, at1.Add(time.Millisecond)), store.ErrStale)
 			want(at1, "v1")
-			must(t, c.write(c.id, "v2", at2, at1))
+			must(t, c.write(tn.ID, c.id, "v2", at2, at1))
 			want(at2, "v2")
 
 			id := missing[name]
 			if id == "" {
 				id = security.NewID()
 			}
-			wantErr(t, c.write(id, "v3", at3, at2), domain.ErrNotFound)
-			wantErr(t, c.write(id, "v3", at3, time.Time{}), func() error {
+			wantErr(t, c.write(tn.ID, id, "v3", at3, at2), domain.ErrNotFound)
+			wantErr(t, c.write(tn.ID, id, "v3", at3, time.Time{}), func() error {
 				if name == "identity provider" {
 					return nil // an unconditional put creates it
 				}
@@ -170,8 +171,21 @@ func testConditionalUpdate(t *testing.T, f fixture) {
 			}())
 			want(at2, "v2")
 
+			// Through another tenant the record does not exist, whatever the
+			// expectation, so it is not found rather than stale.
+			if name != "tenant" {
+				wantErr(t, c.write(other.ID, c.id, "v3", at3, at2), domain.ErrNotFound)
+				wantErr(t, c.write(other.ID, c.id, "v3", at3, ts(time.Second)), domain.ErrNotFound)
+				want(at2, "v2")
+			}
+			if name == "role permissions" {
+				// Staleness is reported before an unknown permission.
+				wantErr(t, c.write(tn.ID, c.id, "no-such-permission", at3, ts(time.Second)), store.ErrStale)
+				want(at2, "v2")
+			}
+
 			// A zero expectation writes whatever is stored.
-			must(t, c.write(c.id, "v3", at3, time.Time{}))
+			must(t, c.write(tn.ID, c.id, "v3", at3, time.Time{}))
 			want(at3, "v3")
 		})
 	}
@@ -195,7 +209,7 @@ func testConditionalUpdateRace(t *testing.T, f fixture) {
 				go func() {
 					defer wg.Done()
 					<-start
-					errs[i] = c.write(c.id, values[i], ts(time.Minute).Add(time.Duration(i+1)*time.Millisecond), ts(0))
+					errs[i] = c.write(tn.ID, c.id, values[i], ts(time.Minute).Add(time.Duration(i+1)*time.Millisecond), ts(0))
 				}()
 			}
 			close(start)
@@ -239,6 +253,21 @@ func testPutIdentityProviderMustNotExist(t *testing.T, f fixture) {
 	}
 	wantErr(t, f.st.PutIdentityProvider(ctx, f.idp("no-such-tenant", domain.ProviderGoogle),
 		store.PutCondition{MustNotExist: true}), domain.ErrNotFound)
+
+	// Both conditions at once is a mistake, refused before anything is read.
+	for _, p := range []*domain.IdentityProvider{second, f.idp(tn.ID, domain.ProviderGitHub)} {
+		err := f.st.PutIdentityProvider(ctx, p, store.PutCondition{Expect: first.UpdatedAt, MustNotExist: true})
+		wantErr(t, err, store.ErrInvalidPutCondition)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Kind != domain.KindInvalid {
+			t.Fatalf("got %v, want a domain error of KindInvalid", err)
+		}
+	}
+	if got, err := f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle); err != nil || !sameIdP(got, first) {
+		t.Fatalf("an invalid put changed the provider: %+v, %v", got, err)
+	}
+	_, err = f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGitHub)
+	wantErr(t, err, domain.ErrNotFound)
 
 	const writers = 8
 	errs := make([]error, writers)

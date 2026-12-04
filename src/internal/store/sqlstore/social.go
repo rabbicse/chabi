@@ -16,6 +16,9 @@ const idpCols = `tenant_id, provider, client_id, client_secret, allowed_domains,
 // existing one stays. With cond.MustNotExist it only inserts; with
 // cond.Expect it only updates a configuration whose updated_at is Expect.
 func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := cond.Validate(); err != nil {
+		return err
+	}
 	// The explicit check gives the error without relying on the foreign key,
 	// which is still there for a tenant deleted a moment later.
 	var one int

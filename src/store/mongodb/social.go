@@ -30,6 +30,9 @@ func toIdentityProvider(d *identityProviderDoc) *domain.IdentityProvider {
 // cond.MustNotExist it only inserts, and the unique _id refuses a second one;
 // with cond.Expect it only updates one whose updated_at is Expect.
 func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := cond.Validate(); err != nil {
+		return err
+	}
 	if err := exists(ctx, s.tenants, bson.D{eq("_id", p.TenantID)}); err != nil {
 		return err
 	}

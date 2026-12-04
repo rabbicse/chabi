@@ -30,6 +30,9 @@ func cloneExternalLogin(l *domain.ExternalLogin) *domain.ExternalLogin {
 }
 
 func (s *Store) PutIdentityProvider(_ context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := cond.Validate(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tenants[p.TenantID] == nil {
