@@ -11,6 +11,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 const (
@@ -113,7 +114,7 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 		}
 		p.AllowedDomains = d
 	}
-	if err := s.store.PutIdentityProvider(ctx, &p); err != nil {
+	if err := s.store.PutIdentityProvider(ctx, &p, store.PutCondition{}); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "identity_provider.updated", m, provider, map[string]string{"provider": provider})

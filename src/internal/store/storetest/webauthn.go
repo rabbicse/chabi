@@ -58,7 +58,7 @@ func testWebAuthnApplicationFields(t *testing.T, f fixture) {
 	}
 
 	got.WebAuthnRPID, got.WebAuthnOrigins = "example.com", []string{"https://example.com", "https://app.example.com:8443"}
-	must(t, f.st.UpdateApplication(ctx, got))
+	must(t, f.st.UpdateApplication(ctx, got, time.Time{}))
 	for name, get := range map[string]func() (*domain.Application, error){
 		"Get":           func() (*domain.Application, error) { return f.st.GetApplication(ctx, tn.ID, a.ID) },
 		"GetByClientID": func() (*domain.Application, error) { return f.st.GetApplicationByClientID(ctx, a.ClientID) },
@@ -72,7 +72,7 @@ func testWebAuthnApplicationFields(t *testing.T, f fixture) {
 
 	// Clearing them works too.
 	got.WebAuthnRPID, got.WebAuthnOrigins = "", nil
-	must(t, f.st.UpdateApplication(ctx, got))
+	must(t, f.st.UpdateApplication(ctx, got, time.Time{}))
 	x, err := f.st.GetApplication(ctx, tn.ID, a.ID)
 	must(t, err)
 	if x.WebAuthnRPID != "" || len(x.WebAuthnOrigins) != 0 {

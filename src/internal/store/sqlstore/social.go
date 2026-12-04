@@ -3,21 +3,43 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 const idpCols = `tenant_id, provider, client_id, client_secret, allowed_domains, enabled, allow_sign_up, created_at, updated_at`
 
 // PutIdentityProvider creates or replaces a configuration. CreatedAt of an
-// existing one stays.
-func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider) error {
+// existing one stays. With cond.MustNotExist it only inserts; with
+// cond.Expect it only updates a configuration whose updated_at is Expect.
+func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
 	// The explicit check gives the error without relying on the foreign key,
 	// which is still there for a tenant deleted a moment later.
 	var one int
 	if err := s.db.QueryRowContext(ctx, s.q("SELECT 1 FROM tenants WHERE id = ?"), p.TenantID).Scan(&one); err != nil {
 		return mapErr(err)
+	}
+	if !cond.Expect.IsZero() {
+		return s.execCAS(ctx, cond.Expect, `UPDATE identity_providers SET client_id = ?, client_secret = ?,
+		allowed_domains = ?, enabled = ?, allow_sign_up = ?, updated_at = ? WHERE tenant_id = ? AND provider = ?`,
+			[]any{p.ClientID, p.ClientSecret, toJSON(nonNil(p.AllowedDomains)), p.Enabled, p.AllowSignUp,
+				ms(p.UpdatedAt), p.TenantID, p.Provider},
+			"identity_providers", "tenant_id = ? AND provider = ?", p.TenantID, p.Provider)
+	}
+	insert := `INSERT INTO identity_providers (` + idpCols + `) VALUES (?,?,?,?,?,?,?,?,?)`
+	args := []any{p.TenantID, p.Provider, p.ClientID, p.ClientSecret, toJSON(nonNil(p.AllowedDomains)),
+		p.Enabled, p.AllowSignUp, ms(p.CreatedAt), ms(p.UpdatedAt)}
+	if cond.MustNotExist {
+		// The primary key refuses a second configuration; the tenant was
+		// checked above, so a conflict means that one exists.
+		_, err := s.exec(ctx, insert, args...)
+		if errors.Is(err, domain.ErrConflict) {
+			return store.ErrStale
+		}
+		return err
 	}
 	conflict := `ON CONFLICT (tenant_id, provider) DO UPDATE SET client_id = excluded.client_id,
 		client_secret = excluded.client_secret, allowed_domains = excluded.allowed_domains,
@@ -27,9 +49,7 @@ func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvi
 		client_secret = VALUES(client_secret), allowed_domains = VALUES(allowed_domains),
 		enabled = VALUES(enabled), allow_sign_up = VALUES(allow_sign_up), updated_at = VALUES(updated_at)`
 	}
-	_, err := s.exec(ctx, `INSERT INTO identity_providers (`+idpCols+`) VALUES (?,?,?,?,?,?,?,?,?) `+conflict,
-		p.TenantID, p.Provider, p.ClientID, p.ClientSecret, toJSON(nonNil(p.AllowedDomains)),
-		p.Enabled, p.AllowSignUp, ms(p.CreatedAt), ms(p.UpdatedAt))
+	_, err := s.exec(ctx, insert+" "+conflict, args...)
 	return err
 }
 

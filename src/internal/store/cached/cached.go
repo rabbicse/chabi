@@ -231,9 +231,9 @@ func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
 		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, t.ID) })
 }
 
-func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
+func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
 	return s.write(ctx, s.tenantKey(t.ID),
-		func(ctx context.Context) error { return s.Store.UpdateTenant(ctx, t) },
+		func(ctx context.Context) error { return s.Store.UpdateTenant(ctx, t, expect) },
 		func(ctx context.Context) ([]byte, error) { return s.loadTenant(ctx, t.ID) })
 }
 
@@ -252,9 +252,9 @@ func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) er
 }
 
 // UpdateApplication relies on a client ID never changing.
-func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
+func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
 	return s.write(ctx, s.appKey(a.ClientID),
-		func(ctx context.Context) error { return s.Store.UpdateApplication(ctx, a) },
+		func(ctx context.Context) error { return s.Store.UpdateApplication(ctx, a, expect) },
 		func(ctx context.Context) ([]byte, error) { return s.loadApp(ctx, a.ClientID) })
 }
 

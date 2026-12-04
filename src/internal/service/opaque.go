@@ -594,7 +594,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		// that the last write of the password hash is the one that stores the
 		// record with it.
 		u.EmailVerified, u.UpdatedAt = true, now
-		if err := s.store.UpdateUser(ctx, u); err != nil {
+		if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 			return err
 		}
 	}

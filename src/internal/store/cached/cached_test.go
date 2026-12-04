@@ -48,8 +48,8 @@ func (c *countingStore) GetTenant(ctx context.Context, id string) (*domain.Tenan
 	return c.Store.GetTenant(ctx, id)
 }
 
-func (c *countingStore) UpdateApplication(ctx context.Context, a *domain.Application) error {
-	err := c.Store.UpdateApplication(ctx, a)
+func (c *countingStore) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
+	err := c.Store.UpdateApplication(ctx, a, expect)
 	if e := c.failNext.Swap(nil); e != nil {
 		return *e
 	}
@@ -199,10 +199,10 @@ func TestStoreReadsAlwaysUseTheMainDatabase(t *testing.T) {
 	// Change the database without clearing the cache.
 	ten := *e.tenant
 	ten.Status = domain.StatusSuspended
-	if err := e.db.Store.UpdateTenant(t.Context(), &ten); err != nil {
+	if err := e.db.Store.UpdateTenant(t.Context(), &ten, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.db.Store.UpdateApplication(t.Context(), e.disabled()); err != nil {
+	if err := e.db.Store.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.GetTenant(t.Context(), "ten_1"); err != nil || got.Status != domain.StatusSuspended {
@@ -221,7 +221,7 @@ func TestWritesAreSeenByEveryInstanceAtOnce(t *testing.T) {
 		if _, err := a.Lookup().GetTenant(t.Context(), "ten_1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.UpdateApplication(t.Context(), e.disabled()); err != nil {
+		if err := b.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		before := e.db.lookups.Load()
@@ -234,7 +234,7 @@ func TestWritesAreSeenByEveryInstanceAtOnce(t *testing.T) {
 
 		ten := *e.tenant
 		ten.Status = domain.StatusSuspended
-		if err := b.UpdateTenant(t.Context(), &ten); err != nil {
+		if err := b.UpdateTenant(t.Context(), &ten, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := a.Lookup().GetTenant(t.Context(), "ten_1"); err != nil || got.Status != domain.StatusSuspended {
@@ -274,7 +274,7 @@ func TestSlowLookupCannotBringBackAnOldRecord(t *testing.T) {
 		var changed atomic.Bool
 		hook := func() {
 			if changed.CompareAndSwap(false, true) { // write-through also reads the record back
-				if err := b.UpdateApplication(context.Background(), e.disabled()); err != nil {
+				if err := b.UpdateApplication(context.Background(), e.disabled(), time.Time{}); err != nil {
 					t.Error(err)
 				}
 			}
@@ -309,7 +309,7 @@ func TestSharedLoadsNeverPredateTheRequest(t *testing.T) {
 		_, _ = s.Lookup().GetApplicationByClientID(context.Background(), "client-1")
 	}()
 	<-loaded // it holds the old record
-	if err := s.UpdateApplication(t.Context(), e.disabled()); err != nil {
+	if err := s.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	second := make(chan *domain.Application, 1)
@@ -397,7 +397,7 @@ func TestOutageUsesTheMainDatabase(t *testing.T) {
 		s := e.instance(mode)
 		e.redis.down.Store(true)
 		e.lookup(t, s)
-		if err := s.UpdateApplication(t.Context(), e.disabled()); err != nil {
+		if err := s.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 			t.Fatalf("a write failed because the cache was down: %v", err)
 		}
 		if got := e.lookup(t, s); got.Status != domain.StatusDisabled {
@@ -413,7 +413,7 @@ func TestUnclearedCopyStopsBeingUsedAfterTheTTL(t *testing.T) {
 	s := e.instance(cached.Aside)
 	e.lookup(t, s)
 	e.redis.down.Store(true)
-	if err := s.UpdateApplication(t.Context(), e.disabled()); err != nil {
+	if err := s.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	e.redis.down.Store(false)
@@ -431,7 +431,7 @@ func TestUncertainWriteDuringAnOutageIsCleared(t *testing.T) {
 	e.redis.down.Store(true)
 	err := error(context.DeadlineExceeded)
 	e.db.failNext.Store(&err)
-	if got := a.UpdateApplication(t.Context(), e.disabled()); !errors.Is(got, context.DeadlineExceeded) {
+	if got := a.UpdateApplication(t.Context(), e.disabled(), time.Time{}); !errors.Is(got, context.DeadlineExceeded) {
 		t.Fatalf("got %v", got)
 	}
 	e.redis.down.Store(false)
@@ -451,7 +451,7 @@ func TestUncertainWriteStopsCaching(t *testing.T) {
 		e.lookup(t, s)
 		err := error(context.DeadlineExceeded)
 		e.db.failNext.Store(&err)
-		if got := s.UpdateApplication(t.Context(), e.disabled()); !errors.Is(got, context.DeadlineExceeded) {
+		if got := s.UpdateApplication(t.Context(), e.disabled(), time.Time{}); !errors.Is(got, context.DeadlineExceeded) {
 			t.Fatalf("got %v", got)
 		}
 		before := e.db.lookups.Load()
@@ -602,7 +602,7 @@ func TestOutageDoesNotUndoAChange(t *testing.T) {
 			e.lookup(t, b)
 		}
 		// Write around the cache, so nothing will ever clear the old copy.
-		if err := e.db.UpdateApplication(t.Context(), e.disabled()); err != nil {
+		if err := e.db.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		e.clock.Advance(cache.Pause)
@@ -634,7 +634,7 @@ func TestFailedClearIsRetried(t *testing.T) {
 		a, idle := e.instance(mode), e.instance(mode)
 		e.lookup(t, idle)
 		e.redis.down.Store(true)
-		if err := a.UpdateApplication(t.Context(), e.disabled()); err != nil {
+		if err := a.UpdateApplication(t.Context(), e.disabled(), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		e.redis.down.Store(false)

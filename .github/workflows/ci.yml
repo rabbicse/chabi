@@ -189,6 +189,10 @@ jobs:
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes TestMongoConformance/Devices TestMongoConformance/DeviceSessions TestMongoConformance/DeviceRemovalRace TestMongoConformance/TenantMFARememberDays \
             TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
+            TestPostgresConformance/ConditionalUpdate TestPostgresConformance/ConditionalUpdateRace TestPostgresConformance/PutIdentityProviderMustNotExist \
+            TestPgBouncerConformance/ConditionalUpdate TestPgBouncerConformance/ConditionalUpdateRace TestPgBouncerConformance/PutIdentityProviderMustNotExist \
+            TestMySQLConformance/ConditionalUpdate TestMySQLConformance/ConditionalUpdateRace TestMySQLConformance/PutIdentityProviderMustNotExist \
+            TestMongoConformance/ConditionalUpdate TestMongoConformance/ConditionalUpdateRace TestMongoConformance/PutIdentityProviderMustNotExist \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

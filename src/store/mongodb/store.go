@@ -104,6 +104,24 @@ func update(ctx context.Context, c *mongo.Collection, filter, change bson.D) err
 	return nil
 }
 
+// updateCAS is update with a compare-and-swap on updated_at: a non-zero expect
+// adds it to the filter, so that the comparison and the write are one
+// operation. If nothing matches, the record is looked up by filter alone to
+// tell a missing one (domain.ErrNotFound) from a changed one (store.ErrStale).
+func updateCAS(ctx context.Context, c *mongo.Collection, filter, change bson.D, expect time.Time) error {
+	if expect.IsZero() {
+		return update(ctx, c, filter, change)
+	}
+	err := update(ctx, c, append(slices.Clone(filter), eq("updated_at", expect)), change)
+	if !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	if err := exists(ctx, c, filter); err != nil {
+		return err
+	}
+	return store.ErrStale
+}
+
 func remove(ctx context.Context, c *mongo.Collection, filter bson.D) error {
 	res, err := c.DeleteOne(ctx, filter)
 	if err != nil {
@@ -262,10 +280,10 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 	return list(ctx, s.tenants, bson.D{}, p, toTenant)
 }
 
-func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
-	return update(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
+func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
+	return updateCAS(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
-		eq("updated_at", t.UpdatedAt)))
+		eq("updated_at", t.UpdatedAt)), expect)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -295,13 +313,13 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 	return list(ctx, s.applications, bson.D{eq("tenant_id", tenantID)}, p, toApplication)
 }
 
-func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
-	return update(ctx, s.applications, owned(a.TenantID, a.ID), set(
+func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
+	return updateCAS(ctx, s.applications, owned(a.TenantID, a.ID), set(
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
 		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("updated_at", a.UpdatedAt),
-		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)))
+		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)), expect)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -367,10 +385,10 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilt
 	return list(ctx, s.users, filter, p, toUser)
 }
 
-func (s *Store) UpdateUser(ctx context.Context, u *domain.User) error {
-	return update(ctx, s.users, owned(u.TenantID, u.ID), set(
+func (s *Store) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
+	return updateCAS(ctx, s.users, owned(u.TenantID, u.ID), set(
 		eq("email", u.Email), eq("name", u.Name), eq("password_hash", u.PasswordHash), eq("status", u.Status),
-		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt)))
+		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt)), expect)
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
@@ -567,9 +585,9 @@ func (s *Store) ListRoles(ctx context.Context, tenantID string, p store.Page) ([
 	return roles, total, err
 }
 
-func (s *Store) UpdateRole(ctx context.Context, r *domain.Role) error {
-	return update(ctx, s.roles, owned(r.TenantID, r.ID), set(
-		eq("name", r.Name), eq("description", r.Description), eq("updated_at", r.UpdatedAt)))
+func (s *Store) UpdateRole(ctx context.Context, r *domain.Role, expect time.Time) error {
+	return updateCAS(ctx, s.roles, owned(r.TenantID, r.ID), set(
+		eq("name", r.Name), eq("description", r.Description), eq("updated_at", r.UpdatedAt)), expect)
 }
 
 func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
@@ -582,7 +600,7 @@ func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	return nil
 }
 
-func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
+func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	ids := []string{}
 	if len(names) > 0 {
@@ -597,7 +615,7 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 			ids = append(ids, p.ID)
 		}
 	}
-	return update(ctx, s.roles, owned(tenantID, roleID), set(eq("permission_ids", ids)))
+	return updateCAS(ctx, s.roles, owned(tenantID, roleID), set(eq("permission_ids", ids), eq("updated_at", at)), expect)
 }
 
 func (s *Store) AssignRole(ctx context.Context, tenantID, userID, roleID string, at time.Time) error {

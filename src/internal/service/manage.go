@@ -51,7 +51,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*do
 	if err := s.store.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}); err != nil {
+	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}, now, time.Time{}); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.created", m, t.ID, nil)
@@ -89,7 +89,7 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		t.MFARememberDays = *in.MFARememberDays
 	}
 	t.UpdatedAt = s.now()
-	if err := s.store.UpdateTenant(ctx, t); err != nil {
+	if err := s.store.UpdateTenant(ctx, t, time.Time{}); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
@@ -225,7 +225,7 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 		return nil, err
 	}
 	a.UpdatedAt = s.now()
-	if err := s.store.UpdateApplication(ctx, a); err != nil {
+	if err := s.store.UpdateApplication(ctx, a, time.Time{}); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
 		}
@@ -256,7 +256,7 @@ func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id stri
 	}
 	secret := security.NewToken("chs_")
 	a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.now()
-	if err := s.store.UpdateApplication(ctx, a); err != nil {
+	if err := s.store.UpdateApplication(ctx, a, time.Time{}); err != nil {
 		return nil, "", err
 	}
 	s.audit(ctx, tenantID, "application.secret_rotated", m, a.ID, nil)
@@ -329,7 +329,7 @@ func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserIn
 		u.Status = *in.Status
 	}
 	u.UpdatedAt = s.now()
-	if err := s.store.UpdateUser(ctx, u); err != nil {
+	if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 		return nil, err
 	}
 	if disabled {
@@ -436,7 +436,7 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 }
 
 func (s *Service) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
-	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names)
+	err := s.store.SetRolePermissions(ctx, tenantID, roleID, names, s.now(), time.Time{})
 	if errors.Is(err, domain.ErrNotFound) {
 		if _, rerr := s.store.GetRole(ctx, tenantID, roleID); rerr != nil {
 			return rerr
@@ -474,7 +474,7 @@ func (s *Service) UpdateRole(ctx context.Context, tenantID, id string, name, des
 		}
 	}
 	r.UpdatedAt = s.now()
-	if err := s.store.UpdateRole(ctx, r); err != nil {
+	if err := s.store.UpdateRole(ctx, r, time.Time{}); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.E(domain.KindConflict, "name_taken", "a role with this name already exists")
 		}

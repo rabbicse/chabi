@@ -216,7 +216,7 @@ func TestMySQLRetriesDeadlocks(t *testing.T) {
 	for w := range workers {
 		go func() {
 			for i := range rounds {
-				errs <- st.SetRolePermissions(ctx, "t1", "r1", names[(w+i)%3:(w+i)%3+3])
+				errs <- st.SetRolePermissions(ctx, "t1", "r1", names[(w+i)%3:(w+i)%3+3], time.UnixMilli(1), time.Time{})
 			}
 		}()
 	}

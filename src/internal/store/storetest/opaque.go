@@ -76,7 +76,7 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 	cur, err := f.st.GetUser(ctx, tn.ID, u.ID)
 	must(t, err)
 	cur.Name, cur.UpdatedAt = "New name", ts(5*time.Minute)
-	must(t, f.st.UpdateUser(ctx, cur))
+	must(t, f.st.UpdateUser(ctx, cur, time.Time{}))
 	_, err = f.st.IncrementFailedLogins(ctx, tn.ID, u.ID)
 	must(t, err)
 	f.checkOPAQUERecord(r2)

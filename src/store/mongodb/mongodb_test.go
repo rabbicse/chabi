@@ -898,7 +898,7 @@ func TestMongoText(t *testing.T) {
 		u := &domain.User{ID: security.NewID(), TenantID: p.tenant.ID, Email: email, Name: email, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}
 		must(t, st.CreateUser(t.Context(), u))
 		u.Name += "!"
-		must(t, st.UpdateUser(t.Context(), u))
+		must(t, st.UpdateUser(t.Context(), u, time.Time{}))
 		got, err := st.GetUserByEmail(t.Context(), p.tenant.ID, email)
 		if err != nil || got.ID != u.ID || got.Name != email+"!" {
 			t.Errorf("%q: got %+v, %v", email, got, err)
@@ -912,7 +912,7 @@ func TestMongoText(t *testing.T) {
 	bad := "bad \xff byte"
 	u := addUser(t, st, p.tenant.ID)
 	u.Name = bad
-	if err := st.UpdateUser(t.Context(), u); !errors.Is(err, domain.ErrUnstorable) {
+	if err := st.UpdateUser(t.Context(), u, time.Time{}); !errors.Is(err, domain.ErrUnstorable) {
 		t.Errorf("updating to invalid UTF-8: got %v, want ErrUnstorable", err)
 	}
 	u.ID = security.NewID()
@@ -921,7 +921,7 @@ func TestMongoText(t *testing.T) {
 	}
 	a := *p.app
 	a.RedirectURIs = []string{"https://ok.test", bad}
-	if err := st.UpdateApplication(t.Context(), &a); !errors.Is(err, domain.ErrUnstorable) {
+	if err := st.UpdateApplication(t.Context(), &a, time.Time{}); !errors.Is(err, domain.ErrUnstorable) {
 		t.Errorf("invalid UTF-8 in a list: got %v, want ErrUnstorable", err)
 	}
 	if err := st.AppendAuditEvent(t.Context(), &domain.AuditEvent{ID: "e", TenantID: p.tenant.ID, Metadata: map[string]string{"k": bad}}); !errors.Is(err, domain.ErrUnstorable) {

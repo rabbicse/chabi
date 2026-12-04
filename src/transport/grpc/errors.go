@@ -32,6 +32,10 @@ func codeFor(kind domain.Kind) codes.Code {
 		return codes.FailedPrecondition
 	case domain.KindRateLimited:
 		return codes.ResourceExhausted
+	case domain.KindPreconditionFailed:
+		return codes.FailedPrecondition
+	case domain.KindUnprocessable:
+		return codes.InvalidArgument
 	}
 	return codes.Internal
 }

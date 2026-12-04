@@ -397,7 +397,7 @@ func TestExternalUnlinkLastMethod(t *testing.T) {
 		stored, err := w.Store.GetUser(ctx, w.tenant.ID, bob.ID)
 		must(t, err)
 		stored.PasswordHash = domain.OPAQUEHashPrefix + "record-1"
-		must(t, w.Store.UpdateUser(ctx, stored))
+		must(t, w.Store.UpdateUser(ctx, stored, time.Time{}))
 		w.link(bob.ID, "google", "g-bob")
 		// An OPAQUE record is a password: Bob can still sign in without Google.
 		must(t, w.Svc.UnlinkExternalIdentity(ctx, p, w.identities(p)[0].ID, "", meta))
