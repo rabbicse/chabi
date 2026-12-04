@@ -24,40 +24,90 @@ not assume you know OAuth.
 
 **You need:** Docker, and one of Node.js, Go, Java, .NET 10, Python or Ruby.
 
-**Start Chabi.** The admin key is the password for Chabi's management API; make a random
-one. On macOS or Linux:
+**Start Chabi.** The admin key is the password for Chabi's management API. The commands
+below make a random one, start Chabi with it, and wait up to a minute until it is ready.
+
+If `docker run` says *denied* or *unauthorized*, build the image from the source
+first (a minute or two), then run the commands below again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
+If it says the name `chabi` is already in use, remove the old container with
+`docker rm -f -v chabi` and try again.
+
+On macOS or Linux:
 
 ```sh
 export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done; echo "Chabi is ready"
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
+  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
+  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready" ||
+  echo "Chabi did not start: read the message above, or run: docker logs chabi"
 ```
 
-On Windows, in PowerShell 7:
+On Windows, in PowerShell:
 
 ```powershell
-$env:CHABI_ADMIN_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$key = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+$env:CHABI_ADMIN_KEY = -join ($key | ForEach-Object { $_.ToString("x2") })
 docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-do { Start-Sleep 1 } until ($(try { Invoke-RestMethod http://localhost:8080/readyz } catch {})); "Chabi is ready"
+$ready = $false
+if ($LASTEXITCODE -eq 0) {
+  foreach ($i in 1..60) {
+    try { Invoke-RestMethod http://localhost:8080/readyz | Out-Null; $ready = $true; break } catch { Start-Sleep 1 }
+  }
+}
+if ($ready) { "Chabi is ready" } else { "Chabi did not start: read the message above, or run: docker logs chabi" }
 ```
 
-If Docker cannot pull the image, build it from the source with
-`docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"`
-and run the `docker run` line again.
+**Run the program for your language**, in the same terminal (it needs `CHABI_ADMIN_KEY`).
+Each is one file in [`examples/quickstart`](../examples/quickstart) with no packages to
+install. Download it and run it; on Windows, type `curl.exe` instead of `curl`. From a
+clone, skip the download and run it in `examples/quickstart`.
 
-**Run the program for your language**, in the same terminal. Each is one file in
-[`examples/quickstart`](../examples/quickstart) with no packages to install. Download it
-from `https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/<file>`
-(for example with `curl -fsSO`; `curl.exe` on Windows), or use a clone:
+**Node.js** (22 or newer): [`quickstart.mjs`](../examples/quickstart/quickstart.mjs)
 
-| Language | File | Run |
-|---|---|---|
-| Node.js 22+ | [`quickstart.mjs`](../examples/quickstart/quickstart.mjs) | `node quickstart.mjs` |
-| Go 1.24+ | [`main.go`](../examples/quickstart/main.go) | `go run main.go` |
-| Java 17+ | [`QuickStart.java`](../examples/quickstart/QuickStart.java) | `java QuickStart.java` |
-| C# (.NET 10 SDK) | [`quickstart.cs`](../examples/quickstart/quickstart.cs) | `dotnet run quickstart.cs` |
-| Python 3.11+ | [`quickstart.py`](../examples/quickstart/quickstart.py) | `python3 quickstart.py` |
-| Ruby (a recent version) | [`quickstart.rb`](../examples/quickstart/quickstart.rb) | `ruby quickstart.rb` |
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
+node quickstart.mjs
+```
+
+**Go** (1.24 or newer): [`main.go`](../examples/quickstart/main.go)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
+go run main.go
+```
+
+**Java** (17 JDK or newer): [`QuickStart.java`](../examples/quickstart/QuickStart.java)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
+java QuickStart.java
+```
+
+**C#** (.NET 10 SDK): [`quickstart.cs`](../examples/quickstart/quickstart.cs)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.cs
+dotnet run quickstart.cs
+```
+
+**Python** (3.11 or newer; on Windows, `python` or `py` instead of `python3`): [`quickstart.py`](../examples/quickstart/quickstart.py)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.py
+python3 quickstart.py
+```
+
+**Ruby** (a recent version): [`quickstart.rb`](../examples/quickstart/quickstart.rb)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.rb
+ruby quickstart.rb
+```
 
 Each one creates a tenant and an application with the admin key, signs a user up, signs
 in, and asks Chabi who the access token belongs to:

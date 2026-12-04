@@ -359,6 +359,7 @@ jobs:
     # Java 17, Python 3.11 and .NET 10, and the runner's Ruby ("a recent Ruby").
     name: Quick start programs
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -413,6 +414,11 @@ jobs:
                 || { echo "::error::the $name quick start did not print step 4"; exit 1; }
               if grep -qF "$CHABI_ADMIN_KEY" <<<"$out"; then
                 echo "::error::the $name quick start printed the admin key"; exit 1
+              fi
+              # The programs know the client secret only at run time, so check
+              # for a whole token instead: a JWT's header and payload.
+              if grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}' <<<"$out"; then
+                echo "::error::the $name quick start printed an access token"; exit 1
               fi
             done
           }

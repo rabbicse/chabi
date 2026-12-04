@@ -288,30 +288,42 @@ your language that signs a user up and in. You need Docker and one of Node.js, G
 
 ### 1. Start Chabi
 
-The **admin key** is the password for Chabi's management API. Make a random one, start
-Chabi with it, and wait until Chabi is ready.
+The **admin key** is the password for Chabi's management API. The commands below make a
+random one, start Chabi with it, and wait up to a minute until Chabi is ready.
+
+If `docker run` says *denied* or *unauthorized*, build the image from the source
+first (a minute or two), then run the commands below again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
+If it says the name `chabi` is already in use, remove the old container with
+`docker rm -f -v chabi` and try again.
 
 macOS or Linux:
 
 ```sh
 export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-until curl -fs localhost:8080/readyz >/dev/null; do sleep 1; done; echo "Chabi is ready"
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
+  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
+  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready" ||
+  echo "Chabi did not start: read the message above, or run: docker logs chabi"
 ```
 
-Windows (PowerShell 7):
+Windows (PowerShell):
 
 ```powershell
-$env:CHABI_ADMIN_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$key = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+$env:CHABI_ADMIN_KEY = -join ($key | ForEach-Object { $_.ToString("x2") })
 docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-do { Start-Sleep 1 } until ($(try { Invoke-RestMethod http://localhost:8080/readyz } catch {})); "Chabi is ready"
-```
-
-If Docker cannot pull the image, build it from the source instead (a minute or two),
-then run the `docker run` line again:
-
-```sh
-docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+$ready = $false
+if ($LASTEXITCODE -eq 0) {
+  foreach ($i in 1..60) {
+    try { Invoke-RestMethod http://localhost:8080/readyz | Out-Null; $ready = $true; break } catch { Start-Sleep 1 }
+  }
+}
+if ($ready) { "Chabi is ready" } else { "Chabi did not start: read the message above, or run: docker logs chabi" }
 ```
 
 ### 2. Run the example in your language
@@ -334,7 +346,7 @@ curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quic
 go run main.go
 ```
 
-**Java** (17 or newer)
+**Java** (17 JDK or newer)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
@@ -362,7 +374,7 @@ curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quic
 ruby quickstart.rb
 ```
 
-Every one prints the same five lines:
+Every one does the same five steps and prints:
 
 ```
 1. Created tenant "quickstart-9b960f" and application app_aa36338d19a242c4befa39114e654a58
@@ -377,8 +389,6 @@ That is the whole idea of Chabi: your app sends the sign-up and sign-in requests
 access token back, and uses it. Open the file to see each request, explained step by
 step. If you see `Error: ...` instead, the [quick start README](examples/quickstart#output)
 says what to do.
-
-When you are done, remove Chabi and its data with `docker rm -f -v chabi`.
 
 ### The full way: the same thing with curl, over REST, GraphQL and gRPC
 
@@ -422,6 +432,9 @@ grpcurl -plaintext -H "authorization: Bearer $TOKEN" localhost:9090 chabi.v1.Acc
 The tenant's slug must be unique, so to run this a second time, change `acme`. The
 [API walkthrough](docs/walkthrough.md) explains every call, and adds roles, permissions,
 refresh and sign-out.
+
+When you are finished, including the full way above, remove Chabi and its data with
+`docker rm -f -v chabi`.
 
 **Next:**
 

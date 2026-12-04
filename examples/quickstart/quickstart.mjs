@@ -7,6 +7,8 @@
 // Chabi who the access token belongs to. Every run uses new names, so you can
 // run it as often as you like.
 
+import { randomBytes } from "node:crypto";
+
 const CHABI_URL = (process.env.CHABI_URL || "http://localhost:8080").replace(/\/+$/, "");
 const ADMIN_KEY = process.env.CHABI_ADMIN_KEY;
 
@@ -41,7 +43,7 @@ function fail(message) {
 }
 
 // A short random suffix keeps names unique, so reruns never clash.
-const suffix = Math.random().toString(16).slice(2, 8);
+const suffix = randomBytes(3).toString("hex");
 const admin = "Bearer " + ADMIN_KEY;
 
 // Step 1. As the administrator, create a tenant (an isolated set of users) and
