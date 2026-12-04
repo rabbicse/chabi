@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // errPreconditionFailed answers a write whose If-Match names no current tag.
@@ -90,13 +92,31 @@ func checkIfMatch(h string, current any) error {
 	return errPreconditionFailed
 }
 
-// expectFor is the updated_at a write must find: the value just read when
-// the caller sent If-Match, otherwise zero, which writes unconditionally.
-func expectFor(m Meta, read time.Time) time.Time {
-	if m.IfMatch == "" {
-		return time.Time{}
+// errKeptChanging answers an update without a precondition whose record
+// changed under it on every attempt.
+var errKeptChanging = domain.E(domain.KindConflict, "conflict",
+	"the resource kept changing during the update; try again")
+
+// maxWriteAttempts bounds how often an update without a precondition is
+// re-applied to a record that keeps changing.
+const maxWriteAttempts = 3
+
+// writeCAS runs attempt, a read-modify-write that writes with expect = the
+// updated_at it has just read, so no write ever lands on a version it did
+// not see. With a precondition (If-Match or If-None-Match) store.ErrStale is
+// final: the caller gets precondition_failed. Without one, attempt runs
+// again on a fresh read, validation included, up to maxWriteAttempts times,
+// then errKeptChanging.
+func writeCAS(precondition bool, attempt func() error) error {
+	for i := 1; ; i++ {
+		err := attempt()
+		if precondition || !errors.Is(err, store.ErrStale) {
+			return err
+		}
+		if i == maxWriteAttempts {
+			return errKeptChanging
+		}
 	}
-	return read
 }
 
 // touch is the next updated_at of a record last updated at prev. It always

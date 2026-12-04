@@ -280,9 +280,17 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 	// bound to the hash.
 	if rehash {
 		if h, err := s.hasher.Hash(password); err == nil {
-			u.PasswordHash, u.UpdatedAt = h, s.touch(u.UpdatedAt)
-			if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
-				s.log.Warn("password rehash not stored", "user_id", u.ID, "error", err)
+			// Best effort, on the user as read: if the user changed meanwhile
+			// (store.ErrStale), the rehash is skipped and waits for the next
+			// sign-in; it never overwrites the change. The sign-in goes on
+			// with the hash that is stored.
+			oldHash, read := u.PasswordHash, u.UpdatedAt
+			u.PasswordHash, u.UpdatedAt = h, s.touch(read)
+			if err := s.store.UpdateUser(ctx, u, read); err != nil {
+				u.PasswordHash, u.UpdatedAt = oldHash, read
+				if !errors.Is(err, store.ErrStale) {
+					s.log.Warn("password rehash not stored", "user_id", u.ID, "error", err)
+				}
 			}
 		}
 	}
@@ -771,12 +779,16 @@ func (s *Service) ConfirmEmail(ctx context.Context, token string, m Meta) error 
 	if err != nil {
 		return err
 	}
-	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
+	var u *domain.User
+	err = writeCAS(false, func() (err error) {
+		if u, err = s.store.GetUser(ctx, t.TenantID, t.UserID); err != nil {
+			return domain.ErrInvalidVerification
+		}
+		read := u.UpdatedAt
+		u.EmailVerified, u.UpdatedAt = true, s.touch(read)
+		return s.store.UpdateUser(ctx, u, read)
+	})
 	if err != nil {
-		return domain.ErrInvalidVerification
-	}
-	u.EmailVerified, u.UpdatedAt = true, s.touch(u.UpdatedAt)
-	if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
 		return err
 	}
 	m.ActorType, m.ActorID = "user", u.ID
@@ -857,12 +869,34 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	if err != nil {
 		return err
 	}
-	u.PasswordHash, u.UpdatedAt = hash, s.touch(u.UpdatedAt)
-	if markVerified {
-		// Completing a reset proves control of the mailbox.
-		u.EmailVerified = true
-	}
-	return s.store.UpdateUser(ctx, u, time.Time{})
+	// The write is a compare-and-swap on the user as read. If the user
+	// changed meanwhile, the new password is set again on a fresh read, but
+	// only while the password hash is still the one the caller started from:
+	// a password set by someone else in between is never overwritten.
+	proven, first := u.PasswordHash, true
+	return writeCAS(false, func() error {
+		if !first {
+			fresh, err := s.store.GetUser(ctx, u.TenantID, u.ID)
+			if err != nil {
+				return err
+			}
+			if fresh.PasswordHash != proven {
+				return errKeptChanging
+			}
+			if err := s.validatePassword(password, fresh.Email); err != nil {
+				return err
+			}
+			*u = *fresh
+		}
+		first = false
+		read := u.UpdatedAt
+		u.PasswordHash, u.UpdatedAt = hash, s.touch(read)
+		if markVerified {
+			// Completing a reset proves control of the mailbox.
+			u.EmailVerified = true
+		}
+		return s.store.UpdateUser(ctx, u, read)
+	})
 }
 
 // ChangePassword changes the caller's password and revokes their other sessions.

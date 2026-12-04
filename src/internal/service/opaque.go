@@ -585,18 +585,23 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	if t.TenantID != reg.TenantID || t.UserID != reg.UserID {
 		return domain.ErrInvalidVerification
 	}
-	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
-	if err != nil {
-		return domain.ErrInvalidVerification
-	}
-	if !u.EmailVerified {
-		// Using the token proves control of the mailbox. This comes first, so
-		// that the last write of the password hash is the one that stores the
-		// record with it.
-		u.EmailVerified, u.UpdatedAt = true, s.touch(u.UpdatedAt)
-		if err := s.store.UpdateUser(ctx, u, time.Time{}); err != nil {
-			return err
+	// Using the token proves control of the mailbox. This comes first, so
+	// that the last write of the password hash is the one that stores the
+	// record with it.
+	var u *domain.User
+	err = writeCAS(false, func() (err error) {
+		if u, err = s.store.GetUser(ctx, t.TenantID, t.UserID); err != nil {
+			return domain.ErrInvalidVerification
 		}
+		if u.EmailVerified {
+			return nil
+		}
+		read := u.UpdatedAt
+		u.EmailVerified, u.UpdatedAt = true, s.touch(read)
+		return s.store.UpdateUser(ctx, u, read)
+	})
+	if err != nil {
+		return err
 	}
 	rec.UserID = u.ID
 	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); errors.Is(err, domain.ErrNotFound) {

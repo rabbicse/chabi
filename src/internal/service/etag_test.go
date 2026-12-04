@@ -468,3 +468,328 @@ func TestUpdatedAtMovesForwardOnOtherWrites(t *testing.T) {
 		}
 	})
 }
+
+// readHookStore runs the hook carried by the context (once per hook) right
+// after a GetTenant has read, so a test can pause one caller there.
+type readHookStore struct{ store.Store }
+
+type readHook struct {
+	once sync.Once
+	f    func()
+}
+
+type readHookKey struct{}
+
+func (h *readHookStore) GetTenant(c context.Context, id string) (*domain.Tenant, error) {
+	t, err := h.Store.GetTenant(c, id)
+	if hook, ok := c.Value(readHookKey{}).(*readHook); ok {
+		hook.once.Do(hook.f)
+	}
+	return t, err
+}
+
+// pauseAfterRead returns a context whose first GetTenant signals read and
+// then waits for resume to be closed.
+func pauseAfterRead() (c context.Context, read, resume chan struct{}) {
+	read, resume = make(chan struct{}), make(chan struct{})
+	hook := &readHook{f: func() { close(read); <-resume }}
+	return context.WithValue(ctx, readHookKey{}, hook), read, resume
+}
+
+// An update without If-Match that read an older version must not land with
+// the updated_at a conditional reader has since seen. On a frozen clock: A
+// reads T0; B writes T0+1ms; C reads T0+1ms and checks its tag; A writes;
+// C writes. A must not write T0+1ms over B (it re-applies onto B's
+// version), so C's compare-and-swap fails instead of silently replacing a
+// version C never saw.
+func TestUnconditionalWriteCannotHideFromIfMatch(t *testing.T) {
+	w := &world{Env: testutil.NewEnv(t, &readHookStore{Store: memory.New()}, nil), t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	id := w.tenant.ID
+	update := func(c context.Context, name string, m service.Meta) chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := w.Svc.UpdateTenant(c, id, service.TenantInput{Name: ptr(name)}, m)
+			done <- err
+		}()
+		return done
+	}
+
+	ctxA, readA, resumeA := pauseAfterRead()
+	doneA := update(ctxA, "a", meta)
+	<-readA
+	must(t, <-update(ctx, "b", meta))
+	tn, err := w.Svc.GetTenant(ctx, id)
+	must(t, err)
+	ctxC, readC, resumeC := pauseAfterRead()
+	doneC := update(ctxC, "c", ifMatch(service.ETag(tn)))
+	<-readC
+	close(resumeA)
+	must(t, <-doneA)
+	close(resumeC)
+	wantPrecondition(t, <-doneC)
+	tn, err = w.Svc.GetTenant(ctx, id)
+	must(t, err)
+	if tn.Name != "a" {
+		t.Fatalf("name %q, want a", tn.Name)
+	}
+}
+
+// staleStore makes the guarded writes stale: before the first one, interfere
+// changes the record behind the service's back (so the real compare-and-swap
+// fails once); with always, every guarded write is ErrStale.
+type staleStore struct {
+	store.Store
+	interfere func()
+	always    bool
+	writes    atomic.Int64
+}
+
+func (s *staleStore) guard() error {
+	s.writes.Add(1)
+	if f := s.interfere; f != nil {
+		s.interfere = nil
+		f()
+	}
+	if s.always {
+		return store.ErrStale
+	}
+	return nil
+}
+
+func (s *staleStore) reset(interfere func(), always bool) {
+	s.interfere, s.always = interfere, always
+	s.writes.Store(0)
+}
+
+func (s *staleStore) UpdateTenant(c context.Context, t *domain.Tenant, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateTenant(c, t, expect)
+}
+
+func (s *staleStore) UpdateApplication(c context.Context, a *domain.Application, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateApplication(c, a, expect)
+}
+
+func (s *staleStore) UpdateUser(c context.Context, u *domain.User, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateUser(c, u, expect)
+}
+
+func (s *staleStore) UpdateRole(c context.Context, r *domain.Role, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateRole(c, r, expect)
+}
+
+func (s *staleStore) SetRolePermissions(c context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.SetRolePermissions(c, tenantID, roleID, names, at, expect)
+}
+
+func (s *staleStore) PutIdentityProvider(c context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.PutIdentityProvider(c, p, cond)
+}
+
+// bump moves a record's updated_at on by a second directly in the store, as
+// a write from another instance would.
+func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testing.T) any) func() {
+	return func() {
+		ms := time.Second
+		switch v := read(t).(type) {
+		case *domain.Tenant:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateTenant(ctx, v, time.Time{}))
+		case *domain.Application:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateApplication(ctx, v, time.Time{}))
+		case *domain.User:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateUser(ctx, v, time.Time{}))
+		case *domain.Role:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateRole(ctx, v, time.Time{}))
+		case *service.IdentityProviderView:
+			p, err := st.GetIdentityProvider(ctx, w.tenant.ID, v.Provider)
+			must(t, err)
+			p.UpdatedAt = p.UpdatedAt.Add(ms)
+			must(t, st.PutIdentityProvider(ctx, p, store.PutCondition{}))
+		default:
+			t.Fatalf("unexpected %T", v)
+		}
+	}
+}
+
+func newStaleWorld(t *testing.T) (*world, *staleStore, store.Store) {
+	inner := memory.New()
+	s := &staleStore{Store: inner}
+	w := &world{Env: testutil.NewEnv(t, s, withSocial), t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	return w, s, inner
+}
+
+func TestUnconditionalUpdateRetriesOnStale(t *testing.T) {
+	w, s, inner := newStaleWorld(t)
+	for _, op := range conditionals(t, w) {
+		t.Run(op.name, func(t *testing.T) {
+			moved := bump(t, inner, w, op.kind, op.get)
+			var bumped time.Time
+			s.reset(func() { moved(); bumped = updatedAtOf(t, op.get(t)) }, false)
+			out, err := op.update(meta)
+			must(t, err)
+			if n := s.writes.Load(); n != 2 {
+				t.Fatalf("%d writes, want 2", n)
+			}
+			// Re-applied onto the fresh record: updated_at follows the
+			// other write's, not the version first read.
+			if got := updatedAtOf(t, out); !got.Equal(bumped.Add(time.Millisecond)) {
+				t.Fatalf("updated_at %v, want %v", got, bumped.Add(time.Millisecond))
+			}
+			if service.ETag(out) != service.ETag(op.get(t)) {
+				t.Fatal("the returned record is not the stored one")
+			}
+		})
+	}
+	t.Run("UpdateUser keeps the other change", func(t *testing.T) {
+		u := w.register("eve@example.com")
+		s.reset(func() {
+			v, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+			must(t, err)
+			v.EmailVerified, v.UpdatedAt = true, v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateUser(ctx, v, time.Time{}))
+		}, false)
+		got, err := w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{Name: ptr("Eve")}, meta)
+		must(t, err)
+		if got.Name != "Eve" || !got.EmailVerified {
+			t.Fatalf("lost a change: %+v", got)
+		}
+	})
+	t.Run("SetRolePermissions keeps the other change", func(t *testing.T) {
+		_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "x:read", "", meta)
+		must(t, err)
+		r, err := w.Svc.CreateRole(ctx, w.tenant.ID, "auditor", "", nil, meta)
+		must(t, err)
+		s.reset(func() {
+			v, err := inner.GetRole(ctx, w.tenant.ID, r.ID)
+			must(t, err)
+			v.Description, v.UpdatedAt = "changed", v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateRole(ctx, v, time.Time{}))
+		}, false)
+		got, err := w.Svc.SetRolePermissions(ctx, w.tenant.ID, r.ID, []string{"x:read"}, meta)
+		must(t, err)
+		if got.Description != "changed" || len(got.Permissions) != 1 {
+			t.Fatalf("lost a change: %+v", got)
+		}
+	})
+	t.Run("ChangePassword", func(t *testing.T) {
+		u := w.register("fay@example.com")
+		p, err := w.Svc.Authenticate(ctx, w.login(u.Email).AccessToken)
+		must(t, err)
+		s.reset(func() {
+			v, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+			must(t, err)
+			v.Name, v.UpdatedAt = "Fay", v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateUser(ctx, v, time.Time{}))
+		}, false)
+		must(t, w.Svc.ChangePassword(ctx, p, password, "another long password", meta))
+		if n := s.writes.Load(); n != 2 {
+			t.Fatalf("%d writes, want 2", n)
+		}
+		got, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+		must(t, err)
+		if got.Name != "Fay" {
+			t.Fatalf("lost the other change: %+v", got)
+		}
+		_, _, err = w.Svc.Login(ctx, w.app, u.Email, "another long password", meta)
+		must(t, err)
+	})
+	t.Run("ChangePassword never overwrites another password", func(t *testing.T) {
+		u := w.register("gil@example.com")
+		p, err := w.Svc.Authenticate(ctx, w.login(u.Email).AccessToken)
+		must(t, err)
+		s.reset(func() {
+			v, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+			must(t, err)
+			v.PasswordHash, v.UpdatedAt = "set-elsewhere", v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateUser(ctx, v, time.Time{}))
+		}, false)
+		err = w.Svc.ChangePassword(ctx, p, password, "another long password", meta)
+		wantConflict(t, err)
+		got, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+		must(t, err)
+		if got.PasswordHash != "set-elsewhere" {
+			t.Fatal("the other password was overwritten")
+		}
+	})
+}
+
+func TestUnconditionalUpdateGivesUpAfterThreeTries(t *testing.T) {
+	w, s, _ := newStaleWorld(t)
+	for _, op := range conditionals(t, w) {
+		t.Run(op.name, func(t *testing.T) {
+			before := service.ETag(op.get(t))
+			s.reset(nil, true)
+			_, err := op.update(meta)
+			s.always = false
+			wantConflict(t, err)
+			if n := s.writes.Load(); n != 3 {
+				t.Fatalf("%d writes, want 3", n)
+			}
+			if service.ETag(op.get(t)) != before {
+				t.Fatal("the record changed")
+			}
+			// With If-Match, a stale write is final: one write, 412.
+			s.reset(nil, true)
+			_, err = op.update(ifMatch(before))
+			s.always = false
+			wantPrecondition(t, err)
+			if n := s.writes.Load(); n != 1 {
+				t.Fatalf("%d writes with If-Match, want 1", n)
+			}
+		})
+	}
+	t.Run("ChangePassword", func(t *testing.T) {
+		u := w.register("hal@example.com")
+		p, err := w.Svc.Authenticate(ctx, w.login(u.Email).AccessToken)
+		must(t, err)
+		audits := w.events("user.password.changed")
+		s.reset(nil, true)
+		err = w.Svc.ChangePassword(ctx, p, password, "another long password", meta)
+		s.always = false
+		wantConflict(t, err)
+		if n := s.writes.Load(); n != 3 {
+			t.Fatalf("%d writes, want 3", n)
+		}
+		if w.events("user.password.changed") != audits {
+			t.Fatal("a failed change was audited")
+		}
+		_, _, err = w.Svc.Login(ctx, w.app, u.Email, password, meta)
+		must(t, err)
+	})
+}
+
+func wantConflict(t *testing.T, err error) {
+	t.Helper()
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Kind != domain.KindConflict || de.Code != "conflict" {
+		t.Fatalf("got %v, want conflict", err)
+	}
+}
+
+func updatedAtOf(t *testing.T, v any) time.Time {
+	t.Helper()
+	return updatedAt(t, func(service.Meta) (any, error) { return v, nil })
+}

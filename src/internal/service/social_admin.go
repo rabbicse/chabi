@@ -81,64 +81,67 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 	if _, err := s.store.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
-	cur, err := s.store.GetIdentityProvider(ctx, tenantID, provider)
-	creating := errors.Is(err, domain.ErrNotFound)
-	if err != nil && !creating {
-		return nil, err
-	}
-	// If-Match needs the provider to exist; If-None-Match: * needs it not to.
-	var cond store.PutCondition
-	switch {
-	case creating && m.IfMatch != "", !creating && m.IfNoneMatch != "":
-		return nil, errPreconditionFailed
-	case creating && m.IfNoneMatch != "":
-		cond.MustNotExist = true
-	case !creating && m.IfMatch != "":
-		if err := checkIfMatch(m.IfMatch, viewOf(cur)); err != nil {
-			return nil, err
-		}
-		cond.Expect = cur.UpdatedAt
-	}
 	var p domain.IdentityProvider
-	if creating {
-		now := s.now()
-		p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true, CreatedAt: now, UpdatedAt: now}
-	} else {
-		p = *cur
-		p.AllowedDomains = slices.Clone(cur.AllowedDomains)
-		p.UpdatedAt = s.touch(cur.UpdatedAt)
-	}
+	err := writeCAS(m.IfMatch != "" || m.IfNoneMatch != "", func() error {
+		cur, err := s.store.GetIdentityProvider(ctx, tenantID, provider)
+		creating := errors.Is(err, domain.ErrNotFound)
+		if err != nil && !creating {
+			return err
+		}
+		// If-Match needs the provider to exist; If-None-Match: * needs it not
+		// to. Either way the write is a compare-and-swap on what was read: a
+		// create must not replace a provider created meanwhile, an update
+		// must find the updated_at it read.
+		if (creating && m.IfMatch != "") || (!creating && m.IfNoneMatch != "") {
+			return errPreconditionFailed
+		}
+		var cond store.PutCondition
+		if creating {
+			now := s.now()
+			p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true, CreatedAt: now, UpdatedAt: now}
+			cond.MustNotExist = true
+		} else {
+			if err := checkIfMatch(m.IfMatch, viewOf(cur)); err != nil {
+				return err
+			}
+			p = *cur
+			p.AllowedDomains = slices.Clone(cur.AllowedDomains)
+			p.UpdatedAt = s.touch(cur.UpdatedAt)
+			cond.Expect = cur.UpdatedAt
+		}
 
-	if in.ClientID != nil {
-		if err := validateProviderText("client_id", *in.ClientID, maxClientIDLen); err != nil {
-			return nil, err
+		if in.ClientID != nil {
+			if err := validateProviderText("client_id", *in.ClientID, maxClientIDLen); err != nil {
+				return err
+			}
+			p.ClientID = *in.ClientID
+		} else if creating {
+			return domain.Invalid("client_id", "is required")
 		}
-		p.ClientID = *in.ClientID
-	} else if creating {
-		return nil, domain.Invalid("client_id", "is required")
-	}
-	if in.ClientSecret != nil {
-		if err := validateProviderText("client_secret", *in.ClientSecret, maxClientSecretLen); err != nil {
-			return nil, err
+		if in.ClientSecret != nil {
+			if err := validateProviderText("client_secret", *in.ClientSecret, maxClientSecretLen); err != nil {
+				return err
+			}
+			p.ClientSecret = s.socialVault.Seal(secretPurpose, secretOwner(tenantID, provider), []byte(*in.ClientSecret))
+		} else if creating {
+			return domain.Invalid("client_secret", "is required")
 		}
-		p.ClientSecret = s.socialVault.Seal(secretPurpose, secretOwner(tenantID, provider), []byte(*in.ClientSecret))
-	} else if creating {
-		return nil, domain.Invalid("client_secret", "is required")
-	}
-	if in.Enabled != nil {
-		p.Enabled = *in.Enabled
-	}
-	if in.AllowSignUp != nil {
-		p.AllowSignUp = *in.AllowSignUp
-	}
-	if in.AllowedDomains != nil {
-		d, err := validateAllowedDomains(provider, *in.AllowedDomains)
-		if err != nil {
-			return nil, err
+		if in.Enabled != nil {
+			p.Enabled = *in.Enabled
 		}
-		p.AllowedDomains = d
-	}
-	if err := s.store.PutIdentityProvider(ctx, &p, cond); err != nil {
+		if in.AllowSignUp != nil {
+			p.AllowSignUp = *in.AllowSignUp
+		}
+		if in.AllowedDomains != nil {
+			d, err := validateAllowedDomains(provider, *in.AllowedDomains)
+			if err != nil {
+				return err
+			}
+			p.AllowedDomains = d
+		}
+		return s.store.PutIdentityProvider(ctx, &p, cond)
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "identity_provider.updated", m, provider, map[string]string{"provider": provider})
