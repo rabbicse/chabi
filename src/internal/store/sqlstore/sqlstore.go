@@ -95,9 +95,15 @@ func toJSON(v any) string {
 	return string(b)
 }
 
+// listFromJSON reads a list column. It never returns nil: an empty list is
+// [] whether it was stored as [], null or NULL, so a record reads back with
+// the JSON (and so the entity tag) it was written with.
 func listFromJSON(v string) []string {
 	out := []string{}
 	_ = json.Unmarshal([]byte(v), &out)
+	if out == nil {
+		out = []string{}
+	}
 	return out
 }
 
@@ -331,10 +337,10 @@ func scanApp(r scanner) (*domain.Application, error) {
 		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices); err != nil {
 		return nil, mapErr(err)
 	}
+	// webauthn_origins is NULL when there are none (webAuthnOriginsJSON);
+	// it reads as [], the form the service writes.
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
-	if rpOrigins.Valid {
-		a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
-	}
+	a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
 	a.CreatedAt, a.UpdatedAt = fromMs(c), fromMs(u)
 	return &a, nil
 }

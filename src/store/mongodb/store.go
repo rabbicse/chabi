@@ -106,8 +106,12 @@ func update(ctx context.Context, c *mongo.Collection, filter, change bson.D) err
 
 // updateCAS is update with a compare-and-swap on updated_at: a non-zero expect
 // adds it to the filter, so that the comparison and the write are one
-// operation. If nothing matches, the record is looked up by filter alone to
-// tell a missing one (domain.ErrNotFound) from a changed one (store.ErrStale).
+// operation on the primary. If nothing matches, the record is missing
+// (domain.ErrNotFound) or has another updated_at, and so is stale
+// (store.ErrStale). The lookup that tells the two apart only asks whether the
+// record exists, never what its updated_at is: a read may lag the primary
+// (majority read concern), and still show expect while a concurrent winner is
+// not yet majority-committed, but the update was not applied either way.
 func updateCAS(ctx context.Context, c *mongo.Collection, filter, change bson.D, expect time.Time) error {
 	if expect.IsZero() {
 		return update(ctx, c, filter, change)
@@ -116,13 +120,19 @@ func updateCAS(ctx context.Context, c *mongo.Collection, filter, change bson.D, 
 	if !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
-	return staleOrMissing(ctx, c, filter, expect)
+	if err := exists(ctx, c, filter); err != nil {
+		return err
+	}
+	return store.ErrStale
 }
 
-// staleOrMissing returns domain.ErrNotFound if no record matches filter,
+// staleBeforeWrite returns domain.ErrNotFound if no record matches filter,
 // store.ErrStale if one does with an updated_at other than expect, and nil if
-// it has expect.
-func staleOrMissing(ctx context.Context, c *mongo.Collection, filter bson.D, expect time.Time) error {
+// it has expect. It only orders the errors of a write that is refused before
+// it is sent (SetRolePermissions with an unknown permission), so a read that
+// lags only changes which refusal is reported; it must never decide whether
+// a write was applied, which is updateCAS's job.
+func staleBeforeWrite(ctx context.Context, c *mongo.Collection, filter bson.D, expect time.Time) error {
 	err := exists(ctx, c, append(slices.Clone(filter), eq("updated_at", expect)))
 	if !errors.Is(err, domain.ErrNotFound) {
 		return err
@@ -304,7 +314,21 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-func toApplication(d *applicationDoc) *domain.Application { return (*domain.Application)(d) }
+// toApplication reads every list that is missing or null (WebAuthn origins
+// on a document written before they existed) as [], the form the service
+// writes, so an application reads back with the JSON, and so the entity
+// tag, it was written with.
+func toApplication(d *applicationDoc) *domain.Application {
+	if d == nil {
+		return nil
+	}
+	for _, l := range []*[]string{&d.RedirectURIs, &d.AllowedOrigins, &d.WebAuthnOrigins} {
+		if *l == nil {
+			*l = []string{}
+		}
+	}
+	return (*domain.Application)(d)
+}
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
 	return s.insertOwned(ctx, s.applications, a.TenantID, (*applicationDoc)(a))
@@ -623,7 +647,7 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 			// A stale write is reported as such, as the other stores do,
 			// before the unknown permission.
 			if !expect.IsZero() {
-				if err := staleOrMissing(ctx, s.roles, owned(tenantID, roleID), expect); err != nil {
+				if err := staleBeforeWrite(ctx, s.roles, owned(tenantID, roleID), expect); err != nil {
 					return err
 				}
 			}
