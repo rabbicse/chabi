@@ -24,11 +24,54 @@ import (
 // sign-on will, and records the order of the calls that end them.
 type ssoStore struct {
 	store.Store
-	mu       sync.Mutex
-	link     *domain.SSOSession
-	calls    []string
-	failEnd  bool
-	ssoCheck int
+	mu         sync.Mutex
+	link       *domain.SSOSession
+	calls      []string
+	failEnd    bool
+	failRevoke bool
+	ssoCheck   int
+	// ssoCreated and ssoRenewed count the shared sign-ins stored and renewed.
+	ssoCreated, ssoRenewed int
+	// hooks run once, at the named step (see at), as another request running
+	// at that moment would.
+	hooks map[string]func()
+	// lookupGate, if set, runs before every GetSSOSessionByHash.
+	lookupGate func()
+}
+
+// Steps at which a hook can run.
+const (
+	beforeLookup        = "before-lookup"         // GetSSOSessionByHash, before reading
+	beforeCreateSSO     = "before-create-sso"     // CreateSSOSession, before storing
+	afterCreateSSO      = "after-create-sso"      // CreateSSOSession, after storing
+	beforeRenew         = "before-renew"          // RenewSSOSession, before storing
+	afterRenew          = "after-renew"           // RenewSSOSession, after storing
+	afterTouch          = "after-touch"           // TouchSSOSession, after storing
+	afterCreateSession  = "after-create-session"  // CreateSession of a linked session, after storing
+	beforeCreateSession = "before-create-session" // CreateSession of a linked session, before storing
+	beforeCode          = "before-code"           // CreateAuthorizationCode, before storing
+)
+
+// at arranges for fn to run once at step.
+func (s *ssoStore) at(step string, fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hooks == nil {
+		s.hooks = map[string]func(){}
+	}
+	s.hooks[step] = fn
+}
+
+// run runs the hook for step, if any, and removes it first, so that a hook
+// that makes the same call does not run itself again.
+func (s *ssoStore) run(step string) {
+	s.mu.Lock()
+	fn := s.hooks[step]
+	delete(s.hooks, step)
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (s *ssoStore) linkTo(x *domain.SSOSession) {
@@ -57,7 +100,70 @@ func (s *ssoStore) CreateSession(ctx context.Context, x *domain.Session) error {
 		x.SSOSessionID, x.AuthTime = s.link.ID, s.link.AuthTime
 	}
 	s.mu.Unlock()
-	return s.Store.CreateSession(ctx, x)
+	if x.SSOSessionID == "" {
+		return s.Store.CreateSession(ctx, x)
+	}
+	s.run(beforeCreateSession)
+	if err := s.Store.CreateSession(ctx, x); err != nil {
+		return err
+	}
+	s.run(afterCreateSession)
+	return nil
+}
+
+func (s *ssoStore) GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash string) (*domain.SSOSession, error) {
+	s.run(beforeLookup)
+	s.mu.Lock()
+	gate := s.lookupGate
+	s.mu.Unlock()
+	if gate != nil {
+		gate()
+	}
+	return s.Store.GetSSOSessionByHash(ctx, tenantID, tokenHash)
+}
+
+func (s *ssoStore) CreateSSOSession(ctx context.Context, x *domain.SSOSession) error {
+	s.run(beforeCreateSSO)
+	if err := s.Store.CreateSSOSession(ctx, x); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ssoCreated++
+	s.mu.Unlock()
+	s.run(afterCreateSSO)
+	return nil
+}
+
+func (s *ssoStore) RenewSSOSession(ctx context.Context, x *domain.SSOSession, oldTokenHash string) error {
+	s.run(beforeRenew)
+	if err := s.Store.RenewSSOSession(ctx, x, oldTokenHash); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ssoRenewed++
+	s.mu.Unlock()
+	s.run(afterRenew)
+	return nil
+}
+
+func (s *ssoStore) TouchSSOSession(ctx context.Context, tenantID, id, tokenHash string, lastUsed time.Time) error {
+	if err := s.Store.TouchSSOSession(ctx, tenantID, id, tokenHash, lastUsed); err != nil {
+		return err
+	}
+	s.run(afterTouch)
+	return nil
+}
+
+func (s *ssoStore) CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error {
+	s.run(beforeCode)
+	return s.Store.CreateAuthorizationCode(ctx, c)
+}
+
+// counts returns how many shared sign-ins were stored and renewed.
+func (s *ssoStore) counts() (created, renewed int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ssoCreated, s.ssoRenewed
 }
 
 func (s *ssoStore) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -90,6 +196,9 @@ func (s *ssoStore) EndSSOSessions(ctx context.Context, tenantID string, f store.
 
 func (s *ssoStore) RevokeSSOSessions(ctx context.Context, tenantID string, f store.SSOFilter, at time.Time) (int, error) {
 	s.record(filterCall("revoke", f))
+	if s.failRevoke {
+		return 0, context.DeadlineExceeded
+	}
 	return s.Store.RevokeSSOSessions(ctx, tenantID, f, at)
 }
 
@@ -120,10 +229,13 @@ type ssoWorld struct {
 	user           *domain.User
 }
 
-func newSSOWorld(t *testing.T) *ssoWorld {
+func newSSOWorld(t *testing.T) *ssoWorld { return newSSOWorldWith(t, nil) }
+
+// newSSOWorldWith is newSSOWorld with options changed by mod.
+func newSSOWorldWith(t *testing.T, mod func(*service.Options)) *ssoWorld {
 	t.Helper()
 	st := &ssoStore{Store: memory.New()}
-	w := &ssoWorld{world: &world{Env: testutil.NewEnv(t, st, nil), t: t}, st: st}
+	w := &ssoWorld{world: &world{Env: testutil.NewEnv(t, st, mod), t: t}, st: st}
 	w.tenant, w.app, w.secret = w.newTenant("acme")
 	var err error
 	w.signIn, _, err = w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("sign-in"),

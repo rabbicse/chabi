@@ -1,0 +1,513 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
+)
+
+// Single sign-on: the tenant's sign-in app holds a shared sign-in for the
+// browser, and uses it to open sessions in the other applications that are
+// allowed to use it. It is not served by any API yet.
+//
+// Both calls take the sign-in app that the caller authenticated with its
+// client secret, and read it again from the database, together with its
+// tenant, the target application and the user; the cache is never used.
+
+// ssoTokenPrefix starts every sso_token: 256 random bits follow, and only
+// their SHA-256 hash is stored.
+const ssoTokenPrefix = "chso_"
+
+// SSOInput is what the sign-in app sends with an authorization request: the
+// browser's sso_token, a sign-in (email and password, or mfa_token and
+// mfa_code), or both to sign in again.
+type SSOInput struct {
+	SSOToken string
+	SignIn   SignInInput
+}
+
+// SSOAuthorization is the answer to SSOAuthorize: a code for the target
+// application and the times of the shared sign-in it came from. SSOToken is
+// set only by a sign-in, and is shown only this once. A sign-in that needs the
+// MFA step returns domain.ErrMFARequired instead, with the mfa_token in its
+// details, as AuthorizeUser does.
+type SSOAuthorization struct {
+	Authorization
+	SSOToken string `json:"sso_token,omitempty"`
+	// AuthTime is when the user signed in; ExpiresAt is when the shared
+	// sign-in ends at the latest. Using it never moves either.
+	AuthTime  time.Time `json:"auth_time"`
+	ExpiresAt time.Time `json:"sso_expires_at"`
+}
+
+var errSSOSignIn = domain.E(domain.KindInvalid, "invalid_request",
+	"single sign-on accepts email and password, or mfa_token and mfa_code")
+
+// SSOAuthorize answers an authorization request for another application
+// through the sign-in app, with the browser's shared sign-in or a new sign-in.
+//
+// In order: a request with an Origin is refused; signInApp must be the
+// tenant's current sign-in app; then the request and the target application
+// are checked, and prompt and max_age, all before any password. Only then is
+// the shared sign-in used, or the user signed in. A sign-in with an old
+// sso_token signs in again: the same user keeps the shared sign-in, with a new
+// token and times; for a different user the old one ends, with its sessions.
+// An old token that is unknown, ended or another sign-in app's is ignored.
+//
+// The new session is saved before the shared sign-in, the tenant's sign-in
+// app and the user are checked again; if any check fails, the session is
+// revoked, the shared sign-in ended and no code is returned. So a shared
+// logout or a settings change running at the same moment never misses it.
+func (s *Service) SSOAuthorize(ctx context.Context, signInApp *domain.Application, req AuthorizeRequest, in SSOInput, origin string, m Meta) (*SSOAuthorization, error) {
+	if origin != "" {
+		return nil, domain.ErrOriginNotAllowed
+	}
+	signIn, err := s.ssoSignInApp(ctx, signInApp)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.ssoTarget(ctx, signIn, &req)
+	if err != nil {
+		return nil, err
+	}
+	signingIn := in.SignIn.any()
+	if err := ssoPrompt(req, signingIn); err != nil {
+		return nil, err
+	}
+	// Device tokens belong to the app on the user's device, not to the sign-in
+	// app's server, so a remembered device never skips the MFA step here.
+	m.DeviceToken, m.RememberDevice = "", false
+	if signingIn {
+		return s.ssoSignIn(ctx, signIn, target, req, in, m)
+	}
+	return s.ssoUse(ctx, signIn, target, req, in.SSOToken, m)
+}
+
+// SSOLogout ends the shared sign-in that ssoToken names, then revokes every
+// session opened from it. It answers nil for a token it does not know, or
+// another sign-in app's, and works after the shared sign-in has expired. If
+// a step fails it returns the error, so the sign-in app can try again; once
+// the first step has succeeded, every session from it is blocked anyway.
+func (s *Service) SSOLogout(ctx context.Context, signInApp *domain.Application, ssoToken, origin string, m Meta) error {
+	if origin != "" {
+		return domain.ErrOriginNotAllowed
+	}
+	signIn, err := s.ssoSignInApp(ctx, signInApp)
+	if err != nil {
+		return err
+	}
+	if ssoToken == "" {
+		return nil
+	}
+	x, err := s.store.GetSSOSessionByHash(ctx, signIn.TenantID, security.HashToken(ssoToken))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if x.ApplicationID != signIn.ID {
+		return nil
+	}
+	m.ActorType, m.ActorID = "user", x.UserID
+	return s.endSSO(ctx, x, "logout", m)
+}
+
+// endSSO ends one shared sign-in, then revokes the sessions opened from it,
+// and audits it as sso.ended with the reason.
+func (s *Service) endSSO(ctx context.Context, x *domain.SSOSession, reason string, m Meta) error {
+	f, now := store.SSOFilter{ID: x.ID}, s.now()
+	ended, err := s.store.EndSSOSessions(ctx, x.TenantID, f, now)
+	revoked := 0
+	if err == nil {
+		revoked, err = s.store.RevokeSSOSessions(ctx, x.TenantID, f, now)
+	}
+	md := map[string]string{"reason": reason, "sso_sessions_ended": strconv.Itoa(ended), "sessions_revoked": strconv.Itoa(revoked)}
+	if err != nil {
+		md["incomplete"] = "true"
+		s.log.Error("shared sign-in not fully ended", "sso_session_id", x.ID, "reason", reason, "error", err)
+	}
+	s.auditSSO(ctx, x, "sso.ended", m, md)
+	return err
+}
+
+func (s *Service) auditSSO(ctx context.Context, x *domain.SSOSession, event string, m Meta, md map[string]string) {
+	md["sso_session_id"] = x.ID
+	s.audit(ctx, x.TenantID, event, m, x.UserID, md)
+}
+
+// ssoSignInApp reads the caller again from the database and returns it if it
+// is still an active confidential application, with the same client secret,
+// of an active tenant whose sign-in app it is. A copy that is out of date, as
+// one from the cache can be, is refused.
+func (s *Service) ssoSignInApp(ctx context.Context, caller *domain.Application) (*domain.Application, error) {
+	if caller == nil || caller.ClientSecretHash == "" {
+		return nil, domain.ErrInvalidClient
+	}
+	app, err := s.store.GetApplication(ctx, caller.TenantID, caller.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrInvalidClient
+	}
+	if err != nil {
+		return nil, err
+	}
+	if app.Status != domain.StatusActive || app.Type != domain.AppConfidential || app.ClientID != caller.ClientID ||
+		!security.ConstantTimeEqual(app.ClientSecretHash, caller.ClientSecretHash) {
+		return nil, domain.ErrInvalidClient
+	}
+	t, err := s.store.GetTenant(ctx, app.TenantID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrInvalidClient
+	}
+	if err != nil {
+		return nil, err
+	}
+	if t.Status != domain.StatusActive {
+		return nil, domain.ErrInvalidClient
+	}
+	if t.SSOApplicationID != app.ID {
+		return nil, domain.ErrSSONotAllowed
+	}
+	return app, nil
+}
+
+// ssoTarget checks the request and the application it is for, read from the
+// database: active, in the sign-in app's tenant, the redirect URI registered
+// exactly, allowed to use single sign-on with every redirect URI https
+// (checked again here, in case a change raced turning it on), and PKCE with
+// S256. It sets the default response_type in req.
+func (s *Service) ssoTarget(ctx context.Context, signIn *domain.Application, req *AuthorizeRequest) (*domain.Application, error) {
+	defaultResponseType(req)
+	unknown := domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
+	if req.ClientID == "" {
+		return nil, unknown
+	}
+	app, err := s.store.GetApplicationByClientID(ctx, req.ClientID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, unknown
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Another tenant's application answers as an unknown one.
+	if app.Status != domain.StatusActive || app.TenantID != signIn.TenantID {
+		return nil, unknown
+	}
+	if req.RedirectURI == "" || !containsString(app.RedirectURIs, req.RedirectURI) {
+		return nil, domain.ErrInvalidRedirectURI
+	}
+	if !app.SSOEnabled || checkSSORedirects(app.RedirectURIs) != nil {
+		return nil, domain.ErrSSONotAllowed
+	}
+	if code, desc := validateRequestShape(*req); code != "" {
+		return nil, domain.E(domain.KindInvalid, code, desc)
+	}
+	return app, nil
+}
+
+// ssoPrompt applies prompt and max_age before anything is checked against a
+// shared sign-in or a password (OpenID Connect Core section 3.1.2.1). A
+// sign-in meets login, select_account and any max_age. Without one, max_age
+// above 0 is compared with the shared sign-in's time later.
+func ssoPrompt(req AuthorizeRequest, signingIn bool) error {
+	prompts := strings.Fields(req.Prompt)
+	has := func(v string) bool { return containsString(prompts, v) }
+	switch {
+	case has("none") && len(prompts) > 1:
+		return domain.E(domain.KindInvalid, "invalid_request", "prompt=none cannot be used with other values")
+	case has("consent"):
+		return domain.ErrConsentRequired
+	case has("none") && signingIn:
+		// prompt=none must not show anything, so a sign-in cannot meet it.
+		return domain.ErrLoginRequired
+	case signingIn:
+		return nil
+	case has("login"):
+		return domain.ErrLoginRequired
+	case has("select_account"):
+		return domain.ErrAccountSelectionRequired
+	case req.MaxAge != nil && *req.MaxAge == 0:
+		return domain.ErrLoginRequired
+	}
+	return nil
+}
+
+// maxAgeMet reports whether a sign-in at authTime is at most maxAge seconds
+// old at now. A value too large to be a duration is always met.
+func maxAgeMet(maxAge int64, authTime, now time.Time) bool {
+	if maxAge >= int64(math.MaxInt64/time.Second) {
+		return true
+	}
+	return now.Sub(authTime) <= time.Duration(maxAge)*time.Second
+}
+
+// any reports whether in has any field of a sign-in.
+func (in SignInInput) any() bool {
+	return in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" ||
+		in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external()
+}
+
+// ssoUse opens the target application from the shared sign-in that token
+// names. It needs no password and returns no new token.
+func (s *Service) ssoUse(ctx context.Context, signIn, target *domain.Application, req AuthorizeRequest, token string, m Meta) (*SSOAuthorization, error) {
+	x, u, err := s.usableSSO(ctx, signIn, token)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	if req.MaxAge != nil && !maxAgeMet(*req.MaxAge, x.AuthTime, now) {
+		return nil, domain.ErrLoginRequired
+	}
+	err = s.store.TouchSSOSession(ctx, x.TenantID, x.ID, x.TokenHash, now)
+	if errors.Is(err, domain.ErrConflict) {
+		return nil, domain.ErrLoginRequired // ended or renewed meanwhile
+	}
+	if err != nil {
+		return nil, err
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	return s.ssoOpen(ctx, signIn, target, req, u, x, "", "sso.used", m)
+}
+
+// usableSSO returns the shared sign-in that token names and its user, if it
+// belongs to the sign-in app, has not ended, is within both time limits and
+// its user is active with the same security stamp. Any other answer is
+// login_required.
+func (s *Service) usableSSO(ctx context.Context, signIn *domain.Application, token string) (*domain.SSOSession, *domain.User, error) {
+	if token == "" {
+		return nil, nil, domain.ErrLoginRequired
+	}
+	x, err := s.store.GetSSOSessionByHash(ctx, signIn.TenantID, security.HashToken(token))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil, domain.ErrLoginRequired
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	now := s.now()
+	if x.ApplicationID != signIn.ID || x.EndedAt != nil || !now.Before(x.ExpiresAt) ||
+		!now.Before(x.LastUsedAt.Add(s.opt.SSOIdleTTL)) {
+		return nil, nil, domain.ErrLoginRequired
+	}
+	u, err := s.ssoUser(ctx, x)
+	if err != nil {
+		return nil, nil, err
+	}
+	return x, u, nil
+}
+
+// ssoUser reads the shared sign-in's user from the database and returns them
+// if they may still use it: active, verified if that is required, and with
+// the security stamp it was started with.
+func (s *Service) ssoUser(ctx context.Context, x *domain.SSOSession) (*domain.User, error) {
+	u, err := s.store.GetUser(ctx, x.TenantID, x.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrLoginRequired
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != domain.StatusActive || (s.opt.RequireEmailVerification && !u.EmailVerified) {
+		return nil, domain.ErrLoginRequired
+	}
+	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	mfaID := ""
+	if rec != nil {
+		mfaID = rec.ID
+	}
+	if !security.ConstantTimeEqual(x.SecurityStamp, ssoStamp(u, mfaID)) {
+		return nil, domain.ErrLoginRequired
+	}
+	return u, nil
+}
+
+// ssoStamp is the security stamp: a hash of the user's ID, password hash and
+// confirmed MFA record ID ("" if none). A password or MFA change, by any
+// server, changes it.
+func ssoStamp(u *domain.User, mfaID string) string {
+	h := sha256.New()
+	for _, part := range []string{"chabi sso stamp v1", u.TenantID, u.ID, u.PasswordHash, mfaID} {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		h.Write(n[:])
+		h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ssoSignIn signs the user in through the sign-in app, then starts or renews
+// the shared sign-in and opens the target application from it. Nothing about
+// the old shared sign-in changes until every sign-in step has succeeded.
+func (s *Service) ssoSignIn(ctx context.Context, signIn, target *domain.Application, req AuthorizeRequest, in SSOInput, m Meta) (*SSOAuthorization, error) {
+	si := in.SignIn
+	mfaStep := si.MFAToken != "" || si.MFACode != ""
+	switch {
+	case si.OPAQUELoginID != "" || len(si.KE3) > 0 || si.webAuthn() || si.external():
+		return nil, errSSOSignIn
+	case mfaStep && (si.MFAToken == "" || si.MFACode == "" || si.Email != "" || si.Password != ""):
+		return nil, errSSOSignIn
+	case !mfaStep && (si.Email == "" || si.Password == ""):
+		return nil, errSSOSignIn
+	}
+	old, err := s.oldSSO(ctx, signIn, in.SSOToken)
+	if err != nil {
+		return nil, err
+	}
+	var u *domain.User
+	if mfaStep {
+		u, m, err = s.completeMFA(ctx, signIn, si.MFAToken, si.MFACode, m)
+	} else {
+		u, m, err = s.verifyCredentials(ctx, signIn, si.Email, si.Password, m)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now()
+	token := security.NewToken(ssoTokenPrefix)
+	x := &domain.SSOSession{TenantID: u.TenantID, UserID: u.ID, ApplicationID: signIn.ID,
+		TokenHash: security.HashToken(token), SecurityStamp: ssoStamp(u, m.mfaID),
+		AuthTime: now, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.opt.SSOTTL)}
+	if old != nil && old.UserID == u.ID {
+		x.ID, x.CreatedAt = old.ID, old.CreatedAt
+		err := s.store.RenewSSOSession(ctx, x, old.TokenHash)
+		if errors.Is(err, domain.ErrConflict) {
+			// Ended, or renewed by another request first: only one renewal
+			// can win, and the other signs in again.
+			return nil, domain.ErrLoginRequired
+		}
+		if err != nil {
+			return nil, err
+		}
+		return s.ssoOpen(ctx, signIn, target, req, u, x, token, "sso.renewed", m)
+	}
+	if old != nil {
+		// Another user signs in on this browser: the old shared sign-in ends
+		// with its sessions before the new one starts.
+		if err := s.endSSO(ctx, old, "user_switched", m); err != nil {
+			return nil, err
+		}
+	}
+	x.ID = security.NewID()
+	if err := s.store.CreateSSOSession(ctx, x); err != nil {
+		return nil, err
+	}
+	return s.ssoOpen(ctx, signIn, target, req, u, x, token, "sso.started", m)
+}
+
+// oldSSO returns the shared sign-in that the old token names, or nil if it is
+// unknown, ended or another sign-in app's. An expired one can still be renewed.
+func (s *Service) oldSSO(ctx context.Context, signIn *domain.Application, token string) (*domain.SSOSession, error) {
+	if token == "" {
+		return nil, nil
+	}
+	x, err := s.store.GetSSOSessionByHash(ctx, signIn.TenantID, security.HashToken(token))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if x.ApplicationID != signIn.ID || x.EndedAt != nil {
+		return nil, nil
+	}
+	return x, nil
+}
+
+// ssoOpen opens a session in the target application from the shared sign-in
+// x, checks again that x and everything it depends on still hold, and only
+// then issues the code. token is the new sso_token after a sign-in, or "".
+func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Application, req AuthorizeRequest, u *domain.User,
+	x *domain.SSOSession, token, event string, m Meta) (*SSOAuthorization, error) {
+	now := s.now()
+	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: target.ID,
+		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: x.AuthTime,
+		ExpiresAt: now.Add(time.Duration(target.RefreshTokenTTL) * time.Second), SSOSessionID: x.ID}
+	if err := s.store.CreateSession(ctx, sess); err != nil {
+		return nil, err
+	}
+	if err := s.ssoStillValid(ctx, signIn, x); err != nil {
+		if undo := s.undoSSO(ctx, x, sess, m); undo != nil {
+			return nil, undo
+		}
+		return nil, err
+	}
+	code, err := s.issueCodeFor(ctx, target, req, u, sess, "sso", m)
+	if err != nil {
+		_ = s.store.RevokeSession(ctx, sess.ID, s.now())
+		return nil, err
+	}
+	redirect, err := s.RedirectURL(req, url.Values{"code": {code}})
+	if err != nil {
+		return nil, err
+	}
+	s.auditSSO(ctx, x, event, m, map[string]string{"session_id": sess.ID, "client_id": target.ClientID})
+	return &SSOAuthorization{
+		Authorization: Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: redirect,
+			ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer},
+		SSOToken: token, AuthTime: x.AuthTime, ExpiresAt: x.ExpiresAt,
+	}, nil
+}
+
+// ssoStillValid checks, after the session is saved, that the shared sign-in
+// has not ended, that the sign-in app is still active and the tenant's current
+// one in an active tenant, and that the user may still use it. A shared
+// logout, a settings change or a password change that ran meanwhile has either
+// finished ending the shared sign-in, which this sees, or will revoke the
+// session, which already exists.
+func (s *Service) ssoStillValid(ctx context.Context, signIn *domain.Application, x *domain.SSOSession) error {
+	err := s.store.CheckSSOSession(ctx, x.TenantID, x.UserID, x.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrLoginRequired
+	}
+	if err != nil {
+		return err
+	}
+	t, err := s.store.GetTenant(ctx, x.TenantID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrSSONotAllowed
+	}
+	if err != nil {
+		return err
+	}
+	if t.Status != domain.StatusActive || t.SSOApplicationID != signIn.ID {
+		return domain.ErrSSONotAllowed
+	}
+	a, err := s.store.GetApplication(ctx, x.TenantID, signIn.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrSSONotAllowed
+	}
+	if err != nil {
+		return err
+	}
+	if a.Status != domain.StatusActive {
+		return domain.ErrSSONotAllowed
+	}
+	_, err = s.ssoUser(ctx, x)
+	return err
+}
+
+// undoSSO is what a failed check after saving the session does: it ends the
+// shared sign-in, revokes the sessions opened from it, and revokes sess in
+// any case. It returns an error if any step failed.
+func (s *Service) undoSSO(ctx context.Context, x *domain.SSOSession, sess *domain.Session, m Meta) error {
+	err := s.endSSO(ctx, x, "sign_in_check_failed", m)
+	if rerr := s.store.RevokeSession(ctx, sess.ID, s.now()); rerr != nil && err == nil {
+		err = rerr
+	}
+	return err
+}
