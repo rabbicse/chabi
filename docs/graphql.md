@@ -167,6 +167,52 @@ A document that is refused looks like this:
 }
 ```
 
+## Conditional updates and idempotency keys
+
+New. They work as in the [REST API](api.md#conditional-requests), with arguments instead
+of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counterpart.
+
+- **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`,
+  `IdentityProvider` and `Profile`, including the items of lists. It is a quoted string.
+- **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`,
+  `updateRole`, `setRolePermissions`, `updateMe` and `setIdentityProvider`. Pass an
+  `etag` you read, a comma-separated list of them, or `"*"` for any existing resource.
+  A stale tag fails the field with `precondition_failed`. Weak tags never match.
+- **`ifNoneMatch`** is an argument of `setIdentityProvider` only, and only `"*"` is
+  useful: it means create only, and fails with `precondition_failed` if the provider
+  exists.
+- **`idempotencyKey`** is an argument of `createTenant`, `createApplication`,
+  `createUser`, `createPermission` and `createRole`. The rules (1 to 255 visible ASCII
+  characters, 24 hours, scoped to the caller, tenant and operation) are those of
+  [REST idempotency keys](api.md#idempotency-keys). A retry with the same body returns
+  the resource as it is now. The same key with another body fails with
+  `idempotency_key_reused`; while the first request runs it fails with
+  `idempotency_key_in_use`.
+- **`ApplicationWithSecret.replayed: Boolean!`** is `true` when `createApplication`
+  answered a key it had already seen. `clientSecret` is then `null`; rotate the secret
+  if you lost the first response. The other creates have no `replayed` field.
+- **Empty or null.** An argument that is sent but empty (`ifMatch: ""`) fails with
+  `validation_failed`. `null`, or leaving the argument out, means no condition.
+- **Errors** are the codes of REST in `extensions.code`: `precondition_failed`,
+  `idempotency_key_reused`, `idempotency_key_in_use`, `validation_failed`, and `conflict`
+  when an update without `ifMatch` keeps colliding with other writes (retry it).
+
+The tag of `me` is the profile's: it covers the user and their live roles and
+permissions, and changes when a role is assigned or a role's permissions change. It is
+`Profile.etag`. `updateMe` returns a `User`, and only there `User.etag` is the profile
+tag, so you can pass it back as `ifMatch`; everywhere else `User.etag` is the plain user
+tag, the one `updateUser` compares. A user's tag also changes when they sign in
+(`lastLoginAt` is part of it), and setting a role's permissions changes the role's
+`updatedAt` and tag.
+
+```graphql
+mutation {
+  updateRole(tenantId: "…", id: "…", description: "Billing", ifMatch: "\"q1Xc3aFv0mD8b2kR7nTzLw\"") {
+    id description etag
+  }
+}
+```
+
 ## Limits
 
 | Limit | Value | When exceeded |
@@ -655,6 +701,9 @@ The operations and their rules are the same. The wire format differs in these wa
   `sub`, `tid`, `sid`, `iss`, `exp` and `iat` (as Unix seconds).
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts
   them in `meta.pagination`.
+- **Conditional requests.** Tags and conditions are fields and arguments, not headers;
+  there is no `304` and no `Idempotent-Replayed` header (only
+  `ApplicationWithSecret.replayed`).
 
 ## References
 

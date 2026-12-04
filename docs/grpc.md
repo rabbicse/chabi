@@ -121,12 +121,12 @@ A failed RPC returns a gRPC status. Its code tells the kind of failure:
 
 | gRPC code | REST status | Meaning |
 |---|---|---|
-| `INVALID_ARGUMENT` | 400 | The request is invalid. |
+| `INVALID_ARGUMENT` | 400, 422 | The request is invalid, or an idempotency key was reused with a different request (`idempotency_key_reused`, REST `422`). Check the `reason`. |
 | `UNAUTHENTICATED` | 401 | Credentials are missing or wrong. |
 | `PERMISSION_DENIED` | 403 | The caller is known but may not do this. |
 | `NOT_FOUND` | 404 | No such resource in this tenant. |
-| `ALREADY_EXISTS` | 409 | A resource with this name, slug or email exists, or the request does not fit the user's MFA state, for example `mfa_not_enabled`. Check the `reason`. |
-| `FAILED_PRECONDITION` | 423 | The account is locked. |
+| `ALREADY_EXISTS` | 409 | A resource with this name, slug or email exists, the request does not fit the user's MFA state, for example `mfa_not_enabled`, an update kept colliding with other writes (`conflict`), or an idempotency key is still in use (`idempotency_key_in_use`). Check the `reason`. |
+| `FAILED_PRECONDITION` | 423, 412 | The account is locked, or the `if_match` tag is stale (`precondition_failed`, REST `412`). Check the `reason`. |
 | `RESOURCE_EXHAUSTED` | 429 | Rate limited. |
 | `INTERNAL` | 500 | An error inside Chabi. The message is always `an internal error occurred`; the cause is in Chabi's log under the request ID. |
 
@@ -387,6 +387,36 @@ The client secret is returned only by `CreateApplication` and
 - **Status and type values** are the strings of the REST API: `active`, `disabled`,
   `suspended`, `confidential`, `public`.
 - **IDs** are UUIDs, except `client_id` (`app_…`).
+
+## Conditional updates and idempotency keys
+
+New. They work as in the [REST API](api.md#conditional-requests), with fields instead of
+headers.
+
+- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role` and
+  `IdentityProvider`, a quoted string.
+- **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
+  `UpdateRole`, `SetRolePermissions`, `UpdateMe` and `SetIdentityProvider`. Send an
+  `etag` you read, a comma-separated list, or `"*"`. A stale tag fails with
+  `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
+- **`optional string if_none_match`** is on `SetIdentityProvider` only; `"*"` means create
+  only.
+- **`optional string idempotency_key`** is on `CreateTenant`, `CreateApplication`,
+  `CreateUser`, `CreatePermission` and `CreateRole`. The rules are those of
+  [REST idempotency keys](api.md#idempotency-keys). The same key with another request
+  fails with `INVALID_ARGUMENT` and reason `idempotency_key_reused`; while the first
+  call runs it fails with `ALREADY_EXISTS` and reason `idempotency_key_in_use`.
+- **`bool replayed`** is in the five create responses. It is `true` when the response is
+  the earlier call's, in its current state. A replayed `CreateApplication` has no
+  `client_secret`; rotate the secret if you lost the first response.
+- **Set but empty** (`if_match: ""`) fails with `INVALID_ARGUMENT` and reason
+  `validation_failed`. Unset means no condition.
+- **`GetMe` and `UpdateMe`** carry the profile's tag (user, roles and permissions) in the
+  response's own `etag` field, while the nested `user.etag` is the plain user tag. Pass
+  the response-level `etag` as the `if_match` of `UpdateMe`.
+- A user's tag also changes when the user signs in (`last_login_at` is part of it).
+- An update without `if_match` that keeps colliding with other writes is retried and may
+  fail with reason `conflict` (`ALREADY_EXISTS`); retry it.
 
 ## A Go client
 

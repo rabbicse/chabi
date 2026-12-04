@@ -612,9 +612,9 @@ type User {
 
 type Profile {
   user: User!
-  "Role names carried by the access token."
+  "Names of the roles assigned to the user, read live (not from the access token)."
   roles: [String!]!
-  "Permission names carried by the access token."
+  "Names of the permissions those roles grant, read live (not from the access token)."
   permissions: [String!]!
   """
   The entity tag of the profile, which covers the roles and permissions as
