@@ -13,7 +13,7 @@ require (
 	github.com/rabbicse/chabi/src/transport/grpc v0.0.0
 	github.com/rabbicse/chabi/src/webauthn v0.0.0
 	google.golang.org/grpc v1.85.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
