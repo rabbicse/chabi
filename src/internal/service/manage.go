@@ -51,9 +51,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*do
 	if err := s.store.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	// The tenant is not returned yet, so nothing else can have changed the
-	// role: this write needs no compare-and-swap.
-	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}, now, time.Time{}); err != nil {
+	if err := s.store.SetRolePermissions(ctx, t.ID, role.ID, []string{perm.Name}, s.touch(role.UpdatedAt), role.UpdatedAt); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.created", m, t.ID, nil)
@@ -455,8 +453,28 @@ func (s *Service) CreateRole(ctx context.Context, tenantID, name, description st
 		return nil, err
 	}
 	if len(permissions) > 0 {
-		if err := s.setRolePermissions(ctx, tenantID, r.ID, permissions, s.touch(r.UpdatedAt), r.UpdatedAt); err != nil {
-			_ = s.store.DeleteRole(ctx, tenantID, r.ID)
+		// Another administrator may edit the role as soon as it exists, so
+		// this is an update like any other: on the role as read, re-applied
+		// to a fresh read if it changed.
+		attempts := 0
+		err := writeCAS(false, func() error {
+			attempts++
+			cur := r
+			if attempts > 1 {
+				fresh, err := s.store.GetRole(ctx, tenantID, r.ID)
+				if err != nil {
+					return err
+				}
+				cur = fresh
+			}
+			return s.setRolePermissions(ctx, tenantID, r.ID, permissions, s.touch(cur.UpdatedAt), cur.UpdatedAt)
+		})
+		if err != nil {
+			// Delete the role only if no one else has changed it: a role
+			// another request has edited is theirs too.
+			if attempts == 1 {
+				_ = s.store.DeleteRole(ctx, tenantID, r.ID)
+			}
 			return nil, err
 		}
 	}

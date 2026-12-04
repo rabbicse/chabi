@@ -38,6 +38,8 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 	idp := f.idp(tn.ID, domain.ProviderGoogle)
 	idp.UpdatedAt = ts(0)
 	must(t, f.st.PutIdentityProvider(ctx, idp, store.PutCondition{}))
+	// SetOPAQUERecord compares the user's updated_at; a user of its own.
+	ou := f.user(tn.ID, "opaque@example.com")
 
 	return map[string]casTarget{
 		"tenant": {id: tn.ID,
@@ -118,6 +120,29 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 					t.Errorf("identity provider CreatedAt changed to %v", x.CreatedAt)
 				}
 				return x.UpdatedAt, x.ClientID, nil
+			}},
+		"opaque record": {id: ou.ID,
+			write: func(tenantID, id, v string, at, expect time.Time) error {
+				r := f.opaqueRecord(&domain.User{TenantID: tenantID, ID: id}, 1)
+				r.Record = []byte(v)
+				return f.st.SetOPAQUERecord(ctx, r, at, expect)
+			},
+			read: func(id string) (time.Time, string, error) {
+				x, err := f.st.GetUser(ctx, tn.ID, id)
+				if err != nil {
+					return time.Time{}, "", err
+				}
+				r, err := f.st.GetOPAQUERecord(ctx, tn.ID, id)
+				if errors.Is(err, domain.ErrNotFound) {
+					return x.UpdatedAt, "", nil
+				}
+				if err != nil {
+					return time.Time{}, "", err
+				}
+				if x.PasswordHash != r.PasswordHash() {
+					t.Errorf("password hash %q does not name the record %q", x.PasswordHash, r.PasswordHash())
+				}
+				return x.UpdatedAt, string(r.Record), nil
 			}},
 	}
 }

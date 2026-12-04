@@ -14,3 +14,9 @@ func ProviderSettings(s *Service, ctx context.Context, tenantID, provider string
 
 // KnownDevice exposes knownDevice to the tests in package service_test.
 var KnownDevice = (*Service).knownDevice
+
+// WriteCAS and ErrPreconditionFailed expose the retry loop to the tests.
+var (
+	WriteCAS              = writeCAS
+	ErrPreconditionFailed = errPreconditionFailed
+)

@@ -463,8 +463,8 @@ func TestUpdatedAtMovesForwardOnOtherWrites(t *testing.T) {
 		plusOne(t, before.UpdatedAt, w.user(u.ID).UpdatedAt)
 
 		v, rec := w.signUp("bob@example.com")
-		if !w.user(v.ID).UpdatedAt.Equal(v.UpdatedAt.Add(time.Millisecond)) || rec == nil {
-			t.Fatalf("sign-up: updated_at %v, created %v, want +1ms", w.user(v.ID).UpdatedAt, v.UpdatedAt)
+		if got := w.user(v.ID); !got.UpdatedAt.Equal(got.CreatedAt.Add(time.Millisecond)) || !got.UpdatedAt.Equal(v.UpdatedAt) || rec == nil {
+			t.Fatalf("sign-up: stored updated_at %v, created %v, returned %v; want created+1ms", got.UpdatedAt, got.CreatedAt, v.UpdatedAt)
 		}
 	})
 }
@@ -541,6 +541,7 @@ func TestUnconditionalWriteCannotHideFromIfMatch(t *testing.T) {
 type staleStore struct {
 	store.Store
 	interfere func()
+	skip      int // guarded writes to let through before interfering
 	always    bool
 	writes    atomic.Int64
 }
@@ -548,8 +549,12 @@ type staleStore struct {
 func (s *staleStore) guard() error {
 	s.writes.Add(1)
 	if f := s.interfere; f != nil {
-		s.interfere = nil
-		f()
+		if s.skip > 0 {
+			s.skip--
+		} else {
+			s.interfere = nil
+			f()
+		}
 	}
 	if s.always {
 		return store.ErrStale
@@ -558,7 +563,7 @@ func (s *staleStore) guard() error {
 }
 
 func (s *staleStore) reset(interfere func(), always bool) {
-	s.interfere, s.always = interfere, always
+	s.interfere, s.always, s.skip = interfere, always, 0
 	s.writes.Store(0)
 }
 
@@ -595,6 +600,13 @@ func (s *staleStore) SetRolePermissions(c context.Context, tenantID, roleID stri
 		return err
 	}
 	return s.Store.SetRolePermissions(c, tenantID, roleID, names, at, expect)
+}
+
+func (s *staleStore) SetOPAQUERecord(c context.Context, r *domain.OPAQUERecord, at, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.SetOPAQUERecord(c, r, at, expect)
 }
 
 func (s *staleStore) PutIdentityProvider(c context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
@@ -792,4 +804,248 @@ func wantConflict(t *testing.T, err error) {
 func updatedAtOf(t *testing.T, v any) time.Time {
 	t.Helper()
 	return updatedAt(t, func(service.Meta) (any, error) { return v, nil })
+}
+
+// renameUser changes a user's name directly in the store, moving updated_at
+// on by a second, as another request would.
+func renameUser(t *testing.T, st store.Store, tenantID, id, name string) func() {
+	return func() {
+		v, err := st.GetUser(ctx, tenantID, id)
+		must(t, err)
+		v.Name, v.UpdatedAt = name, v.UpdatedAt.Add(time.Second)
+		must(t, st.UpdateUser(ctx, v, time.Time{}))
+	}
+}
+
+// Each of these writes is a compare-and-swap: a change that lands between
+// its read and its write makes it retry on the fresh record (the change is
+// kept), or skip, never overwrite. A zero expect would write once over it.
+func TestOtherWritesAreCompareAndSwap(t *testing.T) {
+	t.Run("RotateApplicationSecret", func(t *testing.T) {
+		w, s, inner := newStaleWorld(t)
+		s.reset(func() {
+			a, err := inner.GetApplication(ctx, w.tenant.ID, w.app.ID)
+			must(t, err)
+			a.Name, a.UpdatedAt = "renamed", a.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateApplication(ctx, a, time.Time{}))
+		}, false)
+		a, secret, err := w.Svc.RotateApplicationSecret(ctx, w.tenant.ID, w.app.ID, meta)
+		must(t, err)
+		if n := s.writes.Load(); n != 2 || a.Name != "renamed" {
+			t.Fatalf("%d writes, name %q; want 2 writes keeping the other change", n, a.Name)
+		}
+		_, err = w.Svc.AuthenticateClient(ctx, a.ClientID, secret, "", true)
+		must(t, err)
+	})
+	t.Run("ConfirmEmail", func(t *testing.T) {
+		inner := memory.New()
+		s := &staleStore{Store: inner}
+		w := &world{Env: testutil.NewEnv(t, s, func(o *service.Options) {
+			o.RequireEmailVerification = true
+			o.EmailVerificationURL = "https://app.test/verify?token={token}"
+		}), t: t}
+		w.tenant, w.app, w.secret = w.newTenant("acme")
+		u := w.register("ada@example.com")
+		msg, _ := w.Mail.Last(u.Email)
+		token := strings.TrimSpace(msg.Body[strings.Index(msg.Body, "chv_"):])
+		s.reset(renameUser(t, inner, w.tenant.ID, u.ID, "Renamed"), false)
+		must(t, w.Svc.ConfirmEmail(ctx, token, meta))
+		got, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+		must(t, err)
+		if n := s.writes.Load(); n != 2 || got.Name != "Renamed" || !got.EmailVerified {
+			t.Fatalf("%d writes, %+v; want 2 writes, verified, keeping the other change", n, got)
+		}
+	})
+	t.Run("PasswordRehashSkipsOnStale", func(t *testing.T) {
+		inner := memory.New()
+		s := &staleStore{Store: inner}
+		weak := testutil.NewEnv(t, s, func(o *service.Options) { o.PBKDF2Iterations = 1000 })
+		slug := "acme"
+		tn, err := weak.Svc.CreateTenant(ctx, service.TenantInput{Slug: &slug, Name: &slug}, meta)
+		must(t, err)
+		app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
+		must(t, err)
+		u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+		must(t, err)
+		strong := testutil.NewEnv(t, s, func(o *service.Options) { o.PBKDF2Iterations = 4000; o.Clock = weak.Clock.Now })
+		s.reset(renameUser(t, inner, tn.ID, u.ID, "Renamed"), false)
+		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		must(t, err) // the sign-in goes on
+		got, err := inner.GetUser(ctx, tn.ID, u.ID)
+		must(t, err)
+		if n := s.writes.Load(); n != 1 || got.Name != "Renamed" || strings.Contains(got.PasswordHash, "$i=4000$") {
+			t.Fatalf("%d writes, %+v; want the rehash skipped (1 write) and the other change kept", n, got)
+		}
+		// The next sign-in rehashes.
+		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		must(t, err)
+		got, err = inner.GetUser(ctx, tn.ID, u.ID)
+		must(t, err)
+		if !strings.Contains(got.PasswordHash, "$i=4000$") || got.Name != "Renamed" {
+			t.Fatalf("not rehashed later: %+v", got)
+		}
+	})
+	t.Run("CreateRolePermissions", func(t *testing.T) {
+		w, s, inner := newStaleWorld(t)
+		_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, "x:read", "", meta)
+		must(t, err)
+		var created string
+		s.reset(func() {
+			list, _, err := inner.ListRoles(ctx, w.tenant.ID, store.Page{})
+			must(t, err)
+			for _, r := range list {
+				if r.Name == "auditor" {
+					created = r.ID
+					r.Description, r.UpdatedAt = "edited", r.UpdatedAt.Add(time.Second)
+					must(t, inner.UpdateRole(ctx, r, time.Time{}))
+				}
+			}
+		}, false)
+		r, err := w.Svc.CreateRole(ctx, w.tenant.ID, "auditor", "", []string{"x:read"}, meta)
+		must(t, err)
+		if n := s.writes.Load(); n != 2 || r.ID != created || r.Description != "edited" || len(r.Permissions) != 1 {
+			t.Fatalf("%d writes, %+v; want 2 writes keeping the other edit", n, r)
+		}
+		// When it keeps changing, the request fails with conflict, and a
+		// role someone else has edited is not deleted.
+		s.reset(func() {
+			list, _, err := inner.ListRoles(ctx, w.tenant.ID, store.Page{})
+			must(t, err)
+			for _, r := range list {
+				if r.Name == "watcher" {
+					created = r.ID
+					r.Description, r.UpdatedAt = "edited", r.UpdatedAt.Add(time.Second)
+					must(t, inner.UpdateRole(ctx, r, time.Time{}))
+				}
+			}
+			s.always = true
+		}, false)
+		_, err = w.Svc.CreateRole(ctx, w.tenant.ID, "watcher", "", []string{"x:read"}, meta)
+		s.always = false
+		wantConflict(t, err)
+		if _, err := inner.GetRole(ctx, w.tenant.ID, created); err != nil {
+			t.Fatalf("the edited role was deleted: %v", err)
+		}
+		// A role no one else touched is still removed when its permissions
+		// are refused.
+		_, err = w.Svc.CreateRole(ctx, w.tenant.ID, "lonely", "", []string{"no:such"}, meta)
+		wantField(t, err, "permissions")
+		list, _, err := inner.ListRoles(ctx, w.tenant.ID, store.Page{})
+		must(t, err)
+		for _, r := range list {
+			if r.Name == "lonely" {
+				t.Fatal("the refused role was kept")
+			}
+		}
+	})
+}
+
+func newStaleOPAQUEWorld(t *testing.T) (*opaqueWorld, *staleStore, store.Store) {
+	t.Helper()
+	inner := memory.New()
+	s := &staleStore{Store: inner}
+	p, st := &stubPake{}, &countingStore{Store: s}
+	env := testutil.NewEnv(t, st, func(o *service.Options) { o.OPAQUE, o.OPAQUEKey = p, opaqueKey })
+	w := &opaqueWorld{world: &world{Env: env, t: t}, pake: p, st: st}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	return w, s, inner
+}
+
+// The OPAQUE writes of a password are compare-and-swaps on the user: another
+// change is kept, and another password is never overwritten.
+func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
+	t.Run("reset verifies the email on a fresh read", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		u := w.register("ada@example.com")
+		token := w.resetToken(u.Email)
+		r := w.resetStart(token)
+		s.reset(renameUser(t, inner, w.tenant.ID, u.ID, "Renamed"), false)
+		must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+		got := w.user(u.ID)
+		// UpdateUser stale, UpdateUser, SetOPAQUERecord.
+		if n := s.writes.Load(); n != 3 || got.Name != "Renamed" || !got.EmailVerified || got.PasswordHash != w.record(u.ID).PasswordHash() {
+			t.Fatalf("%d writes, %+v; want 3 writes keeping the other change", n, got)
+		}
+	})
+	t.Run("reset record write retries on a fresh read", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		u := w.register("ada@example.com")
+		_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{EmailVerified: ptr(true)}, meta)
+		must(t, err)
+		token := w.resetToken(u.Email)
+		r := w.resetStart(token)
+		s.reset(renameUser(t, inner, w.tenant.ID, u.ID, "Renamed"), false)
+		must(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+		got := w.user(u.ID)
+		if n := s.writes.Load(); n != 2 || got.Name != "Renamed" || got.PasswordHash != w.record(u.ID).PasswordHash() {
+			t.Fatalf("%d writes, %+v; want 2 writes keeping the other change", n, got)
+		}
+	})
+	t.Run("reset never overwrites another password", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		u := w.register("ada@example.com")
+		_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{EmailVerified: ptr(true)}, meta)
+		must(t, err)
+		token := w.resetToken(u.Email)
+		r := w.resetStart(token)
+		s.reset(func() {
+			v, err := inner.GetUser(ctx, w.tenant.ID, u.ID)
+			must(t, err)
+			v.PasswordHash, v.UpdatedAt = "set-elsewhere", v.UpdatedAt.Add(time.Second)
+			must(t, inner.UpdateUser(ctx, v, time.Time{}))
+		}, false)
+		wantConflict(t, w.Svc.OPAQUEResetFinish(ctx, token, r.RegistrationID, upload(r), meta))
+		if got := w.user(u.ID); got.PasswordHash != "set-elsewhere" {
+			t.Fatalf("the other password was overwritten: %q", got.PasswordHash)
+		}
+	})
+	t.Run("register finish retries on a fresh read", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		u, rec := w.registered("ada@example.com")
+		p := w.principal(w.signIn(u.Email, rec))
+		s.reset(renameUser(t, inner, w.tenant.ID, u.ID, "Renamed"), false)
+		must(t, w.switchTo(p))
+		got := w.user(u.ID)
+		if n := s.writes.Load(); n != 2 || got.Name != "Renamed" || got.PasswordHash != w.record(u.ID).PasswordHash() {
+			t.Fatalf("%d writes, %+v; want 2 writes keeping the other change", n, got)
+		}
+	})
+	t.Run("sign-up retries on a fresh read", func(t *testing.T) {
+		w, s, inner := newStaleOPAQUEWorld(t)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		must(t, err)
+		s.reset(func() {
+			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
+			must(t, err)
+			renameUser(t, inner, w.tenant.ID, v.ID, "Renamed")()
+		}, false)
+		u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+		must(t, err)
+		got := w.user(u.ID)
+		if n := s.writes.Load(); n != 2 || got.Name != "Renamed" || got.PasswordHash != w.record(u.ID).PasswordHash() {
+			t.Fatalf("%d writes, %+v; want 2 writes keeping the other change", n, got)
+		}
+	})
+}
+
+// writeCAS retries only the store's stale signal, not the service's own
+// precondition_failed, which has the same code.
+func TestWriteCASRetriesOnlyTheStoreStale(t *testing.T) {
+	calls := 0
+	err := service.WriteCAS(false, func() error { calls++; return service.ErrPreconditionFailed })
+	if calls != 1 || err != error(service.ErrPreconditionFailed) {
+		t.Fatalf("%d calls, %v; want the precondition answer after 1 call", calls, err)
+	}
+	calls = 0
+	err = service.WriteCAS(false, func() error { calls++; return fmt.Errorf("wrapped: %w", store.ErrStale) })
+	if calls != 3 {
+		t.Fatalf("%d calls, want 3", calls)
+	}
+	wantConflict(t, err)
+	calls = 0
+	err = service.WriteCAS(true, func() error { calls++; return store.ErrStale })
+	if calls != 1 {
+		t.Fatalf("%d calls with a precondition, want 1", calls)
+	}
+	wantPrecondition(t, err)
 }

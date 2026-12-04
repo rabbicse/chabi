@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -106,17 +107,53 @@ const maxWriteAttempts = 3
 // not see. With a precondition (If-Match or If-None-Match) store.ErrStale is
 // final: the caller gets precondition_failed. Without one, attempt runs
 // again on a fresh read, validation included, up to maxWriteAttempts times,
-// then errKeptChanging.
+// then errKeptChanging. Only the store's own stale signal is retried: the
+// service's precondition_failed has the same code but is an answer.
 func writeCAS(precondition bool, attempt func() error) error {
 	for i := 1; ; i++ {
 		err := attempt()
-		if precondition || !errors.Is(err, store.ErrStale) {
+		if precondition || !isStoreStale(err) {
 			return err
 		}
 		if i == maxWriteAttempts {
 			return errKeptChanging
 		}
 	}
+}
+
+// isStoreStale reports whether err is, or wraps, store.ErrStale itself.
+// errors.Is would not do: domain errors match on their code, and
+// errPreconditionFailed has the code of store.ErrStale.
+func isStoreStale(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == error(store.ErrStale) {
+			return true
+		}
+	}
+	return false
+}
+
+// passwordCAS runs write, which replaces u's password hash with a
+// compare-and-swap on read (u's updated_at), through writeCAS. If u changed
+// meanwhile, u is read again and write retried, but only while its password
+// hash is still the one first read: a password set by another request in
+// between is never overwritten (errKeptChanging).
+func (s *Service) passwordCAS(ctx context.Context, u *domain.User, write func(u *domain.User, read time.Time) error) error {
+	proven, first := u.PasswordHash, true
+	return writeCAS(false, func() error {
+		if !first {
+			fresh, err := s.store.GetUser(ctx, u.TenantID, u.ID)
+			if err != nil {
+				return err
+			}
+			if fresh.PasswordHash != proven {
+				return errKeptChanging
+			}
+			*u = *fresh
+		}
+		first = false
+		return write(u, u.UpdatedAt)
+	})
 }
 
 // touch is the next updated_at of a record last updated at prev. It always

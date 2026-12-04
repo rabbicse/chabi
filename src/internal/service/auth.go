@@ -869,27 +869,10 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	if err != nil {
 		return err
 	}
-	// The write is a compare-and-swap on the user as read. If the user
-	// changed meanwhile, the new password is set again on a fresh read, but
-	// only while the password hash is still the one the caller started from:
-	// a password set by someone else in between is never overwritten.
-	proven, first := u.PasswordHash, true
-	return writeCAS(false, func() error {
-		if !first {
-			fresh, err := s.store.GetUser(ctx, u.TenantID, u.ID)
-			if err != nil {
-				return err
-			}
-			if fresh.PasswordHash != proven {
-				return errKeptChanging
-			}
-			if err := s.validatePassword(password, fresh.Email); err != nil {
-				return err
-			}
-			*u = *fresh
+	return s.passwordCAS(ctx, u, func(u *domain.User, read time.Time) error {
+		if err := s.validatePassword(password, u.Email); err != nil {
+			return err
 		}
-		first = false
-		read := u.UpdatedAt
 		u.PasswordHash, u.UpdatedAt = hash, s.touch(read)
 		if markVerified {
 			// Completing a reset proves control of the mailbox.

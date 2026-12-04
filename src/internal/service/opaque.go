@@ -412,9 +412,13 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); err != nil {
+	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		// A user whose password hash names a record that was never stored
-		// could never sign in, and would hold the email.
+		// could never sign in, and would hold the email. A user whose
+		// password another request has set meanwhile is theirs: kept.
+		if err == errKeptChanging {
+			return nil, err
+		}
 		if derr := s.store.DeleteUser(context.WithoutCancel(ctx), u.TenantID, u.ID); derr != nil {
 			s.log.Error("user without an OPAQUE record not deleted", "user_id", u.ID, "error", derr)
 		}
@@ -424,6 +428,19 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
 	s.sendVerification(ctx, u)
 	return u, nil
+}
+
+// storeOPAQUERecord stores rec as u's password, with the compare-and-swap
+// and retry rule of passwordCAS.
+func (s *Service) storeOPAQUERecord(ctx context.Context, u *domain.User, rec *domain.OPAQUERecord) error {
+	return s.passwordCAS(ctx, u, func(u *domain.User, read time.Time) error {
+		at := s.touch(read)
+		if err := s.store.SetOPAQUERecord(ctx, rec, at, read); err != nil {
+			return err
+		}
+		u.PasswordHash, u.UpdatedAt = rec.PasswordHash(), at
+		return nil
+	})
 }
 
 // signedInUser requires a user who signed in within RecentSignIn: the
@@ -510,7 +527,7 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 		return errBadRegistrationID
 	}
 	now := s.now()
-	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); err != nil {
+	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		return err
 	}
 	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, p.SessionID, now); err != nil {
@@ -604,7 +621,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		return err
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); errors.Is(err, domain.ErrNotFound) {
+	if err := s.storeOPAQUERecord(ctx, u, rec); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err
