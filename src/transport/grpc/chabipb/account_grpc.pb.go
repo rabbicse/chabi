@@ -56,6 +56,20 @@ type AccountServiceClient interface {
 	// RemoveWebAuthnCredential removes one of the caller's security keys. It
 	// needs the password.
 	RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error)
+	// ListMyExternalIdentities lists the provider accounts the caller has linked.
+	ListMyExternalIdentities(ctx context.Context, in *ListMyExternalIdentitiesRequest, opts ...grpc.CallOption) (*ListMyExternalIdentitiesResponse, error)
+	// StartExternalLink starts linking the caller's account to one at a
+	// provider. It needs the caller's password. Finish with FinishExternalLink.
+	// A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+	StartExternalLink(ctx context.Context, in *StartExternalLinkRequest, opts ...grpc.CallOption) (*StartExternalLinkResponse, error)
+	// FinishExternalLink finishes a link with the code the provider sent back.
+	// A provider account that is linked to another user is ALREADY_EXISTS
+	// ("external_identity_in_use").
+	FinishExternalLink(ctx context.Context, in *FinishExternalLinkRequest, opts ...grpc.CallOption) (*FinishExternalLinkResponse, error)
+	// UnlinkExternalIdentity removes one of the caller's provider accounts. It
+	// needs the password, and fails with ALREADY_EXISTS ("last_sign_in_method")
+	// when it is the caller's only way to sign in.
+	UnlinkExternalIdentity(ctx context.Context, in *UnlinkExternalIdentityRequest, opts ...grpc.CallOption) (*UnlinkExternalIdentityResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error)
@@ -180,6 +194,42 @@ func (c *accountServiceClient) RemoveWebAuthnCredential(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *accountServiceClient) ListMyExternalIdentities(ctx context.Context, in *ListMyExternalIdentitiesRequest, opts ...grpc.CallOption) (*ListMyExternalIdentitiesResponse, error) {
+	out := new(ListMyExternalIdentitiesResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyExternalIdentities", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) StartExternalLink(ctx context.Context, in *StartExternalLinkRequest, opts ...grpc.CallOption) (*StartExternalLinkResponse, error) {
+	out := new(StartExternalLinkResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/StartExternalLink", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) FinishExternalLink(ctx context.Context, in *FinishExternalLinkRequest, opts ...grpc.CallOption) (*FinishExternalLinkResponse, error) {
+	out := new(FinishExternalLinkResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/FinishExternalLink", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) UnlinkExternalIdentity(ctx context.Context, in *UnlinkExternalIdentityRequest, opts ...grpc.CallOption) (*UnlinkExternalIdentityResponse, error) {
+	out := new(UnlinkExternalIdentityResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/UnlinkExternalIdentity", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListMySessions(ctx context.Context, in *ListMySessionsRequest, opts ...grpc.CallOption) (*ListMySessionsResponse, error) {
 	out := new(ListMySessionsResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMySessions", in, out, opts...)
@@ -240,6 +290,20 @@ type AccountServiceServer interface {
 	// RemoveWebAuthnCredential removes one of the caller's security keys. It
 	// needs the password.
 	RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error)
+	// ListMyExternalIdentities lists the provider accounts the caller has linked.
+	ListMyExternalIdentities(context.Context, *ListMyExternalIdentitiesRequest) (*ListMyExternalIdentitiesResponse, error)
+	// StartExternalLink starts linking the caller's account to one at a
+	// provider. It needs the caller's password. Finish with FinishExternalLink.
+	// A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+	StartExternalLink(context.Context, *StartExternalLinkRequest) (*StartExternalLinkResponse, error)
+	// FinishExternalLink finishes a link with the code the provider sent back.
+	// A provider account that is linked to another user is ALREADY_EXISTS
+	// ("external_identity_in_use").
+	FinishExternalLink(context.Context, *FinishExternalLinkRequest) (*FinishExternalLinkResponse, error)
+	// UnlinkExternalIdentity removes one of the caller's provider accounts. It
+	// needs the password, and fails with ALREADY_EXISTS ("last_sign_in_method")
+	// when it is the caller's only way to sign in.
+	UnlinkExternalIdentity(context.Context, *UnlinkExternalIdentityRequest) (*UnlinkExternalIdentityResponse, error)
 	// ListMySessions lists the caller's active sessions, one per signed-in
 	// device.
 	ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error)
@@ -287,6 +351,18 @@ func (UnimplementedAccountServiceServer) ConfirmWebAuthnRegistration(context.Con
 }
 func (UnimplementedAccountServiceServer) RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RemoveWebAuthnCredential not implemented")
+}
+func (UnimplementedAccountServiceServer) ListMyExternalIdentities(context.Context, *ListMyExternalIdentitiesRequest) (*ListMyExternalIdentitiesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListMyExternalIdentities not implemented")
+}
+func (UnimplementedAccountServiceServer) StartExternalLink(context.Context, *StartExternalLinkRequest) (*StartExternalLinkResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartExternalLink not implemented")
+}
+func (UnimplementedAccountServiceServer) FinishExternalLink(context.Context, *FinishExternalLinkRequest) (*FinishExternalLinkResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishExternalLink not implemented")
+}
+func (UnimplementedAccountServiceServer) UnlinkExternalIdentity(context.Context, *UnlinkExternalIdentityRequest) (*UnlinkExternalIdentityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UnlinkExternalIdentity not implemented")
 }
 func (UnimplementedAccountServiceServer) ListMySessions(context.Context, *ListMySessionsRequest) (*ListMySessionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListMySessions not implemented")
@@ -522,6 +598,78 @@ func _AccountService_RemoveWebAuthnCredential_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_ListMyExternalIdentities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyExternalIdentitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListMyExternalIdentities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ListMyExternalIdentities",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListMyExternalIdentities(ctx, req.(*ListMyExternalIdentitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_StartExternalLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartExternalLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).StartExternalLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/StartExternalLink",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).StartExternalLink(ctx, req.(*StartExternalLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_FinishExternalLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishExternalLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).FinishExternalLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/FinishExternalLink",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).FinishExternalLink(ctx, req.(*FinishExternalLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_UnlinkExternalIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnlinkExternalIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).UnlinkExternalIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/UnlinkExternalIdentity",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).UnlinkExternalIdentity(ctx, req.(*UnlinkExternalIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListMySessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMySessionsRequest)
 	if err := dec(in); err != nil {
@@ -612,6 +760,22 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveWebAuthnCredential",
 			Handler:    _AccountService_RemoveWebAuthnCredential_Handler,
+		},
+		{
+			MethodName: "ListMyExternalIdentities",
+			Handler:    _AccountService_ListMyExternalIdentities_Handler,
+		},
+		{
+			MethodName: "StartExternalLink",
+			Handler:    _AccountService_StartExternalLink_Handler,
+		},
+		{
+			MethodName: "FinishExternalLink",
+			Handler:    _AccountService_FinishExternalLink_Handler,
+		},
+		{
+			MethodName: "UnlinkExternalIdentity",
+			Handler:    _AccountService_UnlinkExternalIdentity_Handler,
 		},
 		{
 			MethodName: "ListMySessions",

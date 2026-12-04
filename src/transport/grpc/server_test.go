@@ -76,7 +76,7 @@ func TestReflection(t *testing.T) {
 			}
 		}
 	}
-	if want != 9 || !strings.Contains(served, "grpc.health.v1.Health") {
+	if want != 10 || !strings.Contains(served, "grpc.health.v1.Health") {
 		t.Fatalf("%d services defined, want 9; served: %s", want, served)
 	}
 

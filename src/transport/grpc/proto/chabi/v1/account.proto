@@ -14,8 +14,9 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // admin key is refused (PERMISSION_DENIED): it has no user identity.
 //
 // BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
-// security key RPCs take a password or a code, so they also count against the
-// per-address limit on credential requests.
+// security key RPCs take a password or a code, and so do StartExternalLink,
+// FinishExternalLink and UnlinkExternalIdentity, so they also count against
+// the per-address limit on credential requests.
 service AccountService {
   // GetMe returns the caller's profile with their current roles and
   // permissions.
@@ -70,6 +71,28 @@ service AccountService {
   // RemoveWebAuthnCredential removes one of the caller's security keys. It
   // needs the password.
   rpc RemoveWebAuthnCredential(RemoveWebAuthnCredentialRequest) returns (RemoveWebAuthnCredentialResponse);
+
+  // Provider accounts (Google, GitHub) linked to the caller (new, not
+  // independently reviewed). While the server has no CHABI_SOCIAL_KEY, these
+  // four RPCs fail with NOT_FOUND (reason "not_found") whatever the request.
+
+  // ListMyExternalIdentities lists the provider accounts the caller has linked.
+  rpc ListMyExternalIdentities(ListMyExternalIdentitiesRequest) returns (ListMyExternalIdentitiesResponse);
+
+  // StartExternalLink starts linking the caller's account to one at a
+  // provider. It needs the caller's password. Finish with FinishExternalLink.
+  // A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+  rpc StartExternalLink(StartExternalLinkRequest) returns (StartExternalLinkResponse);
+
+  // FinishExternalLink finishes a link with the code the provider sent back.
+  // A provider account that is linked to another user is ALREADY_EXISTS
+  // ("external_identity_in_use").
+  rpc FinishExternalLink(FinishExternalLinkRequest) returns (FinishExternalLinkResponse);
+
+  // UnlinkExternalIdentity removes one of the caller's provider accounts. It
+  // needs the password, and fails with ALREADY_EXISTS ("last_sign_in_method")
+  // when it is the caller's only way to sign in.
+  rpc UnlinkExternalIdentity(UnlinkExternalIdentityRequest) returns (UnlinkExternalIdentityResponse);
 
   // ListMySessions lists the caller's active sessions, one per signed-in
   // device.
@@ -197,6 +220,59 @@ message RemoveWebAuthnCredentialRequest {
 }
 
 message RemoveWebAuthnCredentialResponse {}
+
+// ExternalIdentity is a provider account linked to a user. The provider's own
+// identifier is not shown.
+message ExternalIdentity {
+  string id = 1;
+  string provider = 2;
+  string email = 3;
+  google.protobuf.Timestamp created_at = 4;
+  // Set once the account has been used to sign in.
+  google.protobuf.Timestamp last_used_at = 5;
+}
+
+message ListMyExternalIdentitiesRequest {}
+
+message ListMyExternalIdentitiesResponse {
+  repeated ExternalIdentity identities = 1;
+}
+
+message StartExternalLinkRequest {
+  // "google" or "github".
+  string provider = 1;
+  // Where the provider sends the browser back to; one of the application's
+  // redirect URIs.
+  string redirect_uri = 2;
+  // The caller's password.
+  string password = 3;
+}
+
+message StartExternalLinkResponse {
+  // Where to send the browser.
+  string authorization_url = 1;
+  // Names this link in FinishExternalLink. Single use.
+  string state = 2;
+  // Seconds left to finish.
+  int64 expires_in = 3;
+}
+
+message FinishExternalLinkRequest {
+  string provider = 1;
+  string state = 2;
+  string code = 3;
+}
+
+message FinishExternalLinkResponse {
+  ExternalIdentity identity = 1;
+}
+
+message UnlinkExternalIdentityRequest {
+  string id = 1;
+  string password = 2;
+}
+
+message UnlinkExternalIdentityResponse {}
 
 message ListMySessionsRequest {
   // Page size, 1 to 100. 0 means the default of 20.

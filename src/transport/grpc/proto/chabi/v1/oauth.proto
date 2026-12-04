@@ -64,7 +64,7 @@ service OAuthService {
 
 // AuthorizeRequest is an OAuth 2.0 authorization request together with the
 // user's credentials: either email and password or, to finish signing in a
-// user who has MFA, mfa_token and mfa_code. Mixing them is refused with
+// user who has MFA, mfa_token and mfa_code, or external_state and external_code. Mixing them is refused with
 // INVALID_ARGUMENT, reason "invalid_request".
 message AuthorizeRequest {
   string client_id = 1;
@@ -102,6 +102,14 @@ message AuthorizeRequest {
   // browser's PublicKeyCredential as JSON. Send them together with mfa_token.
   string webauthn_challenge_id = 15;
   string webauthn_credential_json = 16;
+  // A social sign-in (new, not independently reviewed) instead of email and
+  // password: the state from AuthService.StartExternalLogin (started with
+  // authorize) and the code the provider sent back. Send them together, with
+  // the same request fields as at the start, and none of email, password,
+  // mfa_token, mfa_code or the security key fields: mixing is refused with
+  // "invalid_request". Fields 17 and 18 are left to other changes.
+  string external_state = 19;
+  string external_code = 20;
 }
 
 message AuthorizeResponse {

@@ -48,6 +48,29 @@ type AuthServiceClient interface {
 	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
 	// the server has no WebAuthn support.
 	BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error)
+	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
+	// independently reviewed). provider is "google" or "github"; the provider
+	// sends the browser back to redirect_uri, which must be one of the
+	// application's redirect URIs, and the application finishes with
+	// FinishExternalLogin. Without authorize this is the direct flow and the
+	// application authenticates as for Login. With authorize it starts an
+	// OAuthService.Authorize request instead: a public application makes it
+	// from its allowed origin (the "origin" metadata entry) with no secret, and
+	// finishes with OAuthService.Authorize, sending external_state and
+	// external_code. While the server has no CHABI_SOCIAL_KEY it fails with
+	// NOT_FOUND (reason "not_found"). Error reasons: "provider_not_configured"
+	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT).
+	StartExternalLogin(ctx context.Context, in *StartExternalLoginRequest, opts ...grpc.CallOption) (*StartExternalLoginResponse, error)
+	// FinishExternalLogin finishes a sign-in from StartExternalLogin with the
+	// code the provider sent back, and answers as Login does, including
+	// UNAUTHENTICATED "mfa_required" for a user with MFA (finish with
+	// LoginMFA). The state works once, whatever the outcome. A provider
+	// account that is not linked to a user signs up a new user only when the
+	// tenant allows it; an existing user is never found by email
+	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
+	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
+	// is INVALID_ARGUMENT "invalid_external_state".
+	FinishExternalLogin(ctx context.Context, in *FinishExternalLoginRequest, opts ...grpc.CallOption) (*FinishExternalLoginResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -119,6 +142,24 @@ func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, o
 func (c *authServiceClient) BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error) {
 	out := new(BeginWebAuthnLoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginWebAuthnLogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartExternalLogin(ctx context.Context, in *StartExternalLoginRequest, opts ...grpc.CallOption) (*StartExternalLoginResponse, error) {
+	out := new(StartExternalLoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartExternalLogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishExternalLogin(ctx context.Context, in *FinishExternalLoginRequest, opts ...grpc.CallOption) (*FinishExternalLoginResponse, error) {
+	out := new(FinishExternalLoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishExternalLogin", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +263,29 @@ type AuthServiceServer interface {
 	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
 	// the server has no WebAuthn support.
 	BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error)
+	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
+	// independently reviewed). provider is "google" or "github"; the provider
+	// sends the browser back to redirect_uri, which must be one of the
+	// application's redirect URIs, and the application finishes with
+	// FinishExternalLogin. Without authorize this is the direct flow and the
+	// application authenticates as for Login. With authorize it starts an
+	// OAuthService.Authorize request instead: a public application makes it
+	// from its allowed origin (the "origin" metadata entry) with no secret, and
+	// finishes with OAuthService.Authorize, sending external_state and
+	// external_code. While the server has no CHABI_SOCIAL_KEY it fails with
+	// NOT_FOUND (reason "not_found"). Error reasons: "provider_not_configured"
+	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT).
+	StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error)
+	// FinishExternalLogin finishes a sign-in from StartExternalLogin with the
+	// code the provider sent back, and answers as Login does, including
+	// UNAUTHENTICATED "mfa_required" for a user with MFA (finish with
+	// LoginMFA). The state works once, whatever the outcome. A provider
+	// account that is not linked to a user signs up a new user only when the
+	// tenant allows it; an existing user is never found by email
+	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
+	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
+	// is INVALID_ARGUMENT "invalid_external_state".
+	FinishExternalLogin(context.Context, *FinishExternalLoginRequest) (*FinishExternalLoginResponse, error)
 	// Refresh exchanges a refresh token for a new access token and a new
 	// refresh token. Each refresh token works once: presenting one a second
 	// time revokes the whole session (reason "refresh_token_reused").
@@ -270,6 +334,12 @@ func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest
 }
 func (UnimplementedAuthServiceServer) BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartExternalLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishExternalLogin(context.Context, *FinishExternalLoginRequest) (*FinishExternalLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishExternalLogin not implemented")
 }
 func (UnimplementedAuthServiceServer) Refresh(context.Context, *RefreshRequest) (*RefreshResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Refresh not implemented")
@@ -372,6 +442,42 @@ func _AuthService_BeginWebAuthnLogin_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).BeginWebAuthnLogin(ctx, req.(*BeginWebAuthnLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartExternalLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartExternalLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartExternalLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartExternalLogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartExternalLogin(ctx, req.(*StartExternalLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishExternalLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishExternalLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishExternalLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishExternalLogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishExternalLogin(ctx, req.(*FinishExternalLoginRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -524,6 +630,14 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BeginWebAuthnLogin",
 			Handler:    _AuthService_BeginWebAuthnLogin_Handler,
+		},
+		{
+			MethodName: "StartExternalLogin",
+			Handler:    _AuthService_StartExternalLogin_Handler,
+		},
+		{
+			MethodName: "FinishExternalLogin",
+			Handler:    _AuthService_FinishExternalLogin_Handler,
 		},
 		{
 			MethodName: "Refresh",

@@ -28,6 +28,9 @@ var managementFields = []struct {
 	{query: `query($t: ID!) { tenant(id: $t) { id } }`},
 	{query: `query($t: ID!) { applications(tenantId: $t) { total } }`},
 	{query: `query($t: ID!, $id: ID!) { application(tenantId: $t, id: $id) { id } }`},
+	{query: `query($t: ID!) { identityProviders(tenantId: $t) { provider } }`},
+	{query: `mutation($t: ID!) { setIdentityProvider(tenantId: $t, provider: "google", input: {enabled: false}) { provider } }`},
+	{query: `mutation($t: ID!) { deleteIdentityProvider(tenantId: $t, provider: "google") }`},
 	{query: `query($t: ID!) { users(tenantId: $t) { total } }`},
 	{query: `query($t: ID!, $id: ID!) { user(tenantId: $t, id: $id) { id } }`},
 	{query: `query($t: ID!, $id: ID!) { userRoles(tenantId: $t, userId: $id) { id } }`},
@@ -83,6 +86,8 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"loginMfa": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
 		"myWebauthnCredentials": true, "beginWebauthnRegistration": true, "confirmWebauthnRegistration": true,
 		"removeWebauthnCredential": true, "beginWebauthnLogin": true,
+		"startExternalLogin": true, "finishExternalLogin": true, "myExternalIdentities": true, "startExternalLink": true,
+		"finishExternalLink": true, "unlinkExternalIdentity": true,
 	}
 	for _, root := range []string{"Query", "Mutation"} {
 		for _, f := range schema.AST().Types[root].(*ast.ObjectTypeDefinition).Fields {
@@ -353,6 +358,11 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`{ myWebauthnCredentials { id } }`,
 		`mutation { removeWebauthnCredential(id: "x", password: "p") }`,
 		`mutation { beginWebauthnLogin(mfaToken: "x") { challengeId } }`,
+		`mutation { startExternalLogin(provider: "google", redirectUri: "y", clientId: "x") { state } }`,
+		`mutation { finishExternalLogin(provider: "google", state: "x", code: "y", clientId: "x") { user { id } } }`,
+		`mutation { startExternalLink(provider: "google", redirectUri: "y", password: "p") { state } }`,
+		`mutation { finishExternalLink(provider: "google", state: "x", code: "y") { id } }`,
+		`mutation { unlinkExternalIdentity(id: "x", password: "p") }`,
 		`mutation { changePassword(currentPassword: "p", newPassword: "q") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
@@ -390,7 +400,8 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	credential := []string{"register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
 		"forgotPassword", "resetPassword", "authorize", "token", "userinfo",
 		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword",
-		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin"}
+		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin",
+		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)
@@ -408,7 +419,8 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 	// The only places a secret or a password may appear: arguments and input
 	// fields a caller sends, and the two result fields that carry a freshly
 	// generated secret: a client secret, or the secret for an authenticator app.
-	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true}
+	// IdentityProvider.clientSecretSet is a Boolean: whether a secret is stored.
+	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true, "IdentityProvider.clientSecretSet": true}
 	sensitive := func(name string) bool {
 		n := strings.ToLower(name)
 		return strings.Contains(n, "secret") || strings.Contains(n, "password") || strings.Contains(n, "verifier")
