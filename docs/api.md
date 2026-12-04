@@ -187,7 +187,7 @@ changes.
 **Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
 `GET /api/v1/users/me`, on the `201` of the creates of tenants, applications, users and
 roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
-`PUT` on an identity provider (a `201` when it creates one). Lists carry no tag, and
+`PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no tag, and
 neither does the creation of a permission.
 
 **`If-Match` on updates.** These seven operations accept it:
@@ -242,7 +242,7 @@ checks, `/graphql`) these headers are ignored.
 **Updates without a precondition.** An update that sends no `If-Match` is applied to the
 latest version, so it never fails for a stale read. If other writes to the same record
 keep landing between its read and its write, Chabi repeats it on a fresh read, up to 3
-attempts, and then answers `409 conflict`. This is new. Clients should retry a `409 conflict`. (An update that can
+times in total, and then answers `409 conflict`. This is new. Clients should retry a `409 conflict`. (An update that can
 break a uniqueness rule can also answer `name_taken`.)
 
 CORS allows the `If-Match`, `If-None-Match` and `Idempotency-Key` request headers and
@@ -272,7 +272,9 @@ claim of conformance with it.
   another caller or on another route is a different key. Chabi keeps it for 24 hours.
 - **Same key, same body:** a replay. It answers `201` with the resource's current state,
   its `ETag` and `Idempotent-Replayed: true`, and writes no new audit event.
-- **Same key, different body:** `422 idempotency_key_reused`.
+- **Same key, different body:** `422 idempotency_key_reused`. For a user, the password is
+  not compared: a retry that differs only in the password replays (`201`, the original
+  user, the password unchanged).
 - **Same key while the first request is still running:** `409 idempotency_key_in_use`.
   Try again shortly.
 - A create that fails releases its key, so you can retry it with the same key.

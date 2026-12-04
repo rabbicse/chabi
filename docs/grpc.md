@@ -403,7 +403,8 @@ headers.
   only.
 - **`optional string idempotency_key`** is on `CreateTenant`, `CreateApplication`,
   `CreateUser`, `CreatePermission` and `CreateRole`. The rules are those of
-  [REST idempotency keys](api.md#idempotency-keys). The same key with another request
+  [REST idempotency keys](api.md#idempotency-keys). For `CreateUser` the password is not compared, so a retry that differs only in it replays
+  (the original user, the password unchanged). The same key with another request
   fails with `INVALID_ARGUMENT` and reason `idempotency_key_reused`; while the first
   call runs it fails with `ALREADY_EXISTS` and reason `idempotency_key_in_use`.
 - **`bool replayed`** is in the five create responses. It is `true` when the response is

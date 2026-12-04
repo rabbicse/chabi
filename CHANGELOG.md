@@ -320,8 +320,8 @@ breaking changes; they are marked **Breaking**.
 
 - **Updates without a precondition can now answer `409 conflict`.** An update to a tenant,
   application, user or role, or a write to a user's password or verification state, is applied to the
-  version it read. If other writes keep landing in between, Chabi retries it up to 3 times
-  and then answers `409 conflict` (GraphQL `extensions.code`, gRPC reason `conflict`). It
+  version it read. If other writes keep landing in between, it is tried up to 3 times in
+  total and then answers `409 conflict` (GraphQL `extensions.code`, gRPC reason `conflict`).
   Clients should retry a `409 conflict`.
 - **`PATCH /api/v1/users/me` also returns `roles` and `permissions`**, like `GET` (additive).
 - **Setting a role's permissions changes the role's `updated_at`** (and so its tag).

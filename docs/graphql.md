@@ -185,7 +185,8 @@ of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counte
   `createUser`, `createPermission` and `createRole`. The rules (1 to 255 visible ASCII
   characters, 24 hours, scoped to the caller, tenant and operation) are those of
   [REST idempotency keys](api.md#idempotency-keys). A retry with the same body returns
-  the resource as it is now. The same key with another body fails with
+  the resource as it is now. The password of `createUser` is not compared, so a retry that differs only in it replays
+  (the original user, the password unchanged). The same key with another body fails with
   `idempotency_key_reused`; while the first request runs it fails with
   `idempotency_key_in_use`.
 - **`ApplicationWithSecret.replayed: Boolean!`** is `true` when `createApplication`
