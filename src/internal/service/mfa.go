@@ -196,9 +196,16 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // BeginWebAuthnLogin. It refuses input that mixes them or carries a first
 // step's fields. Input without WebAuthn or first-step fields goes to LoginMFA
 // unchanged, so a missing mfa_token stays invalid_mfa_token. While WebAuthn
-// is off, input with any WebAuthn field is not found, as if the fields did
-// not exist.
+// (or social sign-in) is off, input with any WebAuthn (or external) field is
+// not found, as if the fields did not exist.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+	// A social sign-in finishes at its own route, never here.
+	if in.external() {
+		if s.socialVault == nil {
+			return nil, nil, domain.ErrNotFound
+		}
+		return nil, nil, errMixedSecondStep
+	}
 	if in.webAuthn() {
 		if err := s.checkWebAuthnInput(in); err != nil {
 			if errors.Is(err, errMixedWebAuthn) {
@@ -231,11 +238,17 @@ type SignInInput struct {
 	// a security key in place of MFACode, together with MFAToken.
 	WebAuthnChallengeID string
 	WebAuthnCredential  []byte
+	// ExternalState and ExternalCode finish a social sign-in started with
+	// StartExternalAuthorize, in place of every other field: the state from
+	// the start and the code the provider sent back.
+	ExternalState, ExternalCode string
 }
 
 func (in SignInInput) webAuthn() bool {
 	return in.WebAuthnChallengeID != "" || len(in.WebAuthnCredential) > 0
 }
+
+func (in SignInInput) external() bool { return in.ExternalState != "" || in.ExternalCode != "" }
 
 var (
 	errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
@@ -244,6 +257,8 @@ var (
 		"send either email and password, or mfa_token and mfa_code, but not both")
 	errMixedWebAuthn = domain.E(domain.KindInvalid, "invalid_request",
 		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
+	errMixedExternal = domain.E(domain.KindInvalid, "invalid_request",
+		"send external_state and external_code together, without email, password, mfa_token, mfa_code, OPAQUE or WebAuthn fields")
 	// errMixedSecondStep is LoginSecondStep's: its callers have no first-step
 	// fields to send.
 	errMixedSecondStep = domain.E(domain.KindInvalid, "invalid_request",
@@ -264,11 +279,21 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 }
 
 // AuthorizeUser runs the step of the authorization request that in is for:
-// AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA or
-// AuthorizeWithWebAuthn. It refuses input that mixes them. While OPAQUE or
-// WebAuthn is off, input with any of its fields is not found, as if the fields
-// did not exist.
+// AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA,
+// AuthorizeWithWebAuthn or AuthorizeWithExternal. It refuses input that mixes
+// them. While OPAQUE, WebAuthn or social sign-in is off, input with any of its
+// fields is not found, as if the fields did not exist.
 func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.external() {
+		if s.socialVault == nil {
+			return nil, domain.ErrNotFound
+		}
+		if in.ExternalState == "" || in.ExternalCode == "" || in.Email != "" || in.Password != "" ||
+			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() {
+			return nil, errMixedExternal
+		}
+		return s.AuthorizeWithExternal(ctx, req, in.ExternalState, in.ExternalCode, origin, m)
+	}
 	if in.webAuthn() {
 		if err := s.checkWebAuthnInput(in); err != nil {
 			return nil, err
@@ -680,23 +705,9 @@ func (s *Service) unlockMFA(ctx context.Context, tenantID, userID string) error 
 // authenticate and returns a code.
 func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin string,
 	authenticate func(*domain.Application) (*domain.User, Meta, error)) (*Authorization, error) {
-	if req.ResponseType == "" {
-		req.ResponseType = "code"
-	}
-	app, err := s.AuthorizeClient(ctx, req)
-	if errors.Is(err, domain.ErrInvalidClient) {
-		// Not a failed authentication (nothing secret was presented): the
-		// client_id simply does not name a usable application.
-		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
-	}
+	app, err := s.checkAuthorizeRequest(ctx, &req, origin)
 	if err != nil {
 		return nil, err
-	}
-	if origin != "" && !containsString(app.AllowedOrigins, origin) {
-		return nil, domain.ErrOriginNotAllowed
-	}
-	if code, desc := ValidateAuthorizeRequest(req); code != "" {
-		return nil, domain.E(domain.KindInvalid, code, desc)
 	}
 	u, m, err := authenticate(app)
 	if err != nil {
@@ -712,4 +723,29 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	}
 	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
 		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer}, nil
+}
+
+// checkAuthorizeRequest checks an authorization request before anyone signs
+// in: the application and redirect URI, the browser's origin and the request
+// itself. It sets the default response_type in req.
+func (s *Service) checkAuthorizeRequest(ctx context.Context, req *AuthorizeRequest, origin string) (*domain.Application, error) {
+	if req.ResponseType == "" {
+		req.ResponseType = "code"
+	}
+	app, err := s.AuthorizeClient(ctx, *req)
+	if errors.Is(err, domain.ErrInvalidClient) {
+		// Not a failed authentication (nothing secret was presented): the
+		// client_id simply does not name a usable application.
+		return nil, domain.E(domain.KindInvalid, "invalid_client", "client_id does not name an active application")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if origin != "" && !containsString(app.AllowedOrigins, origin) {
+		return nil, domain.ErrOriginNotAllowed
+	}
+	if code, desc := ValidateAuthorizeRequest(*req); code != "" {
+		return nil, domain.E(domain.KindInvalid, code, desc)
+	}
+	return app, nil
 }

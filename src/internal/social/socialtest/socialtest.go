@@ -84,6 +84,7 @@ type Fake struct {
 	rotation int
 	fetches  int
 	tokenReq []url.Values
+	issued   []string
 	codes    map[string]*grant
 	tokens   map[string]*GitHubUser
 }
@@ -197,6 +198,14 @@ func (f *Fake) TokenRequests() []url.Values {
 	return append([]url.Values(nil), f.tokenReq...)
 }
 
+// Issued returns every ID token and access token the fake has handed out,
+// in order, so tests can check that none of them is logged or stored.
+func (f *Fake) Issued() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.issued...)
+}
+
 // gate applies the User-Agent rule (every outbound request sends "chabi"), Delay, Fail and Redirect. It reports whether the request is done.
 func (f *Fake) gate(w http.ResponseWriter, r *http.Request, name string) bool {
 	if r.Header.Get("User-Agent") != "chabi" {
@@ -294,8 +303,11 @@ func (f *Fake) googleToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": problem}, 0)
 		return
 	}
-	idToken := f.signIDToken(g)
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": "ya29." + randHex(8), "token_type": "Bearer", "id_token": idToken}, f.big())
+	idToken, access := f.signIDToken(g), "ya29."+randHex(8)
+	f.mu.Lock()
+	f.issued = append(f.issued, idToken, access)
+	f.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "Bearer", "id_token": idToken}, f.big())
 }
 
 func (f *Fake) signIDToken(g *grant) string {
@@ -386,6 +398,7 @@ func (f *Fake) githubToken(w http.ResponseWriter, r *http.Request) {
 	token := "gho_" + randHex(16)
 	f.mu.Lock()
 	f.tokens[token] = g.github
+	f.issued = append(f.issued, token)
 	f.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"access_token": token, "token_type": "bearer", "scope": "read:user,user:email"}, f.big())
 }
