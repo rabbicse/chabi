@@ -573,6 +573,26 @@ func TestExternalSignUpEmailTakenMeanwhile(t *testing.T) {
 	}
 }
 
+// Two finishes for the same new provider account: the loser finds the address
+// taken, but the account is now linked, so it signs in as that user.
+func TestExternalConcurrentFirstSignUp(t *testing.T) {
+	w := newSocialSignInWorld(t)
+	w.configure(w.tenant.ID, "google", true)
+	var winner *domain.User
+	w.rec.beforeCreateUser = func(u *domain.User) {
+		w.rec.beforeCreateUser = nil
+		winner = &domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, Status: domain.StatusActive,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt}
+		must(t, w.rec.Store.CreateUser(ctx, winner))
+		w.link(winner.ID, "google", googleAda.Sub)
+	}
+	tok, u, err := w.signInWith(w.app, googleAda)
+	must(t, err)
+	if winner == nil || tok == nil || u == nil || u.ID != winner.ID || w.userCount() != 1 {
+		t.Fatalf("want a sign-in as the user that won, got %+v", u)
+	}
+}
+
 // A redirect URI removed from the application between start and finish is
 // not used: the code is not redeemed.
 func TestExternalRedirectRemovedBeforeFinish(t *testing.T) {

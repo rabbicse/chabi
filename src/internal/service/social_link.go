@@ -164,7 +164,7 @@ func (s *Service) UnlinkExternalIdentity(ctx context.Context, p *Principal, id, 
 	}
 	// Another unlink may have run since the list. Check again after the
 	// delete, and put the link back if nothing is left to sign in with.
-	if err := s.keepLastSignInMethod(ctx, u, x); err != nil {
+	if err := s.keepLastSignInMethod(ctx, u, x, m); err != nil {
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID, map[string]string{"provider": x.Provider, "identity_id": x.ID})
@@ -196,24 +196,31 @@ func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, 
 // no password and no identity left, and returns ErrLastSignInMethod. Two
 // unlinks that both listed the same identities can each pass the first check;
 // the one that finds nothing left undoes its delete.
-func (s *Service) keepLastSignInMethod(ctx context.Context, u *domain.User, x *domain.ExternalIdentity) error {
+func (s *Service) keepLastSignInMethod(ctx context.Context, u *domain.User, x *domain.ExternalIdentity, m Meta) error {
 	ctx = context.WithoutCancel(ctx)
+	// If the check or the restore fails, the delete stands: say so in the log
+	// and the audit trail, with fixed fields only.
+	stands := func(step string, err error) error {
+		s.log.Error("unlinked identity not restored", "step", step, "user_id", u.ID, "provider", x.Provider, "identity_id", x.ID, "error", err)
+		s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID, map[string]string{"provider": x.Provider, "identity_id": x.ID})
+		return err
+	}
 	cur, err := s.store.GetUser(ctx, u.TenantID, u.ID)
 	if err != nil {
-		return err
+		return stands("read_user", err)
 	}
 	if cur.PasswordHash != "" {
 		return nil
 	}
 	left, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
 	if err != nil {
-		return err
+		return stands("list_identities", err)
 	}
 	if len(left) > 0 {
 		return nil
 	}
 	if err := s.store.CreateExternalIdentity(ctx, x); err != nil {
-		return err
+		return stands("restore", err)
 	}
 	return domain.ErrLastSignInMethod
 }

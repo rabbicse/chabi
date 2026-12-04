@@ -3,6 +3,7 @@ package service_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -208,8 +209,26 @@ func TestProviderSettings(t *testing.T) {
 			t.Fatalf("%s: %+v", p, set)
 		}
 	}
-	// Another tenant's sealed secret does not open under this tenant.
-	_, _, err := service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "facebook")
+	// A sealed secret is bound to its tenant and provider: the same bytes
+	// stored for another tenant, or for another provider, do not open.
+	src, err := w.Store.GetIdentityProvider(ctx, w.tenant.ID, "google")
+	must(t, err)
+	other, _, _ := w.newTenant("globex")
+	moved := *src
+	moved.TenantID = other.ID
+	must(t, w.Store.PutIdentityProvider(ctx, &moved))
+	if _, _, err := service.ProviderSettings(w.Svc, ctx, other.ID, "google"); err == nil || errors.Is(err, domain.ErrProviderNotConfigured) {
+		t.Fatalf("a secret sealed for another tenant opened, or was not tried: %v", err)
+	}
+	swapped := *src
+	swapped.Provider = "github"
+	swapped.ClientSecret = src.ClientSecret
+	must(t, w.Store.PutIdentityProvider(ctx, &swapped))
+	if _, _, err := service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "github"); err == nil || errors.Is(err, domain.ErrProviderNotConfigured) {
+		t.Fatalf("a secret sealed for another provider opened, or was not tried: %v", err)
+	}
+	put("github", true) // restore the real github row
+	_, _, err = service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "facebook")
 	wantErr(t, err, domain.ErrProviderNotConfigured)
 	_, err = w.Svc.SetIdentityProvider(ctx, w.tenant.ID, "github", service.IdentityProviderInput{Enabled: ptr(false)}, meta)
 	must(t, err)

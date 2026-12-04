@@ -671,6 +671,47 @@ func TestJWKSWithoutSigningKeyKeepsCache(t *testing.T) {
 	})
 }
 
+func TestCallerGivingUpDoesNotPoisonKeyCache(t *testing.T) {
+	e := newEnv(t)
+	e.f.JWKSDelay = 600 * time.Millisecond
+	verifier, challenge := pkce()
+	authURL, _ := e.c.AuthorizationURL(social.Google, e.s, redirectURI, "st", challenge, "nonce-1")
+	code, _ := e.f.ConsentGoogle(authURL, alice)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	// The deadline passes while the key set is being fetched; the outcome of
+	// this call does not matter, only what it leaves behind.
+	_, _ = e.c.Exchange(ctx, social.Google, e.s, code, redirectURI, verifier, "nonce-1", e.now())
+
+	e.f.JWKSDelay = 0
+	e.set(t0.Add(10 * time.Second)) // inside the one-minute failure window
+	if r := e.google(alice, ""); r.err != nil {
+		t.Fatalf("a caller that gave up broke the next sign-in: %v", r.err)
+	}
+}
+
+func TestKeysOlderThanAnHourAreNotUsed(t *testing.T) {
+	e := newEnv(t)
+	if r := e.google(alice, ""); r.err != nil {
+		t.Fatal(r.err)
+	}
+	e.f.Fail["google_jwks"] = 500
+	e.set(t0.Add(time.Hour + time.Second))
+	r := e.google(alice, "")
+	if r.err == nil {
+		t.Fatal("a key older than an hour was accepted after the refetch failed")
+	}
+	if f := failure(t, r.err); f.Reason != "provider_status" {
+		t.Fatalf("reason = %q", f.Reason)
+	}
+	// And the keys come back once the provider does.
+	e.f.Fail["google_jwks"] = 0
+	e.set(t0.Add(time.Hour + 2*time.Minute))
+	if r := e.google(alice, ""); r.err != nil {
+		t.Fatalf("after recovery: %v", r.err)
+	}
+}
+
 func TestDefaultClient(t *testing.T) {
 	if social.Default() == nil {
 		t.Fatal("nil client")

@@ -71,6 +71,7 @@ type Fake struct {
 	// byte over 1 MiB; Redirect answers 302; GitHubErrorIn200 makes the GitHub
 	// token endpoint answer 200 with an error (and a token, which must be ignored).
 	Delay            time.Duration
+	JWKSDelay        time.Duration // holds back only the JWKS endpoint
 	BigBody          bool
 	ExactBody        bool // like BigBody, but exactly 1 MiB, which is still allowed
 	Redirect         bool
@@ -361,7 +362,15 @@ func (f *Fake) signIDToken(g *grant) string {
 func (f *Fake) googleJWKS(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.fetches++
+	jd := f.JWKSDelay
 	f.mu.Unlock()
+	if jd > 0 {
+		select {
+		case <-time.After(jd):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if f.gate(w, r, "google_jwks") {
 		return
 	}

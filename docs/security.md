@@ -380,7 +380,8 @@ What it protects against, and how:
   nothing about the provider's side. The reason is in the audit trail.
 - **The credential endpoints are rate limited** per IP in REST, GraphQL and gRPC: sign-in
   start and finish, link start and finish, and unlink. Listing linked accounts is not.
-- **Without the key, nothing is reachable:** the user routes answer `404`.
+- **Without the key,** the user routes answer `404` and the admin calls answer `403`
+  `social_login_unavailable`.
 
 Limits:
 

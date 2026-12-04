@@ -319,7 +319,12 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	}
 	u, err := s.createUserWithHash(ctx, security.NewID(), app.TenantID, id.Email, name, "", true)
 	if errors.Is(err, domain.ErrEmailTaken) {
-		// The address got an account since it was looked up.
+		// A sign-up at the same moment for this provider account makes the
+		// address taken and links the identity: this sign-in is then theirs.
+		if x, gerr := s.store.GetExternalIdentity(ctx, app.TenantID, provider, id.Subject); gerr == nil {
+			return s.linkedSignIn(ctx, app, x, id, m)
+		}
+		// Otherwise the address got an account since it was looked up.
 		s.externalFailed(ctx, app, m, "", "email_in_use")
 		return nil, m, domain.ErrExternalAccountNotLinked
 	}

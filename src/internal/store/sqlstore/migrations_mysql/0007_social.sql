@@ -1,4 +1,4 @@
--- Social login. It matches migration 0009 on PostgreSQL and SQLite, where the
+-- Social login. It matches migration 0010 on PostgreSQL and SQLite, where the
 -- tables are explained. Like every MySQL migration, it must be safe to run
 -- again, so each table is created only if it is missing.
 

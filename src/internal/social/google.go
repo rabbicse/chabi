@@ -190,7 +190,11 @@ func (c *Client) refetchIfStale(ctx context.Context, now time.Time, gen int) jwt
 // signing key. Callers hold c.mu.
 func (c *Client) fetchLocked(ctx context.Context, now time.Time) *Failure {
 	c.attempted, c.lastAttempt = true, now
-	raw, f := c.do(ctx, "GET", c.endpoints.GoogleJWKS, nil, map[string]string{"Accept": "application/json"})
+	// The cache is shared by every caller, so the fetch must not end when this
+	// caller's context does: that would store a failure that is not the
+	// provider's and refuse every sign-in for a minute. The client's own
+	// timeout bounds it.
+	raw, f := c.do(context.WithoutCancel(ctx), "GET", c.endpoints.GoogleJWKS, nil, map[string]string{"Accept": "application/json"})
 	if f == nil {
 		var set jwt.JWKS
 		if json.Unmarshal(raw, &set) != nil || !hasSigningKey(set) {

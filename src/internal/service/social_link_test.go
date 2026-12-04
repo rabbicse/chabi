@@ -506,3 +506,34 @@ func TestExternalUnlinkRace(t *testing.T) {
 		t.Fatalf("want one refusal, got %v and %v", e1, e2)
 	}
 }
+
+// If the re-check cannot restore the identity, the delete stands, and the
+// unlink is audited even though it returns the error.
+func TestExternalUnlinkRestoreFails(t *testing.T) {
+	w := newSocialSignInWorld(t)
+	w.configure(w.tenant.ID, "google", true)
+	w.configure(w.tenant.ID, "github", true)
+	tok, u, err := w.signInWith(w.app, googleAda)
+	must(t, err)
+	p := w.principal(tok)
+	w.link(u.ID, "github", "12345")
+	ids := w.identities(p)
+	if len(ids) != 2 {
+		t.Fatalf("identities %+v", ids)
+	}
+	// After the first list, the other identity goes (as another unlink would),
+	// so the re-check finds none left; the restore then fails.
+	boom := errors.New("store down")
+	w.rec.afterList = func() {
+		w.rec.afterList = nil
+		must(t, w.Store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, ids[1].ID))
+		w.rec.identityErr = boom
+	}
+	err = w.Svc.UnlinkExternalIdentity(ctx, p, ids[0].ID, "", meta)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if w.events("user.external.unlinked") != 1 {
+		t.Fatal("the delete that stands was not audited")
+	}
+}
