@@ -72,7 +72,7 @@ func TestPasswordlessUser(t *testing.T) {
 	ada := w.register("ada@example.com")
 	sess := w.login(ada.Email)
 	ada.PasswordHash = ""
-	must(t, w.Store.UpdateUser(ctx, ada))
+	must(t, w.Store.UpdateUser(ctx, ada, time.Time{}))
 
 	// OPAQUE start gives a fake answer, never an error that reveals the user.
 	if _, err := w.Svc.OPAQUELoginStart(ctx, w.app, u.Email, ke1, meta); err != nil {

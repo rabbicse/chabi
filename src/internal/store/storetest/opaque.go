@@ -39,7 +39,7 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 	wantErr(t, err, domain.ErrNotFound)
 
 	r1 := f.opaqueRecord(u, 1)
-	must(t, f.st.SetOPAQUERecord(ctx, r1, ts(2*time.Minute)))
+	must(t, f.st.SetOPAQUERecord(ctx, r1, ts(2*time.Minute), time.Time{}))
 	f.checkOPAQUERecord(r1)
 	got, err := f.st.GetUser(ctx, tn.ID, u.ID)
 	must(t, err)
@@ -49,16 +49,16 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 
 	// A new record replaces the old one and the password hash.
 	r2 := f.opaqueRecord(u, 2)
-	must(t, f.st.SetOPAQUERecord(ctx, r2, ts(3*time.Minute)))
+	must(t, f.st.SetOPAQUERecord(ctx, r2, ts(3*time.Minute), time.Time{}))
 	f.checkOPAQUERecord(r2)
 
 	// Another tenant's user, or a missing user, is not found and nothing changes.
 	bad := f.opaqueRecord(ou, 3)
 	bad.TenantID = tn.ID
-	wantErr(t, f.st.SetOPAQUERecord(ctx, bad, ts(4*time.Minute)), domain.ErrNotFound)
+	wantErr(t, f.st.SetOPAQUERecord(ctx, bad, ts(4*time.Minute), time.Time{}), domain.ErrNotFound)
 	bad = f.opaqueRecord(u, 3)
 	bad.UserID = "missing"
-	wantErr(t, f.st.SetOPAQUERecord(ctx, bad, ts(4*time.Minute)), domain.ErrNotFound)
+	wantErr(t, f.st.SetOPAQUERecord(ctx, bad, ts(4*time.Minute), time.Time{}), domain.ErrNotFound)
 	_, err = f.st.GetOPAQUERecord(ctx, other.ID, ou.ID)
 	wantErr(t, err, domain.ErrNotFound)
 	gotOther, err := f.st.GetUser(ctx, other.ID, ou.ID)
@@ -76,7 +76,7 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 	cur, err := f.st.GetUser(ctx, tn.ID, u.ID)
 	must(t, err)
 	cur.Name, cur.UpdatedAt = "New name", ts(5*time.Minute)
-	must(t, f.st.UpdateUser(ctx, cur))
+	must(t, f.st.UpdateUser(ctx, cur, time.Time{}))
 	_, err = f.st.IncrementFailedLogins(ctx, tn.ID, u.ID)
 	must(t, err)
 	f.checkOPAQUERecord(r2)
@@ -93,7 +93,7 @@ func testOPAQUERecords(t *testing.T, f fixture) {
 	r3 := f.opaqueRecord(u, 4)
 	want := *r3
 	want.Record = bytes.Clone(r3.Record)
-	must(t, f.st.SetOPAQUERecord(ctx, r3, ts(6*time.Minute)))
+	must(t, f.st.SetOPAQUERecord(ctx, r3, ts(6*time.Minute), time.Time{}))
 	r3.Record[0] ^= 0xff
 	f.checkOPAQUERecord(&want)
 }
@@ -190,8 +190,8 @@ func testOPAQUEDeletes(t *testing.T, f fixture) {
 	tn := f.tenant("acme")
 	u1, u2 := f.user(tn.ID, "ada@example.com"), f.user(tn.ID, "bob@example.com")
 	r1, r2 := f.opaqueRecord(u1, 1), f.opaqueRecord(u2, 2)
-	must(t, f.st.SetOPAQUERecord(ctx, r1, ts(time.Minute)))
-	must(t, f.st.SetOPAQUERecord(ctx, r2, ts(time.Minute)))
+	must(t, f.st.SetOPAQUERecord(ctx, r1, ts(time.Minute), time.Time{}))
+	must(t, f.st.SetOPAQUERecord(ctx, r2, ts(time.Minute), time.Time{}))
 
 	// Logins are not removed with their user; they only expire.
 	kept := f.opaqueLogin(tn.ID, "of-deleted-user")

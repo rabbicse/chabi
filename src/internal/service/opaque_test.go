@@ -190,17 +190,17 @@ func (c *countingStore) ConsumeOPAQUELogin(ctx context.Context, id string, at ti
 	return c.Store.ConsumeOPAQUELogin(ctx, id, at)
 }
 
-func (c *countingStore) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
+func (c *countingStore) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
 	c.note("SetOPAQUERecord")
 	if c.setRecordErr != nil {
 		return c.setRecordErr
 	}
-	return c.Store.SetOPAQUERecord(ctx, r, updatedAt)
+	return c.Store.SetOPAQUERecord(ctx, r, updatedAt, expect)
 }
 
-func (c *countingStore) UpdateUser(ctx context.Context, u *domain.User) error {
+func (c *countingStore) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
 	c.note("UpdateUser")
-	return c.Store.UpdateUser(ctx, u)
+	return c.Store.UpdateUser(ctx, u, expect)
 }
 
 func (c *countingStore) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MFA, error) {
@@ -244,7 +244,7 @@ func (w *opaqueWorld) registerOPAQUE(u *domain.User) *domain.OPAQUERecord {
 	now := w.Clock.Now()
 	rec := &domain.OPAQUERecord{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Suite: pake.Suite,
 		Record: security.RandomBytes(32), CreatedAt: now}
-	must(w.t, w.Store.SetOPAQUERecord(ctx, rec, now))
+	must(w.t, w.Store.SetOPAQUERecord(ctx, rec, now, time.Time{}))
 	return rec
 }
 
@@ -702,7 +702,7 @@ func TestOPAQUEEmailChange(t *testing.T) {
 	// No API changes an email yet; the store can.
 	changed := w.user(u.ID)
 	changed.Email = "ada@new.example"
-	must(t, w.Store.UpdateUser(ctx, changed))
+	must(t, w.Store.UpdateUser(ctx, changed, time.Time{}))
 
 	tok, got, err := w.finish(w.start("ada@new.example"), clientProof(r))
 	must(t, err)
@@ -1505,7 +1505,7 @@ func TestOPAQUESignUpReplay(t *testing.T) {
 
 			changed := w.user(u.ID)
 			changed.Email = "ada@new.example"
-			must(t, w.Store.UpdateUser(ctx, changed))
+			must(t, w.Store.UpdateUser(ctx, changed, time.Time{}))
 			_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 			wantErr(t, err, errBadInput)
 

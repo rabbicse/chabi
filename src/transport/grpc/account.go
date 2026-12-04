@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
@@ -14,11 +15,11 @@ func (a *api) GetMe(ctx context.Context, _ *chabipb.GetMeRequest) (*chabipb.GetM
 	if err != nil {
 		return nil, err
 	}
-	u, err := a.svc.GetUser(ctx, p.TenantID, p.UserID)
+	pr, err := a.svc.GetProfile(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.GetMeResponse{User: userMsg(u), Roles: p.Roles, Permissions: p.Permissions}, nil
+	return &chabipb.GetMeResponse{User: userMsg(pr.User), Roles: pr.Roles, Permissions: pr.Permissions, Etag: service.ProfileETag(pr)}, nil
 }
 
 func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chabipb.UpdateMeResponse, error) {
@@ -26,14 +27,17 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if err != nil {
 		return nil, err
 	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
+		return nil, err
+	}
 	if req.Name == nil {
 		return nil, domain.Invalid("name", "is required")
 	}
-	u, err := a.svc.UpdateProfile(ctx, p, req.GetName(), m)
+	pr, err := a.svc.UpdateProfile(ctx, p, req.GetName(), m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.UpdateMeResponse{User: userMsg(u)}, nil
+	return &chabipb.UpdateMeResponse{User: userMsg(pr.User), Etag: service.ProfileETag(pr)}, nil
 }
 
 func (a *api) ChangePassword(ctx context.Context, req *chabipb.ChangePasswordRequest) (*chabipb.ChangePasswordResponse, error) {

@@ -280,9 +280,17 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 	// bound to the hash.
 	if rehash {
 		if h, err := s.hasher.Hash(password); err == nil {
-			u.PasswordHash, u.UpdatedAt = h, s.now()
-			if err := s.store.UpdateUser(ctx, u); err != nil {
-				s.log.Warn("password rehash not stored", "user_id", u.ID, "error", err)
+			// Best effort, on the user as read: if the user changed meanwhile
+			// (store.ErrStale), the rehash is skipped and waits for the next
+			// sign-in; it never overwrites the change. The sign-in goes on
+			// with the hash that is stored.
+			oldHash, read := u.PasswordHash, u.UpdatedAt
+			u.PasswordHash, u.UpdatedAt = h, s.touch(read)
+			if err := s.store.UpdateUser(ctx, u, read); err != nil {
+				u.PasswordHash, u.UpdatedAt = oldHash, read
+				if !errors.Is(err, store.ErrStale) {
+					s.log.Warn("password rehash not stored", "user_id", u.ID, "error", err)
+				}
 			}
 		}
 	}
@@ -771,12 +779,16 @@ func (s *Service) ConfirmEmail(ctx context.Context, token string, m Meta) error 
 	if err != nil {
 		return err
 	}
-	u, err := s.store.GetUser(ctx, t.TenantID, t.UserID)
+	var u *domain.User
+	err = writeCAS(false, func() (err error) {
+		if u, err = s.store.GetUser(ctx, t.TenantID, t.UserID); err != nil {
+			return domain.ErrInvalidVerification
+		}
+		read := u.UpdatedAt
+		u.EmailVerified, u.UpdatedAt = true, s.touch(read)
+		return s.store.UpdateUser(ctx, u, read)
+	})
 	if err != nil {
-		return domain.ErrInvalidVerification
-	}
-	u.EmailVerified, u.UpdatedAt = true, s.now()
-	if err := s.store.UpdateUser(ctx, u); err != nil {
 		return err
 	}
 	m.ActorType, m.ActorID = "user", u.ID
@@ -857,12 +869,17 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	if err != nil {
 		return err
 	}
-	u.PasswordHash, u.UpdatedAt = hash, s.now()
-	if markVerified {
-		// Completing a reset proves control of the mailbox.
-		u.EmailVerified = true
-	}
-	return s.store.UpdateUser(ctx, u)
+	return s.passwordCAS(ctx, u, func(u *domain.User, read time.Time) error {
+		if err := s.validatePassword(password, u.Email); err != nil {
+			return err
+		}
+		u.PasswordHash, u.UpdatedAt = hash, s.touch(read)
+		if markVerified {
+			// Completing a reset proves control of the mailbox.
+			u.EmailVerified = true
+		}
+		return s.store.UpdateUser(ctx, u, read)
+	})
 }
 
 // ChangePassword changes the caller's password and revokes their other sessions.

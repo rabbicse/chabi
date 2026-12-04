@@ -14,12 +14,16 @@ func (a *api) CreateTenant(ctx context.Context, req *chabipb.CreateTenantRequest
 	if err != nil {
 		return nil, err
 	}
+	rep, err := idempotent(req.IdempotencyKey).apply(&m)
+	if err != nil {
+		return nil, err
+	}
 	slug, name := req.GetSlug(), req.GetName()
 	t, err := a.svc.CreateTenant(ctx, service.TenantInput{Slug: &slug, Name: &name}, m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreateTenantResponse{Tenant: tenantMsg(t)}, nil
+	return &chabipb.CreateTenantResponse{Tenant: tenantMsg(t), Replayed: *rep}, nil
 }
 
 func (a *api) ListTenants(ctx context.Context, req *chabipb.ListTenantsRequest) (*chabipb.ListTenantsResponse, error) {
@@ -51,6 +55,9 @@ func (a *api) GetTenant(ctx context.Context, req *chabipb.GetTenantRequest) (*ch
 func (a *api) UpdateTenant(ctx context.Context, req *chabipb.UpdateTenantRequest) (*chabipb.UpdateTenantResponse, error) {
 	m, err := a.root(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
 	var days *int

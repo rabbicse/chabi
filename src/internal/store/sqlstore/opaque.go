@@ -10,28 +10,35 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
-func (s *Store) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
-	return mapErr(retryDeadlock(ctx, func() error { return s.setOPAQUERecord(ctx, r, updatedAt) }))
+func (s *Store) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
+	return mapErr(retryDeadlock(ctx, func() error { return s.setOPAQUERecord(ctx, r, updatedAt, expect) }))
 }
 
 // setOPAQUERecord makes one attempt, in one transaction. It returns driver
 // errors unchanged so that its caller can recognise a deadlock.
-func (s *Store) setOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
+func (s *Store) setOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, s.q("UPDATE users SET password_hash = ?, updated_at = ? WHERE tenant_id = ? AND id = ?"),
-		r.PasswordHash(), ms(updatedAt), r.TenantID, r.UserID)
+	query := "UPDATE users SET password_hash = ?, updated_at = ? WHERE tenant_id = ? AND id = ?"
+	args := []any{r.PasswordHash(), ms(updatedAt), r.TenantID, r.UserID}
+	if !expect.IsZero() {
+		query, args = query+" AND updated_at = ?", append(args, ms(expect))
+	}
+	res, err := tx.ExecContext(ctx, s.q(query), args...)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
-		return domain.ErrNotFound
+		if expect.IsZero() {
+			return domain.ErrNotFound
+		}
+		return s.staleOrMissing(ctx, tx, "users", "tenant_id = ? AND id = ?", r.TenantID, r.UserID)
 	}
 	// Delete and insert, because that is the same on every database.
 	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM opaque_records WHERE user_id = ?"), r.UserID); err != nil {

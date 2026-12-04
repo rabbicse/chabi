@@ -95,9 +95,15 @@ func toJSON(v any) string {
 	return string(b)
 }
 
+// listFromJSON reads a list column. It never returns nil: an empty list is
+// [] whether it was stored as [], null or NULL, so a record reads back with
+// the JSON (and so the entity tag) it was written with.
 func listFromJSON(v string) []string {
 	out := []string{}
 	_ = json.Unmarshal([]byte(v), &out)
+	if out == nil {
+		out = []string{}
+	}
 	return out
 }
 
@@ -215,6 +221,42 @@ func (s *Store) execOne(ctx context.Context, query string, args ...any) error {
 	return nil
 }
 
+// execCAS runs an UPDATE of one row whose WHERE clause selects it by key, as
+// execOne does. A non-zero expect adds "AND updated_at = ?" to the clause, so
+// that the comparison and the write are one statement. When no row matches,
+// the row is looked up by key alone (in table, with keyWhere and keyArgs) to
+// tell a missing record (domain.ErrNotFound) from a changed one
+// (store.ErrStale).
+func (s *Store) execCAS(ctx context.Context, expect time.Time, query string, args []any, table, keyWhere string, keyArgs ...any) error {
+	if expect.IsZero() {
+		return s.execOne(ctx, query, args...)
+	}
+	n, err := s.exec(ctx, query+" AND updated_at = ?", append(args, ms(expect))...)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	return mapErr(s.staleOrMissing(ctx, s.db, table, keyWhere, keyArgs...))
+}
+
+// staleOrMissing is called after a conditional update matched no row. It
+// returns domain.ErrNotFound if the row is gone and store.ErrStale if it is
+// there, so its updated_at was not the one expected.
+func (s *Store) staleOrMissing(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, table, keyWhere string, keyArgs ...any) error {
+	var one int
+	if err := q.QueryRowContext(ctx, s.q("SELECT 1 FROM "+table+" WHERE "+keyWhere), keyArgs...).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		return err // unchanged, so that a deadlock can be recognised
+	}
+	return store.ErrStale
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 // list runs a COUNT plus a newest-first page query sharing one WHERE clause.
@@ -272,9 +314,9 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 	return list(ctx, s, tenantCols, "tenants", "1 = 1", nil, p, scanTenant)
 }
 
-func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
-	return s.execOne(ctx, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, updated_at = ? WHERE id = ?",
-		t.Slug, t.Name, t.Status, t.MFARememberDays, ms(t.UpdatedAt), t.ID)
+func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
+	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, updated_at = ? WHERE id = ?",
+		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -295,10 +337,10 @@ func scanApp(r scanner) (*domain.Application, error) {
 		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices); err != nil {
 		return nil, mapErr(err)
 	}
+	// webauthn_origins is NULL when there are none (webAuthnOriginsJSON);
+	// it reads as [], the form the service writes.
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
-	if rpOrigins.Valid {
-		a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
-	}
+	a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
 	a.CreatedAt, a.UpdatedAt = fromMs(c), fromMs(u)
 	return &a, nil
 }
@@ -323,13 +365,14 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 	return list(ctx, s, appCols, "applications", "tenant_id = ?", []any{tenantID}, p, scanApp)
 }
 
-func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
-	return s.execOne(ctx, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
+func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
+	return s.execCAS(ctx, expect, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
 		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, track_devices = ?, updated_at = ?,
 		webauthn_rp_id = ?, webauthn_origins = ? WHERE tenant_id = ? AND id = ?`,
-		a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, ms(a.UpdatedAt),
-		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TenantID, a.ID)
+		[]any{a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
+			a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, ms(a.UpdatedAt),
+			a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TenantID, a.ID},
+		"applications", "tenant_id = ? AND id = ?", a.TenantID, a.ID)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -409,10 +452,11 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilt
 	return list(ctx, s, userCols, "users", where, args, p, scanUser)
 }
 
-func (s *Store) UpdateUser(ctx context.Context, u *domain.User) error {
-	return s.execOne(ctx, `UPDATE users SET email = ?, name = ?, password_hash = ?, status = ?, email_verified = ?, updated_at = ?
+func (s *Store) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
+	return s.execCAS(ctx, expect, `UPDATE users SET email = ?, name = ?, password_hash = ?, status = ?, email_verified = ?, updated_at = ?
 		WHERE tenant_id = ? AND id = ?`,
-		u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, ms(u.UpdatedAt), u.TenantID, u.ID)
+		[]any{u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, ms(u.UpdatedAt), u.TenantID, u.ID},
+		"users", "tenant_id = ? AND id = ?", u.TenantID, u.ID)
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
@@ -549,16 +593,16 @@ func (s *Store) ListRoles(ctx context.Context, tenantID string, p store.Page) ([
 	return roles, total, s.loadPermissions(ctx, roles)
 }
 
-func (s *Store) UpdateRole(ctx context.Context, r *domain.Role) error {
-	return s.execOne(ctx, "UPDATE roles SET name = ?, description = ?, updated_at = ? WHERE tenant_id = ? AND id = ?",
-		r.Name, r.Description, ms(r.UpdatedAt), r.TenantID, r.ID)
+func (s *Store) UpdateRole(ctx context.Context, r *domain.Role, expect time.Time) error {
+	return s.execCAS(ctx, expect, "UPDATE roles SET name = ?, description = ?, updated_at = ? WHERE tenant_id = ? AND id = ?",
+		[]any{r.Name, r.Description, ms(r.UpdatedAt), r.TenantID, r.ID}, "roles", "tenant_id = ? AND id = ?", r.TenantID, r.ID)
 }
 
 func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	return s.execOne(ctx, "DELETE FROM roles WHERE tenant_id = ? AND id = ?", tenantID, id)
 }
 
-func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
+func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	uniq := map[string]bool{}
 	for _, n := range names {
 		uniq[n] = true
@@ -568,21 +612,36 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	return mapErr(retryDeadlock(ctx, func() error { return s.setRolePermissions(ctx, tenantID, roleID, names) }))
+	return mapErr(retryDeadlock(ctx, func() error { return s.setRolePermissions(ctx, tenantID, roleID, names, at, expect) }))
 }
 
 // setRolePermissions makes one attempt, in one transaction. It returns driver
 // errors unchanged so that its caller can recognise a deadlock.
-func (s *Store) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
+func (s *Store) setRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	var found string
-	if err := tx.QueryRowContext(ctx, s.q("SELECT id FROM roles WHERE tenant_id = ? AND id = ?"), tenantID, roleID).Scan(&found); err != nil {
+	// Updating the role first locks its row until the end of the
+	// transaction, so a second writer that expects the same updated_at waits
+	// and then matches nothing.
+	update, args := "UPDATE roles SET updated_at = ? WHERE tenant_id = ? AND id = ?", []any{ms(at), tenantID, roleID}
+	if !expect.IsZero() {
+		update, args = update+" AND updated_at = ?", append(args, ms(expect))
+	}
+	res, err := tx.ExecContext(ctx, s.q(update), args...)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		if expect.IsZero() {
+			return domain.ErrNotFound
+		}
+		return s.staleOrMissing(ctx, tx, "roles", "tenant_id = ? AND id = ?", tenantID, roleID)
 	}
 	var ids []string
 	if len(names) > 0 {
@@ -1019,5 +1078,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	}
 	// And social logins, used or not.
 	n, err = s.exec(ctx, "DELETE FROM external_logins WHERE expires_at < ?", ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// And idempotency records, done or not.
+	n, err = s.exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }

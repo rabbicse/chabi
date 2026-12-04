@@ -122,3 +122,95 @@ func TestTransportSwitches(t *testing.T) {
 		t.Fatalf("GraphQL disabled but /graphql answered %d", res.StatusCode)
 	}
 }
+
+// TestIdempotencyKeyAcrossTransports: the transports build the same service
+// input for the same request, so a create retried under the same key over
+// another transport replays instead of answering idempotency_key_reused.
+// Fields a request leaves out (a user's name and email_verified) must be
+// absent in every transport, not "" or false in one of them.
+func TestIdempotencyKeyAcrossTransports(t *testing.T) {
+	grpcAddr := freeAddr(t)
+	in := start(t, t.TempDir(), map[string]string{"CHABI_GRPC_ADDR": grpcAddr},
+		graphqlapi.Extension(), grpcapi.Extension())
+	defer in.stop()
+	rest := func(path, key string, body any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest("POST", in.base+path, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testAdminKey)
+		req.Header.Set("Idempotency-Key", key)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var env struct{ Data map[string]any }
+		_ = json.NewDecoder(res.Body).Decode(&env)
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("REST POST %s: %d", path, res.StatusCode)
+		}
+		return env.Data
+	}
+	conn, err := grpc.NewClient(grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	admin := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+testAdminKey)
+	key := func(s string) *string { return &s }
+
+	tenant := rest("/api/v1/tenants", "tenant-key", map[string]any{"slug": "acme", "name": "Acme"})
+	var tres *chabipb.CreateTenantResponse
+	for i := 0; i < 50; i++ { // the gRPC listener starts alongside the HTTP one
+		if tres, err = chabipb.NewTenantServiceClient(conn).CreateTenant(admin, &chabipb.CreateTenantRequest{
+			Slug: "acme", Name: "Acme", IdempotencyKey: key("tenant-key")}); status.Code(err) != codes.Unavailable {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil || !tres.GetReplayed() || tres.GetTenant().GetId() != tenant["id"] {
+		t.Fatalf("gRPC CreateTenant with the REST key: %v, %v", tres, err)
+	}
+	tenantID := tenant["id"].(string)
+
+	user := rest("/api/v1/tenants/"+tenantID+"/users", "user-key",
+		map[string]any{"email": "ada@example.com", "password": "correct horse battery"})
+	ures, err := chabipb.NewUserServiceClient(conn).CreateUser(admin, &chabipb.CreateUserRequest{TenantId: tenantID,
+		Email: "ada@example.com", Password: "correct horse battery", IdempotencyKey: key("user-key")})
+	if err != nil || !ures.GetReplayed() || ures.GetUser().GetId() != user["id"] {
+		t.Fatalf("gRPC CreateUser with the REST key: %v, %v", ures, err)
+	}
+
+	app := rest("/api/v1/tenants/"+tenantID+"/applications", "app-key", map[string]any{"name": "web"})
+	ares, err := chabipb.NewApplicationServiceClient(conn).CreateApplication(admin, &chabipb.CreateApplicationRequest{
+		TenantId: tenantID, Name: "web", IdempotencyKey: key("app-key")})
+	if err != nil || !ares.GetReplayed() || ares.GetApplication().GetId() != app["id"] {
+		t.Fatalf("gRPC CreateApplication with the REST key: %v, %v", ares, err)
+	}
+
+	// GraphQL then gRPC, with the optional fields set this time.
+	q := `{"query":"mutation { createUser(tenantId: \"` + tenantID + `\", email: \"bob@example.com\", password: \"correct horse battery\", name: \"Bob\", emailVerified: true, idempotencyKey: \"bob-key\") { id } }"}`
+	req, _ := http.NewRequest("POST", in.base+"/graphql", strings.NewReader(q))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testAdminKey)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gql struct {
+		Data struct{ CreateUser struct{ ID string } }
+	}
+	_ = json.NewDecoder(res.Body).Decode(&gql)
+	res.Body.Close()
+	if gql.Data.CreateUser.ID == "" {
+		t.Fatalf("GraphQL createUser: %d", res.StatusCode)
+	}
+	ures, err = chabipb.NewUserServiceClient(conn).CreateUser(admin, &chabipb.CreateUserRequest{TenantId: tenantID,
+		Email: "bob@example.com", Password: "correct horse battery", Name: "Bob", EmailVerified: true, IdempotencyKey: key("bob-key")})
+	if err != nil || !ures.GetReplayed() || ures.GetUser().GetId() != gql.Data.CreateUser.ID {
+		t.Fatalf("gRPC CreateUser with the GraphQL key: %v, %v", ures, err)
+	}
+}

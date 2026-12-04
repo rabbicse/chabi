@@ -92,6 +92,7 @@ func (s *Store) indexes() []index {
 		{s.externalLogins, asc("expires_at"), false},
 		{s.devices, asc("token_hash"), true},
 		{s.devices, newest("tenant_id", "user_id"), false},
+		{s.idempotencyKeys, asc("expires_at"), false},
 	}
 }
 

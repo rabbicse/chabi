@@ -23,6 +23,33 @@ type SSOFilter struct {
 	All    bool
 }
 
+// ErrStale is returned by a conditional write whose expected updated_at no
+// longer matches the stored record: someone else changed it in between.
+var ErrStale = domain.E(domain.KindPreconditionFailed, "precondition_failed", "the resource was changed by another request")
+
+// ErrInvalidPutCondition is returned for a PutCondition that sets both
+// fields.
+var ErrInvalidPutCondition = domain.E(domain.KindInvalid, "invalid_put_condition", "a put cannot both expect a version and require that none exists")
+
+// PutCondition makes PutIdentityProvider conditional. The zero value writes
+// unconditionally. With Expect set, the provider must exist with that
+// updated_at (compared in milliseconds), otherwise ErrStale, or
+// domain.ErrNotFound if there is none. With MustNotExist, an existing provider
+// is ErrStale. Setting both is invalid: every store refuses it with
+// ErrInvalidPutCondition before reading or writing anything.
+type PutCondition struct {
+	Expect       time.Time
+	MustNotExist bool
+}
+
+// Validate returns ErrInvalidPutCondition if both fields are set.
+func (c PutCondition) Validate() error {
+	if c.MustNotExist && !c.Expect.IsZero() {
+		return ErrInvalidPutCondition
+	}
+	return nil
+}
+
 // ErrInvalidSSOFilter means that an SSOFilter did not set exactly one field.
 var ErrInvalidSSOFilter = errors.New("store: an SSOFilter must set exactly one field")
 
@@ -67,6 +94,11 @@ type Lookup interface {
 // Store is the single persistence port. Every tenant-owned read and write takes
 // the tenant ID so isolation is enforced at the lowest layer, not by callers
 // remembering to filter. Methods return domain.ErrNotFound / domain.ErrConflict.
+//
+// The update methods that take an expect time are compare-and-swap writes:
+// a zero expect writes unconditionally; otherwise the write happens only if
+// the stored updated_at equals expect (in milliseconds), atomically, and
+// returns ErrStale if not. A missing record is still domain.ErrNotFound.
 type Store interface {
 	Ping(ctx context.Context) error
 	Close() error
@@ -75,7 +107,7 @@ type Store interface {
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
 	// UpdateTenant does not change SSOApplicationID.
-	UpdateTenant(ctx context.Context, t *domain.Tenant) error
+	UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error
 	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
 	// applicationID is "". It does not check that the application exists. It is
 	// separate from UpdateTenant so that an edit which read the tenant earlier
@@ -87,7 +119,7 @@ type Store interface {
 	GetApplicationByClientID(ctx context.Context, clientID string) (*domain.Application, error)
 	ListApplications(ctx context.Context, tenantID string, p Page) ([]*domain.Application, int, error)
 	// UpdateApplication does not change SSOEnabled.
-	UpdateApplication(ctx context.Context, a *domain.Application) error
+	UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error
 	// SetApplicationSSO sets SSOEnabled. It is separate from UpdateApplication
 	// for the same reason as SetTenantSSOApplication.
 	SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error
@@ -100,7 +132,7 @@ type Store interface {
 	ListUsers(ctx context.Context, tenantID string, f UserFilter, p Page) ([]*domain.User, int, error)
 	// UpdateUser writes profile and credential fields. Lockout counters are
 	// only changed through the dedicated atomic methods below.
-	UpdateUser(ctx context.Context, u *domain.User) error
+	UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error
 	DeleteUser(ctx context.Context, tenantID, id string) error
 	IncrementFailedLogins(ctx context.Context, tenantID, userID string) (int, error)
 	LockUser(ctx context.Context, tenantID, userID string, until time.Time) error
@@ -117,11 +149,12 @@ type Store interface {
 	CreateRole(ctx context.Context, r *domain.Role) error
 	GetRole(ctx context.Context, tenantID, id string) (*domain.Role, error)
 	ListRoles(ctx context.Context, tenantID string, p Page) ([]*domain.Role, int, error)
-	UpdateRole(ctx context.Context, r *domain.Role) error
+	UpdateRole(ctx context.Context, r *domain.Role, expect time.Time) error
 	DeleteRole(ctx context.Context, tenantID, id string) error
-	// SetRolePermissions replaces the role's permissions. Every name must
-	// exist in the tenant's catalogue, otherwise domain.ErrNotFound.
-	SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error
+	// SetRolePermissions replaces the role's permissions and sets its
+	// updated_at to at, in one atomic write. Every name must exist in the
+	// tenant's catalogue, otherwise domain.ErrNotFound.
+	SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error
 	AssignRole(ctx context.Context, tenantID, userID, roleID string, at time.Time) error
 	UnassignRole(ctx context.Context, tenantID, userID, roleID string) error
 	ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error)
@@ -248,8 +281,9 @@ type Store interface {
 	// SetOPAQUERecord stores r, replacing any earlier record of the user, and
 	// sets the user's PasswordHash to r.PasswordHash() and UpdatedAt, all
 	// atomically. It returns domain.ErrNotFound if the user is not in
-	// r.TenantID.
-	SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error
+	// r.TenantID. A non-zero expect makes it a compare-and-swap on the
+	// user's updated_at, like UpdateUser: ErrStale if it is not expect.
+	SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error
 	// GetOPAQUERecord returns domain.ErrNotFound if the user has none.
 	GetOPAQUERecord(ctx context.Context, tenantID, userID string) (*domain.OPAQUERecord, error)
 	// CreateOPAQUELogin returns domain.ErrConflict on a duplicate ID.
@@ -284,8 +318,9 @@ type Store interface {
 
 	// PutIdentityProvider inserts or replaces the provider of (TenantID,
 	// Provider), keeping an existing CreatedAt. It returns domain.ErrNotFound
-	// if the tenant does not exist.
-	PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider) error
+	// if the tenant does not exist. cond makes the write conditional (see
+	// PutCondition).
+	PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond PutCondition) error
 	// GetIdentityProvider returns domain.ErrNotFound if there is none.
 	GetIdentityProvider(ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, error)
 	// ListIdentityProviders returns the tenant's providers ordered by name.
@@ -315,11 +350,26 @@ type Store interface {
 	// domain.ErrNotFound.
 	ConsumeExternalLogin(ctx context.Context, id string, at time.Time) (*domain.ExternalLogin, error)
 
+	// ReserveIdempotencyKey inserts r, atomically. If a record with r.ID
+	// exists, it is replaced by r only if it is pending with a LeaseUntil
+	// before now, or if its ExpiresAt is before now; the replacement is one
+	// conditional write, so of several callers exactly one wins. existing is
+	// nil when r was stored, and otherwise the record that is kept. If the
+	// record is released again and again between the attempt to store r and
+	// the read of the kept one, it gives up with domain.ErrConflict.
+	ReserveIdempotencyKey(ctx context.Context, r *domain.IdempotencyRecord, now time.Time) (existing *domain.IdempotencyRecord, err error)
+	// CompleteIdempotencyKey marks the record done with resourceID, only if it
+	// is pending and holds token. Otherwise it returns ErrStale.
+	CompleteIdempotencyKey(ctx context.Context, id, token, resourceID string) error
+	// ReleaseIdempotencyKey deletes the record only if it is pending and holds
+	// token. Otherwise it does nothing and returns nil.
+	ReleaseIdempotencyKey(ctx context.Context, id, token string) error
+
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
-	// OPAQUE logins, WebAuthn challenges and external logins. DeleteUser
-	// removes the user's external identities.
+	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
+	// records. DeleteUser removes the user's external identities.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }

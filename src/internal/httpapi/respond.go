@@ -71,6 +71,10 @@ func statusFor(kind domain.Kind) int {
 		return http.StatusLocked
 	case domain.KindRateLimited:
 		return http.StatusTooManyRequests
+	case domain.KindPreconditionFailed:
+		return http.StatusPreconditionFailed
+	case domain.KindUnprocessable:
+		return http.StatusUnprocessableEntity
 	}
 	return http.StatusInternalServerError
 }

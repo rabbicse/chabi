@@ -292,9 +292,52 @@ breaking changes; they are marked **Breaking**.
   apps of the full-stack example (`api/.env.example`, `web/.env.example`). The
   full-stack apps now read `.env` from their own directories (`configure.sh` writes
   `api/.env` and `web/.env`; it used to write `fullstack/.env` and `web/.env.local`).
+- **Conditional updates and idempotency keys. New, over REST, GraphQL and gRPC.** Tenants,
+  applications, users, roles, identity providers and the signed-in user's profile carry an
+  entity tag (`ETag` header, `etag` field). The seven updates (tenant, application, user,
+  role, role permissions, `PATCH /users/me`, set identity provider) take `If-Match` (REST
+  header, `ifMatch` in GraphQL, `if_match` in gRPC): a stale tag answers `412
+  precondition_failed`, and `*` matches any existing resource. Single-resource reads answer
+  `304` to a matching `If-None-Match` (REST only), and `If-None-Match: *` on setting an
+  identity provider means create only. The five creates (tenant, application, user,
+  permission, role) take an `Idempotency-Key` of 1 to 255 visible ASCII characters, kept for
+  24 hours per caller, tenant and operation: the same key and body replays the create
+  (`Idempotent-Replayed: true`, `replayed` in GraphQL and gRPC; a replayed application has no
+  `client_secret`), another body is `422 idempotency_key_reused`, and a key still in use is
+  `409 idempotency_key_in_use`. The status codes follow the IETF `Idempotency-Key` draft,
+  with no claim of conformance. New error codes: `precondition_failed`,
+  `precondition_not_supported`, `idempotency_key_reused`, `idempotency_key_in_use`. Under
+  `/api/v1/`, a route that does not take one of these headers refuses it with `400`. CORS
+  allows the three request headers and exposes `ETag` and `Idempotent-Replayed`. See
+  `docs/api.md`.
+- **A profile tag.** The tag of `GET` and `PATCH /api/v1/users/me` (GraphQL `Profile.etag`,
+  gRPC `GetMeResponse.etag`) covers the user and their live roles and permissions, so it
+  changes when a role is assigned or a role's permissions change, and it differs from the
+  tag of the same user in the administration API. A user's tag also changes at sign-in
+  (`last_login_at`).
 
 ### Changed
 
+- **Writes without a precondition can now answer `409 conflict`.** Every write that reads
+  a tenant, application, user, role or identity provider and then changes it is applied
+  only to the version it read: the updates of tenants, applications, users, roles and the
+  signed-in user's profile, setting a role's permissions (also when a role is created with
+  permissions), setting an identity provider, rotating an application's secret, changing
+  and resetting a password (OPAQUE sign-up, switch and reset included), and confirming an
+  email address. If other writes keep landing in between, it is tried up to 3 times in
+  total and then answers `409 conflict` (GraphQL `extensions.code`, gRPC reason
+  `conflict`). A password write also answers `409 conflict` if another request changed the
+  password in between, rather than overwrite it. Clients should retry a `409 conflict`.
+- **Identity provider list items carry their tag.** Each item of
+  `GET /api/v1/tenants/{tenant_id}/identity-providers` has an `etag` field, the tag its
+  `PUT` answers, so an administrator can list the providers and then `PUT` one with
+  `If-Match` (additive; GraphQL and gRPC list items already had it).
+- **`PATCH /api/v1/users/me` also returns `roles` and `permissions`**, like `GET` (additive).
+- **Setting a role's permissions changes the role's `updated_at`** (and so its tag).
+- **An application with no WebAuthn origins shows `"webauthn_origins": []`** on SQLite,
+  PostgreSQL, MySQL and MongoDB, where it could show `null` before. Its tag changes once
+  after the upgrade, so an `If-Match` with a tag read before the upgrade answers `412`;
+  read the application again for the new tag.
 - **Breaking: access tokens are signed with RS512 by default.** They were always RS256.
   `CHABI_ACCESS_TOKEN_ALG` chooses RS256, RS384 or RS512. Services that accept only
   RS256, including Go services on the 0.2.0 `guard` or `jwt` package, refuse the new

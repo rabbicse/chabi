@@ -37,6 +37,7 @@ type Store struct {
 	idps               map[string]*domain.IdentityProvider   // by tenant ID, 0x00 and provider
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
+	idempotency        map[string]*domain.IdempotencyRecord  // by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -66,6 +67,7 @@ func New() *Store {
 		idps:               map[string]*domain.IdentityProvider{},
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
+		idempotency:        map[string]*domain.IdempotencyRecord{},
 	}
 }
 
@@ -173,12 +175,15 @@ func (s *Store) ListTenants(_ context.Context, p store.Page) ([]*domain.Tenant, 
 	return out, total, nil
 }
 
-func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant) error {
+func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.tenants[t.ID]
 	if !ok {
 		return domain.ErrNotFound
+	}
+	if stale(cur.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	for _, x := range s.tenants {
 		if x.Slug == t.Slug && x.ID != t.ID {
@@ -253,12 +258,15 @@ func (s *Store) ListApplications(_ context.Context, tenantID string, p store.Pag
 	return out, total, nil
 }
 
-func (s *Store) UpdateApplication(_ context.Context, a *domain.Application) error {
+func (s *Store) UpdateApplication(_ context.Context, a *domain.Application, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.apps[a.ID]
 	if !ok || cur.TenantID != a.TenantID {
 		return domain.ErrNotFound
+	}
+	if stale(cur.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	for _, x := range s.apps {
 		if x.ID != a.ID && x.TenantID == a.TenantID && x.Name == a.Name {
@@ -339,6 +347,13 @@ func (s *Store) CreateUser(_ context.Context, u *domain.User) error {
 	return nil
 }
 
+// stale reports whether a conditional write that expects updated_at to be
+// expect must be refused. A zero expect never is. Times are compared in
+// milliseconds, as the other stores keep them.
+func stale(updatedAt, expect time.Time) bool {
+	return !expect.IsZero() && updatedAt.UnixMilli() != expect.UnixMilli()
+}
+
 func (s *Store) userLocked(tenantID, id string) (*domain.User, error) {
 	u, ok := s.users[id]
 	if !ok || u.TenantID != tenantID {
@@ -384,12 +399,15 @@ func (s *Store) ListUsers(_ context.Context, tenantID string, f store.UserFilter
 	return out, total, nil
 }
 
-func (s *Store) UpdateUser(_ context.Context, u *domain.User) error {
+func (s *Store) UpdateUser(_ context.Context, u *domain.User, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, err := s.userLocked(u.TenantID, u.ID)
 	if err != nil {
 		return err
+	}
+	if stale(cur.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	for _, x := range s.users {
 		if x.ID != u.ID && x.TenantID == u.TenantID && x.Email == u.Email {
@@ -587,12 +605,15 @@ func (s *Store) ListRoles(_ context.Context, tenantID string, p store.Page) ([]*
 	return out, total, nil
 }
 
-func (s *Store) UpdateRole(_ context.Context, r *domain.Role) error {
+func (s *Store) UpdateRole(_ context.Context, r *domain.Role, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, err := s.roleLocked(r.TenantID, r.ID)
 	if err != nil {
 		return err
+	}
+	if stale(cur.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	for _, x := range s.roles {
 		if x.ID != r.ID && x.TenantID == r.TenantID && x.Name == r.Name {
@@ -616,12 +637,15 @@ func (s *Store) DeleteRole(_ context.Context, tenantID, id string) error {
 	return nil
 }
 
-func (s *Store) SetRolePermissions(_ context.Context, tenantID, roleID string, names []string) error {
+func (s *Store) SetRolePermissions(_ context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.roleLocked(tenantID, roleID)
 	if err != nil {
 		return err
+	}
+	if stale(r.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	known := map[string]bool{}
 	for _, p := range s.permissions {
@@ -641,7 +665,7 @@ func (s *Store) SetRolePermissions(_ context.Context, tenantID, roleID string, n
 		out = append(out, n)
 	}
 	sort.Strings(out)
-	r.Permissions = out
+	r.Permissions, r.UpdatedAt = out, at
 	return nil
 }
 
@@ -1041,5 +1065,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredOPAQUELoginsLocked(before)
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
 	n += s.deleteExpiredExternalLoginsLocked(before)
+	n += s.deleteExpiredIdempotencyLocked(before)
 	return n, nil
 }

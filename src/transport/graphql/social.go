@@ -183,12 +183,16 @@ type identityProviderInput struct {
 }
 
 func (r *resolver) SetIdentityProvider(ctx context.Context, args struct {
-	TenantID graphql.ID
-	Provider string
-	Input    identityProviderInput
+	TenantID             graphql.ID
+	Provider             string
+	Input                identityProviderInput
+	IfMatch, IfNoneMatch *string
 }) (*identityProvider, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch, IfNoneMatch: args.IfNoneMatch}).apply(&m); err != nil {
 		return nil, err
 	}
 	in := args.Input

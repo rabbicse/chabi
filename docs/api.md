@@ -81,12 +81,15 @@ authorization endpoint serves HTML or redirects.
 | `201` | Created |
 | `202` | Accepted; an email may be sent |
 | `204` | Success, no body |
+| `304` | Not modified: the `If-None-Match` tag still matches (no body) |
 | `400` | Malformed or invalid request |
 | `401` | Missing or invalid credentials |
 | `403` | Authenticated but not allowed |
 | `404` | No such resource in this tenant, or no such route |
 | `405` | Method not allowed (`Allow` header lists the valid ones) |
-| `409` | Uniqueness conflict, or the request does not fit the user's MFA state |
+| `409` | Uniqueness conflict, the request does not fit the user's MFA state, an update that kept colliding with other writes, or an idempotency key still in use |
+| `412` | The `If-Match` tag no longer matches |
+| `422` | An idempotency key was reused with a different request |
 | `413` | Body larger than 1 MiB |
 | `423` | Account locked (`Retry-After`) |
 | `429` | Rate limited (`Retry-After`) |
@@ -108,6 +111,7 @@ authorization endpoint serves HTML or redirects.
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `invalid_external_state` | 400 | The social sign-in or link state is unknown, expired, used, or was started for another application, provider, user or authorization request. Start again. |
 | `invalid_redirect_uri` | 400 | The `redirect_uri` is not one of the application's registered ones. At a social sign-in or link it is checked again at the finish, so one taken off the application in between is refused too. |
+| `precondition_not_supported` | 400 | `If-Match` or `If-None-Match` sent on a route under `/api/v1/` that does not take it. See [Conditional requests](#conditional-requests). |
 | `payload_too_large` | 413 | Body over 1 MiB |
 | `unauthenticated` | 401 | No bearer token |
 | `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
@@ -145,7 +149,10 @@ authorization endpoint serves HTML or redirects.
 | `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or the `{provider}` at a start is not `google` or `github` |
 | `external_identity_in_use` | 409 | The provider account is linked to another user |
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
-| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link) |
+| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), or an update kept colliding with other writes (see below) |
+| `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
+| `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
+| `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |
@@ -170,6 +177,85 @@ Chabi's access log. Send your own `X-Request-ID` (letters, digits, `.`, `_`, `-`
 to 64 characters) and Chabi uses it, so one ID follows a request across your services
 and Chabi. Anything else is replaced with a generated ID.
 
+## Conditional requests
+
+New. Single resources carry an entity tag, so a client can update only the version it
+read, and skip a download it already has. The tag is a strong `ETag` such as
+`"q1Xc3aFv0mD8b2kR7nTzLw"`. It changes whenever the resource's JSON representation
+changes.
+
+**Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
+`GET /api/v1/users/me`, on the `201` of the creates of tenants, applications, users and
+roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
+`PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
+`ETag` header, and the creation of a permission has no tag. An identity provider has no
+single `GET`, so each item of `GET /api/v1/tenants/{tenant_id}/identity-providers`
+carries its tag in an `etag` field, the same tag its `PUT` answers: an administrator can
+list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
+list's items carry tags.
+
+**`If-Match` on updates.** These seven operations accept it:
+
+- `PATCH` on a tenant, an application, a user or a role,
+- `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
+- `PATCH /api/v1/users/me`,
+- `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`.
+
+The update happens only if the resource's current tag is in the list you send (strong
+comparison, so a weak tag, `W/"…"`, never matches). `*` matches any existing resource.
+A stale tag answers `412 precondition_failed`; the check and the write are one atomic
+step, so two clients holding the same tag cannot both succeed. An empty or malformed
+value answers `400 validation_failed`. `If-Match` on an identity provider that is not configured
+answers `412 precondition_failed`, not `404`: the `PUT` would create it, and no current
+tag can match.
+
+**`If-None-Match` on reads.** The same single-resource `GET`s answer `304` with the
+`ETag` and no body when the tag in `If-None-Match` matches (weak comparison; `*`
+matches any existing resource). Setting an identity provider with `If-None-Match: *`
+means create only: it answers `412 precondition_failed` if the provider is already
+configured.
+
+```sh
+curl -si "$CHABI/api/v1/tenants/$T/roles/$R" -H "Authorization: Bearer $KEY"
+# HTTP/1.1 200 OK
+# ETag: "q1Xc3aFv0mD8b2kR7nTzLw"
+curl -si -X PATCH "$CHABI/api/v1/tenants/$T/roles/$R" -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -H 'If-Match: "q1Xc3aFv0mD8b2kR7nTzLw"' \
+  -d '{"description":"Billing"}'
+# 200 with a new ETag, or 412 if someone else changed the role first
+```
+
+**Routes that do not take a header refuse it.** Under `/api/v1/`, a route that does not
+support `If-Match` or `If-None-Match` answers `400 precondition_not_supported`, and one
+that does not support `Idempotency-Key` answers `400 validation_failed`, so an ignored
+condition is never mistaken for a checked one. A header that is sent but empty is also
+refused, never treated as absent. Outside `/api/v1/` (`/.well-known/*`, the health
+checks, `/graphql`) these headers are ignored.
+
+**What changes a tag**
+
+- The tag of `/users/me` covers the user and their roles and permissions, read live. It
+  changes when a role is assigned or removed or a role's permissions change, and it
+  differs from the tag the administrator's `GET` of the same user returns. Use the
+  `/users/me` tag for `PATCH /users/me`. That `PATCH` now also returns `roles` and
+  `permissions`, like `GET`.
+- A user's tag also changes when the user signs in, because `last_login_at` is part of
+  the representation. A client that read a user before a sign-in and updates it with
+  `If-Match` afterwards gets `412` and should read it again.
+- Setting a role's permissions also sets the role's `updated_at`, so it changes the
+  role's tag.
+
+**Updates without a precondition.** An update that sends no `If-Match` is applied to the
+latest version, so it never fails for a stale read. If other writes to the same record
+keep landing between its read and its write, Chabi repeats it on a fresh read, up to 3
+times in total, and then answers `409 conflict`. This is new. Clients should retry a `409 conflict`. (An update that can
+break a uniqueness rule can also answer `name_taken`.)
+
+CORS allows the `If-Match`, `If-None-Match` and `Idempotency-Key` request headers and
+exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions exist in
+[GraphQL](graphql.md#conditional-updates-and-idempotency-keys) and
+[gRPC](grpc.md#conditional-updates-and-idempotency-keys).
+
 ## Idempotency
 
 - `PUT` and `DELETE` are idempotent by construction: assigning an assigned role, or
@@ -180,7 +266,35 @@ and Chabi. Anything else is replaced with a generated ID.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same
   token — see [reuse detection](authentication.md#refresh).
 
-There is no `Idempotency-Key` header support.
+### Idempotency keys
+
+New. The five creates (tenant, application, user, permission, role) also take an
+`Idempotency-Key` header, so a retry after a lost response does not depend on a natural
+key. The status codes follow the IETF `Idempotency-Key` header draft; Chabi makes no
+claim of conformance with it.
+
+- The key is 1 to 255 visible ASCII characters (`0x21` to `0x7E`, no spaces).
+- It is scoped to the caller, the tenant and the operation, so the same string from
+  another caller or on another route is a different key. Chabi keeps it for 24 hours.
+- **Same key, same body:** a replay. It answers `201` with the resource's current state,
+  its `ETag` and `Idempotent-Replayed: true`, and writes no new audit event.
+- **Same key, different body:** `422 idempotency_key_reused`. For a user, the password is
+  not compared: a retry that differs only in the password replays (`201`, the original
+  user, the password unchanged).
+- **Same key while the first request is still running:** `409 idempotency_key_in_use`.
+  Try again shortly.
+- A create that fails releases its key, so you can retry it with the same key.
+- If the resource was deleted since, the replay answers `404 not_found`.
+- **A replayed confidential application has no `client_secret`.** The secret is shown
+  once, with the first response. If you lost it, rotate the secret.
+- A user's password is never part of what is stored for a key.
+
+```sh
+curl -si -X POST "$CHABI/api/v1/tenants/$T/roles" -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: 7b1f0c52-role-billing' \
+  -d '{"name":"billing"}'
+# Repeat the same request: 201, same role, "Idempotent-Replayed: true"
+```
 
 ## Rate limits and CORS
 

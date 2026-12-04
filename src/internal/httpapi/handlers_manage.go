@@ -27,11 +27,12 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
+	replayed := replayable(&m)
 	t, err := a.svc.CreateTenant(r.Context(), service.TenantInput{Slug: req.Slug, Name: req.Name, MFARememberDays: req.MFARememberDays}, m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusCreated, t)
+	created(w, r, t, service.ETag(t), replayed)
 	return nil
 }
 
@@ -60,8 +61,7 @@ func (a *API) getTenant(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, t)
-	return nil
+	return readTagged(w, r, t, service.ETag(t))
 }
 
 func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
@@ -80,7 +80,7 @@ func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, t)
+	respondTagged(w, r, http.StatusOK, t, service.ETag(t))
 	return nil
 }
 
@@ -120,11 +120,12 @@ func (a *API) createApplication(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
+	replayed := replayable(&m)
 	app, secret, err := a.svc.CreateApplication(r.Context(), tenantID, req.input(), m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusCreated, applicationWithSecret{Application: app, ClientSecret: secret})
+	created(w, r, applicationWithSecret{Application: app, ClientSecret: secret}, service.ETag(app), replayed)
 	return nil
 }
 
@@ -154,8 +155,7 @@ func (a *API) getApplication(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, app)
-	return nil
+	return readTagged(w, r, app, service.ETag(app))
 }
 
 func (a *API) updateApplication(w http.ResponseWriter, r *http.Request) error {
@@ -171,7 +171,7 @@ func (a *API) updateApplication(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, app)
+	respondTagged(w, r, http.StatusOK, app, service.ETag(app))
 	return nil
 }
 
@@ -219,12 +219,13 @@ func (a *API) createUser(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
+	replayed := replayable(&m)
 	u, err := a.svc.AdminCreateUser(r.Context(), tenantID,
 		service.UserInput{Email: req.Email, Password: req.Password, Name: req.Name, EmailVerified: req.EmailVerified}, m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusCreated, u)
+	created(w, r, u, service.ETag(u), replayed)
 	return nil
 }
 
@@ -255,8 +256,7 @@ func (a *API) getUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, u)
-	return nil
+	return readTagged(w, r, u, service.ETag(u))
 }
 
 func (a *API) updateUser(w http.ResponseWriter, r *http.Request) error {
@@ -276,7 +276,7 @@ func (a *API) updateUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, u)
+	respondTagged(w, r, http.StatusOK, u, service.ETag(u))
 	return nil
 }
 
@@ -356,11 +356,12 @@ func (a *API) createPermission(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
+	replayed := replayable(&m)
 	p, err := a.svc.CreatePermission(r.Context(), tenantID, req.Name, req.Description, m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusCreated, p)
+	created(w, r, p, "", replayed)
 	return nil
 }
 
@@ -406,11 +407,12 @@ func (a *API) createRole(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
+	replayed := replayable(&m)
 	role, err := a.svc.CreateRole(r.Context(), tenantID, req.Name, req.Description, req.Permissions, m)
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusCreated, role)
+	created(w, r, role, service.ETag(role), replayed)
 	return nil
 }
 
@@ -440,8 +442,7 @@ func (a *API) getRole(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, role)
-	return nil
+	return readTagged(w, r, role, service.ETag(role))
 }
 
 func (a *API) updateRole(w http.ResponseWriter, r *http.Request) error {
@@ -460,7 +461,7 @@ func (a *API) updateRole(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, role)
+	respondTagged(w, r, http.StatusOK, role, service.ETag(role))
 	return nil
 }
 
@@ -494,7 +495,7 @@ func (a *API) setRolePermissions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, role)
+	respondTagged(w, r, http.StatusOK, role, service.ETag(role))
 	return nil
 }
 

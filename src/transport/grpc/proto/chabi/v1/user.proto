@@ -63,10 +63,15 @@ message CreateUserRequest {
   string name = 4;
   // Marks the address as already verified.
   bool email_verified = 5;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 6;
 }
 
 message CreateUserResponse {
   User user = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListUsersRequest {
@@ -105,6 +110,9 @@ message UpdateUserRequest {
   // "active" or "disabled".
   optional string status = 4;
   optional bool email_verified = 5;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 6;
 }
 
 message UpdateUserResponse {

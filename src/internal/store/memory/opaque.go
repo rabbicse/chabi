@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 func opaqueKey(tenantID, userID string) string { return tenantID + "/" + userID }
@@ -22,12 +23,15 @@ func cloneOPAQUELogin(l *domain.OPAQUELogin) *domain.OPAQUELogin {
 	return &c
 }
 
-func (s *Store) SetOPAQUERecord(_ context.Context, r *domain.OPAQUERecord, updatedAt time.Time) error {
+func (s *Store) SetOPAQUERecord(_ context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, err := s.userLocked(r.TenantID, r.UserID)
 	if err != nil {
 		return err
+	}
+	if stale(u.UpdatedAt, expect) {
+		return store.ErrStale
 	}
 	s.opaque[opaqueKey(r.TenantID, r.UserID)] = cloneOPAQUERecord(r)
 	u.PasswordHash, u.UpdatedAt = r.PasswordHash(), updatedAt

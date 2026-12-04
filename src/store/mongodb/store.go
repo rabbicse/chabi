@@ -104,6 +104,45 @@ func update(ctx context.Context, c *mongo.Collection, filter, change bson.D) err
 	return nil
 }
 
+// updateCAS is update with a compare-and-swap on updated_at: a non-zero expect
+// adds it to the filter, so that the comparison and the write are one
+// operation on the primary. If nothing matches, the record is missing
+// (domain.ErrNotFound) or has another updated_at, and so is stale
+// (store.ErrStale). The lookup that tells the two apart only asks whether the
+// record exists, never what its updated_at is: a read may lag the primary
+// (majority read concern), and still show expect while a concurrent winner is
+// not yet majority-committed, but the update was not applied either way.
+func updateCAS(ctx context.Context, c *mongo.Collection, filter, change bson.D, expect time.Time) error {
+	if expect.IsZero() {
+		return update(ctx, c, filter, change)
+	}
+	err := update(ctx, c, append(slices.Clone(filter), eq("updated_at", expect)), change)
+	if !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	if err := exists(ctx, c, filter); err != nil {
+		return err
+	}
+	return store.ErrStale
+}
+
+// staleBeforeWrite returns domain.ErrNotFound if no record matches filter,
+// store.ErrStale if one does with an updated_at other than expect, and nil if
+// it has expect. It only orders the errors of a write that is refused before
+// it is sent (SetRolePermissions with an unknown permission), so a read that
+// lags only changes which refusal is reported; it must never decide whether
+// a write was applied, which is updateCAS's job.
+func staleBeforeWrite(ctx context.Context, c *mongo.Collection, filter bson.D, expect time.Time) error {
+	err := exists(ctx, c, append(slices.Clone(filter), eq("updated_at", expect)))
+	if !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	if err := exists(ctx, c, filter); err != nil {
+		return err
+	}
+	return store.ErrStale
+}
+
 func remove(ctx context.Context, c *mongo.Collection, filter bson.D) error {
 	res, err := c.DeleteOne(ctx, filter)
 	if err != nil {
@@ -262,10 +301,10 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 	return list(ctx, s.tenants, bson.D{}, p, toTenant)
 }
 
-func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant) error {
-	return update(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
+func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
+	return updateCAS(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
-		eq("updated_at", t.UpdatedAt)))
+		eq("updated_at", t.UpdatedAt)), expect)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -275,7 +314,21 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-func toApplication(d *applicationDoc) *domain.Application { return (*domain.Application)(d) }
+// toApplication reads every list that is missing or null (WebAuthn origins
+// on a document written before they existed) as [], the form the service
+// writes, so an application reads back with the JSON, and so the entity
+// tag, it was written with.
+func toApplication(d *applicationDoc) *domain.Application {
+	if d == nil {
+		return nil
+	}
+	for _, l := range []*[]string{&d.RedirectURIs, &d.AllowedOrigins, &d.WebAuthnOrigins} {
+		if *l == nil {
+			*l = []string{}
+		}
+	}
+	return (*domain.Application)(d)
+}
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
 	return s.insertOwned(ctx, s.applications, a.TenantID, (*applicationDoc)(a))
@@ -295,13 +348,13 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 	return list(ctx, s.applications, bson.D{eq("tenant_id", tenantID)}, p, toApplication)
 }
 
-func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application) error {
-	return update(ctx, s.applications, owned(a.TenantID, a.ID), set(
+func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
+	return updateCAS(ctx, s.applications, owned(a.TenantID, a.ID), set(
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
 		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("updated_at", a.UpdatedAt),
-		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)))
+		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)), expect)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -367,10 +420,10 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilt
 	return list(ctx, s.users, filter, p, toUser)
 }
 
-func (s *Store) UpdateUser(ctx context.Context, u *domain.User) error {
-	return update(ctx, s.users, owned(u.TenantID, u.ID), set(
+func (s *Store) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
+	return updateCAS(ctx, s.users, owned(u.TenantID, u.ID), set(
 		eq("email", u.Email), eq("name", u.Name), eq("password_hash", u.PasswordHash), eq("status", u.Status),
-		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt)))
+		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt)), expect)
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
@@ -567,9 +620,9 @@ func (s *Store) ListRoles(ctx context.Context, tenantID string, p store.Page) ([
 	return roles, total, err
 }
 
-func (s *Store) UpdateRole(ctx context.Context, r *domain.Role) error {
-	return update(ctx, s.roles, owned(r.TenantID, r.ID), set(
-		eq("name", r.Name), eq("description", r.Description), eq("updated_at", r.UpdatedAt)))
+func (s *Store) UpdateRole(ctx context.Context, r *domain.Role, expect time.Time) error {
+	return updateCAS(ctx, s.roles, owned(r.TenantID, r.ID), set(
+		eq("name", r.Name), eq("description", r.Description), eq("updated_at", r.UpdatedAt)), expect)
 }
 
 func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
@@ -582,7 +635,7 @@ func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	return nil
 }
 
-func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string) error {
+func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	ids := []string{}
 	if len(names) > 0 {
@@ -591,13 +644,20 @@ func (s *Store) SetRolePermissions(ctx context.Context, tenantID, roleID string,
 			return err
 		}
 		if len(perms) != len(names) {
+			// A stale write is reported as such, as the other stores do,
+			// before the unknown permission.
+			if !expect.IsZero() {
+				if err := staleBeforeWrite(ctx, s.roles, owned(tenantID, roleID), expect); err != nil {
+					return err
+				}
+			}
 			return domain.ErrNotFound
 		}
 		for _, p := range perms {
 			ids = append(ids, p.ID)
 		}
 	}
-	return update(ctx, s.roles, owned(tenantID, roleID), set(eq("permission_ids", ids)))
+	return updateCAS(ctx, s.roles, owned(tenantID, roleID), set(eq("permission_ids", ids), eq("updated_at", at)), expect)
 }
 
 func (s *Store) AssignRole(ctx context.Context, tenantID, userID, roleID string, at time.Time) error {
@@ -920,5 +980,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 		return total, err
 	}
 	n, err = s.deleteExpiredExternalLogins(ctx, before)
+	total += n
+	if err != nil {
+		return total, err
+	}
+	n, err = s.deleteExpiredIdempotencyKeys(ctx, before)
 	return total + n, err
 }

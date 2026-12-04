@@ -128,15 +128,22 @@ message GetMeResponse {
   repeated string roles = 2;
   // Names of the permissions those roles grant.
   repeated string permissions = 3;
+  // Entity tag of the profile (user, roles and permissions), not of user.
+  string etag = 4;
 }
 
 message UpdateMeRequest {
   // Required. An empty string clears the name.
   optional string name = 1;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 2;
 }
 
 message UpdateMeResponse {
   User user = 1;
+  // Entity tag of the updated profile, what if_match of UpdateMe compares.
+  string etag = 2;
 }
 
 message ChangePasswordRequest {

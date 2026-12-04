@@ -76,60 +76,68 @@ func wantErr(t *testing.T, err, want error) {
 // Run executes the suite. newStore must return an empty store each call.
 func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	tests := map[string]func(*testing.T, fixture){
-		"Tenants":                        testTenants,
-		"Applications":                   testApplications,
-		"Users":                          testUsers,
-		"UserIDsAreUnique":               testUserIDsAreUnique,
-		"LoginCounters":                  testLoginCounters,
-		"RolesAndPermissions":            testRoles,
-		"Sessions":                       testSessions,
-		"RefreshTokens":                  testRefreshTokens,
-		"RefreshTokenRace":               testRefreshRace,
-		"VerificationTokens":             testVerificationTokens,
-		"VerificationTokenRead":          testVerificationTokenRead,
-		"AuthorizationCodes":             testAuthorizationCodes,
-		"LegacyCredentials":              testLegacyCredentials,
-		"Audit":                          testAudit,
-		"TenantIsolation":                testIsolation,
-		"CascadeAndExpiry":               testCascade,
-		"HostileInputIsStored":           testHostileInput,
-		"NoOpUpdates":                    testNoOpUpdates,
-		"ExactTextMatching":              testExactText,
-		"RecreatedNames":                 testRecreatedNames,
-		"MFA":                            testMFA,
-		"MFARace":                        testMFARace,
-		"SSOSettings":                    testSSOSettings,
-		"SSOSessionLinks":                testSSOSessionLinks,
-		"SSOSessions":                    testSSOSessions,
-		"SSORenewRace":                   testSSORenewRace,
-		"SSOEnd":                         testSSOEnd,
-		"SSOEndRace":                     testSSOEndRace,
-		"SSODeletes":                     testSSODeletes,
-		"SSOCleanup":                     testSSOCleanup,
-		"OPAQUERecords":                  testOPAQUERecords,
-		"OPAQUELogins":                   testOPAQUELogins,
-		"OPAQUEConsumeRace":              testOPAQUEConsumeRace,
-		"OPAQUEDeletes":                  testOPAQUEDeletes,
-		"Devices":                        testDevices,
-		"DeviceSessions":                 testDeviceSessions,
-		"DeviceRemovalRace":              testDeviceRemovalRace,
-		"TenantMFARememberDays":          testTenantMFARememberDays,
-		"WebAuthnApplicationFields":      testWebAuthnApplicationFields,
-		"WebAuthnCredentials":            testWebAuthnCredentials,
-		"WebAuthnCredentialIDsAreUnique": testWebAuthnCredentialIDsAreUnique,
-		"WebAuthnDeadKeys":               testWebAuthnDeadKeys,
-		"WebAuthnUseRace":                testWebAuthnUseRace,
-		"WebAuthnChallenges":             testWebAuthnChallenges,
-		"WebAuthnChallengeRace":          testWebAuthnChallengeRace,
-		"WebAuthnDeletes":                testWebAuthnDeletes,
-		"IdentityProviders":              testIdentityProviders,
-		"ExternalIdentities":             testExternalIdentities,
-		"ExternalIdentitiesAreUnique":    testExternalIdentitiesAreUnique,
-		"ExternalIdentityRace":           testExternalIdentityRace,
-		"ExternalLogins":                 testExternalLogins,
-		"ExternalLoginRace":              testExternalLoginRace,
-		"ExternalDeletes":                testExternalDeletes,
-		"UsersWithoutPassword":           testUsersWithoutPassword,
+		"Tenants":                           testTenants,
+		"Applications":                      testApplications,
+		"Users":                             testUsers,
+		"UserIDsAreUnique":                  testUserIDsAreUnique,
+		"LoginCounters":                     testLoginCounters,
+		"RolesAndPermissions":               testRoles,
+		"Sessions":                          testSessions,
+		"RefreshTokens":                     testRefreshTokens,
+		"RefreshTokenRace":                  testRefreshRace,
+		"VerificationTokens":                testVerificationTokens,
+		"VerificationTokenRead":             testVerificationTokenRead,
+		"AuthorizationCodes":                testAuthorizationCodes,
+		"LegacyCredentials":                 testLegacyCredentials,
+		"Audit":                             testAudit,
+		"TenantIsolation":                   testIsolation,
+		"CascadeAndExpiry":                  testCascade,
+		"HostileInputIsStored":              testHostileInput,
+		"NoOpUpdates":                       testNoOpUpdates,
+		"ExactTextMatching":                 testExactText,
+		"RecreatedNames":                    testRecreatedNames,
+		"MFA":                               testMFA,
+		"MFARace":                           testMFARace,
+		"SSOSettings":                       testSSOSettings,
+		"SSOSessionLinks":                   testSSOSessionLinks,
+		"SSOSessions":                       testSSOSessions,
+		"SSORenewRace":                      testSSORenewRace,
+		"SSOEnd":                            testSSOEnd,
+		"SSOEndRace":                        testSSOEndRace,
+		"SSODeletes":                        testSSODeletes,
+		"SSOCleanup":                        testSSOCleanup,
+		"OPAQUERecords":                     testOPAQUERecords,
+		"OPAQUELogins":                      testOPAQUELogins,
+		"OPAQUEConsumeRace":                 testOPAQUEConsumeRace,
+		"OPAQUEDeletes":                     testOPAQUEDeletes,
+		"Devices":                           testDevices,
+		"DeviceSessions":                    testDeviceSessions,
+		"DeviceRemovalRace":                 testDeviceRemovalRace,
+		"TenantMFARememberDays":             testTenantMFARememberDays,
+		"WebAuthnApplicationFields":         testWebAuthnApplicationFields,
+		"WebAuthnCredentials":               testWebAuthnCredentials,
+		"WebAuthnCredentialIDsAreUnique":    testWebAuthnCredentialIDsAreUnique,
+		"WebAuthnDeadKeys":                  testWebAuthnDeadKeys,
+		"WebAuthnUseRace":                   testWebAuthnUseRace,
+		"WebAuthnChallenges":                testWebAuthnChallenges,
+		"WebAuthnChallengeRace":             testWebAuthnChallengeRace,
+		"WebAuthnDeletes":                   testWebAuthnDeletes,
+		"IdentityProviders":                 testIdentityProviders,
+		"ExternalIdentities":                testExternalIdentities,
+		"ExternalIdentitiesAreUnique":       testExternalIdentitiesAreUnique,
+		"ExternalIdentityRace":              testExternalIdentityRace,
+		"ExternalLogins":                    testExternalLogins,
+		"ExternalLoginRace":                 testExternalLoginRace,
+		"ExternalDeletes":                   testExternalDeletes,
+		"UsersWithoutPassword":              testUsersWithoutPassword,
+		"ConditionalUpdate":                 testConditionalUpdate,
+		"ConditionalUpdateRace":             testConditionalUpdateRace,
+		"PutIdentityProviderMustNotExist":   testPutIdentityProviderMustNotExist,
+		"IdempotencyRecords":                testIdempotencyRecords,
+		"IdempotencyReserveIsAtomic":        testIdempotencyReserveIsAtomic,
+		"IdempotencyTakeoverFencesOldToken": testIdempotencyTakeoverFencesOldToken,
+		"IdempotencyExpiry":                 testIdempotencyExpiry,
+		"RepresentationsRoundTrip":          testRepresentationsRoundTrip,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -152,7 +160,7 @@ func testTenants(t *testing.T, f fixture) {
 	wantErr(t, err, domain.ErrNotFound)
 
 	got.Status, got.UpdatedAt = domain.StatusSuspended, ts(time.Minute)
-	must(t, f.st.UpdateTenant(ctx, got))
+	must(t, f.st.UpdateTenant(ctx, got, time.Time{}))
 	got, _ = f.st.GetTenant(ctx, a.ID)
 	if got.Status != domain.StatusSuspended {
 		t.Fatal("status not updated")
@@ -185,13 +193,13 @@ func testApplications(t *testing.T, f fixture) {
 		t.Fatalf("TrackDevices was not stored: %+v, %v", x, err)
 	}
 	got.AllowedOrigins, got.Status, got.ClientSecretHash, got.TrackDevices = []string{"https://new.test"}, domain.StatusDisabled, "y", true
-	must(t, f.st.UpdateApplication(ctx, got))
+	must(t, f.st.UpdateApplication(ctx, got, time.Time{}))
 	got, _ = f.st.GetApplication(ctx, tn.ID, a.ID)
 	if got.Status != domain.StatusDisabled || got.ClientSecretHash != "y" || !got.TrackDevices {
 		t.Fatal("application not updated")
 	}
 	got.TrackDevices = false
-	must(t, f.st.UpdateApplication(ctx, got))
+	must(t, f.st.UpdateApplication(ctx, got, time.Time{}))
 	if got, _ = f.st.GetApplication(ctx, tn.ID, a.ID); got.TrackDevices {
 		t.Fatal("TrackDevices was not turned off")
 	}
@@ -252,7 +260,7 @@ func testUsers(t *testing.T, f fixture) {
 		t.Fatalf("unexpected user %+v", got)
 	}
 	got.Name, got.EmailVerified, got.PasswordHash = "Ada", true, "h2"
-	must(t, f.st.UpdateUser(ctx, got))
+	must(t, f.st.UpdateUser(ctx, got, time.Time{}))
 	got, _ = f.st.GetUser(ctx, tn.ID, u.ID)
 	if got.Name != "Ada" || !got.EmailVerified || got.PasswordHash != "h2" {
 		t.Fatal("user not updated")
@@ -261,7 +269,7 @@ func testUsers(t *testing.T, f fixture) {
 		x := f.user(tn.ID, fmt.Sprintf("u%d@example.com", i))
 		if i == 0 {
 			x.Status = domain.StatusDisabled
-			must(t, f.st.UpdateUser(ctx, x))
+			must(t, f.st.UpdateUser(ctx, x, time.Time{}))
 		}
 	}
 	list, total, err := f.st.ListUsers(ctx, tn.ID, store.UserFilter{}, store.Page{Limit: 2, Offset: 4})
@@ -313,7 +321,7 @@ func testLoginCounters(t *testing.T, f fixture) {
 	}
 	// UpdateUser must not clobber the counters.
 	got.Name = "changed"
-	must(t, f.st.UpdateUser(ctx, got))
+	must(t, f.st.UpdateUser(ctx, got, time.Time{}))
 	login := ts(2 * time.Hour)
 	must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, &login))
 	got, _ = f.st.GetUser(ctx, tn.ID, u.ID)
@@ -365,8 +373,8 @@ func testRoles(t *testing.T, f fixture) {
 	must(t, f.st.CreateRole(ctx, role))
 	wantErr(t, f.st.CreateRole(ctx, &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "editor", CreatedAt: ts(0), UpdatedAt: ts(0)}), domain.ErrConflict)
 
-	must(t, f.st.SetRolePermissions(ctx, tn.ID, role.ID, []string{"orders:write", "orders:read", "orders:read"}))
-	wantErr(t, f.st.SetRolePermissions(ctx, tn.ID, role.ID, []string{"nope"}), domain.ErrNotFound)
+	must(t, f.st.SetRolePermissions(ctx, tn.ID, role.ID, []string{"orders:write", "orders:read", "orders:read"}, ts(0), time.Time{}))
+	wantErr(t, f.st.SetRolePermissions(ctx, tn.ID, role.ID, []string{"nope"}, ts(0), time.Time{}), domain.ErrNotFound)
 	got, err := f.st.GetRole(ctx, tn.ID, role.ID)
 	must(t, err)
 	if fmt.Sprint(got.Permissions) != "[orders:read orders:write]" {
@@ -388,7 +396,7 @@ func testRoles(t *testing.T, f fixture) {
 		t.Fatalf("deleting a permission must detach it from roles, got %v", got.Permissions)
 	}
 	got.Name = "writer"
-	must(t, f.st.UpdateRole(ctx, got))
+	must(t, f.st.UpdateRole(ctx, got, time.Time{}))
 	list, total, _ := f.st.ListRoles(ctx, tn.ID, store.Page{Limit: 10})
 	if total != 1 || list[0].Name != "writer" || len(list[0].Permissions) != 1 {
 		t.Fatalf("roles=%+v", list)
@@ -705,14 +713,14 @@ func testIsolation(t *testing.T, f fixture) {
 
 	hijack := *ua
 	hijack.TenantID, hijack.Name = b.ID, "hijacked"
-	wantErr(t, f.st.UpdateUser(ctx, &hijack), domain.ErrNotFound)
+	wantErr(t, f.st.UpdateUser(ctx, &hijack, time.Time{}), domain.ErrNotFound)
 
 	// A role from tenant A cannot be granted to a user of tenant B, in either framing.
 	wantErr(t, f.st.AssignRole(ctx, b.ID, ub.ID, roleA.ID, ts(0)), domain.ErrNotFound)
 	wantErr(t, f.st.AssignRole(ctx, a.ID, ub.ID, roleA.ID, ts(0)), domain.ErrNotFound)
 	// Tenant B's role cannot reference tenant A's permission.
-	wantErr(t, f.st.SetRolePermissions(ctx, b.ID, roleB.ID, []string{"secret:read"}), domain.ErrNotFound)
-	wantErr(t, f.st.SetRolePermissions(ctx, b.ID, roleA.ID, []string{}), domain.ErrNotFound)
+	wantErr(t, f.st.SetRolePermissions(ctx, b.ID, roleB.ID, []string{"secret:read"}, ts(0), time.Time{}), domain.ErrNotFound)
+	wantErr(t, f.st.SetRolePermissions(ctx, b.ID, roleA.ID, []string{}, ts(0), time.Time{}), domain.ErrNotFound)
 
 	must(t, f.st.AssignRole(ctx, a.ID, ua.ID, roleA.ID, ts(0)))
 	if roles, _ := f.st.ListUserRoles(ctx, b.ID, ua.ID); len(roles) != 0 {
@@ -776,7 +784,7 @@ func testHostileInput(t *testing.T, f fixture) {
 		email := fmt.Sprintf("u%d@example.com", i)
 		u := f.user(tn.ID, email)
 		u.Name = payload
-		must(t, f.st.UpdateUser(ctx, u))
+		must(t, f.st.UpdateUser(ctx, u, time.Time{}))
 		got, err := f.st.GetUserByEmail(ctx, tn.ID, email)
 		must(t, err)
 		if got.Name != payload {
@@ -804,10 +812,10 @@ func testNoOpUpdates(t *testing.T, f fixture) {
 	role := &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "editor", CreatedAt: ts(0), UpdatedAt: ts(0)}
 	must(t, f.st.CreateRole(ctx, role))
 	for range 2 {
-		must(t, f.st.UpdateTenant(ctx, tn))
-		must(t, f.st.UpdateApplication(ctx, a))
-		must(t, f.st.UpdateUser(ctx, u))
-		must(t, f.st.UpdateRole(ctx, role))
+		must(t, f.st.UpdateTenant(ctx, tn, time.Time{}))
+		must(t, f.st.UpdateApplication(ctx, a, time.Time{}))
+		must(t, f.st.UpdateUser(ctx, u, time.Time{}))
+		must(t, f.st.UpdateRole(ctx, role, time.Time{}))
 		must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
 		must(t, f.st.LockUser(ctx, tn.ID, u.ID, ts(time.Hour)))
 		must(t, f.st.TouchSession(ctx, s.ID, ts(0), ts(time.Hour)))
@@ -835,7 +843,7 @@ func testRecreatedNames(t *testing.T, f fixture) {
 		return r
 	}
 	p, r := perm(), role()
-	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}))
+	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}, ts(0), time.Time{}))
 	must(t, f.st.AssignRole(ctx, tn.ID, u.ID, r.ID, ts(0)))
 
 	must(t, f.st.DeletePermission(ctx, tn.ID, p.ID))
@@ -843,7 +851,7 @@ func testRecreatedNames(t *testing.T, f fixture) {
 	if got, err := f.st.GetRole(ctx, tn.ID, r.ID); err != nil || len(got.Permissions) != 0 {
 		t.Fatalf("a recreated permission was granted to a role: %+v, %v", got, err)
 	}
-	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}))
+	must(t, f.st.SetRolePermissions(ctx, tn.ID, r.ID, []string{p.Name}, ts(0), time.Time{}))
 	must(t, f.st.DeleteRole(ctx, tn.ID, r.ID))
 	r = role()
 	if roles, err := f.st.ListUserRoles(ctx, tn.ID, u.ID); err != nil || len(roles) != 0 {
@@ -951,7 +959,7 @@ func testMFA(t *testing.T, f fixture) {
 
 	// Changes to the user leave the MFA record alone.
 	u.Name, u.UpdatedAt = "New name", ts(time.Hour)
-	must(t, f.st.UpdateUser(ctx, u))
+	must(t, f.st.UpdateUser(ctx, u, time.Time{}))
 	must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, nil))
 	same, err := f.st.GetMFA(ctx, tn.ID, u.ID)
 	must(t, err)

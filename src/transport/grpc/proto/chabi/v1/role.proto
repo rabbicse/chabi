@@ -59,10 +59,15 @@ message CreatePermissionRequest {
   string name = 2;
   // Optional; at most 500 characters.
   string description = 3;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 4;
 }
 
 message CreatePermissionResponse {
   Permission permission = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListPermissionsRequest {
@@ -94,10 +99,15 @@ message CreateRoleRequest {
   string description = 3;
   // Names of permissions that already exist in the tenant.
   repeated string permissions = 4;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 5;
 }
 
 message CreateRoleResponse {
   Role role = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
 }
 
 message ListRolesRequest {
@@ -129,6 +139,9 @@ message UpdateRoleRequest {
   string id = 2;
   optional string name = 3;
   optional string description = 4;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 5;
 }
 
 message UpdateRoleResponse {
@@ -149,6 +162,9 @@ message SetRolePermissionsRequest {
   // Names of permissions that already exist in the tenant. The role grants
   // exactly these afterwards; an empty list removes them all.
   repeated string permissions = 3;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 4;
 }
 
 message SetRolePermissionsResponse {

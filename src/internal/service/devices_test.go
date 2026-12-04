@@ -557,7 +557,7 @@ func TestTrustIsBoundToPasswordAndMFA(t *testing.T) {
 			h, err := (security.PasswordHasher{Iterations: 1001}).Hash(password)
 			must(w.t, err)
 			u.PasswordHash = h
-			must(w.t, w.Store.UpdateUser(ctx, u))
+			must(w.t, w.Store.UpdateUser(ctx, u, time.Time{}))
 		},
 		"MFA record": func(w *mfaWorld) {
 			rec := w.record()

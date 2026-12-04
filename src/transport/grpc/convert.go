@@ -44,7 +44,7 @@ func each[T, M any](in []T, convert func(T) M) []M {
 func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
 	return &chabipb.Tenant{
 		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status, MfaRememberDays: int32(t.MFARememberDays),
-		CreatedAt: timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt),
+		CreatedAt: timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt), Etag: service.ETag(t),
 	}
 }
 
@@ -54,7 +54,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
 		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
-		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins,
+		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins, Etag: service.ETag(a),
 	}
 }
 
@@ -63,7 +63,7 @@ func userMsg(u *domain.User) *chabipb.User {
 		Id: u.ID, TenantId: u.TenantID, Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified,
 		LockedUntil:   optionalTimestamp(u.LockedUntil), LastLoginAt: optionalTimestamp(u.LastLoginAt),
-		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt),
+		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt), Etag: service.ETag(u),
 	}
 }
 
@@ -77,7 +77,7 @@ func permissionMsg(p *domain.Permission) *chabipb.Permission {
 func roleMsg(r *domain.Role) *chabipb.Role {
 	return &chabipb.Role{
 		Id: r.ID, TenantId: r.TenantID, Name: r.Name, Description: r.Description, Permissions: r.Permissions,
-		CreatedAt: timestamp(r.CreatedAt), UpdatedAt: timestamp(r.UpdatedAt),
+		CreatedAt: timestamp(r.CreatedAt), UpdatedAt: timestamp(r.UpdatedAt), Etag: service.ETag(r),
 	}
 }
 

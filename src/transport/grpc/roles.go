@@ -13,11 +13,15 @@ func (a *api) CreatePermission(ctx context.Context, req *chabipb.CreatePermissio
 	if err != nil {
 		return nil, err
 	}
+	rep, err := idempotent(req.IdempotencyKey).apply(&m)
+	if err != nil {
+		return nil, err
+	}
 	p, err := a.svc.CreatePermission(ctx, req.GetTenantId(), req.GetName(), req.GetDescription(), m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreatePermissionResponse{Permission: permissionMsg(p)}, nil
+	return &chabipb.CreatePermissionResponse{Permission: permissionMsg(p), Replayed: *rep}, nil
 }
 
 func (a *api) ListPermissions(ctx context.Context, req *chabipb.ListPermissionsRequest) (*chabipb.ListPermissionsResponse, error) {
@@ -51,11 +55,15 @@ func (a *api) CreateRole(ctx context.Context, req *chabipb.CreateRoleRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	rep, err := idempotent(req.IdempotencyKey).apply(&m)
+	if err != nil {
+		return nil, err
+	}
 	r, err := a.svc.CreateRole(ctx, req.GetTenantId(), req.GetName(), req.GetDescription(), req.GetPermissions(), m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreateRoleResponse{Role: roleMsg(r)}, nil
+	return &chabipb.CreateRoleResponse{Role: roleMsg(r), Replayed: *rep}, nil
 }
 
 func (a *api) ListRoles(ctx context.Context, req *chabipb.ListRolesRequest) (*chabipb.ListRolesResponse, error) {
@@ -89,6 +97,9 @@ func (a *api) UpdateRole(ctx context.Context, req *chabipb.UpdateRoleRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
+		return nil, err
+	}
 	r, err := a.svc.UpdateRole(ctx, req.GetTenantId(), req.GetId(), req.Name, req.Description, m)
 	if err != nil {
 		return nil, err
@@ -110,6 +121,9 @@ func (a *api) DeleteRole(ctx context.Context, req *chabipb.DeleteRoleRequest) (*
 func (a *api) SetRolePermissions(ctx context.Context, req *chabipb.SetRolePermissionsRequest) (*chabipb.SetRolePermissionsResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
+		return nil, err
+	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
 	r, err := a.svc.SetRolePermissions(ctx, req.GetTenantId(), req.GetId(), req.GetPermissions(), m)

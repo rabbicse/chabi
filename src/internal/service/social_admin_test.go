@@ -216,14 +216,14 @@ func TestProviderSettings(t *testing.T) {
 	other, _, _ := w.newTenant("globex")
 	moved := *src
 	moved.TenantID = other.ID
-	must(t, w.Store.PutIdentityProvider(ctx, &moved))
+	must(t, w.Store.PutIdentityProvider(ctx, &moved, store.PutCondition{}))
 	if _, _, err := service.ProviderSettings(w.Svc, ctx, other.ID, "google"); err == nil || errors.Is(err, domain.ErrProviderNotConfigured) {
 		t.Fatalf("a secret sealed for another tenant opened, or was not tried: %v", err)
 	}
 	swapped := *src
 	swapped.Provider = "github"
 	swapped.ClientSecret = src.ClientSecret
-	must(t, w.Store.PutIdentityProvider(ctx, &swapped))
+	must(t, w.Store.PutIdentityProvider(ctx, &swapped, store.PutCondition{}))
 	if _, _, err := service.ProviderSettings(w.Svc, ctx, w.tenant.ID, "github"); err == nil || errors.Is(err, domain.ErrProviderNotConfigured) {
 		t.Fatalf("a secret sealed for another provider opened, or was not tried: %v", err)
 	}

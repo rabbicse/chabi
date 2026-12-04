@@ -45,6 +45,8 @@ message IdentityProvider {
   repeated string allowed_domains = 6;
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp updated_at = 8;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 9;
 }
 
 // SetIdentityProviderRequest changes only the fields that are set.
@@ -59,6 +61,11 @@ message SetIdentityProviderRequest {
   optional bool allow_sign_up = 6;
   // Set with no values to clear the list.
   StringList allowed_domains = 7;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 8;
+  // Only "*": create the provider only if it does not exist yet.
+  optional string if_none_match = 9;
 }
 
 message SetIdentityProviderResponse {

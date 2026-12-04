@@ -277,7 +277,7 @@ func testTenantMFARememberDays(t *testing.T, f fixture) {
 		t.Fatalf("a new tenant remembers devices for %d days", got.MFARememberDays)
 	}
 	got.MFARememberDays, got.UpdatedAt = 30, ts(time.Minute)
-	must(t, f.st.UpdateTenant(ctx, got))
+	must(t, f.st.UpdateTenant(ctx, got, time.Time{}))
 	got, _ = f.st.GetTenant(ctx, tn.ID)
 	if got.MFARememberDays != 30 {
 		t.Fatalf("mfa_remember_days = %d, want 30", got.MFARememberDays)

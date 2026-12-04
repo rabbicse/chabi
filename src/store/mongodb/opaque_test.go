@@ -36,7 +36,7 @@ func TestMongoOPAQUERecordKeepsUserFields(t *testing.T) {
 		CreatedAt: at(1000), UpdatedAt: at(2000)}
 	must(t, st.CreateUser(ctx, u))
 	r := &domain.OPAQUERecord{ID: "r1", TenantID: "t1", UserID: "u1", Suite: 1, Record: []byte{1, 2, 3}, CreatedAt: at(3000)}
-	must(t, st.SetOPAQUERecord(ctx, r, at(4000)))
+	must(t, st.SetOPAQUERecord(ctx, r, at(4000), time.Time{}))
 
 	got, err := st.GetUser(ctx, "t1", "u1")
 	must(t, err)
