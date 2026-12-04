@@ -375,7 +375,7 @@ The client secret is returned only by `CreateApplication` and
   list response has `next_cursor` when another page follows; send it as the request's
   `optional string cursor` for that page. The rules are those of REST
   ([API reference](api.md#pagination-and-filtering)): an empty, malformed or foreign
-  cursor, or one together with `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
+  cursor, or one together with a nonzero `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
   filters are those of the REST API: `email` and `status` for users, `user_id` and
   `active_only` for sessions, `type` and `actor_id` for audit events.
 - **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`)

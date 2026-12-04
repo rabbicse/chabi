@@ -2822,10 +2822,11 @@ components:
       name: cursor
       in: query
       description: |
-        The `next_cursor` of the previous page of this same list (same path, same filters):
-        the page starts right after the last item of that page, so items added or removed in
-        between are neither repeated nor skipped. Cannot be combined with `offset`; an
-        empty value or a cursor from another list answers `400 validation_failed`.
+        The `next_cursor` of the previous page of this same list (same filters): the page
+        starts right after the last item of that page, so deleting items in between makes
+        you neither skip nor repeat one, and items created after your first page are not
+        returned. Cannot be combined with a nonzero `offset`; an empty value or a cursor
+        from another list answers `400 validation_failed`.
       schema: { type: string, minLength: 1, maxLength: 512 }
     IfMatch:
       name: If-Match

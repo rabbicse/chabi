@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -41,9 +40,11 @@ type cursorBody struct {
 	ID    string `json:"i"`
 }
 
-// listScope names a list and its filters for the cursor's scope tag.
+// listScope names a list and its filters for the cursor's scope tag. The
+// parts are JSON-encoded, so no filter value can run into the next one.
 func listScope(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	raw, _ := json.Marshal(parts)
+	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
 }
 

@@ -177,10 +177,12 @@ curl "$CHABI/api/v1/tenants/$TENANT/users?limit=50&cursor=eyJ2Ijox…" -H "Autho
   (With several Chabi instances, this assumes their clocks agree: an item is placed by the
   creation time its instance recorded.)
 - `next_cursor` is absent on the last page.
-- A cursor works only on the list it came from: the same path and the same filters.
-  Send `limit` as you like on each page.
+- A cursor works only on the list it came from: the same kind of list, the same tenant
+  (and user, for sessions and devices) and the same filters. Send `limit` as you like on
+  each page.
 - These answer `400 validation_failed` (field `cursor`): a cursor from another list or
-  other filters, a malformed or empty `cursor`, and `cursor` together with `offset`.
+  other filters, a malformed or empty `cursor`, and `cursor` together with a nonzero
+  `offset`.
 - A cursor is not a secret and not signed: it holds the position (creation time and ID of
   the last item you saw), and the list still returns only what you may read. Treat it as
   opaque; its format may change.

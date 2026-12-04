@@ -81,6 +81,9 @@ func testCursorPaging(t *testing.T, f fixture) {
 		t.Fatalf("after a deleted cursor record: before %d, after %d", len(rest), len(again))
 	}
 
+	// Every other paged list honours After too.
+	testCursorOnEachList(t, f)
+
 	// Every paged list honours After: the newest tenant is skipped.
 	tenants, _, err := f.st.ListTenants(ctx, store.Page{Limit: 100})
 	must(t, err)
@@ -89,4 +92,90 @@ func testCursorPaging(t *testing.T, f fixture) {
 	if len(tail) != len(tenants)-1 {
 		t.Fatalf("tenants after the first: %d of %d", len(tail), len(tenants))
 	}
+}
+
+// testCursorOnEachList checks After on every paged list besides users and
+// tenants: three items, a cursor at the newest, two left in order.
+func testCursorOnEachList(t *testing.T, f fixture) {
+	tn := f.tenant("paging-each")
+	u := f.user(tn.ID, "each@example.com")
+	a := f.app(tn.ID, "each")
+	type pos = store.Cursor
+	lists := map[string]struct {
+		add  func(i int)
+		list func(p store.Page) ([]pos, error)
+	}{
+		"applications": {
+			func(i int) { f.app(tn.ID, fmt.Sprintf("each-%d", i)) },
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListApplications(ctx, tn.ID, p)
+				return positions(l, func(x *domain.Application) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+		"permissions": {
+			func(i int) {
+				must(t, f.st.CreatePermission(ctx, &domain.Permission{ID: security.NewID(), TenantID: tn.ID, Name: fmt.Sprintf("p:%d", i), CreatedAt: ts(time.Duration(i) * time.Second)}))
+			},
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListPermissions(ctx, tn.ID, p)
+				return positions(l, func(x *domain.Permission) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+		"roles": {
+			func(i int) {
+				must(t, f.st.CreateRole(ctx, &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: fmt.Sprintf("r%d", i), CreatedAt: ts(time.Duration(i) * time.Second), UpdatedAt: ts(0)}))
+			},
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListRoles(ctx, tn.ID, p)
+				return positions(l, func(x *domain.Role) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+		"sessions": {
+			func(int) { f.session(u, a) },
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListSessions(ctx, tn.ID, store.SessionFilter{UserID: u.ID}, p)
+				return positions(l, func(x *domain.Session) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+		"devices": {
+			func(i int) { f.device(u, ts(time.Duration(i)*time.Second)) },
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListDevices(ctx, tn.ID, u.ID, p)
+				return positions(l, func(x *domain.Device) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+		"audit": {
+			func(i int) {
+				must(t, f.st.AppendAuditEvent(ctx, &domain.AuditEvent{ID: security.NewID(), TenantID: tn.ID, Type: "paging", ActorType: "user",
+					ActorID: "u1", CreatedAt: ts(time.Duration(i) * time.Second)}))
+			},
+			func(p store.Page) ([]pos, error) {
+				l, _, err := f.st.ListAuditEvents(ctx, tn.ID, store.AuditFilter{Type: "paging"}, p)
+				return positions(l, func(x *domain.AuditEvent) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		},
+	}
+	for name, l := range lists {
+		for i := 0; i < 3; i++ {
+			l.add(i)
+		}
+		all, err := l.list(store.Page{Limit: 100})
+		must(t, err)
+		if len(all) < 3 {
+			t.Fatalf("%s: %d items", name, len(all))
+		}
+		rest, err := l.list(store.Page{Limit: 100, After: &all[0]})
+		must(t, err)
+		if len(rest) != len(all)-1 || rest[0].ID != all[1].ID {
+			t.Fatalf("%s: After ignored (%d of %d)", name, len(rest), len(all))
+		}
+	}
+}
+
+func positions[T any](items []T, at func(T) store.Cursor) []store.Cursor {
+	out := make([]store.Cursor, len(items))
+	for i, x := range items {
+		out[i] = at(x)
+	}
+	return out
 }

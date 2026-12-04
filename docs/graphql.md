@@ -84,7 +84,7 @@ arguments.
   `{ items, total, limit, offset, nextCursor }`. `total` counts all matching records.
   New: `nextCursor` is set when another page follows; pass it as the `cursor` argument
   for that page. The rules are those of REST ([API reference](api.md#pagination-and-filtering)):
-  an empty, malformed or foreign cursor, or one together with `offset`, is
+  an empty, malformed or foreign cursor, or one together with a nonzero `offset`, is
   `validation_failed`.
 - **Updates** change only the arguments or input fields that are present. `null` is the
   same as leaving the value out.
