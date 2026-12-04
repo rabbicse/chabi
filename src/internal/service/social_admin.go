@@ -67,6 +67,9 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 	if !social.Supported(provider) {
 		return nil, domain.Invalid("provider", "must be google or github")
 	}
+	// The preconditions are parsed before the read, unlike the other writes,
+	// because this one creates or updates: a missing record is a 412 case
+	// (If-Match), not not_found.
 	if m.IfNoneMatch != "" && strings.TrimSpace(m.IfNoneMatch) != "*" {
 		return nil, domain.Invalid("if_none_match", "must be *")
 	}

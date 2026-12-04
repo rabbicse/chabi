@@ -412,7 +412,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, s.now()); err != nil {
+	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); err != nil {
 		// A user whose password hash names a record that was never stored
 		// could never sign in, and would hold the email.
 		if derr := s.store.DeleteUser(context.WithoutCancel(ctx), u.TenantID, u.ID); derr != nil {
@@ -510,7 +510,7 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 		return errBadRegistrationID
 	}
 	now := s.now()
-	if err := s.store.SetOPAQUERecord(ctx, rec, now); err != nil {
+	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); err != nil {
 		return err
 	}
 	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, p.SessionID, now); err != nil {
@@ -599,7 +599,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		}
 	}
 	rec.UserID = u.ID
-	if err := s.store.SetOPAQUERecord(ctx, rec, now); errors.Is(err, domain.ErrNotFound) {
+	if err := s.store.SetOPAQUERecord(ctx, rec, s.touch(u.UpdatedAt)); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err
