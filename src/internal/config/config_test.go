@@ -289,3 +289,25 @@ func TestSocialKey(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyTutorialSunset(t *testing.T) {
+	base := map[string]string{"CHABI_LEGACY_TUTORIAL_API": "true", "CHABI_LEGACY_TUTORIAL_CLIENT_ID": "app_x"}
+	c, err := load(env(base))
+	if err != nil || !c.LegacyTutorialSunset.IsZero() {
+		t.Fatalf("unset: %v %v", c.LegacyTutorialSunset, err)
+	}
+	for v, want := range map[string]time.Time{
+		"2027-06-30":                time.Date(2027, 6, 30, 0, 0, 0, 0, time.UTC),
+		"2027-06-30T12:00:00+02:00": time.Date(2027, 6, 30, 10, 0, 0, 0, time.UTC),
+	} {
+		base["CHABI_LEGACY_TUTORIAL_SUNSET"] = v
+		c, err := load(env(base))
+		if err != nil || !c.LegacyTutorialSunset.Equal(want) {
+			t.Fatalf("%s: %v %v", v, c.LegacyTutorialSunset, err)
+		}
+	}
+	base["CHABI_LEGACY_TUTORIAL_SUNSET"] = "next summer"
+	if _, err := load(env(base)); err == nil || !strings.Contains(err.Error(), "CHABI_LEGACY_TUTORIAL_SUNSET") {
+		t.Fatalf("bad date accepted: %v", err)
+	}
+}

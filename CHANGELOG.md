@@ -24,6 +24,14 @@ breaking changes; they are marked **Breaking**.
   `GET /api/v1/users/me`. The README quick start and `docs/getting-started.md` now start
   with Docker and these programs; the curl script and the full-stack guide follow as the
   full way. CI runs every program against a real Chabi.
+- **The tutorial-compatibility API says it is deprecated.** While
+  `CHABI_LEGACY_TUTORIAL_API` is on, every response from its endpoints (errors and rate
+  limits too) carries `Deprecation: @1796342400` (RFC 9745; 2026-12-04) and a
+  `Link: <…/docs/legacy-tutorial-api.md#migrating-to-chabis-api>; rel="deprecation"`
+  header. Set the new `CHABI_LEGACY_TUTORIAL_SUNSET` (a date such as `2027-06-30`) to also
+  send a `Sunset` header (RFC 8594) telling clients when you plan to turn the mode off.
+  Chabi's own API is unchanged. Browsers can read the three headers through CORS.
+
 - **Sign in with Google or GitHub. New, not independently reviewed, off by default.** Users
   can sign up, sign in and link their accounts with Google or GitHub, over REST, GraphQL and
   gRPC. Chabi is a client of the providers' authorization code flow with PKCE and, for

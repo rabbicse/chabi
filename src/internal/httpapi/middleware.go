@@ -137,6 +137,7 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			"status", w.status, "duration_ms", elapsed.Milliseconds(), "ip", clientIP(r))
 	}()
 
+	a.markLegacyDeprecated(w, r.URL.Path)
 	if a.cors(w, r) {
 		return
 	}
@@ -191,7 +192,7 @@ func (a *API) cors(w http.ResponseWriter, r *http.Request) bool {
 	allowed := a.originAllowed(r.Context(), origin)
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed, Deprecation, Sunset, Link")
 	}
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
