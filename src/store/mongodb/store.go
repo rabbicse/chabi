@@ -72,6 +72,14 @@ func list[D, T any](ctx context.Context, c *mongo.Collection, filter bson.D, p s
 	if err != nil {
 		return nil, 0, mapErr(err)
 	}
+	if p.After != nil {
+		at := p.After.CreatedAt
+		past := bson.A{
+			bson.D{eq("created_at", bson.D{eq("$lt", at)})},
+			bson.D{eq("created_at", at), eq("_id", bson.D{eq("$gt", p.After.ID)})},
+		}
+		filter = bson.D{eq("$and", bson.A{filter, bson.D{eq("$or", past)}})}
+	}
 	opts := options.Find().SetSort(bson.D{eq("created_at", -1), eq("_id", 1)}).SetSkip(int64(p.Offset))
 	if p.Limit > 0 {
 		opts.SetLimit(int64(p.Limit))
