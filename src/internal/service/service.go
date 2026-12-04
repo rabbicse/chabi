@@ -88,6 +88,12 @@ type Meta struct {
 	// that support them say so; the others never read them.
 	IfMatch     string
 	IfNoneMatch string
+	// IdempotencyKey is the Idempotency-Key of a create (or its GraphQL/gRPC
+	// argument); "" means none. Only the five admin creates read it.
+	IdempotencyKey string
+	// Replayed, when not nil, is set to true by a create that returned the
+	// resource an earlier request with the same key created.
+	Replayed *bool
 
 	// mfaID is the MFA record whose step this sign-in has just completed.
 	mfaID string

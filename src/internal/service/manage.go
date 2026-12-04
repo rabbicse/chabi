@@ -22,7 +22,27 @@ type TenantInput struct {
 }
 
 // CreateTenant creates a tenant and seeds its admin permission and role.
+// m.IdempotencyKey makes it idempotent.
 func (s *Service) CreateTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
+	var t *domain.Tenant
+	err := s.idempotent(ctx, m, opTenantCreate, "", in,
+		func() (id string, err error) {
+			if t, err = s.createTenant(ctx, in, m); err != nil {
+				return "", err
+			}
+			return t.ID, nil
+		},
+		func(id string) (err error) {
+			t, err = s.store.GetTenant(ctx, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (s *Service) createTenant(ctx context.Context, in TenantInput, m Meta) (*domain.Tenant, error) {
 	if in.Slug == nil || !slugRe.MatchString(*in.Slug) {
 		return nil, domain.Invalid("slug", "must be 2-63 lowercase letters, digits or hyphens")
 	}
@@ -175,7 +195,32 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 
 // CreateApplication registers an application. For confidential applications
 // the returned secret is shown exactly once; only its hash is stored.
+// CreateApplication creates an application and returns its client secret,
+// "" for a public one. m.IdempotencyKey makes it idempotent; a replay
+// returns no secret, since only its hash is kept.
 func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
+	var (
+		a      *domain.Application
+		secret string
+	)
+	err := s.idempotent(ctx, m, opApplicationCreate, tenantID, in,
+		func() (id string, err error) {
+			if a, secret, err = s.createApplication(ctx, tenantID, in, m); err != nil {
+				return "", err
+			}
+			return a.ID, nil
+		},
+		func(id string) (err error) {
+			a, err = s.store.GetApplication(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, "", err
+	}
+	return a, secret, nil
+}
+
+func (s *Service) createApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
 	typ := deref(in.Type)
 	if typ == "" {
 		typ = domain.AppConfidential
@@ -304,7 +349,30 @@ type UserInput struct {
 }
 
 // AdminCreateUser creates a user on behalf of an administrator.
+// m.IdempotencyKey makes it idempotent; the password is left out of the
+// request's fingerprint, so a retry that differs only in it replays.
 func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
+	scrubbed := in
+	scrubbed.Password = nil
+	var u *domain.User
+	err := s.idempotent(ctx, m, opUserCreate, tenantID, scrubbed,
+		func() (id string, err error) {
+			if u, err = s.adminCreateUser(ctx, tenantID, in, m); err != nil {
+				return "", err
+			}
+			return u.ID, nil
+		},
+		func(id string) (err error) {
+			u, err = s.store.GetUser(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
 	if _, err := s.store.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -391,7 +459,43 @@ func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (
 
 // ---- permissions & roles ----
 
+// CreatePermission creates a permission. m.IdempotencyKey makes it
+// idempotent.
 func (s *Service) CreatePermission(ctx context.Context, tenantID, name, description string, m Meta) (*domain.Permission, error) {
+	input := struct{ Name, Description string }{name, description}
+	var p *domain.Permission
+	err := s.idempotent(ctx, m, opPermissionCreate, tenantID, input,
+		func() (id string, err error) {
+			if p, err = s.createPermission(ctx, tenantID, name, description, m); err != nil {
+				return "", err
+			}
+			return p.ID, nil
+		},
+		func(id string) (err error) {
+			p, err = s.getPermission(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// getPermission finds a permission by ID; a tenant has few.
+func (s *Service) getPermission(ctx context.Context, tenantID, id string) (*domain.Permission, error) {
+	all, _, err := s.store.ListPermissions(ctx, tenantID, store.Page{})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (s *Service) createPermission(ctx context.Context, tenantID, name, description string, m Meta) (*domain.Permission, error) {
 	if !nameRe.MatchString(name) {
 		return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
 	}
@@ -436,7 +540,35 @@ func (s *Service) DeletePermission(ctx context.Context, tenantID, id string, m M
 	return nil
 }
 
+// CreateRole creates a role with the given permissions. m.IdempotencyKey
+// makes it idempotent.
 func (s *Service) CreateRole(ctx context.Context, tenantID, name, description string, permissions []string, m Meta) (*domain.Role, error) {
+	input := struct {
+		Name, Description string
+		Permissions       []string
+	}{name, description, permissions}
+	if len(permissions) == 0 {
+		input.Permissions = nil // none and an empty list are the same request
+	}
+	var r *domain.Role
+	err := s.idempotent(ctx, m, opRoleCreate, tenantID, input,
+		func() (id string, err error) {
+			if r, err = s.createRole(ctx, tenantID, name, description, permissions, m); err != nil {
+				return "", err
+			}
+			return r.ID, nil
+		},
+		func(id string) (err error) {
+			r, err = s.store.GetRole(ctx, tenantID, id)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Service) createRole(ctx context.Context, tenantID, name, description string, permissions []string, m Meta) (*domain.Role, error) {
 	if !nameRe.MatchString(name) {
 		return nil, domain.Invalid("name", "must be 1-100 letters, digits, ':', '_', '.' or '-'")
 	}
