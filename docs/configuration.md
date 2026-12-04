@@ -103,6 +103,20 @@ those are [counted separately](authentication.md#wrong-codes).
 Existing applications keep the lifetimes they were created with; change them per
 application through the API.
 
+### Single sign-on (not ready)
+
+**Single sign-on cannot be used yet: no API serves it.** These limits are read and
+checked at startup, so a bad value stops Chabi, but they have no effect until single
+sign-on is finished.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHABI_SSO_TTL` | `8h` | How long a shared sign-in lasts after the user signed in. Using it never extends this. 1 minute to 720 hours (30 days). |
+| `CHABI_SSO_IDLE_TTL` | `1h` | A shared sign-in that is not used for this long ends sooner. At least 1 minute, and **no longer than `CHABI_SSO_TTL`**, otherwise Chabi does not start. Setting only `CHABI_SSO_TTL` below `1h` is such an error: set both. |
+
+Sessions opened from a shared sign-in keep their application's own lifetimes and can
+outlast it.
+
 ## Passwords and abuse protection
 
 | Variable | Default | Description |
