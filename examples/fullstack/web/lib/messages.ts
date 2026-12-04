@@ -39,6 +39,7 @@ export const messages: Record<string, string> = {
   external_email_unverified: "That provider has not verified the email address of the account. Verify it there, or use another way to sign in.",
   provider_not_configured: "That provider is not set up for this app.",
   social_login_unavailable: "Signing in with a provider is not available on this server.",
+  social_refused: "That sign-in did not start in this browser, so this app refused it. Start again from the sign-in page.",
   social_cancelled: "Sign-in with the provider was cancelled.",
   mfa_enabled: "Two-step sign-in is on.",
   key_removed: "Security key removed.",

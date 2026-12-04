@@ -366,11 +366,56 @@ test("a forged callback is refused", async ({ browser }) => {
     await googleButtonOrSkip(page);
     await page.goto("/auth/callback?code=x&state=y"); // no state cookie: this browser never started a sign-in
     await expect(page).toHaveURL(signInPath);
-    await expect(page.getByRole("alert").filter({ hasText: "could not be completed" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "this app refused it" })).toBeVisible();
     const names = (await context.cookies()).map((c) => c.name);
     expect(names.includes("chabi-session")).toBe(false);
     expect(names.includes("chabi-mfa")).toBe(false);
   } finally {
     await context.close();
+  }
+});
+
+// Starts a real flow at Chabi through the app and returns its state and the
+// state cookie's header, without following the redirect to Google.
+async function startFlow(context: BrowserContext): Promise<{ state: string }> {
+  const res = await context.request.get("/auth/external/google", { maxRedirects: 0 });
+  const state = new URL(res.headers()["location"] ?? "http://invalid/").searchParams.get("state") ?? "";
+  expect(state, "the start route returns a state").not.toBe("");
+  return { state };
+}
+
+test("a callback with a real state but no matching cookie is refused", async ({ browser }) => {
+  const other = await freshPage(browser);
+  const noCookie = await freshPage(browser);
+  const wrongCookie = await freshPage(browser);
+  try {
+    await googleButtonOrSkip(other.page);
+    // A real, unused state from a flow that another browser started.
+    const real = await startFlow(other.context);
+
+    const leaked: string[] = [];
+    for (const { context } of [noCookie, wrongCookie]) {
+      await context.route(/^https:\/\/([^/]*\.)?(google\.com|googleapis\.com|gstatic\.com|github\.com)\//, (route) => {
+        leaked.push(new URL(route.request().url()).host);
+        return route.abort();
+      });
+    }
+    // This browser holds the cookie of a different flow.
+    await startFlow(wrongCookie.context);
+
+    for (const { context, page } of [noCookie, wrongCookie]) {
+      await page.goto(`/auth/callback?code=x&state=${encodeURIComponent(real.state)}`);
+      await expect(page).toHaveURL(signInPath);
+      // The app's own message, not the one for an error that Chabi answered.
+      await expect(page.getByRole("alert").filter({ hasText: "this app refused it" })).toBeVisible();
+      const names = (await context.cookies()).map((c) => c.name);
+      expect(names.includes("chabi-session")).toBe(false);
+      expect(names.includes("chabi-mfa")).toBe(false);
+    }
+    expect(leaked, "no request reaches a provider").toEqual([]);
+  } finally {
+    await other.context.close();
+    await noCookie.context.close();
+    await wrongCookie.context.close();
   }
 });

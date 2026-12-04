@@ -24,7 +24,8 @@ async function finish(request: NextRequest): Promise<NextResponse> {
   const started = readSocialCookie(request.cookies.get(socialCookieName())?.value);
   const state = params.get("state") ?? "";
   if (!started || !sameState(state, started.state) || !config().socialProviders.includes(started.provider)) {
-    return redirectTo("/signin", { error: "invalid_external_state" });
+    // The example's own refusal, with its own message, so a test can tell it from Chabi's.
+    return redirectTo("/signin", { error: "social_refused" });
   }
   const code = params.get("code") ?? "";
   if (params.get("error") || !code) return redirectTo("/signin", { error: "social_cancelled" });
