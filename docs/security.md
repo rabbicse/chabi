@@ -216,8 +216,9 @@ Protections:
   the MFA step is opened on that device or not at all: if the device is removed at any
   point after the trust check, the sign-in answers `mfa_required` instead. The skip
   (`user.mfa.skipped`) and the sign-in time are recorded only once the session is open.
-- **Only a completed MFA step with `remember_device` sets trust.** A sign-in that skipped
-  the step does not extend it.
+- **Only a completed MFA step with `remember_device` sets trust,** whether it was done
+  with a code or a security key. A sign-in that skipped the step does not extend it. A
+  lock set by wrong codes or wrong security-key answers ends the trust.
 - **Removing a device signs out every session on it,** and a session being opened on a
   device at the same moment is refused or removed: each database stores the session and
   then checks that the device still exists (on MongoDB, with the same parent check as
