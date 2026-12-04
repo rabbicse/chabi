@@ -213,6 +213,18 @@ breaking changes; they are marked **Breaking**.
     `idx_sessions_sso` on a large `sessions` table can make sign-ins wait on
     PostgreSQL** while it is built, so plan the update for a quiet time. Hourly cleanup
     also deletes expired shared sign-ins that no session links to.
+- **The rules for single sign-on, which still cannot be used.** The service now has the
+  rules for starting, using, renewing and ending a shared sign-in, and for the tenant's
+  sign-in app and the applications allowed to use it. No REST, GraphQL or gRPC call
+  serves them yet, so API responses do not change. Single sign-on is not ready and makes
+  no OpenID certification claim.
+  - **For operators:** two new settings, `CHABI_SSO_TTL` (default `8h`, 1 minute to 720
+    hours) and `CHABI_SSO_IDLE_TTL` (default `1h`, at least 1 minute and not longer than
+    `CHABI_SSO_TTL`). A bad value stops Chabi at startup; setting only `CHABI_SSO_TTL`
+    below `1h` is one. See [configuration](docs/configuration.md#single-sign-on-not-ready).
+  - **For users:** a password reset or change, turning MFA on or off, and disabling a user
+    now also end that user's shared sign-ins. There are none until single sign-on can be
+    used, so nothing changes yet.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

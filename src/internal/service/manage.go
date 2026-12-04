@@ -122,6 +122,13 @@ func (s *Service) UpdateTenant(ctx context.Context, id string, in TenantInput, m
 		return nil, err
 	}
 	s.audit(ctx, t.ID, "tenant.updated", m, t.ID, map[string]string{"status": t.Status, "mfa_remember_days": itoa(t.MFARememberDays)})
+	if t.Status != domain.StatusActive {
+		// A suspended tenant's shared sign-ins end, with every session opened
+		// from them. Its other sessions stop working while it is suspended.
+		if err := s.endTenantSSOFor(ctx, t.ID, "tenant_suspended", m); err != nil {
+			return nil, err
+		}
+	}
 	return t, nil
 }
 
@@ -285,6 +292,13 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 		if err := s.applyAppInput(a, in); err != nil {
 			return err
 		}
+		if a.SSOEnabled {
+			// Checked again at each sign-in, as SetApplicationSSO may run at
+			// the same time.
+			if err := checkSSORedirects(a.RedirectURIs); err != nil {
+				return err
+			}
+		}
 		a.UpdatedAt = s.touch(read)
 		err = s.store.UpdateApplication(ctx, a, read)
 		if errors.Is(err, domain.ErrConflict) {
@@ -297,16 +311,49 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 	}
 	s.originsVersion.Add(1)
 	s.audit(ctx, tenantID, "application.updated", m, a.ID, nil)
+	if a.Status != domain.StatusActive {
+		// Disabling the sign-in app ends every shared sign-in of the tenant,
+		// with the sessions opened from them.
+		signIn, err := s.isSignInApp(ctx, tenantID, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if signIn {
+			if err := s.endTenantSSOFor(ctx, tenantID, "sign_in_app_disabled", m); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return a, nil
 }
 
+// DeleteApplication deletes an application with its sessions. Deleting the
+// tenant's sign-in app first ends every shared sign-in of the tenant, and
+// afterwards revokes the sessions opened from them in other applications.
+// The tenant keeps naming the deleted application until it is changed; no
+// sign-in can use it.
 func (s *Service) DeleteApplication(ctx context.Context, tenantID, id string, m Meta) error {
+	signIn, err := s.isSignInApp(ctx, tenantID, id)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	now, ended := s.now(), 0
+	if signIn {
+		if ended, err = s.store.EndSSOSessions(ctx, tenantID, store.SSOFilter{All: true}, now); err != nil {
+			return err
+		}
+	}
 	if err := s.store.DeleteApplication(ctx, tenantID, id); err != nil {
 		return err
 	}
 	s.originsVersion.Add(1)
 	s.audit(ctx, tenantID, "application.deleted", m, id, nil)
-	return nil
+	if !signIn {
+		return nil
+	}
+	revoked, err := s.store.RevokeSSOSessions(ctx, tenantID, store.SSOFilter{All: true}, now)
+	s.auditSSOEnded(ctx, tenantID, tenantID, "sign_in_app_deleted", ended, revoked, err, m)
+	return err
 }
 
 // RotateApplicationSecret replaces the client secret; the old one stops working immediately.
@@ -397,8 +444,10 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 		func(p store.Page) ([]*domain.User, int, error) { return s.store.ListUsers(ctx, tenantID, f, p) })
 }
 
-// UpdateUser edits profile fields. Disabling a user revokes all their sessions
-// and ends the trust of their remembered devices.
+// UpdateUser edits profile fields. Disabling a user ends their shared
+// sign-ins, revokes all their sessions and ends the trust of their remembered
+// devices. Shared sign-ins are ended on every update that leaves the user
+// disabled, so that saving again finishes an end that failed.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
 	return s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return u, nil })
 }
@@ -444,6 +493,10 @@ func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserIn
 	if err != nil {
 		return nil, err
 	}
+	var ssoErr error
+	if u.Status == domain.StatusDisabled {
+		ssoErr = s.endUserSSO(ctx, tenantID, id, "user_disabled", m)
+	}
 	if disabled {
 		if _, err := s.store.RevokeUserSessions(ctx, tenantID, id, "", s.now()); err != nil {
 			return nil, err
@@ -451,6 +504,9 @@ func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserIn
 		s.forgetDevices(ctx, tenantID, id, "disabled", m)
 	}
 	s.audit(ctx, tenantID, "user.updated", m, u.ID, map[string]string{"status": u.Status})
+	if ssoErr != nil {
+		return nil, ssoErr
+	}
 	return u, nil
 }
 

@@ -96,6 +96,15 @@ func (s *Service) AuthorizeClientID(ctx context.Context, clientID string) (*doma
 // mandatory for every client, confidential ones included, and the "plain"
 // method is refused: it offers no protection if the challenge is observed.
 func ValidateAuthorizeRequest(req AuthorizeRequest) (oauthError, description string) {
+	if code, desc := validateRequestShape(req); code != "" {
+		return code, desc
+	}
+	return validatePrompt(strings.Fields(req.Prompt))
+}
+
+// validateRequestShape is every check of ValidateAuthorizeRequest except
+// prompt, whose meaning differs for single sign-on.
+func validateRequestShape(req AuthorizeRequest) (oauthError, description string) {
 	switch {
 	case req.ResponseType != "code":
 		return "unsupported_response_type", "only response_type=code is supported"
@@ -110,7 +119,7 @@ func ValidateAuthorizeRequest(req AuthorizeRequest) (oauthError, description str
 	case req.MaxAge != nil && *req.MaxAge < 0:
 		return "invalid_request", "max_age must be 0 or more"
 	}
-	return validatePrompt(strings.Fields(req.Prompt))
+	return "", ""
 }
 
 // validatePrompt applies OpenID Connect Core section 3.1.2.1. Every request
@@ -195,6 +204,11 @@ func (s *Service) AuthorizeWithPassword(ctx context.Context, req AuthorizeReques
 // opened for a user who has completed every sign-in step, bound to the
 // application, redirect URI and PKCE challenge. The caller has already validated app and req.
 func (s *Service) issueCode(ctx context.Context, app *domain.Application, req AuthorizeRequest, u *domain.User, sess *domain.Session, m Meta) (string, error) {
+	return s.issueCodeFor(ctx, app, req, u, sess, "authorization_code", m)
+}
+
+// issueCodeFor is issueCode with the flow named in the audit event.
+func (s *Service) issueCodeFor(ctx context.Context, app *domain.Application, req AuthorizeRequest, u *domain.User, sess *domain.Session, flow string, m Meta) (string, error) {
 	now := s.now()
 	code := security.NewToken("chc_")
 	if err := s.store.CreateAuthorizationCode(ctx, &domain.AuthorizationCode{
@@ -205,7 +219,7 @@ func (s *Service) issueCode(ctx context.Context, app *domain.Application, req Au
 		return "", err
 	}
 	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID,
-		map[string]string{"session_id": sess.ID, "client_id": app.ClientID, "flow": "authorization_code"})
+		map[string]string{"session_id": sess.ID, "client_id": app.ClientID, "flow": flow})
 	return code, nil
 }
 
@@ -260,6 +274,11 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		return nil, "", domain.ErrInvalidGrant
 	}
 	if err != nil {
+		return nil, "", err
+	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, "", domain.ErrInvalidGrant
+	} else if err != nil {
 		return nil, "", err
 	}
 	u, err := s.store.GetUser(ctx, ac.TenantID, ac.UserID)

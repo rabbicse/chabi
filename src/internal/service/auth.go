@@ -301,18 +301,22 @@ func (s *Service) verifyCredentials(ctx context.Context, app *domain.Application
 type firstFactor int
 
 const (
-	// passwordFactor is the password, checked directly or by OPAQUE.
+	// passwordFactor is the password, checked directly.
 	passwordFactor firstFactor = iota
 	// externalFactor is an account at a social provider. It says nothing
 	// about the password, so it must never reset the count of wrong ones:
 	// whoever holds the provider account could otherwise guess passwords
 	// without ever reaching the lock.
 	externalFactor
+	// opaqueFactor is the password, proved by OPAQUE. It counts as the
+	// password everywhere except single sign-on, which accepts only
+	// passwordFactor.
+	opaqueFactor
 )
 
 // clearsPasswordCount reports whether a sign-in with this first step resets
 // the count of wrong passwords.
-func (f firstFactor) clearsPasswordCount() bool { return f == passwordFactor }
+func (f firstFactor) clearsPasswordCount() bool { return f != externalFactor }
 
 // recordSignIn records a completed sign-in at now. After the password it
 // also clears the count of wrong passwords and the lock; after another first
@@ -450,7 +454,7 @@ func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, fail
 func (s *Service) openSession(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.Session, error) {
 	now := s.now()
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: app.ID,
-		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now,
+		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: now,
 		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second), DeviceID: m.deviceID}
 	return sess, s.store.CreateSession(ctx, sess)
 }
@@ -534,6 +538,11 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	}
 	if !now.Before(t.ExpiresAt) || !sess.Active(now) {
 		return nil, domain.ErrInvalidRefreshToken
+	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, domain.ErrInvalidRefreshToken
+	} else if err != nil {
+		return nil, err
 	}
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -628,6 +637,11 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, bo
 	}
 	if !sess.Active(s.now()) || sess.UserID != c.Subject || sess.TenantID != c.TenantID {
 		return nil, false, nil
+	}
+	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
 	}
 	u, err := s.store.GetUser(ctx, c.TenantID, c.Subject)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -849,16 +863,19 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if err := s.setPassword(ctx, u, newPassword, true); err != nil {
 		return err
 	}
+	m.ActorType, m.ActorID = "user", u.ID
+	// Shared sign-ins end before the sessions, so that none opens a new one
+	// after. If that fails, the security stamp still refuses them.
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return nil
+	return ssoErr
 }
 
 func (s *Service) setPassword(ctx context.Context, u *domain.User, password string, markVerified bool) error {
@@ -882,7 +899,8 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 	})
 }
 
-// ChangePassword changes the caller's password and revokes their other sessions.
+// ChangePassword changes the caller's password, ends their shared sign-ins and
+// revokes their other sessions. The caller's session is kept (see keepSession).
 // Wrong passwords count towards the same lock as at sign-in, so a stolen access
 // token cannot be used to keep guessing.
 func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, next string, m Meta) error {
@@ -896,12 +914,14 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, nex
 	if err := s.setPassword(ctx, u, next, false); err != nil {
 		return err
 	}
-	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, p.SessionID, s.now()); err != nil {
+	keep, keepErr := s.keepSession(ctx, p, m)
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_changed", m)
+	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, keptID(p, keep), s.now()); err != nil {
 		return err
 	}
 	s.audit(ctx, u.TenantID, "user.password.changed", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_changed", m)
-	return nil
+	return firstError(keepErr, ssoErr)
 }
 
 func containsString(list []string, v string) bool {

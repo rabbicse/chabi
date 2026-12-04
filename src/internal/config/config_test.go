@@ -290,6 +290,39 @@ func TestSocialKey(t *testing.T) {
 	}
 }
 
+// A shared sign-in lasts 8 hours, or 1 hour without use, unless changed. The
+// idle limit cannot be longer than the total.
+func TestSSOLifetimes(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SSOTTL != 8*time.Hour || c.SSOIdleTTL != time.Hour {
+		t.Fatalf("SSO defaults: total %v, idle %v", c.SSOTTL, c.SSOIdleTTL)
+	}
+	c, err = load(env(map[string]string{"CHABI_SSO_TTL": "12h", "CHABI_SSO_IDLE_TTL": "12h"}))
+	if err != nil || c.SSOTTL != 12*time.Hour || c.SSOIdleTTL != 12*time.Hour {
+		t.Fatalf("SSO overrides: %v, %+v", err, c)
+	}
+	for _, vars := range []map[string]string{
+		{"CHABI_SSO_TTL": "2h", "CHABI_SSO_IDLE_TTL": "3h"},
+		{"CHABI_SSO_TTL": "30m"}, // the default idle limit, 1h, is longer
+		{"CHABI_SSO_IDLE_TTL": "0s"},
+		{"CHABI_SSO_IDLE_TTL": "-1m"},
+		{"CHABI_SSO_IDLE_TTL": "later"},
+	} {
+		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), "CHABI_SSO_IDLE_TTL") {
+			t.Errorf("%v: got error %v, want one mentioning CHABI_SSO_IDLE_TTL", vars, err)
+		}
+	}
+	for _, v := range []string{"0s", "30s", "-8h", "721h", "soon"} {
+		vars := map[string]string{"CHABI_SSO_TTL": v, "CHABI_SSO_IDLE_TTL": "1m"}
+		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), "CHABI_SSO_TTL must") {
+			t.Errorf("CHABI_SSO_TTL=%s: got error %v", v, err)
+		}
+	}
+}
+
 func TestLegacyTutorialSunset(t *testing.T) {
 	base := map[string]string{"CHABI_LEGACY_TUTORIAL_API": "true", "CHABI_LEGACY_TUTORIAL_CLIENT_ID": "app_x"}
 	c, err := load(env(base))

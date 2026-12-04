@@ -244,7 +244,7 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 		return nil, m, err
 	}
-	return s.afterFirstFactor(ctx, app, u, m, passwordFactor)
+	return s.afterFirstFactor(ctx, app, u, m, opaqueFactor)
 }
 
 // recentSignIn requires that the caller's session was signed in to, with a
@@ -533,7 +533,9 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	if err := s.storeOPAQUERecord(ctx, u, rec); err != nil {
 		return err
 	}
-	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, p.SessionID, now); err != nil {
+	keep, keepErr := s.keepSession(ctx, p, m)
+	ssoErr := s.endUserSSO(ctx, p.TenantID, p.UserID, "password_changed", m)
+	if _, err := s.store.RevokeUserSessions(ctx, p.TenantID, p.UserID, keptID(p, keep), now); err != nil {
 		return err
 	}
 	// The start counted an attempt; the record is the user's now.
@@ -542,7 +544,7 @@ func (s *Service) OPAQUERegisterFinish(ctx context.Context, p *Principal, regist
 	}
 	s.audit(ctx, p.TenantID, "user.opaque.registered", m, p.UserID, nil)
 	s.forgetDevices(ctx, p.TenantID, p.UserID, "password_changed", m)
-	return nil
+	return firstError(keepErr, ssoErr)
 }
 
 // OPAQUEResetStart is the first step of a password reset with OPAQUE. The
@@ -629,14 +631,15 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	} else if err != nil {
 		return err
 	}
+	m.ActorType, m.ActorID = "user", u.ID
+	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return nil
+	return ssoErr
 }

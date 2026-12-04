@@ -124,6 +124,10 @@ type Session struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
+// FromSharedSignIn reports whether the session was opened from a shared
+// sign-in (single sign-on). Session lists show this, but never which one.
+func (s *Session) FromSharedSignIn() bool { return s.SSOSessionID != "" }
+
 // Active reports whether the session can still be used at the given time.
 func (s *Session) Active(now time.Time) bool {
 	return s.RevokedAt == nil && now.Before(s.ExpiresAt)

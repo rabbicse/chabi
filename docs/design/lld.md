@@ -967,7 +967,8 @@ email addresses, and legacy usernames.
 events do not have foreign keys to the people or items they mention, so they remain
 after those are deleted.
 
-**Single sign-on is stored but not used yet** (stage 1 of its design). A shared sign-in
+**Single sign-on is stored, and its rules are in the service, but it cannot be used yet**
+(stages 1 and 2 of its design; no REST, GraphQL or gRPC call serves it). A shared sign-in
 (`sso_sessions`) lets a user who has signed in once open sessions in other applications of
 the tenant. Only the SHA-256 hash of its token is stored, and it is never cached.
 
@@ -986,6 +987,59 @@ the tenant. Only the SHA-256 hash of its token is stored, and it is never cached
   links to it,** even a revoked one. Sessions are deleted first, so one run deletes both.
   The SQL stores use one `DELETE … AND NOT EXISTS (…)`: a renewal that holds the row's lock
   makes it wait, and it then sees the new expiry.
+
+The rules (stage 2, `internal/service/sso*.go`):
+
+- **Ending:** every end marks the shared sign-ins as ended first, then revokes the
+  sessions opened from them. A shared logout ends one. A password reset or change
+  (including OPAQUE), MFA turned on or off (by the user or an administrator), disabling
+  the user, and the administrator's `EndUserSSO` end all of the user's. Changing,
+  clearing, deleting or disabling the sign-in app, or suspending the tenant, ends all of
+  the tenant's. A password reset or a disabled user also revokes every other session, and
+  a password change or MFA turned on every other session except the caller's.
+- **The caller's session is kept** by detaching it (`DetachSession`) before the end, with
+  its shared sign-in checked before and after; if either check finds it ended, or the
+  detach fails, the session is revoked instead.
+- **If an end fails,** the change is still made, the error is returned, and `sso.ended`
+  is audited with `incomplete=true`. The security stamp (user ID, password hash and
+  confirmed MFA record ID) still refuses the shared sign-in after a password or MFA
+  change. The administrator's call, or saving a disabled user again, finishes it.
+- **The checks after saving the session** (the shared sign-in, the tenant and its
+  sign-in app, the user, then the target application) revoke the new session and return
+  no code if any fails. The shared sign-in is ended too only when a check shows it can no
+  longer be used. A read that fails, or a target application changed meanwhile (single
+  sign-on turned off, disabled, a redirect URI removed or not `https`), ends nothing else.
+- **The service can tell** whether a session came from a shared sign-in
+  (`Session.FromSharedSignIn`), never which one: `sso_session_id` and `auth_time` stay
+  out of the JSON. No API shows it yet; stage 3 serves it.
+- **Known limits:**
+  - Sessions opened through single sign-on ignore device tokens: they open on no device,
+    and a remembered device never skips MFA on that path. The call comes from the sign-in
+    app's server, so a relayed device token would prove nothing.
+  - Single sign-on accepts only email and password, or `mfa_token` and `mfa_code`, and
+    only an `mfa_token` from an email and password first step (not from a social or
+    OPAQUE sign-in at the sign-in app). A user whose only second step is a security key
+    cannot sign in through it.
+  - Setting the tenant's sign-in app again to the same application ends every shared
+    sign-in, but a sign-in that read the tenant before and stores its new shared sign-in
+    after that end would not see it in the sign-in app. So a new shared sign-in also
+    needs the tenant's `updated_at` to be unchanged since the sign-in read it; any other
+    change to the tenant at that moment refuses that sign-in too (`login_required`).
+    `updated_at` is stored to the millisecond, so a change within the same millisecond as
+    the tenant's previous one is not seen.
+  - A password sign-in through the sign-in app whose password check finished before an
+    administrator's `EndUserSSO` can still start a new shared sign-in after it: the call
+    ends what exists, and changes nothing that sign-in relies on.
+
+**Must be done in stage 3 (the APIs) before single sign-on can be served:**
+
+- Authenticate the sign-in app's client secret against the database, not the cache
+  (`store.Lookup`). The service also re-reads the app and compares the secret hash, but
+  the transport must not rely on a cached copy.
+- Refuse every request to the single sign-on calls that has an `Origin` header, in all
+  three transports (the service refuses a non-empty `origin` with
+  `origin_not_allowed`; the transports must pass it through).
+- Serve `EndUserSSO` and the session field, and rate-limit the calls.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).

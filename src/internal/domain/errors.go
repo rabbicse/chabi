@@ -90,4 +90,11 @@ var (
 	ErrInvalidGrant                = E(KindInvalid, "invalid_grant", "authorization code is invalid, expired, already used, or does not match this request")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
+
+	// The OpenID Connect prompt answers (Core section 3.1.2.6), with the same
+	// kind as the authorization request gives them.
+	ErrLoginRequired            = E(KindInvalid, "login_required", "the user must sign in")
+	ErrAccountSelectionRequired = E(KindInvalid, "account_selection_required", "the user must choose an account and sign in")
+	ErrConsentRequired          = E(KindInvalid, "consent_required", "Chabi cannot ask for consent")
+	ErrSSONotAllowed            = E(KindForbidden, "sso_not_allowed", "this application cannot use single sign-on")
 )
