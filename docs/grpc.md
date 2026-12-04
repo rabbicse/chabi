@@ -160,9 +160,11 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
 requests that take credentials, like the REST routes under `/api/v1/auth` and
 `/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
-`RegenerateRecoveryCodes`, `DisableMFA` and the four WebAuthn RPCs of `AccountService`. Over the limit, an RPC
+`RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs of `AccountService`, and
+`StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
-error metadata. Chabi does not limit the other RPCs.
+error metadata. `ListMyExternalIdentities` and the other RPCs are not limited. That
+includes `StartExternalLogin` and `FinishExternalLogin`, which are `AuthService` RPCs.
 
 ## Services
 
@@ -178,6 +180,8 @@ Registration, sign-in and tokens. Caller: an application.
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
 | `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
+| `StartExternalLogin` | `POST /api/v1/auth/external/{provider}/start` |
+| `FinishExternalLogin` | `POST /api/v1/auth/external/{provider}/finish` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
 | `Logout` | `POST /api/v1/auth/logout` |
 | `Introspect` | `POST /api/v1/auth/introspect` |
@@ -205,7 +209,8 @@ userinfo.
 together with the user's email and password, and returns the authorization code. For a
 user with [MFA](authentication.md#multi-factor-authentication), send it again with
 `mfa_token` and `mfa_code` (or `webauthn_challenge_id` and `webauthn_credential_json`) in
-place of the email and password.
+place of the email and password. To finish a [social sign-in](#sign-in-with-google-or-github),
+send `external_state` (field 19) and `external_code` (field 20) in place of them.
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
@@ -227,6 +232,10 @@ A user's own account. Caller: the user.
 | `BeginWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn` |
 | `ConfirmWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn/confirm` |
 | `RemoveWebAuthnCredential` | `POST /api/v1/users/me/mfa/webauthn/{id}/remove` |
+| `ListMyExternalIdentities` | `GET /api/v1/users/me/external-identities` |
+| `StartExternalLink` | `POST /api/v1/users/me/external-identities/{provider}/start` |
+| `FinishExternalLink` | `POST /api/v1/users/me/external-identities/{provider}/finish` |
+| `UnlinkExternalIdentity` | `POST /api/v1/users/me/external-identities/{id}/remove` |
 | `ListMySessions` | `GET /api/v1/users/me/sessions` |
 | `RevokeMySession` | `DELETE /api/v1/users/me/sessions/{session_id}` |
 
@@ -245,6 +254,34 @@ and the application's credentials, then send `webauthn_challenge_id` and
 `webauthn_credential_json` to `LoginMFA` or `Authorize`, in place of `mfa_code`. Mixing the
 two answers `INVALID_ARGUMENT`, reason `invalid_request`. `GetMyMFA` also returns
 `webauthn_credentials`, the number of keys. The error reasons are the REST codes.
+
+#### Sign in with Google or GitHub
+
+**New, not independently reviewed.** The rules are those of the
+[REST flow](authentication.md#sign-in-with-google-or-github), and the error reasons are the REST
+codes. The status of each: `social_login_unavailable` and `external_account_not_linked` are
+`PERMISSION_DENIED`, `external_sign_in_failed` is `UNAUTHENTICATED`, `invalid_external_state`
+and `invalid_redirect_uri` are `INVALID_ARGUMENT`, and `provider_not_configured`,
+`external_identity_in_use`, `last_sign_in_method` and `conflict` are `ALREADY_EXISTS`, as for
+the REST `409`. While the server has no `CHABI_SOCIAL_KEY`, the user
+RPCs and the external fields of `Authorize` answer `NOT_FOUND`, and `IdentityProviderService`
+answers `PERMISSION_DENIED`, reason `social_login_unavailable`.
+
+- **Sign-in:** `StartExternalLogin(client_id, client_secret, provider, redirect_uri, authorize)`
+  returns `authorization_url`, `state` and `expires_in`. Send the browser to the URL, and when
+  the provider sends it back to `redirect_uri`, call `FinishExternalLogin(client_id,
+  client_secret, provider, state, code)`. It returns `tokens` and `user`, or fails with
+  `mfa_required`. With `authorize` (an `ExternalAuthorizeParams`), only `client_id` is used,
+  and the sign-in finishes with `OAuthService.Authorize` sending `external_state` and
+  `external_code` with the same request fields, and none of `email`, `password`,
+  `mfa_token`, `mfa_code` or the security key fields (`INVALID_ARGUMENT`, reason `invalid_request`).
+- **Linking:** `ListMyExternalIdentities`, `StartExternalLink(provider, redirect_uri, password)`,
+  `FinishExternalLink(provider, state, code)` and `UnlinkExternalIdentity(id, password)`.
+- **Administration:** `IdentityProviderService` has `SetIdentityProvider`,
+  `ListIdentityProviders` and `DeleteIdentityProvider`, which do what the REST routes under
+  `/api/v1/tenants/{tenant_id}/identity-providers` do. The messages have no field for the
+  secret, only `client_secret_set`. `SetIdentityProviderRequest` changes only the fields that
+  are set.
 
 ### TenantService
 

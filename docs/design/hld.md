@@ -36,7 +36,7 @@ how each part works inside.
 - **The OAuth implicit and password grants.** Chabi's own sign-in endpoints take
   passwords, but its OAuth token endpoint does not.
 
-Single sign-on, social login and passwordless passkeys are [planned](../roadmap.md), but not built.
+Single sign-on and passwordless passkeys are [planned](../roadmap.md), but not built. Sign in with Google or GitHub is [built](../authentication.md#sign-in-with-google-or-github) (new, not independently reviewed); other providers are planned.
 
 ## 2. Requirements
 

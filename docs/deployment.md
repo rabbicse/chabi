@@ -109,7 +109,10 @@ With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must
   own;
 - the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`;
 - **the same `CHABI_MFA_KEY`**, if you use MFA, and accurate clocks. With a different key,
-  an instance cannot check any user's codes or recognise the others' `mfa_token`s.
+  an instance cannot check any user's codes or recognise the others' `mfa_token`s;
+- **the same `CHABI_SOCIAL_KEY`**, if you use sign-in with Google or GitHub. With a different
+  key, an instance cannot read the providers' client secrets or the sign-in state another
+  instance made.
 
 Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
 database. With MongoDB, creating the same index more than once is safe.
@@ -408,11 +411,27 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 | `CHABI_SMTP_PASSWORD` | Same. |
 | `CHABI_MFA_KEY` | Same, **and backed up apart from the database**. See [the MFA key](#the-mfa-key). |
 | `CHABI_OPAQUE_KEY`, if you use OPAQUE sign-in | Same, **and backed up apart from the database**. Every instance needs the same value, and it cannot be changed or lost while anyone uses OPAQUE sign-in. |
+| `CHABI_SOCIAL_KEY`, if you use sign-in with Google or GitHub | Same, **and backed up apart from the database**. Every instance needs the same value. If it is changed or lost, configure the providers again. |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
 
 Do not bake any of these into images or commit them. `.env` files are for development.
 To rotate the admin key, restart with a new value; the old one stops working at once.
+
+### Social sign-in
+
+[Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github) is new, not
+independently reviewed, and off until `CHABI_SOCIAL_KEY` is set. Chabi itself calls the
+providers during a sign-in, so it needs outbound HTTPS to:
+
+- Google: `oauth2.googleapis.com` (the token endpoint) and `www.googleapis.com` (the signing
+  keys);
+- GitHub: `github.com` (the token endpoint) and `api.github.com`.
+
+The browser goes to `accounts.google.com` and `github.com` and comes back to your app, not
+to Chabi, so Chabi needs no inbound route for it. Each call has a 10 second timeout, so a
+provider outage makes sign-ins fail with `external_sign_in_failed` and does not stop
+anything else. If Chabi runs behind an egress filter, allow those hosts.
 
 ### The MFA key
 
@@ -456,7 +475,9 @@ includes rolling updates.
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
 **`CHABI_MFA_KEY`**, but keep it apart from the database. Without it, a restored database
-still asks those users for codes, but cannot check them.
+still asks those users for codes, but cannot check them. The same goes for
+**`CHABI_SOCIAL_KEY`**: without it, the providers' client secrets in a restored database
+cannot be read, and you configure them again.
 
 **SQLite.** The database runs in WAL mode, so do not copy the file while Chabi is
 running unless you use SQLite's online backup:

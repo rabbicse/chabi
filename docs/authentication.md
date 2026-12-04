@@ -25,7 +25,8 @@ every user interface belongs to your application, and Chabi is the API behind it
 | Needs a client secret | Yes, for confidential applications | No. PKCE protects public clients. |
 | ID token (OpenID Connect) | No | Yes, with the `openid` scope |
 
-Both end the same way: a session, an access token and a rotating refresh token.
+Both end the same way: a session, an access token and a rotating refresh token. Either can
+start with [Google or GitHub](#sign-in-with-google-or-github) instead of a password.
 
 ## Direct login
 
@@ -202,8 +203,9 @@ it and try again.
 Two independent layers:
 
 - **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
-  and on `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*` and
-  `/api/v1/users/me/opaque/*`, where users change their password and MFA settings (`CHABI_RATE_LIMIT_PER_MINUTE`,
+  and on `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*`,
+  `/api/v1/users/me/opaque/*` and `/api/v1/users/me/external-identities/*`, where users change
+  their password and MFA settings or link accounts (`CHABI_RATE_LIMIT_PER_MINUTE`,
   `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
   account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
@@ -211,6 +213,7 @@ Two independent layers:
   MFA settings. The right password or an administrator's unlock resets the count. With
   [OPAQUE sign-in](#opaque-sign-in-experimental), every sign-in start, reset start and
   switch start counts, and a right proof or a finished reset or switch resets the count.
+  A [social sign-in](#sign-in-with-google-or-github) does not reset it.
 
 Wrong MFA codes have [their own count](#wrong-codes).
 
@@ -588,6 +591,312 @@ phone, so check the platform side with your own devices.
 
 The [security model](security.md#security-keys-webauthn) lists what keys protect against and
 their limits.
+
+## Sign in with Google or GitHub
+
+**New, not independently reviewed. Off by default. REST, GraphQL and gRPC.** Users can sign
+up, sign in and link accounts with Google or GitHub. Chabi uses each provider's
+authorization code flow with PKCE, and for Google it checks the ID token. This is a client
+of those providers. It is not an OpenID Connect certification claim, and Chabi is not an
+OpenID Provider for this feature. The [security model](security.md#sign-in-with-google-or-github)
+lists what it protects against, and its limits.
+
+- **Your app does all the browser work.** Chabi serves no page and never redirects. Your app
+  sends the user to the `authorization_url` Chabi returns, receives the provider's `code`
+  and `state` on its own callback URL, and sends both back to Chabi.
+- **A provider account signs in only the user it is linked to.** It is never matched to a
+  user by email. An address that already has an account is not signed in, and not linked,
+  by a provider account: the user signs in the usual way and links it
+  [from their account](#linking-and-unlinking).
+- **Signing up is off by default** for each provider and tenant. When it is on, a new
+  provider account creates a user with the provider's verified email, no password, and the
+  email marked as verified.
+- **The user's MFA still applies.** A user with MFA gets `mfa_required` and finishes with a
+  code or a security key, as after a password.
+- **A social sign-in does not reset the wrong-password count.** Only a password (or OPAQUE)
+  sign-in does, including when the social sign-in is finished with an MFA code or a security
+  key. Linking is not a sign-in.
+- Providers: `google` and `github`. Generic OpenID Connect providers are on the
+  [roadmap](roadmap.md).
+
+### Turn it on
+
+1. **Set [`CHABI_SOCIAL_KEY`](configuration.md#social-sign-in)** on every instance: 32 or
+   more random bytes, base64 (`openssl rand -base64 32`). It seals the provider client
+   secrets and the sign-in state. Without it, the user routes answer `404 not_found` and a
+   call to configure a provider answers `403 social_login_unavailable`.
+2. **Register your app at the provider.** Chabi is the client of the provider, so the
+   provider needs a client ID and secret for it, and the callback URL of **your app** (not
+   a Chabi URL). The names of the screens change; check the provider's current pages.
+   - **Google:** in the Google Cloud console, under APIs & Services, create an OAuth client
+     ID of type Web application. Add your app's callback URL to its authorized redirect
+     URIs. Copy the client ID and secret.
+   - **GitHub:** in GitHub's settings under Developer settings, create an OAuth App. Set its
+     authorization callback URL to your app's callback URL. Copy the client ID and generate
+     a client secret.
+3. **Add the same callback URL to the application in Chabi**, in its `redirect_uris`. A
+   start whose `redirect_uri` is not one of them, character for character, answers
+   `400 invalid_redirect_uri`. It is checked again at the finish, so a URI taken off the
+   application in between is refused too.
+4. **Configure the provider for the tenant.** A tenant administrator or the root admin key
+   calls `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`:
+
+```sh
+curl -s -X PUT $CHABI/api/v1/tenants/$TENANT_ID/identity-providers/google \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"client_id":"123.apps.googleusercontent.com","client_secret":"…","enabled":true,
+       "allow_sign_up":true,"allowed_domains":["example.com"]}'
+# {"data":{"provider":"google","client_id":"123.apps.googleusercontent.com","client_secret_set":true,
+#          "enabled":true,"allow_sign_up":true,"allowed_domains":["example.com"],
+#          "created_at":"…","updated_at":"…"}, …}
+```
+
+| Field | Meaning |
+|---|---|
+| `client_id`, `client_secret` | From the provider. Creating needs both, and fields left out later keep their value. The secret is write-only: it is stored sealed and never returned, so the answer and `GET /api/v1/tenants/{tenant_id}/identity-providers` only say `client_secret_set`. |
+| `enabled` | A provider is used only while this is true. |
+| `allow_sign_up` | Whether an account that is not linked may sign up a new user. `false` unless you set it. |
+| `allowed_domains` | Google only, at most 20 host names. When set, the ID token's `hd` (the Google Workspace domain) must be one of them, so personal Google accounts, which have no `hd`, are refused. Empty means any account. GitHub answers `400 validation_failed`. |
+
+`DELETE` on the same path removes the configuration. Accounts already linked stay, but
+cannot sign in until the provider is configured again. Changes are audited as
+`identity_provider.updated` and `identity_provider.deleted`, without the secret.
+
+A tenant has its own providers: another tenant's configuration is never used, and at a
+start, a `{provider}` that is not `google` or `github`, or not configured or enabled for the
+tenant, answers `409 provider_not_configured`. At a finish, a `{provider}` other than the
+one the state was started for answers `400 invalid_external_state`.
+
+### Signing in
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User and browser
+    participant A as Your app
+    participant K as Chabi
+    participant P as Google or GitHub
+    A->>K: POST /api/v1/auth/external/{provider}/start (redirect_uri)
+    K-->>A: authorization_url, state, expires_in
+    A->>U: send the browser to authorization_url
+    U->>P: sign in and agree
+    P->>U: redirect to redirect_uri with code and state
+    U->>A: callback
+    A->>K: POST /api/v1/auth/external/{provider}/finish (state, code)
+    K->>P: exchange the code (server to server)
+    K-->>A: tokens and user, as /auth/login (or mfa_required)
+```
+
+**Direct flow** (a backend with a client secret, or a public application that sends only its
+`client_id`):
+
+```sh
+# 1. Start. The answer says where to send the browser.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/external/google/start \
+  -H 'Content-Type: application/json' -d '{"redirect_uri":"https://app.example.com/social"}'
+# {"data":{"authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?…","state":"chx_…","expires_in":600}, …}
+
+# 2. After the provider sent the browser back to redirect_uri with ?code=…&state=…, finish.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/external/google/finish \
+  -H 'Content-Type: application/json' -d '{"state":"chx_…","code":"4/0A…"}'
+# The answer is that of POST /api/v1/auth/login: {"data":{"access_token":"…","refresh_token":"…","user":{…}}, …}
+```
+
+- **Check `state` yourself too.** Compare the `state` the provider sends back with the one
+  you started, as with any OAuth redirect, before you call finish.
+- **The state works once** and lasts 10 minutes (`expires_in` is 600). It is used up by the
+  finish whatever the result, so a failed sign-in starts again. An unknown, expired, used
+  or foreign state (started for another application, provider, user or authorization
+  request) answers `400 invalid_external_state`.
+- **Anything wrong at the provider is one code,** `401 external_sign_in_failed`: the code
+  refused, an ID token that does not verify, an email the provider has not verified, a
+  domain that is not allowed, the provider unreachable. The reason is in the audit trail
+  and the log, never in the answer.
+- **`403 external_account_not_linked`** means the provider account is not linked, and either
+  signing up is off or the email already has an account.
+- **`409 external_identity_in_use`** at a sign-up means the provider account was linked by
+  another request at the same moment.
+- A locked or disabled user, or one who has not verified their email when the server
+  requires it, gets the same `423 account_locked`, `403 account_disabled` or
+  `403 email_not_verified` as after a password.
+- The provider's email is kept on the link only. It does not change the user's own email or
+  its verification, so a user who changes their email at Google still signs in.
+
+**Authorization code flow.** An app that uses [`/api/v1/oauth/authorize`](#authorization-code-flow-with-pkce)
+adds an `authorize` object to the start, with its authorization request (the same fields as
+`authorize` takes, without credentials). The state is bound to that request. No client
+secret is sent, and a browser may only call from one of the application's `allowed_origins`.
+The sign-in ends at `/api/v1/oauth/authorize`, with `external_state` and `external_code` in
+place of `email` and `password`, and the same request fields as at the start:
+
+```sh
+curl -s -X POST $CHABI/api/v1/auth/external/google/start -H 'Content-Type: application/json' \
+  -d '{"client_id":"'$CLIENT_ID'","redirect_uri":"https://app.example.com/social",
+       "authorize":{"redirect_uri":"https://app.example.com/callback","response_type":"code",
+                    "state":"xyz","scope":"openid profile",
+                    "code_challenge":"…","code_challenge_method":"S256"}}'
+
+curl -s -X POST $CHABI/api/v1/oauth/authorize -H 'Content-Type: application/json' \
+  -d '{"client_id":"'$CLIENT_ID'","redirect_uri":"https://app.example.com/callback","response_type":"code",
+       "state":"xyz","scope":"openid profile","code_challenge":"…","code_challenge_method":"S256",
+       "external_state":"chx_…","external_code":"4/0A…"}'
+# {"data":{"code":"chc_…","state":"xyz","redirect_uri":"…","redirect_to":"…", …}, …}  Exchange it at /oauth/token as usual.
+```
+
+Send `external_state` and `external_code` together, and none of `email`, `password`,
+`mfa_token`, `mfa_code` or the security-key fields: mixing them answers
+`400 invalid_request`. While social sign-in is off, a request with either field answers
+`404 not_found`. A request that changes any field of the authorization request between
+start and finish answers `400 invalid_external_state`.
+
+**GraphQL and gRPC.** GraphQL: `startExternalLogin` and `finishExternalLogin`, or `authorize`
+with `externalState` and `externalCode`. gRPC: `AuthService.StartExternalLogin` and
+`FinishExternalLogin`, or `OAuthService.Authorize` with `external_state` (field 19) and
+`external_code` (field 20). See [GraphQL](graphql.md#sign-in-with-google-or-github) and
+[gRPC](grpc.md#sign-in-with-google-or-github).
+
+### With MFA
+
+For a user with MFA, the finish (or `authorize`) answers `401 mfa_required` with the same
+`details.mfa_token` as after a password. The user then gives a code, a recovery code or a
+[security key](#signing-in-with-a-key) the usual way: `POST /api/v1/auth/login/mfa`, or
+`POST /api/v1/oauth/authorize` with the `mfa_token`. Nothing is issued before that. Wrong
+codes and keys count towards the MFA lock, as always.
+
+### Linking and unlinking
+
+A signed-in user links their own provider accounts. Each call uses the user's access token,
+and links through the application that signed the user in, so `redirect_uri` must be one of
+**that** application's `redirect_uris` (`400 invalid_redirect_uri` otherwise).
+
+| What | Call | Needs |
+|---|---|---|
+| List the linked accounts | `GET /api/v1/users/me/external-identities` | – |
+| Link an account | `POST /api/v1/users/me/external-identities/{provider}/start`, then `/finish` | The password at the start |
+| Unlink an account | `POST /api/v1/users/me/external-identities/{id}/remove` | The password |
+
+```sh
+# 1. Check the password and get where to send the browser. The answer is that of the sign-in start.
+curl -s -X POST $CHABI/api/v1/users/me/external-identities/github/start \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"redirect_uri":"https://app.example.com/social","password":"…"}'
+# {"data":{"authorization_url":"https://github.com/login/oauth/authorize?…","state":"chx_…","expires_in":600}, …}
+
+# 2. After the provider sent the browser back, finish as the same user.
+curl -s -X POST $CHABI/api/v1/users/me/external-identities/github/finish \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"state":"chx_…","code":"…"}'
+# 201 {"data":{"id":"…","provider":"github","email":"ada@example.com","created_at":"…"}, …}
+```
+
+- **The password is checked as for a password change.** A wrong one answers
+  `401 invalid_credentials` and counts towards the lock. A user without a password (see
+  below) or with an OPAQUE record gives a sign-in from the last 5 minutes instead
+  (`401 recent_sign_in_required` otherwise).
+- **A user has at most one account for each provider.** Starting a link for a provider the
+  user has already linked answers `409 conflict`, and so does a finish if it got linked
+  after the start.
+- **A provider account links to one user only.** One that another user has linked answers
+  `409 external_identity_in_use` at the finish.
+- **Only the user who started a link can finish it,** at the application where it started.
+  A finish with a token that has no user, such as the admin key, answers `403 forbidden`.
+- **Linking is not a sign-in.** It opens no session, records no sign-in and does not change
+  the count of wrong passwords.
+- **The list does not show the provider's own identifier,** only `id`, `provider`, the
+  provider's `email` when it was linked, `created_at` and `last_used_at` (absent until the
+  account signs in). It lists links whose provider has since been turned off or removed.
+- **The user gets an email** when an account is linked or unlinked.
+- **The only way in cannot be removed:** unlinking the last account of a user without a
+  password answers `409 last_sign_in_method`. An OPAQUE record counts as a password. See
+  the [limits](security.md#sign-in-with-google-or-github) for what this check cannot see.
+
+### Users without a password
+
+A user who signed up with a provider has no password. Such a user:
+
+- cannot sign in with a password: an attempt answers `401 invalid_credentials` like any wrong
+  password, takes as long as checking one, and counts towards the lock, so the answers do
+  not tell an attacker that the user has no password;
+- gives a sign-in from the last 5 minutes where Chabi asks for the password (setting up MFA,
+  linking, unlinking);
+- can set a first password with a recent sign-in, or with the usual
+  [password reset](#password-reset), which is also the way back if every provider account
+  stops working.
+
+### Audit trail
+
+Events, all with the provider and the application's `client_id` where they apply:
+
+| Event | When |
+|---|---|
+| `user.external.signed_up` | A provider account signed up a new user. |
+| `user.external.linked` | A user linked an account. Metadata: `provider`, `identity_id`. |
+| `user.external.unlinked` | A user unlinked an account. Metadata: `provider`, `identity_id`. |
+| `user.external.failed` | A sign-in or link was refused after its state was used up. Metadata: `reason`, `client_id`. |
+
+A finish with an unknown state is not audited: nothing says whose it was. A sign-in that
+only asks for the second step of MFA is not a failure. The `reason` is one of these, from
+Chabi, and never includes anything the provider sent:
+
+| `reason` | What it means |
+|---|---|
+| `state_mismatch` | The state was started for another application, provider, user or authorization request. |
+| `redirect_uri_removed` | The `redirect_uri` was taken off the application between start and finish. |
+| `provider_not_configured` | The provider was removed or turned off between start and finish. |
+| `invalid_email` | The provider's email is not a usable address. |
+| `email_in_use` | The email already has an account, so the provider account was not signed in or linked. |
+| `sign_up_off` | The provider account is not linked, and the tenant does not let it sign up. |
+| `user_deleted` | The linked user was deleted in the meantime. |
+| `identity_in_use` | The provider account is linked to another user (also when two sign-ups raced). |
+| `already_linked` | At a link finish, the user had already linked this provider. |
+| `account_locked`, `account_disabled`, `email_not_verified` | The user is locked, disabled, or has not verified their email, as after a password. |
+| `provider_error` | The provider failed in a way Chabi does not name. |
+| `provider_timeout`, `provider_unreachable`, `provider_redirect`, `provider_status`, `provider_request`, `provider_response`, `provider_body_too_large` | The call to the provider timed out (10 seconds), could not connect, was redirected (never followed), answered a non-2xx status, could not be built, answered something Chabi cannot read, or answered more than 1 MiB. |
+| `github_token_error` | GitHub answered 200 with an `error` for the code. |
+| `github_no_verified_email` | The GitHub account has no email that is both primary and verified. |
+| `id_token_malformed`, `id_token_algorithm`, `id_token_unknown_key`, `id_token_signature`, `id_token_expired`, `id_token_not_yet_valid`, `id_token_audience`, `id_token_azp`, `id_token_issuer`, `id_token_iat`, `id_token_claims` | Google's ID token failed a check: it could not be read, was not RS256, named a `kid` not in Google's keys, had a bad signature, expired, was not valid yet, had another audience or `azp`, another issuer, no usable `iat` or no `sub` or email. |
+| `nonce_mismatch` | The ID token's nonce is not the one this sign-in started with. |
+| `email_unverified` | Google says the email is not verified. |
+| `domain_not_allowed` | The ID token's `hd` is not in the tenant's `allowed_domains`. |
+| `client_not_configured` | The provider's client ID or secret is empty. |
+| `unknown_provider` | A provider name Chabi does not handle (should not happen). |
+
+Codes, states, verifiers, nonces, ID tokens, provider tokens, client secrets and the
+provider's response bodies are never logged or audited.
+
+### What the provider is asked
+
+These are the exact endpoints and rules, so you can match them to your provider settings.
+
+| | Google | GitHub |
+|---|---|---|
+| Authorize | `https://accounts.google.com/o/oauth2/v2/auth` | `https://github.com/login/oauth/authorize` |
+| Token | `https://oauth2.googleapis.com/token` | `https://github.com/login/oauth/access_token` (`Accept: application/json`) |
+| Other calls | Keys: `https://www.googleapis.com/oauth2/v3/certs` | `https://api.github.com/user` and `https://api.github.com/user/emails` |
+| Scope | `openid email profile` | `read:user user:email` |
+| PKCE | S256, and a `nonce` | S256 |
+| Who the user is | The ID token's `sub` | The numeric `id`, as a decimal string |
+| Email | The ID token's `email`, only if `email_verified` is `true` | The entry that is both `primary` and `verified`; none, no sign-in |
+
+- **Google ID token:** RS256 only; its `kid` must be in Google's keys, which Chabi caches for
+  up to an hour and refetches at most once a minute; `iss` is `https://accounts.google.com`
+  or `accounts.google.com`; `aud` is only your client ID, and `azp`, if present, is too;
+  `exp` is in the future and `iat` is at most 5 minutes old, with 1 minute of clock
+  difference allowed; `nonce` is the one this sign-in started with; `email_verified` is the
+  JSON `true`; `hd` is in `allowed_domains` when that is set.
+- **Calls to providers** use their own HTTP client: 10 seconds, no redirects followed,
+  responses read up to 1 MiB, and anything else is refused. The provider's access token is
+  used for the two GitHub reads and then discarded. It is not stored, and not revoked at
+  GitHub.
+- The endpoints are fixed in the code. No setting changes them, and the tests use fake
+  providers, never the real ones.
+
+### Not built
+
+- Providers other than Google and GitHub (generic OpenID Connect is on the
+  [roadmap](roadmap.md)), and a tenant-wide setting to require a provider.
+- Automatic linking by email, on purpose.
+- Anything that works without your app: Chabi has no sign-in page.
 
 ## OPAQUE sign-in (experimental)
 
