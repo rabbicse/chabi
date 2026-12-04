@@ -44,11 +44,11 @@ func (a *API) listTenants(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListTenants(r.Context(), pg)
+	list, info, err := a.svc.ListTenants(r.Context(), pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -138,11 +138,11 @@ func (a *API) listApplications(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListApplications(r.Context(), tenantID, pg)
+	list, info, err := a.svc.ListApplications(r.Context(), tenantID, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -239,11 +239,11 @@ func (a *API) listUsers(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	q := r.URL.Query()
-	list, total, err := a.svc.ListUsers(r.Context(), tenantID, store.UserFilter{Email: q.Get("email"), Status: q.Get("status")}, pg)
+	list, info, err := a.svc.ListUsers(r.Context(), tenantID, store.UserFilter{Email: q.Get("email"), Status: q.Get("status")}, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -374,11 +374,11 @@ func (a *API) listPermissions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListPermissions(r.Context(), tenantID, pg)
+	list, info, err := a.svc.ListPermissions(r.Context(), tenantID, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -425,11 +425,11 @@ func (a *API) listRoles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListRoles(r.Context(), tenantID, pg)
+	list, info, err := a.svc.ListRoles(r.Context(), tenantID, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -511,11 +511,11 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	q := r.URL.Query()
-	list, total, err := a.svc.ListSessions(r.Context(), tenantID, q.Get("user_id"), q.Get("active") == "true", pg)
+	list, info, err := a.svc.ListSessions(r.Context(), tenantID, q.Get("user_id"), q.Get("active") == "true", pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 
@@ -541,10 +541,10 @@ func (a *API) listAuditEvents(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	q := r.URL.Query()
-	list, total, err := a.svc.ListAuditEvents(r.Context(), tenantID, store.AuditFilter{Type: q.Get("type"), ActorID: q.Get("actor_id")}, pg)
+	list, info, err := a.svc.ListAuditEvents(r.Context(), tenantID, store.AuditFilter{Type: q.Get("type"), ActorID: q.Get("actor_id")}, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }

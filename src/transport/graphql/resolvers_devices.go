@@ -27,11 +27,11 @@ func (r *resolver) MyDevices(ctx context.Context, args pageArgs) (*connection[de
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListDevices(ctx, p.TenantID, p.UserID, pg)
+	items, info, err := r.svc.ListDevices(ctx, p.TenantID, p.UserID, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newDevice, total, pg), nil
+	return newConnection(items, newDevice, info, pg), nil
 }
 
 func (r *resolver) RenameMyDevice(ctx context.Context, args struct {
@@ -77,11 +77,11 @@ func (r *resolver) UserDevices(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListDevices(ctx, tenantID, string(args.UserID), pg)
+	items, info, err := r.svc.ListDevices(ctx, tenantID, string(args.UserID), pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newDevice, total, pg), nil
+	return newConnection(items, newDevice, info, pg), nil
 }
 
 func (r *resolver) RemoveUserDevice(ctx context.Context, args struct{ TenantID, UserID, DeviceID graphql.ID }) (*bool, error) {

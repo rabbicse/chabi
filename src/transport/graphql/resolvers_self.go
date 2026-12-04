@@ -62,11 +62,11 @@ func (r *resolver) MySessions(ctx context.Context, args pageArgs) (*connection[s
 	if err != nil {
 		return nil, err
 	}
-	items, total, err := r.svc.ListSessions(ctx, p.TenantID, p.UserID, true, pg)
+	items, info, err := r.svc.ListSessions(ctx, p.TenantID, p.UserID, true, pg)
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newSession, total, pg), nil
+	return newConnection(items, newSession, info, pg), nil
 }
 
 func (r *resolver) RevokeMySession(ctx context.Context, args struct{ SessionID graphql.ID }) (*bool, error) {

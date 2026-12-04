@@ -10,9 +10,21 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
+// Page selects part of a newest-first list (created_at descending, ties by ID
+// ascending). Limit 0 means no limit. With After set, the page starts just
+// past that position (keyset paging) and Offset must be 0; the total still
+// counts every match.
 type Page struct {
 	Limit  int
 	Offset int
+	After  *Cursor
+}
+
+// Cursor is a position in a newest-first list: the created_at and ID of the
+// last item already seen. The item need not still exist.
+type Cursor struct {
+	CreatedAt time.Time
+	ID        string
 }
 
 // SSOFilter selects shared sign-ins in one tenant. Exactly one field must be

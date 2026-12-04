@@ -9,7 +9,6 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
-	"github.com/rabbicse/chabi/src/internal/store"
 )
 
 // The structs in this file are what the schema's object types resolve from,
@@ -270,10 +269,15 @@ type authorization struct {
 type connection[T any] struct {
 	Items                []*T
 	Total, Limit, Offset int32
+	NextCursor           *string
 }
 
-func newConnection[D, T any](items []*D, convert func(*D) *T, total int, p store.Page) *connection[T] {
-	return &connection[T]{Items: convertAll(items, convert), Total: i32(int64(total)), Limit: i32(int64(p.Limit)), Offset: i32(int64(p.Offset))}
+func newConnection[D, T any](items []*D, convert func(*D) *T, info service.PageInfo, p service.PageRequest) *connection[T] {
+	c := &connection[T]{Items: convertAll(items, convert), Total: i32(int64(info.Total)), Limit: i32(int64(p.Limit)), Offset: i32(int64(p.Offset))}
+	if info.NextCursor != "" {
+		c.NextCursor = &info.NextCursor
+	}
+	return c
 }
 
 func convertAll[D, T any](items []*D, convert func(*D) *T) []*T {

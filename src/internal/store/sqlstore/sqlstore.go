@@ -269,8 +269,14 @@ func list[T any](ctx context.Context, s *Store, cols, table, where string, args 
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	query := "SELECT " + cols + " FROM " + table + " WHERE " + where + " ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?"
-	rows, err := s.db.QueryContext(ctx, s.q(query), append(append([]any{}, args...), limit, p.Offset)...)
+	pageWhere, pageArgs := where, append([]any{}, args...)
+	if p.After != nil {
+		at := ms(p.After.CreatedAt)
+		pageWhere = "(" + where + ") AND (created_at < ? OR (created_at = ? AND id > ?))"
+		pageArgs = append(pageArgs, at, at, p.After.ID)
+	}
+	query := "SELECT " + cols + " FROM " + table + " WHERE " + pageWhere + " ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?"
+	rows, err := s.db.QueryContext(ctx, s.q(query), append(pageArgs, limit, p.Offset)...)
 	if err != nil {
 		return nil, 0, mapErr(err)
 	}

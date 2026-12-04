@@ -71,11 +71,11 @@ func (a *api) ListApplications(ctx context.Context, req *chabipb.ListApplication
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListApplications(ctx, req.GetTenantId(), pg)
+	list, info, err := a.svc.ListApplications(ctx, req.GetTenantId(), pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListApplicationsResponse{Applications: each(list, applicationMsg), Total: int64(total)}, nil
+	return &chabipb.ListApplicationsResponse{Applications: each(list, applicationMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) GetApplication(ctx context.Context, req *chabipb.GetApplicationRequest) (*chabipb.GetApplicationResponse, error) {

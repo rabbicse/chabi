@@ -266,11 +266,11 @@ func (a *API) mySessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	list, total, err := a.svc.ListSessions(r.Context(), p.TenantID, p.UserID, true, pg)
+	list, info, err := a.svc.ListSessions(r.Context(), p.TenantID, p.UserID, true, pg)
 	if err != nil {
 		return err
 	}
-	respondPage(w, r, list, pg, total)
+	respondPage(w, r, list, pg, info)
 	return nil
 }
 

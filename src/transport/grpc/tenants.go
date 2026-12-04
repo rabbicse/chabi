@@ -34,11 +34,11 @@ func (a *api) ListTenants(ctx context.Context, req *chabipb.ListTenantsRequest) 
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListTenants(ctx, pg)
+	list, info, err := a.svc.ListTenants(ctx, pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListTenantsResponse{Tenants: each(list, tenantMsg), Total: int64(total)}, nil
+	return &chabipb.ListTenantsResponse{Tenants: each(list, tenantMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) GetTenant(ctx context.Context, req *chabipb.GetTenantRequest) (*chabipb.GetTenantResponse, error) {

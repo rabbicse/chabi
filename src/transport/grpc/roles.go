@@ -32,11 +32,11 @@ func (a *api) ListPermissions(ctx context.Context, req *chabipb.ListPermissionsR
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListPermissions(ctx, req.GetTenantId(), pg)
+	list, info, err := a.svc.ListPermissions(ctx, req.GetTenantId(), pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListPermissionsResponse{Permissions: each(list, permissionMsg), Total: int64(total)}, nil
+	return &chabipb.ListPermissionsResponse{Permissions: each(list, permissionMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) DeletePermission(ctx context.Context, req *chabipb.DeletePermissionRequest) (*chabipb.DeletePermissionResponse, error) {
@@ -74,11 +74,11 @@ func (a *api) ListRoles(ctx context.Context, req *chabipb.ListRolesRequest) (*ch
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListRoles(ctx, req.GetTenantId(), pg)
+	list, info, err := a.svc.ListRoles(ctx, req.GetTenantId(), pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListRolesResponse{Roles: each(list, roleMsg), Total: int64(total)}, nil
+	return &chabipb.ListRolesResponse{Roles: each(list, roleMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) GetRole(ctx context.Context, req *chabipb.GetRoleRequest) (*chabipb.GetRoleResponse, error) {

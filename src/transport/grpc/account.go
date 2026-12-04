@@ -60,11 +60,11 @@ func (a *api) ListMySessions(ctx context.Context, req *chabipb.ListMySessionsReq
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListSessions(ctx, p.TenantID, p.UserID, true, pg)
+	list, info, err := a.svc.ListSessions(ctx, p.TenantID, p.UserID, true, pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListMySessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
+	return &chabipb.ListMySessionsResponse{Sessions: each(list, sessionMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) RevokeMySession(ctx context.Context, req *chabipb.RevokeMySessionRequest) (*chabipb.RevokeMySessionResponse, error) {

@@ -162,6 +162,32 @@ authorization endpoint serves HTML or redirects.
 List endpoints take `limit` (1–100, default 20) and `offset` (default 0) and return
 newest first. `meta.pagination.total` is the count before paging.
 
+New: **cursor paging.** When another page follows, `meta.pagination.next_cursor` is set.
+Send it back as `cursor` to get that page:
+
+```sh
+curl "$CHABI/api/v1/tenants/$TENANT/users?limit=50" -H "Authorization: Bearer $TOKEN"
+# meta.pagination: {"limit":50,"offset":0,"total":120,"next_cursor":"eyJ2Ijox…"}
+curl "$CHABI/api/v1/tenants/$TENANT/users?limit=50&cursor=eyJ2Ijox…" -H "Authorization: Bearer $TOKEN"
+```
+
+- The page starts right after the last item of the previous one, so deleting items while
+  you page never makes you skip or repeat one. Items created while you page are newer
+  than your first page and are not included; start again from the first page for them.
+  (With several Chabi instances, this assumes their clocks agree: an item is placed by the
+  creation time its instance recorded.)
+- `next_cursor` is absent on the last page.
+- A cursor works only on the list it came from: the same kind of list, the same tenant
+  (and user, for sessions and devices) and the same filters. Send `limit` as you like on
+  each page.
+- These answer `400 validation_failed` (field `cursor`): a cursor from another list or
+  other filters, a malformed or empty `cursor`, and `cursor` together with a nonzero
+  `offset`.
+- A cursor is not a secret and not signed: it holds the position (creation time and ID of
+  the last item you saw), and the list still returns only what you may read. Treat it as
+  opaque; its format may change.
+- `total` still counts every match, as with `offset`.
+
 Filters are query parameters and are specific to each list:
 
 | List | Filters |

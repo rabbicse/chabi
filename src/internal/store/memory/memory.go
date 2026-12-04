@@ -127,11 +127,20 @@ func page[T any](items []T, p store.Page, created func(T) time.Time, id func(T) 
 		return id(items[i]) < id(items[j])
 	})
 	total := len(items)
-	if p.Offset >= total {
+	if p.After != nil {
+		// Skip everything at or before the cursor position.
+		at := p.After
+		i := sort.Search(total, func(i int) bool {
+			c := created(items[i])
+			return c.Before(at.CreatedAt) || c.Equal(at.CreatedAt) && id(items[i]) > at.ID
+		})
+		items = items[i:]
+	}
+	if p.Offset >= len(items) {
 		return []T{}, total
 	}
-	end := total
-	if p.Limit > 0 && p.Offset+p.Limit < total {
+	end := len(items)
+	if p.Limit > 0 && p.Offset+p.Limit < end {
 		end = p.Offset + p.Limit
 	}
 	return items[p.Offset:end], total

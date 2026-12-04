@@ -17,11 +17,11 @@ func (a *api) ListSessions(ctx context.Context, req *chabipb.ListSessionsRequest
 	if err != nil {
 		return nil, err
 	}
-	list, total, err := a.svc.ListSessions(ctx, req.GetTenantId(), req.GetUserId(), req.GetActiveOnly(), pg)
+	list, info, err := a.svc.ListSessions(ctx, req.GetTenantId(), req.GetUserId(), req.GetActiveOnly(), pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListSessionsResponse{Sessions: each(list, sessionMsg), Total: int64(total)}, nil
+	return &chabipb.ListSessionsResponse{Sessions: each(list, sessionMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) RevokeSession(ctx context.Context, req *chabipb.RevokeSessionRequest) (*chabipb.RevokeSessionResponse, error) {
@@ -45,9 +45,9 @@ func (a *api) ListAuditEvents(ctx context.Context, req *chabipb.ListAuditEventsR
 		return nil, err
 	}
 	filter := store.AuditFilter{Type: req.GetType(), ActorID: req.GetActorId()}
-	list, total, err := a.svc.ListAuditEvents(ctx, req.GetTenantId(), filter, pg)
+	list, info, err := a.svc.ListAuditEvents(ctx, req.GetTenantId(), filter, pg)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListAuditEventsResponse{Events: each(list, auditEventMsg), Total: int64(total)}, nil
+	return &chabipb.ListAuditEventsResponse{Events: each(list, auditEventMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }

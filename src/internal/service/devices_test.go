@@ -235,7 +235,7 @@ func TestRemovingADeviceSignsOutItsSessions(t *testing.T) {
 	wantErr(t, w.Svc.RemoveDevice(ctx, p.TenantID, p.UserID, theirs.Device.ID, meta), domain.ErrNotFound)
 	otherTenant, _, _ := w.newTenant("beta")
 	wantErr(t, w.Svc.RemoveDevice(ctx, otherTenant.ID, u.ID, t1.Device.ID, meta), domain.ErrNotFound)
-	_, _, err = w.Svc.ListDevices(ctx, otherTenant.ID, u.ID, store.Page{})
+	_, _, err = w.Svc.ListDevices(ctx, otherTenant.ID, u.ID, service.PageRequest{})
 	wantErr(t, err, domain.ErrNotFound)
 
 	must(t, w.Svc.RemoveDevice(ctx, p.TenantID, p.UserID, t1.Device.ID, meta))
@@ -247,9 +247,9 @@ func TestRemovingADeviceSignsOutItsSessions(t *testing.T) {
 	}
 	w.principal(elsewhere)
 	w.principal(theirs)
-	list, total, err := w.Svc.ListDevices(ctx, u.TenantID, u.ID, store.Page{Limit: 10})
+	list, total, err := w.Svc.ListDevices(ctx, u.TenantID, u.ID, service.PageRequest{Limit: 10})
 	must(t, err)
-	if total != 1 || list[0].ID != elsewhere.Device.ID {
+	if total.Total != 1 || list[0].ID != elsewhere.Device.ID {
 		t.Fatalf("devices after removal: %v", list)
 	}
 	if w.events("user.device.removed") != 1 {
