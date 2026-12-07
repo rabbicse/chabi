@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { messages } from "../web/lib/messages";
 
 // These tests run against the full-stack example: the Next.js web app on
 // :3000, the Go notes API and a real Chabi. Each test has its own browser
@@ -291,7 +292,7 @@ test("the second step refuses a wrong code", async ({ browser }) => {
     await expect(page.getByRole("button", { name: "Use a security key" })).toHaveCount(0);
     await page.getByLabel("Code", { exact: true }).fill("000000");
     await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page.getByRole("alert")).toContainText("That code is not right");
+    await expect(page.getByRole("alert").filter({ hasText: "That code is not right" })).toBeVisible();
     await expect(page).toHaveURL(secondStepPath);
 
     await page.goto("/dashboard");
@@ -417,5 +418,149 @@ test("a callback with a real state but no matching cookie is refused", async ({ 
     await other.context.close();
     await noCookie.context.close();
     await wrongCookie.context.close();
+  }
+});
+
+// OPAQUE sign-up and sign-in (experimental, off by default, not independently
+// reviewed) need CHABI_OPAQUE_KEY on Chabi when configure.sh runs, which then
+// sets OPAQUE_SIGN_IN=true. Without it the link is absent and these tests are
+// skipped, except in CI, where they must run.
+const opaqueSignInLink = (page: Page) => page.getByRole("link", { name: /Sign in without sending your password/ });
+
+async function opaqueOrSkip(page: Page) {
+  await page.goto("/signin");
+  const present = (await opaqueSignInLink(page).count()) > 0;
+  test.skip(!present && !process.env.CI, "OPAQUE sign-in is not configured (set CHABI_OPAQUE_KEY, then run configure.sh)");
+  await expect(opaqueSignInLink(page)).toBeVisible();
+}
+
+async function opaqueSignUp(page: Page, user: { email: string; password: string }) {
+  await page.goto("/signup");
+  await page.getByRole("link", { name: /Create an account without sending your password/ }).click();
+  await expect(page).toHaveURL(/\/signup\/opaque$/);
+  await page.getByLabel("Email", { exact: true }).fill(user.email);
+  await fillPassword(page, user.password);
+  await submitAndExpectSignedIn(page, "OPAQUE sign up", "Create account", user.email);
+}
+
+async function opaqueSignIn(page: Page, user: { email: string; password: string }, options: { viaLink?: boolean; next?: string } = {}) {
+  if (options.viaLink) {
+    await page.goto("/signin");
+    await opaqueSignInLink(page).click();
+    await expect(page).toHaveURL(/\/signin\/opaque$/);
+  } else {
+    await page.goto(`/signin/opaque${options.next ? `?next=${encodeURIComponent(options.next)}` : ""}`);
+  }
+  await page.getByLabel("Email", { exact: true }).fill(user.email);
+  await fillPassword(page, user.password);
+  await submitAndExpectSignedIn(page, "OPAQUE sign in", "Sign in", user.email);
+}
+
+// Fills the OPAQUE sign-in form and submits it; the caller checks the outcome.
+async function opaqueAttempt(page: Page, email: string, password: string) {
+  await page.goto("/signin/opaque");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await fillPassword(page, password);
+  await whileFilled("OPAQUE attempt: submitting the form", () => page.getByRole("button", { name: "Sign in", exact: true }).click());
+}
+
+test("OPAQUE: sign up and sign in without sending the password", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const user = newUser();
+    const requests: { url: string; data: string }[] = [];
+    const bodies: Promise<string>[] = [];
+    page.on("request", (r) => requests.push({ url: r.url(), data: r.postData() ?? "" }));
+    page.on("response", (r) => {
+      if (new URL(r.url()).pathname.startsWith("/auth/opaque/")) bodies.push(r.text().catch(() => ""));
+    });
+
+    await opaqueSignUp(page, user);
+    await signOut(page);
+    await opaqueSignIn(page, user, { viaLink: true });
+
+    const answers = await Promise.all(bodies);
+    const checks = {
+      "no request URL or body contains the password": !requests.some((r) => r.url.includes(user.password) || r.data.includes(user.password)),
+      "every request goes to this site": requests.every((r) => r.url.startsWith("http://localhost:3000")),
+      "no request body contains client_secret": !requests.some((r) => r.data.includes("client_secret")),
+      "the OPAQUE routes were called": answers.length >= 4,
+      "no OPAQUE answer contains a JWT": !answers.some((b) => /eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(b)),
+      "no OPAQUE answer contains a refresh token": !answers.some((b) => /chr_[\w-]+/.test(b)),
+    };
+    for (const [name, ok] of Object.entries(checks)) expect(ok, name).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test("OPAQUE: a wrong password and an unknown email get the same answer", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const user = newUser();
+    await opaqueSignUp(page, user);
+    await signOut(page);
+
+    const wrong = newUser().password;
+    const unknown = newUser().email;
+    for (const [email, password] of [[user.email, wrong], [unknown, wrong]]) {
+      await opaqueAttempt(page, email, password);
+      await expect(page.getByRole("alert").filter({ hasText: messages.invalid_credentials })).toBeVisible();
+      await expect(page).toHaveURL(/\/signin\/opaque$/);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("OPAQUE: the password form refuses an OPAQUE account", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const user = newUser();
+    await opaqueSignUp(page, user);
+    await signOut(page);
+
+    await page.goto("/signin");
+    await page.getByLabel("Email", { exact: true }).fill(user.email);
+    await fillPassword(page, user.password);
+    await whileFilled("password form: submitting", () => page.getByRole("button", { name: "Sign in", exact: true }).click());
+    await expect(page.getByRole("alert").filter({ hasText: messages.invalid_credentials })).toBeVisible();
+    await expect(page).toHaveURL(signInPath);
+
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(signInPath);
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("OPAQUE: the return path stays on this site", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const user = newUser();
+    await opaqueSignUp(page, user);
+    await signOut(page);
+    await opaqueSignIn(page, user, { next: "//evil.example" });
+    await expect(page).toHaveURL(signedInPath);
+  } finally {
+    await context.close();
+  }
+});
+
+test("OPAQUE: the policy allows WebAssembly and no eval", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const res = await page.goto("/signin/opaque");
+    const policy = res?.headers()["content-security-policy"] ?? "";
+    expect(policy.includes("'wasm-unsafe-eval'"), "allows WebAssembly").toBe(true);
+    expect(policy.includes("'unsafe-eval'"), "no eval").toBe(false);
+  } finally {
+    await context.close();
   }
 });

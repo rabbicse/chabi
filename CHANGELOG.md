@@ -10,6 +10,13 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **An experimental TypeScript OPAQUE client** ([`sdk/typescript/opaque`](sdk/typescript/opaque),
+  `@chabi/opaque`, not published), interop tests that run it against the Go server, and optional
+  OPAQUE sign-up and sign-in in the full-stack example (`OPAQUE_SIGN_IN`, set by `configure.sh`
+  when `CHABI_OPAQUE_KEY` is set). Experimental, off by default, not independently reviewed.
+  The client uses `@serenity-kit/opaque` (opaque-ke 4.0, an implementation of RFC 9807);
+  Chabi's interop tests show it works with Chabi's Go server.
+
 - **Cursor paging on every list,** over REST (`cursor` query parameter,
   `meta.pagination.next_cursor`), GraphQL (`cursor` argument, `nextCursor`) and gRPC
   (`optional string cursor`, `next_cursor`). A page starts right after the last item of

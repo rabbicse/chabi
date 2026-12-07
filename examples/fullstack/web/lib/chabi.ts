@@ -97,6 +97,22 @@ export type SecurityKey = { id: string; name: string; created_at: string; last_u
 /** Options for navigator.credentials.get or .create, in the JSON form the browser parses. Not secret. */
 export type PublicKeyOptions = Record<string, unknown>;
 
+/**
+ * Chabi answers not_found on an OPAQUE route while it has no OPAQUE key (a
+ * route that does not exist answers route_not_found), so that code means
+ * "not available here", whichever of the four routes was called.
+ */
+async function opaque<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof ChabiError && err.code === "not_found") {
+      throw new ChabiError(err.status, "opaque_unavailable", "OPAQUE sign-in is not available on this Chabi");
+    }
+    throw err;
+  }
+}
+
 export const chabi = {
   register: (email: string, password: string, name: string) =>
     call<unknown>("POST", "/api/v1/auth/register", { asClient: true, body: { email, password, name } }),
@@ -124,6 +140,34 @@ export const chabi = {
       asClient: true,
       body: { state, code },
     }),
+  // OPAQUE sign-up and sign-in (experimental, not independently reviewed). The
+  // browser sends only protocol messages; this server adds the client secret.
+  opaqueLoginStart: (email: string, ke1: string) =>
+    opaque(() =>
+      call<{ login_id: string; ke2: string; expires_in: number }>("POST", "/api/v1/auth/opaque/login/start", {
+        asClient: true,
+        body: { email, ke1 },
+      }),
+    ),
+  opaqueLoginFinish: (loginId: string, ke3: string) =>
+    opaque(() =>
+      call<TokenResponse>("POST", "/api/v1/auth/opaque/login/finish", { asClient: true, body: { login_id: loginId, ke3 } }),
+    ),
+  opaqueRegisterStart: (email: string, name: string, registrationRequest: string) =>
+    opaque(() =>
+      call<{ registration_id: string; registration_response: string; expires_in: number }>(
+        "POST",
+        "/api/v1/auth/opaque/register/start",
+        { asClient: true, body: { email, name, registration_request: registrationRequest } },
+      ),
+    ),
+  opaqueRegisterFinish: (registrationId: string, record: string) =>
+    opaque(() =>
+      call<unknown>("POST", "/api/v1/auth/opaque/register/finish", {
+        asClient: true,
+        body: { registration_id: registrationId, record },
+      }),
+    ),
   // Second step of sign-in. The mfa_token stays on this server (sealed in a cookie).
   loginMFA: (mfaToken: string, step: { mfa_code: string } | { webauthn_challenge_id: string; webauthn_credential: unknown }) =>
     call<TokenResponse>("POST", "/api/v1/auth/login/mfa", { asClient: true, body: { mfa_token: mfaToken, ...step } }),

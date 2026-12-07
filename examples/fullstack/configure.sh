@@ -67,6 +67,12 @@ if [ -n "${CHABI_SOCIAL_KEY:-}" ]; then
   echo "registered $app_origin/auth/callback and configured Google with placeholder credentials"
 fi
 
+# OPAQUE sign-up and sign-in (experimental, not independently reviewed): offered
+# only when Chabi has an OPAQUE key, which is said by CHABI_OPAQUE_KEY being set
+# in this script's environment (the key itself is not written anywhere here).
+opaque=false
+[ -n "${CHABI_OPAQUE_KEY:-}" ] && opaque=true
+
 umask 077 # both files hold the client secret
 cat > "$here/api/.env" <<ENV
 CHABI_URL=$CHABI_URL
@@ -89,5 +95,6 @@ API_URL=http://127.0.0.1:9020
 APP_ORIGIN=${APP_ORIGIN:-http://localhost:3000}
 SESSION_SECRET=$secret
 SOCIAL_PROVIDERS=$social
+OPAQUE_SIGN_IN=$opaque
 ENV
 echo "wrote $here/api/.env and $here/web/.env"

@@ -47,6 +47,12 @@ export default async function SignIn({ searchParams }: Props) {
             <p className="field-label">Sign in with a provider is new and has not been independently reviewed.</p>
           </div>
         )}
+        {config().opaqueSignIn && (
+          <p className="auth-switch">
+            {/* A plain link: works without JavaScript until the page itself needs it. */}
+            <a href={`/signin/opaque${nextQuery}`}>Sign in without sending your password (experimental)</a>
+          </p>
+        )}
         <p className="auth-switch">
           New here? <Link href="/signup">Create an account</Link>
         </p>

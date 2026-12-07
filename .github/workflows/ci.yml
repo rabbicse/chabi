@@ -517,6 +517,11 @@ jobs:
           echo "::add-mask::$CHABI_SOCIAL_KEY"
           echo "CHABI_SOCIAL_KEY=$CHABI_SOCIAL_KEY" >> "$GITHUB_ENV"
           export CHABI_SOCIAL_KEY
+          # OPAQUE sign-in (experimental) needs one too, handled the same way.
+          CHABI_OPAQUE_KEY="$(openssl rand -base64 32)"
+          echo "::add-mask::$CHABI_OPAQUE_KEY"
+          echo "CHABI_OPAQUE_KEY=$CHABI_OPAQUE_KEY" >> "$GITHUB_ENV"
+          export CHABI_OPAQUE_KEY
           make -C src build
           CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
@@ -531,6 +536,11 @@ jobs:
           "$RUNNER_TEMP/notes-api" > "$RUNNER_TEMP/api.log" 2>&1 &
           for _ in $(seq 1 30); do curl -fs 127.0.0.1:9020/healthz >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/api.log"; exit 1
+      - name: Build the OPAQUE client
+        working-directory: sdk/typescript/opaque
+        run: |
+          npm ci
+          npm run build
       - name: Type-check, build and start the web app
         working-directory: examples/fullstack/web
         run: |

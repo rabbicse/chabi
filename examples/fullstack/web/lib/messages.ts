@@ -41,6 +41,7 @@ export const messages: Record<string, string> = {
   social_login_unavailable: "Signing in with a provider is not available on this server.",
   social_refused: "That sign-in did not start in this browser, so this app refused it. Start again from the sign-in page.",
   social_cancelled: "Sign-in with the provider was cancelled.",
+  opaque_unavailable: "Signing in without sending your password is not available on this server. Use the password form.",
   mfa_enabled: "Two-step sign-in is on.",
   key_removed: "Security key removed.",
 };

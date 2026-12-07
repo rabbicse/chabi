@@ -21,7 +21,7 @@ export async function proxy(request: NextRequest) {
   // same-site attackers (a compromised subdomain). Browsers always send
   // Origin on POST; a request without one is refused.
   if (!SAFE_METHODS.has(request.method) && request.headers.get("origin") !== c.appOrigin) {
-    return withSecurityHeaders(new NextResponse("Cross-site request refused", { status: 403 }), csp(nonce(), c.appOrigin));
+    return withSecurityHeaders(new NextResponse("Cross-site request refused", { status: 403 }), csp(nonce(), c.appOrigin, c.opaqueSignIn));
   }
 
   // 3. Refresh before rendering, so pages and route handlers always see a
@@ -50,7 +50,7 @@ export async function proxy(request: NextRequest) {
   // 2. The nonce travels to the renderer in request headers; Next.js adds it
   // to the scripts it emits when it finds a CSP header on the request.
   const n = nonce();
-  const policy = csp(n, c.appOrigin);
+  const policy = csp(n, c.appOrigin, c.opaqueSignIn);
   const headers = new Headers(request.headers);
   headers.set("x-nonce", n);
   headers.set("content-security-policy", policy);
@@ -68,14 +68,16 @@ function nonce(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
 }
 
-function csp(nonce: string, origin: string): string {
+function csp(nonce: string, origin: string, wasm: boolean): string {
   const dev = process.env.NODE_ENV !== "production";
   return [
     "default-src 'self'",
     // 'strict-dynamic' lets the nonced Next.js loader start the chunks it
     // needs; nothing else runs: no inline handlers, no injected <script>.
+    // 'wasm-unsafe-eval' lets the OPAQUE client compile its WebAssembly; it
+    // allows no eval of strings and is added only when OPAQUE sign-in is on.
     // Development adds 'unsafe-eval' for React's debugging and fast refresh.
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${wasm ? " 'wasm-unsafe-eval'" : ""}${dev ? " 'unsafe-eval'" : ""}`,
     `style-src 'self'${dev ? " 'unsafe-inline'" : ` 'nonce-${nonce}'`}`,
     "img-src 'self' data:",
     "font-src 'self'",

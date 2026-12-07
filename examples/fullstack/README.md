@@ -117,6 +117,39 @@ seals the tokens into the session cookie, or continues to the second step if the
 sign-in. The state cookie is cleared whatever the outcome. The browser tests check the first
 redirect without contacting Google, and that a callback this browser did not start is refused.
 
+### Sign in without sending the password (experimental)
+
+This is **experimental, off by default and not independently reviewed.** When it is on, the
+sign-in and sign-up pages link to `/signin/opaque` and `/signup/opaque`, where the browser proves
+it knows the password with OPAQUE and never sends it. To turn it on, start Chabi with
+`CHABI_OPAQUE_KEY` set (base64 of at least 32 random bytes, for example `openssl rand -base64 32`)
+and run `configure.sh` with the same variable in its environment; it then writes
+`OPAQUE_SIGN_IN=true` to `web/.env`. Without it the links, the pages and the four
+`/auth/opaque/*` routes are absent (the routes answer `404`).
+
+The client is [`sdk/typescript/opaque`](../../sdk/typescript/opaque), which uses `@serenity-kit/opaque`
+(opaque-ke 4.0, an implementation of RFC 9807); Chabi's interop tests show it works with Chabi's Go
+server. Build it before the web app (`cd sdk/typescript/opaque && npm ci && npm run build`); the
+web app's `.npmrc` makes npm copy its `dist` into `node_modules`.
+
+How it flows: the page loads the client with a dynamic `import()`, and the browser runs Argon2id and
+OPAQUE in WebAssembly. It posts only protocol messages to `/auth/opaque/login/*` or
+`/auth/opaque/register/*` on this app's server, which adds the client secret and passes them to
+Chabi. On the last sign-in message the server seals the tokens into the session cookie (or the
+second-step cookie, as the password form does) and answers `{redirect}` only. The browser never
+sees the client secret or a token.
+
+Things to know:
+
+- **The app, not Chabi, must refuse weak passwords,** because Chabi never sees the password. This
+  example checks only the length (at least 8) and that it is not the email: no breached-password
+  list, because the password must not leave the device and the example loads nothing from other sites.
+- The policy gains `'wasm-unsafe-eval'` in `script-src`, only while `OPAQUE_SIGN_IN=true`. It allows
+  WebAssembly, not `eval`.
+- An OPAQUE account has no password hash, so it cannot use the password form, and the Security page,
+  which still asks for a password to turn on a second factor, does not work for it yet.
+- Password reset and change are not offered here.
+
 ### Settings
 
 Each app reads a `.env` file in its own directory. `configure.sh` writes both from
@@ -131,7 +164,7 @@ cp examples/fullstack/web/.env.example examples/fullstack/web/.env
 | File | Holds |
 |---|---|
 | [`api/.env.example`](api/.env.example) | `CHABI_URL`, `CHABI_ISSUER`, `CHABI_CLIENT_ID` (the audience to require), `API_ADDR`. No secret. |
-| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`, optional `SOCIAL_PROVIDERS`. Server-side only; nothing is `NEXT_PUBLIC_`. |
+| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`, optional `SOCIAL_PROVIDERS` and `OPAQUE_SIGN_IN`. Server-side only; nothing is `NEXT_PUBLIC_`. |
 
 Both `.env` files are ignored by git. Variables set in the environment override them.
 
@@ -153,7 +186,8 @@ address, so repeated runs hit Chabi's per-IP rate limit (see
 
 The browser tests ([`e2e/`](e2e), Playwright with Chromium) cover sign-up, sign-in, the
 session cookie, and two-step sign-in with a security key (a virtual authenticator) and
-with a wrong code. They need the whole stack running, Chabi with `CHABI_MFA_KEY` set,
+with a wrong code, and, when OPAQUE sign-in is configured, OPAQUE sign-up and sign-in (no request
+carries the password or the client secret, no answer carries a token). They need the whole stack running, Chabi with `CHABI_MFA_KEY` set,
 and are not part of `verify.py`:
 
 ```sh
@@ -260,6 +294,7 @@ map to a shared store such as Redis.
 | **Clickjacking** | `frame-ancestors 'none'` and `X-Frame-Options: DENY`. | `proxy.ts`, `next.config.ts` |
 | **Account enumeration** | Sign-up shows the same "check your email" answer for every case Chabi hides (with `CHABI_REQUIRE_EMAIL_VERIFICATION=true`). | `app/auth/signup` |
 | **Weak passwords** | Chabi refuses breached and common passwords; the page explains why. | Chabi |
+| **Password sent to the server** | Only with the experimental OPAQUE pages: the browser sends protocol messages, never the password; the client secret stays on this server, and the routes answer no token and no profile. The browser test records every request to check this. Not independently reviewed. | `app/auth/opaque/*`, `lib/opaque-route.ts` |
 | **Secrets in the client bundle** | No `NEXT_PUBLIC_` variables; every module that touches a secret imports `server-only`, so importing it into client code fails the build. | `lib/*.ts` |
 | **Token confusion** | The API accepts only access tokens issued to this application (`aud`, `token_use`). | `api/main.go` |
 | **Over-trusting the UI** | The API enforces every rule; the UI only mirrors them. | `api/main.go` |
@@ -300,8 +335,12 @@ examples/fullstack/
 └── web/
     ├── .env.example    web app settings template
     ├── proxy.ts        CSRF check, CSP nonce, transparent refresh
-    ├── lib/            config, session sealing, second-step cookie (mfa.ts), Chabi client, refresh, API client
-    ├── components/     icons, navigation links, notices, security-key and authenticator-app scripts
-    └── app/            pages (signin, signin/mfa, signup, dashboard, sessions, security, reports),
-                        route handlers (auth/*, notes/*, sessions/revoke, security/*) and globals.css
+    ├── .npmrc          install-links=true, so npm copies the OPAQUE client into node_modules
+    ├── lib/            config, session sealing, second-step cookie (mfa.ts), shared sign-in end (signin.ts),
+    │                   OPAQUE route wrapper (opaque-route.ts), Chabi client, refresh, API client
+    ├── components/     icons, navigation links, notices, security-key and authenticator-app scripts,
+    │                   OPAQUE sign-in and sign-up forms and their transport (opaque-transport.ts)
+    └── app/            pages (signin, signin/opaque, signin/mfa, signup, signup/opaque, dashboard, sessions,
+                        security, reports), route handlers (auth/*, auth/opaque/*, notes/*, sessions/revoke,
+                        security/*) and globals.css
 ```

@@ -27,6 +27,9 @@ export function config() {
       .split(",")
       .map((p) => p.trim().toLowerCase())
       .filter((p, i, all) => ["google", "github"].includes(p) && all.indexOf(p) === i),
+    // Experimental OPAQUE sign-up and sign-in (not independently reviewed):
+    // needs CHABI_OPAQUE_KEY on Chabi. Off unless this is exactly "true".
+    opaqueSignIn: process.env.OPAQUE_SIGN_IN === "true",
     // Secure cookies need HTTPS. Plain http is only for local development.
     secureCookies: appOrigin.startsWith("https://"),
     // Refresh the access token when it has less than this many seconds left.

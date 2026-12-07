@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { BrandMark } from "@/components/Icon";
 import { Notice } from "@/components/Notice";
 import { getViewer } from "@/lib/auth";
+import { config } from "@/lib/config";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -35,6 +36,11 @@ export default async function SignUp({ searchParams }: Props) {
           </p>
           <button type="submit" className="button button-block">Create account</button>
         </form>
+        {config().opaqueSignIn && (
+          <p className="auth-switch">
+            <a href="/signup/opaque">Create an account without sending your password (experimental)</a>
+          </p>
+        )}
         <p className="auth-switch">
           Already registered? <Link href="/signin">Sign in</Link>
         </p>
