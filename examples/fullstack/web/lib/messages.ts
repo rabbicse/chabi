@@ -8,6 +8,8 @@ export const messages: Record<string, string> = {
   email_taken: "An account with this email already exists. Sign in instead.",
   weak_password:
     "Choose a different password: at least 8 characters, not your email, and not one that appears in lists of breached passwords.",
+  // The OPAQUE sign-up form checks length and the email only: Chabi never sees the password there.
+  opaque_weak_password: "Choose a different password: at least 8 characters, and not your email address.",
   invalid_email: "Enter a valid email address.",
   invalid_name: "Names can be up to 200 characters, without control characters.",
   rate_limited: "Too many attempts from your network. Wait a minute and try again.",

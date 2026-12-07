@@ -25,7 +25,7 @@ export function OpaqueSignUp() {
     const email = String(form.get("email") ?? "");
     const password = String(form.get("password") ?? "");
     setError(null);
-    if (password.length < 8 || password.toLowerCase() === email.trim().toLowerCase()) return setError("weak_password");
+    if (password.length < 8 || password.toLowerCase() === email.trim().toLowerCase()) return setError("opaque_weak_password");
     setBusy(true);
     // After a navigation starts the button stays disabled, so the page cannot
     // submit a second sign-up while it changes.

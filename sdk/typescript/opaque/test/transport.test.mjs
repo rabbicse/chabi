@@ -81,6 +81,34 @@ test("refuses client secrets", async () => {
   }
 });
 
+test("refuses an Authorization header in options", async () => {
+  for (const name of ["Authorization", "authorization", "AUTHORIZATION"]) {
+    for (const value of ["Basic czpzZWNyZXQ=", "Bearer x"]) {
+      assert.throws(
+        () => fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", headers: { [name]: value } }),
+        TypeError,
+      );
+    }
+  }
+  // Other headers still pass through, and the access token still becomes a Bearer header.
+  const r = recorder();
+  const t = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: r.fetch, headers: { "X-Trace": "1" } });
+  await t("me/start", {}, "tok");
+  assert.equal(r.calls[0].init.headers["X-Trace"], "1");
+  assert.equal(r.calls[0].init.headers.Authorization, "Bearer tok");
+});
+
+test("a 2xx answer whose data is not an object is invalid_response", async () => {
+  const mk = (body) => fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: recorder(() => new Response(body, { status: 200 })).fetch });
+  for (const body of ['{"data":null}', '{"data":"x"}', '{"data":7}', '{"data":[1]}']) {
+    await assert.rejects(
+      mk(body)("login/start", {}),
+      (e) => e instanceof ChabiOpaqueError && e.code === "invalid_response" && e.status === 502,
+      body,
+    );
+  }
+});
+
 test("answers", async () => {
   const mk = (resp) => fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: recorder(() => resp()).fetch });
   assert.deepStrictEqual(await mk(() => new Response('{"data":{"a":"b"}}', { status: 200 }))("login/start", {}), { a: "b" });

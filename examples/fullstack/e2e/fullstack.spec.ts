@@ -422,16 +422,22 @@ test("a callback with a real state but no matching cookie is refused", async ({ 
 });
 
 // OPAQUE sign-up and sign-in (experimental, off by default, not independently
-// reviewed) need CHABI_OPAQUE_KEY on Chabi when configure.sh runs, which then
-// sets OPAQUE_SIGN_IN=true. Without it the link is absent and these tests are
-// skipped, except in CI, where they must run.
+// reviewed). E2E_OPAQUE says how the web app was started: "on" (Chabi had
+// CHABI_OPAQUE_KEY when configure.sh ran, so OPAQUE_SIGN_IN=true) or "off"
+// (OPAQUE_SIGN_IN=false). When it is set, a page that disagrees FAILS the test.
+// CI always sets it. Unset (a local run), the tests for the other state skip.
+const opaqueMode = process.env.E2E_OPAQUE;
+if (opaqueMode !== undefined && opaqueMode !== "on" && opaqueMode !== "off") {
+  throw new Error(`E2E_OPAQUE must be "on" or "off", not "${opaqueMode}"`);
+}
 const opaqueSignInLink = (page: Page) => page.getByRole("link", { name: /Sign in without sending your password/ });
 
 async function opaqueOrSkip(page: Page) {
   await page.goto("/signin");
   const present = (await opaqueSignInLink(page).count()) > 0;
-  test.skip(!present && !process.env.CI, "OPAQUE sign-in is not configured (set CHABI_OPAQUE_KEY, then run configure.sh)");
-  await expect(opaqueSignInLink(page)).toBeVisible();
+  test.skip(opaqueMode === "off", "E2E_OPAQUE=off: the app runs with OPAQUE switched off");
+  test.skip(!present && opaqueMode === undefined, "OPAQUE sign-in is not configured (set CHABI_OPAQUE_KEY, then run configure.sh)");
+  await expect(opaqueSignInLink(page), "E2E_OPAQUE=on needs the OPAQUE link on /signin").toBeVisible();
 }
 
 async function opaqueSignUp(page: Page, user: { email: string; password: string }) {
@@ -636,7 +642,7 @@ test("OPAQUE: sign-up refuses a weak password without any request", async ({ bro
       await whileFilled(`weak password (${label}): submitting`, () =>
         page.getByRole("button", { name: "Create account", exact: true }).click());
       await whileFilled(`weak password (${label}): the refusal`, () =>
-        expect(page.getByRole("alert").filter({ hasText: messages.weak_password })).toBeVisible());
+        expect(page.getByRole("alert").filter({ hasText: messages.opaque_weak_password })).toBeVisible());
     }
     expect(sent.length, "requests to /auth/opaque/").toBe(0);
   } finally {
@@ -644,14 +650,15 @@ test("OPAQUE: sign-up refuses a weak password without any request", async ({ bro
   }
 });
 
-// With OPAQUE_SIGN_IN off (CHABI_OPAQUE_KEY not set when configure.sh ran), the
-// routes answer 404, no page links to OPAQUE and the policy has no WebAssembly
-// source. These run only when the sign-in page has no OPAQUE link, so a
-// switched-on run skips them (and runs the tests above). Unlike those, they
-// never need CI to force them, because the absence of the link is the trigger.
+// With OPAQUE_SIGN_IN off, the routes answer 404, no page links to OPAQUE and
+// the policy has no WebAssembly source. With E2E_OPAQUE=off, a visible link
+// fails the test; with E2E_OPAQUE=on it skips; unset, the link decides.
 async function opaqueOffOrSkip(page: Page) {
   await page.goto("/signin");
-  test.skip((await opaqueSignInLink(page).count()) > 0, "OPAQUE sign-in is switched on");
+  const present = (await opaqueSignInLink(page).count()) > 0;
+  test.skip(opaqueMode === "on", "E2E_OPAQUE=on: the app runs with OPAQUE switched on");
+  test.skip(present && opaqueMode === undefined, "OPAQUE sign-in is switched on");
+  expect(present, "E2E_OPAQUE=off but /signin links to OPAQUE sign-in").toBe(false);
 }
 
 test("OPAQUE switched off: the route answers 404, no link and no WebAssembly source", async ({ browser }) => {

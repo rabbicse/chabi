@@ -53,6 +53,11 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
       "fetchTransport does not take a client secret: client secrets belong on a server, never in code that runs on a user's device.",
     );
   }
+  if (Object.keys(options.headers ?? {}).some((name) => name.toLowerCase() === "authorization")) {
+    throw new TypeError(
+      "fetchTransport does not take an Authorization header: client secrets belong on a server, never in code that runs on a user's device.",
+    );
+  }
   const base = options.baseUrl.replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const clientId = options.clientId;
@@ -100,6 +105,9 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
     }
     if (!res.ok || obj.data === undefined) {
       throw new ChabiOpaqueError(res.status, "unexpected", "The Chabi server sent an unexpected answer.");
+    }
+    if (typeof obj.data !== "object" || obj.data === null || Array.isArray(obj.data)) {
+      throw new ChabiOpaqueError(502, "invalid_response", "The Chabi server sent a malformed answer.");
     }
     return obj.data;
   };

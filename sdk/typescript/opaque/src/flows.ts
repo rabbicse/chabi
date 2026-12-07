@@ -17,6 +17,8 @@ function invalidResponse(what: string): ChabiOpaqueError {
 
 function field(answer: Record<string, unknown>, name: string, what: string, binary: boolean): string {
   const v = answer[name];
+  // The base64url shape check is a redundant defence: the library/Chabi refuses
+  // the same input; kept so the route/SDK rejects first.
   if (typeof v !== "string" || v === "" || (binary && !BASE64URL.test(v))) {
     throw invalidResponse(what);
   }

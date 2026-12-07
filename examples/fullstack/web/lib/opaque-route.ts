@@ -26,6 +26,8 @@ export function opaqueRoute(
     const body: Record<string, string> = {};
     for (const name of Object.keys(fields)) body[name] = "";
     for (const [key, value] of Object.entries(raw)) {
+      // The non-string check is a redundant defence: the library/Chabi refuses
+      // the same input; kept so the route/SDK rejects first.
       if (!Object.hasOwn(fields, key) || typeof value !== "string" || value.length > fields[key]) return bad();
       body[key] = value;
     }

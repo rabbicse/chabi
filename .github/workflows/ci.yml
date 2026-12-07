@@ -557,12 +557,36 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Browser tests
+      - name: Browser tests (OPAQUE switched on)
+        # E2E_OPAQUE=on makes the OPAQUE tests fail, not skip, if the app does
+        # not show the OPAQUE link.
+        env:
+          E2E_OPAQUE: "on"
         run: make -C src test-browser
+      - name: Restart the web app with OPAQUE switched off
+        working-directory: examples/fullstack/web
+        run: |
+          pkill -f "next-server|next start" || true
+          for _ in $(seq 1 30); do curl -fs -o /dev/null localhost:3000/ || break; sleep 1; done
+          if curl -fs -o /dev/null localhost:3000/; then echo "the web app did not stop"; exit 1; fi
+          OPAQUE_SIGN_IN=false SESSION_REFRESH_LEEWAY_SECONDS=58 npm start > "$RUNNER_TEMP/web-off.log" 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:3000/ >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/web-off.log"; exit 1
+      - name: Browser tests (OPAQUE switched off)
+        # The environment overrides web/.env, so OPAQUE_SIGN_IN=false wins.
+        # A skipped test would look like a pass, so the step fails unless the
+        # switched-off test passed and nothing was skipped or failed.
+        working-directory: examples/fullstack/e2e
+        env:
+          E2E_OPAQUE: "off"
+        run: |
+          npx playwright test -g "OPAQUE switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
+          grep -Eq '^ *1 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the OPAQUE switched-off test did not pass"; exit 1; }
+          if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-off.txt"; then echo "a test was skipped or failed"; exit 1; fi
       - name: Logs
         if: failure()
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.
-        run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
+        run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" "$RUNNER_TEMP/web-off.log" || true
 
   # The mobile examples. Each job runs the app's sign-in tests against a real
   # Chabi and builds the app. The apps are not started on a device or emulator.

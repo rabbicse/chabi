@@ -68,9 +68,13 @@ make -C src build && CHABI_MFA_KEY=$(openssl rand -hex 24) CHABI_DB_DRIVER=memor
 # 3. The Go API
 (cd examples/fullstack/api && go run .) &
 
-# 4. The web app
+# 4. The web app (it imports the OPAQUE client, so build that first)
+(cd sdk/typescript/opaque && npm ci && npm run build)
 cd examples/fullstack/web && npm install && npm run dev
 ```
+
+The web app copies the OPAQUE client into `node_modules` when `npm install` runs
+(`install-links`). After rebuilding the client, run `npm install` in `web/` again.
 
 Open <http://localhost:3000>, create an account, and you land on a dashboard with a
 "No role yet" notice: the notes API refused you, because a new account has no roles.
@@ -176,7 +180,8 @@ authorization rule, and the defences below. CI runs it against a production buil
 Start the web app with a short refresh window so the refresh checks take seconds:
 
 ```sh
-cd examples/fullstack/web && npm run build && SESSION_REFRESH_LEEWAY_SECONDS=58 npm start
+(cd sdk/typescript/opaque && npm ci && npm run build)   # the web app imports it, even with OPAQUE off
+cd examples/fullstack/web && npm ci && npm run build && SESSION_REFRESH_LEEWAY_SECONDS=58 npm start
 python3 examples/fullstack/verify.py http://localhost:3000
 ```
 
@@ -187,13 +192,17 @@ address, so repeated runs hit Chabi's per-IP rate limit (see
 The browser tests ([`e2e/`](e2e), Playwright with Chromium) cover sign-up, sign-in, the
 session cookie, and two-step sign-in with a security key (a virtual authenticator) and
 with a wrong code, and, when OPAQUE sign-in is configured, OPAQUE sign-up and sign-in (no request
-carries the password or the client secret, no answer carries a token). They need the whole stack running, Chabi with `CHABI_MFA_KEY` set,
-and are not part of `verify.py`:
+carries the password or the client secret, no answer carries a token). They need the whole
+stack running, Chabi with `CHABI_MFA_KEY` set, and are not part of `verify.py`:
 
 ```sh
 cd examples/fullstack/e2e && npm ci && npx playwright install chromium
 make -C src test-browser
 ```
+
+The OPAQUE tests follow `E2E_OPAQUE`. Set `E2E_OPAQUE=on` when the web app runs with OPAQUE
+switched on, or `E2E_OPAQUE=off` when it runs with `OPAQUE_SIGN_IN=false`: a page that disagrees
+fails the test. With it unset, the tests for the other state are skipped. CI sets it in both passes.
 
 ## How it works
 
