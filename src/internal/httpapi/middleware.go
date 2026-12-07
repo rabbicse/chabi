@@ -159,6 +159,7 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	// the password (OPAQUE), or link and unlink a provider account (every route
 	// below external-identities/ is throttled, link finish included).
 	if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || strings.HasPrefix(r.URL.Path, "/api/v1/oauth/") ||
+		strings.HasPrefix(r.URL.Path, "/api/v1/sso/") ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/mfa/") || r.URL.Path == "/api/v1/users/me/password" ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/opaque/") ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/external-identities/") ||

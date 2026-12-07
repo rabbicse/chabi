@@ -122,10 +122,12 @@ func (a *api) statusErrors(ctx context.Context, req any, info *grpc.UnaryServerI
 }
 
 // credentialServices are the services whose RPCs take credentials: the ones
-// that correspond to the REST routes under /api/v1/auth and /api/v1/oauth.
+// that correspond to the REST routes under /api/v1/auth, /api/v1/oauth
+// and /api/v1/sso.
 var credentialServices = []string{
 	"/" + chabipb.AuthService_ServiceDesc.ServiceName + "/",
 	"/" + chabipb.OAuthService_ServiceDesc.ServiceName + "/",
+	"/" + chabipb.SSOService_ServiceDesc.ServiceName + "/",
 }
 
 // credentialMethods are the RPCs of other services that take the current

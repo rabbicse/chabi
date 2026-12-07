@@ -82,3 +82,14 @@ func TestThrottle(t *testing.T) {
 		t.Fatal("throttling mutated the shared ErrRateLimited")
 	}
 }
+
+func TestSSOClientRefusesOrigin(t *testing.T) {
+	g := newGate(t, unitAdminKey, nil)
+	_, err := g.SSOClient(ctx, "any", "secret", "https://x.example")
+	if !errors.Is(err, domain.ErrOriginNotAllowed) {
+		t.Fatalf("got %v, want origin_not_allowed", err)
+	}
+	if _, err := g.SSOClient(ctx, "unknown", "secret", ""); !errors.Is(err, domain.ErrInvalidClient) {
+		t.Fatalf("got %v, want invalid_client", err)
+	}
+}

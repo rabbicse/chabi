@@ -26,6 +26,11 @@ service TenantService {
   // UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
   // only. The slug cannot be changed.
   rpc UpdateTenant(UpdateTenantRequest) returns (UpdateTenantResponse);
+
+  // SetTenantSSOApplication names the application that signs users in for
+  // single sign-on (not ready to use; not independently reviewed), or clears
+  // the setting when application_id is empty. Root only.
+  rpc SetTenantSSOApplication(SetTenantSSOApplicationRequest) returns (SetTenantSSOApplicationResponse);
 }
 
 message CreateTenantRequest {
@@ -87,3 +92,11 @@ message UpdateTenantRequest {
 message UpdateTenantResponse {
   Tenant tenant = 1;
 }
+
+message SetTenantSSOApplicationRequest {
+  string tenant_id = 1;
+  // ID of an application of the tenant. Empty clears the setting.
+  string application_id = 2;
+}
+
+message SetTenantSSOApplicationResponse {}

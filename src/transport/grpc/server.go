@@ -74,6 +74,7 @@ func newServer(d server.Deps) (*grpc.Server, *health.Server) {
 	)
 	chabipb.RegisterAuthServiceServer(srv, a)
 	chabipb.RegisterOAuthServiceServer(srv, a)
+	chabipb.RegisterSSOServiceServer(srv, ssoAPI{a})
 	chabipb.RegisterAccountServiceServer(srv, a)
 	chabipb.RegisterTenantServiceServer(srv, a)
 	chabipb.RegisterApplicationServiceServer(srv, a)

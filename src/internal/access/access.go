@@ -99,6 +99,12 @@ func (g *Gate) Client(ctx context.Context, clientID, secret, origin string, requ
 	return g.svc.AuthenticateClient(ctx, clientID, secret, origin, requireConfidential)
 }
 
+// SSOClient authenticates the sign-in application of single sign-on against
+// the database. A call with an origin is refused before any read.
+func (g *Gate) SSOClient(ctx context.Context, clientID, secret, origin string) (*domain.Application, error) {
+	return g.svc.AuthenticateSSOClient(ctx, clientID, secret, origin)
+}
+
 // Throttle applies the per-address limit that protects the operations taking
 // credentials (sign-in, registration, token and code requests). Transports
 // call it before any such operation; all of them share one budget per address.
