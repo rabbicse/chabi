@@ -27,6 +27,9 @@ export function OpaqueSignUp() {
     setError(null);
     if (password.length < 8 || password.toLowerCase() === email.trim().toLowerCase()) return setError("weak_password");
     setBusy(true);
+    // After a navigation starts the button stays disabled, so the page cannot
+    // submit a second sign-up while it changes.
+    let leaving = false;
     try {
       const { signUp, signIn } = await import("@chabi/opaque");
       const t = bffTransport();
@@ -38,19 +41,22 @@ export function OpaqueSignUp() {
       try {
         const result = await signIn(t, { email, password });
         const redirect = result.redirect;
-        if (typeof redirect === "string" && /^\/(?![/\\])/.test(redirect)) window.location.assign(redirect);
-        else setError("unexpected");
+        if (typeof redirect === "string" && /^\/(?![/\\])/.test(redirect)) {
+          leaving = true;
+          window.location.assign(redirect);
+        } else setError("unexpected");
       } catch (err) {
         // When Chabi requires email verification, signing up an address that
         // already has an account succeeds without creating anything, so the
         // sign-in fails. Every such case gets the same answer.
         const code = codeOf(err);
         if (code === "invalid_credentials" || code === "email_not_verified") {
+          leaving = true;
           window.location.assign("/signin/opaque?notice=check_email");
         } else setError(code);
       }
     } finally {
-      setBusy(false);
+      if (!leaving) setBusy(false);
     }
   }
 

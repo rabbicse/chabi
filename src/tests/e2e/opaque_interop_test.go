@@ -72,7 +72,11 @@ func runTS(ctx context.Context, t *testing.T, sdk string, req tsRequest) tsResul
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("runTS %s: %v: %s", req.Op, err, strings.ReplaceAll(stderr.String(), req.Password, "[password]"))
+		msg := stderr.String()
+		if req.Password != "" {
+			msg = strings.ReplaceAll(msg, req.Password, "[password]")
+		}
+		t.Fatalf("runTS %s: %v: %s", req.Op, err, msg)
 	}
 	var res tsResult
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &res); err != nil {

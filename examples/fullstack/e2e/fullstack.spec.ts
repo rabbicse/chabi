@@ -564,3 +564,94 @@ test("OPAQUE: the policy allows WebAssembly and no eval", async ({ browser }) =>
     await context.close();
   }
 });
+
+// The routes answer protocol messages only, and refuse anything else before
+// Chabi is called: a body that is not a JSON object, a key that is not listed,
+// a value that is not a string, or a value over its length.
+test("OPAQUE: the routes refuse unexpected bodies", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const post = async (data: string) => {
+      const res = await context.request.post("/auth/opaque/login/start", {
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        data,
+      });
+      return { status: res.status(), body: await res.json().catch(() => null) };
+    };
+    const cases: Record<string, string> = {
+      "a body that is not an object": JSON.stringify("text"),
+      "an array": JSON.stringify([{ email: "a@example.test" }]),
+      "an extra key": JSON.stringify({ email: "a@example.test", ke1: "AAAA", extra: "x" }),
+      "a field that is not a string": JSON.stringify({ email: 7, ke1: "AAAA" }),
+      "a field over its length": JSON.stringify({ email: "a@example.test", ke1: "A".repeat(4097) }),
+    };
+    for (const [name, data] of Object.entries(cases)) {
+      const got = await post(data);
+      expect(got.status, `${name}: status`).toBe(400);
+      expect(got.body, `${name}: body`).toEqual({ error: "unexpected" });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// The sign-up form is the only password policy on this path. A refused
+// password sends no request. The browser's own minLength check is switched off
+// so that the form's script is what decides.
+test("OPAQUE: sign-up refuses a weak password without any request", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOrSkip(page);
+    const sent: string[] = [];
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname.startsWith("/auth/opaque/")) sent.push(r.url());
+    });
+    await page.goto("/signup/opaque");
+    await page.locator("form").evaluate((f) => ((f as HTMLFormElement).noValidate = true));
+    const email = newUser().email;
+    for (const [label, password] of [["under 8 characters", "abc1234"], ["the email address", email.toUpperCase()]]) {
+      await page.getByLabel("Email", { exact: true }).fill(email);
+      await fillPassword(page, password);
+      await whileFilled(`weak password (${label}): submitting`, () =>
+        page.getByRole("button", { name: "Create account", exact: true }).click());
+      await whileFilled(`weak password (${label}): the refusal`, () =>
+        expect(page.getByRole("alert").filter({ hasText: messages.weak_password })).toBeVisible());
+    }
+    expect(sent.length, "requests to /auth/opaque/").toBe(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// With OPAQUE_SIGN_IN off (CHABI_OPAQUE_KEY not set when configure.sh ran), the
+// routes answer 404, no page links to OPAQUE and the policy has no WebAssembly
+// source. These run only when the sign-in page has no OPAQUE link, so a
+// switched-on run skips them (and runs the tests above). Unlike those, they
+// never need CI to force them, because the absence of the link is the trigger.
+async function opaqueOffOrSkip(page: Page) {
+  await page.goto("/signin");
+  test.skip((await opaqueSignInLink(page).count()) > 0, "OPAQUE sign-in is switched on");
+}
+
+test("OPAQUE switched off: the route answers 404, no link and no WebAssembly source", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await opaqueOffOrSkip(page);
+    const res = await context.request.post("/auth/opaque/login/start", {
+      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+      data: JSON.stringify({ email: "a@example.test", ke1: "AAAA" }),
+    });
+    expect(res.status(), "login/start status").toBe(404);
+    expect(await res.json(), "login/start body").toEqual({ error: "opaque_unavailable" });
+
+    for (const path of ["/signin", "/signup"]) {
+      const page_ = await page.goto(path);
+      const policy = page_?.headers()["content-security-policy"] ?? "";
+      expect(policy.includes("'wasm-unsafe-eval'"), `${path}: policy has no WebAssembly source`).toBe(false);
+      expect(await page.getByRole("link", { name: /without sending your password/ }).count(), `${path}: OPAQUE link`).toBe(0);
+    }
+  } finally {
+    await context.close();
+  }
+});

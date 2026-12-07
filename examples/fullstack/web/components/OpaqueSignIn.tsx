@@ -25,16 +25,21 @@ export function OpaqueSignIn({ next }: { next: string }) {
     const password = String(form.get("password") ?? "");
     setBusy(true);
     setError(null);
+    // After a navigation starts the button stays disabled, so the page cannot
+    // submit a second sign-in while it changes.
+    let leaving = false;
     try {
       const { signIn } = await import("@chabi/opaque");
       const result = await signIn(bffTransport({ next }), { email, password });
       const redirect = result.redirect;
-      if (typeof redirect === "string" && /^\/(?![/\\])/.test(redirect)) window.location.assign(redirect);
-      else setError("unexpected");
+      if (typeof redirect === "string" && /^\/(?![/\\])/.test(redirect)) {
+        leaving = true;
+        window.location.assign(redirect);
+      } else setError("unexpected");
     } catch (err) {
       setError(err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : "unexpected");
     } finally {
-      setBusy(false);
+      if (!leaving) setBusy(false);
     }
   }
 

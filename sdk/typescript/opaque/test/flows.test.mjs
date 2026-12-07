@@ -128,3 +128,16 @@ test("mfa_required passes through", async () => {
   };
   await assert.rejects(signIn(t, { email: EMAIL, password: PW }), (e) => e.code === "mfa_required" && e.details.mfa_token === "m");
 });
+
+test("name goes in register/start and deviceToken in login/finish", async () => {
+  const { transport, requests } = await fakeChabi();
+  await signUp(transport, { email: EMAIL, password: PW, name: "Ada" });
+  await signIn(transport, { email: EMAIL, password: PW, deviceToken: "dev-token-1" });
+  const find = (op) => requests.find((r) => r.op === op).body;
+  assert.equal(find("register/start").name, "Ada");
+  assert.equal(find("login/finish").device_token, "dev-token-1");
+  // and neither key appears when the caller gives none
+  requests.length = 0;
+  await signIn(transport, { email: EMAIL, password: PW });
+  assert.ok(!("device_token" in find("login/finish")));
+});
