@@ -107,6 +107,39 @@ func (s *Service) AuthenticateClient(ctx context.Context, clientID, secret, orig
 	return app, nil
 }
 
+// AuthenticateSSOClient checks the sign-in application of single sign-on. It
+// refuses any browser call (origin is the Origin header, empty for other
+// callers) before reading anything, and reads the database, never the shared
+// cache, so that a rotated secret or a disabled application stops working at
+// once. A public application is always refused.
+func (s *Service) AuthenticateSSOClient(ctx context.Context, clientID, secret, origin string) (*domain.Application, error) {
+	if origin != "" {
+		return nil, domain.ErrOriginNotAllowed
+	}
+	if clientID == "" || secret == "" {
+		return nil, domain.ErrInvalidClient
+	}
+	app, err := s.store.GetApplicationByClientID(ctx, clientID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, domain.ErrInvalidClient
+	}
+	if err != nil {
+		return nil, err
+	}
+	if app.Status != domain.StatusActive || app.Type != domain.AppConfidential {
+		return nil, domain.ErrInvalidClient
+	}
+	if ok, err := tenantActive(ctx, s.store, app.TenantID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, domain.ErrInvalidClient
+	}
+	if !security.ConstantTimeEqual(security.HashToken(secret), app.ClientSecretHash) {
+		return nil, domain.ErrInvalidClient
+	}
+	return app, nil
+}
+
 // tenantActive takes the source to read: s.lookup when an application signs
 // in, or s.store when a change must apply at once, such as to users' tokens.
 func tenantActive(ctx context.Context, from store.Lookup, tenantID string) (bool, error) {
