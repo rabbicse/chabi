@@ -215,9 +215,9 @@ breaking changes; they are marked **Breaking**.
     also deletes expired shared sign-ins that no session links to.
 - **The rules for single sign-on, which still cannot be used.** The service now has the
   rules for starting, using, renewing and ending a shared sign-in, and for the tenant's
-  sign-in app and the applications allowed to use it. No REST, GraphQL or gRPC call
-  serves them yet, so API responses do not change. Single sign-on is not ready and makes
-  no OpenID certification claim.
+  sign-in app and the applications allowed to use it. The stage-3 API (next entry) now
+  serves them. Single sign-on is still not ready to use and makes no OpenID
+  certification claim.
   - **For operators:** two new settings, `CHABI_SSO_TTL` (default `8h`, 1 minute to 720
     hours) and `CHABI_SSO_IDLE_TTL` (default `1h`, at least 1 minute and not longer than
     `CHABI_SSO_TTL`). A bad value stops Chabi at startup; setting only `CHABI_SSO_TTL`
@@ -225,19 +225,21 @@ breaking changes; they are marked **Breaking**.
   - **For users:** a password reset or change, turning MFA on or off, and disabling a user
     now also end that user's shared sign-ins. There are none until single sign-on can be
     used, so nothing changes yet.
-- **Single sign-on over REST, not ready to use.** `POST /api/v1/sso/authorize` and
-  `POST /api/v1/sso/logout` (the tenant's sign-in app, with its secret, from a server; a
-  request with an `Origin` header is refused), and the settings routes
-  `PUT /api/v1/tenants/{tenant_id}/sso-application` (root only),
+- **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** examples,
+  full checks and an independent review are still to come. `POST /api/v1/sso/authorize`
+  and `POST /api/v1/sso/logout` take the tenant's sign-in app and its secret from a
+  server; a request with an `Origin` header is refused with `origin_not_allowed`. The
+  settings routes are `PUT /api/v1/tenants/{tenant_id}/sso-application` (root only),
   `PUT .../applications/{id}/sso` and `DELETE .../users/{id}/sso-sessions`. Both sign-in
   routes share the rate limit of `/api/v1/auth/`. Session objects gain
   `from_shared_sign_in`, always present. GraphQL serves the same operations (mutations
   `ssoAuthorize`, `ssoLogout`, `setTenantSSOApplication`, `setApplicationSSO` and
   `endUserSSO`; fields `ssoApplicationId`, `ssoEnabled` and `fromSharedSignIn`). gRPC
-  serves them too (`SSOService.Authorize` and `Logout`, which count against the credential
-  rate limit, and `TenantService.SetTenantSSOApplication`,
+  serves them too (`SSOService.Authorize` and `Logout`, which count against the
+  credential rate limit, and `TenantService.SetTenantSSOApplication`,
   `ApplicationService.SetApplicationSSO` and `UserService.EndUserSSO`; fields
-  `sso_application_id`, `sso_enabled` and `from_shared_sign_in`). Not independently reviewed, and no OpenID certification claim.
+  `sso_application_id`, `sso_enabled` and `from_shared_sign_in`). Not independently
+  reviewed, and no OpenID certification claim.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

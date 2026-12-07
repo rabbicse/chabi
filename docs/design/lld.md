@@ -967,8 +967,8 @@ email addresses, and legacy usernames.
 events do not have foreign keys to the people or items they mention, so they remain
 after those are deleted.
 
-**Single sign-on is stored, and its rules are in the service, but it cannot be used yet**
-(stages 1 and 2 of its design; no REST, GraphQL or gRPC call serves it). A shared sign-in
+**Single sign-on is stored, its rules are in the service and its API exists, but it is not
+ready to use** (stages 1 to 3 of its design; REST, GraphQL and gRPC serve it). A shared sign-in
 (`sso_sessions`) lets a user who has signed in once open sessions in other applications of
 the tenant. Only the SHA-256 hash of its token is stored, and it is never cached.
 
@@ -1011,7 +1011,8 @@ The rules (stage 2, `internal/service/sso*.go`):
   sign-on turned off, disabled, a redirect URI removed or not `https`), ends nothing else.
 - **The service can tell** whether a session came from a shared sign-in
   (`Session.FromSharedSignIn`), never which one: `sso_session_id` and `auth_time` stay
-  out of the JSON. No API shows it yet; stage 3 serves it.
+  out of the JSON. The APIs show it as `from_shared_sign_in` (GraphQL `fromSharedSignIn`),
+  always present, in the administrator's and the user's own session lists.
 - **Known limits:**
   - Sessions opened through single sign-on ignore device tokens: they open on no device,
     and a remembered device never skips MFA on that path. The call comes from the sign-in
@@ -1031,15 +1032,35 @@ The rules (stage 2, `internal/service/sso*.go`):
     administrator's `EndUserSSO` can still start a new shared sign-in after it: the call
     ends what exists, and changes nothing that sign-in relies on.
 
-**Must be done in stage 3 (the APIs) before single sign-on can be served:**
+**The API (stage 3).** The tenant's sign-in app calls these from its server, with its client
+secret in HTTP Basic or in the body (`sign_in_client_id` and `sign_in_client_secret`), never
+in the URL:
 
-- Authenticate the sign-in app's client secret against the database, not the cache
-  (`store.Lookup`). The service also re-reads the app and compares the secret hash, but
-  the transport must not rely on a cached copy.
-- Refuse every request to the single sign-on calls that has an `Origin` header, in all
-  three transports (the service refuses a non-empty `origin` with
-  `origin_not_allowed`; the transports must pass it through).
-- Serve `EndUserSSO` and the session field, and rate-limit the calls.
+- `POST /api/v1/sso/authorize` takes the fields of `/oauth/authorize` (except the OPAQUE,
+  external, WebAuthn and device fields) plus `sso_token`; the body's `client_id` is the
+  target application. It answers with `code`, `state`, `redirect_uri`, `redirect_to`,
+  `expires_in`, `iss`, `auth_time`, `sso_expires_at` and, only after a sign-in,
+  `sso_token`. When MFA is needed it gives `mfa_required` with an `mfa_token`, as
+  `/oauth/authorize` does. Errors keep the service's codes (`login_required`,
+  `account_selection_required`, `consent_required`, `sso_not_allowed`,
+  `origin_not_allowed`, `invalid_client`, `invalid_request`), the same in all three
+  transports.
+- `POST /api/v1/sso/logout` ends one shared sign-in (204).
+- `PUT /api/v1/tenants/{tenant_id}/sso-application` (root key only) sets or clears the
+  sign-in app. `PUT .../applications/{id}/sso` turns single sign-on on or off for an
+  application, and `DELETE .../users/{id}/sso-sessions` ends a user's shared sign-ins
+  (tenant administrator; 204 each).
+- GraphQL has the mutations `ssoAuthorize`, `ssoLogout`, `setTenantSSOApplication`,
+  `setApplicationSSO` and `endUserSSO`. gRPC has `SSOService.Authorize` and `Logout` and
+  the admin RPCs `SetTenantSSOApplication`, `SetApplicationSSO` and `EndUserSSO`.
+- **Checks made once for all three transports:** the sign-in app's ID and secret are
+  checked against the database, never the cache. A request with an `Origin` header is
+  refused with `origin_not_allowed` before any credential is checked. The two sign-in
+  calls spend the same per-address budget as `/api/v1/auth/` and `/api/v1/oauth/`.
+  Secrets and `sso_token` are never logged, audited or echoed back.
+
+**Still open (stages 4 and 5):** examples, two-server tests with Redis, real-device checks
+and an independent review. Until then single sign-on stays marked not ready.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).

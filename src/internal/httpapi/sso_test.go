@@ -176,7 +176,11 @@ func TestSSOAdminRoutes(t *testing.T) {
 
 	r := h.expect(w.authorize(M{"email": "ada@example.com", "password": password}), 200, "")
 	tok := decodeObj(t, r)["sso_token"].(string)
-	h.expect(w.authorize(M{"sso_token": tok}), 200, "")
+	again := h.expect(w.authorize(M{"sso_token": tok}), 200, "")
+	status, tokens := h.token(exchange(w.target, decodeObj(t, again)["code"].(string)), "")
+	if status != 200 {
+		t.Fatalf("code exchange: %d %v", status, tokens)
+	}
 	// Ending the user's shared sign-ins ends this one.
 	adaID := ""
 	users := h.expect(h.do("GET", w.base+"/users", adminKey, nil), 200, "")
@@ -192,6 +196,11 @@ func TestSSOAdminRoutes(t *testing.T) {
 	}
 	h.expect(h.do("DELETE", w.base+"/users/"+adaID+"/sso-sessions", adminTok, nil), 204, "")
 	h.expect(w.authorize(M{"sso_token": tok}), 400, "login_required")
+	// The session the shared sign-in opened is revoked too.
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {w.target}, "refresh_token": {tokens["refresh_token"].(string)}}
+	if status, _ := h.token(refresh, ""); status == 200 {
+		t.Fatal("refresh still works after the user's shared sign-ins were ended")
+	}
 }
 
 func TestSSOThrottled(t *testing.T) {

@@ -163,6 +163,7 @@ message RotateApplicationSecretResponse {
 message SetApplicationSSORequest {
   string tenant_id = 1;
   string id = 2;
+  // False, or leaving it unset, turns single sign-on off for the application.
   bool enabled = 3;
 }
 

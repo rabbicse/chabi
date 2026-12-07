@@ -214,7 +214,8 @@ func TestSSOAdminGRPC(t *testing.T) {
 
 	basic := h.basic(w.signIn)
 	tok := must(h.sso.Authorize(basic, w.request(withLogin)))(t).GetSsoToken()
-	must(h.sso.Authorize(basic, w.request(func(r *chabipb.SSOAuthorizeRequest) { r.SsoToken = tok })))(t)
+	second := must(h.sso.Authorize(basic, w.request(func(r *chabipb.SSOAuthorizeRequest) { r.SsoToken = tok })))(t)
+	tk := must(h.oauth.Token(h.ctx(), exchange(w.target, second.GetCode())))(t)
 	adaID := ""
 	for _, u := range must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: w.tenantID}))(t).GetUsers() {
 		if u.GetEmail() == "ada@example.com" {
@@ -227,9 +228,10 @@ func TestSSOAdminGRPC(t *testing.T) {
 	must(h.users.EndUserSSO(admin, &chabipb.EndUserSSORequest{TenantId: w.tenantID, Id: adaID}))(t)
 	_, err = h.sso.Authorize(basic, w.request(func(r *chabipb.SSOAuthorizeRequest) { r.SsoToken = tok }))
 	expect(t, err, codes.InvalidArgument, "login_required")
-	if shared, _ := w.sessionFlags(); shared != 2 {
-		t.Fatalf("the shared sessions are still listed: %d", shared)
-	}
+	// The session the shared sign-in opened is revoked too.
+	_, err = h.oauth.Token(h.ctx(), &chabipb.TokenRequest{GrantType: "refresh_token", ClientId: w.target,
+		RefreshToken: tk.GetTokens().GetRefreshToken()})
+	expect(t, err, codes.InvalidArgument, "invalid_grant")
 }
 
 // An administrator of one tenant cannot use the new RPCs on another.

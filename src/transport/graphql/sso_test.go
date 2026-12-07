@@ -188,7 +188,8 @@ func TestSSOAdminGraphQL(t *testing.T) {
 
 	r := h.ok(w.authorize(w.signIn, M{"email": "ada@example.com", "password": password}))
 	tok := r.str("ssoAuthorize.ssoToken")
-	h.ok(w.authorize(w.signIn, M{"ssoToken": tok}))
+	second := h.ok(w.authorize(w.signIn, M{"ssoToken": tok}))
+	tk := h.ok(h.gql("", tokenMutation, M{"in": exchange(w.target, second.str("ssoAuthorize.code"))}))
 	u := h.ok(h.gql(adminKey, `query($t: ID!) { users(tenantId: $t) { items { id email } } }`, M{"t": w.tenantID}))
 	adaID := ""
 	for i := range u.at("users.items").([]any) {
@@ -202,6 +203,11 @@ func TestSSOAdminGraphQL(t *testing.T) {
 	}
 	h.ok(h.gql(adminTok, `mutation($t: ID!, $u: ID!) { endUserSSO(tenantId: $t, userId: $u) }`, M{"t": w.tenantID, "u": adaID}))
 	h.fails(w.authorize(w.signIn, M{"ssoToken": tok}), "login_required")
+	// The session the shared sign-in opened is revoked too.
+	refresh := M{"in": M{"grantType": "REFRESH_TOKEN", "clientId": w.target, "refreshToken": tk.str("token.refreshToken")}}
+	if r := h.gql("", tokenMutation, refresh); len(r.Errors) == 0 {
+		t.Fatalf("refresh still works after the user's shared sign-ins were ended: %s", r.Raw)
+	}
 }
 
 // An administrator of one tenant cannot use the new mutations on another.
