@@ -205,3 +205,16 @@ func TestSSOThrottled(t *testing.T) {
 		t.Fatal("no Retry-After")
 	}
 }
+
+// An administrator of one tenant cannot use the new routes on another tenant.
+func TestSSOCrossTenantREST(t *testing.T) {
+	w := ssoSetup(t, nil)
+	h := w.h
+	adminID, adminTok, _ := h.user(w.signIn, "boss@example.com")
+	h.makeAdmin(w.tenantID, adminID)
+	other, otherClient := h.tenant("beta")
+	app := h.expect(h.do("POST", "/api/v1/tenants/"+other+"/applications", adminKey, M{"name": "x"}), 201, "")
+	uid, _, _ := h.user(otherClient, "bob@example.com")
+	h.expect(h.do("PUT", "/api/v1/tenants/"+other+"/applications/"+app.get(t, "id")+"/sso", adminTok, M{"enabled": true}), 403, "forbidden")
+	h.expect(h.do("DELETE", "/api/v1/tenants/"+other+"/users/"+uid+"/sso-sessions", adminTok, nil), 403, "forbidden")
+}

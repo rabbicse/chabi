@@ -20,13 +20,14 @@ type tenant struct {
 	ID                   graphql.ID
 	Slug, Name, Status   string
 	MfaRememberDays      int32
+	SsoApplicationID     *graphql.ID
 	CreatedAt, UpdatedAt graphql.Time
 	Etag                 string
 }
 
 func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
-		MfaRememberDays: i32(int64(t.MFARememberDays)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
+		MfaRememberDays: i32(int64(t.MFARememberDays)), SsoApplicationID: optional(graphql.ID(t.SSOApplicationID)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
 }
 
 type application struct {
@@ -38,6 +39,7 @@ type application struct {
 	RefreshTokenTTLSeconds int32
 	Status                 string
 	TrackDevices           bool
+	SsoEnabled             bool
 	CreatedAt, UpdatedAt   graphql.Time
 	WebauthnRPID           string
 	WebauthnOrigins        []string
@@ -48,7 +50,7 @@ func newApplication(a *domain.Application) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
-		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
+		Status: a.Status, TrackDevices: a.TrackDevices, SsoEnabled: a.SSOEnabled, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
 		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), Etag: service.ETag(a)}
 }
 
@@ -115,12 +117,13 @@ type session struct {
 	IP, UserAgent                       string
 	CreatedAt, LastUsedAt, ExpiresAt    graphql.Time
 	RevokedAt                           *graphql.Time
+	FromSharedSignIn                    bool
 }
 
 func newSession(s *domain.Session) *session {
 	return &session{ID: graphql.ID(s.ID), TenantID: graphql.ID(s.TenantID), UserID: graphql.ID(s.UserID),
 		ApplicationID: graphql.ID(s.ApplicationID), DeviceID: optional(graphql.ID(s.DeviceID)), IP: s.IP, UserAgent: s.UserAgent,
-		CreatedAt: ts(s.CreatedAt), LastUsedAt: ts(s.LastUsedAt), ExpiresAt: ts(s.ExpiresAt), RevokedAt: optionalTime(s.RevokedAt)}
+		CreatedAt: ts(s.CreatedAt), LastUsedAt: ts(s.LastUsedAt), ExpiresAt: ts(s.ExpiresAt), RevokedAt: optionalTime(s.RevokedAt), FromSharedSignIn: s.FromSharedSignIn()}
 }
 
 type auditEvent struct {
@@ -263,6 +266,18 @@ type authorization struct {
 	ExpiresIn   int32
 	Iss         string
 	Device      *deviceGrant
+}
+
+type ssoAuthorization struct {
+	Code         string
+	State        *string
+	RedirectURI  string
+	RedirectTo   string
+	ExpiresIn    int32
+	Iss          string
+	SsoToken     *string
+	AuthTime     graphql.Time
+	SsoExpiresAt graphql.Time
 }
 
 // connection is one page of a list.
