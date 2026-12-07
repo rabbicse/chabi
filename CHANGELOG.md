@@ -352,6 +352,9 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **Building Chabi now needs Go 1.27 or newer.** Before, the core module needed Go 1.24 and
+  the other modules Go 1.26.
+
 - **Writes without a precondition can now answer `409 conflict`.** Every write that reads
   a tenant, application, user, role or identity provider and then changes it is applied
   only to the version it read: the updates of tenants, applications, users, roles and the

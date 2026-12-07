@@ -1,6 +1,6 @@
 module github.com/rabbicse/chabi/src/store/mongodb
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/rabbicse/chabi/src v0.0.0

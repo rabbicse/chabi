@@ -52,7 +52,7 @@ is loaded from another site.
 
 ## Run it
 
-You need Go 1.24+, Node.js 20.9+, Python 3 (for the checks), `curl` and `openssl`.
+You need Go 1.27+, Node.js 20.9+, Python 3 (for the checks), `curl` and `openssl`.
 From the repository root:
 
 ```sh

@@ -1,6 +1,6 @@
 module example.com/chabi-pkce
 
-go 1.24
+go 1.27.0
 
 require github.com/rabbicse/chabi/src v0.0.0
 

@@ -19,7 +19,7 @@ same terminal, so that `CHABI_ADMIN_KEY` is set. Then:
 | Language | You need | Run |
 |---|---|---|
 | Node.js | Node.js 22 or newer | `node quickstart.mjs` |
-| Go | Go 1.24 or newer | `go run main.go` |
+| Go | Go 1.27 or newer | `go run main.go` |
 | Java | Java 17 JDK or newer | `java QuickStart.java` |
 | C# | .NET 10 SDK | `dotnet run quickstart.cs` |
 | Python | Python 3.11 or newer | `python3 quickstart.py` |

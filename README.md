@@ -339,7 +339,7 @@ curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quic
 node quickstart.mjs
 ```
 
-**Go** (1.24 or newer)
+**Go** (1.27 or newer)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
@@ -669,7 +669,7 @@ make proto        # regenerate the gRPC code after changing a .proto file
 make help         # everything else
 ```
 
-The core builds with Go 1.24 or newer, and the other modules need Go 1.26 or newer. They
+Every module needs Go 1.27 or newer. They
 are separate so that the core has no third-party dependencies:
 
 | Module | Path | Third-party dependencies |

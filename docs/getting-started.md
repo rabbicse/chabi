@@ -74,7 +74,7 @@ curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quic
 node quickstart.mjs
 ```
 
-**Go** (1.24 or newer): [`main.go`](../examples/quickstart/main.go)
+**Go** (1.27 or newer): [`main.go`](../examples/quickstart/main.go)
 
 ```sh
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
@@ -168,7 +168,7 @@ If in doubt, build a BFF. The rest of this guide does.
 The example is a notes app: a Next.js front end that is also the BFF, a Go API that
 enforces permissions, and Chabi.
 
-**You need:** Go 1.24 or newer, Node.js 20.9 or newer, `curl`, `openssl`, and Python 3
+**You need:** Go 1.27 or newer, Node.js 20.9 or newer, `curl`, `openssl`, and Python 3
 if you want to run the checks.
 
 ```sh
