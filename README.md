@@ -112,18 +112,51 @@ an implementation of RFC 9807 that runs the RFC's test vectors, in its own modul
 
 ### How sign-in works today
 
-| | Main sign-in | [Challenge-based sign-in](docs/legacy-tutorial-api.md) | [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) |
+**In short: use the main sign-in.** Your app sends the password to Chabi over HTTPS. Chabi
+checks it and keeps only a salted hash, a one-way scrambled copy, never the password itself.
+Users can add a second step (MFA).
+
+**Built and ready to use**
+- Sign in with email and password (the main sign-in).
+- A second step after the password (MFA): a code from an authenticator app (TOTP) or a
+  recovery code.
+- Remembering a known device, so MFA is asked less often.
+
+**Built, but new or experimental (not independently reviewed)**
+- [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as the second
+  step. Not FIDO certified.
+- [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github).
+  Off unless `CHABI_SOCIAL_KEY` is set.
+- [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental), where the password
+  never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set, and REST only.
+
+**Only for moving older apps to Chabi**
+- [Challenge-based sign-in](docs/legacy-tutorial-api.md). Off by default. A stolen verifier
+  works like a password, and it refuses users who have MFA. Do not use it for new apps.
+
+**Not built yet**
+- OPAQUE clients for browser and mobile apps, and OPAQUE over GraphQL and gRPC. Until these
+  exist, apps would have to bring their own OPAQUE client.
+- Single sign-on across a tenant's applications. Work has started, but it cannot be used yet.
+- Passwordless passkeys (signing in with a passkey alone, without a password).
+- Signing in through other OpenID Connect identity providers.
+
+These are on the [roadmap](docs/roadmap.md), with no date promised.
+
+<details>
+<summary>Compare the three password sign-ins</summary>
+
+| | Main sign-in | Challenge-based sign-in | OPAQUE sign-in |
 |---|---|---|---|
-| **Status** | **Use this one** | Off by default, only for moving older apps to Chabi | **Experimental, off by default, not independently reviewed; REST only** |
-| **Password sent?** | Yes, over HTTPS | No, but a verifier is sent at sign-up | **No, it never leaves the device** |
-| **Chabi stores** | A salted hash | A verifier | A protected record, not the password |
-| **Stolen data signs in?** | No, but weak passwords can be guessed | **Yes, a stolen verifier works like a password** | No; guessing weak passwords also needs Chabi's secrets |
-| **MFA** | **Yes** | No, it refuses users with MFA | **Yes** |
+| **Use it?** | **Yes** | Only to move older apps | Only to try it out |
+| **Is the password sent to Chabi?** | Yes, over HTTPS | No, but a verifier is sent at sign-up | **No** |
+| **What Chabi stores** | A salted hash | A verifier | A protected record |
+| **If Chabi's database is stolen** | The thief cannot sign in, but can try to guess weak passwords | **The thief can sign in with the verifier** | The thief cannot sign in, and guessing also needs Chabi's secret keys |
+| **Works with MFA?** | Yes | No | Yes |
 
 [![How sign-in works today. The main sign-in sends the password over HTTPS, and Chabi checks it against a salted hash, then checks an MFA code if the user turned MFA on. The challenge-based sign-in keeps the password on the device, but Chabi stores a verifier and refuses users with MFA.](docs/design/diagrams/password-today.drawio.svg)](docs/design/diagrams/password-today.drawio.svg)
 
-The rest of the goal (clients for apps, GraphQL and gRPC) is on the
-[roadmap](docs/roadmap.md#after-that), with no date promised.
+</details>
 
 ## Why Chabi
 
