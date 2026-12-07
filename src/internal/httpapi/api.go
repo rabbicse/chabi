@@ -134,6 +134,9 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
 	a.handle("POST /api/v1/oauth/token", a.oauthToken)
+	// Single sign-on: not ready to use, not independently reviewed.
+	a.handle("POST /api/v1/sso/authorize", a.ssoAuthorize)
+	a.handle("POST /api/v1/sso/logout", a.ssoLogout)
 	a.handle("GET /api/v1/oauth/userinfo", a.userinfo)
 	a.handle("GET /.well-known/oauth-authorization-server", a.oauthMetadata)
 	a.handle("GET /.well-known/openid-configuration", a.oidcDiscovery)
@@ -173,6 +176,7 @@ func (a *API) routes() {
 	a.handle("GET /api/v1/tenants", a.listTenants)
 	a.handle("GET /api/v1/tenants/{tenant_id}", a.getTenant)
 	a.handle("PATCH /api/v1/tenants/{tenant_id}", a.updateTenant)
+	a.handle("PUT /api/v1/tenants/{tenant_id}/sso-application", a.setTenantSSOApplication)
 
 	const t = "/api/v1/tenants/{tenant_id}"
 	a.handle("POST "+t+"/applications", a.createApplication)
@@ -181,6 +185,7 @@ func (a *API) routes() {
 	a.handle("PATCH "+t+"/applications/{id}", a.updateApplication)
 	a.handle("DELETE "+t+"/applications/{id}", a.deleteApplication)
 	a.handle("POST "+t+"/applications/{id}/rotate-secret", a.rotateSecret)
+	a.handle("PUT "+t+"/applications/{id}/sso", a.setApplicationSSO)
 
 	a.handle("POST "+t+"/users", a.createUser)
 	a.handle("GET "+t+"/users", a.listUsers)
@@ -189,6 +194,7 @@ func (a *API) routes() {
 	a.handle("DELETE "+t+"/users/{id}", a.deleteUser)
 	a.handle("POST "+t+"/users/{id}/unlock", a.unlockUser)
 	a.handle("DELETE "+t+"/users/{id}/mfa", a.resetUserMFA)
+	a.handle("DELETE "+t+"/users/{id}/sso-sessions", a.endUserSSO)
 	a.handle("GET "+t+"/users/{id}/devices", a.listUserDevices)
 	a.handle("DELETE "+t+"/users/{id}/devices/{device_id}", a.removeUserDevice)
 	a.handle("GET "+t+"/users/{id}/roles", a.listUserRoles)

@@ -225,6 +225,14 @@ breaking changes; they are marked **Breaking**.
   - **For users:** a password reset or change, turning MFA on or off, and disabling a user
     now also end that user's shared sign-ins. There are none until single sign-on can be
     used, so nothing changes yet.
+- **Single sign-on over REST, not ready to use.** `POST /api/v1/sso/authorize` and
+  `POST /api/v1/sso/logout` (the tenant's sign-in app, with its secret, from a server; a
+  request with an `Origin` header is refused), and the settings routes
+  `PUT /api/v1/tenants/{tenant_id}/sso-application` (root only),
+  `PUT .../applications/{id}/sso` and `DELETE .../users/{id}/sso-sessions`. Both sign-in
+  routes share the rate limit of `/api/v1/auth/`. Session objects gain
+  `from_shared_sign_in`, always present. GraphQL and gRPC do not serve it yet. Not
+  independently reviewed, and no OpenID certification claim.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

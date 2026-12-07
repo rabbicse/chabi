@@ -1126,6 +1126,107 @@ paths:
         "409": { $ref: "#/components/responses/WebAuthnConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/sso/authorize:
+    post:
+      tags: [OAuth 2.0]
+      operationId: ssoAuthorize
+      summary: Request an authorization code through the sign-in app
+      description: |
+        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+
+        Called by the tenant's sign-in app, from its server, for another application
+        of the same tenant that has `sso_enabled` on. Send the sign-in app's credentials
+        as HTTP Basic, or as `sign_in_client_id` and `sign_in_client_secret` in the body;
+        `client_id` is the target application, as at `POST /api/v1/oauth/authorize`. Only
+        the tenant's current sign-in app (`sso_application_id`) is accepted, and its
+        secret is checked against the database.
+
+        A request with an `Origin` header answers `403 origin_not_allowed` before any
+        credential is checked: this is a server-to-server call.
+
+        Send `email` and `password` (or `mfa_token` and `mfa_code` after
+        `401 mfa_required`) to sign in. The answer then carries `sso_token`, shown only
+        this once. Send `sso_token` alone to get a code for another application from the
+        same shared sign-in; the answer has no `sso_token`. The answer is `login_required`
+        when the token is unknown, ended or expired, and for `prompt=none` without one.
+        Device fields, OPAQUE, WebAuthn and social sign-in are not accepted.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id, redirect_uri, code_challenge, code_challenge_method]
+              properties:
+                sign_in_client_id: { type: string }
+                sign_in_client_secret: { type: string, format: password }
+                sso_token: { type: string, description: "The `sso_token` an earlier sign-in returned (`chso_...`)." }
+                client_id: { type: string, description: The target application's client ID. }
+                redirect_uri: { type: string }
+                response_type: { type: string, enum: [code] }
+                state: { type: string, maxLength: 512 }
+                scope: { type: string, maxLength: 512 }
+                nonce: { type: string, maxLength: 512 }
+                prompt: { type: string, maxLength: 512 }
+                max_age: { type: integer, format: int64, minimum: 0 }
+                code_challenge: { type: string }
+                code_challenge_method: { type: string, enum: [S256] }
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                mfa_token: { type: string }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "200":
+          description: Authorization code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SSOAuthorization" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400":
+          description: |
+            `invalid_request`, `invalid_redirect_uri`, `login_required`,
+            `account_selection_required`, `consent_required`, `sso_not_allowed`, or a
+            malformed body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/sso/logout:
+    post:
+      tags: [OAuth 2.0]
+      operationId: ssoLogout
+      summary: End a shared sign-in
+      description: |
+        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+
+        Ends the shared sign-in that `sso_token` names and revokes every session opened
+        from it. Answers 204 for a token that is unknown or another sign-in app's. The
+        sign-in app's credentials are sent as at `POST /api/v1/sso/authorize`, and a
+        request with an `Origin` header answers `403 origin_not_allowed`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sso_token: { type: string }
+                sign_in_client_id: { type: string }
+                sign_in_client_secret: { type: string, format: password }
+      responses:
+        "204": { description: The shared sign-in is ended }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/token:
     post:
       tags: [OAuth 2.0]
@@ -2127,6 +2228,35 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/applications/{id}/sso:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    put:
+      tags: [Applications]
+      operationId: setApplicationSSO
+      summary: Allow or stop single sign-on for an application
+      description: |
+        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+
+        Allowing it needs every redirect URI to be https. Stopping it ends nothing:
+        sessions already open keep working.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "204": { description: Updated }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/applications/{id}/rotate-secret:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -2153,6 +2283,35 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
 
+  /api/v1/tenants/{tenant_id}/sso-application:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    put:
+      tags: [Tenants]
+      operationId: setTenantSSOApplication
+      summary: Set the tenant's sign-in app for single sign-on
+      description: |
+        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+
+        Root only. `application_id` must be an active confidential application of the
+        tenant; an empty string clears it. Any change, even to the same application,
+        ends every shared sign-in of the tenant and revokes the sessions opened from them.
+      security: [{ adminKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [application_id]
+              properties:
+                application_id: { type: string, description: "An application ID, or an empty string to clear." }
+      responses:
+        "204": { description: Set }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/users:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -2301,6 +2460,24 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/MFAConflict" }
+  /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    delete:
+      tags: [Users]
+      operationId: endUserSSO
+      summary: End a user's shared sign-ins
+      description: |
+        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+
+        Ends every shared sign-in of the user and revokes the sessions opened from them.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Ended }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/users/{id}/devices:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -3238,6 +3415,15 @@ components:
         expires_in: { type: integer, example: 60 }
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
         device: { $ref: "#/components/schemas/DeviceGrant" }
+    SSOAuthorization:
+      description: "Not ready to use: single sign-on is still being built and has not been independently reviewed."
+      allOf:
+        - $ref: "#/components/schemas/Authorization"
+        - type: object
+          properties:
+            sso_token: { type: string, description: "Shown only by a sign-in, once. Never returned when only an `sso_token` was sent.", example: chso_... }
+            auth_time: { type: string, format: date-time, description: When the user signed in. }
+            sso_expires_at: { type: string, format: date-time, description: When the shared sign-in ends at the latest. Using it does not move it. }
     DeviceToken:
       type: string
       maxLength: 512
@@ -3449,6 +3635,7 @@ components:
         name: { type: string }
         status: { type: string, enum: [active, suspended] }
         mfa_remember_days: { $ref: "#/components/schemas/MFARememberDays" }
+        sso_application_id: { type: string, description: "The sign-in app for single sign-on (not ready to use); absent when none is set." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationInput:
@@ -3506,6 +3693,7 @@ components:
         webauthn_rp_id: { type: string, description: The WebAuthn relying party ID; empty when security keys are off for the application. }
         webauthn_origins: { type: array, items: { type: string } }
         track_devices: { $ref: "#/components/schemas/TrackDevices" }
+        sso_enabled: { type: boolean, description: "Whether single sign-on may open sessions for this application (not ready to use); absent when off." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationWithSecret:
@@ -3569,6 +3757,7 @@ components:
         last_used_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time }
+        from_shared_sign_in: { type: boolean, description: "True if a shared sign-in (single sign-on, not ready to use) opened this session. Always present." }
     AuditEvent:
       type: object
       properties:
