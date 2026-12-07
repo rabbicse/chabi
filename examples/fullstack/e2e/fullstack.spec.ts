@@ -470,17 +470,20 @@ test("OPAQUE: sign up and sign in without sending the password", async ({ browse
     await opaqueOrSkip(page);
     const user = newUser();
     const requests: { url: string; data: string }[] = [];
-    const bodies: Promise<string>[] = [];
+    const answers: string[] = [];
     page.on("request", (r) => requests.push({ url: r.url(), data: r.postData() ?? "" }));
-    page.on("response", (r) => {
-      if (new URL(r.url()).pathname.startsWith("/auth/opaque/")) bodies.push(r.text().catch(() => ""));
+    // The last answer is followed at once by a navigation, which can discard a
+    // body read from a "response" event. Fetching it in a route handler is reliable.
+    await page.route("**/auth/opaque/**", async (route) => {
+      const res = await route.fetch();
+      answers.push(await res.text());
+      await route.fulfill({ response: res });
     });
 
     await opaqueSignUp(page, user);
     await signOut(page);
     await opaqueSignIn(page, user, { viaLink: true });
 
-    const answers = await Promise.all(bodies);
     const checks = {
       "no request URL or body contains the password": !requests.some((r) => r.url.includes(user.password) || r.data.includes(user.password)),
       "every request goes to this site": requests.every((r) => r.url.startsWith("http://localhost:3000")),
@@ -572,6 +575,16 @@ test("OPAQUE: the routes refuse unexpected bodies", async ({ browser }) => {
   const { context, page } = await freshPage(browser);
   try {
     await opaqueOrSkip(page);
+    // A real first message, so that Chabi would accept the request if the
+    // route passed it on. Only the SDK's first step runs; its transport stops it.
+    const { signIn } = await import("../../../sdk/typescript/opaque/dist/index.js");
+    let ke1 = "";
+    await signIn(async (_op, body) => {
+      ke1 = body.ke1;
+      throw new Error("stop");
+    }, { email: "a@example.test", password: randomBytes(12).toString("hex") }).catch(() => undefined);
+    expect(ke1.length > 0, "got a first message").toBe(true);
+
     const post = async (data: string) => {
       const res = await context.request.post("/auth/opaque/login/start", {
         headers: { "content-type": "application/json", origin: "http://localhost:3000" },
@@ -579,13 +592,20 @@ test("OPAQUE: the routes refuse unexpected bodies", async ({ browser }) => {
       });
       return { status: res.status(), body: await res.json().catch(() => null) };
     };
+    const good = { email: "a@example.test", ke1 };
     const cases: Record<string, string> = {
-      "a body that is not an object": JSON.stringify("text"),
-      "an array": JSON.stringify([{ email: "a@example.test" }]),
-      "an extra key": JSON.stringify({ email: "a@example.test", ke1: "AAAA", extra: "x" }),
-      "a field that is not a string": JSON.stringify({ email: 7, ke1: "AAAA" }),
-      "a field over its length": JSON.stringify({ email: "a@example.test", ke1: "A".repeat(4097) }),
+      "a body that is null": "null",
+      "a body that is a string": JSON.stringify("text"),
+      "an array": JSON.stringify([good]),
+      "an extra key": JSON.stringify({ ...good, extra: "x" }),
+      "a field that is not a string": JSON.stringify({ ...good, email: 7 }),
+      "an email over its length": JSON.stringify({ ...good, email: "a".repeat(250) + "@example.test" }),
+      "a ke1 over its length": JSON.stringify({ ...good, ke1: ke1 + "A".repeat(4096) }),
     };
+    // The same message without the defect is accepted: a bad answer above is
+    // the route's, not Chabi's.
+    const ok = await post(JSON.stringify(good));
+    expect(ok.status, "a valid first message: status").toBe(200);
     for (const [name, data] of Object.entries(cases)) {
       const got = await post(data);
       expect(got.status, `${name}: status`).toBe(400);

@@ -33,7 +33,7 @@ test("sign up then sign in", async () => {
 test("the password never leaves", async () => {
   const { transport, requests } = await fakeChabi();
   const pw = "n0-leak-pw-" + "xyzzy";
-  await signUp(transport, { email: EMAIL, password: pw });
+  const up = await signUp(transport, { email: EMAIL, password: pw });
   const out = await signIn(transport, { email: EMAIL, password: pw });
   await resetPassword(transport, { token: "chp_x", password: pw });
   await changePassword(transport, { accessToken: "t", password: pw });
@@ -43,6 +43,7 @@ test("the password never leaves", async () => {
     for (const k of FORBIDDEN) assert.ok(!(k in r.body), `${r.op} has ${k}`);
   }
   for (const k of FORBIDDEN) assert.ok(!(k in out));
+  for (const k of FORBIDDEN) assert.ok(!(k in up), `signUp result has ${k}`);
 });
 
 test("wrong password fails locally", async () => {
