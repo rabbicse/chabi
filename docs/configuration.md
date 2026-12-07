@@ -106,8 +106,8 @@ application through the API.
 ### Single sign-on (not ready)
 
 **Single sign-on is not ready to use yet, although the API exists.** These limits are read and
-checked at startup, so a bad value stops Chabi, but they have no effect until single
-sign-on is finished.
+checked at startup, so a bad value stops Chabi. They apply to the single sign-on API, which
+is not ready to use.
 
 | Variable | Default | Description |
 |---|---|---|

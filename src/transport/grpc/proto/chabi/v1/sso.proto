@@ -32,7 +32,8 @@ service SSOService {
   rpc Authorize(SSOAuthorizeRequest) returns (SSOAuthorizeResponse);
 
   // Logout ends the shared sign-in named by sso_token and the sessions it
-  // opened.
+  // opened. An empty or unknown sso_token does nothing (the call still
+  // succeeds once the sign-in app is authenticated).
   rpc Logout(SSOLogoutRequest) returns (SSOLogoutResponse);
 }
 

@@ -1,13 +1,20 @@
 package httpapi_test
 
 import (
+	"encoding/base32"
 	"encoding/json"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // ssoSetup is a tenant with a confidential sign-in app (the tenant's sign-in
@@ -18,16 +25,31 @@ type ssoWorld struct {
 	signInID, signIn string // sign-in app id and "client_id:secret"
 	target           string // target client_id
 	targetID         string
+	backend          string // the tenant's backend "client_id:secret"
 }
 
 func ssoSetup(t *testing.T, mod func(*httpapi.Config)) *ssoWorld {
 	t.Helper()
-	h := newHarness(t, mod)
-	tid, _, target := spaSetup(h)
+	return ssoSetupWith(t, nil, mod)
+}
+
+// ssoSetupWith is ssoSetup with more service options.
+func ssoSetupWith(t *testing.T, opt func(*service.Options), mod func(*httpapi.Config)) *ssoWorld {
+	t.Helper()
+	env := testutil.NewEnv(t, memory.New(), opt)
+	cfg := httpapi.Config{AdminKey: adminKey, MetricsEnabled: true, Version: "test", OpenAPI: []byte("openapi: 3.0.3\n"),
+		CORSAllowedOrigins: []string{"https://console.test"}}
+	if mod != nil {
+		mod(&cfg)
+	}
+	srv := httptest.NewServer(httpapi.New(env.Svc, cfg, testutil.Logger()))
+	t.Cleanup(srv.Close)
+	h := &harness{t: t, env: env, srv: srv}
+	tid, backend, target := spaSetup(h)
 	base := "/api/v1/tenants/" + tid
 	app := h.expect(h.do("POST", base+"/applications", adminKey, M{"name": "signin"}), 201, "")
 	w := &ssoWorld{h: h, tenantID: tid, base: base, signInID: app.get(t, "id"),
-		signIn: app.get(t, "client_id") + ":" + app.get(t, "client_secret"), target: target}
+		signIn: app.get(t, "client_id") + ":" + app.get(t, "client_secret"), target: target, backend: backend}
 	list := h.expect(h.do("GET", base+"/applications", adminKey, nil), 200, "")
 	var apps []struct {
 		ID       string `json:"id"`
@@ -126,8 +148,8 @@ func TestSSOFlowREST(t *testing.T) {
 
 	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": tok}), 204, "")
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {w.target}, "refresh_token": {tokens["refresh_token"].(string)}}
-	if status, _ := h.token(refresh, ""); status == 200 {
-		t.Fatal("refresh still works after the shared logout")
+	if status, body := h.token(refresh, ""); status == 200 || body["error"] != "invalid_grant" {
+		t.Fatalf("refresh after the shared logout: %d %v; want invalid_grant", status, body)
 	}
 	h.expect(w.authorize(M{"sso_token": tok}), 400, "login_required")
 
@@ -141,7 +163,37 @@ func TestSSOOriginRefusedREST(t *testing.T) {
 	w := ssoSetup(t, nil)
 	h := w.h
 	h.expect(w.authorize(M{"email": "ada@example.com", "password": password}, "Origin", "https://app.example.com"), 403, "origin_not_allowed")
+	// A wrong secret with an Origin is still origin_not_allowed, not invalid_client.
+	id, _, _ := strings.Cut(w.signIn, ":")
+	h.expect(h.do("POST", "/api/v1/sso/authorize", id+":wrong-secret", w.body(M{"email": "ada@example.com", "password": password}), "Origin", "https://app.example.com"), 403, "origin_not_allowed")
 	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_x"}, "Origin", "https://app.example.com"), 403, "origin_not_allowed")
+}
+
+// A user with TOTP gets the same mfa_required answer as from /oauth/authorize,
+// and finishes the sign-in with the mfa_token and a code.
+func TestSSOMFAREST(t *testing.T) {
+	w := ssoSetupWith(t, func(o *service.Options) { o.MFAKey = strings.Repeat("m", 32) }, nil)
+	h := w.h
+	login := h.expect(h.do("POST", "/api/v1/auth/login", w.backend, M{"email": "ada@example.com", "password": password}), 200, "")
+	access := login.get(t, "access_token")
+	setup := h.expect(h.do("POST", mfaPath+"/totp", access, M{"password": password}), 200, "")
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.get(t, "secret"))
+	if err != nil || len(secret) == 0 {
+		t.Fatalf("no usable TOTP secret: %s", setup.Raw)
+	}
+	code := func() string { return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now())) }
+	h.expect(h.do("POST", mfaPath+"/totp/confirm", access, M{"mfa_code": code()}), 200, "")
+	h.env.Clock.Advance(time.Minute)
+
+	r := h.expect(w.authorize(M{"email": "ada@example.com", "password": password}), 401, "mfa_required")
+	token := r.Body.Error.Details["mfa_token"]
+	if token == "" || len(r.Body.Data) != 0 {
+		t.Fatalf("want only an mfa_token: %s", r.Raw)
+	}
+	done := decodeObj(t, h.expect(w.authorize(M{"mfa_token": token, "mfa_code": code()}), 200, ""))
+	if tok, _ := done["sso_token"].(string); !strings.HasPrefix(tok, "chso_") {
+		t.Fatalf("no sso_token after the second factor: %v", done)
+	}
 }
 
 func TestSSOAuthorizeNeedsSignInAppCredentials(t *testing.T) {
@@ -198,8 +250,8 @@ func TestSSOAdminRoutes(t *testing.T) {
 	h.expect(w.authorize(M{"sso_token": tok}), 400, "login_required")
 	// The session the shared sign-in opened is revoked too.
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {w.target}, "refresh_token": {tokens["refresh_token"].(string)}}
-	if status, _ := h.token(refresh, ""); status == 200 {
-		t.Fatal("refresh still works after the user's shared sign-ins were ended")
+	if status, body := h.token(refresh, ""); status == 200 || body["error"] != "invalid_grant" {
+		t.Fatalf("refresh after the user's shared sign-ins were ended: %d %v; want invalid_grant", status, body)
 	}
 }
 

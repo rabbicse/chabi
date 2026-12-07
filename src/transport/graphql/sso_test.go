@@ -1,6 +1,7 @@
 package graphqlapi_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,7 @@ type ssoWorld struct {
 	tenantID         string
 	signInID, signIn string // sign-in app id and "client_id:secret"
 	target, targetID string
+	backend          string // the tenant's backend "client_id:secret"
 }
 
 func ssoSetup(t *testing.T, mod func(*setup)) *ssoWorld {
@@ -27,7 +29,7 @@ func ssoSetup(t *testing.T, mod func(*setup)) *ssoWorld {
 		}
 	}`, M{"t": tid, "uri": redirectURI}))
 	h.ok(h.gql(backend, `mutation { register(email: "ada@example.com", password: "`+password+`") { id } }`, nil))
-	w := &ssoWorld{h: h, tenantID: tid,
+	w := &ssoWorld{h: h, tenantID: tid, backend: backend,
 		signInID: app.str("createApplication.application.id"),
 		signIn:   app.str("createApplication.application.clientId") + ":" + app.str("createApplication.clientSecret"),
 		target:   spa.str("createApplication.application.clientId"), targetID: spa.str("createApplication.application.id")}
@@ -115,9 +117,7 @@ func TestSSOFlowGraphQL(t *testing.T) {
 		t.Fatalf("logout: %s", r.Raw)
 	}
 	refresh := M{"in": M{"grantType": "REFRESH_TOKEN", "clientId": w.target, "refreshToken": tk.str("token.refreshToken")}}
-	if r := h.gql("", tokenMutation, refresh); len(r.Errors) == 0 {
-		t.Fatalf("refresh still works after the shared logout: %s", r.Raw)
-	}
+	h.fails(h.gql("", tokenMutation, refresh), "invalid_grant")
 	h.fails(w.authorize(w.signIn, M{"ssoToken": tok}), "login_required")
 
 	ev := h.ok(h.gql(adminKey, `query($t: ID!) { auditEvents(tenantId: $t, limit: 100) { items { type metadata } } }`, M{"t": w.tenantID}))
@@ -136,6 +136,21 @@ func TestSSOOriginRefusedGraphQL(t *testing.T) {
 	bad := w.signIn[:strings.Index(w.signIn, ":")] + ":wrong"
 	h.fails(w.authorize(bad, M{"email": "ada@example.com", "password": password}, "Origin", "https://app.example.com"), "origin_not_allowed")
 	h.fails(h.gql(bad, ssoLogoutMutation, M{"t": "chso_x"}, "Origin", "https://app.example.com"), "origin_not_allowed")
+}
+
+// A user with TOTP gets the same mfa_required error as from authorize, with
+// the mfa_token in its details, and finishes with the token and a code.
+func TestSSOMFAGraphQL(t *testing.T) {
+	w := ssoSetup(t, withMFA)
+	h := w.h
+	l := h.ok(h.gql(w.backend, loginMutation, M{"email": "ada@example.com", "password": password}))
+	secret, _ := h.enrol(l.str("login.tokens.accessToken"))
+
+	token := h.challenge(w.authorize(w.signIn, M{"email": "ada@example.com", "password": password}))
+	done := h.ok(w.authorize(w.signIn, M{"mfaToken": token, "mfaCode": totp(h, secret)}))
+	if !strings.HasPrefix(done.str("ssoAuthorize.ssoToken"), "chso_") {
+		t.Fatalf("no ssoToken after the second factor: %s", done.Raw)
+	}
 }
 
 func TestSSOAuthorizeNeedsSignInAppCredentials(t *testing.T) {
@@ -193,7 +208,7 @@ func TestSSOAdminGraphQL(t *testing.T) {
 	u := h.ok(h.gql(adminKey, `query($t: ID!) { users(tenantId: $t) { items { id email } } }`, M{"t": w.tenantID}))
 	adaID := ""
 	for i := range u.at("users.items").([]any) {
-		p := "users.items." + string(rune('0'+i))
+		p := "users.items." + strconv.Itoa(i)
 		if u.str(p+".email") == "ada@example.com" {
 			adaID = u.str(p + ".id")
 		}
@@ -205,9 +220,7 @@ func TestSSOAdminGraphQL(t *testing.T) {
 	h.fails(w.authorize(w.signIn, M{"ssoToken": tok}), "login_required")
 	// The session the shared sign-in opened is revoked too.
 	refresh := M{"in": M{"grantType": "REFRESH_TOKEN", "clientId": w.target, "refreshToken": tk.str("token.refreshToken")}}
-	if r := h.gql("", tokenMutation, refresh); len(r.Errors) == 0 {
-		t.Fatalf("refresh still works after the user's shared sign-ins were ended: %s", r.Raw)
-	}
+	h.fails(h.gql("", tokenMutation, refresh), "invalid_grant")
 }
 
 // An administrator of one tenant cannot use the new mutations on another.

@@ -20,6 +20,7 @@ type ssoWorld struct {
 	signInID, target string // sign-in app ID and the target's client ID
 	targetID         string
 	signIn           client
+	backend          client // the tenant's backend
 }
 
 func ssoSetup(t *testing.T, mod func(*setup)) *ssoWorld {
@@ -32,7 +33,7 @@ func ssoSetup(t *testing.T, mod func(*setup)) *ssoWorld {
 		RedirectUris: []string{redirectURI}, AllowedOrigins: []string{"https://app.example.com"},
 	}))(t)
 	must(h.auth.Register(h.basic(backend), &chabipb.RegisterRequest{Email: "ada@example.com", Password: password, Name: "Ada"}))(t)
-	w := &ssoWorld{h: h, tenantID: tid, signInID: app.GetApplication().GetId(),
+	w := &ssoWorld{h: h, tenantID: tid, backend: backend, signInID: app.GetApplication().GetId(),
 		signIn: client{app.GetApplication().GetClientId(), app.GetClientSecret()},
 		target: spa.GetApplication().GetClientId(), targetID: spa.GetApplication().GetId()}
 	must(h.tenants.SetTenantSSOApplication(h.root(), &chabipb.SetTenantSSOApplicationRequest{TenantId: tid, ApplicationId: w.signInID}))(t)
@@ -114,6 +115,25 @@ func TestSSOFlowGRPC(t *testing.T) {
 	ev := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: w.tenantID, Limit: 100}))(t)
 	if strings.Contains(ev.String(), "chso_") {
 		t.Fatalf("an sso token reached the audit log: %v", ev)
+	}
+}
+
+// A user with TOTP gets the same mfa_required error as from OAuthService
+// (the mfa_token in its metadata), and finishes with the token and a code.
+func TestSSOMFAGRPC(t *testing.T) {
+	w := ssoSetup(t, withMFA)
+	h := w.h
+	login := must(h.auth.Login(h.basic(w.backend), &chabipb.LoginRequest{Email: "ada@example.com", Password: password}))(t)
+	secret, _ := h.enrol(login.GetTokens().GetAccessToken())
+	basic := h.basic(w.signIn)
+
+	_, err := h.sso.Authorize(basic, w.request(withLogin))
+	token := challenge(t, err)
+	done := must(h.sso.Authorize(basic, w.request(func(r *chabipb.SSOAuthorizeRequest) {
+		r.MfaToken, r.MfaCode = token, totp(h, secret)
+	})))(t)
+	if !strings.HasPrefix(done.GetSsoToken(), "chso_") {
+		t.Fatalf("no sso_token after the second factor: %v", done)
 	}
 }
 

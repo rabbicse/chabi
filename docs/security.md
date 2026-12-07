@@ -539,7 +539,7 @@ password.
 
 | Defence | Detail |
 |---|---|
-| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
+| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
 | Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in, changing the password and changing MFA settings share the count. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |

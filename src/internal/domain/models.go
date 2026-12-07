@@ -132,7 +132,8 @@ type Session struct {
 func (s *Session) FromSharedSignIn() bool { return s.SSOSessionID != "" }
 
 // MarshalJSON adds from_shared_sign_in, which is always present, to the
-// session's fields. SSOSessionID itself is never shown.
+// session's fields. SSOSessionID itself is never shown. Do not embed Session
+// in another struct: the value-receiver method would be promoted to it.
 func (s Session) MarshalJSON() ([]byte, error) {
 	type plain Session // no methods, so no recursion
 	return json.Marshal(struct {

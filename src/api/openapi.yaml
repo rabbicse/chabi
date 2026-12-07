@@ -1207,7 +1207,9 @@ paths:
         Not ready to use: single sign-on is still being built and has not been independently reviewed.
 
         Ends the shared sign-in that `sso_token` names and revokes every session opened
-        from it. Answers 204 for a token that is unknown or another sign-in app's. The
+        from it. Answers 204 for a token that is unknown or another sign-in app's, and
+        for an empty `sso_token`: they do nothing, once the sign-in app is authenticated.
+        (GraphQL requires the argument; the other transports accept it empty.) The
         sign-in app's credentials are sent as at `POST /api/v1/sso/authorize`, and a
         request with an `Origin` header answers `403 origin_not_allowed`.
       security: [{ clientBasic: [] }, {}]
@@ -3416,14 +3418,21 @@ components:
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
         device: { $ref: "#/components/schemas/DeviceGrant" }
     SSOAuthorization:
-      description: "Not ready to use: single sign-on is still being built and has not been independently reviewed."
-      allOf:
-        - $ref: "#/components/schemas/Authorization"
-        - type: object
-          properties:
-            sso_token: { type: string, description: "Shown only by a sign-in, once. Never returned when only an `sso_token` was sent.", example: chso_... }
-            auth_time: { type: string, format: date-time, description: When the user signed in. }
-            sso_expires_at: { type: string, format: date-time, description: When the shared sign-in ends at the latest. Using it does not move it. }
+      type: object
+      description: "Not ready to use: single sign-on is still being built and has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
+      properties:
+        code: { type: string, description: Single use; valid for `expires_in` seconds., example: chc_... }
+        state: { type: string, description: "The `state` of the request, unchanged." }
+        redirect_uri: { type: string, format: uri, description: The registered redirect URI the code is bound to. }
+        redirect_to:
+          type: string
+          format: uri
+          description: "`redirect_uri` with `code`, `state` and `iss` appended."
+        expires_in: { type: integer, example: 60 }
+        iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
+        sso_token: { type: string, description: "Shown only by a sign-in, once. Never returned when only an `sso_token` was sent.", example: chso_... }
+        auth_time: { type: string, format: date-time, description: When the user signed in. }
+        sso_expires_at: { type: string, format: date-time, description: When the shared sign-in ends at the latest. Using it does not move it. }
     DeviceToken:
       type: string
       maxLength: 512

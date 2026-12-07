@@ -27,7 +27,8 @@ type SSOServiceClient interface {
 	// that needs MFA is reported as by OAuthService.Authorize.
 	Authorize(ctx context.Context, in *SSOAuthorizeRequest, opts ...grpc.CallOption) (*SSOAuthorizeResponse, error)
 	// Logout ends the shared sign-in named by sso_token and the sessions it
-	// opened.
+	// opened. An empty or unknown sso_token does nothing (the call still
+	// succeeds once the sign-in app is authenticated).
 	Logout(ctx context.Context, in *SSOLogoutRequest, opts ...grpc.CallOption) (*SSOLogoutResponse, error)
 }
 
@@ -70,7 +71,8 @@ type SSOServiceServer interface {
 	// that needs MFA is reported as by OAuthService.Authorize.
 	Authorize(context.Context, *SSOAuthorizeRequest) (*SSOAuthorizeResponse, error)
 	// Logout ends the shared sign-in named by sso_token and the sessions it
-	// opened.
+	// opened. An empty or unknown sso_token does nothing (the call still
+	// succeeds once the sign-in app is authenticated).
 	Logout(context.Context, *SSOLogoutRequest) (*SSOLogoutResponse, error)
 }
 
