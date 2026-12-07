@@ -1,0 +1,26 @@
+{
+  "name": "@chabi/opaque",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chabi OPAQUE client over @serenity-kit/opaque: the password never leaves the device. Experimental, not independently reviewed.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "engines": { "node": ">=20.9" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@serenity-kit/opaque": "1.1.0"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,106 @@
+import { ChabiOpaqueError } from "./errors.js";
+
+export type Operation =
+  | "login/start"
+  | "login/finish"
+  | "register/start"
+  | "register/finish"
+  | "reset/start"
+  | "reset/finish"
+  | "me/start"
+  | "me/finish";
+
+export type Transport = (
+  op: Operation,
+  body: Readonly<Record<string, string>>,
+  accessToken?: string,
+) => Promise<Record<string, unknown>>;
+
+export const CHABI_PATHS: Readonly<Record<Operation, string>> = Object.freeze({
+  "login/start": "/api/v1/auth/opaque/login/start",
+  "login/finish": "/api/v1/auth/opaque/login/finish",
+  "register/start": "/api/v1/auth/opaque/register/start",
+  "register/finish": "/api/v1/auth/opaque/register/finish",
+  "reset/start": "/api/v1/auth/opaque/reset/start",
+  "reset/finish": "/api/v1/auth/opaque/reset/finish",
+  "me/start": "/api/v1/users/me/opaque/start",
+  "me/finish": "/api/v1/users/me/opaque/finish",
+});
+
+export interface FetchTransportOptions {
+  baseUrl: string;
+  clientId?: string;
+  fetch?: typeof globalThis.fetch;
+  headers?: Record<string, string>;
+}
+
+const WITH_CLIENT_ID: ReadonlySet<Operation> = new Set<Operation>([
+  "login/start",
+  "login/finish",
+  "register/start",
+  "register/finish",
+  "reset/start",
+]);
+
+/**
+ * A transport that talks to Chabi directly. It sends a client id only: a
+ * client secret belongs on a server, so a confidential application writes its
+ * own transport to its own server, which adds the secret.
+ */
+export function fetchTransport(options: FetchTransportOptions): Transport {
+  if (Object.hasOwn(options, "clientSecret") || Object.hasOwn(options, "client_secret")) {
+    throw new TypeError(
+      "fetchTransport does not take a client secret: client secrets belong on a server, never in code that runs on a user's device.",
+    );
+  }
+  const base = options.baseUrl.replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const clientId = options.clientId;
+
+  return async (op, body, accessToken) => {
+    const payload: Record<string, string> = { ...body };
+    if (WITH_CLIENT_ID.has(op) && clientId !== undefined) {
+      payload.client_id = clientId;
+    }
+    const headers: Record<string, string> = {
+      ...options.headers,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+    if (accessToken !== undefined) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+
+    let res: Response;
+    try {
+      res = await doFetch(base + CHABI_PATHS[op], { method: "POST", headers, body: JSON.stringify(payload) });
+    } catch {
+      throw new ChabiOpaqueError(0, "unavailable", "The Chabi server could not be reached.");
+    }
+    if (res.status === 204) {
+      return {};
+    }
+    let json: unknown;
+    try {
+      json = await res.json();
+    } catch {
+      throw new ChabiOpaqueError(res.status, "unexpected", "The Chabi server sent an answer that is not JSON.");
+    }
+    const obj = (typeof json === "object" && json !== null ? json : {}) as {
+      data?: Record<string, unknown>;
+      error?: { code?: string; message?: string; details?: Record<string, string> };
+    };
+    if (obj.error !== undefined && obj.error !== null) {
+      throw new ChabiOpaqueError(
+        res.status,
+        obj.error.code ?? "unexpected",
+        obj.error.message ?? "The Chabi server reported an error.",
+        obj.error.details ?? {},
+      );
+    }
+    if (!res.ok || obj.data === undefined) {
+      throw new ChabiOpaqueError(res.status, "unexpected", "The Chabi server sent an unexpected answer.");
+    }
+    return obj.data;
+  };
+}

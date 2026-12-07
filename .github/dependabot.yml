@@ -41,7 +41,7 @@ updates:
     schedule: { interval: weekly }
   # Example applications, so they keep building against current libraries.
   - package-ecosystem: npm
-    directories: [/examples/javascript/express, /examples/typescript/express, /examples/fullstack/web, /examples/fullstack/e2e]
+    directories: [/examples/javascript/express, /examples/typescript/express, /examples/fullstack/web, /examples/fullstack/e2e, /sdk/typescript/opaque]
     schedule: { interval: monthly }
   - package-ecosystem: pip
     directory: /examples/python/fastapi
