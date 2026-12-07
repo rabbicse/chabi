@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -132,7 +133,13 @@ func TestAuthenticateSSOClient(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return p.ClientID, ""
+			// Give it a secret hash that matches the secret sent, so that only
+			// the type rule can refuse it.
+			p.ClientSecretHash = security.HashToken("chs_public")
+			if err := env.Store.UpdateApplication(ctx, p, p.UpdatedAt); err != nil {
+				t.Fatal(err)
+			}
+			return p.ClientID, "chs_public"
 		}},
 		{"disabled application", func(env *testutil.Env, tn *domain.Tenant, a *domain.Application, s string) (string, string) {
 			if _, err := env.Svc.UpdateApplication(ctx, tn.ID, a.ID, service.ApplicationInput{Status: ptr(domain.StatusDisabled)}, service.Meta{}); err != nil {
