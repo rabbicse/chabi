@@ -46,6 +46,10 @@ type UserServiceClient interface {
 	AssignUserRole(ctx context.Context, in *AssignUserRoleRequest, opts ...grpc.CallOption) (*AssignUserRoleResponse, error)
 	// UnassignUserRole takes a role away from a user.
 	UnassignUserRole(ctx context.Context, in *UnassignUserRoleRequest, opts ...grpc.CallOption) (*UnassignUserRoleResponse, error)
+	// EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
+	// use): the sessions opened through it are revoked and the shared sign-in
+	// stops working.
+	EndUserSSO(ctx context.Context, in *EndUserSSORequest, opts ...grpc.CallOption) (*EndUserSSOResponse, error)
 }
 
 type userServiceClient struct {
@@ -146,6 +150,15 @@ func (c *userServiceClient) UnassignUserRole(ctx context.Context, in *UnassignUs
 	return out, nil
 }
 
+func (c *userServiceClient) EndUserSSO(ctx context.Context, in *EndUserSSORequest, opts ...grpc.CallOption) (*EndUserSSOResponse, error) {
+	out := new(EndUserSSOResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/EndUserSSO", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // UserServiceServer is the server API for UserService service.
 // All implementations should embed UnimplementedUserServiceServer
 // for forward compatibility
@@ -178,6 +191,10 @@ type UserServiceServer interface {
 	AssignUserRole(context.Context, *AssignUserRoleRequest) (*AssignUserRoleResponse, error)
 	// UnassignUserRole takes a role away from a user.
 	UnassignUserRole(context.Context, *UnassignUserRoleRequest) (*UnassignUserRoleResponse, error)
+	// EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
+	// use): the sessions opened through it are revoked and the shared sign-in
+	// stops working.
+	EndUserSSO(context.Context, *EndUserSSORequest) (*EndUserSSOResponse, error)
 }
 
 // UnimplementedUserServiceServer should be embedded to have forward compatible implementations.
@@ -213,6 +230,9 @@ func (UnimplementedUserServiceServer) AssignUserRole(context.Context, *AssignUse
 }
 func (UnimplementedUserServiceServer) UnassignUserRole(context.Context, *UnassignUserRoleRequest) (*UnassignUserRoleResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnassignUserRole not implemented")
+}
+func (UnimplementedUserServiceServer) EndUserSSO(context.Context, *EndUserSSORequest) (*EndUserSSOResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EndUserSSO not implemented")
 }
 
 // UnsafeUserServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -406,6 +426,24 @@ func _UserService_UnassignUserRole_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_EndUserSSO_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndUserSSORequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).EndUserSSO(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.UserService/EndUserSSO",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).EndUserSSO(ctx, req.(*EndUserSSORequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // UserService_ServiceDesc is the grpc.ServiceDesc for UserService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -452,6 +490,10 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnassignUserRole",
 			Handler:    _UserService_UnassignUserRole_Handler,
+		},
+		{
+			MethodName: "EndUserSSO",
+			Handler:    _UserService_EndUserSSO_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

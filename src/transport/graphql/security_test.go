@@ -59,6 +59,9 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { revokeSession(tenantId: $t, id: $id) }`},
 	{query: `query($t: ID!, $id: ID!) { userDevices(tenantId: $t, userId: $id) { total } }`},
 	{query: `mutation($t: ID!, $id: ID!) { removeUserDevice(tenantId: $t, userId: $id, deviceId: $id) }`},
+	{query: `mutation($t: ID!, $id: ID!) { setApplicationSSO(tenantId: $t, id: $id, enabled: true) }`},
+	{query: `mutation($t: ID!, $id: ID!) { endUserSSO(tenantId: $t, userId: $id) }`},
+	{query: `mutation($t: ID!, $id: ID!) { setTenantSSOApplication(tenantId: $t, applicationId: $id) }`, rootOnly: true},
 	{query: `{ tenants { total } }`, rootOnly: true},
 	{query: `mutation { createTenant(slug: "mine", name: "Mine") { id } }`, rootOnly: true},
 	{query: `mutation($t: ID!) { updateTenant(id: $t, status: "suspended") { id } }`, rootOnly: true},
@@ -91,6 +94,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"startExternalLogin": true, "finishExternalLogin": true, "myExternalIdentities": true, "startExternalLink": true,
 		"finishExternalLink": true, "unlinkExternalIdentity": true,
 		"myDevices": true, "renameMyDevice": true, "removeMyDevice": true, "forgetRememberedDevices": true,
+		"ssoAuthorize": true, "ssoLogout": true, // authenticated by the sign-in app's secret
 	}
 	for _, root := range []string{"Query", "Mutation"} {
 		for _, f := range schema.AST().Types[root].(*ast.ObjectTypeDefinition).Fields {
@@ -376,6 +380,8 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { forgotPassword(email: "a@example.com") }`,
 		`mutation { resetPassword(token: "x", newPassword: "y") }`,
 		`mutation { authorize(input: {clientId: "x", redirectUri: "y", codeChallenge: "z", codeChallengeMethod: "S256", email: "a@example.com", password: "p"}) { code } }`,
+		`mutation { ssoAuthorize(input: {clientId: "x", redirectUri: "y", codeChallenge: "z", codeChallengeMethod: "S256", email: "a@example.com", password: "p"}) { code } }`,
+		`mutation { ssoLogout(ssoToken: "chso_x") }`,
 		`mutation { token(input: {grantType: AUTHORIZATION_CODE}) { accessToken } }`,
 		`mutation { token(input: {grantType: REFRESH_TOKEN}) { accessToken } }`,
 		`mutation { token(input: {grantType: CLIENT_CREDENTIALS}) { accessToken } }`,

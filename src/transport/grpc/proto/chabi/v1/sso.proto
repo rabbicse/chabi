@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// SSOService is single sign-on between the applications of one tenant. It is
+// not ready to use and has not been independently reviewed; it does not claim
+// OpenID Connect conformance. It is the gRPC form of POST /api/v1/sso/authorize
+// and POST /api/v1/sso/logout.
+//
+// Every call is made by the tenant's sign-in application and needs its client
+// secret: "authorization: Basic" metadata, or sign_in_client_id and
+// sign_in_client_secret in the request (Basic wins). The client_id of an
+// authorize request names the target application, not the caller. A call that
+// carries an "origin" metadata entry is refused with PERMISSION_DENIED and the
+// reason "origin_not_allowed", before any credential is checked.
+//
+// Every RPC of this service counts against the per-address limit on
+// credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with
+// the reason "rate_limited".
+service SSOService {
+  // Authorize returns an authorization code for the target application. The
+  // user signs in with email and password (or mfa_token and mfa_code), which
+  // also returns an sso_token, or presents an sso_token from an earlier
+  // sign-in. Error reasons include "login_required",
+  // "account_selection_required", "consent_required", "sso_not_allowed",
+  // "origin_not_allowed", "invalid_client" and "invalid_request"; a sign-in
+  // that needs MFA is reported as by OAuthService.Authorize.
+  rpc Authorize(SSOAuthorizeRequest) returns (SSOAuthorizeResponse);
+
+  // Logout ends the shared sign-in named by sso_token and the sessions it
+  // opened. An empty or unknown sso_token does nothing (the call still
+  // succeeds once the sign-in app is authenticated).
+  rpc Logout(SSOLogoutRequest) returns (SSOLogoutResponse);
+}
+
+message SSOAuthorizeRequest {
+  // The target application.
+  string client_id = 1;
+  string redirect_uri = 2;
+  string response_type = 3;
+  string state = 4;
+  string scope = 5;
+  string nonce = 6;
+  string code_challenge = 7;
+  string code_challenge_method = 8;
+  string email = 9;
+  string password = 10;
+  string mfa_token = 11;
+  string mfa_code = 12;
+  string prompt = 13;
+  optional int64 max_age = 14;
+  // A shared sign-in from an earlier call; used instead of email and password.
+  string sso_token = 15;
+  // The sign-in application's credentials, when not sent as Basic metadata.
+  string sign_in_client_id = 16;
+  string sign_in_client_secret = 17;
+}
+
+message SSOAuthorizeResponse {
+  string code = 1;
+  string state = 2;
+  string redirect_uri = 3;
+  string redirect_to = 4;
+  int64 expires_in = 5;
+  string iss = 6;
+  // Set only after a sign-in with email and password, never when an sso_token
+  // was sent.
+  string sso_token = 7;
+  // When the user signed in.
+  google.protobuf.Timestamp auth_time = 8;
+  // When the shared sign-in ends at the latest.
+  google.protobuf.Timestamp sso_expires_at = 9;
+}
+
+message SSOLogoutRequest {
+  string sso_token = 1;
+  string sign_in_client_id = 2;
+  string sign_in_client_secret = 3;
+}
+
+message SSOLogoutResponse {}

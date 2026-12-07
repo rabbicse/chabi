@@ -288,6 +288,24 @@ type Mutation {
   "Removes one of the signed-in user's security keys. Returns true. Rate limited."
   removeWebauthnCredential(id: ID!, password: String!): Boolean
 
+  """
+  Single sign-on. Not ready to use. Like authorize, for an application that
+  has single sign-on on, but the caller is the tenant's sign-in app: it
+  authenticates with HTTP Basic or signInClientId and signInClientSecret, and
+  clientId names the target application. Send email and password (or mfaToken
+  and mfaCode) to sign in, which returns ssoToken once; send only ssoToken to
+  get a code for another application. Refused with origin_not_allowed when the
+  request has an Origin header. Rate limited.
+  """
+  ssoAuthorize(input: SSOAuthorizeInput!): SSOAuthorization
+
+  """
+  Single sign-on. Not ready to use. Ends the shared sign-in and the sessions
+  made from it. The sign-in app authenticates as for ssoAuthorize. Refused
+  with origin_not_allowed when the request has an Origin header. Rate limited.
+  """
+  ssoLogout(ssoToken: String!, signInClientId: String, signInClientSecret: String): Boolean!
+
   "Revokes one of the signed-in user's sessions. Returns true."
   revokeMySession(sessionId: ID!): Boolean
 
@@ -320,6 +338,24 @@ type Mutation {
   confidential application; it is not shown again.
   """
   createApplication(tenantId: ID!, input: ApplicationInput!, idempotencyKey: String): ApplicationWithSecret
+
+  """
+  Single sign-on. Not ready to use. Root admin key only. Sets the tenant's
+  sign-in app; an empty applicationId clears it.
+  """
+  setTenantSSOApplication(tenantId: ID!, applicationId: ID!): Boolean!
+
+  """
+  Single sign-on. Not ready to use. Turns single sign-on on or off for an
+  application.
+  """
+  setApplicationSSO(tenantId: ID!, id: ID!, enabled: Boolean!): Boolean!
+
+  """
+  Single sign-on. Not ready to use. Ends all of a user's shared sign-ins and
+  the sessions made from them.
+  """
+  endUserSSO(tenantId: ID!, userId: ID!): Boolean!
 
   "Omitted fields keep their value."
   updateApplication(tenantId: ID!, id: ID!, input: ApplicationInput!, ifMatch: String): Application
@@ -530,7 +566,50 @@ input ApplicationInput {
   trackDevices: Boolean
 }
 
+"""
+Single sign-on. Not ready to use. The request fields of AuthorizeInput that
+apply, plus the sign-in app's credentials and the shared sign-in.
+"""
+input SSOAuthorizeInput {
+  "The target application."
+  clientId: String!
+  redirectUri: String!
+  responseType: String
+  state: String
+  scope: String
+  nonce: String
+  prompt: String
+  maxAge: Int
+  codeChallenge: String!
+  codeChallengeMethod: String!
+  email: String
+  password: String
+  mfaToken: String
+  mfaCode: String
+  "From an earlier sign-in; sent alone, it gets a code without a password."
+  ssoToken: String
+  "The sign-in app's credentials, when HTTP Basic is not used."
+  signInClientId: String
+  signInClientSecret: String
+}
+
 # ---- results ----
+
+"Single sign-on. Not ready to use. An authorization, with the shared sign-in's token after a sign-in."
+type SSOAuthorization {
+  code: String!
+  state: String
+  redirectUri: String!
+  redirectTo: String!
+  expiresIn: Int!
+  iss: String!
+  "Returned only by a sign-in, never when ssoToken was sent."
+  ssoToken: String
+  "When the user signed in."
+  authTime: Time!
+  "When the shared sign-in ends at the latest."
+  ssoExpiresAt: Time!
+}
 
 "The isolation boundary: users, applications, roles and sessions belong to one tenant."
 type Tenant {
@@ -541,6 +620,8 @@ type Tenant {
   status: String!
   "Days a device remembered at the MFA step may skip it; 0 is off."
   mfaRememberDays: Int!
+  "Single sign-on, not ready to use: the application that holds shared sign-ins."
+  ssoApplicationId: ID
   createdAt: Time!
   updatedAt: Time!
   """
@@ -567,6 +648,8 @@ type Application {
   status: String!
   "Whether the application's sign-ins use known devices."
   trackDevices: Boolean!
+  "Single sign-on, not ready to use: whether users may open this application from a shared sign-in."
+  ssoEnabled: Boolean!
   createdAt: Time!
   updatedAt: Time!
   "Relying party ID for security keys (WebAuthn); empty when not set."
@@ -662,6 +745,8 @@ type Session {
   lastUsedAt: Time!
   expiresAt: Time!
   revokedAt: Time
+  "Single sign-on, not ready to use: whether this session came from a shared sign-in."
+  fromSharedSignIn: Boolean!
 }
 
 type AuditEvent {

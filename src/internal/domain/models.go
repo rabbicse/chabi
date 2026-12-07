@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	StatusActive    = "active"
@@ -127,6 +130,17 @@ type Session struct {
 // FromSharedSignIn reports whether the session was opened from a shared
 // sign-in (single sign-on). Session lists show this, but never which one.
 func (s *Session) FromSharedSignIn() bool { return s.SSOSessionID != "" }
+
+// MarshalJSON adds from_shared_sign_in, which is always present, to the
+// session's fields. SSOSessionID itself is never shown. Do not embed Session
+// in another struct: the value-receiver method would be promoted to it.
+func (s Session) MarshalJSON() ([]byte, error) {
+	type plain Session // no methods, so no recursion
+	return json.Marshal(struct {
+		plain
+		FromSharedSignIn bool `json:"from_shared_sign_in"`
+	}{plain(s), s.FromSharedSignIn()})
+}
 
 // Active reports whether the session can still be used at the given time.
 func (s *Session) Active(now time.Time) bool {

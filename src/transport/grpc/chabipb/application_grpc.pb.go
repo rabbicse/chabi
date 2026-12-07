@@ -36,6 +36,10 @@ type ApplicationServiceClient interface {
 	// once. A public application has no secret: INVALID_ARGUMENT with the
 	// reason "not_confidential".
 	RotateApplicationSecret(ctx context.Context, in *RotateApplicationSecretRequest, opts ...grpc.CallOption) (*RotateApplicationSecretResponse, error)
+	// SetApplicationSSO turns single sign-on (not ready to use; not
+	// independently reviewed) on or off for an application. A tenant
+	// administrator may call it.
+	SetApplicationSSO(ctx context.Context, in *SetApplicationSSORequest, opts ...grpc.CallOption) (*SetApplicationSSOResponse, error)
 }
 
 type applicationServiceClient struct {
@@ -100,6 +104,15 @@ func (c *applicationServiceClient) RotateApplicationSecret(ctx context.Context, 
 	return out, nil
 }
 
+func (c *applicationServiceClient) SetApplicationSSO(ctx context.Context, in *SetApplicationSSORequest, opts ...grpc.CallOption) (*SetApplicationSSOResponse, error) {
+	out := new(SetApplicationSSOResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.ApplicationService/SetApplicationSSO", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ApplicationServiceServer is the server API for ApplicationService service.
 // All implementations should embed UnimplementedApplicationServiceServer
 // for forward compatibility
@@ -122,6 +135,10 @@ type ApplicationServiceServer interface {
 	// once. A public application has no secret: INVALID_ARGUMENT with the
 	// reason "not_confidential".
 	RotateApplicationSecret(context.Context, *RotateApplicationSecretRequest) (*RotateApplicationSecretResponse, error)
+	// SetApplicationSSO turns single sign-on (not ready to use; not
+	// independently reviewed) on or off for an application. A tenant
+	// administrator may call it.
+	SetApplicationSSO(context.Context, *SetApplicationSSORequest) (*SetApplicationSSOResponse, error)
 }
 
 // UnimplementedApplicationServiceServer should be embedded to have forward compatible implementations.
@@ -145,6 +162,9 @@ func (UnimplementedApplicationServiceServer) DeleteApplication(context.Context, 
 }
 func (UnimplementedApplicationServiceServer) RotateApplicationSecret(context.Context, *RotateApplicationSecretRequest) (*RotateApplicationSecretResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RotateApplicationSecret not implemented")
+}
+func (UnimplementedApplicationServiceServer) SetApplicationSSO(context.Context, *SetApplicationSSORequest) (*SetApplicationSSOResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetApplicationSSO not implemented")
 }
 
 // UnsafeApplicationServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -266,6 +286,24 @@ func _ApplicationService_RotateApplicationSecret_Handler(srv interface{}, ctx co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ApplicationService_SetApplicationSSO_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetApplicationSSORequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationServiceServer).SetApplicationSSO(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.ApplicationService/SetApplicationSSO",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationServiceServer).SetApplicationSSO(ctx, req.(*SetApplicationSSORequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ApplicationService_ServiceDesc is the grpc.ServiceDesc for ApplicationService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -296,6 +334,10 @@ var ApplicationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RotateApplicationSecret",
 			Handler:    _ApplicationService_RotateApplicationSecret_Handler,
+		},
+		{
+			MethodName: "SetApplicationSSO",
+			Handler:    _ApplicationService_SetApplicationSSO_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

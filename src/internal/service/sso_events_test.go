@@ -450,7 +450,8 @@ func TestSessionListShowsSharedSignIns(t *testing.T) {
 		var keys map[string]any
 		must(t, json.Unmarshal(raw, &keys))
 		for k := range keys {
-			if strings.Contains(k, "sso") || strings.Contains(k, "shared") || k == "auth_time" {
+			// from_shared_sign_in is the one field added for it.
+			if k != "from_shared_sign_in" && (strings.Contains(k, "sso") || strings.Contains(k, "shared") || k == "auth_time") {
 				t.Fatalf("the JSON of a session changed: %s", raw)
 			}
 		}

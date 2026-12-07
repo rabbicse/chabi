@@ -44,7 +44,8 @@ func each[T, M any](in []T, convert func(T) M) []M {
 func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
 	return &chabipb.Tenant{
 		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status, MfaRememberDays: int32(t.MFARememberDays),
-		CreatedAt: timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt), Etag: service.ETag(t),
+		SsoApplicationId: t.SSOApplicationID,
+		CreatedAt:        timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt), Etag: service.ETag(t),
 	}
 }
 
@@ -53,7 +54,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
-		Status: a.Status, TrackDevices: a.TrackDevices, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
+		Status: a.Status, TrackDevices: a.TrackDevices, SsoEnabled: a.SSOEnabled, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
 		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins, Etag: service.ETag(a),
 	}
 }
@@ -87,6 +88,7 @@ func sessionMsg(s *domain.Session) *chabipb.Session {
 		Ip: s.IP, UserAgent: s.UserAgent,
 		CreatedAt: timestamp(s.CreatedAt), LastUsedAt: timestamp(s.LastUsedAt),
 		ExpiresAt: timestamp(s.ExpiresAt), RevokedAt: optionalTimestamp(s.RevokedAt),
+		FromSharedSignIn: s.FromSharedSignIn(),
 	}
 }
 

@@ -53,6 +53,11 @@ service UserService {
 
   // UnassignUserRole takes a role away from a user.
   rpc UnassignUserRole(UnassignUserRoleRequest) returns (UnassignUserRoleResponse);
+
+  // EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
+  // use): the sessions opened through it are revoked and the shared sign-in
+  // stops working.
+  rpc EndUserSSO(EndUserSSORequest) returns (EndUserSSOResponse);
 }
 
 message CreateUserRequest {
@@ -172,3 +177,10 @@ message UnassignUserRoleRequest {
 }
 
 message UnassignUserRoleResponse {}
+
+message EndUserSSORequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message EndUserSSOResponse {}
