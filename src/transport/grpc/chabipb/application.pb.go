@@ -864,6 +864,107 @@ func (x *RotateApplicationSecretResponse) GetClientSecret() string {
 	return ""
 }
 
+type SetApplicationSSORequest struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Id       string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	Enabled  bool   `protobuf:"varint,3,opt,name=enabled,proto3" json:"enabled,omitempty"`
+}
+
+func (x *SetApplicationSSORequest) Reset() {
+	*x = SetApplicationSSORequest{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_chabi_v1_application_proto_msgTypes[12]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *SetApplicationSSORequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetApplicationSSORequest) ProtoMessage() {}
+
+func (x *SetApplicationSSORequest) ProtoReflect() protoreflect.Message {
+	mi := &file_chabi_v1_application_proto_msgTypes[12]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetApplicationSSORequest.ProtoReflect.Descriptor instead.
+func (*SetApplicationSSORequest) Descriptor() ([]byte, []int) {
+	return file_chabi_v1_application_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SetApplicationSSORequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *SetApplicationSSORequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SetApplicationSSORequest) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+type SetApplicationSSOResponse struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+}
+
+func (x *SetApplicationSSOResponse) Reset() {
+	*x = SetApplicationSSOResponse{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_chabi_v1_application_proto_msgTypes[13]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *SetApplicationSSOResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetApplicationSSOResponse) ProtoMessage() {}
+
+func (x *SetApplicationSSOResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_chabi_v1_application_proto_msgTypes[13]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetApplicationSSOResponse.ProtoReflect.Descriptor instead.
+func (*SetApplicationSSOResponse) Descriptor() ([]byte, []int) {
+	return file_chabi_v1_application_proto_rawDescGZIP(), []int{13}
+}
+
 var File_chabi_v1_application_proto protoreflect.FileDescriptor
 
 var file_chabi_v1_application_proto_rawDesc = []byte{
@@ -1009,7 +1110,15 @@ var file_chabi_v1_application_proto_rawDesc = []byte{
 	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x0b, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69,
 	0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x65, 0x63,
 	0x72, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x63, 0x6c, 0x69, 0x65, 0x6e,
-	0x74, 0x53, 0x65, 0x63, 0x72, 0x65, 0x74, 0x32, 0xce, 0x04, 0x0a, 0x12, 0x41, 0x70, 0x70, 0x6c,
+	0x74, 0x53, 0x65, 0x63, 0x72, 0x65, 0x74, 0x22, 0x61, 0x0a, 0x18, 0x53, 0x65, 0x74, 0x41, 0x70,
+	0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x53, 0x4f, 0x52, 0x65, 0x71, 0x75,
+	0x65, 0x73, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x74, 0x65, 0x6e, 0x61, 0x6e, 0x74, 0x5f, 0x69, 0x64,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x74, 0x65, 0x6e, 0x61, 0x6e, 0x74, 0x49, 0x64,
+	0x12, 0x0e, 0x0a, 0x02, 0x69, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x02, 0x69, 0x64,
+	0x12, 0x18, 0x0a, 0x07, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28,
+	0x08, 0x52, 0x07, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x22, 0x1b, 0x0a, 0x19, 0x53, 0x65,
+	0x74, 0x41, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x53, 0x4f, 0x52,
+	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x32, 0xac, 0x05, 0x0a, 0x12, 0x41, 0x70, 0x70, 0x6c,
 	0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x5c,
 	0x0a, 0x11, 0x43, 0x72, 0x65, 0x61, 0x74, 0x65, 0x41, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74,
 	0x69, 0x6f, 0x6e, 0x12, 0x22, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x43,
@@ -1046,11 +1155,17 @@ var file_chabi_v1_application_proto_rawDesc = []byte{
 	0x53, 0x65, 0x63, 0x72, 0x65, 0x74, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x29, 0x2e,
 	0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x6f, 0x74, 0x61, 0x74, 0x65, 0x41,
 	0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x65, 0x63, 0x72, 0x65, 0x74,
-	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x3e, 0x5a, 0x3c, 0x67, 0x69, 0x74, 0x68,
-	0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x72, 0x61, 0x62, 0x62, 0x69, 0x63, 0x73, 0x65, 0x2f,
-	0x63, 0x68, 0x61, 0x62, 0x69, 0x2f, 0x73, 0x72, 0x63, 0x2f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70,
-	0x6f, 0x72, 0x74, 0x2f, 0x67, 0x72, 0x70, 0x63, 0x2f, 0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62,
-	0x3b, 0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5c, 0x0a, 0x11, 0x53, 0x65, 0x74, 0x41,
+	0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x53, 0x4f, 0x12, 0x22, 0x2e,
+	0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x65, 0x74, 0x41, 0x70, 0x70, 0x6c,
+	0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x53, 0x4f, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
+	0x74, 0x1a, 0x23, 0x2e, 0x63, 0x68, 0x61, 0x62, 0x69, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x65, 0x74,
+	0x41, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x53, 0x4f, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x3e, 0x5a, 0x3c, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62,
+	0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x72, 0x61, 0x62, 0x62, 0x69, 0x63, 0x73, 0x65, 0x2f, 0x63, 0x68,
+	0x61, 0x62, 0x69, 0x2f, 0x73, 0x72, 0x63, 0x2f, 0x74, 0x72, 0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72,
+	0x74, 0x2f, 0x67, 0x72, 0x70, 0x63, 0x2f, 0x63, 0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x3b, 0x63,
+	0x68, 0x61, 0x62, 0x69, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -1065,7 +1180,7 @@ func file_chabi_v1_application_proto_rawDescGZIP() []byte {
 	return file_chabi_v1_application_proto_rawDescData
 }
 
-var file_chabi_v1_application_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_chabi_v1_application_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_chabi_v1_application_proto_goTypes = []interface{}{
 	(*CreateApplicationRequest)(nil),        // 0: chabi.v1.CreateApplicationRequest
 	(*CreateApplicationResponse)(nil),       // 1: chabi.v1.CreateApplicationResponse
@@ -1079,32 +1194,36 @@ var file_chabi_v1_application_proto_goTypes = []interface{}{
 	(*DeleteApplicationResponse)(nil),       // 9: chabi.v1.DeleteApplicationResponse
 	(*RotateApplicationSecretRequest)(nil),  // 10: chabi.v1.RotateApplicationSecretRequest
 	(*RotateApplicationSecretResponse)(nil), // 11: chabi.v1.RotateApplicationSecretResponse
-	(*Application)(nil),                     // 12: chabi.v1.Application
-	(*StringList)(nil),                      // 13: chabi.v1.StringList
+	(*SetApplicationSSORequest)(nil),        // 12: chabi.v1.SetApplicationSSORequest
+	(*SetApplicationSSOResponse)(nil),       // 13: chabi.v1.SetApplicationSSOResponse
+	(*Application)(nil),                     // 14: chabi.v1.Application
+	(*StringList)(nil),                      // 15: chabi.v1.StringList
 }
 var file_chabi_v1_application_proto_depIdxs = []int32{
-	12, // 0: chabi.v1.CreateApplicationResponse.application:type_name -> chabi.v1.Application
-	12, // 1: chabi.v1.ListApplicationsResponse.applications:type_name -> chabi.v1.Application
-	12, // 2: chabi.v1.GetApplicationResponse.application:type_name -> chabi.v1.Application
-	13, // 3: chabi.v1.UpdateApplicationRequest.redirect_uris:type_name -> chabi.v1.StringList
-	13, // 4: chabi.v1.UpdateApplicationRequest.allowed_origins:type_name -> chabi.v1.StringList
-	13, // 5: chabi.v1.UpdateApplicationRequest.webauthn_origins:type_name -> chabi.v1.StringList
-	12, // 6: chabi.v1.UpdateApplicationResponse.application:type_name -> chabi.v1.Application
-	12, // 7: chabi.v1.RotateApplicationSecretResponse.application:type_name -> chabi.v1.Application
+	14, // 0: chabi.v1.CreateApplicationResponse.application:type_name -> chabi.v1.Application
+	14, // 1: chabi.v1.ListApplicationsResponse.applications:type_name -> chabi.v1.Application
+	14, // 2: chabi.v1.GetApplicationResponse.application:type_name -> chabi.v1.Application
+	15, // 3: chabi.v1.UpdateApplicationRequest.redirect_uris:type_name -> chabi.v1.StringList
+	15, // 4: chabi.v1.UpdateApplicationRequest.allowed_origins:type_name -> chabi.v1.StringList
+	15, // 5: chabi.v1.UpdateApplicationRequest.webauthn_origins:type_name -> chabi.v1.StringList
+	14, // 6: chabi.v1.UpdateApplicationResponse.application:type_name -> chabi.v1.Application
+	14, // 7: chabi.v1.RotateApplicationSecretResponse.application:type_name -> chabi.v1.Application
 	0,  // 8: chabi.v1.ApplicationService.CreateApplication:input_type -> chabi.v1.CreateApplicationRequest
 	2,  // 9: chabi.v1.ApplicationService.ListApplications:input_type -> chabi.v1.ListApplicationsRequest
 	4,  // 10: chabi.v1.ApplicationService.GetApplication:input_type -> chabi.v1.GetApplicationRequest
 	6,  // 11: chabi.v1.ApplicationService.UpdateApplication:input_type -> chabi.v1.UpdateApplicationRequest
 	8,  // 12: chabi.v1.ApplicationService.DeleteApplication:input_type -> chabi.v1.DeleteApplicationRequest
 	10, // 13: chabi.v1.ApplicationService.RotateApplicationSecret:input_type -> chabi.v1.RotateApplicationSecretRequest
-	1,  // 14: chabi.v1.ApplicationService.CreateApplication:output_type -> chabi.v1.CreateApplicationResponse
-	3,  // 15: chabi.v1.ApplicationService.ListApplications:output_type -> chabi.v1.ListApplicationsResponse
-	5,  // 16: chabi.v1.ApplicationService.GetApplication:output_type -> chabi.v1.GetApplicationResponse
-	7,  // 17: chabi.v1.ApplicationService.UpdateApplication:output_type -> chabi.v1.UpdateApplicationResponse
-	9,  // 18: chabi.v1.ApplicationService.DeleteApplication:output_type -> chabi.v1.DeleteApplicationResponse
-	11, // 19: chabi.v1.ApplicationService.RotateApplicationSecret:output_type -> chabi.v1.RotateApplicationSecretResponse
-	14, // [14:20] is the sub-list for method output_type
-	8,  // [8:14] is the sub-list for method input_type
+	12, // 14: chabi.v1.ApplicationService.SetApplicationSSO:input_type -> chabi.v1.SetApplicationSSORequest
+	1,  // 15: chabi.v1.ApplicationService.CreateApplication:output_type -> chabi.v1.CreateApplicationResponse
+	3,  // 16: chabi.v1.ApplicationService.ListApplications:output_type -> chabi.v1.ListApplicationsResponse
+	5,  // 17: chabi.v1.ApplicationService.GetApplication:output_type -> chabi.v1.GetApplicationResponse
+	7,  // 18: chabi.v1.ApplicationService.UpdateApplication:output_type -> chabi.v1.UpdateApplicationResponse
+	9,  // 19: chabi.v1.ApplicationService.DeleteApplication:output_type -> chabi.v1.DeleteApplicationResponse
+	11, // 20: chabi.v1.ApplicationService.RotateApplicationSecret:output_type -> chabi.v1.RotateApplicationSecretResponse
+	13, // 21: chabi.v1.ApplicationService.SetApplicationSSO:output_type -> chabi.v1.SetApplicationSSOResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -1261,6 +1380,30 @@ func file_chabi_v1_application_proto_init() {
 				return nil
 			}
 		}
+		file_chabi_v1_application_proto_msgTypes[12].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*SetApplicationSSORequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_chabi_v1_application_proto_msgTypes[13].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*SetApplicationSSOResponse); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
 	}
 	file_chabi_v1_application_proto_msgTypes[0].OneofWrappers = []interface{}{}
 	file_chabi_v1_application_proto_msgTypes[2].OneofWrappers = []interface{}{}
@@ -1271,7 +1414,7 @@ func file_chabi_v1_application_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_chabi_v1_application_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

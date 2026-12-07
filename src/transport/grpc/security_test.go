@@ -24,7 +24,7 @@ import (
 
 // The API definition, grouped by how its callers are identified.
 var (
-	credentialFiles = []protoreflect.FileDescriptor{chabipb.File_chabi_v1_auth_proto, chabipb.File_chabi_v1_oauth_proto}
+	credentialFiles = []protoreflect.FileDescriptor{chabipb.File_chabi_v1_auth_proto, chabipb.File_chabi_v1_oauth_proto, chabipb.File_chabi_v1_sso_proto}
 	accountFiles    = []protoreflect.FileDescriptor{chabipb.File_chabi_v1_account_proto}
 	managementFiles = []protoreflect.FileDescriptor{
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
@@ -76,8 +76,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 37 {
-		t.Fatalf("the management API has %d RPCs, want 37", len(management))
+	if len(management) != 40 {
+		t.Fatalf("the management API has %d RPCs, want 40", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -124,6 +124,9 @@ func TestPrivilegeChecks(t *testing.T) {
 	expect(t, err, codes.PermissionDenied, "forbidden")
 	suspended := "suspended"
 	_, err = h.tenants.UpdateTenant(mallory, &chabipb.UpdateTenantRequest{TenantId: tid, Status: &suspended})
+	expect(t, err, codes.PermissionDenied, "forbidden")
+	// Only the root key sets the tenant's sign-in application.
+	_, err = h.tenants.SetTenantSSOApplication(mallory, &chabipb.SetTenantSSOApplicationRequest{TenantId: tid})
 	expect(t, err, codes.PermissionDenied, "forbidden")
 	must(h.users.UnassignUserRole(h.root(), &chabipb.UnassignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: adminRole}))(t)
 	_, err = h.users.ListUsers(mallory, &chabipb.ListUsersRequest{TenantId: tid})
@@ -340,8 +343,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 16 {
-		t.Fatalf("AuthService and OAuthService have %d RPCs, want 16", len(credential))
+	if len(credential) != 18 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 18", len(credential))
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
@@ -356,8 +359,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 16+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-16, len(account))
+	if len(credential) != 18+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-18, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

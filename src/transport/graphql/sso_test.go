@@ -216,4 +216,8 @@ func TestSSOCrossTenantGraphQL(t *testing.T) {
 	h.fails(h.gql(adminTok, `mutation($t: ID!, $a: ID!) { setApplicationSSO(tenantId: $t, id: $a, enabled: true) }`,
 		M{"t": other, "a": app.str("createApplication.application.id")}), "forbidden")
 	h.fails(h.gql(adminTok, `mutation($t: ID!, $u: ID!) { endUserSSO(tenantId: $t, userId: $u) }`, M{"t": other, "u": uid}), "forbidden")
+	// Naming their own tenant with the other tenant's IDs finds nothing.
+	h.fails(h.gql(adminTok, `mutation($t: ID!, $a: ID!) { setApplicationSSO(tenantId: $t, id: $a, enabled: true) }`,
+		M{"t": w.tenantID, "a": app.str("createApplication.application.id")}), "not_found")
+	h.fails(h.gql(adminTok, `mutation($t: ID!, $u: ID!) { endUserSSO(tenantId: $t, userId: $u) }`, M{"t": w.tenantID, "u": uid}), "not_found")
 }

@@ -28,6 +28,10 @@ type TenantServiceClient interface {
 	// UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
 	// only. The slug cannot be changed.
 	UpdateTenant(ctx context.Context, in *UpdateTenantRequest, opts ...grpc.CallOption) (*UpdateTenantResponse, error)
+	// SetTenantSSOApplication names the application that signs users in for
+	// single sign-on (not ready to use; not independently reviewed), or clears
+	// the setting when application_id is empty. Root only.
+	SetTenantSSOApplication(ctx context.Context, in *SetTenantSSOApplicationRequest, opts ...grpc.CallOption) (*SetTenantSSOApplicationResponse, error)
 }
 
 type tenantServiceClient struct {
@@ -74,6 +78,15 @@ func (c *tenantServiceClient) UpdateTenant(ctx context.Context, in *UpdateTenant
 	return out, nil
 }
 
+func (c *tenantServiceClient) SetTenantSSOApplication(ctx context.Context, in *SetTenantSSOApplicationRequest, opts ...grpc.CallOption) (*SetTenantSSOApplicationResponse, error) {
+	out := new(SetTenantSSOApplicationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.TenantService/SetTenantSSOApplication", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TenantServiceServer is the server API for TenantService service.
 // All implementations should embed UnimplementedTenantServiceServer
 // for forward compatibility
@@ -88,6 +101,10 @@ type TenantServiceServer interface {
 	// UpdateTenant changes a tenant's name, status or mfa_remember_days. Root
 	// only. The slug cannot be changed.
 	UpdateTenant(context.Context, *UpdateTenantRequest) (*UpdateTenantResponse, error)
+	// SetTenantSSOApplication names the application that signs users in for
+	// single sign-on (not ready to use; not independently reviewed), or clears
+	// the setting when application_id is empty. Root only.
+	SetTenantSSOApplication(context.Context, *SetTenantSSOApplicationRequest) (*SetTenantSSOApplicationResponse, error)
 }
 
 // UnimplementedTenantServiceServer should be embedded to have forward compatible implementations.
@@ -105,6 +122,9 @@ func (UnimplementedTenantServiceServer) GetTenant(context.Context, *GetTenantReq
 }
 func (UnimplementedTenantServiceServer) UpdateTenant(context.Context, *UpdateTenantRequest) (*UpdateTenantResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateTenant not implemented")
+}
+func (UnimplementedTenantServiceServer) SetTenantSSOApplication(context.Context, *SetTenantSSOApplicationRequest) (*SetTenantSSOApplicationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetTenantSSOApplication not implemented")
 }
 
 // UnsafeTenantServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -190,6 +210,24 @@ func _TenantService_UpdateTenant_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TenantService_SetTenantSSOApplication_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetTenantSSOApplicationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).SetTenantSSOApplication(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.TenantService/SetTenantSSOApplication",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).SetTenantSSOApplication(ctx, req.(*SetTenantSSOApplicationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TenantService_ServiceDesc is the grpc.ServiceDesc for TenantService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -212,6 +250,10 @@ var TenantService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateTenant",
 			Handler:    _TenantService_UpdateTenant_Handler,
+		},
+		{
+			MethodName: "SetTenantSSOApplication",
+			Handler:    _TenantService_SetTenantSSOApplication_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

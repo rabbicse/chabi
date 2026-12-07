@@ -217,4 +217,7 @@ func TestSSOCrossTenantREST(t *testing.T) {
 	uid, _, _ := h.user(otherClient, "bob@example.com")
 	h.expect(h.do("PUT", "/api/v1/tenants/"+other+"/applications/"+app.get(t, "id")+"/sso", adminTok, M{"enabled": true}), 403, "forbidden")
 	h.expect(h.do("DELETE", "/api/v1/tenants/"+other+"/users/"+uid+"/sso-sessions", adminTok, nil), 403, "forbidden")
+	// Naming their own tenant with the other tenant's IDs finds nothing.
+	h.expect(h.do("PUT", "/api/v1/tenants/"+w.tenantID+"/applications/"+app.get(t, "id")+"/sso", adminTok, M{"enabled": true}), 404, "not_found")
+	h.expect(h.do("DELETE", "/api/v1/tenants/"+w.tenantID+"/users/"+uid+"/sso-sessions", adminTok, nil), 404, "not_found")
 }

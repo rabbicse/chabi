@@ -42,6 +42,11 @@ service ApplicationService {
   // once. A public application has no secret: INVALID_ARGUMENT with the
   // reason "not_confidential".
   rpc RotateApplicationSecret(RotateApplicationSecretRequest) returns (RotateApplicationSecretResponse);
+
+  // SetApplicationSSO turns single sign-on (not ready to use; not
+  // independently reviewed) on or off for an application. A tenant
+  // administrator may call it.
+  rpc SetApplicationSSO(SetApplicationSSORequest) returns (SetApplicationSSOResponse);
 }
 
 message CreateApplicationRequest {
@@ -154,3 +159,11 @@ message RotateApplicationSecretResponse {
   // The new client secret, in plain text. It is shown only here.
   string client_secret = 2;
 }
+
+message SetApplicationSSORequest {
+  string tenant_id = 1;
+  string id = 2;
+  bool enabled = 3;
+}
+
+message SetApplicationSSOResponse {}

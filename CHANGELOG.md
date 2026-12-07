@@ -233,8 +233,11 @@ breaking changes; they are marked **Breaking**.
   routes share the rate limit of `/api/v1/auth/`. Session objects gain
   `from_shared_sign_in`, always present. GraphQL serves the same operations (mutations
   `ssoAuthorize`, `ssoLogout`, `setTenantSSOApplication`, `setApplicationSSO` and
-  `endUserSSO`; fields `ssoApplicationId`, `ssoEnabled` and `fromSharedSignIn`); gRPC does
-  not yet. Not independently reviewed, and no OpenID certification claim.
+  `endUserSSO`; fields `ssoApplicationId`, `ssoEnabled` and `fromSharedSignIn`). gRPC
+  serves them too (`SSOService.Authorize` and `Logout`, which count against the credential
+  rate limit, and `TenantService.SetTenantSSOApplication`,
+  `ApplicationService.SetApplicationSSO` and `UserService.EndUserSSO`; fields
+  `sso_application_id`, `sso_enabled` and `from_shared_sign_in`). Not independently reviewed, and no OpenID certification claim.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi
