@@ -18,7 +18,7 @@ the app.
 
 ## Prerequisites
 
-- Go 1.24 or newer
+- Go 1.27 or newer
 - A running Chabi, prepared with `examples/setup.sh`, which registers the public
   application `example-pkce` with the redirect URI `com.example.chabi-pkce:/callback`
 - A user to sign in as (the curl below creates one)

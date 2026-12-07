@@ -8,7 +8,7 @@ described in [SECURITY.md](SECURITY.md).
 
 ## Getting set up
 
-You need Go 1.26 or newer (the core module itself needs only 1.24) and, optionally,
+You need Go 1.27 or newer (every module) and, optionally,
 Docker for the PostgreSQL, MySQL, MongoDB and Redis tests and Node.js for the OpenAPI lint.
 
 ```sh

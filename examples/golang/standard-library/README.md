@@ -6,7 +6,7 @@ dependency-free [`guard`](../../../src/guard) package. It follows the contract i
 
 ## Prerequisites
 
-- Go 1.24 or newer
+- Go 1.27 or newer
 - A running Chabi, prepared with `examples/setup.sh` (see [examples/README.md](../../README.md#run-an-example))
 
 ## Installation

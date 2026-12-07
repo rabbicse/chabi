@@ -19,7 +19,7 @@ shown are what it returned, shortened where marked with `…`.
 
 | You need | For |
 |---|---|
-| Docker, **or** Go 1.26+ | Running Chabi |
+| Docker, **or** Go 1.27+ | Running Chabi |
 | `curl` | Calling the API |
 | `jq` | Capturing IDs from responses in the commands below (optional, but the steps assume it) |
 | `openssl` | Generating secrets |

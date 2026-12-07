@@ -21,7 +21,7 @@ move data from one database to another.
 
 ### Binary
 
-Build from a checkout (Go 1.26+ for the server binary):
+Build from a checkout (Go 1.27+ for the server binary):
 
 ```sh
 make -C src build               # → src/bin/chabi, static, no cgo

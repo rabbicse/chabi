@@ -6,7 +6,7 @@ contract in [examples/README.md](../../README.md).
 
 ## Prerequisites
 
-- Go 1.26 or newer (required by current Gin releases)
+- Go 1.27 or newer
 - A running Chabi, prepared with `examples/setup.sh` (see [examples/README.md](../../README.md#run-an-example))
 
 ## Installation
