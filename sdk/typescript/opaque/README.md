@@ -1,0 +1,78 @@
+# @chabi/opaque
+
+A browser and Node client for Chabi's OPAQUE sign-in: the password is turned into a
+record and a proof on the user's device, and the password itself never reaches the
+server. OPAQUE in Chabi is **experimental, off by default, not independently
+reviewed**; the server serves these routes only when `CHABI_OPAQUE_KEY` is set.
+
+The package uses `@serenity-kit/opaque` (opaque-ke 4.0, an implementation of RFC 9807).
+Chabi's interop tests show it works with Chabi's Go server.
+
+It is not published. Install it from a checkout as a `file:` dependency:
+
+```json
+{ "dependencies": { "@chabi/opaque": "file:../chabi/sdk/typescript/opaque" } }
+```
+
+Build it first with `npm ci && npm run build` in this directory.
+
+## Use
+
+```ts
+import { fetchTransport, signUp, signIn, resetPassword, changePassword, proveLogin } from "@chabi/opaque";
+
+const t = fetchTransport({ baseUrl: "https://id.example.com", clientId: "app_..." });
+
+await signUp(t, { email, password, name });         // register/start + register/finish
+const session = await signIn(t, { email, password, deviceToken }); // login/start + login/finish
+await resetPassword(t, { token, password });        // token from the reset email
+await changePassword(t, { accessToken, password }); // signed in within the last 5 minutes
+const proof = await proveLogin(t, { email, password }); // { loginId, ke3, expiresIn }, no login/finish
+```
+
+`signIn` resolves with the `login/finish` answer as the transport returns it. If the
+account needs a second factor, it rejects with `ChabiOpaqueError` (`code`
+`mfa_required`, `details.mfa_token`). A wrong password, and an email Chabi does not
+know, both reject with `401 invalid_credentials` after `login/start` only, without
+a finish request. A malformed answer from the server rejects with `502 invalid_response`.
+
+## Fixed configuration
+
+The suite is fixed: ristretto255, SHA-512, 3DH, no identities, Argon2id (t=3,
+m=65536 KiB, p=4, 16 zero bytes of salt, 64 bytes of output), record suite `1`. It is
+exported as `KEY_STRETCHING` and passed on every call. **Changing any of it locks
+every user out**, because their records no longer open.
+
+Passwords are normalized to Unicode NFC before use, so composed and decomposed accents
+open the same record. An empty password is refused.
+
+## Transports
+
+- **Public apps** (browser, mobile web) use `fetchTransport` with their `client_id`, and
+  register their origin in `allowed_origins`. `fetchTransport` refuses a client secret.
+- **Confidential apps** write a transport that talks to their own server, which adds
+  the secret and forwards to Chabi. Never embed confidential client credentials in
+  frontend code.
+
+A transport is a function `(op, body, accessToken?) => Promise<Record<string, unknown>>`
+that returns the `data` of Chabi's answer and throws `ChabiOpaqueError` on an error.
+
+## Things to know
+
+- **Password rules are yours.** Chabi never sees the password, so it cannot check it.
+  The app must refuse weak and breached passwords before `signUp`, `resetPassword` and
+  `changePassword`, for example with a k-anonymity range query that sends only a
+  5-character SHA-1 prefix. The SDK does not do this.
+- **CSP:** the WebAssembly needs `'wasm-unsafe-eval'` in `script-src`.
+- **Size:** about 430 KB of JavaScript with the WebAssembly inside. Load it with a
+  dynamic `import()` on the pages that need it.
+- **Runtime:** Node 20.9 or newer, or a browser with WebAssembly. Each Argon2id run
+  takes about a second.
+- The SDK never logs, and never returns or sends the export key, the session key, the
+  password or the client state.
+
+## Tests
+
+`npm ci && npm run build && npm test` runs the unit and flow tests against an in-memory
+fake server. The interop tests, which run this client against Chabi's Go server, are run
+with `make -C src test-interop`.
