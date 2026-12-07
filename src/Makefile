@@ -5,7 +5,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
-.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
+.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -59,6 +59,11 @@ test-browser: ## Browser tests of the full-stack example (needs Node.js, npm ci 
 	if [ ! -x ../examples/fullstack/e2e/node_modules/.bin/playwright ]; then echo "test-browser: packages are not installed; run npm ci in examples/fullstack/e2e" >&2; exit 2; fi; \
 	if ! curl -fsS -o /dev/null --max-time 5 http://localhost:3000/ 2>/dev/null; then echo "test-browser: the full-stack example is not answering on localhost:3000; start it first (see docs/testing.md)" >&2; exit 2; fi; \
 	cd ../examples/fullstack/e2e && npm test
+
+test-interop: ## OPAQUE interop: the TypeScript client (Node + WASM) against real server processes and the Go client (needs Node.js 22 and npm)
+	@command -v node >/dev/null 2>&1 || { echo "test-interop: Node.js is not installed" >&2; exit 2; }
+	cd ../sdk/typescript/opaque && npm ci && npm run build && npm test
+	cd tests && CHABI_TEST_OPAQUE_SDK=$(abspath ../sdk/typescript/opaque) go test -count=1 -race -v -run '^TestOPAQUEInterop$$' ./e2e/
 
 smoke: ## Smoke-test a running server; needs SMOKE_URL, SMOKE_GRPC_ADDR, SMOKE_VERSION, SMOKE_ISSUER
 	@set -f; missing=""; \

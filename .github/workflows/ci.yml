@@ -267,6 +267,35 @@ jobs:
       - name: Smoke packages and end-to-end tests
         run: make -C src test-e2e
 
+  opaque-interop:
+    # The TypeScript OPAQUE client (Node and WASM) against real server
+    # processes and the Go client. Experimental; the tests show the clients
+    # work with Chabi's server and with each other.
+    name: OPAQUE interop (TypeScript client, Go server and Go client)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            src/cmd/chabi/go.sum
+            src/tests/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Interop tests
+        run: |
+          set -eo pipefail
+          log="$RUNNER_TEMP/interop.log"
+          make -C src test-interop | tee "$log"
+          .github/scripts/require-passed.sh "$log" TestOPAQUEInterop \
+            TestOPAQUEInterop/ts_sign_up_go_sign_in TestOPAQUEInterop/go_sign_up_ts_sign_in \
+            TestOPAQUEInterop/ts_reset_go_sign_in TestOPAQUEInterop/ts_switch_go_sign_in \
+            TestOPAQUEInterop/wrong_password TestOPAQUEInterop/unknown_email TestOPAQUEInterop/replayed_ke3 \
+            TestOPAQUEInterop/locked_account TestOPAQUEInterop/mfa_after_the_proof \
+            TestOPAQUEInterop/authorization_code TestOPAQUEInterop/unicode_password
+
   security:
     name: Vulnerability scan
     runs-on: ubuntu-latest
