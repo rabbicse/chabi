@@ -1,5 +1,6 @@
-// Package signin holds the sign-in app's browser sessions and token sealing.
-package signin
+package main
+
+// Browser sessions and token sealing for the sign-in app.
 
 import (
 	"crypto/aes"
@@ -38,6 +39,7 @@ type Account struct {
 type Pending struct {
 	Params   url.Values
 	MFAToken string
+	Email    string // the email typed at the first step, kept for the MFA step
 	Created  time.Time
 }
 
