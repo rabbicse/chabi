@@ -333,6 +333,8 @@ type WebAuthnCredential struct {
 const (
 	WebAuthnRegister = "register"
 	WebAuthnLogin    = "login"
+	PasskeyRegister  = "passkey_register"
+	PasskeyLogin     = "passkey_login"
 )
 
 // WebAuthnChallenge is a challenge issued to a browser. It is single use.
@@ -345,8 +347,31 @@ type WebAuthnChallenge struct {
 	MFAID         string
 	Kind          string
 	Challenge     []byte
-	ExpiresAt     time.Time
-	UsedAt        *time.Time
+	// UserHandle is the handle offered by a passkey registration.
+	UserHandle []byte
+	ExpiresAt  time.Time
+	UsedAt     *time.Time
+}
+
+// Passkey is a registered passkey, used to sign in on its own. It belongs to
+// the user, not to an MFA record. Never log or audit its credential ID, user
+// handle or key material.
+type Passkey struct {
+	ID             string
+	TenantID       string
+	UserID         string
+	RPID           string
+	CredentialID   []byte
+	PublicKey      []byte
+	AAGUID         []byte
+	UserHandle     []byte
+	SignCount      uint32
+	Transports     []string
+	BackupEligible bool
+	BackupState    bool
+	Name           string
+	CreatedAt      time.Time
+	LastUsedAt     *time.Time
 }
 
 // Social sign-in providers.

@@ -327,6 +327,31 @@ type Store interface {
 	// that expires after at and returns it. Otherwise it returns
 	// domain.ErrNotFound.
 	ConsumeWebAuthnChallenge(ctx context.Context, id string, at time.Time) (*domain.WebAuthnChallenge, error)
+	// WebAuthnCredentialExists reports whether any tenant has a second-factor
+	// key with this RPID and CredentialID. It does not look at passkeys.
+	WebAuthnCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error)
+
+	// CreatePasskey returns domain.ErrNotFound unless the user exists in
+	// k.TenantID and is not being deleted, and domain.ErrConflict if a passkey
+	// with the same RPID and CredentialID exists, in any tenant.
+	CreatePasskey(ctx context.Context, k *domain.Passkey) error
+	// ListPasskeys returns the user's passkeys, oldest first, for every RP ID.
+	ListPasskeys(ctx context.Context, tenantID, userID string) ([]*domain.Passkey, error)
+	// GetPasskeyByCredential returns domain.ErrNotFound if the tenant has no
+	// such passkey.
+	GetPasskeyByCredential(ctx context.Context, tenantID, rpID string, credentialID []byte) (*domain.Passkey, error)
+	// DeletePasskey returns domain.ErrNotFound if the user has no such passkey.
+	DeletePasskey(ctx context.Context, tenantID, userID, id string) error
+	// DeleteUserPasskeys deletes all the user's passkeys and returns how many.
+	DeleteUserPasskeys(ctx context.Context, tenantID, userID string) (int, error)
+	// UsePasskey sets SignCount to newCount, BackupState to backupState and
+	// LastUsedAt to at, atomically and only if SignCount is still oldCount.
+	// Otherwise it returns domain.ErrConflict, or domain.ErrNotFound if the
+	// passkey is gone.
+	UsePasskey(ctx context.Context, tenantID, userID, id string, oldCount, newCount uint32, backupState bool, at time.Time) error
+	// PasskeyCredentialExists reports whether any tenant has a passkey with
+	// this RPID and CredentialID. It does not look at second-factor keys.
+	PasskeyCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error)
 
 	// PutIdentityProvider inserts or replaces the provider of (TenantID,
 	// Provider), keeping an existing CreatedAt. It returns domain.ErrNotFound
@@ -382,6 +407,6 @@ type Store interface {
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
 	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
-	// records. DeleteUser removes the user's external identities.
+	// records. DeleteUser removes the user's external identities and passkeys.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }
