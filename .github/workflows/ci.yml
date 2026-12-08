@@ -198,6 +198,8 @@ jobs:
             TestMySQLConformance/IdempotencyRecords TestMySQLConformance/IdempotencyReserveIsAtomic TestMySQLConformance/IdempotencyTakeoverFencesOldToken TestMySQLConformance/IdempotencyExpiry \
             TestMongoConformance/IdempotencyRecords TestMongoConformance/IdempotencyReserveIsAtomic TestMongoConformance/IdempotencyTakeoverFencesOldToken TestMongoConformance/IdempotencyExpiry \
             TestMySQLIdempotencyMigrationResumes TestMySQLIdempotencyMigrationResumes/after_0_statements TestMySQLIdempotencyMigrationResumes/after_1_statements \
+            TestMongoConformance/Passkeys TestMongoConformance/PasskeyCredentialIDsAreUnique TestMongoConformance/PasskeyUseRace TestMongoConformance/PasskeyChallenges TestMongoConformance/PasskeyDeletes TestMongoConformance/CredentialExistsAcrossTables \
+            TestMongoPasskeyOnAUserBeingDeleted TestMongoDeadPasskeyDoesNotBlockReRegistration TestMongoNothingOutlivesItsParent/passkey_and_user \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

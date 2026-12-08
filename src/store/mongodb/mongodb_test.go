@@ -194,6 +194,7 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 		"legacy credential and user":        {"legacy_credentials", "users"},
 		"device and user":                   {"devices", "users"},
 		"session and device":                {"sessions", "devices"},
+		"passkey and user":                  {"passkeys", "users"},
 	}
 	cases := map[string]func(t *testing.T) (remove, create func(context.Context) error, left func() int64){
 		"session and application": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
@@ -263,6 +264,14 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 			return func(ctx context.Context) error { return st.DeleteUser(ctx, tenant, u.ID) },
 				func(ctx context.Context) error { return st.CreateDevice(ctx, device(u)) },
 				func() int64 { return count(t, st.devices, bson.D{eq("user_id", u.ID)}) }
+		},
+		"passkey and user": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			u := addUser(t, st, tenant)
+			return func(ctx context.Context) error { return st.DeleteUser(ctx, tenant, u.ID) },
+				func(ctx context.Context) error {
+					return st.CreatePasskey(ctx, passkey(u, "example.com", []byte(security.NewID())))
+				},
+				func() int64 { return count(t, st.passkeys, bson.D{eq("user_id", u.ID)}) }
 		},
 		// A device's sessions are revoked, not deleted, so only an active one
 		// would outlive it.

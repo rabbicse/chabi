@@ -91,6 +91,9 @@ func TestMongoDeadKeyDoesNotBlockReRegistration(t *testing.T) {
 	// A row whose MFA record is gone, as if the DeleteMany after DeleteMFA failed.
 	dead := webauthnKey(&domain.MFA{ID: security.NewID(), UserID: p.user.ID, TenantID: p.tenant.ID}, "example.com", credID)
 	must(t, insert(ctx, st.webauthnCredentials, toWebAuthnDoc(dead)))
+	if found, err := st.WebAuthnCredentialExists(ctx, "example.com", credID); err != nil || found {
+		t.Fatalf("dead key: exists = %v, %v; want false", found, err)
+	}
 
 	m := confirmedMFA(t, st, q.user)
 	k := webauthnKey(m, "example.com", credID)

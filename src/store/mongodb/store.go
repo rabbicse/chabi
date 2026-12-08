@@ -448,6 +448,10 @@ func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
 			if _, err := s.externalIdentities.DeleteMany(ctx, byUser); err != nil {
 				return err
 			}
+			// Nor can a passkey.
+			if _, err := s.passkeys.DeleteMany(ctx, byUser); err != nil {
+				return err
+			}
 			// No device can be added once the user is closed.
 			if _, err := s.devices.DeleteMany(ctx, byUser); err != nil {
 				return err

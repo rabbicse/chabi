@@ -50,18 +50,18 @@ func (s *Store) CreateWebAuthnCredential(ctx context.Context, c *domain.WebAuthn
 	return insertChild(ctx, s.webauthnCredentials, c.ID, doc, p)
 }
 
-// deleteDeadKey deletes the key with this RP ID and credential ID if it no
-// longer counts, and reports whether the pair may be tried again. A key is dead
-// if its user is missing or closed, or its MFA record is not the user's
-// current, confirmed one. Only that exact row is deleted.
-func (s *Store) deleteDeadKey(ctx context.Context, rpID string, credentialID []byte) (bool, error) {
+// keyByCredential returns the key with this RP ID and credential ID, in any
+// tenant, or nil if there is none, and whether it counts. A key is dead if its
+// user is missing or closed, or its MFA record is not the user's current,
+// confirmed one.
+func (s *Store) keyByCredential(ctx context.Context, rpID string, credentialID []byte) (*webAuthnCredentialDoc, bool, error) {
 	k, err := findOne[webAuthnCredentialDoc](ctx, s.webauthnCredentials,
 		bson.D{eq("rp_id", rpID), eq("credential_id", credentialID)})
 	if errors.Is(err, domain.ErrNotFound) {
-		return true, nil // deleted in the meantime
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	var u struct {
 		Closed any     `bson:"closed"`
@@ -71,15 +71,32 @@ func (s *Store) deleteDeadKey(ctx context.Context, rpID string, credentialID []b
 		options.FindOne().SetProjection(bson.D{eq("closed", 1), eq("mfa", 1)})).Decode(&u)
 	live := err == nil && u.Closed == nil && u.MFA != nil && u.MFA.ID == k.MFAID && u.MFA.ConfirmedAt != nil
 	if err != nil && mapErr(err) != domain.ErrNotFound {
-		return false, mapErr(err)
+		return nil, false, mapErr(err)
 	}
-	if live {
-		return false, nil
+	return k, live, nil
+}
+
+// deleteDeadKey deletes the key with this RP ID and credential ID if it no
+// longer counts, and reports whether the pair may be tried again. Only that
+// exact row is deleted.
+func (s *Store) deleteDeadKey(ctx context.Context, rpID string, credentialID []byte) (bool, error) {
+	k, live, err := s.keyByCredential(ctx, rpID, credentialID)
+	if err != nil || live {
+		return false, err
+	}
+	if k == nil {
+		return true, nil // deleted in the meantime
 	}
 	if _, err := s.webauthnCredentials.DeleteOne(ctx, bson.D{eq("_id", k.ID), eq("mfa_id", k.MFAID)}); err != nil {
 		return false, mapErr(err)
 	}
 	return true, nil
+}
+
+// WebAuthnCredentialExists does not count a dead key: its credential ID is free.
+func (s *Store) WebAuthnCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error) {
+	_, live, err := s.keyByCredential(ctx, rpID, credentialID)
+	return live, err
 }
 
 func (s *Store) ListWebAuthnCredentials(ctx context.Context, tenantID, userID, mfaID string) ([]*domain.WebAuthnCredential, error) {
