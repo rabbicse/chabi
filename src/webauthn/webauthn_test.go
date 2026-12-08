@@ -212,9 +212,21 @@ func TestVerifyRefuses(t *testing.T) {
 		_, err := v.VerifyRegistration(rp, ch, []byte("user-1"), resp)
 		return err
 	}
-	asr := func(rp fido.RP, ch []byte, cred fido.Credential, resp []byte) error {
-		_, _, err := v.VerifyAssertion(rp, ch, cred, resp)
-		return err
+	// asr is VerifyAssertion or VerifyPasskey: every case below must be
+	// refused by both.
+	var asr func(rp fido.RP, ch []byte, cred fido.Credential, resp []byte) error
+	assertions := map[string]func(fido.RP, []byte, fido.Credential, []byte) error{
+		"second_factor": func(rp fido.RP, ch []byte, cred fido.Credential, resp []byte) error {
+			_, _, err := v.VerifyAssertion(rp, ch, cred, resp)
+			return err
+		},
+		"passkey": func(rp fido.RP, ch []byte, cred fido.Credential, resp []byte) error {
+			a, err := v.VerifyPasskey(rp, ch, cred, resp)
+			if err != nil && a != nil {
+				return errors.New("a result was returned with an error")
+			}
+			return err
+		},
 	}
 
 	cases := map[string]check{
@@ -249,6 +261,8 @@ func TestVerifyRefuses(t *testing.T) {
 			return []error{
 				reg(rp, ch, create(t, softkey.New(softkey.ES256), origin, creation("evil.com", ch))),
 				asr(rp, ch, *cred, get(t, k, origin, request("evil.com", ch))),
+				// An empty RP ID never matches, even an empty one.
+				asr(fido.RP{Origins: rp.Origins}, ch, *cred, get(t, k, origin, request("", ch))),
 			}
 		},
 		"wrong_challenge": func(t *testing.T) []error {
@@ -399,14 +413,103 @@ func TestVerifyRefuses(t *testing.T) {
 		},
 	}
 
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			for i, err := range c(t) {
-				if !errors.Is(err, fido.ErrBadResponse) {
-					t.Errorf("case %d: got %v, want ErrBadResponse", i, err)
+	for method, f := range assertions {
+		asr = f
+		for name, c := range cases {
+			t.Run(method+"/"+name, func(t *testing.T) {
+				for i, err := range c(t) {
+					if !errors.Is(err, fido.ErrBadResponse) {
+						t.Errorf("case %d: got %v, want ErrBadResponse", i, err)
+					}
 				}
-			}
-		})
+			})
+		}
+	}
+}
+
+// passkeyAnswer registers k, then signs in with it through VerifyPasskey.
+func passkeyAnswer(t *testing.T, v fido.Verifier, k *softkey.Key) *fido.Assertion {
+	t.Helper()
+	cred := register(t, v, rp, k, origin)
+	ch := challenge()
+	a, err := v.VerifyPasskey(rp, ch, *cred, get(t, k, origin, request(rpID, ch)))
+	if err != nil {
+		t.Fatalf("passkey: %v", err)
+	}
+	return a
+}
+
+func TestVerifyPasskeyReturnsHandleAndFlags(t *testing.T) {
+	v := webauthn.New()
+	h := []byte("0123456789abcdef0123456789abcdef")
+	k := softkey.New(softkey.ES256)
+	k.UserHandle, k.UserVerified, k.BackupEligible, k.BackupState = h, true, true, true
+	a := passkeyAnswer(t, v, k)
+	if !bytes.Equal(a.UserHandle, h) || !a.UserVerified || !a.BackupEligible || !a.BackupState ||
+		a.SignCount != k.SignCount || a.SignCount == 0 {
+		t.Errorf("%+v, key count %d", a, k.SignCount)
+	}
+
+	// The flags are read, not assumed, and a response without a user handle
+	// reports none.
+	k = softkey.New(softkey.EdDSA)
+	k.BackupEligible = true
+	a = passkeyAnswer(t, v, k)
+	if a.UserHandle != nil || !a.BackupEligible || a.BackupState {
+		t.Errorf("%+v", a)
+	}
+}
+
+func TestVerifyPasskeyReportsNoUV(t *testing.T) {
+	k := softkey.New(softkey.ES256)
+	k.UserVerified = false
+	if a := passkeyAnswer(t, webauthn.New(), k); a.UserVerified || a.BackupEligible || a.BackupState {
+		t.Errorf("%+v", a)
+	}
+}
+
+func TestVerifyPasskeyChecksOriginAndRPID(t *testing.T) {
+	v := webauthn.New()
+	k := softkey.New(softkey.ES256)
+	k.UserHandle = []byte("handle")
+	cred := register(t, v, rp, k, origin)
+	ch := challenge()
+	good := get(t, k, origin, request(rpID, ch))
+	if _, err := v.VerifyPasskey(rp, ch, *cred, good); err != nil {
+		t.Fatalf("good answer: %v", err)
+	}
+	otherID := *cred
+	otherID.ID = []byte("another credential")
+	for name, c := range map[string]struct {
+		cred fido.Credential
+		resp []byte
+	}{
+		"other origin":     {*cred, get(t, k, "https://evil.com", request(rpID, ch))},
+		"other RP ID":      {*cred, get(t, k, origin, request("evil.com", ch))},
+		"other challenge":  {*cred, get(t, k, origin, request(rpID, challenge()))},
+		"other credential": {otherID, good},
+	} {
+		if a, err := v.VerifyPasskey(rp, ch, c.cred, c.resp); a != nil || !errors.Is(err, fido.ErrBadResponse) {
+			t.Errorf("%s: got %+v, %v", name, a, err)
+		}
+	}
+}
+
+func TestSoftKeyCredProps(t *testing.T) {
+	v := webauthn.New()
+	yes, no := true, false
+	for _, want := range []*bool{nil, &yes, &no} {
+		k := softkey.New(softkey.ES256)
+		k.CredProps = want
+		ch := challenge()
+		resp := create(t, k, origin, creation(rpID, ch))
+		if _, err := v.VerifyRegistration(rp, ch, nil, resp); err != nil {
+			t.Fatalf("registration: %v", err)
+		}
+		rk, reported := fido.ReportedDiscoverable(resp)
+		if reported != (want != nil) || rk != (want != nil && *want) {
+			t.Errorf("credProps %v: got (%v, %v)", want, rk, reported)
+		}
 	}
 }
 
