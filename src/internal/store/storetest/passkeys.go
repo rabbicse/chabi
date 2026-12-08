@@ -3,6 +3,8 @@ package storetest
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"math"
 	"reflect"
 	"sync"
 	"testing"
@@ -205,14 +207,125 @@ func testPasskeyCredentialIDsAreUnique(t *testing.T, f fixture) {
 	again := f.passkey(ou, "example.com", 2*time.Minute)
 	again.CredentialID = bytes.Clone(k.CredentialID)
 	must(t, f.st.CreatePasskey(ctx, again))
+
+	testPasskeyCredentialIDBytes(t, f, u2, ou)
+	testPasskeyCreateRace(t, f, tn, other)
+}
+
+// testPasskeyCredentialIDBytes checks that a credential ID is kept and matched
+// as bytes: it may be any 1 to 1023 of them.
+func testPasskeyCredentialIDBytes(t *testing.T, f fixture, u, other *domain.User) {
+	t.Helper()
+	// Two of the longest IDs, holding every byte value, that differ only in
+	// the last byte.
+	long := make([]byte, 1023)
+	for i := range long {
+		long[i] = byte(i)
+	}
+	long[0], long[1], long[1022] = 0x00, 0xff, 0x00
+	longTwin := bytes.Clone(long)
+	longTwin[1022] = 0xff
+	// Their base64url forms, ABCD and abcd, differ only in letter case.
+	upper, lower := []byte{0x00, 0x10, 0x83}, []byte{0x69, 0xb7, 0x1d}
+
+	var made []*domain.Passkey
+	for i, cred := range [][]byte{long, longTwin, upper, lower} {
+		k := f.passkey(u, "bytes.example", time.Duration(i)*time.Minute)
+		k.CredentialID = bytes.Clone(cred)
+		exists, err := f.st.PasskeyCredentialExists(ctx, k.RPID, k.CredentialID)
+		must(t, err)
+		if exists {
+			t.Fatalf("credential ID %d exists before it was stored", i)
+		}
+		must(t, f.st.CreatePasskey(ctx, k))
+		made = append(made, k)
+	}
+	listed := map[string]*domain.Passkey{}
+	for _, k := range f.listPasskeys(u) {
+		listed[k.ID] = k
+	}
+	for i, k := range made {
+		if g := f.getPasskey(k); !samePasskey(g, k) {
+			t.Fatalf("credential ID %d resolved to %+v, want %+v", i, g, k)
+		}
+		if g := listed[k.ID]; g == nil || !samePasskey(g, k) {
+			t.Fatalf("credential ID %d listed as %+v, want %+v", i, g, k)
+		}
+		exists, err := f.st.PasskeyCredentialExists(ctx, k.RPID, k.CredentialID)
+		must(t, err)
+		if !exists {
+			t.Fatalf("credential ID %d does not exist after it was stored", i)
+		}
+		dup := f.passkey(other, k.RPID, 0)
+		dup.CredentialID = bytes.Clone(k.CredentialID)
+		wantErr(t, f.st.CreatePasskey(ctx, dup), domain.ErrConflict)
+	}
+}
+
+// testPasskeyCreateRace stores one (RP ID, credential ID) for several users of
+// two tenants at once: only one may have it.
+func testPasskeyCreateRace(t *testing.T, f fixture, a, b *domain.Tenant) {
+	t.Helper()
+	const n = 8
+	keys := make([]*domain.Passkey, n)
+	for i := range n {
+		tn := a
+		if i%2 == 1 {
+			tn = b
+		}
+		keys[i] = f.passkey(f.user(tn.ID, fmt.Sprintf("race%d@example.com", i)), "race.example", 0)
+		keys[i].CredentialID = []byte("raced credential")
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = f.st.CreatePasskey(ctx, keys[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+	won := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, domain.ErrConflict):
+			t.Fatalf("create %d: got error %v, want %v", i+1, err, domain.ErrConflict)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d creates succeeded, want exactly 1", won)
+	}
+	for i, k := range keys {
+		got := f.listPasskeys(&domain.User{TenantID: k.TenantID, ID: k.UserID})
+		if want := errs[i] == nil; (len(got) == 1) != want || len(got) > 1 {
+			t.Fatalf("user %d has %d passkeys, create error %v", i+1, len(got), errs[i])
+		}
+	}
 }
 
 func testPasskeyUseRace(t *testing.T, f fixture) {
 	tn := f.tenant("acme")
 	u := f.user(tn.ID, "ada@example.com")
 	k := f.passkey(u, "example.com", 0)
-	k.SignCount, k.BackupState = 0, false
+	// Eligible but not backed up, so that the two flags cannot be mistaken for
+	// each other.
+	k.SignCount, k.BackupEligible, k.BackupState = 0, true, false
 	must(t, f.st.CreatePasskey(ctx, k))
+	if g := f.getPasskey(k); !samePasskey(g, k) {
+		t.Fatalf("before use: got %+v, want %+v", g, k)
+	}
+	// used is k as it should read after a use.
+	used := func(count uint32, backupState bool, at time.Time) *domain.Passkey {
+		x := clonePasskey(k)
+		x.SignCount, x.BackupState, x.LastUsedAt = count, backupState, &at
+		return x
+	}
 
 	const n = 8
 	errs := make([]error, n)
@@ -240,40 +353,50 @@ func testPasskeyUseRace(t *testing.T, f fixture) {
 	if won != 1 {
 		t.Fatalf("%d uses succeeded, want exactly 1", won)
 	}
-	g := f.getPasskey(k)
-	if g.SignCount != 1 || !g.BackupState || g.LastUsedAt == nil || !g.LastUsedAt.Equal(ts(time.Hour)) {
-		t.Fatalf("after use: count %d, backup state %v, last used %v", g.SignCount, g.BackupState, g.LastUsedAt)
+	want := used(1, true, ts(time.Hour))
+	if g := f.getPasskey(k); !samePasskey(g, want) {
+		t.Fatalf("after use: got %+v, want %+v", g, want)
 	}
 
 	// A stale count changes nothing; a current one works again.
 	wantErr(t, f.st.UsePasskey(ctx, tn.ID, u.ID, k.ID, 0, 9, false, ts(2*time.Hour)), domain.ErrConflict)
-	if g = f.getPasskey(k); g.SignCount != 1 || !g.BackupState || !g.LastUsedAt.Equal(ts(time.Hour)) {
+	if g := f.getPasskey(k); !samePasskey(g, want) {
 		t.Fatalf("a stale use changed the passkey: %+v", g)
 	}
-	must(t, f.st.UsePasskey(ctx, tn.ID, u.ID, k.ID, 1, 7, false, ts(2*time.Hour)))
-	if g = f.getPasskey(k); g.SignCount != 7 || g.BackupState || !g.LastUsedAt.Equal(ts(2*time.Hour)) {
-		t.Fatalf("after second use: count %d, backup state %v, last used %v", g.SignCount, g.BackupState, g.LastUsedAt)
+	// The largest count fits, and the time keeps its milliseconds.
+	at := ts(2*time.Hour + 456*time.Millisecond)
+	must(t, f.st.UsePasskey(ctx, tn.ID, u.ID, k.ID, 1, math.MaxUint32, false, at))
+	want = used(math.MaxUint32, false, at)
+	if g := f.getPasskey(k); !samePasskey(g, want) {
+		t.Fatalf("after second use: got %+v, want %+v", g, want)
+	}
+	if got := f.listPasskeys(u); len(got) != 1 || !samePasskey(got[0], want) {
+		t.Fatalf("listed after second use: %+v, want %+v", got, want)
 	}
 
 	// Another user's or tenant's passkey is not found, and is not changed.
-	wantErr(t, f.st.UsePasskey(ctx, tn.ID, "other", k.ID, 7, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
-	wantErr(t, f.st.UsePasskey(ctx, "other", u.ID, k.ID, 7, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
-	if g = f.getPasskey(k); g.SignCount != 7 || g.BackupState {
+	wantErr(t, f.st.UsePasskey(ctx, tn.ID, "other", k.ID, math.MaxUint32, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
+	wantErr(t, f.st.UsePasskey(ctx, "other", u.ID, k.ID, math.MaxUint32, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
+	if g := f.getPasskey(k); !samePasskey(g, want) {
 		t.Fatalf("a refused use changed the passkey: %+v", g)
 	}
 
 	// Authenticators without a counter always report 0, so a use that changes
 	// no value, even at the same instant, still succeeds.
 	zero := f.passkey(u, "example.com", time.Minute)
-	zero.SignCount = 0
+	zero.SignCount, zero.BackupEligible, zero.BackupState = 0, false, false
 	must(t, f.st.CreatePasskey(ctx, zero))
 	for range 2 {
 		must(t, f.st.UsePasskey(ctx, tn.ID, u.ID, zero.ID, 0, 0, true, ts(time.Hour)))
 	}
+	// A use never changes whether the passkey is eligible for backup.
+	if g := f.getPasskey(zero); g.BackupEligible || !g.BackupState {
+		t.Fatalf("after use: backup eligible %v, backup state %v", g.BackupEligible, g.BackupState)
+	}
 
 	// A deleted passkey is gone.
 	must(t, f.st.DeletePasskey(ctx, tn.ID, u.ID, k.ID))
-	wantErr(t, f.st.UsePasskey(ctx, tn.ID, u.ID, k.ID, 7, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
+	wantErr(t, f.st.UsePasskey(ctx, tn.ID, u.ID, k.ID, math.MaxUint32, 8, true, ts(3*time.Hour)), domain.ErrNotFound)
 }
 
 func testPasskeyChallenges(t *testing.T, f fixture) {
