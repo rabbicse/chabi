@@ -299,16 +299,17 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 			"This answer does not belong to a sign-in started in this browser, was already used or has expired. Start again.", "")
 		return
 	}
+	// iss is checked first, also for an error answer (RFC 9207, section 2.4).
+	if q.Get("iss") != s.cfg.Issuer {
+		s.signInFailed(w, r, http.StatusBadRequest, "The answer did not come from the expected Chabi.", "wrong_issuer")
+		return
+	}
 	if e := q.Get("error"); e != "" {
 		code := "unexpected_response"
 		if codeRE.MatchString(e) {
 			code = e
 		}
 		s.signInFailed(w, r, http.StatusBadRequest, "The sign-in was refused.", code)
-		return
-	}
-	if q.Get("iss") != s.cfg.Issuer {
-		s.signInFailed(w, r, http.StatusBadRequest, "The answer did not come from the expected Chabi.", "wrong_issuer")
 		return
 	}
 	code := q.Get("code")

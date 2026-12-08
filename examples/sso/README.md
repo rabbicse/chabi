@@ -13,7 +13,9 @@ Three small Go programs show Chabi's single sign-on (SSO) on one machine:
   only gets a random session ID.
 
 Sign in at App A, then open App B: it gets a code from the shared sign-in without asking
-for a password again. Signing out at either app ends the shared sign-in.
+for a password again. Signing out of one app ends only that app's session. "Sign out
+everywhere" on the sign-in app (`https://localhost:4000`) ends the shared sign-in and every
+app session opened from it.
 
 This uses OAuth 2.0 with PKCE and OpenID Connect ID tokens as Chabi implements them. It
 makes no claim of OpenID certification or conformance.
@@ -37,31 +39,49 @@ Open `https://localhost:4001` and `https://localhost:4002`.
 
 ### The certificate warning
 
-The apps need https (their cookies are `__Host-` cookies, which browsers only accept over
-https). Without a certificate the programs make a **self-signed** one at start, so the
-browser warns once per address: accept it for ports 4000, 4001 and 4002. To use your own
-(for example from `mkcert`), set `TLS_CERT` and `TLS_KEY` to the PEM files, in
-`examples/sso/.env` or the environment before `run.sh`; both are used by all three programs.
+The apps need https because Chabi allows single sign-on only for applications whose
+redirect URIs are all https (http is refused, even for `localhost`). Their `__Host-` cookies
+need https too. Without a certificate the programs make a **self-signed** one at start, so
+the browser warns once per address: accept it for ports 4000, 4001 and 4002. To use your own
+(for example from `mkcert`), set `TLS_CERT` and `TLS_KEY` to the PEM files in the
+environment before `run.sh`; both are used by all three programs. (Do not put them in
+`examples/sso/.env`: `configure.sh` rewrites that file.)
 
 ### Things to know
 
 - On `localhost` all three apps are **one site** (cookies ignore the port), so `SameSite`
   behaves differently here than with separate domains. The cookies have distinct names
   (`__Host-signin`, `__Host-app-a`, `__Host-app-b`) so they do not collide.
+- Because cookies ignore the port, every program here receives every cookie, including the
+  sign-in app's session ID, and can set any of them. In production the sign-in app must be
+  on its own host name.
+- The sign-in app keeps its browser sessions in memory, and its cookie is a session
+  cookie. Restarting it, or closing the browser, forgets the shared sign-in: "Sign out
+  everywhere" is then gone while the apps stay signed in until their own sessions end. A
+  browser left unused for 8 hours is dropped too; the sign-in app then ends its shared
+  sign-in at Chabi itself (best effort). A real sign-in app must keep tokens at least as long
+  as the app sessions they opened.
 - Mobile apps are not part of this example yet.
 
 ## What the sign-in app must do
 
-Each rule below is done by the sign-in app, in `signin/`:
+Each rule below is done by the sign-in app, in `signin/` (with `internal/web/` for the
+parts both programs share):
 
 | Rule | Where |
 |---|---|
-| Authenticate to Chabi as the tenant's sign-in app (client credentials) when calling `POST /api/v1/sso/authorize` and `/sso/logout` | `signin/chabi.go` |
-| Keep each browser's `sso_token` only on the server, encrypted with AES-256-GCM; the browser holds just a random ID in a `__Host-` cookie (`Secure`, `HttpOnly`); never show the token to a page or to the apps | `signin/session.go`, `internal/web/web.go` |
-| Show its own pages for the login, MFA, account choice and consent answers (`login_required`, `mfa_required`, `account_selection_required`, `consent_required`) | `signin/server.go`, `signin/pages.go` |
-| Send the browser back to the app's `redirect_uri` with the code, `state` and `iss` | `signin/server.go` |
-| Reject stale browsers and expired shared sign-ins, and cap how many are kept | `signin/session.go` |
-| End the shared sign-in at Chabi on sign-out (`/sso/logout`) | `signin/server.go`, `signin/chabi.go` |
+| Call `POST /api/v1/sso/authorize` and `/sso/logout` only from its server, as the tenant's sign-in app (client ID and secret in HTTP Basic), without an `Origin` header | `signin/chabi.go` (`Chabi.call`) |
+| Keep each browser's `sso_token` only on its server, sealed with AES-256-GCM (key from `SIGNIN_TOKEN_KEY`); never put it in a URL, log, page or cookie, or give it to the apps | `signin/session.go` (`Sealer`), `signin/server.go` (`signedIn`, the request log) |
+| Keep the token after it expires, so "Sign out everywhere" can still end the shared sign-in; when a signed-in browser is dropped after 8 idle hours, end its shared sign-in at Chabi (best effort) | `signin/server.go` (`signedIn`, `endIdle`), `signin/session.go` (`OnIdleDrop`) |
+| Give the browser only a random session ID, in a `__Host-` cookie with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/` | `internal/web/web.go` (`SetCookie`), `signin/session.go` |
+| Change the session ID at every sign-in, after the password and after the MFA step | `signin/session.go` (`Rotate`), `signin/server.go` (`signedIn`) |
+| Check a CSRF token, compared in constant time, on every form (`/login`, `/mfa`, `/logout`) | `internal/web/web.go` (`CSRFOK`), `signin/server.go` (`postForm`) |
+| Refuse to be framed and load no scripts: `X-Frame-Options: DENY`, a `Content-Security-Policy` with `default-src 'none'` and `frame-ancestors 'none'`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every response; serve only https | `internal/web/web.go` (`Secure`), `internal/devtls/` |
+| Keep each authorization request separately (random request ID, bound to the browser session, single use, 10 minutes), so two tabs cannot mix them; accept only the parameters Chabi takes, each once, and forward them unchanged | `signin/session.go` (`AddRequest`, `TakeRequest`), `signin/server.go` (`checkRequest`, `authorize`) |
+| Send the old `sso_token` with the new credentials, so Chabi ends the old shared sign-in when another account signs in | `signin/server.go` (`login`, `mfa`) |
+| Show the login and MFA forms for `login_required`, `account_selection_required` and `mfa_required`; with `prompt=none`, show an error page instead of a form. Any other refusal (`consent_required`, say) gets a "Sign-in did not finish" page with the code | `signin/server.go` (`authorize`, `signedIn`, `chabiFailed`), `signin/pages.go` |
+| Redirect only to the `redirect_to` Chabi returned, and only when it is the request's `redirect_uri` followed by `?`; never redirect on an error, but show a page | `signin/server.go` (`redirect`, `fail`) |
+| Show which account is signed in, offer "Use another account" on the login form, and "Sign out everywhere" on its account page (`/`), which ends the shared sign-in at Chabi and keeps the token if that fails | `signin/pages.go`, `signin/server.go` (`account`, `logout`) |
 
 Each web app (`webapp/`) does its part of the contract: PKCE and `state` on every
 sign-in (`webapp/oauth.go`), checking the ID token's issuer, audience and nonce and the
@@ -72,4 +92,12 @@ sign-in (`webapp/oauth.go`), checking the ID token's issuer, audience and nonce 
 
 ```sh
 cd examples/sso && go vet ./... && go test ./...
+```
+
+The browser tests in `examples/sso/e2e` drive all three programs with Playwright. They need
+Chabi running with `CHABI_MFA_KEY` set (one test uses two-step sign-in), `examples/setup.sh` and `examples/sso/configure.sh` done, and
+`examples/sso/run.sh` serving ports 4000 to 4002:
+
+```sh
+cd examples/sso/e2e && npm ci && npx playwright test
 ```

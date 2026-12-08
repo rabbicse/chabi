@@ -581,10 +581,33 @@ func TestCallbackRefusesWrongIss(t *testing.T) {
 		q := b.login("")
 		wantRefused(t, b, b.get(callbackPath(q.Get("state"), "chc_code1", iss)))
 	}
+	// An error answer is checked for iss first (RFC 9207): a wrong issuer is
+	// refused as such, and its error code is not shown.
+	b := a.browser()
+	q := b.login("")
+	res := b.get("/callback?" + url.Values{"error": {"access_denied"}, "state": {q.Get("state")}, "iss": {"https://evil.example"}}.Encode())
+	wantRefused(t, b, res)
+	if body := bodyOf(res); !strings.Contains(body, "wrong_issuer") || strings.Contains(body, "access_denied") {
+		t.Errorf("want the wrong-issuer refusal: %s", body)
+	}
 	if n := a.fake.tokenCalls(); n != 0 {
 		t.Fatalf("%d token calls", n)
 	}
 }
+
+// TestPagesSayNotReady: the heading area of every page says "not ready".
+func TestPagesSayNotReady(t *testing.T) {
+	a := newTestApp(t)
+	b := a.browser()
+	for _, path := range []string{"/", "/callback?state=nope"} {
+		body := bodyOf(b.get(path))
+		if m := headerRE.FindStringSubmatch(body); m == nil || !strings.Contains(m[1], "(not ready)") {
+			t.Errorf("%s: heading area lacks \"not ready\": %s", path, body)
+		}
+	}
+}
+
+var headerRE = regexp.MustCompile(`(?s)<header>(.*?)</header>`)
 
 func TestCallbackRefusesWrongNonce(t *testing.T) {
 	a := newTestApp(t)

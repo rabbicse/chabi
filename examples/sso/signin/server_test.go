@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -314,15 +315,17 @@ func TestAuthorizeRejectsBadRequests(t *testing.T) {
 	ok := url.Values{"client_id": {"app_x"}, "redirect_uri": {redirectA}, "state": {"st"},
 		"code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGcSMw-cM"}, "code_challenge_method": {"S256"}}
 	cases := map[string]func(q url.Values){
-		"no client_id":      func(q url.Values) { q.Del("client_id") },
-		"no redirect_uri":   func(q url.Values) { q.Del("redirect_uri") },
-		"no state":          func(q url.Values) { q.Del("state") },
-		"no code_challenge": func(q url.Values) { q.Del("code_challenge") },
-		"plain method":      func(q url.Values) { q.Set("code_challenge_method", "plain") },
-		"repeated param":    func(q url.Values) { q.Add("redirect_uri", redirectB) },
-		"sso_token in URL":  func(q url.Values) { q.Set("sso_token", "chso_attacker") },
-		"email in URL":      func(q url.Values) { q.Set("email", "x@example.com") },
-		"bad max_age":       func(q url.Values) { q.Set("max_age", "-1") },
+		"no client_id":              func(q url.Values) { q.Del("client_id") },
+		"no redirect_uri":           func(q url.Values) { q.Del("redirect_uri") },
+		"no state":                  func(q url.Values) { q.Del("state") },
+		"no code_challenge":         func(q url.Values) { q.Del("code_challenge") },
+		"plain method":              func(q url.Values) { q.Set("code_challenge_method", "plain") },
+		"repeated param":            func(q url.Values) { q.Add("redirect_uri", redirectB) },
+		"sso_token in URL":          func(q url.Values) { q.Set("sso_token", "chso_attacker") },
+		"email in URL":              func(q url.Values) { q.Set("email", "x@example.com") },
+		"bad max_age":               func(q url.Values) { q.Set("max_age", "-1") },
+		"max_age with leading zero": func(q url.Values) { q.Set("max_age", "007") },
+		"max_age too long":          func(q url.Values) { q.Set("max_age", "1234567890123456789") },
 	}
 	for name, change := range cases {
 		q := url.Values{}
@@ -435,6 +438,38 @@ func TestMFAStep(t *testing.T) {
 	}
 	if !strings.Contains(bodyOf(t, b.get("/")), "Signed in as ada@example.com") {
 		t.Fatal("not signed in after MFA")
+	}
+}
+
+// TestMFAStepSendsOldTokenAndRotates: when another account signs in with MFA,
+// the MFA step carries the browser's old sso_token (so Chabi ends that shared
+// sign-in) and the session ID changes.
+func TestMFAStepSendsOldTokenAndRotates(t *testing.T) {
+	a := newTestApp(t)
+	b := a.signIn("ada@example.com", "chso_token1")
+
+	a.fake.script(errAnswer(400, "login_required"))
+	f := formOf(t, b.get(authQuery(redirectB, "prompt", "login")))
+	a.fake.script(mfaAnswer("mfa_tok_2"))
+	res := b.post("/login", url.Values{"request": {f.request}, "csrf": {f.csrf}, "email": {"bob@example.com"}, "password": {testPassword}})
+	f2 := formOf(t, res)
+	before := b.clone()
+
+	a.fake.script(okAnswer(redirectB, "chso_token2"))
+	res = b.post("/mfa", url.Values{"request": {f2.request}, "csrf": {f2.csrf}, "code": {"123456"}})
+	wantRedirect(t, res, okRedirectTo(redirectB))
+	c := a.fake.last()
+	if c.Body["mfa_token"] != "mfa_tok_2" || c.Body["sso_token"] != "chso_token1" {
+		t.Fatalf("MFA call did not carry the old sso_token: %+v", c.Body)
+	}
+	if b.cookies[DefaultCookieName] == before.cookies[DefaultCookieName] {
+		t.Fatal("session ID did not change at the MFA step")
+	}
+	if strings.Contains(bodyOf(t, before.get("/")), "Signed in as") {
+		t.Fatal("old cookie still finds the account")
+	}
+	if !strings.Contains(bodyOf(t, b.get("/")), "Signed in as bob@example.com") {
+		t.Fatal("new cookie does not find the new account")
 	}
 }
 
@@ -713,6 +748,67 @@ func TestNoTokenLeaks(t *testing.T) {
 		}
 	}
 }
+
+// TestIdleDropEndsSharedSignIn: a browser dropped for being idle loses its
+// "Sign out everywhere" button, so the sign-in app ends its shared sign-in at
+// Chabi itself. A browser with no account causes no call.
+func TestIdleDropEndsSharedSignIn(t *testing.T) {
+	for _, via := range []string{"sweep", "return"} {
+		t.Run(via, func(t *testing.T) {
+			a := newTestApp(t)
+			now := time.Now()
+			a.srv.sessions.now = func() time.Time { return now }
+
+			// Only a browser without an account goes idle: no call.
+			a.browser().get(authQuery(redirectA))
+			now = now.Add(IdleLife + time.Second)
+			a.browser().get(authQuery(redirectA))
+			a.srv.bg.Wait()
+			if n := a.fake.count(); n != 0 {
+				t.Fatalf("%d calls for a browser without an account", n)
+			}
+
+			b := a.signIn("ada@example.com", "chso_idle1")
+			n := a.fake.count()
+			now = now.Add(IdleLife + time.Second)
+			a.fake.script(fakeAnswer{204, ""})
+			var page string
+			if via == "sweep" {
+				a.browser().get(authQuery(redirectB)) // a new browser sweeps idle ones
+				page = bodyOf(t, b.get("/"))
+			} else {
+				page = bodyOf(t, b.get("/")) // the idle browser comes back
+			}
+			a.srv.bg.Wait()
+			if strings.Contains(page, "Signed in as") {
+				t.Fatal("idle browser still signed in")
+			}
+			a.fake.mu.Lock()
+			calls := append([]fakeCall(nil), a.fake.calls[n:]...)
+			a.fake.mu.Unlock()
+			if len(calls) != 1 || calls[0].Path != "/api/v1/sso/logout" || calls[0].Body["sso_token"] != "chso_idle1" ||
+				calls[0].User != testClientID || calls[0].Pass != testClientSecret {
+				t.Fatalf("want one logout with the idle browser's token, got %+v", calls)
+			}
+			if strings.Contains(a.logs.String(), "chso_idle1") {
+				t.Fatal("token logged")
+			}
+		})
+	}
+}
+
+// TestPagesSayNotReady: the heading area of every page says "not ready".
+func TestPagesSayNotReady(t *testing.T) {
+	a := newTestApp(t)
+	b := a.browser()
+	for _, res := range []*http.Response{b.get("/"), b.get(authQuery(redirectA)), b.get("/authorize")} {
+		if m := headerRE.FindStringSubmatch(bodyOf(t, res)); m == nil || !strings.Contains(m[1], "(not ready)") {
+			t.Errorf("heading area lacks \"not ready\": %s", bodyOf(t, res))
+		}
+	}
+}
+
+var headerRE = regexp.MustCompile(`(?s)<header>(.*?)</header>`)
 
 func TestTokenIsSealed(t *testing.T) {
 	a := newTestApp(t)

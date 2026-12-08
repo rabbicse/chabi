@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"example.com/chabi-sso-example/internal/devtls"
@@ -122,6 +123,7 @@ type server struct {
 	sealer   *Sealer
 	chabi    *Chabi
 	log      *log.Logger
+	bg       sync.WaitGroup // background calls to Chabi (idle sign-outs)
 }
 
 // newServer checks cfg and builds the app. hc is the client for calls to
@@ -135,12 +137,35 @@ func newServer(cfg config, logger *log.Logger, hc *http.Client) (*server, error)
 	if err != nil {
 		return nil, err
 	}
-	return &server{
+	s := &server{
 		sessions: NewSessions(time.Now, cfg.Cookie),
 		sealer:   sealer,
 		chabi:    newChabi(cfg.ChabiURL, cfg.ClientID, cfg.ClientSecret, hc),
 		log:      logger,
-	}, nil
+	}
+	s.sessions.OnIdleDrop = s.endIdle
+	return s, nil
+}
+
+// idleLogoutTimeout bounds the background sign-outs of idle browsers.
+const idleLogoutTimeout = 10 * time.Second
+
+// endIdle ends, at Chabi, the shared sign-ins of browsers dropped for being
+// idle: without the browser session nobody could press "Sign out everywhere"
+// for them any more. It is best effort, in the background, and errors are
+// ignored (never logged: they would be about a token).
+func (s *server) endIdle(sealed [][]byte) {
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), idleLogoutTimeout)
+		defer cancel()
+		for _, b := range sealed {
+			if tok, err := s.sealer.Open(b); err == nil {
+				_ = s.chabi.Logout(ctx, tok)
+			}
+		}
+	}()
 }
 
 func (s *server) handler() http.Handler {
@@ -253,7 +278,8 @@ func (s *server) mfaForm(w http.ResponseWriter, status int, b *Browser, id, mess
 // required are the parameters an authorization request must have.
 var required = []string{"client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method"}
 
-var maxAgeRE = regexp.MustCompile(`^[0-9]{1,18}$`)
+// maxAgeRE is a JSON number Chabi can take: no sign, no leading zero.
+var maxAgeRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
 
 // checkRequest returns the request's parameters unchanged, or false. Only the
 // parameters Chabi takes are allowed, each once: anything else (an sso_token

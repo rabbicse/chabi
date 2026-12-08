@@ -22,7 +22,9 @@ const DefaultCookieName = "__Host-signin"
 // PendingLife is how long a pending authorization request stays valid.
 const PendingLife = 10 * time.Minute
 
-// IdleLife is how long a browser session survives without being used.
+// IdleLife is how long a browser session survives without being used. When a
+// signed-in browser is dropped, its sealed sso_token goes to Sessions.OnIdleDrop
+// so the shared sign-in can still be ended.
 const IdleLife = 8 * time.Hour
 
 // MaxPending is the most pending requests one browser keeps; the oldest is dropped.
@@ -61,6 +63,10 @@ type Sessions struct {
 	now    func() time.Time
 	cookie string
 	m      map[string]*Browser
+
+	// OnIdleDrop, when set, gets the sealed sso_tokens of signed-in browsers
+	// dropped for being idle. It is called without the store lock.
+	OnIdleDrop func(sealed [][]byte)
 }
 
 // NewSessions makes a store that reads time from now and names its cookie
@@ -84,6 +90,23 @@ func (s *Sessions) idleExpired(b *Browser) bool {
 	return s.now().Sub(b.lastSeen) > IdleLife
 }
 
+// dropIdle removes b and adds its sealed token, if it has an account, to
+// sealed. Caller holds mu.
+func (s *Sessions) dropIdle(b *Browser, sealed [][]byte) [][]byte {
+	delete(s.m, b.ID)
+	if b.account != nil {
+		sealed = append(sealed, b.account.SealedToken)
+	}
+	return sealed
+}
+
+// idleDropped hands the tokens of dropped browsers on. Caller does not hold mu.
+func (s *Sessions) idleDropped(sealed [][]byte) {
+	if len(sealed) > 0 && s.OnIdleDrop != nil {
+		s.OnIdleDrop(sealed)
+	}
+}
+
 // Get returns the session named by the request cookie, or nil. A session idle
 // for more than IdleLife is removed.
 func (s *Sessions) Get(r *http.Request) *Browser {
@@ -92,30 +115,35 @@ func (s *Sessions) Get(r *http.Request) *Browser {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	b := s.m[c.Value]
 	if b == nil {
+		s.mu.Unlock()
 		return nil
 	}
 	if s.idleExpired(b) {
-		delete(s.m, b.ID)
+		sealed := s.dropIdle(b, nil)
+		s.mu.Unlock()
+		s.idleDropped(sealed)
 		return nil
 	}
 	b.lastSeen = s.now()
+	s.mu.Unlock()
 	return b
 }
 
 // Start creates a session and sets its cookie. It also drops idle sessions.
 func (s *Sessions) Start(w http.ResponseWriter) *Browser {
 	b := &Browser{ID: web.RandomID(), CSRF: web.RandomID(), requests: map[string]*Pending{}, lastSeen: s.now()}
+	var sealed [][]byte
 	s.mu.Lock()
-	for id, o := range s.m {
+	for _, o := range s.m {
 		if s.idleExpired(o) {
-			delete(s.m, id)
+			sealed = s.dropIdle(o, sealed)
 		}
 	}
 	s.m[b.ID] = b
 	s.mu.Unlock()
+	s.idleDropped(sealed)
 	web.SetCookie(w, s.cookie, b.ID)
 	return b
 }

@@ -23,7 +23,7 @@ var pages = template.Must(template.New("").Parse(`
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header><span class="brand">Sign-in app</span> <span class="tag">Chabi single sign-on example</span></header>
+<header><span class="brand">Sign-in app</span> <span class="tag">Chabi single sign-on example (not ready)</span></header>
 <main>
 <h1>{{.Title}}</h1>
 {{if .Message}}<p class="message" role="alert">{{.Message}}</p>{{end}}
