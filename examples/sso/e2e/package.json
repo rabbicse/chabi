@@ -1,0 +1,16 @@
+{
+  "name": "chabi-sso-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser tests for the Chabi single sign-on example",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=20.9"
+  },
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}
