@@ -23,6 +23,7 @@ entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end
 |---|---|---|
 | [`quickstart`](quickstart) | One dependency-free file each in Node.js, Go, Java, C#, Python and Ruby: sign up, sign in, call the API | – |
 | [`fullstack`](fullstack) | Next.js (React) BFF + Go API, httpOnly sessions, roles | 3000 (web), 9020 (API) |
+| [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go | 4000, 4001, 4002 |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |
 | [`golang/pkce`](golang/pkce) | Go client: authorization code flow with PKCE, as a public app | – |

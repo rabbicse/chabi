@@ -44,3 +44,6 @@ go.work.sum
 *.pem
 /src/cmd/chabi/chabi
 /examples/golang/pkce/chabi-pkce
+
+# SSO example secrets
+examples/sso/.env

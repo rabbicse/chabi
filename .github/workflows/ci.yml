@@ -588,6 +588,69 @@ jobs:
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.
         run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" "$RUNNER_TEMP/web-off.log" || true
 
+  sso-example:
+    # The single sign-on example (not ready: still being built and not
+    # independently reviewed): the sign-in app and two web apps against a real
+    # Chabi, driven by Playwright.
+    name: Example single sign-on (Go + browser)
+    runs-on: ubuntu-latest
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Start Chabi
+        # The rate limits are raised to leave extra room: the browser tests use
+        # this one server from one address. Chabi's log is discarded: its "log"
+        # mailer prints live verification tokens.
+        env:
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+          # Two-step sign-in needs this key; a throwaway value for this job.
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - name: Configure
+        run: ./examples/setup.sh && ./examples/sso/configure.sh
+      - name: Vet and test the Go programs
+        working-directory: examples/sso
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Start the sign-in app, App A and App B
+        # run.sh builds the three programs and logs only routes, statuses and
+        # error codes.
+        run: |
+          ./examples/sso/run.sh > "$RUNNER_TEMP/sso.log" 2>&1 &
+          for port in 4000 4001 4002; do
+            for _ in $(seq 1 120); do curl -ksf "https://localhost:$port/" >/dev/null && break; sleep 1; done
+            curl -ksf "https://localhost:$port/" >/dev/null || { echo "https://localhost:$port/ did not come up"; cat "$RUNNER_TEMP/sso.log"; exit 1; }
+          done
+      - name: Install the browser tests' packages and Chromium
+        working-directory: examples/sso/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Browser tests
+        # A skipped test would look like a pass, so the step fails unless all
+        # six passed and nothing was skipped, failed or flaky.
+        working-directory: examples/sso/e2e
+        run: |
+          npx playwright test --reporter=list | tee "$RUNNER_TEMP/pw.txt"
+          grep -Eq '^ *6 passed' "$RUNNER_TEMP/pw.txt" || { echo "the six browser tests did not all pass"; exit 1; }
+          if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw.txt"; then echo "a test was skipped or failed"; exit 1; fi
+      - name: Logs
+        if: failure()
+        # Chabi's log is not printed: its "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/sso.log" || true
+
   # The mobile examples. Each job runs the app's sign-in tests against a real
   # Chabi and builds the app. The apps are not started on a device or emulator.
   # Chabi's log is discarded: its "log" mailer prints live verification tokens.
