@@ -215,8 +215,10 @@ async function turnOnTotp(page: Page, user: { password: string }): Promise<strin
   const secret = (await page.getByLabel("Authenticator secret").textContent()) ?? "";
   await page.getByLabel("Code from the app").fill(totpCode(secret));
   await page.getByRole("button", { name: "Turn on two-step sign-in" }).click();
-  const codes = (await page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem").allTextContents()).map((c) => c.trim());
-  expect(codes.length, "ten recovery codes are shown").toBe(10);
+  // allTextContents does not wait, so wait for the list to be complete first.
+  const items = page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem");
+  await expect(items, "ten recovery codes are shown").toHaveCount(10);
+  const codes = (await items.allTextContents()).map((c) => c.trim());
   await page.getByRole("button", { name: "I have saved them" }).click();
   await expect(page.getByRole("heading", { name: "Security keys" })).toBeVisible();
   return codes;
