@@ -36,8 +36,8 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
 - **An admin console.** Administration is through the API. A web console is on the
   [roadmap](roadmap.md), not built.
 - **Single sign-on across applications.** Work has started, but it is not ready to use.
-- **Passwordless passkeys** (signing in with a passkey alone). Security keys work only as a
-  second factor after the password.
+- **Accounts that have only a passkey.** Passkey sign-in exists (new, off by default) but
+  always alongside a password or another sign-in method; there is no passkey sign-up.
 - **Other companies' apps offering "Sign in with *your company*".** That needs a hosted
   consent screen, which Chabi does not have.
 - **SAML or LDAP**, or signing in through any OpenID Connect provider you name. Chabi signs
@@ -244,9 +244,12 @@ marks them.
   consent and certification are missing.
 - **New, not independently reviewed:** [security keys (WebAuthn)](authentication.md#security-keys-webauthn)
   as a second factor after the password, not FIDO certified, tested with a software
-  authenticator rather than real devices; and
+  authenticator rather than real devices;
+  [passkey sign-in](authentication.md#passkey-sign-in) with a discoverable passkey and no
+  password step, off unless `CHABI_PASSKEYS` is set, always alongside a password or another
+  sign-in method, with the same testing limits; and
   [sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github), off
-  unless `CHABI_SOCIAL_KEY` is set, tested against fake providers. Neither makes a
+  unless `CHABI_SOCIAL_KEY` is set, tested against fake providers. None of these makes a
   conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is
@@ -254,7 +257,7 @@ marks them.
   sign-in sends the password over HTTPS and stores only a salted hash.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
-- **Planned, no date:** passwordless passkeys, generic OpenID Connect identity providers,
+- **Planned, no date:** generic OpenID Connect identity providers,
   an admin console, SDKs, and an independent security review before 1.0. See the
   [roadmap](roadmap.md).
 
