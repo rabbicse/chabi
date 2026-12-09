@@ -1,0 +1,3 @@
+query Me {
+  me { user { id email name } roles permissions }
+}
