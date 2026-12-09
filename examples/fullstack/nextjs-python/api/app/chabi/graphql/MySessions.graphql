@@ -1,0 +1,3 @@
+query MySessions {
+  mySessions(limit: 100) { items { id ip userAgent createdAt } }
+}

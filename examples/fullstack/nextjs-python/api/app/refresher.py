@@ -1,0 +1,102 @@
+"""Refresh, single-flight (CONTRACT.md section 4.2).
+
+One map from SHA-256(refresh token) to one refresh: in flight, or finished and kept
+for 10 seconds (success or refusal) so requests still carrying the old cookie take the
+same result. A transient failure is forgotten at once. Per process: with several
+instances, use sticky sessions or a shared store.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .chabi.client import ChabiClient, ClientMeta, Tokens
+from .chabi.errors import ChabiError
+
+MEMORY_SECONDS = 10.0
+
+
+def refused(err: ChabiError) -> bool:
+    """Chabi said no for good: any section 8.3 code with status 400, 401 or 403."""
+    return err.code not in ("chabi_unavailable", "upstream_error") and err.status in (400, 401, 403)
+
+
+def _key(refresh_token: str) -> str:
+    return hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class _Entry:
+    task: asyncio.Task
+    session_ids: set[str] = field(default_factory=set)
+    done_at: float | None = None
+
+
+class Refresher:
+    def __init__(self, client: ChabiClient, clock: Callable[[], float] = time.time) -> None:
+        self._client = client
+        self._clock = clock
+        self._entries: dict[str, _Entry] = {}
+
+    def _prune(self) -> None:
+        now = self._clock()
+        for k in [k for k, e in self._entries.items() if e.done_at is not None and now - e.done_at >= MEMORY_SECONDS]:
+            del self._entries[k]
+
+    async def refresh(self, refresh_token: str, session_id: str, meta: ClientMeta) -> Tokens:
+        self._prune()
+        key = _key(refresh_token)
+        entry = self._entries.get(key)
+        if entry is None:
+            entry = _Entry(task=asyncio.ensure_future(self._run(key, refresh_token, meta)), session_ids={session_id})
+            self._entries[key] = entry
+        return await asyncio.shield(entry.task)
+
+    async def _run(self, key: str, refresh_token: str, meta: ClientMeta) -> Tokens:
+        try:
+            tokens = await self._client.refresh(refresh_token, meta)
+        except ChabiError as err:
+            entry = self._entries.get(key)
+            if refused(err):
+                if entry is not None:
+                    entry.done_at = self._clock()
+            else:
+                self._entries.pop(key, None)
+            raise
+        except BaseException:
+            self._entries.pop(key, None)
+            raise
+        entry = self._entries.get(key)
+        if entry is not None:
+            entry.done_at = self._clock()
+            if tokens.session_id:
+                entry.session_ids.add(tokens.session_id)
+        return tokens
+
+    def newest(self, refresh_token: str) -> str:
+        """The newest refresh token known for a cookie's token (for sign-out)."""
+        seen: set[str] = set()
+        current = refresh_token
+        while True:
+            key = _key(current)
+            entry = self._entries.get(key)
+            if key in seen or entry is None or not entry.task.done() or entry.task.cancelled():
+                return current
+            seen.add(key)
+            if entry.task.exception() is not None:
+                return current
+            current = entry.task.result().refresh_token
+
+    def forget(self, session_id: str) -> None:
+        """Removes every entry of the session, so a copied cookie cannot collect rotated tokens."""
+        if not session_id:
+            return
+        for k in [k for k, e in self._entries.items() if session_id in e.session_ids]:
+            del self._entries[k]
+
+    def __len__(self) -> int:
+        return len(self._entries)
