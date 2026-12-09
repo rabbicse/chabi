@@ -355,8 +355,8 @@ against, and its limits.
 **New, not independently reviewed. REST, GraphQL and gRPC.** A user who has MFA can add
 security keys and passkeys (WebAuthn) and use one in place of a code at the second step of
 sign-in. **A key is a second factor only.** The password still comes first. Signing in with
-a passkey alone, with no password, is [not built](roadmap.md). Chabi makes no claim of FIDO
-certification or full WebAuthn conformance.
+a passkey alone, with no password, is a separate feature: see [passkey sign-in](#passkey-sign-in).
+Chabi makes no claim of FIDO certification or full WebAuthn conformance.
 
 - **TOTP and recovery codes must be on first.** Keys belong to the user's MFA record. When
   MFA is turned off, reset by an administrator or set up again, the keys stop working, and
@@ -593,6 +593,196 @@ phone, so check the platform side with your own devices.
 
 The [security model](security.md#security-keys-webauthn) lists what keys protect against and
 their limits.
+
+## Passkey sign-in
+
+**New, not independently reviewed. Off by default. REST, GraphQL and gRPC.** A user who has
+added a passkey (a discoverable WebAuthn credential, unlocked on the device with a PIN or
+biometrics) can sign in with it and type no password. Chabi makes no claim of FIDO
+certification or full WebAuthn conformance. It is for browser apps. Passkeys in Android,
+iOS and Flutter apps are a later stage, and nothing here says they work. The
+[security model](security.md#passkey-sign-in) lists what passkeys protect against, and their
+limits.
+
+- **It is off unless `CHABI_PASSKEYS=true`.** It needs the WebAuthn verifier, which the
+  `chabi` command always has (with `true` and no verifier, Chabi does not start). While it is
+  off, every passkey route answers `404 not_found`, and so does any passkey field on
+  `authorize`. See [configuration](configuration.md#passkeys).
+- **An application uses passkeys only when it has `webauthn_rp_id` and `webauthn_origins`.**
+  They are the same two settings that [security keys](#set-up-the-application) use, with the
+  same rules. Without them, adding a passkey or starting a sign-in answers
+  `409 webauthn_not_configured`. There is no per-tenant or per-application switch.
+- **A passkey is never the only way in.** There is no passkey sign-up and no way to remove
+  the password. A user adds a passkey after signing in the usual way, and a passkey never
+  counts as a sign-in method for `last_sign_in_method`, so removing one is always allowed.
+  A user who has only Google or GitHub linked may add passkeys, but still cannot unlink the
+  last of those accounts.
+- **A passkey sign-in with user verification skips the MFA code.** The passkey stands in for
+  the first factor and the second: a user with TOTP gets tokens, never `mfa_required`, and
+  the remembered-device step is not used. Chabi does not check attestation, so it **trusts
+  the authenticator's own user verification (UV) flag**, and that flag is what lets the
+  sign-in skip the code. An answer without UV is refused, not turned into `mfa_required`.
+- **Security keys and passkeys are separate lists.** A security key (a second factor) is
+  listed at `/api/v1/users/me/mfa/webauthn`, and a passkey at `/api/v1/users/me/passkeys`.
+  Neither list shows the other, adding one does not add the other, and the passkey list is
+  not part of MFA: turning MFA off or resetting it does not touch passkeys. Existing
+  security keys are not converted; a user registers a new passkey. Show two lists on your
+  account screen, with labels that tell them apart, for example "Security keys (second step
+  after your password)" and "Passkeys (sign in without a password)".
+- **A password change keeps passkeys. A password reset removes every one,** and the reset
+  email says so for a user who has passkeys. The user adds new ones after signing in again.
+  An administrator's MFA reset does not touch passkeys. Administrators can list and remove a
+  user's passkeys (below).
+
+### Add a passkey
+
+Each call uses the user's access token. The passkey is for the relying party of the
+application that signed the user in.
+
+| Task | Call | Needs |
+|---|---|---|
+| List the user's passkeys | `GET /api/v1/users/me/passkeys` | – |
+| Start adding | `POST /api/v1/users/me/passkeys` with `password` (and `mfa_code` if the user has MFA) | Password, and a code if MFA is on |
+| Finish adding | `POST /api/v1/users/me/passkeys/confirm` with `registration_id`, `name`, `credential` | – |
+| Remove one | `POST /api/v1/users/me/passkeys/{id}/remove` with `password` | Password |
+
+```sh
+curl -s -X POST $CHABI/api/v1/users/me/passkeys -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"password":"…","mfa_code":"123456"}'
+# {"data":{"registration_id":"…","public_key":{…creation options…},"expires_in":300}}
+```
+
+```js
+const start = await api.post('/api/v1/users/me/passkeys', { password, mfa_code });
+const options = PublicKeyCredential.parseCreationOptionsFromJSON(start.data.public_key);
+const credential = await navigator.credentials.create({ publicKey: options });
+await api.post('/api/v1/users/me/passkeys/confirm', {
+  registration_id: start.data.registration_id,
+  name: 'Laptop',
+  credential: credential.toJSON(),
+});
+```
+
+- **A user without a password** (an OPAQUE record, or none, as after a social sign-up) sends
+  no password. A sign-in in the last 5 minutes stands in for it, and a passkey sign-in counts
+  as one. If MFA is on, a code is still needed, and it is used up.
+- **The options ask for a discoverable credential and user verification** (`residentKey` and
+  `userVerification` are `"required"`) and no attestation, and ask the browser to report
+  `credProps`. `excludeCredentials` lists the user's passkeys for this relying party, and
+  **not** their security keys, so a user can register a passkey on an authenticator that
+  already holds a security key. Passkeys use their own user handle, so they never replace a
+  security key on the device.
+- **Chabi refuses a registration without user verification** (`400 invalid_passkey_registration`).
+  If the browser reports `credProps.rk` as `false`, the passkey is refused with
+  `400 passkey_not_discoverable`. If the browser does not report it, Chabi stores the passkey,
+  and one the authenticator did not keep as discoverable never shows in the sign-in picker.
+  The user can remove it on the account screen.
+- **The name is 1 to 64 characters. Up to 10 passkeys for each user** (`409 too_many_passkeys`).
+  Chabi checks this when adding starts and when it is confirmed, so requests sent at the same
+  moment can go slightly over.
+- **A registration works once** and lasts 5 minutes. A registration that fails on the answer
+  is used up: start again. An authenticator already registered for this relying party, by this
+  user or another, or as a security key, answers `409 passkey_exists`.
+- The list shows `id`, `name`, `created_at`, `last_used_at` (empty until first used) and
+  `backed_up`. Users get an email when a passkey is added or removed.
+- **Administrators** list a user's passkeys with
+  `GET /api/v1/tenants/{tenant_id}/users/{id}/passkeys` and remove one with
+  `DELETE /api/v1/tenants/{tenant_id}/users/{id}/passkeys/{passkey_id}`. The removal is
+  audited.
+
+### Signing in with a passkey
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User and browser
+    participant A as Your application
+    participant K as Chabi
+    U->>A: Sign in with a passkey
+    A->>K: POST /api/v1/auth/passkey/start (client_id)
+    K-->>A: challenge_id, public_key (request options), expires_in
+    A->>U: navigator.credentials.get
+    U-->>A: the passkey's answer (PIN or biometrics)
+    A->>K: POST /api/v1/auth/passkey/finish (challenge_id, credential)
+    K-->>A: access and refresh tokens, user
+```
+
+```js
+const start = await api.post('/api/v1/auth/passkey/start', { client_id });
+const options = PublicKeyCredential.parseRequestOptionsFromJSON(start.data.public_key);
+const credential = await navigator.credentials.get({ publicKey: options });
+const login = await api.post('/api/v1/auth/passkey/finish', {
+  client_id, challenge_id: start.data.challenge_id, credential: credential.toJSON(),
+});
+```
+
+- **Start takes no email.** It authenticates the application as the security-key sign-in does:
+  a public application sends only `client_id`, from an allowed origin, and a confidential
+  one its secret. It returns `challenge_id`, `public_key` and `expires_in` (300). The options
+  have an empty `allowCredentials` and `userVerification: "required"`, so the authenticator
+  offers the passkeys it holds for the relying party. They work with the browser's
+  conditional UI (`mediation: "conditional"` on an email field), and Chabi claims no more
+  than that the options work with it.
+- **Finish answers as `/api/v1/auth/login` does** for a completed sign-in, and takes the
+  `device_token` field the same way. It never answers `mfa_required`.
+- **For the authorization code flow,** send `passkey_challenge_id` and `passkey_credential`
+  to `POST /api/v1/oauth/authorize` in place of every other credential field. The same
+  [rules](#authorization-code-flow-with-pkce) apply: the code goes to the redirect URI your
+  app registered. Mixing these fields with email, password, MFA, OPAQUE, social or
+  security-key fields answers `400 invalid_request`. Single sign-on refuses them.
+- **Every failed answer is the same `401 invalid_passkey`:** wrong origin or relying party
+  ID, an unknown passkey, a used, expired or other application's challenge, a missing user
+  verification, a user handle that does not match, a changed backup-eligible flag, a sign
+  count that did not go up. The audit trail tells them apart (`user.passkey.login_failed`
+  with a fixed `reason`). Nothing counts against a per-user lock, so no one can lock a user
+  out by sending bad answers.
+- **A challenge works once,** is random, lasts 5 minutes and is bound to the application.
+- **A passkey sign-in does not clear the wrong-password count.** A user who is locked by wrong
+  passwords gets `423 account_locked`, as with a social sign-in. The lock on MFA codes is not
+  applied, because a passkey is not a guess at a code.
+- The sign-in is recorded as `user.login.succeeded` with `"method": "passkey"`. Chabi logs
+  and audits no challenge, credential, credential ID or key.
+- Start and finish are rate limited per IP, as the other sign-in routes.
+
+GraphQL uses `beginPasskeyLogin(clientId, clientSecret)` and `finishPasskeyLogin`, the
+arguments `passkeyChallengeId` and `passkeyCredential` on `authorize`, and
+`myPasskeys`, `beginPasskeyRegistration`, `confirmPasskeyRegistration` and `removePasskey`
+to manage passkeys. gRPC uses `AuthService.BeginPasskeyLogin` and `FinishPasskeyLogin`,
+fields 21 and 22 of `AuthorizeRequest` (`passkey_challenge_id` and
+`passkey_credential_json`) and `AccountService.ListMyPasskeys`, `BeginPasskeyRegistration`,
+`ConfirmPasskeyRegistration` and `RemovePasskey`. See [GraphQL](graphql.md#passkeys) and
+[gRPC](grpc.md#passkeys).
+
+Errors that only matter here:
+
+| Status | Code | What to do |
+|---|---|---|
+| 401 | `invalid_passkey` | The answer did not verify, or the challenge was used, expired or unknown. Start again. |
+| 400 | `invalid_passkey_registration` | The registration did not verify, was used, expired or is unknown, or the authenticator did not verify the user. Start again. |
+| 400 | `passkey_not_discoverable` | The authenticator did not store a passkey it can offer at sign-in. Use another authenticator or a platform passkey. |
+| 409 | `too_many_passkeys` | The user has 10 passkeys. Remove one. |
+| 409 | `passkey_exists` | This authenticator is already registered for this relying party. Use another one. |
+| 409 | `webauthn_not_configured` | The application has no `webauthn_rp_id` and `webauthn_origins`. |
+| 401 | `recent_sign_in_required` | A user with no password has not signed in in the last 5 minutes. |
+
+Limits:
+
+- **Chabi does not check attestation.** It accepts any authenticator whose response verifies,
+  cannot restrict makes or models, and trusts the UV flag the authenticator reports.
+- **The response is bound to the origin and the relying party ID.** A response made for
+  another site does not verify. A changed page served from your real origin, for example
+  after a script was injected, is not stopped.
+- **A password reset and a registration that is in progress can overlap.** Chabi removes the
+  user's passkeys before it sets the new password and again after it ends the sessions, but
+  a registration that is confirmed at the same moment as the second removal can leave one
+  passkey behind. Once the user has signed in again, the list shows every passkey, and they can
+  remove one they did not add.
+- **Passkeys can sit on a synced passkey provider.** `backed_up` says so, and Chabi does not
+  act on it, except that a passkey whose backup-eligible flag changes is refused.
+- **Clone detection is partial.** The sign-count rule works only when the stored or the new
+  count is not zero. Many passkeys send zero, and zero after zero is accepted.
+- **Phone and browser support are not tested with real devices.** The tests use a software
+  authenticator.
 
 ## Sign in with Google or GitHub
 

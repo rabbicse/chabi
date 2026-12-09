@@ -268,7 +268,7 @@ func maxAgeMet(maxAge int64, authTime, now time.Time) bool {
 // any reports whether in has any field of a sign-in.
 func (in SignInInput) any() bool {
 	return in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" ||
-		in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external()
+		in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external() || in.passkey()
 }
 
 // ssoUse opens the target application from the shared sign-in that token
@@ -373,7 +373,7 @@ func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, ten
 	si := in.SignIn
 	mfaStep := si.MFAToken != "" || si.MFACode != ""
 	switch {
-	case si.OPAQUELoginID != "" || len(si.KE3) > 0 || si.webAuthn() || si.external():
+	case si.OPAQUELoginID != "" || len(si.KE3) > 0 || si.webAuthn() || si.external() || si.passkey():
 		return nil, errSSOSignIn
 	case mfaStep && (si.MFAToken == "" || si.MFACode == "" || si.Email != "" || si.Password != ""):
 		return nil, errSSOSignIn

@@ -265,6 +265,26 @@ type webAuthnCredentialDoc struct {
 	LastUsedAt     *time.Time `bson:"last_used_at"`
 }
 
+// passkeyDoc stores bytes as BSON binary, so that credential IDs are matched
+// byte for byte, and the sign count as int64, as webAuthnCredentialDoc does.
+type passkeyDoc struct {
+	ID             string     `bson:"_id"`
+	TenantID       string     `bson:"tenant_id"`
+	UserID         string     `bson:"user_id"`
+	RPID           string     `bson:"rp_id"`
+	CredentialID   []byte     `bson:"credential_id"`
+	PublicKey      []byte     `bson:"public_key"`
+	AAGUID         []byte     `bson:"aaguid"`
+	UserHandle     []byte     `bson:"user_handle"`
+	SignCount      int64      `bson:"sign_count"`
+	Transports     []string   `bson:"transports"`
+	BackupEligible bool       `bson:"backup_eligible"`
+	BackupState    bool       `bson:"backup_state"`
+	Name           string     `bson:"name"`
+	CreatedAt      time.Time  `bson:"created_at"`
+	LastUsedAt     *time.Time `bson:"last_used_at"`
+}
+
 type webAuthnChallengeDoc struct {
 	ID            string     `bson:"_id"`
 	TenantID      string     `bson:"tenant_id"`
@@ -273,6 +293,7 @@ type webAuthnChallengeDoc struct {
 	MFAID         string     `bson:"mfa_id"`
 	Kind          string     `bson:"kind"`
 	Challenge     []byte     `bson:"challenge"`
+	UserHandle    []byte     `bson:"user_handle,omitempty"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	UsedAt        *time.Time `bson:"used_at"`
 }

@@ -505,8 +505,8 @@ or MFA change) instead needs the caller's session to have signed in within 5 min
 ### 5.8 Security keys (WebAuthn)
 
 **New, not independently reviewed.** A security key is a second factor: it replaces the
-code in `completeMFA`'s place, after the password. Signing in with a passkey alone is not
-built. The use cases (`internal/service/webauthn.go`) never import the protocol: they call
+code in `completeMFA`'s place, after the password. Signing in with a passkey alone is a
+separate feature, described at the end of this section. The use cases (`internal/service/webauthn.go`) never import the protocol: they call
 the `fido.Verifier` interface in `internal/fido`, which the `src/webauthn` module implements
 with go-webauthn (v0.18.2). `cmd/chabi` always wires it. With no verifier, every WebAuthn
 method returns `not_found` before anything is read, and so do the WebAuthn fields of
@@ -569,6 +569,56 @@ sequenceDiagram
   authenticator's AAGUID for display only. No minimum RSA key size is set.
 - **What is audited:** `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`,
   `user.mfa.webauthn_clone_suspected`, and `user.mfa.failed` and `user.mfa.locked` as for codes.
+
+#### Passkey sign-in
+
+**New, not independently reviewed. Off unless `CHABI_PASSKEYS` is set** (`Service.passkeys`;
+with it set and no verifier, `server.Run` refuses to start). The use cases are in
+`internal/service/passkey.go`. They call `fido.Verifier.VerifyPasskey`, which returns an
+`Assertion` (sign count, user verification, backup flags and the user handle), where the
+second-factor path still uses the older method. The same relying party rules as for
+security keys apply (`relyingParty`). While off, every passkey method returns `not_found`
+before anything is read, and so do the passkey fields of `Authorize`.
+
+- **Adding.** `BeginPasskeyRegistration` needs `confirmPassword` and, with MFA on, an MFA
+  code. The options ask for `residentKey` and `userVerification` "required", `attestation:
+  "none"` and `credProps`, and exclude only the user's passkeys for this RP ID, not their MFA
+  keys. Each user has one random 32-byte user handle, made at their first passkey and kept in
+  every passkey of theirs. It is not the user ID that MFA keys use, so a passkey never
+  replaces an MFA key on the authenticator. `ConfirmPasskeyRegistration` consumes the
+  challenge (kind `passkey_register`), requires user verification, refuses `credProps.rk =
+  false`, and refuses a credential ID that is already a passkey or a security key for this RP
+  ID. The cross-table check is a read, not one index, and so is the limit of 10.
+- **Signing in.** `BeginPasskeyLogin` stores a `passkey_login` challenge with empty user and
+  MFA IDs and reads no user. `verifyPasskey` consumes the challenge, finds the passkey by
+  tenant, RP ID and credential ID, verifies, requires user verification, a matching user
+  handle when one is sent and an unchanged backup-eligible flag, applies the sign-count rule,
+  and calls `UsePasskey`, a compare-and-set on the sign count. Every failure up to there is
+  `ErrInvalidPasskey`, with a fixed reason in the audit (`user.passkey.login_failed`). Then
+  the user is read and `checkLock` applies; the MFA record's lock does not.
+- **`passkeyFactor`.** It does not clear the wrong-password count (`clearsPasswordCount` lists
+  `passwordFactor` and `opaqueFactor`, so a new factor is safe by default). It satisfies MFA:
+  `afterFirstFactor` skips the `activeMFA` step, issues no `mfa_token` and does not remember
+  the device. It is refused by single sign-on (`SignInInput.any` and `ssoSignIn` cover the
+  passkey fields). A passkey never counts as a sign-in method, so `keepLastSignInMethod`
+  ignores passkeys.
+- **Recent sign-in.** `recentSignIn` accepts a session made by a passkey sign-in as one made
+  by any other sign-in. For a user with no password (`hasNoPassword`: an OPAQUE record, or none),
+  a recent passkey sign-in therefore also satisfies every `confirmPassword` caller below.
+- **Password reset.** `ResetPassword` and `OPAQUEResetFinish` call `removeAllPasskeys` before
+  the new password or record is stored, and return its error at once, and again after the
+  sessions are revoked. `ForgotPassword` adds a line to the reset email when the user has
+  passkeys: "Resetting your password removes every passkey on your account. You can add new
+  ones after you sign in." `ChangePassword` and an administrator's MFA reset keep passkeys. A
+  confirmation that arrives after the second removal can leave one passkey: a documented
+  trade-off.
+- **Storage.** A `passkeys` table and a `user_handle` column on `webauthn_challenges`
+  (migration `0012_passkeys` on PostgreSQL and SQLite, `0009_passkeys` on MySQL, collection
+  `passkeys` on MongoDB). See [data design](#7-data-design).
+- **What is audited:** `user.passkey.added`, `user.passkey.removed`,
+  `user.passkey.login_failed`, `user.passkey.clone_suspected`, and `user.login.succeeded` with
+  `"method": "passkey"`. Challenges, responses, credential IDs, user handles and keys are
+  never logged or audited.
 
 ### 5.9 Sign in with Google or GitHub
 
@@ -646,8 +696,10 @@ sequenceDiagram
   or without MFA, and finishing it with a code or a security key does not either; nor does a
   skip on a remembered device, whose deferred sign-in record (`Meta.pendingFactor`, used by
   `openOnDevice`) carries the first factor. `confirmPassword`
-  (used by link start and unlink) is a password check and clears it as for any password
-  change. A link is not a sign-in: it records no sign-in time.
+  is a password check and clears it as for any password change. Its callers are
+  `ChangePassword`, `BeginTOTP`, `confirmMFA` (`RegenerateRecoveryCodes`, `DisableMFA`),
+  `BeginWebAuthnRegistration`, `RemoveWebAuthnKey`, `BeginPasskeyRegistration`,
+  `RemoveMyPasskey`, `StartExternalLink` and `UnlinkExternalIdentity`. A link is not a sign-in: it records no sign-in time.
 - **Audit.** `user.external.signed_up`, `user.external.linked`, `user.external.unlinked` and
   `user.external.failed`. The last has the metadata `reason` and `client_id`, for every refusal
   after the state is used up. The reasons come from the code (`externalFailed`, the
@@ -1097,6 +1149,36 @@ erDiagram
   has no record, and no user when the email has no account, and a sign-in that outlives
   its user only expires. Cleanup deletes expired sign-ins, used or not.
 
+**Passkeys** (new) add a `passkeys` table and a `user_handle` column on `webauthn_challenges`
+(migration `0012_passkeys` on PostgreSQL and SQLite, `0009_passkeys` on MySQL). A passkey
+belongs to a user, not to an MFA record, and is deleted with its user. The challenges are
+the ones of security keys, with the kinds `passkey_register` and `passkey_login`. See
+[Passkey sign-in](#passkey-sign-in).
+
+```mermaid
+erDiagram
+    users ||--o{ passkeys : ""
+    tenants ||--o{ passkeys : ""
+
+    passkeys {
+        text id PK
+        text tenant_id FK
+        text user_id FK
+        text rp_id
+        text credential_id "base64url, no padding; unique with rp_id"
+        text public_key "standard base64"
+        text aaguid "for display only"
+        text user_handle "base64url; one for each user"
+        bigint sign_count
+        text transports
+        bool backup_eligible
+        bool backup_state
+        text name
+        bigint created_at
+        bigint last_used_at "nullable"
+    }
+```
+
 **Security keys (WebAuthn)** (new) add two columns to `applications` (`webauthn_rp_id`, empty
 when off, and `webauthn_origins`, a JSON list) and two tables (migration `0008_webauthn` on
 PostgreSQL and SQLite, `0005_webauthn` on MySQL). See
@@ -1250,6 +1332,7 @@ erDiagram
 | `idx_user_mfa_id` | `user_mfa (id)`, unique |
 | `idx_external_logins_expires` | `external_logins (expires_at)` |
 | `idx_webauthn_credentials_user`, `idx_webauthn_challenges_expires` | `webauthn_credentials (tenant_id, user_id)`, `webauthn_challenges (expires_at)` |
+| `idx_passkeys_user` | `passkeys (tenant_id, user_id)` |
 | `idx_sessions_device` | `sessions (device_id)` |
 | `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
@@ -1365,6 +1448,12 @@ linearizable read, and undo on failure). Turning MFA off unsets `mfa` first, the
 keys, and ignores a failure of that delete: the leftover key never counts, and registering
 the same authenticator again replaces it. Applications have the two new fields in their
 document, and an older application without them has no relying party.
+
+**Passkeys** (new) are in a `passkeys` collection, with a unique index on
+`(rp_id, credential_id)` and an index on `(tenant_id, user_id)`. A passkey is a child of its
+user, so it is inserted with `insertChild`. On MongoDB the indexes are the whole schema, so
+after upgrading to a version with passkeys run `chabi migrate` (or leave
+`CHABI_AUTO_MIGRATE` on): with `false`, Chabi does not start while these indexes are missing.
 
 **Social sign-in** (new) uses three collections: `identity_providers` (unique on
 `(tenant_id, provider)`), `external_identities` (unique on `(tenant_id, provider, subject)`
@@ -1547,6 +1636,7 @@ until it expires. The new refresh token does not work, because the session is re
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
 | Security keys: challenge lifetime, and the `timeout` in the options | 5 min and 300,000 ms (fixed) |
 | Security keys: keys for each user, origins for each application, size of a credential | 10, 20 and 64 KiB |
+| Passkeys: passkeys for each user, and challenge lifetime | 10 and 5 min (fixed) |
 | OPAQUE: how recent a sign-in must be to switch, or, for a user with a record, to change the password or MFA | 5 min (fixed) |
 | Social sign-in: lifetime of a state, calls to a provider, size of a provider's answer | 10 min, 10 s and 1 MiB (fixed) |
 | Social sign-in: Google's ID token age, clock difference, key cache, refetch interval | 5 min, 1 min, 1 h and 1 min (fixed) |
@@ -1572,6 +1662,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Sign-in | `user.login.succeeded`, `user.login.failed`, `user.locked`, `user.unlocked`, `user.logout` |
 | Passwords and email | `user.password.changed`, `user.password.reset_requested`, `user.password.reset`, `user.email.verified`, `user.opaque.registered` (a switch to a new OPAQUE record) |
 | MFA | `user.mfa.enabled`, `user.mfa.disabled`, `user.mfa.reset` (by an administrator), `user.mfa.failed`, **`user.mfa.locked`**, `user.mfa.recovery_code_used`, `user.mfa.recovery_codes_replaced`, `user.mfa.webauthn_added`, `user.mfa.webauthn_removed`, **`user.mfa.webauthn_clone_suspected`** |
+| Passkeys | `user.passkey.added`, `user.passkey.removed`, `user.passkey.login_failed` (with a fixed `reason`), **`user.passkey.clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |

@@ -945,3 +945,32 @@ func TestSSORememberedDeviceDoesNotSkipMFA(t *testing.T) {
 	_, err = w.Svc.SSOAuthorize(ctx, w.signIn, w.req(), creds(w.user), "", device)
 	wantErr(t, err, domain.ErrMFARequired)
 }
+
+// A passkey is not a way to start or renew a shared sign-in: its fields are
+// refused, with or without an sso_token, and no challenge is used up.
+func TestSSORefusesPasskeyFields(t *testing.T) {
+	w := newSSOWorldWith(t, withPasskeys)
+	w.setRP(w.signIn, rpID, rpOrigin)
+	a := w.start(w.user)
+	st, err := w.Svc.BeginPasskeyLogin(ctx, w.signIn, meta)
+	must(t, err)
+	var de *domain.Error
+	for name, in := range map[string]service.SSOInput{
+		"challenge and credential": {SignIn: service.SignInInput{PasskeyChallengeID: st.ChallengeID, PasskeyCredential: []byte("{}")}},
+		"challenge alone":          {SignIn: service.SignInInput{PasskeyChallengeID: st.ChallengeID}},
+		"credential alone":         {SignIn: service.SignInInput{PasskeyCredential: []byte("{}")}},
+		"with an sso_token": {SSOToken: a.SSOToken,
+			SignIn: service.SignInInput{PasskeyChallengeID: st.ChallengeID, PasskeyCredential: []byte("{}")}},
+		"with a password": {SignIn: service.SignInInput{Email: w.user.Email, Password: password, PasskeyChallengeID: st.ChallengeID}},
+	} {
+		_, err := w.sso(w.req(), in)
+		if !errors.As(err, &de) || de.Code != "invalid_request" {
+			t.Errorf("%s: got %v, want invalid_request", name, err)
+		}
+	}
+	// The challenge is still there to be used up.
+	ch, err := w.Store.ConsumeWebAuthnChallenge(ctx, security.HashToken(st.ChallengeID), w.Clock.Now())
+	if err != nil || ch.Kind != domain.PasskeyLogin {
+		t.Fatalf("the challenge was used up: %v", err)
+	}
+}

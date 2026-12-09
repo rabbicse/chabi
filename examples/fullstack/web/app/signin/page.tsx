@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { BrandMark } from "@/components/Icon";
+import { PasskeySignIn } from "@/components/PasskeySignIn";
 import { Notice } from "@/components/Notice";
 import { getViewer } from "@/lib/auth";
 import { config } from "@/lib/config";
@@ -28,7 +29,7 @@ export default async function SignIn({ searchParams }: Props) {
           <input type="hidden" name="next" value={next} />
           <label className="field">
             <span className="field-label">Email</span>
-            <input name="email" type="email" autoComplete="username" required maxLength={254} placeholder="ada@example.com" />
+            <input name="email" type="email" autoComplete={config().passkeySignIn ? "username webauthn" : "username"} required maxLength={254} placeholder="ada@example.com" />
           </label>
           <label className="field">
             <span className="field-label">Password</span>
@@ -36,6 +37,7 @@ export default async function SignIn({ searchParams }: Props) {
           </label>
           <button type="submit" className="button button-block">Sign in</button>
         </form>
+        {config().passkeySignIn && <PasskeySignIn next={next} />}
         {providers.length > 0 && (
           <div className="form" aria-label="Other ways to sign in">
             {/* Plain links: the server starts the sign-in and redirects to the provider. */}

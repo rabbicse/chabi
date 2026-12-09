@@ -32,6 +32,10 @@ type CreationOptions struct {
 		UserVerification string `json:"userVerification"`
 	} `json:"authenticatorSelection"`
 	Attestation string `json:"attestation"`
+	// Extensions is nil for security keys used as a second factor.
+	Extensions *struct {
+		CredProps bool `json:"credProps"`
+	} `json:"extensions,omitempty"`
 }
 
 // RequestOptions is the WebAuthn PublicKeyCredentialRequestOptions JSON.

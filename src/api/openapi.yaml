@@ -18,7 +18,7 @@ info:
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
     **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
-    `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*` and
+    `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and
     `/api/v1/users/me/external-identities/*` are limited per client IP and
     answer `429 rate_limited` with a `Retry-After` header.
 
@@ -74,6 +74,18 @@ tags:
       `webauthn_origins` are set. Chabi trusts no attestation: any authenticator whose
       response verifies is accepted. It is not FIDO certified. While off, every route and
       every WebAuthn field answers `404 not_found`.
+  - name: Passkeys
+    description: |
+      New, not independently reviewed, and off unless `CHABI_PASSKEYS` is set (it also needs
+      the WebAuthn verifier, which the `chabi` command has): signing in with a passkey alone,
+      a discoverable WebAuthn credential unlocked on the user's device, and adding, listing
+      and removing passkeys. A passkey is a different thing from a security key (Security
+      keys tag): it signs the user in on its own, and a user with MFA gets no code prompt
+      after it. An application uses passkeys only when both `webauthn_rp_id` and
+      `webauthn_origins` are set. Chabi trusts no attestation: any authenticator whose
+      response verifies is accepted. It is not FIDO certified. While off, every route and
+      every passkey field answers `404 not_found`. A password reset removes every passkey
+      of the user.
   - name: Social sign-in
     description: |
       New, not independently reviewed, and off unless `CHABI_SOCIAL_KEY` is set: signing in,
@@ -445,6 +457,105 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/WebAuthnOff" }
         "409": { $ref: "#/components/responses/WebAuthnConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/passkey/start:
+    post:
+      tags: [Passkeys]
+      operationId: beginPasskeyLogin
+      summary: Start signing in with a passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        Send the credentials of the application (a public application sends only
+        `client_id`, from an allowed origin), as at `POST /api/v1/auth/login/mfa/webauthn`.
+        No email is sent and no user is read: the authenticator offers the passkeys it holds
+        for the application's relying party, so `allowCredentials` is empty.
+
+        Pass `public_key` to `navigator.credentials.get({ publicKey })` (binary fields are
+        base64url without padding), then send `challenge_id` and the credential's `toJSON()`
+        form to `POST /api/v1/auth/passkey/finish` or, as `passkey_challenge_id` and
+        `passkey_credential`, to `POST /api/v1/oauth/authorize` within `expires_in` seconds.
+        Each challenge works once. An application without a relying party answers
+        `409 webauthn_not_configured`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientCredentials" }
+      responses:
+        "200":
+          description: A challenge
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [challenge_id, public_key, expires_in]
+                    properties:
+                      challenge_id: { type: string, description: Names this challenge at the finish. Works once. }
+                      public_key: { $ref: "#/components/schemas/WebAuthnRequestOptions" }
+                      expires_in: { type: integer, example: 300, description: Seconds left to answer. }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+        "409": { $ref: "#/components/responses/PasskeyConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/passkey/finish:
+    post:
+      tags: [Passkeys]
+      operationId: finishPasskeyLogin
+      summary: Finish signing in with a passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        Send the `challenge_id` from the start, with the same application's credentials, and
+        the browser's credential. The answer is that of `POST /api/v1/auth/login`, but a
+        passkey stands in for MFA: a user with MFA gets tokens, never `mfa_required`. A
+        response without user verification is refused.
+
+        Any response that does not verify (wrong origin, unknown passkey, used, expired or
+        unknown challenge, another application's challenge) answers
+        `401 invalid_passkey`, and counts against no user. A user locked by wrong passwords
+        answers `423 account_locked` with `Retry-After`; users who are not active or whose
+        email is unverified, where the application requires it, are refused as at login.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [challenge_id, credential]
+                  properties:
+                    challenge_id: { type: string }
+                    credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+                    device_token: { $ref: "#/components/schemas/DeviceToken" }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/Tokens"
+                      - type: object
+                        properties:
+                          user: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+        "409": { $ref: "#/components/responses/PasskeyConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/refresh:
@@ -1030,6 +1141,15 @@ paths:
         `400 invalid_request`. The request and the origin are checked before the challenge
         is used. While WebAuthn is off, a request with either field answers `404 not_found`.
 
+        **Passkeys (new, not independently reviewed):** send `passkey_challenge_id` and
+        `passkey_credential` (see `POST /api/v1/auth/passkey/start`) in place of every other
+        credential field. A passkey satisfies MFA, so a user with MFA is not asked for an MFA code. Sending
+        only one of them, or either with `email`, `password`, `mfa_token`, `mfa_code`, the
+        WebAuthn, OPAQUE or social fields, answers `400 invalid_request`. The request and the
+        origin are checked before the challenge is used. A bad response answers
+        `401 invalid_passkey`. While passkeys are off (`CHABI_PASSKEYS` unset), a request with
+        either field answers `404 not_found`.
+
         **Social sign-in (new, not independently reviewed):** after
         `POST /api/v1/auth/external/{provider}/start` with an `authorize` object, send the same
         authorization request with `external_state` and `external_code` in place of every
@@ -1088,6 +1208,8 @@ paths:
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                 webauthn_challenge_id: { type: string, description: New; see above. }
                 webauthn_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+                passkey_challenge_id: { type: string, description: New; see above. }
+                passkey_credential: { $ref: "#/components/schemas/WebAuthnCredential" }
                 external_state: { type: string, description: New; see above. }
                 external_code: { type: string, description: New; see above. }
                 device_token: { $ref: "#/components/schemas/DeviceToken" }
@@ -1749,6 +1871,150 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/WebAuthnOff" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/passkeys:
+    get:
+      tags: [Passkeys]
+      operationId: listMyPasskeys
+      summary: List your passkeys (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        The user's passkeys, for every relying party. Security keys are not listed here.
+      security: [{ userToken: [] }]
+      responses:
+        "200":
+          description: The passkeys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      tags: [Passkeys]
+      operationId: beginPasskeyRegistration
+      summary: Start adding a passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        Needs the password (or, for a user with an OPAQUE record, a recent sign-in) and, if
+        the user has MFA on, a code, which is used up. The passkey is for the relying party
+        of the application that signed the user in (`409 webauthn_not_configured` if it has
+        none). At most ten passkeys (`409 too_many_passkeys`).
+
+        Pass `public_key` to `navigator.credentials.create({ publicKey })` (binary fields are
+        base64url without padding), then send the credential's `toJSON()` form to
+        `POST /api/v1/users/me/passkeys/confirm` within `expires_in` seconds.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, format: password, description: Not needed by a user with an OPAQUE record. }
+                mfa_code: { $ref: "#/components/schemas/MFACode" }
+      responses:
+        "200":
+          description: Options for the browser
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [registration_id, public_key, expires_in]
+                    properties:
+                      registration_id: { type: string, description: Names this registration at the confirmation. Works once. }
+                      public_key: { $ref: "#/components/schemas/WebAuthnCreationOptions" }
+                      expires_in: { type: integer, example: 300, description: Seconds left to confirm. }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+        "409": { $ref: "#/components/responses/PasskeyConflict" }
+        "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/passkeys/confirm:
+    post:
+      tags: [Passkeys]
+      operationId: confirmPasskeyRegistration
+      summary: Finish adding a passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        Send the `registration_id`, a name for the passkey and the browser's credential. The
+        registration is used up whatever the outcome, unless the name is invalid
+        (`400 validation_failed`) or the credential is not a JSON object
+        (`400 invalid_passkey_registration`), which are refused first. A credential that does
+        not verify, or a used, expired or unknown registration, answers
+        `400 invalid_passkey_registration`: start again. When the browser reports that the
+        authenticator did not make a discoverable credential the answer is
+        `400 passkey_not_discoverable`. A passkey already registered for this relying party
+        answers `409 passkey_exists`. The user is emailed.
+      security: [{ userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_id, name, credential]
+              properties:
+                registration_id: { type: string }
+                name: { type: string, minLength: 1, maxLength: 64, description: Shown to the user. Trimmed. }
+                credential: { $ref: "#/components/schemas/WebAuthnCredential" }
+      responses:
+        "201":
+          description: The passkey was added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+        "409": { $ref: "#/components/responses/PasskeyConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/users/me/passkeys/{id}/remove:
+    post:
+      tags: [Passkeys]
+      operationId: removeMyPasskey
+      summary: Remove a passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        Also `404 not_found` if the user has no such passkey. Needs the password (or, for a
+        user with an OPAQUE record, a recent sign-in). The user is emailed.
+      security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, format: password, description: Not needed by a user with an OPAQUE record. }
+      responses:
+        "204": { description: The passkey was removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/users/me/external-identities:
@@ -2516,6 +2782,54 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/users/{id}/passkeys:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Passkeys]
+      operationId: listUserPasskeys
+      summary: List a user's passkeys (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        For a tenant administrator or the root key. A user of another tenant is `404 not_found`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: The passkeys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
+  /api/v1/tenants/{tenant_id}/users/{id}/passkeys/{passkey_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - name: passkey_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [Passkeys]
+      operationId: removeUserPasskey
+      summary: Remove a user's passkey (new)
+      description: |
+        **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
+        For a tenant administrator or the root key. The user is emailed.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: The passkey was removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/PasskeysOff" }
   /api/v1/tenants/{tenant_id}/users/{id}/roles:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -3074,7 +3388,8 @@ components:
         Malformed or invalid request. Codes: `invalid_json`, `validation_failed` (with
         per-field `details`), `unsupported_media_type`, `invalid_input`,
         `invalid_verification_token`, `not_confidential`, `invalid_request`,
-        `invalid_webauthn_registration`, `invalid_external_state`, `invalid_redirect_uri`,
+        `invalid_webauthn_registration`, `invalid_passkey_registration`,
+        `passkey_not_discoverable`, `invalid_external_state`, `invalid_redirect_uri`,
         `precondition_not_supported` (`If-Match` or `If-None-Match` on a route without them).
         Bodies over 1 MiB answer 413
         `payload_too_large`.
@@ -3091,7 +3406,7 @@ components:
       description: |
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
-        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`,
+        `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`, `invalid_passkey`,
         `recent_sign_in_required`, `external_sign_in_failed`.
       content:
         application/json:
@@ -3164,6 +3479,21 @@ components:
         relying party), `webauthn_not_available` (no key for this application's relying
         party), `too_many_webauthn_credentials` (at most ten keys) and
         `webauthn_credential_exists` (the key is already registered).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PasskeysOff:
+      description: |
+        Passkeys are off (`CHABI_PASSKEYS` is unset), whatever the request, or the resource
+        does not exist (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PasskeyConflict:
+      description: |
+        The request does not fit the application's setup or the user's passkeys. Codes:
+        `webauthn_not_configured` (the application has no relying party),
+        `too_many_passkeys` (at most ten) and `passkey_exists` (already registered).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3575,6 +3905,15 @@ components:
         created_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time, description: Absent until the key is first used. }
         backed_up: { type: boolean, description: Whether the authenticator said the key was backed up (synced) when it was added. }
+    Passkey:
+      type: object
+      required: [id, name, created_at, backed_up]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: Absent until the passkey is first used. }
+        backed_up: { type: boolean, description: Whether the authenticator said the passkey was backed up (synced). }
     TOTPSetup:
       type: object
       required: [secret, otpauth_uri, expires_in]

@@ -277,9 +277,10 @@ example with one member and no TLS.
   primary may briefly answer reads with older data.
 - **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
   the right name but different keys or options, Chabi leaves it alone and does not start.
-  With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing. Unique indexes
-  are what prevent two users in a tenant from having the same email address, so never
-  remove them while Chabi is running. Chabi does not check any other indexes you add, so
+  With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
+  upgrading to a version that adds indexes (passkeys add two), run `chabi migrate` first.
+  Unique indexes are what prevent two users in a tenant from having the same email address,
+  so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
 
 ### Fixing an index

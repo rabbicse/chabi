@@ -438,6 +438,31 @@ The errors are the same as on REST: `invalid_webauthn_credential`,
 `invalid_webauthn_registration`, `webauthn_not_configured`, `webauthn_not_available`,
 `too_many_webauthn_credentials` and `webauthn_credential_exists`.
 
+### Passkeys
+
+**New, not independently reviewed.** Sign-in with a passkey, as in the
+[REST flow](authentication.md#passkey-sign-in). It is off unless the server has
+`CHABI_PASSKEYS`: every field and argument below then fails with `not_found`. It needs an
+application with both `webauthnRpId` and `webauthnOrigins`. A passkey satisfies MFA, so a
+sign-in with one never fails with `mfa_required`. Security keys and passkeys are separate
+lists.
+
+- `beginPasskeyLogin(clientId, clientSecret)` returns `challengeId`, `publicKey` (the request
+  options as a JSON string) and `expiresIn`. After `navigator.credentials.get`, call
+  `finishPasskeyLogin(challengeId, credential, clientId, clientSecret, deviceToken)` with
+  `credential.toJSON()` as a JSON string. It answers as `login` does. Or send
+  `passkeyChallengeId` and `passkeyCredential` in the input of `authorize`, with none of the
+  other credential fields (a mix is `invalid_request`).
+- `beginPasskeyRegistration(password, mfaCode)` returns `registrationId`, `publicKey` (the
+  creation options as a JSON string) and `expiresIn`. Finish with
+  `confirmPasskeyRegistration(registrationId, name, credential)`.
+- `myPasskeys` lists a user's passkeys (`id`, `name`, `createdAt`, `lastUsedAt`, `backedUp`)
+  and `removePasskey(id, password)` removes one. Administrators use
+  `userPasskeys(tenantId, userId)` and `removeUserPasskey(tenantId, userId, passkeyId)`.
+- The new errors are `invalid_passkey`, `invalid_passkey_registration`,
+  `passkey_not_discoverable`, `too_many_passkeys` and `passkey_exists`, and
+  `webauthn_not_configured` for an application with no relying party.
+
 ### Sign in with Google or GitHub
 
 **New, not independently reviewed.** The same as the [REST flow](authentication.md#sign-in-with-google-or-github),

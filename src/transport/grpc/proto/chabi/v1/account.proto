@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package chabi.v1;
 
+import "chabi/v1/passkey.proto";
 import "chabi/v1/types.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -71,6 +72,31 @@ service AccountService {
   // RemoveWebAuthnCredential removes one of the caller's security keys. It
   // needs the password.
   rpc RemoveWebAuthnCredential(RemoveWebAuthnCredentialRequest) returns (RemoveWebAuthnCredentialResponse);
+
+  // Passkeys, for signing in without a password. New, not independently
+  // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set. A passkey satisfies MFA.
+
+  // ListMyPasskeys lists the caller's passkeys. New, not independently
+  // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc ListMyPasskeys(ListMyPasskeysRequest) returns (ListMyPasskeysResponse);
+
+  // BeginPasskeyRegistration starts adding a passkey. It needs the password
+  // (a caller with none needs a sign-in in the last 5 minutes instead), and
+  // one MFA code if the caller has MFA, which is used up. Finish with
+  // ConfirmPasskeyRegistration within 5 minutes. New, not independently
+  // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc BeginPasskeyRegistration(BeginPasskeyRegistrationRequest) returns (BeginPasskeyRegistrationResponse);
+
+  // ConfirmPasskeyRegistration finishes adding a passkey with the browser's
+  // answer to the options from BeginPasskeyRegistration. New, not
+  // independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc ConfirmPasskeyRegistration(ConfirmPasskeyRegistrationRequest) returns (ConfirmPasskeyRegistrationResponse);
+
+  // RemovePasskey removes one of the caller's passkeys. It needs the
+  // password (a caller with none needs a sign-in in the last 5 minutes
+  // instead). New, not independently reviewed; NOT_FOUND unless
+  // CHABI_PASSKEYS is set.
+  rpc RemovePasskey(RemovePasskeyRequest) returns (RemovePasskeyResponse);
 
   // Provider accounts (Google, GitHub) linked to the caller (new, not
   // independently reviewed). While the server has no CHABI_SOCIAL_KEY, these
@@ -244,6 +270,54 @@ message RemoveWebAuthnCredentialRequest {
 }
 
 message RemoveWebAuthnCredentialResponse {}
+
+message ListMyPasskeysRequest {}
+
+// New, not independently reviewed.
+message ListMyPasskeysResponse {
+  repeated Passkey passkeys = 1;
+}
+
+// New, not independently reviewed.
+message BeginPasskeyRegistrationRequest {
+  string password = 1;
+  // A code from the authenticator app, or a recovery code. Needed only if the
+  // caller has MFA.
+  string mfa_code = 2;
+}
+
+// New, not independently reviewed.
+message BeginPasskeyRegistrationResponse {
+  // Names this registration in ConfirmPasskeyRegistration.
+  string registration_id = 1;
+  // The PublicKeyCredentialCreationOptions as JSON, for
+  // navigator.credentials.create().
+  string public_key_json = 2;
+  // Seconds left to confirm.
+  int64 expires_in = 3;
+}
+
+// New, not independently reviewed.
+message ConfirmPasskeyRegistrationRequest {
+  string registration_id = 1;
+  // A name for the passkey, 1 to 64 characters.
+  string name = 2;
+  // The browser's PublicKeyCredential as JSON (its toJSON() form).
+  string credential_json = 3;
+}
+
+// New, not independently reviewed.
+message ConfirmPasskeyRegistrationResponse {
+  Passkey passkey = 1;
+}
+
+// New, not independently reviewed.
+message RemovePasskeyRequest {
+  string id = 1;
+  string password = 2;
+}
+
+message RemovePasskeyResponse {}
 
 // ExternalIdentity is a provider account linked to a user. The provider's own
 // identifier is not shown.

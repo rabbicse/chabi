@@ -1,9 +1,11 @@
 import { Icon } from "@/components/Icon";
 import { KeyAdd } from "@/components/KeyAdd";
+import { PasskeyAdd } from "@/components/PasskeyAdd";
 import { Notice } from "@/components/Notice";
 import { TotpSetup } from "@/components/TotpSetup";
 import { requireViewer, sessionEnded } from "@/lib/auth";
-import { chabi, ChabiError, type SecurityKey } from "@/lib/chabi";
+import { chabi, ChabiError, type Passkey, type SecurityKey } from "@/lib/chabi";
+import { config } from "@/lib/config";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -14,9 +16,14 @@ export default async function Security({ searchParams }: Props) {
   const { session } = await requireViewer("/security");
   let status;
   let keys: SecurityKey[] | null = null; // null: Chabi does not offer security keys
+  let passkeys: Passkey[] | null = null; // null: passkeys are off here or at Chabi
   try {
     status = await chabi.mfaStatus(session.accessToken);
     if (status.enabled) keys = await chabi.keys(session.accessToken).catch((e: unknown) => {
+      if (e instanceof ChabiError && e.status === 404) return null;
+      throw e;
+    });
+    if (config().passkeySignIn) passkeys = await chabi.passkeys(session.accessToken).catch((e: unknown) => {
       if (e instanceof ChabiError && e.status === 404) return null;
       throw e;
     });
@@ -39,6 +46,7 @@ export default async function Security({ searchParams }: Props) {
         <p>
           After the password, Chabi asks for a second step. Security keys are a second factor here, not a way to sign in
           without a password. They are new in Chabi and have not been independently reviewed.
+          {passkeys !== null && " Passkeys, listed separately below, are for signing in without a password."}
         </p>
       </header>
 
@@ -91,6 +99,48 @@ export default async function Security({ searchParams }: Props) {
           )}
           <h3 className="subhead">Add a key</h3>
           <KeyAdd />
+        </section>
+      )}
+
+      {passkeys !== null && (
+        <section className="panel" aria-label="Passkeys">
+          <div className="panel-head">
+            <h2>Passkeys</h2>
+            <span className="count">{passkeys.length}</span>
+          </div>
+          <p className="muted">
+            A passkey signs you in on its own, with no email, password or code. Passkeys are new in Chabi and have not
+            been independently reviewed. They are a different list from security keys, which are only a second step.
+          </p>
+          {passkeys.length === 0 ? (
+            <p className="muted">No passkeys yet.</p>
+          ) : (
+            <ul className="keys">
+              {passkeys.map((k) => (
+                <li key={k.id} className="key">
+                  <div>
+                    <span className="device-name">{k.name}</span>
+                    <span className="muted small">
+                      Added {fmt(k.created_at)}{k.last_used_at ? `, last used ${fmt(k.last_used_at)}` : ", not used yet"}
+                    </span>
+                  </div>
+                  <form action="/security/passkeys/remove" method="post" className="key-remove">
+                    <input type="hidden" name="id" value={k.id} />
+                    <label className="field">
+                      <span className="sr-only">Password to remove {k.name}</span>
+                      <input name="password" type="password" autoComplete="current-password" required maxLength={256} placeholder="Password" />
+                    </label>
+                    <button type="submit" className="text-button danger">
+                      <Icon name="trash" />
+                      Remove
+                    </button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          )}
+          <h3 className="subhead">Add a passkey</h3>
+          <PasskeyAdd needsCode={status.enabled} />
         </section>
       )}
     </div>

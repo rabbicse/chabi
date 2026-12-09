@@ -228,8 +228,16 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // step's fields. Input without WebAuthn or first-step fields goes to LoginMFA
 // unchanged, so a missing mfa_token stays invalid_mfa_token. While WebAuthn
 // (or social sign-in) is off, input with any WebAuthn (or external) field is
-// not found, as if the fields did not exist.
+// not found, as if the fields did not exist. A passkey field is always refused:
+// a passkey is a first step.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+	// A passkey sign-in finishes at its own route, never here.
+	if in.passkey() {
+		if !s.passkeys {
+			return nil, nil, domain.ErrNotFound
+		}
+		return nil, nil, errMixedSecondStep
+	}
 	// A social sign-in finishes at its own route, never here.
 	if in.external() {
 		if s.socialVault == nil {
@@ -273,10 +281,18 @@ type SignInInput struct {
 	// StartExternalAuthorize, in place of every other field: the state from
 	// the start and the code the provider sent back.
 	ExternalState, ExternalCode string
+	// PasskeyChallengeID and PasskeyCredential finish a passkey sign-in
+	// started with BeginPasskeyLogin, in place of every other field.
+	PasskeyChallengeID string
+	PasskeyCredential  []byte
 }
 
 func (in SignInInput) webAuthn() bool {
 	return in.WebAuthnChallengeID != "" || len(in.WebAuthnCredential) > 0
+}
+
+func (in SignInInput) passkey() bool {
+	return in.PasskeyChallengeID != "" || len(in.PasskeyCredential) > 0
 }
 
 func (in SignInInput) external() bool { return in.ExternalState != "" || in.ExternalCode != "" }
@@ -290,6 +306,8 @@ var (
 		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
 	errMixedExternal = domain.E(domain.KindInvalid, "invalid_request",
 		"send external_state and external_code together, without email, password, mfa_token, mfa_code, OPAQUE or WebAuthn fields")
+	errMixedPasskey = domain.E(domain.KindInvalid, "invalid_request",
+		"send passkey_challenge_id and passkey_credential together, without any other sign-in field")
 	// errMixedSecondStep is LoginSecondStep's: its callers have no first-step
 	// fields to send.
 	errMixedSecondStep = domain.E(domain.KindInvalid, "invalid_request",
@@ -303,7 +321,7 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 		return domain.ErrNotFound
 	}
 	if in.MFAToken == "" || in.WebAuthnChallengeID == "" || len(in.WebAuthnCredential) == 0 || in.MFACode != "" ||
-		in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
+		in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.passkey() {
 		return errMixedWebAuthn
 	}
 	return nil
@@ -311,16 +329,27 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 
 // AuthorizeUser runs the step of the authorization request that in is for:
 // AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA,
-// AuthorizeWithWebAuthn or AuthorizeWithExternal. It refuses input that mixes
-// them. While OPAQUE, WebAuthn or social sign-in is off, input with any of its
-// fields is not found, as if the fields did not exist.
+// AuthorizeWithWebAuthn, AuthorizeWithExternal or AuthorizeWithPasskey. It
+// refuses input that mixes them. While OPAQUE, WebAuthn, passkeys or social
+// sign-in is off, input with any of its fields is not found, as if the fields
+// did not exist.
 func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in SignInInput, origin string, m Meta) (*Authorization, error) {
+	if in.passkey() {
+		if !s.passkeys {
+			return nil, domain.ErrNotFound
+		}
+		if in.PasskeyChallengeID == "" || len(in.PasskeyCredential) == 0 || in.Email != "" || in.Password != "" ||
+			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external() {
+			return nil, errMixedPasskey
+		}
+		return s.AuthorizeWithPasskey(ctx, req, in.PasskeyChallengeID, in.PasskeyCredential, origin, m)
+	}
 	if in.external() {
 		if s.socialVault == nil {
 			return nil, domain.ErrNotFound
 		}
 		if in.ExternalState == "" || in.ExternalCode == "" || in.Email != "" || in.Password != "" ||
-			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() {
+			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.passkey() {
 			return nil, errMixedExternal
 		}
 		return s.AuthorizeWithExternal(ctx, req, in.ExternalState, in.ExternalCode, origin, m)

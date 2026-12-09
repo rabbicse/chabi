@@ -344,3 +344,14 @@ func TestLegacyTutorialSunset(t *testing.T) {
 		t.Fatalf("bad date accepted: %v", err)
 	}
 }
+
+func TestConfigPasskeysDefaultsOff(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil || c.Passkeys {
+		t.Fatalf("unset: %v, %v", c.Passkeys, err)
+	}
+	c, err = load(env(map[string]string{"CHABI_PASSKEYS": "true"}))
+	if err != nil || !c.Passkeys {
+		t.Fatalf("true: %v, %v", c.Passkeys, err)
+	}
+}

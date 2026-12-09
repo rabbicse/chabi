@@ -19,7 +19,7 @@ func cloneWebAuthnCredential(c *domain.WebAuthnCredential) *domain.WebAuthnCrede
 
 func cloneWebAuthnChallenge(c *domain.WebAuthnChallenge) *domain.WebAuthnChallenge {
 	x := *c
-	x.Challenge = bytes.Clone(c.Challenge)
+	x.Challenge, x.UserHandle = bytes.Clone(c.Challenge), bytes.Clone(c.UserHandle)
 	x.UsedAt = timePtr(c.UsedAt)
 	return &x
 }
@@ -143,6 +143,17 @@ func (s *Store) ConsumeWebAuthnChallenge(_ context.Context, id string, at time.T
 	}
 	c.UsedAt = timePtr(&at)
 	return cloneWebAuthnChallenge(c), nil
+}
+
+func (s *Store) WebAuthnCredentialExists(_ context.Context, rpID string, credentialID []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.webauthn {
+		if c.RPID == rpID && bytes.Equal(c.CredentialID, credentialID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // deleteExpiredWebAuthnChallengesLocked deletes challenges that expired

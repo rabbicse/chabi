@@ -210,5 +210,26 @@ stolen = tokens.get("refresh_token", "")
 expect("first use of a refresh token works", call("POST", APP + "/refresh", {"refresh_token": stolen}), 200)
 expect("second use of the same refresh token is 401", call("POST", APP + "/refresh", {"refresh_token": stolen}), 401, "refresh_token_reused")
 
+print("Passkeys (new, not independently reviewed; on only when Chabi has CHABI_PASSKEYS)")
+status, body = call("POST", CHABI + "/api/v1/auth/passkey/start", {"client_id": ENV["CHABI_CLIENT_ID"], "client_secret": ENV["CHABI_CLIENT_SECRET"]})
+err = (body.get("error") or {}) if isinstance(body, dict) else {}
+if status == 404:
+    check("passkeys are off: /auth/passkey/start is 404 not_found", err.get("code") == "not_found", json.dumps(body)[:160])
+    status, body = call("POST", CHABI + "/api/v1/auth/passkey/finish", {"client_id": ENV["CHABI_CLIENT_ID"], "client_secret": ENV["CHABI_CLIENT_SECRET"],
+                                                                         "challenge_id": "x", "credential": {"id": "AAAA", "type": "public-key"}})
+    check("passkeys are off: /auth/passkey/finish is 404 not_found", status == 404 and (body.get("error") or {}).get("code") == "not_found", json.dumps(body)[:160])
+else:
+    data = body.get("data") or {} if isinstance(body, dict) else {}
+    options = data.get("public_key") or {}
+    check("passkeys are on: start returns 200", status == 200, f"-> got {status} {json.dumps(body)[:160]}")
+    check("  start returns a challenge_id", bool(data.get("challenge_id")))
+    check("  allowCredentials is empty (the authenticator offers its passkeys)", options.get("allowCredentials") == [], json.dumps(options)[:160])
+    check("  userVerification is required", options.get("userVerification") == "required", json.dumps(options)[:160])
+    check("  expires_in is 300", data.get("expires_in") == 300, json.dumps(data)[:160])
+    expect("an answer that is not a passkey is 401 invalid_passkey",
+           call("POST", CHABI + "/api/v1/auth/passkey/finish", {"client_id": ENV["CHABI_CLIENT_ID"], "client_secret": ENV["CHABI_CLIENT_SECRET"],
+                                                                 "challenge_id": data.get("challenge_id", ""), "credential": {"id": "AAAA", "type": "public-key"}}),
+           401, "invalid_passkey")
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

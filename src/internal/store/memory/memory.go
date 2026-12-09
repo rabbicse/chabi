@@ -34,6 +34,7 @@ type Store struct {
 	devices            map[string]*domain.Device             // by ID
 	webauthn           map[string]*domain.WebAuthnCredential // by ID
 	webauthnChallenges map[string]*domain.WebAuthnChallenge  // by ID
+	passkeys           map[string]*domain.Passkey            // by ID
 	idps               map[string]*domain.IdentityProvider   // by tenant ID, 0x00 and provider
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
@@ -64,6 +65,7 @@ func New() *Store {
 		devices:            map[string]*domain.Device{},
 		webauthn:           map[string]*domain.WebAuthnCredential{},
 		webauthnChallenges: map[string]*domain.WebAuthnChallenge{},
+		passkeys:           map[string]*domain.Passkey{},
 		idps:               map[string]*domain.IdentityProvider{},
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
@@ -439,6 +441,7 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	delete(s.legacy, id)
 	delete(s.mfa, id)
 	s.deleteWebAuthnLocked(func(c *domain.WebAuthnCredential) bool { return c.UserID == id })
+	s.deletePasskeysLocked(tenantID, id)
 	delete(s.opaque, opaqueKey(tenantID, id))
 	for xid, x := range s.extIdentities {
 		if x.UserID == id {
