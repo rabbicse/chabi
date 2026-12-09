@@ -517,7 +517,11 @@ jobs:
           # Two-step sign-in (and so security keys) needs this key; a throwaway
           # value for this job.
           CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+          # Sign-in with a passkey (new, not independently reviewed) is off
+          # unless this is set. configure.sh sees it through GITHUB_ENV below.
+          CHABI_PASSKEYS: "true"
         run: |
+          echo "CHABI_PASSKEYS=true" >> "$GITHUB_ENV"
           # Social sign-in needs a key too: a random one for this job, masked
           # in the log and passed to the next step for configure.sh.
           CHABI_SOCIAL_KEY="$(openssl rand -base64 32)"
@@ -564,31 +568,34 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Browser tests (OPAQUE switched on)
-        # E2E_OPAQUE=on makes the OPAQUE tests fail, not skip, if the app does
-        # not show the OPAQUE link.
+      - name: Browser tests (OPAQUE and passkeys switched on)
+        # E2E_OPAQUE=on and E2E_PASSKEYS=on make those tests fail, not skip, if
+        # the app does not show the OPAQUE link or the passkey button.
         env:
           E2E_OPAQUE: "on"
+          E2E_PASSKEYS: "on"
         run: make -C src test-browser
-      - name: Restart the web app with OPAQUE switched off
+      - name: Restart the web app with OPAQUE and passkeys switched off
         working-directory: examples/fullstack/web
         run: |
           pkill -f "next-server|next start" || true
           for _ in $(seq 1 30); do curl -fs -o /dev/null localhost:3000/ || break; sleep 1; done
           if curl -fs -o /dev/null localhost:3000/; then echo "the web app did not stop"; exit 1; fi
-          OPAQUE_SIGN_IN=false SESSION_REFRESH_LEEWAY_SECONDS=58 npm start > "$RUNNER_TEMP/web-off.log" 2>&1 &
+          OPAQUE_SIGN_IN=false PASSKEY_SIGN_IN=false SESSION_REFRESH_LEEWAY_SECONDS=58 npm start > "$RUNNER_TEMP/web-off.log" 2>&1 &
           for _ in $(seq 1 60); do curl -fs localhost:3000/ >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/web-off.log"; exit 1
-      - name: Browser tests (OPAQUE switched off)
-        # The environment overrides web/.env, so OPAQUE_SIGN_IN=false wins.
-        # A skipped test would look like a pass, so the step fails unless the
-        # switched-off test passed and nothing was skipped or failed.
+      - name: Browser tests (OPAQUE and passkeys switched off)
+        # The environment overrides web/.env, so OPAQUE_SIGN_IN=false and
+        # PASSKEY_SIGN_IN=false win. A skipped test would look like a pass, so
+        # the step fails unless both switched-off tests passed and nothing was
+        # skipped or failed.
         working-directory: examples/fullstack/e2e
         env:
           E2E_OPAQUE: "off"
+          E2E_PASSKEYS: "off"
         run: |
-          npx playwright test -g "OPAQUE switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
-          grep -Eq '^ *1 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the OPAQUE switched-off test did not pass"; exit 1; }
+          npx playwright test -g "switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
+          grep -Eq '^ *2 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the two switched-off tests did not both pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-off.txt"; then echo "a test was skipped or failed"; exit 1; fi
       - name: Logs
         if: failure()

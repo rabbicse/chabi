@@ -30,6 +30,10 @@ export function config() {
     // Experimental OPAQUE sign-up and sign-in (not independently reviewed):
     // needs CHABI_OPAQUE_KEY on Chabi. Off unless this is exactly "true".
     opaqueSignIn: process.env.OPAQUE_SIGN_IN === "true",
+    // Sign-in with a passkey (new, not independently reviewed): needs
+    // CHABI_PASSKEYS on Chabi. Off unless this is exactly "true"; while it is
+    // off every passkey route answers 404 and no page offers a passkey.
+    passkeySignIn: process.env.PASSKEY_SIGN_IN === "true",
     // Secure cookies need HTTPS. Plain http is only for local development.
     secureCookies: appOrigin.startsWith("https://"),
     // Refresh the access token when it has less than this many seconds left.

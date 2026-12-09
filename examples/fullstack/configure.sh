@@ -73,6 +73,12 @@ fi
 opaque=false
 [ -n "${CHABI_OPAQUE_KEY:-}" ] && opaque=true
 
+# Sign-in with a passkey (new, not independently reviewed): offered only when
+# Chabi was started with CHABI_PASSKEYS=true, which is said by the same
+# variable, set to true, in this script's environment.
+passkeys=false
+[ "${CHABI_PASSKEYS:-}" = "true" ] && passkeys=true
+
 umask 077 # both files hold the client secret
 cat > "$here/api/.env" <<ENV
 CHABI_URL=$CHABI_URL
@@ -96,5 +102,6 @@ APP_ORIGIN=${APP_ORIGIN:-http://localhost:3000}
 SESSION_SECRET=$secret
 SOCIAL_PROVIDERS=$social
 OPAQUE_SIGN_IN=$opaque
+PASSKEY_SIGN_IN=$passkeys
 ENV
 echo "wrote $here/api/.env and $here/web/.env"

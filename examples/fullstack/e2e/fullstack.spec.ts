@@ -682,3 +682,264 @@ test("OPAQUE switched off: the route answers 404, no link and no WebAssembly sou
     await context.close();
   }
 });
+
+// Passkeys (new, not independently reviewed): sign in with a passkey alone.
+// E2E_PASSKEYS says how the web app was started: "on" (Chabi had CHABI_PASSKEYS
+// when configure.sh ran, so PASSKEY_SIGN_IN=true) or "off" (PASSKEY_SIGN_IN=false).
+// When it is set, a page that disagrees FAILS the test; unset, the button decides.
+const passkeyMode = process.env.E2E_PASSKEYS;
+if (passkeyMode !== undefined && passkeyMode !== "on" && passkeyMode !== "off") {
+  throw new Error(`E2E_PASSKEYS must be "on" or "off", not "${passkeyMode}"`);
+}
+const passkeyButton = (page: Page) => page.getByRole("button", { name: "Sign in with a passkey" });
+
+async function passkeysOrSkip(page: Page) {
+  await page.goto("/signin");
+  const present = (await passkeyButton(page).count()) > 0;
+  test.skip(passkeyMode === "off", "E2E_PASSKEYS=off: the app runs with passkeys switched off");
+  test.skip(!present && passkeyMode === undefined, "passkeys are not configured (start Chabi with CHABI_PASSKEYS=true, then run configure.sh)");
+  await expect(passkeyButton(page), "E2E_PASSKEYS=on needs the passkey button on /signin").toBeVisible();
+}
+
+// A virtual authenticator that stores passkeys (resident keys). With
+// verified=false it cannot verify the user, as a key without a PIN.
+//
+// The sign-in page also starts a conditional request on load (the passkeys
+// offered in the email field's autofill list). Chromium's virtual authenticator
+// answers that request by itself, which would sign the test in before it
+// clicks the button. Unless a test is about that request (conditional=true),
+// the browser is made to say it is not available, so the button is what is tested.
+async function passkeyAuthenticator(context: BrowserContext, page: Page, verified = true, conditional = false) {
+  if (!conditional) {
+    await context.addInitScript(() => {
+      PublicKeyCredential.isConditionalMediationAvailable = async () => false;
+    });
+  }
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: verified,
+      automaticPresenceSimulation: true,
+    },
+  });
+  return { cdp, authenticatorId };
+}
+
+// Adds a passkey on the Security page. A user with two-step sign-in also
+// gives a code, which is used up.
+async function addPasskey(page: Page, user: { password: string }, name: string, code?: string) {
+  await page.goto("/security");
+  const panel = page.getByRole("region", { name: "Passkeys" });
+  await panel.getByLabel("Name for the passkey").fill(name);
+  await whileFilled("adding a passkey: the password", () => panel.getByLabel("Password for adding a passkey").fill(user.password));
+  if (code) await panel.getByLabel("Code for adding a passkey").fill(code);
+  await whileFilled("adding the passkey", async () => {
+    await panel.getByRole("button", { name: "Add a passkey" }).click();
+    await expect(panel.getByText(name, { exact: true })).toBeVisible();
+  });
+}
+
+test("Passkeys: add a passkey, sign out, sign in with it alone", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    const user = newUser();
+    await signUp(page, user);
+    const { cdp, authenticatorId } = await passkeyAuthenticator(context, page);
+    await addPasskey(page, user, "Laptop passkey");
+    expect((await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length).toBe(1);
+    // It is listed under Passkeys, and a user without two-step sign-in has no Security keys list.
+    await expect(page.getByRole("region", { name: "Security keys" }).getByText("Laptop passkey")).toHaveCount(0);
+
+    await signOut(page);
+    // No email and no password are typed.
+    await page.goto("/signin");
+    await passkeyButton(page).click();
+    await expect(page).toHaveURL(signedInPath);
+    await expect(page.getByRole("definition").filter({ hasText: user.email })).toBeVisible();
+    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+    expect(credentials[0].signCount, "the passkey signed the sign-in").toBeGreaterThanOrEqual(1);
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-session"), "the session cookie is set").toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Passkeys: the email field offers passkeys and the page signs in with one on load", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    expect(
+      await page.getByLabel("Email", { exact: true }).getAttribute("autocomplete"),
+      "the email field's autocomplete",
+    ).toBe("username webauthn");
+    const user = newUser();
+    await signUp(page, user);
+    await passkeyAuthenticator(context, page, true, true);
+    await addPasskey(page, user, "Autofill passkey");
+    expect(await page.evaluate(() => PublicKeyCredential.isConditionalMediationAvailable()), "conditional mediation is available").toBe(true);
+    // Signed out without visiting /signin, which would sign straight back in.
+    // Nothing is clicked or typed: the conditional request the page starts on
+    // load is answered by the (virtual) authenticator.
+    await context.clearCookies();
+    await page.goto("/signin");
+    await expect(page).toHaveURL(signedInPath);
+    await expect(page.getByRole("definition").filter({ hasText: user.email })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("Passkeys: a user with TOTP signs in without the code step", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    const user = newUser();
+    await signUp(page, user);
+    const recoveryCodes = await turnOnTotp(page, user);
+    await passkeyAuthenticator(context, page);
+    await addPasskey(page, user, "Phone passkey", recoveryCodes[0]);
+    // Two lists, each with its own heading: the passkey is not a security key.
+    await expect(page.getByRole("region", { name: "Security keys" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Security keys" }).getByText("Phone passkey")).toHaveCount(0);
+
+    await signOut(page);
+    await page.goto("/signin");
+    await passkeyButton(page).click();
+    await expect(page).toHaveURL(signedInPath);
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-mfa"), "no second-step cookie").toBe(false);
+    expect(names.includes("chabi-session"), "the session cookie is set").toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Passkeys: an authenticator without user verification is refused", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    const user = newUser();
+    await signUp(page, user);
+    const { cdp, authenticatorId } = await passkeyAuthenticator(context, page);
+    await addPasskey(page, user, "Unverified passkey");
+    await signOut(page);
+
+    // The same authenticator now cannot verify the user. Chabi asks for user
+    // verification, so a browser would stop at the authenticator; the page's
+    // request is changed to "discouraged" so that the authenticator answers
+    // without it, and it is Chabi that must refuse the answer.
+    await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
+    await context.addInitScript(() => {
+      const get = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = (options) => {
+        if (options?.publicKey) options.publicKey.userVerification = "discouraged";
+        return get(options);
+      };
+    });
+    await page.goto("/signin");
+    await passkeyButton(page).click();
+    await expect(page.getByRole("alert").filter({ hasText: messages.invalid_passkey })).toBeVisible();
+    await expect(page).toHaveURL(signInPath);
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-session"), "no session cookie").toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Passkeys: remove a passkey", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    const user = newUser();
+    await signUp(page, user);
+    await passkeyAuthenticator(context, page);
+    await addPasskey(page, user, "Short-lived passkey");
+
+    const panel = page.getByRole("region", { name: "Passkeys" });
+    await whileFilled("removing the passkey: the password", () =>
+      panel.getByLabel("Password to remove Short-lived passkey").fill(user.password));
+    await whileFilled("removing the passkey", async () => {
+      await panel.getByRole("button", { name: "Remove" }).click();
+      await expect(page.getByText(messages.passkey_removed)).toBeVisible();
+    });
+    await expect(panel.getByText("Short-lived passkey", { exact: true })).toHaveCount(0);
+
+    // The authenticator still holds its copy, but Chabi no longer knows the passkey.
+    await signOut(page);
+    await page.goto("/signin");
+    await passkeyButton(page).click();
+    await expect(page.getByRole("alert").filter({ hasText: messages.invalid_passkey })).toBeVisible();
+    const names = (await context.cookies()).map((c) => c.name);
+    expect(names.includes("chabi-session"), "no session cookie").toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Passkeys: no route answers a token", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await passkeysOrSkip(page);
+    const user = newUser();
+    await signUp(page, user);
+    await passkeyAuthenticator(context, page);
+    const answers: string[] = [];
+    // The page navigates as soon as the sign-in answer arrives, which can make
+    // its body unreadable afterwards, so each answer is read before it is passed on.
+    await page.route(/\/(auth\/passkey|security\/passkeys)\//, async (route) => {
+      const res = await route.fetch();
+      answers.push(await res.text());
+      await route.fulfill({ response: res });
+    });
+    await addPasskey(page, user, "Quiet passkey");
+    await signOut(page);
+    await page.goto("/signin");
+    await passkeyButton(page).click();
+    await expect(page).toHaveURL(signedInPath);
+    const checks: Record<string, boolean> = {
+      "the passkey routes were called": answers.length >= 4,
+      "no passkey answer contains a JWT": !answers.some((b) => /eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(b)),
+      "no passkey answer contains a refresh token": !answers.some((b) => /chr_[\w-]+/.test(b)),
+      "no passkey answer contains an access_token field": !answers.some((b) => /access_token|refresh_token/.test(b)),
+    };
+    for (const [name, ok] of Object.entries(checks)) expect(ok, name).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// With PASSKEY_SIGN_IN off, every passkey route answers 404 and no page offers a passkey.
+test("Passkeys switched off: the routes answer 404 and no page offers a passkey", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    await page.goto("/signin");
+    const present = (await passkeyButton(page).count()) > 0;
+    test.skip(passkeyMode === "on", "E2E_PASSKEYS=on: the app runs with passkeys switched on");
+    test.skip(present && passkeyMode === undefined, "passkeys are switched on");
+    expect(present, "E2E_PASSKEYS=off but /signin offers a passkey").toBe(false);
+
+    for (const path of ["/auth/passkey/start", "/auth/passkey/finish", "/security/passkeys/begin", "/security/passkeys/finish", "/security/passkeys/remove"]) {
+      const res = await context.request.post(path, {
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        data: JSON.stringify({}),
+      });
+      expect(res.status(), `${path} status`).toBe(404);
+    }
+
+    const user = newUser();
+    await signUp(page, user);
+    await page.goto("/security");
+    await expect(page.getByRole("heading", { name: "Two-step sign-in" })).toBeVisible();
+    expect(await page.getByRole("region", { name: "Passkeys" }).count(), "the Security page lists passkeys").toBe(0);
+  } finally {
+    await context.close();
+  }
+});

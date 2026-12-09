@@ -121,6 +121,30 @@ seals the tokens into the session cookie, or continues to the second step if the
 sign-in. The state cookie is cleared whatever the outcome. The browser tests check the first
 redirect without contacting Google, and that a callback this browser did not start is refused.
 
+### Sign in with a passkey (new, not independently reviewed)
+
+This is **new, not independently reviewed, and off by default.** When it is on, the sign-in page
+has a **Sign in with a passkey** button: no email and no password are typed, the authenticator
+offers the passkeys it holds, and the user is signed in. A passkey also stands in for the second
+step, so a user with two-step sign-in is not asked for a code after it. To turn it on, start
+Chabi with `CHABI_PASSKEYS=true` (it also needs `CHABI_MFA_KEY` for the sealed challenge state
+and the application's WebAuthn settings, which `configure.sh` sets) and run `configure.sh` with
+`CHABI_PASSKEYS=true` in its environment; it then writes `PASSKEY_SIGN_IN=true` to `web/.env`.
+Without it the button, the **Passkeys** list and the five passkey routes are absent (the routes
+answer `404`). This example makes no claim of FIDO certification or protocol conformance.
+
+The **Security** page keeps two separate, labelled lists: **Security keys** (a second factor after
+the password) and **Passkeys** (sign-in on their own). A passkey is added there with the password
+(and one code, which is used up, when two-step sign-in is on) and removed with the password.
+
+How it flows: the button posts to `/auth/passkey/start` on this app's server, which asks Chabi for
+a challenge with the client secret and answers the options for `navigator.credentials.get` and the
+challenge's id. The browser posts `credential.toJSON()` to `/auth/passkey/finish`; the server adds
+the client secret, seals the tokens into the session cookie and answers `{next}` only. Where the
+browser supports it, the email field also offers passkeys in its autofill list
+(`autocomplete="username webauthn"`, a conditional request started on load). Adding and removing
+passkeys go through `/security/passkeys/*`. No route answers a token, and the browser tests check it.
+
 ### Sign in without sending the password (experimental)
 
 This is **experimental, off by default and not independently reviewed.** When it is on, the
@@ -168,7 +192,7 @@ cp examples/fullstack/web/.env.example examples/fullstack/web/.env
 | File | Holds |
 |---|---|
 | [`api/.env.example`](api/.env.example) | `CHABI_URL`, `CHABI_ISSUER`, `CHABI_CLIENT_ID` (the audience to require), `API_ADDR`. No secret. |
-| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`, optional `SOCIAL_PROVIDERS` and `OPAQUE_SIGN_IN`. Server-side only; nothing is `NEXT_PUBLIC_`. |
+| [`web/.env.example`](web/.env.example) | `CHABI_URL`, `CHABI_CLIENT_ID`, `CHABI_CLIENT_SECRET`, `API_URL`, `APP_ORIGIN`, `SESSION_SECRET`, optional `SOCIAL_PROVIDERS`, `OPAQUE_SIGN_IN` and `PASSKEY_SIGN_IN`. Server-side only; nothing is `NEXT_PUBLIC_`. |
 
 Both `.env` files are ignored by git. Variables set in the environment override them.
 
@@ -192,7 +216,9 @@ address, so repeated runs hit Chabi's per-IP rate limit (see
 The browser tests ([`e2e/`](e2e), Playwright with Chromium) cover sign-up, sign-in, the
 session cookie, and two-step sign-in with a security key (a virtual authenticator) and
 with a wrong code, and, when OPAQUE sign-in is configured, OPAQUE sign-up and sign-in (no request
-carries the password or the client secret, no answer carries a token). They need the whole
+carries the password or the client secret, no answer carries a token) and, when passkeys are on,
+adding, using and removing a passkey (no answer carries a token; a passkey skips the code step; a
+passkey without user verification is refused). They need the whole
 stack running, Chabi with `CHABI_MFA_KEY` set, and are not part of `verify.py`:
 
 ```sh
@@ -203,6 +229,9 @@ make -C src test-browser
 The OPAQUE tests follow `E2E_OPAQUE`. Set `E2E_OPAQUE=on` when the web app runs with OPAQUE
 switched on, or `E2E_OPAQUE=off` when it runs with `OPAQUE_SIGN_IN=false`: a page that disagrees
 fails the test. With it unset, the tests for the other state are skipped. CI sets it in both passes.
+`E2E_PASSKEYS` works the same way for passkeys (`on` when `PASSKEY_SIGN_IN=true`, `off` when it is
+`false`). The tests whose name has "switched off" are the ones to run against the switched-off app:
+`npx playwright test -g "switched off"`.
 
 ## How it works
 
@@ -346,10 +375,10 @@ examples/fullstack/
     ├── proxy.ts        CSRF check, CSP nonce, transparent refresh
     ├── .npmrc          install-links=true, so npm copies the OPAQUE client into node_modules
     ├── lib/            config, session sealing, second-step cookie (mfa.ts), shared sign-in end (signin.ts),
-    │                   OPAQUE route wrapper (opaque-route.ts), Chabi client, refresh, API client
+    │                   OPAQUE route wrapper (opaque-route.ts), passkey switch (passkeys.ts), Chabi client, refresh, API client
     ├── components/     icons, navigation links, notices, security-key and authenticator-app scripts,
-    │                   OPAQUE sign-in and sign-up forms and their transport (opaque-transport.ts)
+    │                   passkey sign-in and add forms, OPAQUE sign-in and sign-up forms and their transport (opaque-transport.ts)
     └── app/            pages (signin, signin/opaque, signin/mfa, signup, signup/opaque, dashboard, sessions,
                         security, reports), route handlers (auth/*, auth/opaque/*, notes/*, sessions/revoke,
-                        security/*) and globals.css
+                        auth/passkey/*, security/*) and globals.css
 ```
