@@ -894,6 +894,7 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if err != nil {
 		return err
 	}
+	// The wording reflects the passkeys the user has when the email is sent.
 	if len(keys) > 0 {
 		body += "\nResetting your password removes every passkey on your account. You can add new ones after you sign in.\n"
 	}
@@ -922,17 +923,28 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if err != nil {
 		return domain.ErrInvalidVerification
 	}
+	m.ActorType, m.ActorID = "user", u.ID
+	// A reset is how a user takes an account back, so no passkey outlives it.
+	// This comes first and fails closed: if the passkeys cannot be removed the
+	// password stays as it was and the user asks for a new reset. Passkeys have
+	// no backstop like the security stamp, so they must not be left live next to
+	// a new password.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+		return err
+	}
 	if err := s.setPassword(ctx, u, newPassword, true); err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
-	// A reset is how a user takes an account back, so no passkey outlives it.
-	// Like the shared sign-ins below, a failure is reported after the rest is done.
-	passkeyErr := s.removeAllPasskeys(ctx, u, "password_reset", m)
 	// Shared sign-ins end before the sessions, so that none opens a new one
 	// after. If that fails, the security stamp still refuses them.
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
+		return err
+	}
+	// A second sweep, after the sessions end: a passkey added from a session
+	// that was open during the reset is gone too. (A registration already in
+	// flight can still finish after this; that is a known limit.)
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
@@ -940,7 +952,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	}
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return firstError(passkeyErr, ssoErr)
+	return ssoErr
 }
 
 func (s *Service) setPassword(ctx context.Context, u *domain.User, password string, markVerified bool) error {

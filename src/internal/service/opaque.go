@@ -626,15 +626,22 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		return err
 	}
 	rec.UserID = u.ID
+	m.ActorType, m.ActorID = "user", u.ID
+	// Fails closed, before the record is stored: see ResetPassword.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+		return err
+	}
 	if err := s.storeOPAQUERecord(ctx, u, rec); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
-	passkeyErr := s.removeAllPasskeys(ctx, u, "password_reset", m)
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
+		return err
+	}
+	// A second sweep, after the sessions end: see ResetPassword.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
@@ -642,5 +649,5 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	}
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return firstError(passkeyErr, ssoErr)
+	return ssoErr
 }
