@@ -30,6 +30,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a>
   &nbsp;·&nbsp; <a href="#architecture">Architecture</a>
+  &nbsp;·&nbsp; <a href="docs/why-chabi.md">Why Chabi?</a>
   &nbsp;·&nbsp; <a href="docs/getting-started.md">Getting started</a>
   &nbsp;·&nbsp; <a href="docs/walkthrough.md">API walkthrough</a>
   &nbsp;·&nbsp; <a href="#examples">Examples</a>
@@ -666,7 +667,7 @@ See [every setting](docs/configuration.md), or copy [`.env.example`](.env.exampl
 
 | | |
 |---|---|
-| **Learn** | [Getting started](docs/getting-started.md) · [API walkthrough](docs/walkthrough.md) · [Integration](docs/integration.md) · [Examples](examples/README.md) |
+| **Learn** | [Why Chabi?](docs/why-chabi.md) · [Getting started](docs/getting-started.md) · [API walkthrough](docs/walkthrough.md) · [Integration](docs/integration.md) · [Examples](examples/README.md) |
 | **Design** | [Chabi in pictures](docs/design/visual-guide.md) · [System design](docs/design/system-design.md) · [C4 model](docs/design/c4-model.md) · [HLD](docs/design/hld.md) · [LLD](docs/design/lld.md) · [Code layout](docs/architecture.md) |
 | **Identity** | [Authentication](docs/authentication.md) · [Authorization](docs/authorization.md) |
 | **APIs** | [REST](docs/api.md) ([OpenAPI](src/api/openapi.yaml)) · [GraphQL](docs/graphql.md) · [gRPC](docs/grpc.md) |

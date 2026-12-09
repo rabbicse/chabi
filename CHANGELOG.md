@@ -10,6 +10,8 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **A ["Why Chabi?"](docs/why-chabi.md) page** for people comparing identity servers: who
+  Chabi is for and not for, what is tested, and its status.
 - **An experimental TypeScript OPAQUE client** ([`sdk/typescript/opaque`](sdk/typescript/opaque),
   `@chabi/opaque`, not published), interop tests that run it against the Go server, and optional
   OPAQUE sign-up and sign-in in the full-stack example (`OPAQUE_SIGN_IN`, set by `configure.sh`
