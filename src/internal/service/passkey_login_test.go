@@ -13,6 +13,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 // addPasskey registers a passkey for the world's user and returns what the
@@ -523,4 +524,132 @@ func TestPasskeyRecentPasskeySignInCountsAsRecent(t *testing.T) {
 	w.Clock.Advance(2 * time.Minute)
 	_, err = w.Svc.BeginPasskeyRegistration(ctx, p, "", "", meta)
 	wantErr(t, err, domain.ErrRecentSignInRequired)
+}
+
+// authorizeOn allows redirects for the world's application and returns a
+// request for it with the verifier that redeems its code.
+func (w *passkeyWorld) authorizeOn() (service.AuthorizeRequest, string) {
+	w.allowRedirects(w.app)
+	return authRequest(w.app)
+}
+
+func passkeyInput(st *service.PasskeyStart, cred []byte) service.SignInInput {
+	return service.SignInInput{PasskeyChallengeID: st.ChallengeID, PasskeyCredential: cred}
+}
+
+func TestAuthorizeWithPasskey(t *testing.T) {
+	w := newPasskeyWorld(t, true) // a TOTP user: the passkey stands in for the code
+	pk := w.addPasskey("pk-1")
+	req, verifier := w.authorizeOn()
+	w.Clock.Advance(time.Hour)
+	signedAt := w.Clock.Now()
+	st := w.start()
+	res, err := w.Svc.AuthorizeUser(ctx, req, passkeyInput(st, answer(st, pk)), "", meta)
+	must(t, err)
+	if res.Code == "" || res.State != "s" {
+		t.Fatalf("got %+v", res)
+	}
+	w.Clock.Advance(10 * time.Second)
+	tok, _, err := w.Svc.ExchangeCode(ctx, w.app, res.Code, req.RedirectURI, verifier, meta)
+	must(t, err)
+	c, err := jwt.Verify(tok.IDToken, w.Svc.Keys().PublicKey, jwt.Validation{Issuer: "https://id.test", Audience: w.app.ClientID, Now: w.Clock.Now})
+	must(t, err)
+	if c.AuthTime != signedAt.Unix() {
+		t.Fatalf("auth_time %d, want the sign-in time %d", c.AuthTime, signedAt.Unix())
+	}
+	evs := w.audits("user.login.succeeded")
+	var found bool
+	for _, e := range evs {
+		if e.Metadata["method"] == "passkey" && e.Metadata["flow"] != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("audit %+v, want flow and method passkey", evs)
+	}
+}
+
+func TestAuthorizePasskeyFieldsMixed(t *testing.T) {
+	w := newPasskeyWorld(t, false)
+	req, _ := w.authorizeOn()
+	both := service.SignInInput{PasskeyChallengeID: "pch_x", PasskeyCredential: []byte("{}")}
+	others := map[string]func(*service.SignInInput){
+		"email":                 func(in *service.SignInInput) { in.Email = "ada@example.com" },
+		"password":              func(in *service.SignInInput) { in.Password = password },
+		"mfa_token":             func(in *service.SignInInput) { in.MFAToken = "token" },
+		"mfa_code":              func(in *service.SignInInput) { in.MFACode = "123456" },
+		"opaque_login_id":       func(in *service.SignInInput) { in.OPAQUELoginID = "chl_x" },
+		"ke3":                   func(in *service.SignInInput) { in.KE3 = []byte("ke3") },
+		"webauthn_challenge_id": func(in *service.SignInInput) { in.WebAuthnChallengeID = "wch_x" },
+		"webauthn_credential":   func(in *service.SignInInput) { in.WebAuthnCredential = []byte("{}") },
+		"external_state":        func(in *service.SignInInput) { in.ExternalState = "chx_x" },
+		"external_code":         func(in *service.SignInInput) { in.ExternalCode = "c" },
+	}
+	cases := map[string]service.SignInInput{
+		"only a challenge":  {PasskeyChallengeID: "pch_x"},
+		"only a credential": {PasskeyCredential: []byte("{}")},
+	}
+	for name, set := range others {
+		in := both
+		set(&in)
+		cases["passkey with "+name] = in
+		// The WebAuthn and external branches see the passkey field as a mixture too.
+		half := service.SignInInput{PasskeyChallengeID: "pch_x"}
+		set(&half)
+		cases["challenge alone with "+name] = half
+	}
+	for name, in := range cases {
+		_, err := w.Svc.AuthorizeUser(ctx, req, in, "", meta)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Code != "invalid_request" {
+			t.Errorf("%s: got %v, want invalid_request", name, err)
+		}
+	}
+}
+
+func TestAuthorizePasskeyFieldsWhenOff(t *testing.T) {
+	w := newPasskeyWorldWith(t, false, func(*service.Options) {})
+	req, _ := w.authorizeOn()
+	for name, in := range map[string]service.SignInInput{
+		"both":     {PasskeyChallengeID: "pch_x", PasskeyCredential: []byte("{}")},
+		"one":      {PasskeyChallengeID: "pch_x"},
+		"password": {PasskeyChallengeID: "pch_x", Password: password},
+	} {
+		_, err := w.Svc.AuthorizeUser(ctx, req, in, "", meta)
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: got %v, want not_found", name, err)
+		}
+	}
+}
+
+func TestLoginSecondStepRefusesPasskeyFields(t *testing.T) {
+	w := newPasskeyWorld(t, true)
+	token := w.challenge()
+	for name, in := range map[string]service.SignInInput{
+		"both":         {MFAToken: token, PasskeyChallengeID: "pch_x", PasskeyCredential: []byte("{}")},
+		"with a code":  {MFAToken: token, MFACode: w.code(), PasskeyChallengeID: "pch_x", PasskeyCredential: []byte("{}")},
+		"only an ID":   {MFAToken: token, PasskeyChallengeID: "pch_x"},
+		"no mfa_token": {PasskeyChallengeID: "pch_x", PasskeyCredential: []byte("{}")},
+	} {
+		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Code != "invalid_request" {
+			t.Errorf("%s: got %v, want invalid_request", name, err)
+		}
+	}
+	// Nothing was used up: the token still works with its code.
+	w.Clock.Advance(time.Minute)
+	_, _, err := w.Svc.LoginMFA(ctx, w.app, token, w.code(), meta)
+	must(t, err)
+}
+
+// A passkey challenge is never an MFA key's: the second step refuses it.
+func TestMFAKeyRefusesPasskeyChallenge(t *testing.T) {
+	w := newPasskeyWorld(t, true)
+	pk := w.addPasskey("pk-1")
+	token := w.challenge()
+	st := w.start()
+	_, _, err := w.Svc.LoginSecondStep(ctx, w.app, service.SignInInput{MFAToken: token,
+		WebAuthnChallengeID: st.ChallengeID, WebAuthnCredential: answer(st, pk)}, meta)
+	wantErr(t, err, domain.ErrInvalidWebAuthnCredential)
 }

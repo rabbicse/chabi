@@ -353,6 +353,16 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Applicatio
 	return s.signIn(ctx, app, u, m)
 }
 
+// AuthorizeWithPasskey is AuthorizeWithPassword with a passkey in place of the
+// email and password. A passkey satisfies MFA, so a user with MFA gets a code
+// without one. The request and the origin are checked before the challenge is
+// used up.
+func (s *Service) AuthorizeWithPasskey(ctx context.Context, req AuthorizeRequest, challengeID string, credential []byte, origin string, m Meta) (*Authorization, error) {
+	return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
+		return s.verifyPasskey(ctx, app, challengeID, credential, m)
+	})
+}
+
 // passkeyFailed audits a refused passkey sign-in with one of a fixed set of
 // reasons, naming the user only when the passkey is known, and returns
 // ErrInvalidPasskey whatever the reason. No failure counts against the user or
