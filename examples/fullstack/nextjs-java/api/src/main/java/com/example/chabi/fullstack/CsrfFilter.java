@@ -1,0 +1,50 @@
+package com.example.chabi.fullstack;
+
+import com.example.chabi.fullstack.chabi.ChabiError;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.Locale;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+/**
+ * The cross-site request check (CONTRACT.md section 4.1). For every request under /bff/ that is
+ * not GET or HEAD, before routing, reading the body or opening a cookie: Origin must equal
+ * APP_ORIGIN byte for byte, and the media type must be application/json. Otherwise 403
+ * forbidden_origin with no cookie change. /api has no such check: it ignores cookies.
+ */
+public class CsrfFilter extends OncePerRequestFilter {
+
+    private final String origin;
+
+    public CsrfFilter(Config cfg) {
+        this.origin = cfg.appOrigin();
+    }
+
+    static boolean json(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        int semi = contentType.indexOf(';');
+        String media = (semi < 0 ? contentType : contentType.substring(0, semi)).strip();
+        return media.toLowerCase(Locale.ROOT).equals("application/json");
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
+            throws ServletException, IOException {
+        String m = req.getMethod();
+        if (Web.isBff(req) && !"GET".equals(m) && !"HEAD".equals(m)) {
+            if (!origin.equals(req.getHeader("Origin")) || !json(req.getHeader("Content-Type"))) {
+                var r = Web.error(req, new ChabiError(403, "forbidden_origin", "cross-site request refused"));
+                res.setStatus(403);
+                res.setContentType("application/json");
+                res.getOutputStream().write(r.getBody());
+                return;
+            }
+        }
+        chain.doFilter(req, res);
+    }
+}
