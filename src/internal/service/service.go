@@ -63,7 +63,9 @@ type Options struct {
 	SocialKey []byte
 	Social    *social.Client
 	// WebAuthn turns on security keys as a second factor. Nil means off.
-	WebAuthn      fido.Verifier
+	WebAuthn fido.Verifier
+	// Passkeys turns on passwordless sign-in with passkeys. It needs WebAuthn.
+	Passkeys      bool
 	EmailTokenTTL time.Duration
 	ResetTokenTTL time.Duration
 	// SSOTTL is how long a shared sign-in lasts after the user signed in
@@ -134,6 +136,8 @@ type Service struct {
 	social      *social.Client
 	// webauthn is nil unless security keys are on.
 	webauthn fido.Verifier
+	// passkeys is true when passwordless passkeys are on (needs webauthn).
+	passkeys bool
 	log      *slog.Logger
 	// dummyHash is verified against when a login names an unknown user, so
 	// both paths cost one PBKDF2 computation and do not differ in timing.
@@ -226,7 +230,10 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	} else if opt.Social != nil {
 		return nil, errors.New("service: Social needs SocialKey")
 	}
-	s.webauthn = opt.WebAuthn
+	if opt.Passkeys && opt.WebAuthn == nil {
+		return nil, errors.New("service: Passkeys needs WebAuthn")
+	}
+	s.webauthn, s.passkeys = opt.WebAuthn, opt.Passkeys
 	h, err := s.hasher.Hash(security.NewToken(""))
 	if err != nil {
 		return nil, err

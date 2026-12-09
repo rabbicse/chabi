@@ -43,6 +43,9 @@ type Config struct {
 	// OPAQUEKey is the decoded CHABI_OPAQUE_KEY (at least 32 bytes). Nil means
 	// OPAQUE sign-in is off.
 	OPAQUEKey []byte
+	// Passkeys is CHABI_PASSKEYS: it turns on passwordless sign-in with
+	// passkeys. It needs the WebAuthn verifier. Off by default.
+	Passkeys bool
 	// SocialKey is the decoded CHABI_SOCIAL_KEY (at least 32 bytes). Nil means
 	// social sign-in is off.
 	SocialKey []byte
@@ -213,6 +216,7 @@ func load(get func(string) string) (*Config, error) {
 	}
 	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
 	c.SocialKey = l.opaqueKey("CHABI_SOCIAL_KEY")
+	c.Passkeys = l.bool("CHABI_PASSKEYS", false)
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
 	if len(l.errs) > 0 {

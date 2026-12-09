@@ -357,6 +357,9 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	if err != nil {
 		return err
 	}
+	if err := passkeysCheck(cfg, webauthn); err != nil {
+		return err
+	}
 	socialC, err := socialClient(exts)
 	if err != nil {
 		return err
@@ -411,7 +414,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
-		WebAuthn: webauthn, SocialKey: cfg.SocialKey, Social: socialC,
+		WebAuthn: webauthn, Passkeys: cfg.Passkeys, SocialKey: cfg.SocialKey, Social: socialC,
 		SSOTTL: cfg.SSOTTL, SSOIdleTTL: cfg.SSOIdleTTL,
 	}, log)
 	if err != nil {
@@ -609,6 +612,15 @@ func socialClient(exts []Extension) (*social.Client, error) {
 		return nil, nil
 	}
 	return provider.Social, nil
+}
+
+// passkeysCheck refuses CHABI_PASSKEYS without a WebAuthn verifier, which
+// this binary may lack.
+func passkeysCheck(cfg *config.Config, v fido.Verifier) error {
+	if cfg.Passkeys && v == nil {
+		return errors.New("CHABI_PASSKEYS is set but this binary has no WebAuthn support")
+	}
+	return nil
 }
 
 // webauthnVerifier returns the WebAuthn verifier of the one extension that

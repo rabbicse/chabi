@@ -17,6 +17,9 @@ const (
 // While it is off, every WebAuthn method answers ErrNotFound.
 func (s *Service) WebAuthnEnabled() bool { return s.webauthn != nil }
 
+// PasskeysEnabled reports whether CHABI_PASSKEYS is on.
+func (s *Service) PasskeysEnabled() bool { return s.passkeys }
+
 // validateWebAuthnRP checks an application's relying party. Both values empty
 // means WebAuthn is off for it; exactly one set is an error.
 func validateWebAuthnRP(rpID string, origins []string) error {
