@@ -632,6 +632,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		return err
 	}
 	m.ActorType, m.ActorID = "user", u.ID
+	passkeyErr := s.removeAllPasskeys(ctx, u, "password_reset", m)
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err
@@ -641,5 +642,5 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	}
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return ssoErr
+	return firstError(passkeyErr, ssoErr)
 }

@@ -890,6 +890,13 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if l := link(s.opt.PasswordResetURL, token); l != "" {
 		body = "Reset your password by opening this link:\n\n" + l + "\n"
 	}
+	keys, err := s.store.ListPasskeys(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		body += "\nResetting your password removes every passkey on your account. You can add new ones after you sign in.\n"
+	}
 	body += "\nIf you did not ask for this, you can ignore this email.\n"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: "Reset your password", Body: body})
 	m.ActorType, m.ActorID = "user", u.ID
@@ -919,6 +926,9 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 		return err
 	}
 	m.ActorType, m.ActorID = "user", u.ID
+	// A reset is how a user takes an account back, so no passkey outlives it.
+	// Like the shared sign-ins below, a failure is reported after the rest is done.
+	passkeyErr := s.removeAllPasskeys(ctx, u, "password_reset", m)
 	// Shared sign-ins end before the sessions, so that none opens a new one
 	// after. If that fails, the security stamp still refuses them.
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
@@ -930,7 +940,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	}
 	s.audit(ctx, u.TenantID, "user.password.reset", m, u.ID, nil)
 	s.forgetDevices(ctx, u.TenantID, u.ID, "password_reset", m)
-	return ssoErr
+	return firstError(passkeyErr, ssoErr)
 }
 
 func (s *Service) setPassword(ctx context.Context, u *domain.User, password string, markVerified bool) error {

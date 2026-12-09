@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -298,6 +299,22 @@ func (s *Service) removePasskey(ctx context.Context, u *domain.User, id string, 
 	}
 	s.audit(ctx, u.TenantID, "user.passkey.removed", m, u.ID, map[string]string{"passkey_id": id})
 	s.notifyPasskey(ctx, u, "removed")
+	return nil
+}
+
+// removeAllPasskeys deletes every passkey of u, whether or not passkeys are
+// switched on, and audits it when there were any. Metadata is fixed: the reason
+// and the count, never an ID. No email is sent: the reset that calls it has
+// already said so.
+func (s *Service) removeAllPasskeys(ctx context.Context, u *domain.User, reason string, m Meta) error {
+	n, err := s.store.DeleteUserPasskeys(ctx, u.TenantID, u.ID)
+	if err != nil {
+		s.log.Error("passkeys not removed", "user_id", u.ID, "reason", reason, "error", err)
+		return err
+	}
+	if n > 0 {
+		s.audit(ctx, u.TenantID, "user.passkey.removed", m, u.ID, map[string]string{"reason": reason, "count": strconv.Itoa(n)})
+	}
 	return nil
 }
 
