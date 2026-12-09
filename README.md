@@ -139,7 +139,7 @@ Users can add a second step (MFA).
 - OPAQUE clients for browser and mobile apps, and OPAQUE over GraphQL and gRPC. Until these
   exist, apps would have to bring their own OPAQUE client.
 - Single sign-on across a tenant's applications. Work has started, but it cannot be used yet.
-- Passwordless passkeys (signing in with a passkey alone, without a password).
+- Passkey sign-in for Android, iOS and Flutter apps, and passkey-only accounts. Passkey sign-in for browser apps is built (new, not independently reviewed).
 - Signing in through other OpenID Connect identity providers.
 
 These are on the [roadmap](docs/roadmap.md), with no date promised.
@@ -185,9 +185,10 @@ These are on the [roadmap](docs/roadmap.md), with no date promised.
 
 Chabi signs people in to **your own** applications. Choose something else if you need
 other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on and passwordless passkeys are
-[planned](docs/roadmap.md), but not built yet.** Security keys work as a second factor, and
-users can sign in with Google or GitHub (both new, not independently reviewed).
+consent screen. **Single sign-on is [planned](docs/roadmap.md), but not built yet.**
+Security keys work as a second factor, users can sign in with a passkey (off unless
+`CHABI_PASSKEYS` is set) and users can sign in with Google or GitHub (all new, not
+independently reviewed).
 
 ## Features
 
@@ -683,10 +684,11 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 |---|---|
 | **Implemented** | Registration, sign-in, sign-out, profile and password management, email verification, password reset, multi-factor authentication (TOTP and recovery codes), known devices and remembering them for MFA, access and rotating refresh tokens, sessions and revocation, roles and permissions, multiple applications and tenants, audit log, OAuth 2.0 authorization code with PKCE, refresh and client-credentials grants, OpenID Connect ID tokens, userinfo and discovery |
 | **Partial** | OpenID Connect: no RP-initiated logout, consent or certification |
-| **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified. Signing in with a passkey alone is not built |
+| **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified |
+| **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
-| **Planned** | Single sign-on across applications, passwordless passkeys (signing in with a passkey alone), generic OpenID Connect identity providers, an admin console, SDKs |
+| **Planned** | Single sign-on across applications, passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 

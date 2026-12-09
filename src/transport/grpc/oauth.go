@@ -25,6 +25,10 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 	if err != nil {
 		return nil, err
 	}
+	passkey, err := a.passkeyCredential(req.GetPasskeyChallengeId(), req.GetPasskeyCredentialJson())
+	if err != nil {
+		return nil, err
+	}
 	res, err := a.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
@@ -33,7 +37,8 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
 		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
 		ExternalState: req.GetExternalState(), ExternalCode: req.GetExternalCode(),
-		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, header(ctx, "origin"),
+		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred,
+		PasskeyChallengeID: req.GetPasskeyChallengeId(), PasskeyCredential: passkey}, header(ctx, "origin"),
 		signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err

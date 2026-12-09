@@ -36,7 +36,7 @@ how each part works inside.
 - **The OAuth implicit and password grants.** Chabi's own sign-in endpoints take
   passwords, but its OAuth token endpoint does not.
 
-Single sign-on and passwordless passkeys are [planned](../roadmap.md), but not built. Sign in with Google or GitHub is [built](../authentication.md#sign-in-with-google-or-github) (new, not independently reviewed); other providers are planned.
+Single sign-on is [planned](../roadmap.md), but not built. Passkey sign-in is [built](../authentication.md#passkey-sign-in) (new, not independently reviewed, off unless `CHABI_PASSKEYS` is set); native apps and passkey-only accounts are planned. Sign in with Google or GitHub is [built](../authentication.md#sign-in-with-google-or-github) (new, not independently reviewed); other providers are planned.
 
 ## 2. Requirements
 
@@ -250,6 +250,6 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
 | One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |
-| Authenticator app codes can be phished, and tenants cannot require MFA | Ask users to turn on MFA, and to add [security keys](../authentication.md#security-keys-webauthn) (new, not independently reviewed) | [Passwordless passkeys, and more MFA features](../roadmap.md) |
+| Authenticator app codes can be phished, and tenants cannot require MFA | Ask users to turn on MFA, and to add [security keys](../authentication.md#security-keys-webauthn) (new, not independently reviewed) | [Passkey sign-in is built](../authentication.md#passkey-sign-in) (new, not independently reviewed, alongside a password or other method); [more MFA features](../roadmap.md) |
 | `CHABI_MFA_KEY` cannot be changed while anyone uses MFA | Keep it safe, and [back it up](../deployment.md#the-mfa-key) | [Yes](../roadmap.md) |
 | No published load test results | Test on your own hardware | [Yes](../roadmap.md) |

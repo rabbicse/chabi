@@ -248,9 +248,9 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 }
 
 // recentSignIn requires that the caller's session was signed in to, with a
-// password, an OPAQUE proof or a shared sign-in, within RecentSignIn. A caller
-// without a session (a client-credentials token) has not signed in: no session
-// has the empty ID.
+// password, an OPAQUE proof, a passkey or a shared sign-in, within
+// RecentSignIn. A caller without a session (a client-credentials token) has
+// not signed in: no session has the empty ID.
 func (s *Service) recentSignIn(ctx context.Context, p *Principal) error {
 	sess, err := s.store.GetSession(ctx, p.SessionID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -626,14 +626,22 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		return err
 	}
 	rec.UserID = u.ID
+	m.ActorType, m.ActorID = "user", u.ID
+	// Fails closed, before the record is stored: see ResetPassword.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+		return err
+	}
 	if err := s.storeOPAQUERecord(ctx, u, rec); errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	} else if err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
+		return err
+	}
+	// A second sweep, after the sessions end: see ResetPassword.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {

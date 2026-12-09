@@ -64,6 +64,12 @@ type Key struct {
 	CredentialID   []byte
 	AAGUID         []byte
 	Transports     []string
+	// UserHandle, if set, is returned by Get, as a discoverable credential
+	// returns the handle it was created with.
+	UserHandle []byte
+	// CredProps, if set, is reported by Create as the credProps extension's
+	// rk (whether the credential is discoverable).
+	CredProps *bool
 	// EditClientData, if set, may change the client data before it is
 	// encoded and signed, to make a response a browser would not.
 	EditClientData func(clientData map[string]any)
@@ -139,11 +145,15 @@ func (k *Key) Create(origin string, opts fido.CreationOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	ext := map[string]any{}
+	if k.CredProps != nil {
+		ext["credProps"] = map[string]any{"rk": *k.CredProps}
+	}
 	return k.credential(map[string]any{
 		"clientDataJSON":    b64.EncodeToString(clientData),
 		"attestationObject": b64.EncodeToString(attObj),
 		"transports":        k.Transports,
-	})
+	}, ext)
 }
 
 // Get answers request options as navigator.credentials.get would for
@@ -162,11 +172,15 @@ func (k *Key) Get(origin string, opts fido.RequestOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return k.credential(map[string]any{
+	response := map[string]any{
 		"clientDataJSON":    b64.EncodeToString(clientData),
 		"authenticatorData": b64.EncodeToString(authData),
 		"signature":         b64.EncodeToString(sig),
-	})
+	}
+	if len(k.UserHandle) > 0 {
+		response["userHandle"] = b64.EncodeToString(k.UserHandle)
+	}
+	return k.credential(response, map[string]any{})
 }
 
 func (k *Key) clientData(typ, challenge, origin string) ([]byte, error) {
@@ -245,12 +259,12 @@ func (k *Key) coseKey() ([]byte, error) {
 	return nil, fmt.Errorf("softkey: no private key")
 }
 
-func (k *Key) credential(response map[string]any) ([]byte, error) {
+func (k *Key) credential(response, extensionResults map[string]any) ([]byte, error) {
 	id := b64.EncodeToString(k.CredentialID)
 	return json.Marshal(map[string]any{
 		"id": id, "rawId": id, "type": "public-key",
 		"authenticatorAttachment": "cross-platform",
-		"clientExtensionResults":  map[string]any{},
+		"clientExtensionResults":  extensionResults,
 		"response":                response,
 	})
 }

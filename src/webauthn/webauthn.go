@@ -134,3 +134,38 @@ func (verifier) VerifyAssertion(rp fido.RP, challenge []byte, stored fido.Creden
 	auth := p.Response.AuthenticatorData
 	return auth.Counter, auth.Flags.HasUserVerified(), nil
 }
+
+// VerifyPasskey checks a navigator.credentials.get() response for a sign-in
+// with a passkey alone, made with the stored credential. It checks what
+// VerifyAssertion checks, and also returns the backup flags and the user
+// handle. As there, user verification is reported, not required.
+func (verifier) VerifyPasskey(rp fido.RP, challenge []byte, stored fido.Credential, response []byte) (*fido.Assertion, error) {
+	if len(challenge) == 0 || rp.ID == "" || len(stored.ID) == 0 {
+		return nil, fido.ErrBadResponse
+	}
+	p, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return nil, fido.ErrBadResponse
+	}
+	if len(p.RawID) > maxCredentialIDLength || !bytes.Equal(p.RawID, stored.ID) {
+		return nil, fido.ErrBadResponse
+	}
+	web, opaque := origins(rp)
+	if err := p.Verify(base64.RawURLEncoding.EncodeToString(challenge), rp.ID, "" /* no AppID */, web, opaque, nil,
+		protocol.TopOriginExplicitVerificationMode, false /* cross-origin */, false /* user verification */, true, /* user presence */
+		stored.PublicKey, protocol.SignaturePolicy{}); err != nil {
+		return nil, fido.ErrBadResponse
+	}
+	auth := p.Response.AuthenticatorData
+	var handle []byte
+	if len(p.Response.UserHandle) > 0 {
+		handle = bytes.Clone(p.Response.UserHandle)
+	}
+	return &fido.Assertion{
+		SignCount:      auth.Counter,
+		UserVerified:   auth.Flags.HasUserVerified(),
+		BackupEligible: auth.Flags.HasBackupEligible(),
+		BackupState:    auth.Flags.HasBackupState(),
+		UserHandle:     handle,
+	}, nil
+}

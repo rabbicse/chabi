@@ -160,7 +160,7 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
 requests that take credentials, like the REST routes under `/api/v1/auth` and
 `/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
-`RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs of `AccountService`, and
+`RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs and the four passkey RPCs of `AccountService` (the list included), and
 `StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. `StartExternalLogin` and `FinishExternalLogin` are `AuthService` RPCs, so
@@ -180,6 +180,8 @@ Registration, sign-in and tokens. Caller: an application.
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
 | `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
+| `BeginPasskeyLogin` | `POST /api/v1/auth/passkey/start` |
+| `FinishPasskeyLogin` | `POST /api/v1/auth/passkey/finish` |
 | `StartExternalLogin` | `POST /api/v1/auth/external/{provider}/start` |
 | `FinishExternalLogin` | `POST /api/v1/auth/external/{provider}/finish` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
@@ -235,6 +237,10 @@ A user's own account. Caller: the user.
 | `BeginWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn` |
 | `ConfirmWebAuthnRegistration` | `POST /api/v1/users/me/mfa/webauthn/confirm` |
 | `RemoveWebAuthnCredential` | `POST /api/v1/users/me/mfa/webauthn/{id}/remove` |
+| `ListMyPasskeys` | `GET /api/v1/users/me/passkeys` |
+| `BeginPasskeyRegistration` | `POST /api/v1/users/me/passkeys` |
+| `ConfirmPasskeyRegistration` | `POST /api/v1/users/me/passkeys/confirm` |
+| `RemovePasskey` | `POST /api/v1/users/me/passkeys/{id}/remove` |
 | `ListMyExternalIdentities` | `GET /api/v1/users/me/external-identities` |
 | `StartExternalLink` | `POST /api/v1/users/me/external-identities/{provider}/start` |
 | `FinishExternalLink` | `POST /api/v1/users/me/external-identities/{provider}/finish` |
@@ -261,6 +267,28 @@ and the application's credentials, then send `webauthn_challenge_id` and
 `webauthn_credential_json` to `LoginMFA` or `Authorize`, in place of `mfa_code`. Mixing the
 two answers `INVALID_ARGUMENT`, reason `invalid_request`. `GetMyMFA` also returns
 `webauthn_credentials`, the number of keys. The error reasons are the REST codes.
+
+#### Passkeys
+
+**New, not independently reviewed.** The rules are those of
+[passkey sign-in](authentication.md#passkey-sign-in). It is off unless the server has
+`CHABI_PASSKEYS`: the eight RPCs below, and the passkey fields of `Authorize`, answer
+`NOT_FOUND` while it is unset. It needs an application with both `webauthn_rp_id` and
+`webauthn_origins`. A passkey satisfies MFA, and security keys and passkeys are separate lists.
+
+`AuthService.BeginPasskeyLogin` takes the application's credentials and returns a
+`challenge_id` and the request options as `public_key_json`. After `navigator.credentials.get`,
+send `challenge_id` and `credential_json` (the `toJSON()` form, as a string) to
+`FinishPasskeyLogin`, which returns tokens and the user as `Login` does, or send
+`passkey_challenge_id` (field 21) and `passkey_credential_json` (field 22) in
+`AuthorizeRequest`, with none of the other credential fields (a mix is `INVALID_ARGUMENT`,
+reason `invalid_request`). `AccountService.BeginPasskeyRegistration` (password, and `mfa_code`
+if the user has MFA) returns a `registration_id` and `public_key_json`;
+`ConfirmPasskeyRegistration` takes the `registration_id`, a `name` and the `credential_json`.
+`ListMyPasskeys` and `RemovePasskey` list and remove. Administrators use
+`UserService.ListUserPasskeys` and `RemoveUserPasskey`. The new error reasons are
+`invalid_passkey`, `invalid_passkey_registration`, `passkey_not_discoverable`,
+`too_many_passkeys` and `passkey_exists`.
 
 #### Sign in with Google or GitHub
 
@@ -330,6 +358,8 @@ The client secret is returned only by `CreateApplication` and
 | `DeleteUser` | `DELETE …/users/{id}` |
 | `UnlockUser` | `POST …/users/{id}/unlock` |
 | `ResetUserMFA` | `DELETE …/users/{id}/mfa` |
+| `ListUserPasskeys` | `GET …/users/{id}/passkeys` |
+| `RemoveUserPasskey` | `DELETE …/users/{id}/passkeys/{passkey_id}` |
 | `ListUserRoles` | `GET …/users/{id}/roles` |
 | `AssignUserRole` | `PUT …/users/{id}/roles/{role_id}` |
 | `UnassignUserRole` | `DELETE …/users/{id}/roles/{role_id}` |

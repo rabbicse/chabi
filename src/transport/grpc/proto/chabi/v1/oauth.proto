@@ -114,6 +114,15 @@ message AuthorizeRequest {
   // "invalid_request". device_token works with them as with a password.
   string external_state = 19;
   string external_code = 20;
+  // A passkey sign-in (new, not independently reviewed; NOT_FOUND unless
+  // CHABI_PASSKEYS is set) instead of email and password: the challenge ID
+  // from AuthService.BeginPasskeyLogin and the browser's PublicKeyCredential as
+  // JSON. Send them together, and none of email, password, mfa_token,
+  // mfa_code, the security key fields or the social fields: mixing is refused
+  // with "invalid_request". A passkey satisfies MFA. device_token works with
+  // them as with a password.
+  string passkey_challenge_id = 21;
+  string passkey_credential_json = 22;
 }
 
 message AuthorizeResponse {

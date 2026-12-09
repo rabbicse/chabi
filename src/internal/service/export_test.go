@@ -20,3 +20,11 @@ var (
 	WriteCAS              = writeCAS
 	ErrPreconditionFailed = errPreconditionFailed
 )
+
+// FirstFactorClearsPasswordCount exposes clearsPasswordCount of the named
+// first factor ("password", "opaque", "external" or "passkey").
+func FirstFactorClearsPasswordCount(name string) bool {
+	f := map[string]firstFactor{"password": passwordFactor, "opaque": opaqueFactor,
+		"external": externalFactor, "passkey": passkeyFactor}[name]
+	return f.clearsPasswordCount()
+}

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package chabi.v1;
 
+import "chabi/v1/passkey.proto";
 import "chabi/v1/types.proto";
 
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
@@ -42,6 +43,15 @@ service UserService {
   // authenticator app and their recovery codes. Check who is asking first.
   // The user's sessions stay open.
   rpc ResetUserMFA(ResetUserMFARequest) returns (ResetUserMFAResponse);
+
+  // ListUserPasskeys lists a user's passkeys. New, not independently
+  // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc ListUserPasskeys(ListUserPasskeysRequest) returns (ListUserPasskeysResponse);
+
+  // RemoveUserPasskey removes one of a user's passkeys, for a user who has
+  // lost the device. Check who is asking first. New, not independently
+  // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc RemoveUserPasskey(RemoveUserPasskeyRequest) returns (RemoveUserPasskeyResponse);
 
   // ListUserRoles lists the roles assigned to a user.
   rpc ListUserRoles(ListUserRolesRequest) returns (ListUserRolesResponse);
@@ -152,6 +162,26 @@ message ResetUserMFARequest {
 }
 
 message ResetUserMFAResponse {}
+
+// New, not independently reviewed.
+message ListUserPasskeysRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+// New, not independently reviewed.
+message ListUserPasskeysResponse {
+  repeated Passkey passkeys = 1;
+}
+
+// New, not independently reviewed.
+message RemoveUserPasskeyRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string passkey_id = 3;
+}
+
+message RemoveUserPasskeyResponse {}
 
 message ListUserRolesRequest {
   string tenant_id = 1;

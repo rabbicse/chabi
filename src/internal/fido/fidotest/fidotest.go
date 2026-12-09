@@ -11,16 +11,29 @@ import (
 )
 
 type fake struct {
-	Challenge    string `json:"challenge"`
-	Origin       string `json:"origin"`
-	SignCount    uint32 `json:"sign_count"`
-	UserVerified bool   `json:"user_verified"`
+	Challenge      string `json:"challenge"`
+	Origin         string `json:"origin"`
+	SignCount      uint32 `json:"sign_count"`
+	UserVerified   bool   `json:"user_verified"`
+	UserHandle     string `json:"user_handle,omitempty"` // base64url
+	BackupEligible bool   `json:"backup_eligible,omitempty"`
+	BackupState    bool   `json:"backup_state,omitempty"`
+	CredProps      *bool  `json:"cred_props,omitempty"`
 }
 
 type response struct {
 	ID   string `json:"id"`
 	Type string `json:"type"`
-	Fake fake   `json:"fake"`
+	// ClientExtensionResults is where a browser puts credProps, which
+	// fido.ReportedDiscoverable reads.
+	ClientExtensionResults *extensionResults `json:"clientExtensionResults,omitempty"`
+	Fake                   fake              `json:"fake"`
+}
+
+type extensionResults struct {
+	CredProps struct {
+		RK bool `json:"rk"`
+	} `json:"credProps"`
 }
 
 // Verifier implements fido.Verifier without signatures.
@@ -55,7 +68,7 @@ func (v Verifier) VerifyRegistration(rp fido.RP, challenge, userHandle, raw []by
 		return nil, err
 	}
 	return &fido.Credential{ID: id, PublicKey: append([]byte("pub:"), id...), SignCount: r.Fake.SignCount,
-		UserVerified: r.Fake.UserVerified}, nil
+		UserVerified: r.Fake.UserVerified, BackupEligible: r.Fake.BackupEligible, BackupState: r.Fake.BackupState}, nil
 }
 
 // VerifyAssertion accepts a response made by Assertion for the stored key.
@@ -71,18 +84,76 @@ func (v Verifier) VerifyAssertion(rp fido.RP, challenge []byte, stored fido.Cred
 	return r.Fake.SignCount, r.Fake.UserVerified, nil
 }
 
-func build(origin, challenge string, credID []byte, signCount uint32) []byte {
-	b, _ := json.Marshal(response{ID: base64.RawURLEncoding.EncodeToString(credID), Type: "public-key",
-		Fake: fake{Challenge: challenge, Origin: origin, SignCount: signCount, UserVerified: true}})
+// VerifyPasskey accepts a response made by Passkey.Assertion (or Assertion)
+// for the stored key.
+func (v Verifier) VerifyPasskey(rp fido.RP, challenge []byte, stored fido.Credential, raw []byte) (*fido.Assertion, error) {
+	r, err := v.parse(rp, challenge, raw)
+	if err != nil {
+		return nil, err
+	}
+	id, err := fido.ResponseID(raw)
+	if err != nil || !slices.Equal(id, stored.ID) {
+		return nil, fido.ErrBadResponse
+	}
+	var handle []byte
+	if r.Fake.UserHandle != "" {
+		if handle, err = base64.RawURLEncoding.DecodeString(r.Fake.UserHandle); err != nil {
+			return nil, fido.ErrBadResponse
+		}
+	}
+	return &fido.Assertion{SignCount: r.Fake.SignCount, UserVerified: r.Fake.UserVerified,
+		BackupEligible: r.Fake.BackupEligible, BackupState: r.Fake.BackupState, UserHandle: handle}, nil
+}
+
+func build(credID []byte, f fake) []byte {
+	r := response{ID: base64.RawURLEncoding.EncodeToString(credID), Type: "public-key", Fake: f}
+	if f.CredProps != nil {
+		r.ClientExtensionResults = &extensionResults{}
+		r.ClientExtensionResults.CredProps.RK = *f.CredProps
+	}
+	b, _ := json.Marshal(r)
 	return b
 }
 
 // Registration makes the response a browser would send for opts.
 func Registration(origin string, opts fido.CreationOptions, credID []byte) []byte {
-	return build(origin, opts.Challenge, credID, 0)
+	return build(credID, fake{Challenge: opts.Challenge, Origin: origin, UserVerified: true})
 }
 
 // Assertion makes the response a browser would send for opts.
 func Assertion(origin string, opts fido.RequestOptions, credID []byte, signCount uint32) []byte {
-	return build(origin, opts.Challenge, credID, signCount)
+	return build(credID, fake{Challenge: opts.Challenge, Origin: origin, SignCount: signCount, UserVerified: true})
+}
+
+// Passkey describes the answers of a fake passkey. The user is verified
+// unless NoUV is set.
+type Passkey struct {
+	Origin             string
+	Challenge          string // as in the options, base64url
+	CredID, UserHandle []byte
+	SignCount          uint32
+	NoUV               bool
+	BackupEligible     bool
+	BackupState        bool
+	// CredProps, if set, is reported as credProps.rk by Registration.
+	CredProps *bool
+}
+
+func (p Passkey) fake() fake {
+	return fake{Challenge: p.Challenge, Origin: p.Origin, SignCount: p.SignCount, UserVerified: !p.NoUV,
+		BackupEligible: p.BackupEligible, BackupState: p.BackupState}
+}
+
+// Registration makes the response a browser would send when adding p.
+func (p Passkey) Registration() []byte {
+	f := p.fake()
+	f.CredProps = p.CredProps
+	return build(p.CredID, f)
+}
+
+// Assertion makes the response a browser would send when signing in with p.
+func (p Passkey) Assertion() []byte {
+	f := p.fake()
+	f.UserHandle = base64.RawURLEncoding.EncodeToString(p.UserHandle)
+	return build(p.CredID, f)
 }

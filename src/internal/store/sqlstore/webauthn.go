@@ -136,11 +136,17 @@ func (s *Store) UseWebAuthnCredential(ctx context.Context, tenantID, userID, id 
 	return domain.ErrConflict
 }
 
+// WebAuthnCredentialExists needs no check of the owner: the foreign keys delete
+// a key with its MFA record, its user and its tenant.
+func (s *Store) WebAuthnCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error) {
+	return s.credentialExists(ctx, "webauthn_credentials", rpID, credentialID)
+}
+
 func (s *Store) CreateWebAuthnChallenge(ctx context.Context, c *domain.WebAuthnChallenge) error {
-	_, err := s.exec(ctx, `INSERT INTO webauthn_challenges (id, tenant_id, user_id, application_id, mfa_id, kind, challenge, expires_at, used_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(ctx, `INSERT INTO webauthn_challenges (id, tenant_id, user_id, application_id, mfa_id, kind, challenge, user_handle, expires_at, used_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		c.ID, c.TenantID, c.UserID, c.ApplicationID, c.MFAID, c.Kind, keyEnc.EncodeToString(c.Challenge),
-		ms(c.ExpiresAt), nullMs(c.UsedAt))
+		idEnc.EncodeToString(c.UserHandle), ms(c.ExpiresAt), nullMs(c.UsedAt))
 	return err
 }
 
@@ -155,17 +161,22 @@ func (s *Store) ConsumeWebAuthnChallenge(ctx context.Context, id string, at time
 		return nil, domain.ErrNotFound
 	}
 	var c domain.WebAuthnChallenge
-	var challenge string
+	var challenge, handle string
 	var expires int64
 	var used sql.NullInt64
-	err = s.db.QueryRowContext(ctx, s.q(`SELECT id, tenant_id, user_id, application_id, mfa_id, kind, challenge, expires_at, used_at
+	err = s.db.QueryRowContext(ctx, s.q(`SELECT id, tenant_id, user_id, application_id, mfa_id, kind, challenge, user_handle, expires_at, used_at
 		FROM webauthn_challenges WHERE id = ?`), id).
-		Scan(&c.ID, &c.TenantID, &c.UserID, &c.ApplicationID, &c.MFAID, &c.Kind, &challenge, &expires, &used)
+		Scan(&c.ID, &c.TenantID, &c.UserID, &c.ApplicationID, &c.MFAID, &c.Kind, &challenge, &handle, &expires, &used)
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	if c.Challenge, err = keyEnc.DecodeString(challenge); err != nil {
 		return nil, fmt.Errorf("webauthn challenge: %w", err)
+	}
+	if handle != "" {
+		if c.UserHandle, err = idEnc.DecodeString(handle); err != nil {
+			return nil, fmt.Errorf("webauthn challenge: %w", err)
+		}
 	}
 	c.ExpiresAt, c.UsedAt = fromMs(expires), fromNullMs(used)
 	return &c, nil

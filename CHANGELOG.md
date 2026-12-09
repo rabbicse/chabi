@@ -10,6 +10,45 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
+  a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
+  over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
+  `webauthn_rp_id` and `webauthn_origins`; while it is unset, every passkey route and field
+  answers `404 not_found`. It is for browser apps: Android, iOS and Flutter are a later stage.
+  Chabi makes no claim of FIDO certification or WebAuthn conformance.
+  - **A passkey sign-in with user verification skips the MFA code.** Chabi does not check
+    attestation, so it trusts the authenticator's own user verification flag. The response
+    is bound to the origin and the relying party ID; a changed page served from your real
+    origin is not stopped.
+  - **A passkey is never the only way in.** There is no passkey sign-up, and a passkey does
+    not count as a sign-in method for `last_sign_in_method`. Security keys (second factor) and
+    passkeys are separate lists, and security keys are not converted. A user has up to 10
+    passkeys.
+  - **A password change keeps passkeys. A password reset removes every one,** and the reset
+    email says so for a user who has any. An administrator's MFA reset does not touch them.
+  - **For apps:** new REST routes `POST /api/v1/auth/passkey/start` and `/finish`,
+    `GET` and `POST /api/v1/users/me/passkeys`, `POST /api/v1/users/me/passkeys/confirm`,
+    `POST /api/v1/users/me/passkeys/{id}/remove`, and for tenant administrators
+    `GET /api/v1/tenants/{tenant_id}/users/{id}/passkeys` and
+    `DELETE /api/v1/tenants/{tenant_id}/users/{id}/passkeys/{passkey_id}`;
+    `passkey_challenge_id` and `passkey_credential` on `POST /api/v1/oauth/authorize`. GraphQL
+    has `beginPasskeyLogin`, `finishPasskeyLogin`, `myPasskeys`, `beginPasskeyRegistration`,
+    `confirmPasskeyRegistration`, `removePasskey`, `userPasskeys` and `removeUserPasskey`,
+    and the passkey arguments of `authorize`. gRPC has `AuthService.BeginPasskeyLogin` and
+    `FinishPasskeyLogin`, the `AccountService` and `UserService` RPCs, and fields 21 and 22 of
+    `AuthorizeRequest`. New error codes: `invalid_passkey`, `invalid_passkey_registration`,
+    `passkey_not_discoverable`, `too_many_passkeys` and `passkey_exists`. Single sign-on
+    refuses the passkey fields.
+  - **Upgrading:** a new migration adds a `passkeys` table and a `user_handle` column on
+    `webauthn_challenges` (PostgreSQL and SQLite `0012_passkeys`, MySQL `0009_passkeys`). On
+    MongoDB, run `chabi migrate` after upgrading (or leave `CHABI_AUTO_MIGRATE` on): the
+    indexes of the new `passkeys` collection are part of the schema, and Chabi does not
+    start without them when `CHABI_AUTO_MIGRATE=false`.
+  - **Known trade-off:** a passkey registration that is confirmed at the same moment as the
+    end of a password reset can leave one passkey behind.
+
+- **Passkey sign-in and account settings in the full-stack example** (`examples/fullstack`,
+  enabled with `PASSKEY_SIGN_IN=true`). New, not independently reviewed.
 - **A ["Why Chabi?"](docs/why-chabi.md) page** for people comparing identity servers: who
   Chabi is for and not for, what is tested, and its status.
 - **An experimental TypeScript OPAQUE client** ([`sdk/typescript/opaque`](sdk/typescript/opaque),
@@ -102,8 +141,10 @@ breaking changes; they are marked **Breaking**.
     `docs/security.md`. Only Google and GitHub are supported.
 - **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
   certified.** After the password, a user who has MFA can sign in with a security key or
-  passkey in place of a code, over REST, GraphQL and gRPC. **It is a second factor only:**
-  signing in with a passkey alone (passwordless) is not built and stays on the roadmap.
+  passkey in place of a code, over REST, GraphQL and gRPC. **This entry is a second factor
+  only:** signing in with a passkey alone is the separate passkey sign-in entry above (new,
+  not independently reviewed, off unless `CHABI_PASSKEYS` is set, and always alongside a
+  password or another sign-in method).
   Chabi checks the origin, the relying party ID, the challenge, the signature and user
   presence, and trusts no attestation. Adding a key needs MFA with an authenticator app,
   the password and a code; removing one needs the password. A user has up to 10 keys, and
@@ -267,8 +308,8 @@ breaking changes; they are marked **Breaking**.
     needs the same key, which **cannot be changed or lost while anyone uses MFA**. Update
     every instance before you set it, because **older versions do not check MFA.** For the
     same reason, do not go back to an older version while anyone uses MFA.
-  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and there
-    are no passkeys. See `docs/security.md` for the other limits.
+  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and passkey
+    sign-in (see above) is off unless `CHABI_PASSKEYS` is set. See `docs/security.md` for the other limits.
 - **A beginner's guide, [Chabi in pictures](docs/design/visual-guide.md),** with 13
   pictures that can be edited in draw.io. There are also editable draw.io copies of every
   Mermaid diagram, and the flowcharts use the same colours as the pictures. Five

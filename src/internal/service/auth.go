@@ -278,7 +278,11 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 		return nil, nil, err
 	}
 	tokens.Device = device
-	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, map[string]string{"session_id": sess.ID, "client_id": app.ClientID})
+	md := map[string]string{"session_id": sess.ID, "client_id": app.ClientID}
+	if m.method != "" {
+		md["method"] = m.method
+	}
+	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, md)
 	return tokens, u, nil
 }
 
@@ -345,11 +349,20 @@ const (
 	// password everywhere except single sign-on, which accepts only
 	// passwordFactor.
 	opaqueFactor
+	// passkeyFactor is a passkey alone: a signature by a key the user holds,
+	// with the user verified by the authenticator. It says nothing about the
+	// password, so like externalFactor it never resets the count of wrong
+	// ones; and it satisfies MFA by itself.
+	passkeyFactor
 )
 
 // clearsPasswordCount reports whether a sign-in with this first step resets
 // the count of wrong passwords.
-func (f firstFactor) clearsPasswordCount() bool { return f != externalFactor }
+func (f firstFactor) clearsPasswordCount() bool { return f == passwordFactor || f == opaqueFactor }
+
+// satisfiesMFA reports whether this first step already proves more than one
+// factor, so the MFA step is not asked for (and no device is remembered).
+func (f firstFactor) satisfiesMFA() bool { return f == passkeyFactor }
 
 // recordSignIn records a completed sign-in at now. After the password it
 // also clears the count of wrong passwords and the lock; after another first
@@ -379,6 +392,15 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 	}
 	if s.opt.RequireEmailVerification && !u.EmailVerified {
 		return nil, m, domain.ErrEmailNotVerified
+	}
+	// A passkey is a possession factor with user verification, so it
+	// satisfies MFA: no mfa_token, no trusted-device skip and no remembered
+	// device (m.mfaID stays empty). Only the password lock was checked.
+	if f.satisfiesMFA() {
+		if err := s.recordSignIn(ctx, u, f, now); err != nil {
+			return nil, m, err
+		}
+		return u, m, nil
 	}
 	mfa, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
@@ -868,6 +890,14 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if l := link(s.opt.PasswordResetURL, token); l != "" {
 		body = "Reset your password by opening this link:\n\n" + l + "\n"
 	}
+	keys, err := s.store.ListPasskeys(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	// The wording reflects the passkeys the user has when the email is sent.
+	if len(keys) > 0 {
+		body += "\nResetting your password removes every passkey on your account. You can add new ones after you sign in.\n"
+	}
 	body += "\nIf you did not ask for this, you can ignore this email.\n"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: "Reset your password", Body: body})
 	m.ActorType, m.ActorID = "user", u.ID
@@ -893,14 +923,28 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if err != nil {
 		return domain.ErrInvalidVerification
 	}
+	m.ActorType, m.ActorID = "user", u.ID
+	// A reset is how a user takes an account back, so no passkey outlives it.
+	// This comes first and fails closed: if the passkeys cannot be removed the
+	// password stays as it was and the user asks for a new reset. Passkeys have
+	// no backstop like the security stamp, so they must not be left live next to
+	// a new password.
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+		return err
+	}
 	if err := s.setPassword(ctx, u, newPassword, true); err != nil {
 		return err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
 	// Shared sign-ins end before the sessions, so that none opens a new one
 	// after. If that fails, the security stamp still refuses them.
 	ssoErr := s.endUserSSO(ctx, u.TenantID, u.ID, "password_reset", m)
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
+		return err
+	}
+	// A second sweep, after the sessions end: a passkey added from a session
+	// that was open during the reset is gone too. (A registration already in
+	// flight can still finish after this; that is a known limit.)
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {

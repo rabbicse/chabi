@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// Passkey is one of a user's passkeys, for signing in without a password. New,
+// not independently reviewed; the RPCs that return it fail with NOT_FOUND
+// unless CHABI_PASSKEYS is set.
+message Passkey {
+  string id = 1;
+  string name = 2;
+  google.protobuf.Timestamp created_at = 3;
+  // Set once the passkey has been used to sign in.
+  google.protobuf.Timestamp last_used_at = 4;
+  bool backed_up = 5;
+}

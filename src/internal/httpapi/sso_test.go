@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbicse/chabi/src/internal/fido/fidotest"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -281,4 +282,12 @@ func TestSSOCrossTenantREST(t *testing.T) {
 	// Naming their own tenant with the other tenant's IDs finds nothing.
 	h.expect(h.do("PUT", "/api/v1/tenants/"+w.tenantID+"/applications/"+app.get(t, "id")+"/sso", adminTok, M{"enabled": true}), 404, "not_found")
 	h.expect(h.do("DELETE", "/api/v1/tenants/"+w.tenantID+"/users/"+uid+"/sso-sessions", adminTok, nil), 404, "not_found")
+}
+
+// Passkey fields are not part of single sign-on: they are unknown fields.
+func TestSSORESTRefusesPasskeyFields(t *testing.T) {
+	w := ssoSetupWith(t, func(o *service.Options) { o.WebAuthn = fidotest.Verifier{}; o.Passkeys = true }, nil)
+	for _, field := range []string{"passkey_challenge_id", "passkey_credential"} {
+		w.h.expect(w.authorize(M{field: "x"}), 400, "invalid_json")
+	}
 }

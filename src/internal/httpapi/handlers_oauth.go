@@ -50,12 +50,17 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		ExternalState       string `json:"external_state"`
 		ExternalCode        string `json:"external_code"`
 		keyFields
+		passkeyFields
 		deviceFields
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
 	cred, err := a.credential(req.keyFields)
+	if err != nil {
+		return err
+	}
+	passkey, err := a.passkeyCredential(req.passkeyFields)
 	if err != nil {
 		return err
 	}
@@ -75,7 +80,8 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
 		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3, ExternalState: req.ExternalState, ExternalCode: req.ExternalCode,
-		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred},
+		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred,
+		PasskeyChallengeID: req.PasskeyChallengeID, PasskeyCredential: passkey},
 		r.Header.Get("Origin"), signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err

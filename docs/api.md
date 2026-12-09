@@ -29,6 +29,7 @@ and do not use the envelope.
 | OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
+| Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
 | Sign in with Google or GitHub (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
 | Tenants | `/api/v1/tenants` | Root admin key |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
@@ -109,6 +110,8 @@ authorization endpoint serves HTML or redirects.
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation on a public application |
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
+| `invalid_passkey_registration` | 400 | The passkey's registration did not verify (or the authenticator did not verify the user), or was used, expired or unknown. Start again. See [passkey sign-in](authentication.md#passkey-sign-in). |
+| `passkey_not_discoverable` | 400 | The authenticator did not store a passkey it can offer at sign-in. Use another authenticator. |
 | `invalid_external_state` | 400 | The social sign-in or link state is unknown, expired, used, or was started for another application, provider, user or authorization request. Start again. |
 | `invalid_redirect_uri` | 400 | The `redirect_uri` is not one of the application's registered ones. At a social sign-in or link it is checked again at the finish, so one taken off the application in between is refused too. |
 | `precondition_not_supported` | 400 | `If-Match` or `If-None-Match` sent on a route under `/api/v1/` that does not take it. See [Conditional requests](#conditional-requests). |
@@ -121,6 +124,7 @@ authorization endpoint serves HTML or redirects.
 | `invalid_mfa_token` | 401 | The `mfa_token` expired or cannot be used. Start again with the password. |
 | `invalid_mfa_code` | 401 | The MFA code is wrong or already used |
 | `invalid_webauthn_credential` | 401 | The security key's answer did not verify: wrong key or origin, an unknown key, a used or expired challenge, or a sign count that did not go up. It counts as a wrong code. See [security keys](authentication.md#security-keys-webauthn). |
+| `invalid_passkey` | 401 | The passkey's answer did not verify: wrong origin or relying party ID, an unknown passkey, a used, expired or unknown challenge, no user verification, or a sign count that did not go up. Every cause gives this one error and counts against no user. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `external_sign_in_failed` | 401 | Anything that went wrong at Google or GitHub: the code was refused, the ID token did not verify, the email is not verified, the domain is not allowed, the provider was unreachable. The reason is in the audit trail only. See [Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github). |
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
@@ -146,6 +150,8 @@ authorization endpoint serves HTML or redirects.
 | `webauthn_not_available` | 409 | The user has no security key for this application's relying party. Use a code. |
 | `too_many_webauthn_credentials` | 409 | The user already has 10 security keys |
 | `webauthn_credential_exists` | 409 | This authenticator is already registered for this relying party |
+| `too_many_passkeys` | 409 | The user already has 10 passkeys |
+| `passkey_exists` | 409 | This authenticator is already registered for this relying party, as a passkey or a security key |
 | `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or the `{provider}` at a start is not `google` or `github` |
 | `external_identity_in_use` | 409 | The provider account is linked to another user |
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
@@ -325,7 +331,7 @@ curl -si -X POST "$CHABI/api/v1/tenants/$T/roles" -H "Authorization: Bearer $KEY
 ## Rate limits and CORS
 
 `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
-`/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*` and `/api/v1/users/me/external-identities/*` are limited per client IP; a `429` carries `Retry-After`.
+`/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and `/api/v1/users/me/external-identities/*` are limited per client IP; a `429` carries `Retry-After`.
 That includes the security-key routes, and the list of keys (`GET /api/v1/users/me/mfa/webauthn`).
 `GET /api/v1/users/me/mfa` and the list of linked accounts (`GET /api/v1/users/me/external-identities`) are not limited. If the legacy API is on, its endpoints are
 limited too, except `GET /health`. Chabi does not limit other endpoints.

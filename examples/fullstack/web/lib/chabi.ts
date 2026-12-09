@@ -94,6 +94,8 @@ export type ChabiSession = {
 export type MFAStatus = { enabled: boolean; recovery_codes_left: number; webauthn_credentials: number };
 export type SecurityKey = { id: string; name: string; created_at: string; last_used_at?: string; backed_up: boolean };
 
+export type Passkey = { id: string; name: string; created_at: string; last_used_at?: string; backed_up: boolean };
+
 /** Options for navigator.credentials.get or .create, in the JSON form the browser parses. Not secret. */
 export type PublicKeyOptions = Record<string, unknown>;
 
@@ -176,6 +178,33 @@ export const chabi = {
       asClient: true,
       body: { mfa_token: mfaToken },
     }),
+  // Sign in with a passkey (new, not independently reviewed). The client
+  // secret goes only from this server to Chabi; the browser sees the options
+  // for navigator.credentials.get and sends back its answer.
+  beginPasskeyLogin: () =>
+    call<{ challenge_id: string; public_key: PublicKeyOptions; expires_in: number }>("POST", "/api/v1/auth/passkey/start", {
+      asClient: true,
+      body: {},
+    }),
+  finishPasskeyLogin: (challengeId: string, credential: unknown) =>
+    call<TokenResponse>("POST", "/api/v1/auth/passkey/finish", {
+      asClient: true,
+      body: { challenge_id: challengeId, credential },
+    }),
+  // Managing the signed-in user's passkeys.
+  passkeys: (accessToken: string) => call<Passkey[]>("GET", "/api/v1/users/me/passkeys", { bearer: accessToken }),
+  beginPasskey: (accessToken: string, password: string, code: string) =>
+    call<{ registration_id: string; public_key: PublicKeyOptions }>("POST", "/api/v1/users/me/passkeys", {
+      bearer: accessToken,
+      body: { password, mfa_code: code },
+    }),
+  confirmPasskey: (accessToken: string, registrationId: string, name: string, credential: unknown) =>
+    call<Passkey>("POST", "/api/v1/users/me/passkeys/confirm", {
+      bearer: accessToken,
+      body: { registration_id: registrationId, name, credential },
+    }),
+  removePasskey: (accessToken: string, id: string, password: string) =>
+    call<void>("POST", `/api/v1/users/me/passkeys/${encodeURIComponent(id)}/remove`, { bearer: accessToken, body: { password } }),
   // Managing the signed-in user's second factors.
   mfaStatus: (accessToken: string) => call<MFAStatus>("GET", "/api/v1/users/me/mfa", { bearer: accessToken }),
   beginTOTP: (accessToken: string, password: string) =>

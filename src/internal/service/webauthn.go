@@ -249,6 +249,14 @@ func (s *Service) ConfirmWebAuthnRegistration(ctx context.Context, p *Principal,
 	if err != nil {
 		return nil, domain.ErrInvalidWebAuthnRegistration
 	}
+	// A credential is either a security key or a passkey, never both.
+	taken, err := s.store.PasskeyCredentialExists(ctx, rp.ID, cred.ID)
+	if err != nil {
+		return nil, err
+	}
+	if taken {
+		return nil, domain.ErrWebAuthnCredentialExists
+	}
 	key := &domain.WebAuthnCredential{
 		ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID, RPID: rp.ID,
 		CredentialID: cred.ID, PublicKey: cred.PublicKey, AAGUID: cred.AAGUID, SignCount: cred.SignCount,

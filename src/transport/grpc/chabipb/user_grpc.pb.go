@@ -38,6 +38,13 @@ type UserServiceClient interface {
 	// authenticator app and their recovery codes. Check who is asking first.
 	// The user's sessions stay open.
 	ResetUserMFA(ctx context.Context, in *ResetUserMFARequest, opts ...grpc.CallOption) (*ResetUserMFAResponse, error)
+	// ListUserPasskeys lists a user's passkeys. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ListUserPasskeys(ctx context.Context, in *ListUserPasskeysRequest, opts ...grpc.CallOption) (*ListUserPasskeysResponse, error)
+	// RemoveUserPasskey removes one of a user's passkeys, for a user who has
+	// lost the device. Check who is asking first. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	RemoveUserPasskey(ctx context.Context, in *RemoveUserPasskeyRequest, opts ...grpc.CallOption) (*RemoveUserPasskeyResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
@@ -123,6 +130,24 @@ func (c *userServiceClient) ResetUserMFA(ctx context.Context, in *ResetUserMFARe
 	return out, nil
 }
 
+func (c *userServiceClient) ListUserPasskeys(ctx context.Context, in *ListUserPasskeysRequest, opts ...grpc.CallOption) (*ListUserPasskeysResponse, error) {
+	out := new(ListUserPasskeysResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/ListUserPasskeys", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) RemoveUserPasskey(ctx context.Context, in *RemoveUserPasskeyRequest, opts ...grpc.CallOption) (*RemoveUserPasskeyResponse, error) {
+	out := new(RemoveUserPasskeyResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/RemoveUserPasskey", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *userServiceClient) ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error) {
 	out := new(ListUserRolesResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/ListUserRoles", in, out, opts...)
@@ -183,6 +208,13 @@ type UserServiceServer interface {
 	// authenticator app and their recovery codes. Check who is asking first.
 	// The user's sessions stay open.
 	ResetUserMFA(context.Context, *ResetUserMFARequest) (*ResetUserMFAResponse, error)
+	// ListUserPasskeys lists a user's passkeys. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ListUserPasskeys(context.Context, *ListUserPasskeysRequest) (*ListUserPasskeysResponse, error)
+	// RemoveUserPasskey removes one of a user's passkeys, for a user who has
+	// lost the device. Check who is asking first. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	RemoveUserPasskey(context.Context, *RemoveUserPasskeyRequest) (*RemoveUserPasskeyResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
@@ -221,6 +253,12 @@ func (UnimplementedUserServiceServer) UnlockUser(context.Context, *UnlockUserReq
 }
 func (UnimplementedUserServiceServer) ResetUserMFA(context.Context, *ResetUserMFARequest) (*ResetUserMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ResetUserMFA not implemented")
+}
+func (UnimplementedUserServiceServer) ListUserPasskeys(context.Context, *ListUserPasskeysRequest) (*ListUserPasskeysResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListUserPasskeys not implemented")
+}
+func (UnimplementedUserServiceServer) RemoveUserPasskey(context.Context, *RemoveUserPasskeyRequest) (*RemoveUserPasskeyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveUserPasskey not implemented")
 }
 func (UnimplementedUserServiceServer) ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListUserRoles not implemented")
@@ -372,6 +410,42 @@ func _UserService_ResetUserMFA_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_ListUserPasskeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUserPasskeysRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).ListUserPasskeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.UserService/ListUserPasskeys",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).ListUserPasskeys(ctx, req.(*ListUserPasskeysRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_RemoveUserPasskey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveUserPasskeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).RemoveUserPasskey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.UserService/RemoveUserPasskey",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).RemoveUserPasskey(ctx, req.(*RemoveUserPasskeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _UserService_ListUserRoles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListUserRolesRequest)
 	if err := dec(in); err != nil {
@@ -478,6 +552,14 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResetUserMFA",
 			Handler:    _UserService_ResetUserMFA_Handler,
+		},
+		{
+			MethodName: "ListUserPasskeys",
+			Handler:    _UserService_ListUserPasskeys_Handler,
+		},
+		{
+			MethodName: "RemoveUserPasskey",
+			Handler:    _UserService_RemoveUserPasskey_Handler,
 		},
 		{
 			MethodName: "ListUserRoles",
