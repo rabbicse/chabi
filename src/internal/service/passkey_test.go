@@ -159,6 +159,13 @@ func TestPasskeyRegistrationOptions(t *testing.T) {
 	if len(handle) != 32 {
 		t.Fatalf("handle is %d bytes", len(handle))
 	}
+	// Another user gets another handle: it is random per user, not a constant.
+	bob := w.register("bob@example.com")
+	rb, err := w.Svc.BeginPasskeyRegistration(ctx, w.principal(w.login(bob.Email)), password, "", meta)
+	must(t, err)
+	if rb.PublicKey.User.ID == o.User.ID {
+		t.Fatal("two users share a passkey handle")
+	}
 	if len(o.ExcludeCredentials) != 0 {
 		t.Fatalf("exclude %+v", o.ExcludeCredentials)
 	}
@@ -435,7 +442,13 @@ func TestPasskeysOff(t *testing.T) {
 	wantErr(t, err, domain.ErrNotFound)
 	_, err = w.Svc.ListMyPasskeys(ctx, w.p)
 	wantErr(t, err, domain.ErrNotFound)
-	wantErr(t, w.Svc.RemoveMyPasskey(ctx, w.p, "x", password, meta), domain.ErrNotFound)
+	// A row that exists is neither listed nor removed while the switch is off.
+	w.addRow("off")
+	wantErr(t, w.Svc.RemoveMyPasskey(ctx, w.p, "pkr-off", password, meta), domain.ErrNotFound)
+	wantErr(t, w.Svc.RemoveUserPasskey(ctx, w.tenant.ID, w.user.ID, "pkr-off", meta), domain.ErrNotFound)
+	if w.stored() != 1 {
+		t.Fatal("a passkey was removed while passkeys are off")
+	}
 	_, err = w.Svc.ListUserPasskeys(ctx, w.tenant.ID, w.user.ID)
 	wantErr(t, err, domain.ErrNotFound)
 	wantErr(t, w.Svc.RemoveUserPasskey(ctx, w.tenant.ID, w.user.ID, "x", meta), domain.ErrNotFound)
