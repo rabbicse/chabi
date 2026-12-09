@@ -80,8 +80,9 @@ service AccountService {
   // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
   rpc ListMyPasskeys(ListMyPasskeysRequest) returns (ListMyPasskeysResponse);
 
-  // BeginPasskeyRegistration starts adding a passkey. It needs the password,
-  // and one MFA code if the caller has MFA, which is used up. Finish with
+  // BeginPasskeyRegistration starts adding a passkey. It needs the password
+  // (a caller with none needs a sign-in in the last 5 minutes instead), and
+  // one MFA code if the caller has MFA, which is used up. Finish with
   // ConfirmPasskeyRegistration within 5 minutes. New, not independently
   // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
   rpc BeginPasskeyRegistration(BeginPasskeyRegistrationRequest) returns (BeginPasskeyRegistrationResponse);
@@ -92,7 +93,8 @@ service AccountService {
   rpc ConfirmPasskeyRegistration(ConfirmPasskeyRegistrationRequest) returns (ConfirmPasskeyRegistrationResponse);
 
   // RemovePasskey removes one of the caller's passkeys. It needs the
-  // password. New, not independently reviewed; NOT_FOUND unless
+  // password (a caller with none needs a sign-in in the last 5 minutes
+  // instead). New, not independently reviewed; NOT_FOUND unless
   // CHABI_PASSKEYS is set.
   rpc RemovePasskey(RemovePasskeyRequest) returns (RemovePasskeyResponse);
 

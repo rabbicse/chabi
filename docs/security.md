@@ -395,6 +395,9 @@ Limits:
 - **A registration in progress can survive a password reset.** If the user's confirmation
   arrives at the same moment as the second removal, one new passkey can remain. The user can
   remove it from their list after signing in again.
+- **The limit of 10 passkeys is not strict** when requests arrive at the same moment.
+- **Starting a passkey sign-in without being signed in stores one short-lived challenge row
+  per call.** Rows are bounded by the per-IP throttle and removed by expiry cleanup.
 - **Limit and uniqueness checks are not atomic.** Up to 10 passkeys is checked when adding
   starts and when it is confirmed, and requests sent at once can slightly exceed it. A
   credential ID used as a passkey and as a security key at once is refused by a check, not by

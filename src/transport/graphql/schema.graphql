@@ -316,8 +316,9 @@ type Mutation {
   removeWebauthnCredential(id: ID!, password: String!): Boolean
 
   """
-  Starts adding a passkey. Needs the password, and one MFA code (which is
-  used up) if the user has MFA. Finish with confirmPasskeyRegistration within
+  Starts adding a passkey. Needs the password (a user who has none needs a
+  sign-in in the last 5 minutes instead), and one MFA code (which is used up) if
+  the user has MFA. Finish with confirmPasskeyRegistration within
   5 minutes. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
   """
   beginPasskeyRegistration(password: String!, mfaCode: String): PasskeyRegistration
@@ -329,7 +330,8 @@ type Mutation {
   confirmPasskeyRegistration(registrationId: String!, name: String!, credential: String!): Passkey
 
   """
-  Removes one of the signed-in user's passkeys. Returns true. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  Removes one of the signed-in user's passkeys. Needs the password (a user who
+  has none needs a sign-in in the last 5 minutes instead). Returns true. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
   Rate limited.
   """
   removePasskey(id: ID!, password: String!): Boolean
@@ -1091,7 +1093,7 @@ type PasskeyRegistration {
   expiresIn: Int!
 }
 
-"A challenge for signing in with a passkey."
+"A challenge for signing in with a passkey. New, not independently reviewed."
 type PasskeyLoginChallenge {
   challengeId: String!
   "The PublicKeyCredentialRequestOptions as JSON, for navigator.credentials.get()."
@@ -1100,7 +1102,7 @@ type PasskeyLoginChallenge {
   expiresIn: Int!
 }
 
-"One of a user's passkeys."
+"One of a user's passkeys. New, not independently reviewed."
 type Passkey {
   id: ID!
   name: String!

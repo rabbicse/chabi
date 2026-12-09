@@ -59,8 +59,9 @@ type AccountServiceClient interface {
 	// ListMyPasskeys lists the caller's passkeys. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	ListMyPasskeys(ctx context.Context, in *ListMyPasskeysRequest, opts ...grpc.CallOption) (*ListMyPasskeysResponse, error)
-	// BeginPasskeyRegistration starts adding a passkey. It needs the password,
-	// and one MFA code if the caller has MFA, which is used up. Finish with
+	// BeginPasskeyRegistration starts adding a passkey. It needs the password
+	// (a caller with none needs a sign-in in the last 5 minutes instead), and
+	// one MFA code if the caller has MFA, which is used up. Finish with
 	// ConfirmPasskeyRegistration within 5 minutes. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	BeginPasskeyRegistration(ctx context.Context, in *BeginPasskeyRegistrationRequest, opts ...grpc.CallOption) (*BeginPasskeyRegistrationResponse, error)
@@ -69,7 +70,8 @@ type AccountServiceClient interface {
 	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	ConfirmPasskeyRegistration(ctx context.Context, in *ConfirmPasskeyRegistrationRequest, opts ...grpc.CallOption) (*ConfirmPasskeyRegistrationResponse, error)
 	// RemovePasskey removes one of the caller's passkeys. It needs the
-	// password. New, not independently reviewed; NOT_FOUND unless
+	// password (a caller with none needs a sign-in in the last 5 minutes
+	// instead). New, not independently reviewed; NOT_FOUND unless
 	// CHABI_PASSKEYS is set.
 	RemovePasskey(ctx context.Context, in *RemovePasskeyRequest, opts ...grpc.CallOption) (*RemovePasskeyResponse, error)
 	// ListMyExternalIdentities lists the provider accounts the caller has linked.
@@ -394,8 +396,9 @@ type AccountServiceServer interface {
 	// ListMyPasskeys lists the caller's passkeys. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	ListMyPasskeys(context.Context, *ListMyPasskeysRequest) (*ListMyPasskeysResponse, error)
-	// BeginPasskeyRegistration starts adding a passkey. It needs the password,
-	// and one MFA code if the caller has MFA, which is used up. Finish with
+	// BeginPasskeyRegistration starts adding a passkey. It needs the password
+	// (a caller with none needs a sign-in in the last 5 minutes instead), and
+	// one MFA code if the caller has MFA, which is used up. Finish with
 	// ConfirmPasskeyRegistration within 5 minutes. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	BeginPasskeyRegistration(context.Context, *BeginPasskeyRegistrationRequest) (*BeginPasskeyRegistrationResponse, error)
@@ -404,7 +407,8 @@ type AccountServiceServer interface {
 	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	ConfirmPasskeyRegistration(context.Context, *ConfirmPasskeyRegistrationRequest) (*ConfirmPasskeyRegistrationResponse, error)
 	// RemovePasskey removes one of the caller's passkeys. It needs the
-	// password. New, not independently reviewed; NOT_FOUND unless
+	// password (a caller with none needs a sign-in in the last 5 minutes
+	// instead). New, not independently reviewed; NOT_FOUND unless
 	// CHABI_PASSKEYS is set.
 	RemovePasskey(context.Context, *RemovePasskeyRequest) (*RemovePasskeyResponse, error)
 	// ListMyExternalIdentities lists the provider accounts the caller has linked.

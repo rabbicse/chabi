@@ -47,6 +47,8 @@ breaking changes; they are marked **Breaking**.
   - **Known trade-off:** a passkey registration that is confirmed at the same moment as the
     end of a password reset can leave one passkey behind.
 
+- **Passkey sign-in and account settings in the full-stack example** (`examples/fullstack`,
+  enabled with `PASSKEY_SIGN_IN=true`). New, not independently reviewed.
 - **An experimental TypeScript OPAQUE client** ([`sdk/typescript/opaque`](sdk/typescript/opaque),
   `@chabi/opaque`, not published), interop tests that run it against the Go server, and optional
   OPAQUE sign-up and sign-in in the full-stack example (`OPAQUE_SIGN_IN`, set by `configure.sh`
@@ -137,8 +139,10 @@ breaking changes; they are marked **Breaking**.
     `docs/security.md`. Only Google and GitHub are supported.
 - **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
   certified.** After the password, a user who has MFA can sign in with a security key or
-  passkey in place of a code, over REST, GraphQL and gRPC. **It is a second factor only:**
-  signing in with a passkey alone (passwordless) is not built and stays on the roadmap.
+  passkey in place of a code, over REST, GraphQL and gRPC. **This entry is a second factor
+  only:** signing in with a passkey alone is the separate passkey sign-in entry above (new,
+  not independently reviewed, off unless `CHABI_PASSKEYS` is set, and always alongside a
+  password or another sign-in method).
   Chabi checks the origin, the relying party ID, the challenge, the signature and user
   presence, and trusts no attestation. Adding a key needs MFA with an authenticator app,
   the password and a code; removing one needs the password. A user has up to 10 keys, and
@@ -302,8 +306,8 @@ breaking changes; they are marked **Breaking**.
     needs the same key, which **cannot be changed or lost while anyone uses MFA**. Update
     every instance before you set it, because **older versions do not check MFA.** For the
     same reason, do not go back to an older version while anyone uses MFA.
-  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and there
-    are no passkeys. See `docs/security.md` for the other limits.
+  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and passkey
+    sign-in (see above) is off unless `CHABI_PASSKEYS` is set. See `docs/security.md` for the other limits.
 - **A beginner's guide, [Chabi in pictures](docs/design/visual-guide.md),** with 13
   pictures that can be edited in draw.io. There are also editable draw.io copies of every
   Mermaid diagram, and the flowcharts use the same colours as the pictures. Five
