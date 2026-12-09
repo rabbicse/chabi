@@ -47,3 +47,8 @@ go.work.sum
 
 # SSO example secrets
 examples/sso/.env
+
+# Full-stack example settings (hold the client secret and the session secret)
+examples/fullstack/*/api/.env
+examples/fullstack/*/web/.env
+examples/fullstack/go-htmx/.env

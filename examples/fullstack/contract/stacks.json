@@ -1,0 +1,16 @@
+[
+  {"name": "nextjs-go", "origin": "http://localhost:3000", "health": "http://127.0.0.1:3000/bff/info", "backend_lang": "go", "frontend": "nextjs",
+   "start": {"api": "cd api && go run .", "web": "cd web && npm run start"}},
+  {"name": "nextjs-java", "origin": "http://localhost:3001", "health": "http://127.0.0.1:3001/bff/info", "backend_lang": "java", "frontend": "nextjs",
+   "start": {"api": "cd api && ./run.sh", "web": "cd web && npm run start"}},
+  {"name": "nextjs-dotnet", "origin": "http://localhost:3002", "health": "http://127.0.0.1:3002/bff/info", "backend_lang": "dotnet", "frontend": "nextjs",
+   "start": {"api": "cd api && dotnet run -c Release", "web": "cd web && npm run start"}},
+  {"name": "nextjs-python", "origin": "http://localhost:3003", "health": "http://127.0.0.1:3003/bff/info", "backend_lang": "python", "frontend": "nextjs",
+   "start": {"api": "cd api && python3 -m app", "web": "cd web && npm run start"}},
+  {"name": "vite-go", "origin": "http://localhost:3004", "health": "http://127.0.0.1:3004/bff/info", "backend_lang": "go", "frontend": "vite",
+   "start": {"api": "cd api && go run .", "web": null}},
+  {"name": "angular-go", "origin": "http://localhost:3005", "health": "http://127.0.0.1:3005/bff/info", "backend_lang": "go", "frontend": "angular",
+   "start": {"api": "cd api && go run .", "web": null}},
+  {"name": "go-htmx", "origin": "http://localhost:3006", "health": "http://127.0.0.1:3006/bff/info", "backend_lang": "go", "frontend": "htmx",
+   "start": {"api": "go run .", "web": null}}
+]
