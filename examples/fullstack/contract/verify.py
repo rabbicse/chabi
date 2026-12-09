@@ -7,6 +7,9 @@ a running Chabi (Python 3 standard library only):
     python3 verify.py --base http://127.0.0.1:3004 --stack vite-go --transport rest \
         --witness http://127.0.0.1:8090 [--skip-slow] [--origin http://localhost:3004]
 
+--witness is required. --no-witness runs without proof of the transport: it prints
+"transport UNPROVEN" and counts it as a failed check.
+
 Needs examples/.env (written by examples/setup.sh) for the tenant, the admin key (it grants
 roles) and the public application; CHABI_* variables in the environment win. The stack must
 run with API_AUDIENCES holding both CHABI_CLIENT_ID and CHABI_PKCE_CLIENT_ID, and, with
@@ -161,6 +164,7 @@ class Run:
         self.cookie_name = ("__Host-" if self.secure else "") + name
         self.mfa_name = self.cookie_name + "-mfa"
         self.witness = a.witness.rstrip("/") if a.witness else None
+        self.no_witness = a.no_witness
         self.skip_slow = a.skip_slow
         self.ua = "chabi-verify/1 (contract checks)"
         self.passed = self.failed = 0
@@ -367,15 +371,59 @@ def flip(value):
     return value[:i] + ("A" if value[i] != "A" else "B") + value[i + 1:]
 
 
-def main(argv=None):
+JWKS_PATH = "/.well-known/jwks.json"
+
+
+def refresh_count(transport, counts):
+    """How many Refresh calls the witness has seen: by path for REST, by operation name
+    for GraphQL; None for gRPC (the witness only counts bytes and connections there)."""
+    if transport == "rest":
+        return (counts.get("allowed") or {}).get("/api/v1/auth/refresh", 0)
+    if transport == "graphql":
+        return (counts.get("graphql_ops") or {}).get("Refresh", 0)
+    return None
+
+
+def transport_findings(transport, w):
+    """(name, ok, detail) for what the witness saw, per CONTRACT.md 4.7."""
+    refused, allowed = w.get("refused") or {}, w.get("allowed") or {}
+    conns = (w.get("grpc") or {}).get("connections", 0)
+    out = [("the witness refused nothing", not refused, "refused: %s" % ", ".join("%s x%d" % kv for kv in sorted(refused.items()))),
+           ("the key set was fetched over HTTP", allowed.get(JWKS_PATH, 0) > 0, "")]
+    if transport == "rest":
+        n = sum(v for k, v in allowed.items() if k.startswith("/api/v1/"))
+        out.append(("calls to Chabi went to /api/v1/ (%d calls)" % n, n > 0, ""))
+    elif transport == "graphql":
+        n = allowed.get("/graphql", 0)
+        out.append(("calls to Chabi went to /graphql (%d calls)" % n, n > 0, ""))
+    else:
+        others = {k: v for k, v in allowed.items() if k != JWKS_PATH}
+        out.append(("over gRPC only the key set went over HTTP", not others, str(others)))
+        out.append(("the gRPC listener was used (%d connections through the counting forwarder)" % conns, conns > 0, "no connection"))
+    if transport != "grpc":
+        out.append(("no gRPC connection was opened (%d)" % conns, conns == 0, "the backend dialled the gRPC listener"))
+    return out
+
+
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--base", required=True, help="where the stack listens, e.g. http://127.0.0.1:3004")
     ap.add_argument("--stack", required=True, help="stack id (CONTRACT.md 2.1)")
     ap.add_argument("--transport", required=True, choices=("rest", "graphql", "grpc"))
-    ap.add_argument("--witness", help="the witness URL; its counters are checked at the end")
+    ap.add_argument("--witness", help="the witness URL; its counters are checked at the end (required unless --no-witness)")
+    ap.add_argument("--no-witness", action="store_true", help="run without proof of the transport: reported as UNPROVEN and counted as a failed check")
     ap.add_argument("--origin", help="APP_ORIGIN of the stack (default: from stacks.json)")
     ap.add_argument("--skip-slow", action="store_true", help="skip the checks that wait for tokens to expire (about 70 s)")
-    run = Run(ap.parse_args(argv))
+    a = ap.parse_args(argv)
+    if a.witness and a.no_witness:
+        ap.error("--witness and --no-witness exclude each other")
+    if not a.witness and not a.no_witness:
+        ap.error("--witness URL is required (the witness proves which transport the backend used); --no-witness runs without it, UNPROVEN")
+    return a
+
+
+def main(argv=None):
+    run = Run(parse_args(argv))
     for key in ("CHABI_ADMIN_KEY", "CHABI_TENANT_ID", "CHABI_READER_ROLE_ID", "CHABI_EDITOR_ROLE_ID", "CHABI_CLIENT_ID",
                 "CHABI_CLIENT_SECRET", "CHABI_OTHER_CLIENT_ID", "CHABI_OTHER_CLIENT_SECRET", "CHABI_PKCE_CLIENT_ID",
                 "CHABI_PKCE_REDIRECT_URI", "CHABI_VERIFY_REDIRECT_URI"):
@@ -513,7 +561,7 @@ def checks(run):
     cc = r.cookie(r_.mfa_name)
     check("no MFA cookie at all is 401 invalid_mfa_token and the cookie is cleared", r.status == 401 and r.code == "invalid_mfa_token" and cc is not None and is_cleared(cc), r.brief())
     r = r_.send("GET", "/bff/me", cookies={r_.mfa_name: good})
-    check("an MFA-named cookie is not a session", r.status == 401, r.brief())
+    check("an MFA-named cookie is not a session: 401 missing_session", r.status == 401 and r.code == "missing_session", r.brief())
 
     # ------------------------------------------------------------ the client cannot choose its address
     forged_ip = "203.0.113.9"
@@ -521,7 +569,8 @@ def checks(run):
     sign_in(bx, A, headers={"X-Forwarded-For": forged_ip})
     items = (bx.call("GET", "/bff/sessions").json or {}).get("items") or []
     cur = [s for s in items if s.get("current")]
-    check("a forged X-Forwarded-For is not the address Chabi records (TRUST_PROXY_HEADERS is false)", len(cur) == 1 and cur[0].get("ip") not in (forged_ip, "", None), str(cur[:1] and cur[0].get("ip")))
+    check("a forged X-Forwarded-For is ignored: Chabi records the socket peer 127.0.0.1, not %s (the stack runs with TRUST_PROXY_HEADERS=false)" % forged_ip,
+          len(cur) == 1 and cur[0].get("ip") == "127.0.0.1", str(cur[:1] and cur[0].get("ip")))
 
     # ------------------------------------------------------------ roles and notes
     print("\nRoles and notes")
@@ -619,7 +668,7 @@ def checks(run):
     check("  the session of the other browser is listed", any(s.get("id") == sid2 for s in items), "")
     expect("DELETE /bff/sessions/{id} of another session is 204", s1.call("DELETE", "/bff/sessions/" + str(sid2)), 204)
     r = s2.call("GET", "/bff/me")
-    check("  the revoked session's cookie is then refused (401) and cleared", r.status == 401 and r.code in ("invalid_token", "unauthenticated") and r_.cookie_name not in s2.jar, r.brief())
+    check("  the revoked session's cookie is then refused (401 invalid_token) and cleared", r.status == 401 and r.code == "invalid_token" and r_.cookie_name not in s2.jar, r.brief())
     check("  and it is no longer listed", all(s.get("id") != sid2 for s in ((s1.call("GET", "/bff/sessions").json or {}).get("items") or [])), "")
     expect("revoking a session that does not exist is 404 not_found", s1.call("DELETE", "/bff/sessions/" + sid2), 404, "not_found")
     r = s1.call("DELETE", "/bff/sessions/" + str(sid1))
@@ -634,7 +683,7 @@ def checks(run):
     r = so.call("POST", "/bff/signout", {})
     check("POST /bff/signout is 204 and clears both cookies", r.status == 204 and all(r.cookie(n) is not None and is_cleared(r.cookie(n)) for n in (r_.cookie_name, r_.mfa_name)), r.brief())
     r = stolen.call("GET", "/bff/me")
-    check("a copy of the cookie is refused after sign-out (the session is revoked at Chabi)", r.status == 401, r.brief())
+    check("a copy of the cookie is refused after sign-out (401 invalid_token: the session is revoked at Chabi)", r.status == 401 and r.code == "invalid_token", r.brief())
     check("signing out twice is harmless", so.call("POST", "/bff/signout", {}).status == 204, "")
 
     # ------------------------------------------------------------ two-step sign-in
@@ -753,10 +802,14 @@ def checks(run):
             th.join()
         check("six concurrent requests on an expiring session are all 200", all(o and o.status == 200 for o in outcomes), ",".join(str(o.status if o else "?") for o in outcomes))
         check("  and each carries the refreshed session cookie", all(o and (o.cookie(r_.cookie_name) is not None and not is_cleared(o.cookie(r_.cookie_name))) for o in outcomes), "")
-        if r_.witness and r_.transport == "rest":
+        if r_.witness:
             after = witness_counts(r_)
-            n = after.get("allowed", {}).get("/api/v1/auth/refresh", 0) - before.get("allowed", {}).get("/api/v1/auth/refresh", 0)
-            check("  Chabi saw exactly one refresh call (single-flight)", n == 1, "saw %d" % n)
+            if r_.transport == "grpc":
+                print("  grpc: single-flight inferred, not counted (six 200s and a session that survives; the witness sees bytes, not calls)")
+                check("  gRPC connections were open during the run (sanity)", (after.get("grpc") or {}).get("connections", 0) > 0, "")
+            else:
+                n = refresh_count(r_.transport, after) - refresh_count(r_.transport, before)
+                check("  Chabi saw exactly one refresh (%s): single-flight" % ("path /api/v1/auth/refresh" if r_.transport == "rest" else "operation Refresh"), n == 1, "saw %d" % n)
         expect("  and the session still works afterwards (the refresh token was not reused)", slow.call("GET", "/bff/me"), 200)
         r = Browser(r_)
         r.jar = {r_.cookie_name: [o for o in outcomes if o][0].cookie(r_.cookie_name)["value"]}
@@ -782,21 +835,13 @@ def checks(run):
     for k, text in labels.items():
         check("every response " + text if k != "no-store" else "every " + text, k not in r_.problems, "first: " + r_.problems.get(k, ""))
 
+    print("\nTransport (witness)")
     if r_.witness:
-        print("\nTransport (witness)")
-        w = witness_counts(r_)
-        refused, allowed = w.get("refused") or {}, w.get("allowed") or {}
-        check("the witness refused nothing", not refused, "refused: %s" % ", ".join("%s x%d" % kv for kv in sorted(refused.items())))
-        jwks = allowed.get("/.well-known/jwks.json", 0)
-        check("the key set was fetched over HTTP", jwks > 0, "")
-        if r_.transport == "rest":
-            n = sum(v for k, v in allowed.items() if k.startswith("/api/v1/"))
-            check("calls to Chabi went to /api/v1/ (%d calls)" % n, n > 0, "")
-        elif r_.transport == "graphql":
-            check("calls to Chabi went to /graphql (%d calls)" % allowed.get("/graphql", 0), allowed.get("/graphql", 0) > 0, "")
-        else:
-            others = {k: v for k, v in allowed.items() if k != "/.well-known/jwks.json"}
-            check("over gRPC only the key set went over HTTP (REST and GraphQL calls would have been refused)", not others, str(others))
+        for name, good, detail in transport_findings(r_.transport, witness_counts(r_)):
+            check(name, good, detail)
+    else:
+        print("  transport UNPROVEN: run without a witness (--no-witness)")
+        check("the transport was proven by the witness", False, "transport UNPROVEN")
 
 
 def witness_counts(run):

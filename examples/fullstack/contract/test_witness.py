@@ -79,7 +79,8 @@ class WitnessTest(unittest.TestCase):
         status, _, _ = self.call(port, "POST", "/graphql", b"{}")
         self.assertEqual(status, 599)
         self.assertEqual(Upstream.seen, [], "a refused path must never reach Chabi")
-        self.assertEqual(self.counters(port), {"allowed": {}, "refused": {"/graphql": 1}})
+        got = self.counters(port)
+        self.assertEqual((got["allowed"], got["refused"]), ({}, {"/graphql": 1}))
 
     def test_counters_json(self):
         port = self.start("graphql")
@@ -88,10 +89,96 @@ class WitnessTest(unittest.TestCase):
         self.call(port, "GET", "/.well-known/jwks.json")
         self.call(port, "GET", "/api/v1/users/me?limit=1")
         self.call(port, "GET", "/api/v1/users/me?limit=2")
-        self.assertEqual(self.counters(port), {
-            "allowed": {"/graphql": 2, "/.well-known/jwks.json": 1},
-            "refused": {"/api/v1/users/me": 2},
-        })
+        got = self.counters(port)
+        self.assertEqual(got["allowed"], {"/graphql": 2, "/.well-known/jwks.json": 1})
+        self.assertEqual(got["refused"], {"/api/v1/users/me": 2})
+        self.assertEqual(got["grpc"], {"connections": 0, "bytes": 0})
+
+    def test_graphql_operations_are_counted_by_name_only(self):
+        port = self.start("graphql")
+        body = lambda d: json.dumps(d).encode()
+        self.call(port, "POST", "/graphql", body({"query": "mutation Refresh($t: String!) { refresh(refreshToken: $t) { accessToken } }",
+                                                  "operationName": "Refresh", "variables": {"t": "secret-token-xyz"}}))
+        self.call(port, "POST", "/graphql", body({"query": "mutation Refresh($t: String!) { refresh(refreshToken: $t) { accessToken } }",
+                                                  "operationName": "Refresh", "variables": {"t": "secret-token-xyz"}}))
+        self.call(port, "POST", "/graphql", body({"query": "query { me { user { id } } }"}))
+        self.call(port, "POST", "/graphql", b"not json")
+        self.call(port, "POST", "/graphql", body([1]))
+        raw = json.dumps(self.counters(port))
+        self.assertEqual(json.loads(raw)["graphql_ops"], {"Refresh": 2, "me": 1, "(unparsed)": 2})
+        self.assertNotIn("secret-token-xyz", raw)
+
+    def test_graphql_operations_are_bounded(self):
+        port = self.start("graphql")
+        for i in range(150):
+            self.call(port, "POST", "/graphql", json.dumps({"operationName": "Op%d" % i}).encode())
+        self.assertLessEqual(len(self.counters(port)["graphql_ops"]), 101)
+
+    def test_bad_content_length_is_400_and_chunked_is_411(self):
+        import socket
+        port = self.start("rest")
+        for head, want in (("Content-Length: abc", b" 400 "), ("Content-Length: -5", b" 400 "), ("Transfer-Encoding: chunked", b" 411 ")):
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            sock.sendall(("POST /api/v1/x HTTP/1.1\r\nHost: x\r\n%s\r\nConnection: close\r\n\r\n0\r\n\r\n" % head).encode())
+            first = sock.recv(200).split(b"\r\n")[0]
+            sock.close()
+            self.assertIn(want, first, head)
+        self.assertEqual(Upstream.seen, [])
+        self.assertEqual(self.call(port, "GET", "/api/v1/x")[0], 200, "the witness still serves after bad requests")
+
+    def start_grpc(self, mode="grpc"):
+        import socket
+        echo = socket.socket()
+        echo.bind(("127.0.0.1", 0))
+        echo.listen(5)
+
+        def serve():
+            while True:
+                try:
+                    c, _ = echo.accept()
+                except OSError:
+                    return
+                data = c.recv(100)
+                c.sendall(data.upper())
+                c.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(echo.close)
+        server = witness.make_server("127.0.0.1", 0, self.upstream_url, mode,
+                                     grpc_listen="127.0.0.1:0", grpc_upstream="127.0.0.1:%d" % echo.getsockname()[1])
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        self.addCleanup(server.grpc.close)
+        return server
+
+    def test_grpc_proxy_counts_connections_and_bytes_and_forwards(self):
+        import socket
+        server = self.start_grpc()
+        port = server.server_address[1]
+        self.assertEqual(self.counters(port)["grpc"], {"connections": 0, "bytes": 0})
+        c = socket.create_connection(("127.0.0.1", server.grpc.port), timeout=5)
+        c.sendall(b"hello")
+        self.assertEqual(c.recv(100), b"HELLO")
+        c.close()
+        deadline = __import__("time").time() + 3
+        while self.counters(port)["grpc"]["bytes"] < 10 and __import__("time").time() < deadline:
+            __import__("time").sleep(0.05)
+        self.assertEqual(self.counters(port)["grpc"], {"connections": 1, "bytes": 10})
+
+    def test_grpc_proxy_never_logs_payload(self):
+        import contextlib
+        import io
+        import socket
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            server = self.start_grpc()
+            c = socket.create_connection(("127.0.0.1", server.grpc.port), timeout=5)
+            c.sendall(b"hunter2-grpc")
+            c.recv(100)
+            c.close()
+            json.dumps(self.counters(server.server_address[1]))
+        self.assertNotIn("hunter2", err.getvalue() + out.getvalue())
+        self.assertNotIn("hunter2", json.dumps(self.counters(server.server_address[1])))
 
     def test_modes(self):
         cases = {

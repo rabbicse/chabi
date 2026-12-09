@@ -4,6 +4,7 @@
 #   run-stack.sh STACK TRANSPORT     STACK is a name in stacks.json, TRANSPORT rest|graphql|grpc
 #   run-stack.sh chabi-only          just Chabi, set up with examples/setup.sh
 #   run-stack.sh stop                stops what the last start began
+#   RUN_STACK_DRY=1 run-stack.sh STACK TRANSPORT   prints the parsed stacks.json entry, starts nothing
 #
 # Meant for a throwaway container or CI runner: it writes examples/.env and the stack's own
 # .env files, and starts servers. Everything binds to 127.0.0.1:
@@ -11,7 +12,12 @@
 #   Chabi   HTTP 8080 (memory store), gRPC 9090, a throwaway MFA key and admin key,
 #           raised rate limits, its log discarded (its log mailer prints live tokens)
 #   witness 8090, in the given mode; the backend's CHABI_URL points at it while its
-#           CHABI_ISSUER stays Chabi's own issuer, and its CHABI_GRPC_TARGET is Chabi's gRPC listener
+#           CHABI_ISSUER stays Chabi's own issuer. The witness also forwards TCP from 8091 to
+#           Chabi's gRPC port, counting connections and bytes; the backend's
+#           CHABI_GRPC_TARGET is 8091 in every mode (a REST or GraphQL run that dials gRPC
+#           shows up as a connection). TRUST_PROXY_HEADERS is false for the backend.
+#           Residual limit: a backend that reaches Chabi's HTTP port directly by its own
+#           issuer URL (not CHABI_URL) is not seen by the witness.
 #   stack   the commands of stacks.json (build the stack first; see its README)
 #
 # The backend also gets API_AUDIENCES with the confidential and the public application, so
@@ -25,6 +31,7 @@ state="${RUN_STACK_DIR:-${TMPDIR:-/tmp}/chabi-run-stack}"
 chabi_http="127.0.0.1:8080"
 chabi_grpc="127.0.0.1:9090"
 witness_addr="127.0.0.1:8090"
+grpc_proxy="127.0.0.1:8091" # the witness's counting forwarder in front of Chabi's gRPC port
 
 stop_all() {
   [ -f "$state/pids" ] || { echo "nothing to stop"; return 0; }
@@ -48,7 +55,7 @@ usage() { sed -n '2,6p' "$0" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 if [ "$1" = stop ]; then stop_all; exit 0; fi
 
-if [ "$(uname -s)" = Darwin ] && [ "${RUN_STACK_ALLOW_LOCAL:-}" != 1 ]; then
+if [ "$(uname -s)" = Darwin ] && [ "${RUN_STACK_ALLOW_LOCAL:-}" != 1 ] && [ "${RUN_STACK_DRY:-0}" != 1 ]; then
   echo "error: run-stack.sh starts servers and writes .env files; run it in a throwaway container (RUN_STACK_ALLOW_LOCAL=1 overrides)" >&2
   exit 1
 fi
@@ -65,8 +72,16 @@ else:
     sys.exit("unknown stack " + sys.argv[2])
 PY
 )" || exit 1
-  { read -r health; read -r start_api; read -r start_web; } <<< "$entry"
+  # The third line is empty for stacks without a web command: read returns 1 at the end of
+  # input, which must not stop the script.
+  { read -r health || true; read -r start_api || true; read -r start_web || true; } <<< "$entry"
   stackdir="$root/examples/fullstack/$stack"
+  if [ "${RUN_STACK_DRY:-0}" = 1 ]; then
+    # Prints what would be started and starts nothing (the script's test uses it).
+    printf 'stack=%s\ntransport=%s\nhealth=%s\napi=%s\nweb=%s\ngrpc_target=%s\ntrust_proxy_headers=false\n' \
+      "$stack" "$transport" "$health" "$start_api" "$start_web" "$grpc_proxy"
+    exit 0
+  fi
   [ -d "$stackdir" ] || { echo "error: $stackdir does not exist yet" >&2; exit 1; }
   [ -x "$stackdir/configure.sh" ] || { echo "error: $stackdir/configure.sh is missing or not executable" >&2; exit 1; }
 fi
@@ -109,7 +124,8 @@ fi
 
 (cd "$stackdir" && ./configure.sh > /dev/null) || fail "$stack/configure.sh failed"
 
-python3 "$here/witness.py" --listen "$witness_addr" --upstream "http://$chabi_http" --mode "$transport" &
+python3 "$here/witness.py" --listen "$witness_addr" --upstream "http://$chabi_http" --mode "$transport" \
+  --grpc-listen "$grpc_proxy" --grpc-upstream "$chabi_grpc" &
 remember witness $!
 wait_for_witness() { local i; for i in $(seq 1 20); do curl -fs "http://$witness_addr/_witness" > /dev/null && return 0; sleep 0.5; done; return 1; }
 wait_for_witness || fail "the witness did not start"
@@ -117,7 +133,7 @@ wait_for_witness || fail "the witness did not start"
 client_id="$(sed -n 's/^CHABI_CLIENT_ID=//p' "$root/examples/.env")"
 pkce_id="$(sed -n 's/^CHABI_PKCE_CLIENT_ID=//p' "$root/examples/.env")"
 backend_env=(CHABI_URL="http://$witness_addr" CHABI_ISSUER="http://$chabi_http" CHABI_TRANSPORT="$transport"
-             CHABI_GRPC_TARGET="$chabi_grpc" API_AUDIENCES="$client_id,$pkce_id")
+             CHABI_GRPC_TARGET="$grpc_proxy" API_AUDIENCES="$client_id,$pkce_id" TRUST_PROXY_HEADERS=false)
 
 (cd "$stackdir" && exec env "${backend_env[@]}" bash -c "$start_api") > "$state/api.log" 2>&1 &
 remember api $!

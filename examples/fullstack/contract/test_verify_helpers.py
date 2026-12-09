@@ -77,5 +77,65 @@ class PkceTest(unittest.TestCase):
                          "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
 
 
+JWKS = "/.well-known/jwks.json"
+
+
+def counts(allowed=None, refused=None, ops=None, conns=0):
+    return {"allowed": allowed or {}, "refused": refused or {}, "graphql_ops": ops or {}, "grpc": {"connections": conns, "bytes": conns * 100}}
+
+
+def failing(findings):
+    return [name for name, ok, _ in findings if not ok]
+
+
+class TransportFindingsTest(unittest.TestCase):
+    def test_rest_passes(self):
+        self.assertEqual(failing(verify.transport_findings("rest", counts({JWKS: 2, "/api/v1/auth/login": 5}))), [])
+
+    def test_rest_fails_without_calls_or_on_refusal_or_grpc(self):
+        self.assertTrue(failing(verify.transport_findings("rest", counts({JWKS: 1}))))
+        self.assertTrue(failing(verify.transport_findings("rest", counts({JWKS: 1, "/api/v1/x": 1}, refused={"/graphql": 1}))))
+        self.assertTrue(failing(verify.transport_findings("rest", counts({JWKS: 1, "/api/v1/x": 1}, conns=1))))
+
+    def test_graphql(self):
+        self.assertEqual(failing(verify.transport_findings("graphql", counts({JWKS: 1, "/graphql": 3}))), [])
+        self.assertTrue(failing(verify.transport_findings("graphql", counts({JWKS: 1}))))
+        self.assertTrue(failing(verify.transport_findings("graphql", counts({JWKS: 1, "/graphql": 3}, conns=2))))
+
+    def test_grpc_needs_connections_and_only_the_key_set_over_http(self):
+        self.assertEqual(failing(verify.transport_findings("grpc", counts({JWKS: 1}, conns=3))), [])
+        self.assertTrue(failing(verify.transport_findings("grpc", counts({JWKS: 1}, conns=0))), "no gRPC connection: not proven")
+        self.assertTrue(failing(verify.transport_findings("grpc", counts({JWKS: 1, "/api/v1/auth/login": 1}, conns=3))))
+        self.assertTrue(failing(verify.transport_findings("grpc", counts({JWKS: 1, "/graphql": 1}, conns=3))))
+
+    def test_the_key_set_must_have_been_fetched(self):
+        self.assertTrue(failing(verify.transport_findings("rest", counts({"/api/v1/x": 1}))))
+
+
+class RefreshCountTest(unittest.TestCase):
+    def test_per_transport(self):
+        self.assertEqual(verify.refresh_count("rest", counts({"/api/v1/auth/refresh": 3})), 3)
+        self.assertEqual(verify.refresh_count("rest", counts()), 0)
+        self.assertEqual(verify.refresh_count("graphql", counts(ops={"Refresh": 2, "Login": 9})), 2)
+        self.assertEqual(verify.refresh_count("graphql", counts()), 0)
+        self.assertIsNone(verify.refresh_count("grpc", counts(conns=1)))
+
+
+class ArgsTest(unittest.TestCase):
+    base = ["--base", "http://x", "--stack", "vite-go", "--transport", "rest"]
+
+    def test_witness_is_required_unless_declined(self):
+        with self.assertRaises(SystemExit) as e:
+            verify.parse_args(self.base)
+        self.assertEqual(e.exception.code, 2)
+        self.assertEqual(verify.parse_args(self.base + ["--witness", "http://w"]).witness, "http://w")
+        self.assertTrue(verify.parse_args(self.base + ["--no-witness"]).no_witness)
+
+    def test_both_flags_are_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            verify.parse_args(self.base + ["--witness", "http://w", "--no-witness"])
+        self.assertEqual(e.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
