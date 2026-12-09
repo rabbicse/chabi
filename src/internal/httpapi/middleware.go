@@ -162,6 +162,7 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		strings.HasPrefix(r.URL.Path, "/api/v1/sso/") ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/mfa/") || r.URL.Path == "/api/v1/users/me/password" ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/opaque/") ||
+		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/passkeys") ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/users/me/external-identities/") ||
 		a.legacyPath(r.URL.Path) {
 		if err := a.gate.Throttle(clientIP(r)); err != nil {
