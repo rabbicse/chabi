@@ -199,10 +199,13 @@ class JWKS:
     def __init__(self) -> None:
         self.keys = [jwk_of(_KEY)]
         self.fetches = 0
+        self.bad: httpx.Response | None = None  # answered instead of the key set when set
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/jwks.json":
             self.fetches += 1
+            if self.bad is not None:
+                return self.bad
             return httpx.Response(200, json={"keys": self.keys})
         return httpx.Response(599, json={"refused": request.url.path})
 

@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from app.chabi.errors import ChabiError
 
 from .conftest import set_cookies
@@ -111,3 +113,91 @@ async def test_revoking_own_session_forgets(stack):
 async def test_signout_never_refreshes(stack):
     r = await stack.post("/bff/signout", cookie=stack.session_cookie(expires_in=-100))
     assert r.status_code == 204 and stack.chabi.count("refresh") == 0
+
+
+async def test_forget_during_flight_does_not_corrupt_the_new_entry():
+    """An old refresh finishing after forget() must not touch the entry a newer request made."""
+    from app.chabi.client import ClientMeta, Tokens
+    from app.refresher import Refresher
+
+    first_done, second_done = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    class Client:
+        async def refresh(self, token, meta):
+            calls.append(token)
+            if len(calls) == 1:
+                await first_done.wait()
+                raise ChabiError("chabi_unavailable")  # transient: its own entry is dropped
+            await second_done.wait()
+            return Tokens("a2", 900, "r2", 86400, "s")
+
+    r = Refresher(Client(), clock=lambda: 1000.0)
+    meta = ClientMeta()
+    t1 = asyncio.ensure_future(r.refresh("rt", "s", meta))
+    await asyncio.sleep(0)
+    r.forget("s")  # sign-out while the first refresh is in flight
+    t2 = asyncio.ensure_future(r.refresh("rt", "s", meta))
+    await asyncio.sleep(0)
+    first_done.set()
+    with pytest.raises(ChabiError):
+        await t1
+    assert len(r) == 1  # the newer entry survives the old one's failure
+    t3 = asyncio.ensure_future(r.refresh("rt", "s", meta))  # merges into the newer refresh
+    await asyncio.sleep(0)
+    second_done.set()
+    assert (await t2).refresh_token == (await t3).refresh_token == "r2"
+    assert calls == ["rt", "rt"]
+
+
+async def test_forgotten_success_does_not_mark_the_new_entry_done():
+    """An old success after forget() must not start the 10 s memory of a newer, in-flight entry."""
+    from app.chabi.client import ClientMeta, Tokens
+    from app.refresher import Refresher
+
+    gates = [asyncio.Event(), asyncio.Event()]
+    calls = []
+    now = [1000.0]
+
+    class Client:
+        async def refresh(self, token, meta):
+            n = len(calls)
+            calls.append(token)
+            await gates[n].wait()
+            return Tokens(f"a{n}", 900, f"r{n}", 86400, "s")
+
+    r = Refresher(Client(), clock=lambda: now[0])
+    t1 = asyncio.ensure_future(r.refresh("rt", "s", ClientMeta()))
+    await asyncio.sleep(0)
+    r.forget("s")
+    t2 = asyncio.ensure_future(r.refresh("rt", "s", ClientMeta()))
+    await asyncio.sleep(0)
+    gates[0].set()
+    await t1
+    now[0] += 10  # past the memory of the old result, while the newer one is still in flight
+    t3 = asyncio.ensure_future(r.refresh("rt", "s", ClientMeta()))
+    await asyncio.sleep(0)
+    gates[1].set()
+    assert (await t2).refresh_token == (await t3).refresh_token == "r1"
+    assert calls == ["rt", "rt"]  # the in-flight entry was not pruned
+
+
+async def test_map_stays_bounded_across_many_distinct_refreshes():
+    """Finished entries are swept once older than 10 s even if their key never comes back."""
+    from app.chabi.client import ClientMeta, Tokens
+    from app.refresher import Refresher
+
+    now = [1000.0]
+
+    class Client:
+        async def refresh(self, token, meta):
+            return Tokens("a", 900, token + "-next", 86400, "s-" + token)
+
+    r = Refresher(Client(), clock=lambda: now[0])
+    for i in range(500):
+        await r.refresh(f"rt-{i}", f"s-{i}", ClientMeta())
+        now[0] += 2.5
+        assert len(r) <= 5  # at most the entries of the last 10 s
+    now[0] += 10
+    r.newest("anything")  # any use sweeps
+    assert len(r) == 0

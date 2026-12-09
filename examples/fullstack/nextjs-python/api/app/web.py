@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from .chabi.client import ChabiClient, ClientMeta
 from .chabi.errors import BACKEND_STATUS, CHABI_STATUS, ChabiError
@@ -126,8 +126,8 @@ def error_response(ctx: Ctx, exc: Exception, bearer: bool = False) -> Response:
         message, details = exc.message or code.replace("_", " "), exc.details
         if ctx.user_session and exc.code in ("invalid_token", "unauthenticated"):
             ctx.clear(ctx.deps.cfg.cookie_name)
-        retry = exc.details.get("retry_after_seconds")
-        if status in (423, 429) and retry and retry.isdigit():
+        retry = exc.details.get("retry_after_seconds", "")
+        if status in (423, 429) and retry.isascii() and retry.isdecimal():
             headers["Retry-After"] = retry
     else:  # pragma: no cover - a bug, not a Chabi answer
         raise exc
@@ -142,11 +142,17 @@ Handler = Callable[[Ctx], Awaitable[Response]]
 def endpoint(deps: Deps, fn: Handler, bearer: bool = False) -> Callable[[Request], Awaitable[Response]]:
     @functools.wraps(fn)
     async def run(request: Request) -> Response:
-        ctx = Ctx(deps, request)
         try:
-            return await fn(ctx)
-        except (ApiError, ChabiError) as exc:
-            return error_response(ctx, exc, bearer)
+            ctx = Ctx(deps, request)
+            try:
+                return await fn(ctx)
+            except (ApiError, ChabiError) as exc:
+                return error_response(ctx, exc, bearer)
+        except Exception as exc:  # noqa: BLE001 - a bug; never log its message (it may hold a token)
+            log.error("unhandled %s in %s %s", type(exc).__name__, request.method, request.url.path)
+            # CONTRACT.md section 8.2 has no code for the backend's own failure, so this
+            # stays a plain 500 with no cookie changes; the security headers still apply.
+            return PlainTextResponse("Internal Server Error", status_code=500)
 
     return run
 
@@ -154,7 +160,7 @@ def endpoint(deps: Deps, fn: Handler, bearer: bool = False) -> Callable[[Request
 async def read_json(request: Request) -> dict[str, Any]:
     """A JSON object of at most 16 KiB (section 5)."""
     length = request.headers.get("content-length")
-    if length is not None and length.isdigit() and int(length) > MAX_BODY:
+    if length is not None and length.isascii() and length.isdecimal() and int(length) > MAX_BODY:
         raise ApiError("payload_too_large", "the body is over 16 KiB")
     body = bytearray()
     async for chunk in request.stream():

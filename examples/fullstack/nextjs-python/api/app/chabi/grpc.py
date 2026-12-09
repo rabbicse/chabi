@@ -29,9 +29,15 @@ ERROR_DOMAIN = "chabi"
 _STATUS_DETAILS = "grpc-status-details-bin"
 
 
-def tokens_from(t: Any) -> c.Tokens:
-    if not t.access_token:
+def _need(*values: Any) -> None:
+    """proto3 reads a missing field as its zero value: treat "", 0 and unset as missing,
+    which is upstream_error as on REST and GraphQL."""
+    if not all(values):
         raise upstream()
+
+
+def tokens_from(t: Any) -> c.Tokens:
+    _need(t.access_token, t.expires_in > 0, t.refresh_token)
     return c.Tokens(
         access_token=t.access_token,
         expires_in=int(t.expires_in),
@@ -124,6 +130,7 @@ class GrpcClient:
         r = await self._call(self._auth.Introspect, auth_pb2.IntrospectRequest(token=token), self._app, meta)
         if not r.active:
             return c.Introspection(active=False)
+        _need(r.subject)
         return c.Introspection(
             active=True,
             sub=r.subject,
@@ -135,8 +142,7 @@ class GrpcClient:
 
     async def me(self, access: str, meta: c.ClientMeta) -> c.Profile:
         r = await self._call(self._account.GetMe, account_pb2.GetMeRequest(), c.bearer(access), meta)
-        if not r.user.id:
-            raise upstream()
+        _need(r.user.id, r.user.email)
         return c.Profile(
             sub=r.user.id, email=r.user.email, name=r.user.name, roles=list(r.roles), permissions=list(r.permissions)
         )
@@ -144,6 +150,8 @@ class GrpcClient:
     async def sessions(self, access: str, meta: c.ClientMeta) -> list[c.Session]:
         req = account_pb2.ListMySessionsRequest(limit=100)
         r = await self._call(self._account.ListMySessions, req, c.bearer(access), meta)
+        for x in r.sessions:
+            _need(x.id, x.HasField("created_at"), x.created_at.seconds > 0)
         return [
             c.Session(id=x.id, ip=x.ip, user_agent=x.user_agent, created_at=c.from_epoch(x.created_at.seconds))
             for x in r.sessions
@@ -160,6 +168,7 @@ class GrpcClient:
     async def begin_totp(self, access: str, password: str, meta: c.ClientMeta) -> c.TOTPSetup:
         req = account_pb2.BeginTOTPRequest(password=password)
         r = await self._call(self._account.BeginTOTP, req, c.bearer(access), meta)
+        _need(r.secret, r.otpauth_uri)
         return c.TOTPSetup(secret=r.secret, otpauth_uri=r.otpauth_uri)
 
     async def confirm_totp(self, access: str, code: str, meta: c.ClientMeta) -> list[str]:

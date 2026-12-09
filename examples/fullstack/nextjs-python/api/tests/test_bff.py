@@ -311,3 +311,43 @@ async def test_trusted_client_address(lines, expected):
 async def test_user_agent_cut_to_512_bytes(stack):
     await stack.post("/bff/signin", {}, headers={"User-Agent": "u" * 600})
     assert stack.chabi.calls[-1][1][2].user_agent == "u" * 512
+
+
+async def test_unexpected_exception_logs_type_only(stack, caplog):
+    async def boom(access, meta):
+        raise RuntimeError("secret-detail-xyz")
+
+    stack.chabi.me = boom
+    with caplog.at_level("DEBUG"):
+        r = await stack.get("/bff/me", stack.session_cookie())
+    assert r.status_code == 500
+    assert r.headers["content-security-policy"].startswith("default-src 'self'")
+    assert r.headers["cache-control"] == "no-store"
+    assert "secret-detail-xyz" not in r.text
+    assert "RuntimeError" in caplog.text
+    assert "secret-detail-xyz" not in caplog.text
+
+
+async def test_unexpected_exception_on_api(stack, caplog):
+    def boom(*a, **k):
+        raise KeyError("secret-detail-xyz")
+
+    stack.deps.notes.list = boom
+    from .conftest import token_for
+
+    with caplog.at_level("DEBUG"):
+        r = await stack.http.get("/api/notes", headers={"Authorization": "Bearer " + token_for(stack.clock)})
+    assert r.status_code == 500 and r.headers["x-content-type-options"] == "nosniff"
+    assert "secret-detail-xyz" not in caplog.text and "KeyError" in caplog.text
+
+
+@pytest.mark.parametrize("raw", ["²", "١٢", "60x", ""])
+async def test_non_ascii_digits_in_details(stack, raw):
+    stack.chabi.errors["login"] = ChabiError("rate_limited", "", {"retry_after_seconds": raw})
+    r = await stack.post("/bff/signin", {"email": "a", "password": "b"})
+    assert r.status_code == 429 and "retry-after" not in r.headers
+    stack.chabi.errors["login"] = ChabiError("mfa_required", "", {"mfa_token": "t", "expires_in": raw})
+    r = await stack.post("/bff/signin", {"email": "a", "password": "b"})
+    assert r.status_code == 200
+    value = set_cookies(r)["chabi-nextjs-python-mfa"].split(";")[0].split("=", 1)[1]
+    assert stack.deps.mfa_sealer.open("chabi-nextjs-python-mfa", value)["expires_at"] == int(stack.clock.now) + 300

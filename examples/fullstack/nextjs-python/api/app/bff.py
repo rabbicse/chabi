@@ -130,7 +130,7 @@ async def signup(ctx: Ctx) -> Response:
 
 def _mfa_lifetime(details: dict[str, str]) -> int:
     raw = details.get("expires_in", "")
-    if raw.isdigit():
+    if raw.isascii() and raw.isdecimal():
         return min(300, int(raw))
     return 300
 

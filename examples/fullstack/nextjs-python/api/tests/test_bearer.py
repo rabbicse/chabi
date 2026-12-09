@@ -3,6 +3,7 @@
 import base64
 import json
 
+import httpx
 import pytest
 
 from .conftest import CLIENT_ID, KID, claims, jwk_of, make_stack, other_key, sign, token_for
@@ -162,3 +163,48 @@ async def test_cookie_token_checked_and_cleared(stack):
     assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_token"
     assert "Max-Age=0" in r.headers["set-cookie"]
     assert stack.chabi.count("me") == 0
+
+
+BAD_KEY_SETS = {
+    "503": lambda: httpx.Response(503, text="unavailable"),
+    "malformed JSON": lambda: httpx.Response(200, text="{not json"),
+    "keys not a list": lambda: httpx.Response(200, json={"keys": 5}),
+    "keys missing": lambda: httpx.Response(200, json={"other": []}),
+    "not an object": lambda: httpx.Response(200, json=[1, 2]),
+    "redirect": lambda: httpx.Response(302, headers={"Location": "http://elsewhere"}),
+}
+
+
+@pytest.mark.parametrize("bad", list(BAD_KEY_SETS), ids=list(BAD_KEY_SETS))
+async def test_bad_key_set_answer_keeps_old_keys(stack, bad):
+    assert (await call(stack, token_for(stack.clock))).status_code == 200
+    assert stack.jwks.fetches == 1
+    stack.jwks.bad = BAD_KEY_SETS[bad]()
+    stack.clock.now += 300  # the cache expires: the refetch gets the bad answer
+    cookie = stack.session_cookie()
+    assert (await call(stack, token_for(stack.clock))).status_code == 200
+    assert stack.jwks.fetches == 2
+    r = await stack.get("/bff/me", cookie)
+    assert r.status_code == 200 and "set-cookie" not in r.headers  # the session stays valid
+    # the 30 s refetch limit still holds after a bad answer
+    stack.clock.now += 29
+    assert_refused(await call(stack, sign(claims(stack.clock), kid="unknown")))
+    assert stack.jwks.fetches == 2
+    stack.clock.now += 1
+    assert_refused(await call(stack, sign(claims(stack.clock), kid="unknown")))
+    assert stack.jwks.fetches == 3
+
+
+async def test_bad_key_set_with_no_old_keys_refuses_as_json(stack):
+    stack.jwks.bad = httpx.Response(200, json={"keys": 5})
+    r = await call(stack, token_for(stack.clock))
+    assert_refused(r)
+    r = await stack.get("/bff/me", stack.session_cookie())
+    assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_token"
+
+
+async def test_valid_empty_key_set_replaces_keys(stack):
+    assert (await call(stack, token_for(stack.clock))).status_code == 200
+    stack.jwks.keys = []
+    stack.clock.now += 300
+    assert_refused(await call(stack, token_for(stack.clock)))

@@ -144,7 +144,7 @@ def load(env: dict[str, str] | None = None, dotenv: Path | None = None) -> Confi
 
     listen = get("LISTEN_ADDR", DEFAULT_LISTEN)
     host, sep, port = listen.rpartition(":")
-    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+    if not sep or not host or not (port.isascii() and port.isdecimal()) or not 0 < int(port) < 65536:
         raise ConfigError("LISTEN_ADDR must be host:port")
     host = host.strip("[]")
 

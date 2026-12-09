@@ -98,3 +98,35 @@ async def test_no_answer_same_on_every_transport():
     }
     assert answers["rest"] == answers["graphql"] == answers["grpc"]
     assert answers["rest"][0] == 503 and answers["rest"][1]["error"]["code"] == "chabi_unavailable"
+
+
+# Session endpoints: refusals on Refresh and on a user call, through /bff/me.
+SESSION_CASES = [
+    ("refresh", "invalid_refresh_token", 401),
+    ("refresh", "refresh_token_reused", 401),
+    ("refresh", "invalid_client", 401),
+    ("refresh", "account_disabled", 403),
+    ("me", "invalid_token", 401),
+    ("me", "unauthenticated", 401),
+]
+
+
+@pytest.mark.parametrize("path,code,status", SESSION_CASES, ids=[f"{p}-{c}" for p, c, _ in SESSION_CASES])
+async def test_session_refusals_same_on_every_transport(path, code, status):
+    answers = {}
+    for kind in ("rest", "graphql", "grpc"):
+        sc = Scenario(error=(code, "message from chabi", {}))
+        stack, client, server = await stack_for(kind, sc)
+        try:
+            cookie = stack.session_cookie(expires_in=10 if path == "refresh" else 900)
+            r = await stack.get("/bff/me", cookie)
+            answers[kind] = (r.status_code, r.json(), r.headers.get_list("set-cookie"))
+            assert [s.op for s in sc.seen] == [path]
+        finally:
+            await client.close()
+            if server is not None:
+                await server.stop(None)
+    assert answers["rest"] == answers["graphql"] == answers["grpc"], answers
+    got_status, body, cookies = answers["rest"]
+    assert (got_status, body["error"]["code"]) == (status, code)
+    assert cookies == ["chabi-nextjs-python=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"]

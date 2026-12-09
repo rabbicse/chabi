@@ -42,6 +42,7 @@ class Scenario:
     seen: list[Seen] = field(default_factory=list)
     error: tuple[str, str, dict[str, str]] | None = None  # Chabi's code, message, details
     raw: Any = None  # transport-specific raw failure, see each fake
+    responses: dict[str, Any] = field(default_factory=dict)  # gRPC: op -> response message to send instead
 
     def last(self) -> Seen:
         return self.seen[-1]
@@ -246,26 +247,38 @@ def _tokens() -> types_pb2.Tokens:
 class FakeAuth(_Base, auth_pb2_grpc.AuthServiceServicer):
     async def Register(self, request, context):
         await self._enter("register", request, context)
+        if "register" in self.sc.responses:
+            return self.sc.responses["register"]
         return auth_pb2.RegisterResponse(user=types_pb2.User(id="user-1"))
 
     async def Login(self, request, context):
         await self._enter("login", request, context)
+        if "login" in self.sc.responses:
+            return self.sc.responses["login"]
         return auth_pb2.LoginResponse(tokens=_tokens(), user=types_pb2.User(id="user-1"))
 
     async def LoginMFA(self, request, context):
         await self._enter("login_mfa", request, context)
+        if "login_mfa" in self.sc.responses:
+            return self.sc.responses["login_mfa"]
         return auth_pb2.LoginMFAResponse(tokens=_tokens())
 
     async def Refresh(self, request, context):
         await self._enter("refresh", request, context)
+        if "refresh" in self.sc.responses:
+            return self.sc.responses["refresh"]
         return auth_pb2.RefreshResponse(tokens=_tokens())
 
     async def Logout(self, request, context):
         await self._enter("logout", request, context)
+        if "logout" in self.sc.responses:
+            return self.sc.responses["logout"]
         return auth_pb2.LogoutResponse()
 
     async def Introspect(self, request, context):
         await self._enter("introspect", request, context)
+        if "introspect" in self.sc.responses:
+            return self.sc.responses["introspect"]
         return auth_pb2.IntrospectResponse(
             active=True, subject="user-1", email="ada@example.com", roles=["reader"], permissions=["notes:read"],
             session_id="sess-1",
@@ -275,6 +288,8 @@ class FakeAuth(_Base, auth_pb2_grpc.AuthServiceServicer):
 class FakeAccount(_Base, account_pb2_grpc.AccountServiceServicer):
     async def GetMe(self, request, context):
         await self._enter("me", request, context)
+        if "me" in self.sc.responses:
+            return self.sc.responses["me"]
         return account_pb2.GetMeResponse(
             user=types_pb2.User(id="user-1", email="ada@example.com", name="Ada"),
             roles=["reader"],
@@ -283,6 +298,8 @@ class FakeAccount(_Base, account_pb2_grpc.AccountServiceServicer):
 
     async def ListMySessions(self, request, context):
         await self._enter("sessions", request, context)
+        if "sessions" in self.sc.responses:
+            return self.sc.responses["sessions"]
         return account_pb2.ListMySessionsResponse(
             sessions=[
                 types_pb2.Session(
@@ -294,18 +311,26 @@ class FakeAccount(_Base, account_pb2_grpc.AccountServiceServicer):
 
     async def RevokeMySession(self, request, context):
         await self._enter("revoke_session", request, context)
+        if "revoke_session" in self.sc.responses:
+            return self.sc.responses["revoke_session"]
         return account_pb2.RevokeMySessionResponse()
 
     async def GetMyMFA(self, request, context):
         await self._enter("mfa", request, context)
+        if "mfa" in self.sc.responses:
+            return self.sc.responses["mfa"]
         return account_pb2.GetMyMFAResponse(enabled=True, recovery_codes_left=7)
 
     async def BeginTOTP(self, request, context):
         await self._enter("begin_totp", request, context)
+        if "begin_totp" in self.sc.responses:
+            return self.sc.responses["begin_totp"]
         return account_pb2.BeginTOTPResponse(secret="SECRET", otpauth_uri="otpauth://totp/x")
 
     async def ConfirmTOTP(self, request, context):
         await self._enter("confirm_totp", request, context)
+        if "confirm_totp" in self.sc.responses:
+            return self.sc.responses["confirm_totp"]
         return account_pb2.ConfirmTOTPResponse(recovery_codes=["A-B-C-D"])
 
 

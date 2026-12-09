@@ -43,14 +43,21 @@ class KeySet:
         self._lock = asyncio.Lock()
 
     async def _fetch(self) -> None:
+        """Replaces the keys only with a valid key set: a failed fetch, a non-200 answer or
+        anything that is not ``{"keys": [...]}`` keeps the keys already held (so one bad
+        answer cannot sign every user out). Either way the attempt counts for the limits."""
         self._fetched_at = self._clock()
         try:
             resp = await self._http.get(self._url, timeout=5.0, follow_redirects=False)
-            doc = resp.json() if resp.status_code == 200 else None
+            if resp.status_code != 200:
+                return
+            doc = resp.json()
         except (httpx.HTTPError, ValueError):
             return
+        if not isinstance(doc, dict) or not isinstance(doc.get("keys"), list):
+            return
         keys: dict[str, Any] = {}
-        for jwk in doc.get("keys", []) if isinstance(doc, dict) else []:
+        for jwk in doc["keys"]:
             if not isinstance(jwk, dict) or jwk.get("kty") != "RSA" or jwk.get("alg") != self._alg:
                 continue
             kid = jwk.get("kid")

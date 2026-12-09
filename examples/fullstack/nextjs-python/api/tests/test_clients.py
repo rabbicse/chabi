@@ -274,3 +274,96 @@ def test_graphql_documents_are_the_contracts():
     assert len(blocks) == 12
     want = {re.match(r"(?:query|mutation) (\w+)", b).group(1): b for b in blocks}
     assert load_documents() == want
+
+
+# Answers missing a required field are upstream_error on every transport. In proto3 a
+# missing field reads as its zero value, so gRPC treats "" / 0 / unset as missing.
+
+
+def _grpc_missing():
+    from google.protobuf.timestamp_pb2 import Timestamp
+
+    from chabi.v1 import account_pb2, auth_pb2, types_pb2
+
+    tok = dict(access_token="a", expires_in=900, refresh_token="r", refresh_expires_in=86400, session_id="s")
+    return {
+        "login expires_in 0": ("login", auth_pb2.LoginResponse(tokens=types_pb2.Tokens(**{**tok, "expires_in": 0}))),
+        "login no refresh_token": (
+            "login", auth_pb2.LoginResponse(tokens=types_pb2.Tokens(**{**tok, "refresh_token": ""}))),
+        "login no access_token": ("login", auth_pb2.LoginResponse(tokens=types_pb2.Tokens(**{**tok, "access_token": ""}))),
+        "login no tokens": ("login", auth_pb2.LoginResponse()),
+        "introspect no subject": ("introspect", auth_pb2.IntrospectResponse(active=True, email="e")),
+        "me no email": ("me", account_pb2.GetMeResponse(user=types_pb2.User(id="user-1"))),
+        "me no id": ("me", account_pb2.GetMeResponse(user=types_pb2.User(email="e"))),
+        "sessions created_at unset": ("sessions", account_pb2.ListMySessionsResponse(
+            sessions=[types_pb2.Session(id="s1")])),
+        "sessions created_at 0": ("sessions", account_pb2.ListMySessionsResponse(
+            sessions=[types_pb2.Session(id="s1", created_at=Timestamp(seconds=0))])),
+        "sessions no id": ("sessions", account_pb2.ListMySessionsResponse(
+            sessions=[types_pb2.Session(created_at=Timestamp(seconds=1796803872))])),
+        "begin_totp no secret": ("begin_totp", account_pb2.BeginTOTPResponse(otpauth_uri="otpauth://x")),
+    }
+
+
+GRPC_MISSING = list(_grpc_missing())
+
+CALLS = {
+    "login": lambda cl: cl.login("a", "b", META),
+    "introspect": lambda cl: cl.introspect("t", META),
+    "me": lambda cl: cl.me("t", META),
+    "sessions": lambda cl: cl.sessions("t", META),
+    "begin_totp": lambda cl: cl.begin_totp("t", "pw", META),
+}
+
+
+@pytest.mark.parametrize("case", GRPC_MISSING)
+async def test_grpc_missing_required_field_is_upstream_error(case):
+    op, response = _grpc_missing()[case]
+    sc = Scenario(responses={op: response})
+    server, target = await start_grpc(sc)
+    client = GrpcClient(target, CLIENT_ID, CLIENT_SECRET)
+    try:
+        with pytest.raises(ChabiError) as e:
+            await CALLS[op](client)
+        assert e.value.code == "upstream_error"
+    finally:
+        await client.close()
+        await server.stop(None)
+
+
+REST_MISSING = {
+    "login no expires_in": ("login", {"access_token": "a", "refresh_token": "r"}),
+    "introspect no sub": ("introspect", {"active": True, "email": "e"}),
+    "me no email": ("me", {"id": "user-1"}),
+    "sessions no created_at": ("sessions", [{"id": "s1"}]),
+    "begin_totp no secret": ("begin_totp", {"otpauth_uri": "otpauth://x"}),
+}
+GQL_MISSING = {
+    "login no expiresIn": ("login", {"login": {"tokens": {"accessToken": "a", "refreshToken": "r"}}}),
+    "introspect no subject": ("introspect", {"introspectToken": {"active": True, "email": "e"}}),
+    "me no email": ("me", {"me": {"user": {"id": "user-1"}, "roles": [], "permissions": []}}),
+    "sessions no createdAt": ("sessions", {"mySessions": {"items": [{"id": "s1"}]}}),
+    "begin_totp no secret": ("begin_totp", {"beginTotp": {"otpauthUri": "otpauth://x"}}),
+}
+
+
+@pytest.mark.parametrize("case", list(REST_MISSING))
+async def test_rest_missing_required_field_is_upstream_error(case):
+    op, data = REST_MISSING[case]
+    sc = Scenario(raw=httpx.Response(200, json={"data": data}))
+    client = RestClient("http://chabi.test", CLIENT_ID, CLIENT_SECRET,
+                        httpx.AsyncClient(transport=httpx.MockTransport(rest_handler(sc))))
+    with pytest.raises(ChabiError) as e:
+        await CALLS[op](client)
+    assert e.value.code == "upstream_error"
+
+
+@pytest.mark.parametrize("case", list(GQL_MISSING))
+async def test_graphql_missing_required_field_is_upstream_error(case):
+    op, data = GQL_MISSING[case]
+    sc = Scenario(raw=httpx.Response(200, json={"data": data}))
+    client = GraphQLClient("http://chabi.test", CLIENT_ID, CLIENT_SECRET,
+                           httpx.AsyncClient(transport=httpx.MockTransport(graphql_handler(sc))))
+    with pytest.raises(ChabiError) as e:
+        await CALLS[op](client)
+    assert e.value.code == "upstream_error"

@@ -43,6 +43,7 @@ class Refresher:
         self._entries: dict[str, _Entry] = {}
 
     def _prune(self) -> None:
+        """Sweeps every finished entry older than the memory window, whatever its key."""
         now = self._clock()
         for k in [k for k, e in self._entries.items() if e.done_at is not None and now - e.done_at >= MEMORY_SECONDS]:
             del self._entries[k]
@@ -52,33 +53,36 @@ class Refresher:
         key = _key(refresh_token)
         entry = self._entries.get(key)
         if entry is None:
-            entry = _Entry(task=asyncio.ensure_future(self._run(key, refresh_token, meta)), session_ids={session_id})
+            entry = _Entry(task=None, session_ids={session_id})  # type: ignore[arg-type]
+            entry.task = asyncio.ensure_future(self._run(key, entry, refresh_token, meta))
             self._entries[key] = entry
         return await asyncio.shield(entry.task)
 
-    async def _run(self, key: str, refresh_token: str, meta: ClientMeta) -> Tokens:
+    def _drop(self, key: str, entry: _Entry) -> None:
+        # Only this refresh's own entry: after forget() a newer request may own the key.
+        if self._entries.get(key) is entry:
+            del self._entries[key]
+
+    async def _run(self, key: str, entry: _Entry, refresh_token: str, meta: ClientMeta) -> Tokens:
         try:
             tokens = await self._client.refresh(refresh_token, meta)
         except ChabiError as err:
-            entry = self._entries.get(key)
             if refused(err):
-                if entry is not None:
-                    entry.done_at = self._clock()
+                entry.done_at = self._clock()
             else:
-                self._entries.pop(key, None)
+                self._drop(key, entry)
             raise
         except BaseException:
-            self._entries.pop(key, None)
+            self._drop(key, entry)
             raise
-        entry = self._entries.get(key)
-        if entry is not None:
-            entry.done_at = self._clock()
-            if tokens.session_id:
-                entry.session_ids.add(tokens.session_id)
+        entry.done_at = self._clock()
+        if tokens.session_id:
+            entry.session_ids.add(tokens.session_id)
         return tokens
 
     def newest(self, refresh_token: str) -> str:
         """The newest refresh token known for a cookie's token (for sign-out)."""
+        self._prune()
         seen: set[str] = set()
         current = refresh_token
         while True:
@@ -93,6 +97,7 @@ class Refresher:
 
     def forget(self, session_id: str) -> None:
         """Removes every entry of the session, so a copied cookie cannot collect rotated tokens."""
+        self._prune()
         if not session_id:
             return
         for k in [k for k, e in self._entries.items() if session_id in e.session_ids]:
