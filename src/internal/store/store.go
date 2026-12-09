@@ -327,8 +327,9 @@ type Store interface {
 	// that expires after at and returns it. Otherwise it returns
 	// domain.ErrNotFound.
 	ConsumeWebAuthnChallenge(ctx context.Context, id string, at time.Time) (*domain.WebAuthnChallenge, error)
-	// WebAuthnCredentialExists reports whether any tenant has a second-factor
-	// key with this RPID and CredentialID. It does not look at passkeys.
+	// WebAuthnCredentialExists reports whether any tenant has a live
+	// second-factor key with this RPID and CredentialID: a record whose owner
+	// is gone does not count. It does not look at passkeys.
 	WebAuthnCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error)
 
 	// CreatePasskey returns domain.ErrNotFound unless the user exists in
@@ -349,8 +350,9 @@ type Store interface {
 	// Otherwise it returns domain.ErrConflict, or domain.ErrNotFound if the
 	// passkey is gone.
 	UsePasskey(ctx context.Context, tenantID, userID, id string, oldCount, newCount uint32, backupState bool, at time.Time) error
-	// PasskeyCredentialExists reports whether any tenant has a passkey with
-	// this RPID and CredentialID. It does not look at second-factor keys.
+	// PasskeyCredentialExists reports whether any tenant has a live passkey
+	// with this RPID and CredentialID: a record whose owner is gone does not
+	// count. It does not look at second-factor keys.
 	PasskeyCredentialExists(ctx context.Context, rpID string, credentialID []byte) (bool, error)
 
 	// PutIdentityProvider inserts or replaces the provider of (TenantID,

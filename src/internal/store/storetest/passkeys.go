@@ -12,7 +12,17 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 )
+
+// Passkeys and PasskeyChallenges run one check of Run each on st, which must
+// be empty. Tests of a migration use them on the schema it leaves.
+func Passkeys(t *testing.T, st store.Store) { testPasskeys(t, fixture{t: t, st: st}) }
+
+// PasskeyChallenges is described with Passkeys.
+func PasskeyChallenges(t *testing.T, st store.Store) {
+	testPasskeyChallenges(t, fixture{t: t, st: st})
+}
 
 // passkey is a passkey of u, with a unique credential ID.
 func (f fixture) passkey(u *domain.User, rpID string, at time.Duration) *domain.Passkey {

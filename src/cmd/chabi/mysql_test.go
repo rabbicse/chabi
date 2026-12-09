@@ -123,27 +123,29 @@ func TestMySQLSchema(t *testing.T) {
 		FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()`).Scan(&fks, &cascades); err != nil {
 		t.Fatal(err)
 	}
-	if fks != 39 || cascades != fks {
-		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 39 of each", fks, cascades)
+	if fks != 41 || cascades != fks {
+		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 41 of each", fks, cascades)
 	}
+	// A few columns are ASCII by design: rp_id and credential_id so that their
+	// unique key fits.
+	const asciiColumns = `((TABLE_NAME IN ('webauthn_credentials', 'passkeys') AND COLUMN_NAME IN ('rp_id', 'credential_id'))
+		OR (TABLE_NAME = 'webauthn_challenges' AND COLUMN_NAME = 'user_handle'))`
 	var wrong int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = DATABASE() AND COLLATION_NAME IS NOT NULL AND COLLATION_NAME <> 'utf8mb4_0900_bin'
-		AND NOT (TABLE_NAME = 'webauthn_credentials' AND COLUMN_NAME IN ('rp_id', 'credential_id') AND COLLATION_NAME = 'ascii_bin')`).Scan(&wrong); err != nil {
+		AND NOT (` + asciiColumns + ` AND COLLATION_NAME = 'ascii_bin')`).Scan(&wrong); err != nil {
 		t.Fatal(err)
 	}
 	if wrong != 0 {
 		t.Errorf("%d text columns do not use utf8mb4_0900_bin", wrong)
 	}
-	// These two are ASCII by design, so that their unique key fits.
 	var ascii int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.COLUMNS
-		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'webauthn_credentials' AND COLUMN_NAME IN ('rp_id', 'credential_id')
-		AND COLLATION_NAME = 'ascii_bin'`).Scan(&ascii); err != nil {
+		WHERE TABLE_SCHEMA = DATABASE() AND ` + asciiColumns + ` AND COLLATION_NAME = 'ascii_bin'`).Scan(&ascii); err != nil {
 		t.Fatal(err)
 	}
-	if ascii != 2 {
-		t.Errorf("%d of rp_id and credential_id use ascii_bin; want 2", ascii)
+	if ascii != 5 {
+		t.Errorf("%d of the ASCII columns use ascii_bin; want 5", ascii)
 	}
 }
 

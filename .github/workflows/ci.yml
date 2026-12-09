@@ -200,6 +200,11 @@ jobs:
             TestMySQLIdempotencyMigrationResumes TestMySQLIdempotencyMigrationResumes/after_0_statements TestMySQLIdempotencyMigrationResumes/after_1_statements \
             TestMongoConformance/Passkeys TestMongoConformance/PasskeyCredentialIDsAreUnique TestMongoConformance/PasskeyUseRace TestMongoConformance/PasskeyChallenges TestMongoConformance/PasskeyDeletes TestMongoConformance/CredentialExistsAcrossTables \
             TestMongoPasskeyOnAUserBeingDeleted TestMongoDeadPasskeyDoesNotBlockReRegistration TestMongoNothingOutlivesItsParent/passkey_and_user \
+            TestMongoDeadPasskeyDoesNotBlockReRegistration/closed_user TestMongoDeadPasskeyDoesNotBlockReRegistration/missing_user \
+            TestPostgresConformance/Passkeys TestPostgresConformance/PasskeyCredentialIDsAreUnique TestPostgresConformance/PasskeyUseRace TestPostgresConformance/PasskeyChallenges TestPostgresConformance/PasskeyDeletes TestPostgresConformance/CredentialExistsAcrossTables \
+            TestPgBouncerConformance/Passkeys TestPgBouncerConformance/PasskeyCredentialIDsAreUnique TestPgBouncerConformance/PasskeyUseRace TestPgBouncerConformance/PasskeyChallenges TestPgBouncerConformance/PasskeyDeletes TestPgBouncerConformance/CredentialExistsAcrossTables \
+            TestMySQLConformance/Passkeys TestMySQLConformance/PasskeyCredentialIDsAreUnique TestMySQLConformance/PasskeyUseRace TestMySQLConformance/PasskeyChallenges TestMySQLConformance/PasskeyDeletes TestMySQLConformance/CredentialExistsAcrossTables \
+            TestMySQLPasskeyMigrationResumes TestMySQLPasskeyMigrationResumes/after_0_statements TestMySQLPasskeyMigrationResumes/after_1_statements TestMySQLPasskeyMigrationResumes/after_2_statements \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
