@@ -66,18 +66,19 @@ func (h *harness) invoke(ctx context.Context, m protoreflect.MethodDescriptor, t
 }
 
 func TestPrivilegeChecks(t *testing.T) {
-	// A verifier is wired, so the security key RPCs identify their caller
-	// (without one they answer not_found first; see TestWebAuthnErrors). The
-	// same holds for social sign-in, which needs a key (see TestSocialOffWithoutKey).
-	h := newHarness(t, withSocialKey(withWebAuthn(true)))
+	// A verifier is wired and passkeys are on, so the security key and passkey
+	// RPCs identify their caller (without them they answer not_found first; see
+	// TestWebAuthnErrors and TestPasskeyGRPCOff). The same holds for social
+	// sign-in, which needs a key (see TestSocialOffWithoutKey).
+	h := newHarness(t, withSocialKey(withPasskeys(true)))
 	tid, c := h.tenant("acme")
 	uid, tok := h.user(c, "mallory@example.com")
 	mallory := h.bearer(tok.GetAccessToken())
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 40 {
-		t.Fatalf("the management API has %d RPCs, want 40", len(management))
+	if len(management) != 42 {
+		t.Fatalf("the management API has %d RPCs, want 42", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -144,7 +145,8 @@ func TestRootAccessDisabledWithoutAdminKey(t *testing.T) {
 }
 
 func TestCrossTenantAccessIsDenied(t *testing.T) {
-	h := newHarness(t, nil)
+	// Passkeys are on, so the passkey administration RPCs reach their access check.
+	h := newHarness(t, withPasskeys(true))
 	tidA, clientA := h.tenant("acme")
 	tidB, clientB := h.tenant("beta")
 	adminID, adminTok := h.user(clientA, "admin@example.com")
@@ -183,6 +185,14 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		},
 		"CreateUser": func() error {
 			_, err := h.users.CreateUser(admin, &chabipb.CreateUserRequest{TenantId: tidB, Email: "plant@example.com", Password: password})
+			return err
+		},
+		"ListUserPasskeys": func() error {
+			_, err := h.users.ListUserPasskeys(admin, &chabipb.ListUserPasskeysRequest{TenantId: tidB, UserId: victim})
+			return err
+		},
+		"RemoveUserPasskey": func() error {
+			_, err := h.users.RemoveUserPasskey(admin, &chabipb.RemoveUserPasskeyRequest{TenantId: tidB, UserId: victim, PasskeyId: "x"})
 			return err
 		},
 		"RotateApplicationSecret": func() error {
@@ -225,6 +235,14 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		},
 		"ListUserRoles": func() error {
 			_, err := h.users.ListUserRoles(admin, &chabipb.ListUserRolesRequest{TenantId: tidA, UserId: victim})
+			return err
+		},
+		"ListUserPasskeys": func() error {
+			_, err := h.users.ListUserPasskeys(admin, &chabipb.ListUserPasskeysRequest{TenantId: tidA, UserId: victim})
+			return err
+		},
+		"RemoveUserPasskey": func() error {
+			_, err := h.users.RemoveUserPasskey(admin, &chabipb.RemoveUserPasskeyRequest{TenantId: tidA, UserId: victim, PasskeyId: "x"})
 			return err
 		},
 		// A's admin role cannot be granted to B's user.
@@ -321,7 +339,7 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	clock := testutil.NewClock() // stands still unless advanced
 	limiter := ratelimit.New(60, 5)
 	limiter.SetClock(clock.Now)
-	h := newHarness(t, withSocialKey(func(s *setup) { s.limiter = limiter }))
+	h := newHarness(t, withSocialKey(func(s *setup) { withPasskeys(true)(s); s.limiter = limiter }))
 	_, c := h.tenant("acme")
 
 	limited := 0
@@ -343,13 +361,15 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 18 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 18", len(credential))
+	if len(credential) != 20 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 20", len(credential))
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
 		"DisableMFA": true, "ChangePassword": true, "ListMyWebAuthnCredentials": true, "BeginWebAuthnRegistration": true,
 		"ConfirmWebAuthnRegistration": true, "RemoveWebAuthnCredential": true,
+		"ListMyPasskeys": true, "BeginPasskeyRegistration": true, "ConfirmPasskeyRegistration": true,
+		"RemovePasskey":     true,
 		"StartExternalLink": true, "FinishExternalLink": true, "UnlinkExternalIdentity": true}
 	var unlimited []protoreflect.MethodDescriptor
 	for _, m := range methodsOf(accountFiles) {
@@ -359,8 +379,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 18+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-18, len(account))
+	if len(credential) != 20+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-20, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

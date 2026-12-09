@@ -132,8 +132,11 @@ var credentialServices = []string{
 
 // credentialMethods are the RPCs of other services that take the current
 // password or an MFA code. They correspond to REST's
-// /api/v1/users/me/password, the routes below /api/v1/users/me/mfa/ (which include the security key routes)
-// and those below /api/v1/users/me/external-identities/.
+// /api/v1/users/me/password, the routes below /api/v1/users/me/mfa/ (which
+// include the security key routes), those below /api/v1/users/me/passkeys and
+// those below /api/v1/users/me/external-identities/. The passkey sign-in RPCs of
+// AuthService are covered by their service. The administrators' passkey RPCs
+// (UserService) take no credential and are not throttled, as in REST.
 var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ChangePassword":          true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
@@ -145,6 +148,13 @@ var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginWebAuthnRegistration":   true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmWebAuthnRegistration": true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RemoveWebAuthnCredential":    true,
+
+	// REST throttles everything below /api/v1/users/me/passkeys (new, not
+	// independently reviewed), the list included.
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ListMyPasskeys":             true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginPasskeyRegistration":   true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmPasskeyRegistration": true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RemovePasskey":              true,
 
 	// REST throttles everything below /api/v1/users/me/external-identities/
 	// (the list is the route without the slash and is not throttled).

@@ -55,6 +55,16 @@ type AuthServiceClient interface {
 	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
 	// the server has no WebAuthn support.
 	BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error)
+	// BeginPasskeyLogin starts a sign-in with a passkey, without email or
+	// password. Use the application's credentials as for Login. It returns a
+	// challenge and the options for navigator.credentials.get(); finish with
+	// FinishPasskeyLogin. New, not independently reviewed; NOT_FOUND unless
+	// CHABI_PASSKEYS is set.
+	BeginPasskeyLogin(ctx context.Context, in *BeginPasskeyLoginRequest, opts ...grpc.CallOption) (*BeginPasskeyLoginResponse, error)
+	// FinishPasskeyLogin signs in with the browser's answer to the options from
+	// BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
+	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	FinishPasskeyLogin(ctx context.Context, in *FinishPasskeyLoginRequest, opts ...grpc.CallOption) (*FinishPasskeyLoginResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -149,6 +159,24 @@ func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, o
 func (c *authServiceClient) BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error) {
 	out := new(BeginWebAuthnLoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginWebAuthnLogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) BeginPasskeyLogin(ctx context.Context, in *BeginPasskeyLoginRequest, opts ...grpc.CallOption) (*BeginPasskeyLoginResponse, error) {
+	out := new(BeginPasskeyLoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginPasskeyLogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishPasskeyLogin(ctx context.Context, in *FinishPasskeyLoginRequest, opts ...grpc.CallOption) (*FinishPasskeyLoginResponse, error) {
+	out := new(FinishPasskeyLoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishPasskeyLogin", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +305,16 @@ type AuthServiceServer interface {
 	// the challenge ID and the browser's answer. It fails with NOT_FOUND while
 	// the server has no WebAuthn support.
 	BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error)
+	// BeginPasskeyLogin starts a sign-in with a passkey, without email or
+	// password. Use the application's credentials as for Login. It returns a
+	// challenge and the options for navigator.credentials.get(); finish with
+	// FinishPasskeyLogin. New, not independently reviewed; NOT_FOUND unless
+	// CHABI_PASSKEYS is set.
+	BeginPasskeyLogin(context.Context, *BeginPasskeyLoginRequest) (*BeginPasskeyLoginResponse, error)
+	// FinishPasskeyLogin signs in with the browser's answer to the options from
+	// BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
+	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	FinishPasskeyLogin(context.Context, *FinishPasskeyLoginRequest) (*FinishPasskeyLoginResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -348,6 +386,12 @@ func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest
 }
 func (UnimplementedAuthServiceServer) BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) BeginPasskeyLogin(context.Context, *BeginPasskeyLoginRequest) (*BeginPasskeyLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginPasskeyLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishPasskeyLogin(context.Context, *FinishPasskeyLoginRequest) (*FinishPasskeyLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishPasskeyLogin not implemented")
 }
 func (UnimplementedAuthServiceServer) StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartExternalLogin not implemented")
@@ -456,6 +500,42 @@ func _AuthService_BeginWebAuthnLogin_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).BeginWebAuthnLogin(ctx, req.(*BeginWebAuthnLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_BeginPasskeyLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginPasskeyLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).BeginPasskeyLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/BeginPasskeyLogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).BeginPasskeyLogin(ctx, req.(*BeginPasskeyLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishPasskeyLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishPasskeyLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishPasskeyLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishPasskeyLogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishPasskeyLogin(ctx, req.(*FinishPasskeyLoginRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -644,6 +724,14 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BeginWebAuthnLogin",
 			Handler:    _AuthService_BeginWebAuthnLogin_Handler,
+		},
+		{
+			MethodName: "BeginPasskeyLogin",
+			Handler:    _AuthService_BeginPasskeyLogin_Handler,
+		},
+		{
+			MethodName: "FinishPasskeyLogin",
+			Handler:    _AuthService_FinishPasskeyLogin_Handler,
 		},
 		{
 			MethodName: "StartExternalLogin",

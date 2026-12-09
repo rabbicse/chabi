@@ -66,6 +66,18 @@ service AuthService {
   // the server has no WebAuthn support.
   rpc BeginWebAuthnLogin(BeginWebAuthnLoginRequest) returns (BeginWebAuthnLoginResponse);
 
+  // BeginPasskeyLogin starts a sign-in with a passkey, without email or
+  // password. Use the application's credentials as for Login. It returns a
+  // challenge and the options for navigator.credentials.get(); finish with
+  // FinishPasskeyLogin. New, not independently reviewed; NOT_FOUND unless
+  // CHABI_PASSKEYS is set.
+  rpc BeginPasskeyLogin(BeginPasskeyLoginRequest) returns (BeginPasskeyLoginResponse);
+
+  // FinishPasskeyLogin signs in with the browser's answer to the options from
+  // BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
+  // independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+  rpc FinishPasskeyLogin(FinishPasskeyLoginRequest) returns (FinishPasskeyLoginResponse);
+
   // StartExternalLogin starts a sign-in with Google or GitHub (new, not
   // independently reviewed). provider is "google" or "github"; the provider
   // sends the browser back to redirect_uri, which must be one of the
@@ -199,6 +211,44 @@ message BeginWebAuthnLoginResponse {
   string public_key_json = 2;
   // Seconds left to answer.
   int64 expires_in = 3;
+}
+
+// New, not independently reviewed.
+message BeginPasskeyLoginRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+}
+
+// New, not independently reviewed.
+message BeginPasskeyLoginResponse {
+  string challenge_id = 1;
+  // The PublicKeyCredentialRequestOptions as JSON, for
+  // navigator.credentials.get().
+  string public_key_json = 2;
+  // Seconds left to answer.
+  int64 expires_in = 3;
+}
+
+// New, not independently reviewed.
+message FinishPasskeyLoginRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // From BeginPasskeyLogin.
+  string challenge_id = 3;
+  // The browser's PublicKeyCredential as JSON (its toJSON() form).
+  string credential_json = 4;
+  // As in LoginRequest.
+  string device_token = 5;
+}
+
+// New, not independently reviewed.
+message FinishPasskeyLoginResponse {
+  Tokens tokens = 1;
+  User user = 2;
+  // The device the session is on.
+  DeviceGrant device = 3;
 }
 
 message LoginMFAResponse {

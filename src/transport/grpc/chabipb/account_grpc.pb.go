@@ -56,6 +56,22 @@ type AccountServiceClient interface {
 	// RemoveWebAuthnCredential removes one of the caller's security keys. It
 	// needs the password.
 	RemoveWebAuthnCredential(ctx context.Context, in *RemoveWebAuthnCredentialRequest, opts ...grpc.CallOption) (*RemoveWebAuthnCredentialResponse, error)
+	// ListMyPasskeys lists the caller's passkeys. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ListMyPasskeys(ctx context.Context, in *ListMyPasskeysRequest, opts ...grpc.CallOption) (*ListMyPasskeysResponse, error)
+	// BeginPasskeyRegistration starts adding a passkey. It needs the password,
+	// and one MFA code if the caller has MFA, which is used up. Finish with
+	// ConfirmPasskeyRegistration within 5 minutes. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	BeginPasskeyRegistration(ctx context.Context, in *BeginPasskeyRegistrationRequest, opts ...grpc.CallOption) (*BeginPasskeyRegistrationResponse, error)
+	// ConfirmPasskeyRegistration finishes adding a passkey with the browser's
+	// answer to the options from BeginPasskeyRegistration. New, not
+	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ConfirmPasskeyRegistration(ctx context.Context, in *ConfirmPasskeyRegistrationRequest, opts ...grpc.CallOption) (*ConfirmPasskeyRegistrationResponse, error)
+	// RemovePasskey removes one of the caller's passkeys. It needs the
+	// password. New, not independently reviewed; NOT_FOUND unless
+	// CHABI_PASSKEYS is set.
+	RemovePasskey(ctx context.Context, in *RemovePasskeyRequest, opts ...grpc.CallOption) (*RemovePasskeyResponse, error)
 	// ListMyExternalIdentities lists the provider accounts the caller has linked.
 	ListMyExternalIdentities(ctx context.Context, in *ListMyExternalIdentitiesRequest, opts ...grpc.CallOption) (*ListMyExternalIdentitiesResponse, error)
 	// StartExternalLink starts linking the caller's account to one at a
@@ -207,6 +223,42 @@ func (c *accountServiceClient) RemoveWebAuthnCredential(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *accountServiceClient) ListMyPasskeys(ctx context.Context, in *ListMyPasskeysRequest, opts ...grpc.CallOption) (*ListMyPasskeysResponse, error) {
+	out := new(ListMyPasskeysResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyPasskeys", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) BeginPasskeyRegistration(ctx context.Context, in *BeginPasskeyRegistrationRequest, opts ...grpc.CallOption) (*BeginPasskeyRegistrationResponse, error) {
+	out := new(BeginPasskeyRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/BeginPasskeyRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ConfirmPasskeyRegistration(ctx context.Context, in *ConfirmPasskeyRegistrationRequest, opts ...grpc.CallOption) (*ConfirmPasskeyRegistrationResponse, error) {
+	out := new(ConfirmPasskeyRegistrationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ConfirmPasskeyRegistration", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RemovePasskey(ctx context.Context, in *RemovePasskeyRequest, opts ...grpc.CallOption) (*RemovePasskeyResponse, error) {
+	out := new(RemovePasskeyResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/RemovePasskey", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListMyExternalIdentities(ctx context.Context, in *ListMyExternalIdentitiesRequest, opts ...grpc.CallOption) (*ListMyExternalIdentitiesResponse, error) {
 	out := new(ListMyExternalIdentitiesResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ListMyExternalIdentities", in, out, opts...)
@@ -339,6 +391,22 @@ type AccountServiceServer interface {
 	// RemoveWebAuthnCredential removes one of the caller's security keys. It
 	// needs the password.
 	RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error)
+	// ListMyPasskeys lists the caller's passkeys. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ListMyPasskeys(context.Context, *ListMyPasskeysRequest) (*ListMyPasskeysResponse, error)
+	// BeginPasskeyRegistration starts adding a passkey. It needs the password,
+	// and one MFA code if the caller has MFA, which is used up. Finish with
+	// ConfirmPasskeyRegistration within 5 minutes. New, not independently
+	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	BeginPasskeyRegistration(context.Context, *BeginPasskeyRegistrationRequest) (*BeginPasskeyRegistrationResponse, error)
+	// ConfirmPasskeyRegistration finishes adding a passkey with the browser's
+	// answer to the options from BeginPasskeyRegistration. New, not
+	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+	ConfirmPasskeyRegistration(context.Context, *ConfirmPasskeyRegistrationRequest) (*ConfirmPasskeyRegistrationResponse, error)
+	// RemovePasskey removes one of the caller's passkeys. It needs the
+	// password. New, not independently reviewed; NOT_FOUND unless
+	// CHABI_PASSKEYS is set.
+	RemovePasskey(context.Context, *RemovePasskeyRequest) (*RemovePasskeyResponse, error)
 	// ListMyExternalIdentities lists the provider accounts the caller has linked.
 	ListMyExternalIdentities(context.Context, *ListMyExternalIdentitiesRequest) (*ListMyExternalIdentitiesResponse, error)
 	// StartExternalLink starts linking the caller's account to one at a
@@ -413,6 +481,18 @@ func (UnimplementedAccountServiceServer) ConfirmWebAuthnRegistration(context.Con
 }
 func (UnimplementedAccountServiceServer) RemoveWebAuthnCredential(context.Context, *RemoveWebAuthnCredentialRequest) (*RemoveWebAuthnCredentialResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RemoveWebAuthnCredential not implemented")
+}
+func (UnimplementedAccountServiceServer) ListMyPasskeys(context.Context, *ListMyPasskeysRequest) (*ListMyPasskeysResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListMyPasskeys not implemented")
+}
+func (UnimplementedAccountServiceServer) BeginPasskeyRegistration(context.Context, *BeginPasskeyRegistrationRequest) (*BeginPasskeyRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginPasskeyRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) ConfirmPasskeyRegistration(context.Context, *ConfirmPasskeyRegistrationRequest) (*ConfirmPasskeyRegistrationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ConfirmPasskeyRegistration not implemented")
+}
+func (UnimplementedAccountServiceServer) RemovePasskey(context.Context, *RemovePasskeyRequest) (*RemovePasskeyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemovePasskey not implemented")
 }
 func (UnimplementedAccountServiceServer) ListMyExternalIdentities(context.Context, *ListMyExternalIdentitiesRequest) (*ListMyExternalIdentitiesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListMyExternalIdentities not implemented")
@@ -672,6 +752,78 @@ func _AccountService_RemoveWebAuthnCredential_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_ListMyPasskeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMyPasskeysRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListMyPasskeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ListMyPasskeys",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListMyPasskeys(ctx, req.(*ListMyPasskeysRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_BeginPasskeyRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginPasskeyRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).BeginPasskeyRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/BeginPasskeyRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).BeginPasskeyRegistration(ctx, req.(*BeginPasskeyRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ConfirmPasskeyRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmPasskeyRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ConfirmPasskeyRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/ConfirmPasskeyRegistration",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ConfirmPasskeyRegistration(ctx, req.(*ConfirmPasskeyRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RemovePasskey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemovePasskeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RemovePasskey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/RemovePasskey",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RemovePasskey(ctx, req.(*RemovePasskeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListMyExternalIdentities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMyExternalIdentitiesRequest)
 	if err := dec(in); err != nil {
@@ -906,6 +1058,22 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveWebAuthnCredential",
 			Handler:    _AccountService_RemoveWebAuthnCredential_Handler,
+		},
+		{
+			MethodName: "ListMyPasskeys",
+			Handler:    _AccountService_ListMyPasskeys_Handler,
+		},
+		{
+			MethodName: "BeginPasskeyRegistration",
+			Handler:    _AccountService_BeginPasskeyRegistration_Handler,
+		},
+		{
+			MethodName: "ConfirmPasskeyRegistration",
+			Handler:    _AccountService_ConfirmPasskeyRegistration_Handler,
+		},
+		{
+			MethodName: "RemovePasskey",
+			Handler:    _AccountService_RemovePasskey_Handler,
 		},
 		{
 			MethodName: "ListMyExternalIdentities",
