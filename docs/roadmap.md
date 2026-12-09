@@ -29,10 +29,13 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   new-device email are in place. Still missing: binding a device token to the device's
   hardware (for example with a key the device holds), so a copied token stops working,
   and expiring devices that have not been seen for a long time.
-- **Passwordless passkeys** (signing in with a passkey alone, no password). Security keys
-  as a second factor are [in place](authentication.md#security-keys-webauthn) (new, not
-  independently reviewed). Still missing: signing in with no password, tenants that require
-  keys, an `amr` claim, a minimum RSA key size and a way to ask for or check attestation.
+- **More for passkeys.** Security keys as a second factor are
+  [in place](authentication.md#security-keys-webauthn), and so is
+  [passkey sign-in](authentication.md#passkey-sign-in) (both new, not independently
+  reviewed). Still missing: passkeys in Android, iOS and Flutter apps (a later stage),
+  passkey sign-up and accounts with no password, passkeys at single sign-on, tenants that
+  require keys, an `amr` claim, a minimum RSA key size and a way to ask for or check
+  attestation.
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
   without the client's key.
 

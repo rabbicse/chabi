@@ -10,6 +10,43 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
+  a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
+  over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
+  `webauthn_rp_id` and `webauthn_origins`; while it is unset, every passkey route and field
+  answers `404 not_found`. It is for browser apps: Android, iOS and Flutter are a later stage.
+  Chabi makes no claim of FIDO certification or WebAuthn conformance.
+  - **A passkey sign-in with user verification skips the MFA code.** Chabi does not check
+    attestation, so it trusts the authenticator's own user verification flag. The response
+    is bound to the origin and the relying party ID; a changed page served from your real
+    origin is not stopped.
+  - **A passkey is never the only way in.** There is no passkey sign-up, and a passkey does
+    not count as a sign-in method for `last_sign_in_method`. Security keys (second factor) and
+    passkeys are separate lists, and security keys are not converted. A user has up to 10
+    passkeys.
+  - **A password change keeps passkeys. A password reset removes every one,** and the reset
+    email says so for a user who has any. An administrator's MFA reset does not touch them.
+  - **For apps:** new REST routes `POST /api/v1/auth/passkey/start` and `/finish`,
+    `GET` and `POST /api/v1/users/me/passkeys`, `POST /api/v1/users/me/passkeys/confirm`,
+    `POST /api/v1/users/me/passkeys/{id}/remove`, and for tenant administrators
+    `GET /api/v1/tenants/{tenant_id}/users/{id}/passkeys` and
+    `DELETE /api/v1/tenants/{tenant_id}/users/{id}/passkeys/{passkey_id}`;
+    `passkey_challenge_id` and `passkey_credential` on `POST /api/v1/oauth/authorize`. GraphQL
+    has `beginPasskeyLogin`, `finishPasskeyLogin`, `myPasskeys`, `beginPasskeyRegistration`,
+    `confirmPasskeyRegistration`, `removePasskey`, `userPasskeys` and `removeUserPasskey`,
+    and the passkey arguments of `authorize`. gRPC has `AuthService.BeginPasskeyLogin` and
+    `FinishPasskeyLogin`, the `AccountService` and `UserService` RPCs, and fields 21 and 22 of
+    `AuthorizeRequest`. New error codes: `invalid_passkey`, `invalid_passkey_registration`,
+    `passkey_not_discoverable`, `too_many_passkeys` and `passkey_exists`. Single sign-on
+    refuses the passkey fields.
+  - **Upgrading:** a new migration adds a `passkeys` table and a `user_handle` column on
+    `webauthn_challenges` (PostgreSQL and SQLite `0012_passkeys`, MySQL `0009_passkeys`). On
+    MongoDB, run `chabi migrate` after upgrading (or leave `CHABI_AUTO_MIGRATE` on): the
+    indexes of the new `passkeys` collection are part of the schema, and Chabi does not
+    start without them when `CHABI_AUTO_MIGRATE=false`.
+  - **Known trade-off:** a passkey registration that is confirmed at the same moment as the
+    end of a password reset can leave one passkey behind.
+
 - **An experimental TypeScript OPAQUE client** ([`sdk/typescript/opaque`](sdk/typescript/opaque),
   `@chabi/opaque`, not published), interop tests that run it against the Go server, and optional
   OPAQUE sign-up and sign-in in the full-stack example (`OPAQUE_SIGN_IN`, set by `configure.sh`

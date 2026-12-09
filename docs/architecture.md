@@ -62,7 +62,7 @@ chabi/
 │   ├── cache/redis/              Redis cache and shared rate limits — own module
 │   ├── store/mongodb/            MongoDB adapter — own module
 │   ├── opaque/                   OPAQUE sign-in server (experimental) — own module, behind internal/pake
-│   ├── webauthn/                 WebAuthn verifier for security keys (new, not independently reviewed) — own module, behind internal/fido; softkey/ is a test authenticator, not for production
+│   ├── webauthn/                 WebAuthn verifier for security keys and passkeys (new, not independently reviewed) — own module, behind internal/fido; softkey/ is a test authenticator, not for production
 │   ├── cmd/chabi/                server binary — own module, links the SQL drivers, MongoDB, Redis, OPAQUE, WebAuthn and both transports
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
@@ -87,7 +87,7 @@ needs third-party code lives in a module of its own:
 | `…/chabi/src/cache/redis` | `go-redis` | Cached lookups and shared rate limits. A binary that does not want them does not link it. |
 | `…/chabi/src/store/mongodb` | the official MongoDB driver | The MongoDB store. MongoDB does not work through `database/sql`, so it has a store of its own. A binary that does not want it does not link it. |
 | `…/chabi/src/opaque` | `github.com/bytemare/opaque` and its `ecc` and `ksf` packages | The server side of OPAQUE sign-in (experimental, off unless `CHABI_OPAQUE_KEY` is set). The core reaches it only through the `internal/pake` interface. |
-| `…/chabi/src/webauthn` | `github.com/go-webauthn/webauthn` (pinned at v0.18.2) | Checks the responses of security keys (new, not independently reviewed; always wired by the `chabi` command). The core reaches it only through the `internal/fido` interface. |
+| `…/chabi/src/webauthn` | `github.com/go-webauthn/webauthn` (pinned at v0.18.2) | Checks the responses of security keys and passkeys (new, not independently reviewed; always wired by the `chabi` command). The core reaches it only through the `internal/fido` interface. |
 | `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis, OPAQUE, WebAuthn | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB, Redis, OPAQUE and WebAuthn to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
 
@@ -256,5 +256,5 @@ The pieces that planned features plug into already exist:
 |---|---|
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
 | More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
-| Passwordless passkeys (security keys as a second factor are built) | The stored keys and the `internal/fido` verifier. Signing in with no password would need its own start and finish steps; the second-step code (`service/webauthn.go`) does not do that |
+| Passkeys in Android, iOS and Flutter apps, and passkey-only accounts (passkey sign-in for browsers and security keys as a second factor are built) | The `passkeys` table, `service/passkey.go` and `fido.Verifier.VerifyPasskey`. Native apps need their own origins and are untested; an account with no password would need a rule for what a passkey replaces, which the code does not have (a passkey never counts as a sign-in method) |
 | Webhooks, SIEM export | `service.audit`, the single place every security event passes through |

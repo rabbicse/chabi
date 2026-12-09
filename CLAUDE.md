@@ -105,8 +105,9 @@ server settings, so never point them at a server that anything else uses.
   reviewed) and REST only; the protocol lives in `src/opaque`, which the core reaches only
   through `internal/pake`. WebAuthn security keys (a second factor only; new, not
   independently reviewed) are in all three transports; the protocol lives in
-  `src/webauthn`, which the core reaches only through `internal/fido`. Passwordless passkeys
-  are not built.
+  `src/webauthn`, which the core reaches only through `internal/fido`. Passkey sign-in
+  (new, not independently reviewed) is in all three transports, off unless `CHABI_PASSKEYS` is
+  set, and always alongside a password or another sign-in method: there is no passkey sign-up.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
 - **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
   `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be

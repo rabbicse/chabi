@@ -39,9 +39,10 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 
 What Chabi does **not** give you yet, so you can plan around it:
 
-- **No passwordless passkeys, and MFA is each user's choice.** Users can add
-  [security keys](#security-keys-webauthn) as a second factor (new, not independently
-  reviewed), but cannot sign in with a passkey alone. Tenants cannot require MFA yet
+- **MFA is each user's choice, and a passkey sign-in skips the code.** Users can add
+  [security keys](#security-keys-webauthn) as a second factor, and, when `CHABI_PASSKEYS` is
+  on, [sign in with a passkey](#passkey-sign-in) (both new, not independently reviewed),
+  which counts as MFA. A passkey is never the only way in. Tenants cannot require MFA yet
   ([roadmap](roadmap.md)). Authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
@@ -280,8 +281,8 @@ Limits:
 [Security keys and passkeys](authentication.md#security-keys-webauthn) can replace the code
 at the second step of sign-in. They are **new and not independently reviewed**, and Chabi
 makes no claim of FIDO certification or full WebAuthn conformance. They are a second factor
-only: the password still comes first, and signing in with a passkey alone is
-[not built](roadmap.md). The protocol is checked by the `src/webauthn` module, which uses
+only: the password still comes first. Signing in with a passkey alone is a separate feature,
+described in [Passkey sign-in](#passkey-sign-in). The protocol is checked by the `src/webauthn` module, which uses
 the go-webauthn library; the core reaches it only through an interface.
 
 What they protect against, and how:
@@ -336,6 +337,79 @@ Limits:
   fails. It never counts, and is removed when the same authenticator is added again.
 - **Phone and browser support, and how an Android app or iOS app is tied to your domain, are
   not tested** with real devices.
+
+## Passkey sign-in
+
+[Passkey sign-in](authentication.md#passkey-sign-in) lets a user sign in with a discoverable
+WebAuthn credential and no password. It is **new and not independently reviewed**, off unless
+`CHABI_PASSKEYS=true`, and Chabi makes no claim of FIDO certification or full WebAuthn
+conformance. It is for browser apps; Android, iOS and Flutter are a later stage. It uses the
+same `src/webauthn` module and relying party settings as the security keys above, and keeps
+its own list of passkeys apart from the user's MFA keys.
+
+What it protects against, and how:
+
+- **The response is bound to the origin and the relying party ID.** Chabi checks the origin
+  against the application's `webauthn_origins`, the relying party ID hash against its
+  `webauthn_rp_id`, the challenge, the signature, that the user was present and that the user
+  was verified. A look-alike site gets an answer that Chabi refuses. This is what these checks
+  do. They do not stop a user from approving a passkey on a page that really is served from
+  your origin but was changed by an attacker, for example after a script was injected.
+- **A passkey signs in only its own user, in its own tenant.** It is looked up by tenant,
+  relying party ID and credential ID, and the user handle in the answer, when there is one,
+  must be the one stored with the passkey.
+- **User verification is required** at registration and at sign-in. An answer without it is
+  refused, and not turned into a password or MFA step.
+- **A challenge works once,** is random, lasts 5 minutes and is bound to the application. A
+  replayed answer fails.
+- **Using a passkey is saved atomically** on the sign count. If two answers use the same count
+  at the same moment, one fails. A count that goes back is refused and recorded as
+  `user.passkey.clone_suspected`. A change of the backup-eligible flag is refused.
+- **Every failure is one error,** `401 invalid_passkey`. Start takes no email and reads no
+  user, so it tells no one whether an address has an account. The audit trail has a fixed
+  `reason` for each failure, and never a challenge, response, credential ID or key.
+- **Failed answers lock no one.** Nothing counts against a per-user lock, so no one can lock
+  out a user by sending bad answers. A user who is locked by wrong passwords is still refused
+  (`423 account_locked`), and a passkey sign-in does not clear the count of wrong passwords.
+- **Adding a passkey needs the password and, with MFA on, a code,** and removing one needs
+  the password, so a stolen access token alone cannot add a passkey of an attacker's. Users
+  get an email for both. A user with no password needs a sign-in in the last 5 minutes.
+- **A password reset removes every passkey,** before the new password is set and again after
+  the sessions end, and the reset email says so. A reset is how a user takes an account back,
+  so it leaves no passkey someone else registered. A password change keeps them.
+- **A passkey is never the only way in.** There is no passkey sign-up, and a passkey never
+  counts as a sign-in method for `last_sign_in_method`.
+- **Both routes are rate limited** per IP before anything is checked.
+- **Off means unreachable:** every passkey route and field answers `404`, before the request
+  is read.
+
+Limits:
+
+- **A UV passkey sign-in skips the MFA code.** Chabi does not check attestation, so it trusts
+  the user verification flag that the authenticator reports. A passkey that reports user
+  verification without checking it, or an authenticator that is not what the user thinks, is
+  taken at its word. Chabi cannot restrict makes or models.
+- **The switch is server-wide.** If you need a code after every sign-in, leave
+  `CHABI_PASSKEYS` off: there is no per-tenant or per-application setting.
+- **A changed page on your real origin is not stopped,** as for security keys.
+- **A registration in progress can survive a password reset.** If the user's confirmation
+  arrives at the same moment as the second removal, one new passkey can remain. The user can
+  remove it from their list after signing in again.
+- **Limit and uniqueness checks are not atomic.** Up to 10 passkeys is checked when adding
+  starts and when it is confirmed, and requests sent at once can slightly exceed it. A
+  credential ID used as a passkey and as a security key at once is refused by a check, not by
+  one index across both tables, and an authenticator makes a new credential ID for each
+  registration.
+- **A passkey the authenticator did not keep as discoverable** can be stored when the browser
+  does not report `credProps`. It never appears in the sign-in picker, and the user can
+  remove it.
+- **Clone detection is partial,** as for security keys: zero after zero is accepted.
+- **Passkeys can sit on a synced passkey provider.** A passkey reports whether it is backed up
+  (`backed_up`), and Chabi does not act on it.
+- **A password sign-in that locks the account also stops a passkey sign-in.** Anyone who
+  knows the email can still lock the owner out of every sign-in for the length of the lock,
+  as today.
+- **Phone and browser support are not tested with real devices.**
 
 ## Sign in with Google or GitHub
 
