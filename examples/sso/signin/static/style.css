@@ -1,0 +1,19 @@
+:root { color-scheme: light dark; --fg: #1d232a; --bg: #f6f7f9; --card: #fff; --muted: #5b6573; --accent: #1f5fbf; --warn: #9a3412; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e9ee; --bg: #14171b; --card: #1d2228; --muted: #9aa4b2; --accent: #7aa7ff; --warn: #fdba74; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); display: flex; flex-direction: column; min-height: 100vh; }
+header { padding: 0.75rem 1.5rem; border-bottom: 1px solid color-mix(in srgb, var(--muted) 30%, transparent); }
+.brand { font-weight: 600; }
+.tag { color: var(--muted); font-size: 0.875rem; margin-left: 0.5rem; }
+main { flex: 1; width: 100%; max-width: 26rem; margin: 2.5rem auto; padding: 1.5rem; background: var(--card); border-radius: 8px; }
+h1 { font-size: 1.375rem; margin: 0 0 1rem; }
+.message { color: var(--warn); font-weight: 500; }
+.who { font-weight: 500; }
+.note { color: var(--muted); font-size: 0.9375rem; }
+form { display: grid; gap: 0.5rem; margin-top: 1rem; }
+label { font-weight: 500; margin-top: 0.5rem; }
+input { font: inherit; padding: 0.5rem 0.625rem; border: 1px solid var(--muted); border-radius: 6px; background: transparent; color: inherit; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; font-weight: 600; margin-top: 1rem; padding: 0.625rem; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
+code { font-family: ui-monospace, monospace; }
+footer { padding: 1rem 1.5rem; font-size: 0.875rem; color: var(--muted); text-align: center; }
