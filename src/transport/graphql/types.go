@@ -228,6 +228,38 @@ func newWebauthnCredential(k service.WebAuthnKey) *webauthnCredential {
 		LastUsedAt: optionalTime(k.LastUsedAt), BackedUp: k.BackedUp}
 }
 
+// passkeyRegistration, passkeyLoginChallenge: PublicKey is the options as JSON.
+type passkeyRegistration struct {
+	RegistrationID, PublicKey string
+	ExpiresIn                 int32
+}
+
+type passkeyLoginChallenge struct {
+	ChallengeID, PublicKey string
+	ExpiresIn              int32
+}
+
+type passkey struct {
+	ID         graphql.ID
+	Name       string
+	CreatedAt  graphql.Time
+	LastUsedAt *graphql.Time
+	BackedUp   bool
+}
+
+func newPasskey(k service.PasskeyView) *passkey {
+	return &passkey{ID: graphql.ID(k.ID), Name: k.Name, CreatedAt: ts(k.CreatedAt),
+		LastUsedAt: optionalTime(k.LastUsedAt), BackedUp: k.BackedUp}
+}
+
+func newPasskeys(keys []service.PasskeyView) *[]*passkey {
+	out := make([]*passkey, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, newPasskey(k))
+	}
+	return &out
+}
+
 type totpSetup struct {
 	Secret, OtpauthURI string
 	ExpiresIn          int32

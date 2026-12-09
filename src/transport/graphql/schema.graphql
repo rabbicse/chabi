@@ -58,6 +58,12 @@ type Query {
   myWebauthnCredentials: [WebauthnCredential!]
 
   """
+  The signed-in user's passkeys. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  Rate limited.
+  """
+  myPasskeys: [Passkey!]
+
+  """
   The provider accounts (Google, GitHub) the signed-in user has linked. New,
   not independently reviewed. Fails with not_found while the server has no
   CHABI_SOCIAL_KEY.
@@ -110,6 +116,11 @@ type Query {
   "Known devices of one user, newest first."
   userDevices(tenantId: ID!, userId: ID!, limit: Int, offset: Int, cursor: String): DeviceConnection
 
+  """
+  A user's passkeys, for a tenant administrator. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  """
+  userPasskeys(tenantId: ID!, userId: ID!): [Passkey!]
+
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int, cursor: String): AuditEventConnection
 }
@@ -156,6 +167,22 @@ type Mutation {
   authorize. New, not independently reviewed. Rate limited.
   """
   beginWebauthnLogin(mfaToken: String!, clientId: String, clientSecret: String): WebauthnLoginChallenge
+
+  """
+  Starts a sign-in with a passkey alone. Authenticates the application as
+  login does: a public application sends only clientId, from an allowed
+  origin. Returns a challenge and the options for navigator.credentials.get();
+  finish with finishPasskeyLogin or authorize. A passkey satisfies MFA: no
+  mfa_required and no MFA code. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  """
+  beginPasskeyLogin(clientId: String, clientSecret: String): PasskeyLoginChallenge
+
+  """
+  Finishes a sign-in with a passkey and answers as login does. credential is
+  the browser's PublicKeyCredential as JSON (its toJSON() form). A challenge
+  works once. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  """
+  finishPasskeyLogin(challengeId: String!, credential: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -287,6 +314,25 @@ type Mutation {
 
   "Removes one of the signed-in user's security keys. Returns true. Rate limited."
   removeWebauthnCredential(id: ID!, password: String!): Boolean
+
+  """
+  Starts adding a passkey. Needs the password, and one MFA code (which is
+  used up) if the user has MFA. Finish with confirmPasskeyRegistration within
+  5 minutes. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  """
+  beginPasskeyRegistration(password: String!, mfaCode: String): PasskeyRegistration
+
+  """
+  Finishes adding a passkey. credential is the browser's PublicKeyCredential
+  as JSON (its toJSON() form). New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  """
+  confirmPasskeyRegistration(registrationId: String!, name: String!, credential: String!): Passkey
+
+  """
+  Removes one of the signed-in user's passkeys. Returns true. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  Rate limited.
+  """
+  removePasskey(id: ID!, password: String!): Boolean
 
   """
   Single sign-on. Not ready to use. Like authorize, for an application that
@@ -429,6 +475,12 @@ type Mutation {
 
   "Removes a user's device and revokes every session on it. Returns true."
   removeUserDevice(tenantId: ID!, userId: ID!, deviceId: ID!): Boolean
+
+  """
+  Removes one of a user's passkeys, for a tenant administrator. Returns true.
+  New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  """
+  removeUserPasskey(tenantId: ID!, userId: ID!, passkeyId: ID!): Boolean
 }
 
 # ---- inputs ----
@@ -437,7 +489,8 @@ type Mutation {
 An authorization request (response type "code") together with the user's
 credentials, as collected by the application: either email and password or,
 to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
-webauthnChallengeId and webauthnCredential.
+webauthnChallengeId and webauthnCredential, or, for a user who signs in with a
+passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential.
 """
 input AuthorizeInput {
   clientId: String!
@@ -473,6 +526,14 @@ input AuthorizeInput {
   webauthnChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
   webauthnCredential: String
+  """
+  From beginPasskeyLogin. Send it with passkeyCredential and none of email,
+  password, mfaToken, mfaCode or the WebAuthn fields: mixing fails with
+  invalid_request. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS.
+  """
+  passkeyChallengeId: String
+  "The browser's PublicKeyCredential as JSON (its toJSON() form)."
+  passkeyCredential: String
   """
   The state and the code that finish a social sign-in started with
   startExternalLogin (with authorize). Send them together, with the same
@@ -1016,4 +1077,35 @@ type AuditEventConnection {
   offset: Int!
   "Pass as cursor to get the next page. Null on the last page."
   nextCursor: String
+}
+
+"""
+Options for adding a passkey. Returned once. New, not independently reviewed.
+"""
+type PasskeyRegistration {
+  "Names this registration in confirmPasskeyRegistration."
+  registrationId: String!
+  "The PublicKeyCredentialCreationOptions as JSON, for navigator.credentials.create()."
+  publicKey: String!
+  "Seconds left to confirm."
+  expiresIn: Int!
+}
+
+"A challenge for signing in with a passkey."
+type PasskeyLoginChallenge {
+  challengeId: String!
+  "The PublicKeyCredentialRequestOptions as JSON, for navigator.credentials.get()."
+  publicKey: String!
+  "Seconds left to answer."
+  expiresIn: Int!
+}
+
+"One of a user's passkeys."
+type Passkey {
+  id: ID!
+  name: String!
+  createdAt: Time!
+  "Null until the passkey has been used to sign in."
+  lastUsedAt: Time
+  backedUp: Boolean!
 }
