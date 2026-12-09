@@ -54,11 +54,8 @@ func (r *refresher) Do(ctx context.Context, refreshToken, sessionID string) (cha
 	key := sha256.Sum256([]byte(refreshToken))
 
 	r.mu.Lock()
+	r.sweep()
 	f, ok := r.flights[key]
-	if ok && f.expired(r.now()) {
-		delete(r.flights, key)
-		ok = false
-	}
 	if !ok {
 		f = &flight{sessionID: sessionID, done: make(chan struct{})}
 		r.flights[key] = f
@@ -117,21 +114,65 @@ func refused(err error) bool {
 	return errors.As(err, &e) && (e.Status == 400 || e.Status == 401 || e.Status == 403)
 }
 
-// latest returns the newest refresh token known for refreshToken: the result
-// of a remembered successful refresh, or refreshToken itself.
-func (r *refresher) latest(refreshToken string) string {
+// sweep drops every finished entry whose rememberFor has passed. The caller
+// holds r.mu. Do calls it on every refresh and sweepEvery calls it on a
+// timer, so a refresh token leaves memory at most rememberFor (plus one sweep
+// interval when the backend is idle) after its refresh ended, whether or not
+// it is presented again, and the map never holds more entries than the
+// refreshes of the last rememberFor plus those in flight.
+func (r *refresher) sweep() {
+	now := r.now()
+	for k, f := range r.flights {
+		if f.expired(now) {
+			delete(r.flights, k)
+		}
+	}
+}
+
+// sweepEvery sweeps every interval until ctx ends (main stops it on shutdown).
+func (r *refresher) sweepEvery(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.mu.Lock()
+			r.sweep()
+			r.mu.Unlock()
+		}
+	}
+}
+
+// size is the number of entries, for tests.
+func (r *refresher) size() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return len(r.flights)
+}
+
+// newest returns the newest refresh token known for refreshToken, for
+// sign-out. A refresh of that token still in flight is waited for (until ctx
+// ends), since it is about to spend refreshToken; then the result of a
+// remembered successful refresh is returned, or else refreshToken itself.
+func (r *refresher) newest(ctx context.Context, refreshToken string) string {
+	r.mu.Lock()
 	f, ok := r.flights[sha256.Sum256([]byte(refreshToken))]
-	if !ok || f.expired(r.now()) {
+	if ok && f.expired(r.now()) {
+		ok = false
+	}
+	r.mu.Unlock()
+	if !ok {
 		return refreshToken
 	}
 	select {
 	case <-f.done:
-		if f.err == nil {
-			return f.tokens.RefreshToken
-		}
-	default:
+	case <-ctx.Done():
+		return refreshToken
+	}
+	if f.err == nil {
+		return f.tokens.RefreshToken
 	}
 	return refreshToken
 }

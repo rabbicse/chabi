@@ -376,9 +376,17 @@ func (a *app) signInMFA(w http.ResponseWriter, r *http.Request) {
 // told to end the session with the newest refresh token known.
 func (a *app) signOut(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.cookies.readSession(w, r); ok {
-		rt := a.refresh.latest(s.RefreshToken)
+		// The browser may already have gone (closing the tab right after the
+		// click); the session must still end at Chabi. So these calls keep
+		// the request's values but not its cancellation, under the upstream
+		// timeout.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), chabi.Timeout)
+		defer cancel()
+		// A refresh of this cookie in flight is about to spend its refresh
+		// token: wait for it and log out with the new one.
+		rt := a.refresh.newest(ctx, s.RefreshToken)
 		a.refresh.forget(s.SessionID)
-		if err := a.chabi.Logout(r.Context(), rt, a.clientMeta(r)); err != nil {
+		if err := a.chabi.Logout(ctx, rt, a.clientMeta(r)); err != nil {
 			var e *chabi.Error
 			code := "unknown"
 			if errors.As(err, &e) {

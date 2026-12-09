@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -677,4 +679,105 @@ func TestJSONEncodingDoesNotEscapeForHTML(t *testing.T) {
 		t.Errorf("text %v", n["text"])
 	}
 	_ = http.StatusOK
+}
+
+// Sign-out while a refresh of the same cookie is in flight waits for it and
+// ends the session with the new refresh token, not the spent one.
+func TestSignOutDuringARefreshUsesTheNewestToken(t *testing.T) {
+	h := newHarness(t, nil)
+	s := h.freshSession()
+	s.ExpiresAt = h.clock.Now().Add(10 * time.Second).Unix()
+	cookie := h.sessionCookie(s)
+	release := make(chan struct{})
+	h.fake.refresh = func(rt string) (chabi.Tokens, error) {
+		<-release
+		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), nil), ExpiresIn: 900, RefreshToken: "rt-2"}, nil
+	}
+	h.fake.me = func(string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
+	var loggedOut []string
+	var mu sync.Mutex
+	h.fake.logout = func(rt string) error {
+		mu.Lock()
+		loggedOut = append(loggedOut, rt)
+		mu.Unlock()
+		return nil
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); h.do("GET", "/bff/me", "", cookie) }()
+	for deadline := time.Now().Add(2 * time.Second); h.app.refresh.waiting() < 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("the refresh did not start")
+		}
+	}
+	go func() { defer wg.Done(); h.post("POST", "/bff/signout", "", cookie) }()
+	time.Sleep(50 * time.Millisecond) // sign-out is now waiting on the refresh
+	close(release)
+	wg.Wait()
+	if len(loggedOut) != 1 || loggedOut[0] != "rt-2" {
+		t.Errorf("logged out with %v, want [rt-2]", loggedOut)
+	}
+}
+
+// The logout call is not cut short when the browser goes away.
+func TestSignOutLogoutSurvivesADisconnect(t *testing.T) {
+	h := newHarness(t, nil)
+	req := httptest.NewRequest("POST", "/bff/signout", nil)
+	req.Header.Set("Origin", testOrigin)
+	req.Header.Set("Content-Type", "application/json")
+	k, v, _ := strings.Cut(h.sessionCookie(h.freshSession()), ": ")
+	req.Header.Set(k, v)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel() // the browser has gone
+	w := httptest.NewRecorder()
+	h.h.ServeHTTP(w, req.WithContext(ctx))
+	if w.Code != 204 || h.fake.n("Logout") != 1 {
+		t.Fatalf("%d, %d Logout calls", w.Code, h.fake.n("Logout"))
+	}
+	lc := h.fake.logoutCtx
+	if h.fake.logoutErr != nil {
+		t.Error("Logout ran with the cancelled request context")
+	}
+	if d, ok := lc.Deadline(); !ok || time.Until(d) > chabi.Timeout {
+		t.Errorf("Logout has no upstream deadline (%v, %v)", d, ok)
+	}
+}
+
+// Every response carries at most one Set-Cookie per cookie name, so the
+// browser never has to resolve two (the clear is the one kept).
+func TestOneSetCookiePerName(t *testing.T) {
+	h := newHarness(t, nil)
+	check := func(what string, w *httptest.ResponseRecorder, wantCleared ...string) {
+		t.Helper()
+		for _, name := range []string{h.app.cookies.name, h.app.cookies.mfaName} {
+			if n := len(setCookieLines(w, name)); n > 1 {
+				t.Errorf("%s: %d Set-Cookie lines for %s: %v", what, n, name, w.Header().Values("Set-Cookie"))
+			}
+		}
+		for _, name := range wantCleared {
+			if c := setCookies(w)[name]; c == nil || c.MaxAge >= 0 {
+				t.Errorf("%s: %s not cleared", what, name)
+			}
+		}
+	}
+	garbage := "Cookie: " + h.app.cookies.name + "=garbage; " + h.app.cookies.mfaName + "=garbage"
+	check("sign-out with cookies that do not open", h.post("POST", "/bff/signout", "", garbage),
+		h.app.cookies.name, h.app.cookies.mfaName)
+	check("MFA step with a cookie that does not open", h.post("POST", "/bff/signin/mfa", `{"code":"1"}`, garbage),
+		h.app.cookies.mfaName)
+
+	// A refresh that succeeds with a token that then fails verification: the
+	// new cookie is replaced by the clear.
+	s := h.freshSession()
+	s.ExpiresAt = h.clock.Now().Add(10 * time.Second).Unix()
+	h.fake.refresh = func(string) (chabi.Tokens, error) {
+		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), func(c *TestClaims) { c.Audience = []string{"other"} }),
+			ExpiresIn: 900, RefreshToken: "rt-2"}, nil
+	}
+	w := h.do("GET", "/bff/me", "", h.sessionCookie(s))
+	if w.Code != 401 {
+		t.Fatalf("refreshed to a bad token: %d %s", w.Code, w.Body)
+	}
+	check("refresh then a token that fails", w, h.app.cookies.name)
 }

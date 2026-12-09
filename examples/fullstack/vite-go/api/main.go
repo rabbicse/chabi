@@ -12,11 +12,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"example.com/chabi-fullstack-vite-go/chabi"
@@ -50,10 +53,26 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
+	// Stop on Ctrl-C or SIGTERM: finish open requests, stop the sweep.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Remembered refreshes hold refresh tokens; drop them once their window
+	// has passed even when no further refresh comes in.
+	go a.refresh.sweepEvery(ctx, rememberFor)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+
 	log.Printf("vite-go backend on http://%s for %s, Chabi over %s (%s)", cfg.ListenAddr, cfg.AppOrigin, client.Name(), cfg)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	<-stopped
 }
 
 // newClient picks the Chabi client for CHABI_TRANSPORT.

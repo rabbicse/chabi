@@ -89,7 +89,9 @@ func TestBearerTokenChecks(t *testing.T) {
 	}{
 		{"1 not three parts", parts[0] + "." + parts[1], "invalid_token"},
 		{"1 alg not the pinned one", sign(t, jwt.Signer{Key: signingKey(t), KeyID: testKID, Algorithm: jwt.RS256}, claimsAt(now)), "invalid_token"},
-		{"2 key published for another alg", sign(t, jwt.Signer{Key: signingKey(t), KeyID: "k-256", Algorithm: jwt.RS256}, claimsAt(now)), "invalid_token"},
+		// Signed with the pinned alg under the kid of a key published for RS256:
+		// only the key's own alg refuses it.
+		{"2 key published for another alg", sign(t, jwt.Signer{Key: signingKey(t), KeyID: "k-256", Algorithm: jwt.RS512}, claimsAt(now)), "invalid_token"},
 		{"1 alg none", rawUnsigned(map[string]any{"alg": "none", "kid": testKID}, payloadFor(now)), "invalid_token"},
 		{"1 empty kid", rawToken(t, map[string]any{"alg": "RS512", "kid": ""}, payloadFor(now)), "invalid_token"},
 		{"2 unknown kid", sign(t, jwt.Signer{Key: signingKey(t), KeyID: "k-unknown", Algorithm: jwt.RS512}, claimsAt(now)), "invalid_token"},

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -161,6 +162,20 @@ func newCookieJar(cfg Config, now func() time.Time) (*cookieJar, error) {
 func (j *cookieJar) write(w http.ResponseWriter, name, value string, maxAge int) {
 	if maxAge <= 0 {
 		maxAge = -1 // net/http writes Max-Age=0 for a negative value
+	}
+	// One Set-Cookie per name and response: the last decision replaces any
+	// earlier one (a refreshed cookie, then a clear when its token fails).
+	h := w.Header()
+	lines := h.Values("Set-Cookie")
+	kept := lines[:0:0]
+	for _, l := range lines {
+		if !strings.HasPrefix(l, name+"=") {
+			kept = append(kept, l)
+		}
+	}
+	h.Del("Set-Cookie")
+	for _, l := range kept {
+		h.Add("Set-Cookie", l)
 	}
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: j.secure})

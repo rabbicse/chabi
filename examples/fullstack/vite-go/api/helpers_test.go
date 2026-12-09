@@ -129,9 +129,11 @@ func testConfig(jwksURL string) Config {
 
 // fakeClient is a chabi.Client whose answers the tests set, counting calls.
 type fakeClient struct {
-	mu    sync.Mutex
-	calls map[string]int
-	metas []chabi.ClientMeta
+	mu        sync.Mutex
+	calls     map[string]int
+	metas     []chabi.ClientMeta
+	logoutCtx context.Context // the context of the last Logout call
+	logoutErr error           // and its Err() at the time of the call
 
 	login       func(email, password string) (chabi.Tokens, error)
 	loginMFA    func(mfaToken, code string) (chabi.Tokens, error)
@@ -202,6 +204,9 @@ func (f *fakeClient) Refresh(ctx context.Context, rt string, m chabi.ClientMeta)
 }
 func (f *fakeClient) Logout(ctx context.Context, rt string, m chabi.ClientMeta) error {
 	f.count("Logout", ctx, &m)
+	f.mu.Lock()
+	f.logoutCtx, f.logoutErr = ctx, ctx.Err()
+	f.mu.Unlock()
 	if f.logout == nil {
 		return nil
 	}
@@ -361,3 +366,14 @@ func setCookies(w *httptest.ResponseRecorder) map[string]*http.Cookie {
 
 // TestClaims is the claim set tests edit before signing.
 type TestClaims = jwt.Claims
+
+// setCookieLines returns the Set-Cookie lines for one cookie name.
+func setCookieLines(w *httptest.ResponseRecorder, name string) []string {
+	var out []string
+	for _, l := range w.Header().Values("Set-Cookie") {
+		if strings.HasPrefix(l, name+"=") {
+			out = append(out, l)
+		}
+	}
+	return out
+}

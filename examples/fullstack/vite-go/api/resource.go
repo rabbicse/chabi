@@ -76,8 +76,14 @@ func (v *verifier) verify(ctx context.Context, token string, audiences []string)
 	// naming a key published for that alg (keyFor); the RSASSA-PKCS1-v1_5
 	// signature; exp present and not passed, nbf not ahead, both with 5 s
 	// leeway; iss exactly CHABI_ISSUER.
-	c, err := jwt.Verify(token, func(kid string, _ jwt.Algorithm) (*rsa.PublicKey, bool) {
-		return v.keyFor(ctx, kid) // only keys published for the pinned alg are held
+	c, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
+		// jwt has already refused any other alg (Algorithms below), and only
+		// keys published for the pinned alg are held; checked again here so
+		// neither safeguard depends on the other.
+		if alg != v.alg {
+			return nil, false
+		}
+		return v.keyFor(ctx, kid)
 	}, jwt.Validation{Issuer: v.issuer, Now: v.now, Leeway: clockLeeway, Algorithms: []jwt.Algorithm{v.alg}})
 	if errors.Is(err, jwt.ErrExpired) {
 		return claims{}, errTokenExpired
