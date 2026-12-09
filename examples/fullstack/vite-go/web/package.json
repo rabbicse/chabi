@@ -1,0 +1,28 @@
+{
+  "name": "chabi-fullstack-vite-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "React and Vite front end for the Chabi full-stack example (Vite + Go stack)",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}
