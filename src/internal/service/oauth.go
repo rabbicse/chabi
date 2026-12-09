@@ -218,8 +218,11 @@ func (s *Service) issueCodeFor(ctx context.Context, app *domain.Application, req
 	}); err != nil {
 		return "", err
 	}
-	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID,
-		map[string]string{"session_id": sess.ID, "client_id": app.ClientID, "flow": flow})
+	md := map[string]string{"session_id": sess.ID, "client_id": app.ClientID, "flow": flow}
+	if m.method != "" {
+		md["method"] = m.method
+	}
+	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, md)
 	return code, nil
 }
 

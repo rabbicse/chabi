@@ -248,9 +248,9 @@ func (s *Service) verifyOPAQUE(ctx context.Context, app *domain.Application, log
 }
 
 // recentSignIn requires that the caller's session was signed in to, with a
-// password, an OPAQUE proof or a shared sign-in, within RecentSignIn. A caller
-// without a session (a client-credentials token) has not signed in: no session
-// has the empty ID.
+// password, an OPAQUE proof, a passkey or a shared sign-in, within
+// RecentSignIn. A caller without a session (a client-credentials token) has
+// not signed in: no session has the empty ID.
 func (s *Service) recentSignIn(ctx context.Context, p *Principal) error {
 	sess, err := s.store.GetSession(ctx, p.SessionID)
 	if errors.Is(err, domain.ErrNotFound) {

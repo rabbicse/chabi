@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -13,7 +14,7 @@ import (
 
 // Passkeys (new, not independently reviewed): discoverable WebAuthn
 // credentials that belong to the user, not to an MFA record. This file adds,
-// lists and removes them. A passkey is added with the password (or, for a user
+// lists and removes them, and signs in with one. A passkey is added with the password (or, for a user
 // without one, a recent sign-in) and, when MFA is on, an MFA code.
 //
 // Challenges, options, responses, public keys, credential IDs, user handles
@@ -306,4 +307,137 @@ func (s *Service) notifyPasskey(ctx context.Context, u *domain.User, change stri
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: "A passkey was " + change,
 		Body: "A passkey was " + change + " for signing in to your account.\n\n" +
 			"If this was not you, reset your password and contact support.\n"})
+}
+
+// PasskeyStart is the answer to the first step of signing in with a passkey.
+type PasskeyStart struct {
+	// ChallengeID names this sign-in in the second step. Only its hash is
+	// stored.
+	ChallengeID string
+	PublicKey   fido.RequestOptions
+	ExpiresIn   int
+}
+
+// BeginPasskeyLogin is the first step of signing in with a passkey. It takes
+// no identifier and reads and changes no user: the authenticator offers the
+// passkeys it holds for the relying party.
+func (s *Service) BeginPasskeyLogin(ctx context.Context, app *domain.Application, m Meta) (*PasskeyStart, error) {
+	if !s.passkeys {
+		return nil, domain.ErrNotFound
+	}
+	rp, err := relyingParty(app)
+	if err != nil {
+		return nil, err
+	}
+	raw := security.RandomBytes(webAuthnChallengeLen)
+	challengeID := security.NewToken("pch_")
+	if err := s.store.CreateWebAuthnChallenge(ctx, &domain.WebAuthnChallenge{
+		ID: security.HashToken(challengeID), TenantID: app.TenantID, ApplicationID: app.ID,
+		Kind: domain.PasskeyLogin, Challenge: raw, ExpiresAt: s.now().Add(WebAuthnChallengeTTL),
+	}); err != nil {
+		return nil, err
+	}
+	return &PasskeyStart{ChallengeID: challengeID, ExpiresIn: int(WebAuthnChallengeTTL.Seconds()),
+		PublicKey: fido.RequestOptions{Challenge: b64url(raw), RPID: rp.ID,
+			AllowCredentials: []fido.CredentialDescriptor{}, UserVerification: "required",
+			Timeout: webAuthnTimeoutMillis}}, nil
+}
+
+// FinishPasskeyLogin is the second step of signing in with a passkey. A passkey
+// is a first step that satisfies MFA: a user with MFA signs in without a code.
+func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Application, challengeID string, credential []byte, m Meta) (*Tokens, *domain.User, error) {
+	u, m, err := s.verifyPasskey(ctx, app, challengeID, credential, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.signIn(ctx, app, u, m)
+}
+
+// passkeyFailed audits a refused passkey sign-in with one of a fixed set of
+// reasons, naming the user only when the passkey is known, and returns
+// ErrInvalidPasskey whatever the reason. No failure counts against the user or
+// their MFA record: anyone can name any credential, so counting would let a
+// stranger lock the user out.
+func (s *Service) passkeyFailed(ctx context.Context, app *domain.Application, m Meta, userID, reason string) error {
+	s.audit(ctx, app.TenantID, "user.passkey.login_failed", m, userID, map[string]string{"reason": reason, "client_id": app.ClientID})
+	return domain.ErrInvalidPasskey
+}
+
+// verifyPasskey checks a passkey sign-in and returns the user, who has passed
+// the status, e-mail and password-lock rules. The answers of every refusal are
+// alike; the audit tells them apart.
+func (s *Service) verifyPasskey(ctx context.Context, app *domain.Application, challengeID string, credential []byte, m Meta) (*domain.User, Meta, error) {
+	if !s.passkeys {
+		return nil, m, domain.ErrNotFound
+	}
+	rp, err := relyingParty(app)
+	if err != nil {
+		return nil, m, err
+	}
+	now := s.now()
+	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), now)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, m, err
+	}
+	if err != nil || ch.Kind != domain.PasskeyLogin || ch.TenantID != app.TenantID || ch.ApplicationID != app.ID {
+		return nil, m, s.passkeyFailed(ctx, app, m, "", "challenge_invalid")
+	}
+	if !jsonObject(credential) {
+		return nil, m, s.passkeyFailed(ctx, app, m, "", "bad_response")
+	}
+	id, err := fido.ResponseID(credential)
+	if err != nil {
+		return nil, m, s.passkeyFailed(ctx, app, m, "", "bad_response")
+	}
+	k, err := s.store.GetPasskeyByCredential(ctx, app.TenantID, rp.ID, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, m, s.passkeyFailed(ctx, app, m, "", "unknown_credential")
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	a, err := s.webauthn.VerifyPasskey(rp, ch.Challenge, fido.Credential{ID: k.CredentialID, PublicKey: k.PublicKey,
+		AAGUID: k.AAGUID, SignCount: k.SignCount, Transports: k.Transports,
+		BackupEligible: k.BackupEligible, BackupState: k.BackupState}, credential)
+	switch {
+	case err != nil:
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "bad_response")
+	case !a.UserVerified:
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "not_verified")
+	// The signature does not cover the handle, so it is only a consistency check.
+	case len(a.UserHandle) > 0 && !bytes.Equal(a.UserHandle, k.UserHandle):
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "bad_response")
+	// BE is fixed for the life of a credential.
+	case a.BackupEligible != k.BackupEligible:
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "bad_response")
+	}
+	// A counter that never moves is allowed (many authenticators keep none);
+	// one that moves must keep rising.
+	if (k.SignCount != 0 || a.SignCount != 0) && a.SignCount <= k.SignCount {
+		s.audit(ctx, app.TenantID, "user.passkey.clone_suspected", m, k.UserID, map[string]string{"passkey_id": k.ID})
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "clone_suspected")
+	}
+	// Atomic on the old count: of two answers to one challenge, or two
+	// challenges answered at once with the same count, one wins.
+	if err := s.store.UsePasskey(ctx, k.TenantID, k.UserID, k.ID, k.SignCount, a.SignCount, a.BackupState, now); err != nil {
+		if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) {
+			return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "bad_response")
+		}
+		return nil, m, err
+	}
+	u, err := s.store.GetUser(ctx, k.TenantID, k.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, m, domain.ErrInvalidPasskey
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	// Only the password lock applies: a lock on MFA codes guards the codes,
+	// and a passkey is not a code.
+	if err := s.checkLock(ctx, u, app.ClientID, m); err != nil {
+		return nil, m, err
+	}
+	m.method = "passkey"
+	return s.afterFirstFactor(ctx, app, u, m, passkeyFactor)
 }

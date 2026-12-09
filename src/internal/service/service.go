@@ -105,6 +105,9 @@ type Meta struct {
 	// resource an earlier request with the same key created.
 	Replayed *bool
 
+	// method names a first step that is not the password, for the audit of
+	// the sign-in ("passkey"); "" means a password or the like.
+	method string
 	// mfaID is the MFA record whose step this sign-in has just completed.
 	mfaID string
 	// deviceID is the device the session is to be opened on.

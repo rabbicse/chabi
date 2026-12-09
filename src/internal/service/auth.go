@@ -278,7 +278,11 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 		return nil, nil, err
 	}
 	tokens.Device = device
-	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, map[string]string{"session_id": sess.ID, "client_id": app.ClientID})
+	md := map[string]string{"session_id": sess.ID, "client_id": app.ClientID}
+	if m.method != "" {
+		md["method"] = m.method
+	}
+	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, md)
 	return tokens, u, nil
 }
 
@@ -345,11 +349,20 @@ const (
 	// password everywhere except single sign-on, which accepts only
 	// passwordFactor.
 	opaqueFactor
+	// passkeyFactor is a passkey alone: a signature by a key the user holds,
+	// with the user verified by the authenticator. It says nothing about the
+	// password, so like externalFactor it never resets the count of wrong
+	// ones; and it satisfies MFA by itself.
+	passkeyFactor
 )
 
 // clearsPasswordCount reports whether a sign-in with this first step resets
 // the count of wrong passwords.
-func (f firstFactor) clearsPasswordCount() bool { return f != externalFactor }
+func (f firstFactor) clearsPasswordCount() bool { return f == passwordFactor || f == opaqueFactor }
+
+// satisfiesMFA reports whether this first step already proves more than one
+// factor, so the MFA step is not asked for (and no device is remembered).
+func (f firstFactor) satisfiesMFA() bool { return f == passkeyFactor }
 
 // recordSignIn records a completed sign-in at now. After the password it
 // also clears the count of wrong passwords and the lock; after another first
@@ -379,6 +392,15 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 	}
 	if s.opt.RequireEmailVerification && !u.EmailVerified {
 		return nil, m, domain.ErrEmailNotVerified
+	}
+	// A passkey is a possession factor with user verification, so it
+	// satisfies MFA: no mfa_token, no trusted-device skip and no remembered
+	// device (m.mfaID stays empty). Only the password lock was checked.
+	if f.satisfiesMFA() {
+		if err := s.recordSignIn(ctx, u, f, now); err != nil {
+			return nil, m, err
+		}
+		return u, m, nil
 	}
 	mfa, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
