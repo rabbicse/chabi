@@ -454,7 +454,7 @@ func (s *Service) verifyPasskey(ctx context.Context, app *domain.Application, ch
 	}
 	u, err := s.store.GetUser(ctx, k.TenantID, k.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, m, domain.ErrInvalidPasskey
+		return nil, m, s.passkeyFailed(ctx, app, m, k.UserID, "user_missing")
 	}
 	if err != nil {
 		return nil, m, err

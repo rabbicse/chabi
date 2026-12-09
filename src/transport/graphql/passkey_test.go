@@ -211,8 +211,13 @@ func TestPasskeyGraphQLOff(t *testing.T) {
 			"remove":  {removePasskeyMutation, M{"id": "x", "p": password}},
 			"start":   {startPasskeyMutation, M{"c": cid, "s": secret}},
 			"finish":  {finishPasskeyMutation, M{"c": cid, "s": secret, "id": "x", "cred": "x"}},
-			"admin":   {userPasskeysQuery, M{"t": e.tenant, "u": e.userID}},
-			"adminrm": {removeUserPasskeyOp, M{"t": e.tenant, "u": e.userID, "k": "x"}},
+			// Unknown and wrong client credentials: still not_found, not invalid_client.
+			"start, unknown client":  {startPasskeyMutation, M{"c": "no-such-client", "s": "wrong"}},
+			"start, wrong secret":    {startPasskeyMutation, M{"c": cid, "s": "wrong"}},
+			"finish, unknown client": {finishPasskeyMutation, M{"c": "no-such-client", "s": "wrong", "id": "x", "cred": "x"}},
+			"finish, wrong secret":   {finishPasskeyMutation, M{"c": cid, "s": "wrong", "id": "x", "cred": "x"}},
+			"admin":                  {userPasskeysQuery, M{"t": e.tenant, "u": e.userID}},
+			"adminrm":                {removeUserPasskeyOp, M{"t": e.tenant, "u": e.userID, "k": "x"}},
 		} {
 			if r := e.gql(auth, q.doc, q.vars); len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "not_found" {
 				t.Errorf("%s as %q: got %v, want not_found: %s", name, auth, r.codes(), r.Raw)
