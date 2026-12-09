@@ -1143,7 +1143,7 @@ paths:
 
         **Passkeys (new, not independently reviewed):** send `passkey_challenge_id` and
         `passkey_credential` (see `POST /api/v1/auth/passkey/start`) in place of every other
-        credential field. A passkey stands in for MFA, so a user with MFA gets a code. Sending
+        credential field. A passkey satisfies MFA, so a user with MFA is not asked for an MFA code. Sending
         only one of them, or either with `email`, `password`, `mfa_token`, `mfa_code`, the
         WebAuthn, OPAQUE or social fields, answers `400 invalid_request`. The request and the
         origin are checked before the challenge is used. A bad response answers

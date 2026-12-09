@@ -162,7 +162,7 @@ func TestPasskeyFlowREST(t *testing.T) {
 		t.Fatalf("list: %+v", listed)
 	}
 	// It is not a security key.
-	if h.keyCount() != 0 && len(h.listKeys()) != 0 {
+	if h.keyCount() != 0 || len(h.listKeys()) != 0 {
 		t.Fatal("a passkey is not an MFA key")
 	}
 
