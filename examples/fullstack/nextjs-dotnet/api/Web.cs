@@ -198,33 +198,51 @@ public static class Guards
 
     /// <summary>
     /// Before everything that reads a path: the raw request target decides, not the decoded
-    /// Request.Path. Any '%' in the path is refused (403 under /bff or /api once decoded, else 404),
-    /// and so is a /bff or /api prefix not spelled in lower case. Such a spelling never reaches
-    /// routing or sign-in, whatever Origin it carries.
+    /// Request.Path. The raw path (without its query) must equal Request.Path.Value and be
+    /// canonical: no '%', ';', empty or '.'/'..' segments, and a /bff or /api prefix in lower case.
+    /// Anything else is refused before routing or sign-in, whatever Origin it carries: 403 when it
+    /// mentions bff or api, else 404. An empty RawTarget falls back to Request.Path.Value, and a
+    /// non-origin-form target (absolute-form, '*') for an API path is 400. Fails closed.
     /// </summary>
     public static IApplicationBuilder UseCanonicalPaths(this IApplicationBuilder app) =>
         app.Use(async (ctx, next) =>
         {
-            var raw = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()?.RawTarget ?? "";
-            if (raw.StartsWith('/'))
+            var decodedPath = ctx.Request.Path.Value ?? "";
+            var raw = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()?.RawTarget;
+            if (string.IsNullOrEmpty(raw))
             {
-                var end = raw.IndexOfAny(['?', '#']);
-                var path = end < 0 ? raw : raw[..end];
-                var decoded = path.Contains('%') ? Uri.UnescapeDataString(path) : path;
-                var guarded = decoded.StartsWith("/bff", StringComparison.OrdinalIgnoreCase)
-                    || decoded.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
-                var firstSegment = decoded.Split('/', 3)[1];
-                var lowerSpelling = firstSegment is "bff" or "api" || !guarded;
-                if (path.Contains('%') || !lowerSpelling)
+                raw = decodedPath;
+            }
+            if (!raw.StartsWith('/'))
+            {
+                if (MentionsApi(decodedPath) || MentionsApi(raw))
                 {
-                    await (guarded
-                        ? Errors.Write(403, "forbidden_origin", "cross-site request refused")
-                        : Errors.Write(404, "not_found", "not found")).ExecuteAsync(ctx);
+                    await Errors.Write(400, "validation_failed", "bad request target").ExecuteAsync(ctx);
                     return;
                 }
+                await next(ctx);
+                return;
+            }
+            var end = raw.IndexOfAny(['?', '#']);
+            var path = end < 0 ? raw : raw[..end];
+            var segments = path.Split('/');
+            var canonical = string.Equals(path, decodedPath, StringComparison.Ordinal)
+                && !path.Contains('%') && !path.Contains(';') && !path.Contains("//")
+                && !segments.Any(x => x is "." or "..")
+                && (segments.Length < 2 || !(segments[1].Equals("bff", StringComparison.OrdinalIgnoreCase)
+                    || segments[1].Equals("api", StringComparison.OrdinalIgnoreCase)) || segments[1] is "bff" or "api");
+            if (!canonical)
+            {
+                await (MentionsApi(decodedPath) || MentionsApi(Uri.UnescapeDataString(path))
+                    ? Errors.Write(403, "forbidden_origin", "cross-site request refused")
+                    : Errors.Write(404, "not_found", "not found")).ExecuteAsync(ctx);
+                return;
             }
             await next(ctx);
         });
+
+    private static bool MentionsApi(string path) =>
+        path.Contains("bff", StringComparison.OrdinalIgnoreCase) || path.Contains("api", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Before routing, reading the body or opening a cookie: every request that is not GET or

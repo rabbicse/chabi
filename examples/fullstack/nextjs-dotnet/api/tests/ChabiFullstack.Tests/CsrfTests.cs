@@ -104,6 +104,49 @@ public class CsrfTests : IDisposable
         Assert.Equal(0, app.Chabi.AnyCalls);
     }
 
+    [Theory]
+    [InlineData("/bff/./signin")]
+    [InlineData("/x/../bff/signin")]
+    [InlineData("//bff/signin")]
+    [InlineData("/bff/signin;x")]
+    [InlineData("/BFF/signin")]
+    [InlineData("/%62ff/signin")]
+    [InlineData("/bff//signin")]
+    [InlineData("/bff/signin/..")]
+    public async Task NonCanonicalRawPathsNeverReachSignIn(string raw)
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+        // The 403 and 404 answers carry the security headers too.
+        Assert.True(response.Headers.Contains("Content-Security-Policy"));
+    }
+
+    [Theory]
+    [InlineData("http://localhost/bff/signin")]
+    [InlineData("*")]
+    public async Task NonOriginFormTargetForAnApiPathIsRefused(string raw)
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 400, 404 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task EmptyRawTargetFallsBackToTheDecodedPath()
+    {
+        // No raw target at all (TestServer): the case rule still applies to Request.Path.
+        var response = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/BFF/signin", SignIn));
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
     [Fact]
     public async Task UpperCaseBffPathWithValidSessionIsRefused()
     {
