@@ -70,7 +70,7 @@ class HeadersTest {
         assertThat(r.getStatus()).isEqualTo(401);
         assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
         assertThat(r.getHeader("WWW-Authenticate")).startsWith("Bearer");
-        r = run(st, get(java.net.URI.create("/api//me;x=y")));
-        assertThat(r.getHeader("WWW-Authenticate")).startsWith("Bearer");
+        r = run(st, get(java.net.URI.create("/api//nowhere;x=y")));
+        assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 }

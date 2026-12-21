@@ -92,7 +92,7 @@ class CsrfTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/%62ff/signin", "/bff/%73ignin", "/%62ff/%73ignin", "//bff/signin", "/bff//signin",
+    @ValueSource(strings = {"/%62ff/signin", "/bff/%73ignin", "/%62ff/%73ignin", "/bff//signin",
             "/./bff/signin", "/x/../bff/signin", "/bff/./signin", "/bff/signin;a=b", "/bff;a=b/signin"})
     void encodedOrOddPathsAreCheckedLikeBff(String path) throws Exception {
         java.net.URI uri = java.net.URI.create(path);

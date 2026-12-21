@@ -210,10 +210,18 @@ public class BffController {
                 throw ChabiError.upstream("mfa_required without an MFA token");
             }
             long lifetime = 300;
-            try {
-                lifetime = Math.min(300, Long.parseLong(e.details().getOrDefault("expires_in", "300")));
-            } catch (NumberFormatException ignored) {
-                // 300 when Chabi's value is not an integer
+            String exp = e.details().get("expires_in");
+            if (exp != null) {
+                long n;
+                try {
+                    n = Long.parseLong(exp);
+                } catch (NumberFormatException bad) {
+                    throw ChabiError.upstream("mfa_required with an invalid expires_in");
+                }
+                if (n <= 0) {
+                    throw ChabiError.upstream("mfa_required with an invalid expires_in");
+                }
+                lifetime = Math.min(300, n);
             }
             jar.setMfa(new Cookies.MfaCookie(token, now() + lifetime));
             return respond(req, res, Web.json(200, Map.of("status", "mfa_required")));

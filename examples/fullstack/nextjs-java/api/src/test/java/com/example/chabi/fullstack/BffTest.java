@@ -99,7 +99,7 @@ class BffTest {
         MvcResult r = signin().andReturn();
         assertThat(st.cookies.openMfa(Stack.value(Stack.setCookie(r, "chabi-nextjs-java-mfa").orElseThrow()))
                 .orElseThrow().expiresAt()).isEqualTo(st.now() + 120);
-        st.chabi.onLogin = () -> { throw ChabiError.fromChabi("mfa_required", "", Map.of("mfa_token", "m", "expires_in", "x")); };
+        st.chabi.onLogin = () -> { throw ChabiError.fromChabi("mfa_required", "", Map.of("mfa_token", "m", "expires_in", "900")); };
         r = signin().andReturn();
         assertThat(st.cookies.openMfa(Stack.value(Stack.setCookie(r, "chabi-nextjs-java-mfa").orElseThrow()))
                 .orElseThrow().expiresAt()).isEqualTo(st.now() + 300);
@@ -424,5 +424,16 @@ class BffTest {
         st.chabi.onLogin = () -> new Tokens(st.keys.tokenWith(), 900, "rt-1", 86400, null);
         r = signin().andExpect(status().isBadGateway()).andReturn();
         assertThat(Stack.setCookies(r)).isEmpty();
+    }
+
+    @Test
+    void mfaRequiredWithBadExpiresInIsUpstreamError() throws Exception {
+        for (String bad : new String[] {"0", "-5", "abc", "", "1.5"}) {
+            st.chabi.onLogin = () -> { throw ChabiError.fromChabi("mfa_required", "x",
+                    Map.of("mfa_token", "t", "expires_in", bad)); };
+            MvcResult r = signin().andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.error.code").value("upstream_error")).andReturn();
+            assertThat(Stack.setCookies(r)).isEmpty();
+        }
     }
 }
