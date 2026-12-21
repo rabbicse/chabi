@@ -79,6 +79,9 @@ public class BffController {
 
     private Cookies.SessionCookie fromTokens(Tokens t, String oldSessionId) {
         String sid = t.sessionId() == null || t.sessionId().isEmpty() ? oldSessionId : t.sessionId();
+        if (sid == null || sid.isEmpty()) {
+            throw ChabiError.upstream("Chabi's answer has no session_id");
+        }
         return new Cookies.SessionCookie(t.accessToken(), t.refreshToken(), now() + t.expiresIn(), sid);
     }
 
@@ -178,6 +181,9 @@ public class BffController {
             throw e;
         }
         signIn(jar, t);
+        if (Cookies.read(req, cookies.mfaName()).isPresent()) {
+            jar.clearMfa();
+        }
         return respond(req, res, Web.json(201, Map.of("status", "signed_in")));
     }
 
@@ -316,11 +322,11 @@ public class BffController {
     // 5.9
     @DeleteMapping("/bff/sessions/{id}")
     public ResponseEntity<byte[]> revoke(@PathVariable("id") String id, HttpServletRequest req, HttpServletResponse res) {
-        Cookies.Jar jar = cookies.jar(req);
-        Signed s = session(req, jar);
         if (!SESSION_ID.matcher(id).matches()) {
             throw new ChabiError(404, "not_found", "no such session");
         }
+        Cookies.Jar jar = cookies.jar(req);
+        Signed s = session(req, jar);
         userCall(jar, () -> {
             chabi.revokeSession(s.cookie().accessToken(), id, meta(req));
             return null;

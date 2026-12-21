@@ -394,4 +394,35 @@ class BffTest {
         Cookie c = st.session(st.keys.tokenWith("exp", st.now() + 5), "rt-old", st.now() + 5, "sess-1");
         st.mvc.perform(send(post("/bff/notes"), "{\"text\":\"after refresh\"}").cookie(c)).andExpect(status().isCreated());
     }
+
+    @Test
+    void signupClearsTheMfaCookie() throws Exception {
+        st.chabi.onLogin = () -> st.tokens("rt-1");
+        MvcResult r = st.mvc.perform(send(post("/bff/signup"), "{\"email\":\"ada@example.com\",\"password\":\"pw\"}")
+                .cookie(st.mfa("old", st.now() + 100))).andExpect(status().isCreated()).andReturn();
+        assertThat(Stack.setCookies(r)).contains(cleared("chabi-nextjs-java-mfa"));
+    }
+
+    @Test
+    void malformedSessionIdIsNotFoundBeforeAnything_noCookieNeeded() throws Exception {
+        // With no cookie the answer is still 404 (the id is checked first), and Chabi is never called.
+        st.mvc.perform(send(delete("/bff/sessions/a_b"), "")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("not_found"));
+        // An expiring cookie would refresh first if the session were resolved first.
+        st.mvc.perform(send(delete("/bff/sessions/a.b"), "")
+                .cookie(st.session(st.keys.tokenWith(), "rt-1", st.now() + 1, "sess-1")))
+                .andExpect(status().isNotFound());
+        assertThat(st.chabi.calls).isEmpty();
+    }
+
+    @Test
+    void tokensWithoutSessionIdAreUpstreamError() throws Exception {
+        st.chabi.onLogin = () -> new Tokens(st.keys.tokenWith(), 900, "rt-1", 86400, "");
+        MvcResult r = signin().andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error.code").value("upstream_error")).andReturn();
+        assertThat(Stack.setCookies(r)).isEmpty();
+        st.chabi.onLogin = () -> new Tokens(st.keys.tokenWith(), 900, "rt-1", 86400, null);
+        r = signin().andExpect(status().isBadGateway()).andReturn();
+        assertThat(Stack.setCookies(r)).isEmpty();
+    }
 }

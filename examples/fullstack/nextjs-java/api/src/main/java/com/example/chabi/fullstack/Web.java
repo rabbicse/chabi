@@ -85,10 +85,43 @@ public final class Web {
         return p.equals("/bff") || p.startsWith("/bff/");
     }
 
+    /**
+     * The path as the router will see it, for every security decision: ";params" cut from each
+     * segment, percent-decoded, empty and "." segments dropped, ".." resolved. Deciding on the raw
+     * request URI would let /%62ff/signin route to /bff/signin without being treated as /bff.
+     */
     static String path(HttpServletRequest req) {
         String uri = req.getRequestURI();
         String ctx = req.getContextPath();
-        return ctx != null && !ctx.isEmpty() && uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
+        String raw = ctx != null && !ctx.isEmpty() && uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
+        return normalize(raw);
+    }
+
+    static String normalize(String raw) {
+        StringBuilder noParams = new StringBuilder();
+        for (String seg : raw.split("/", -1)) {
+            int semi = seg.indexOf(';');
+            noParams.append(semi < 0 ? seg : seg.substring(0, semi)).append('/');
+        }
+        String decoded;
+        try {
+            decoded = java.net.URLDecoder.decode(noParams.toString().replace("+", "%2B"),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            decoded = noParams.toString();
+        }
+        java.util.ArrayDeque<String> out = new java.util.ArrayDeque<>();
+        for (String seg : decoded.split("/")) {
+            if (seg.isEmpty() || seg.equals(".")) {
+                continue;
+            }
+            if (seg.equals("..")) {
+                out.pollLast();
+            } else {
+                out.addLast(seg);
+            }
+        }
+        return "/" + String.join("/", out);
     }
 
     /** The request body as a JSON object of at most 16 KiB (section 5). */

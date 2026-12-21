@@ -59,4 +59,18 @@ class HeadersTest {
             assertThat(r.getHeader("Strict-Transport-Security")).isEqualTo("max-age=63072000; includeSubDomains");
         }
     }
+
+    @Test
+    void encodedPathsStillGetNoStoreAndWwwAuthenticate() throws Exception {
+        Stack st = new Stack();
+        MockHttpServletResponse r = run(st, get(java.net.URI.create("/%62ff/info")));
+        assertThat(r.getStatus()).isEqualTo(200);
+        assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
+        r = run(st, get(java.net.URI.create("/%61pi/me")));
+        assertThat(r.getStatus()).isEqualTo(401);
+        assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(r.getHeader("WWW-Authenticate")).startsWith("Bearer");
+        r = run(st, get(java.net.URI.create("/api//me;x=y")));
+        assertThat(r.getHeader("WWW-Authenticate")).startsWith("Bearer");
+    }
 }
