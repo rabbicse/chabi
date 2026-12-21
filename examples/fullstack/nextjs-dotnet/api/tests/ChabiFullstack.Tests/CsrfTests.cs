@@ -94,6 +94,37 @@ public class CsrfTests : IDisposable
     }
 
     [Fact]
+    public async Task EncodedBffPathWithValidOriginNeverReachesSignIn()
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/%62ff/signin");
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task UpperCaseBffPathWithValidSessionIsRefused()
+    {
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access())}";
+        var request = Http.Get("/bff/me", cookie: cookie);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/BFF/me");
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task EncodedApiPathWithValidBearerIsNotSuccess()
+    {
+        var request = Http.Get("/api/me", bearer: app.Tokens.Access());
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/%61pi/me");
+        var response = await app.Client().SendAsync(request);
+        Assert.True((int)response.StatusCode >= 400, $"got {(int)response.StatusCode}");
+    }
+
+    [Fact]
     public async Task MoreThanOneOriginHeaderIsRefused()
     {
         var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);

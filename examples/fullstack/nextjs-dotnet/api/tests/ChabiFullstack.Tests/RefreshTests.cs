@@ -141,7 +141,7 @@ public class RefreshTests : IDisposable
     }
 
     [Fact]
-    public async Task RefreshWithoutSessionIdIsUpstreamError()
+    public async Task RefreshWithoutSessionIdWhileAccessTokenIsValidCarriesOnWithNoNewCookie()
     {
         app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens() with { SessionId = "" });
         var response = await Me(ExpiringCookie());
@@ -149,6 +149,17 @@ public class RefreshTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Null(response.CookieValue(AppFactory.CookieName));
         Assert.Equal(1, app.Chabi.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task RefreshWithoutSessionIdAfterAccessTokenExpiryIsUpstreamErrorAndLeavesTheCookie()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access(), "refresh-1", app.Clock.Unix - 1)}";
+        var response = await Me(cookie);
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Empty(response.SetCookies());
     }
 
     [Fact]

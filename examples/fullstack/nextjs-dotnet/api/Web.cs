@@ -197,6 +197,36 @@ public static class Guards
         });
 
     /// <summary>
+    /// Before everything that reads a path: the raw request target decides, not the decoded
+    /// Request.Path. Any '%' in the path is refused (403 under /bff or /api once decoded, else 404),
+    /// and so is a /bff or /api prefix not spelled in lower case. Such a spelling never reaches
+    /// routing or sign-in, whatever Origin it carries.
+    /// </summary>
+    public static IApplicationBuilder UseCanonicalPaths(this IApplicationBuilder app) =>
+        app.Use(async (ctx, next) =>
+        {
+            var raw = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()?.RawTarget ?? "";
+            if (raw.StartsWith('/'))
+            {
+                var end = raw.IndexOfAny(['?', '#']);
+                var path = end < 0 ? raw : raw[..end];
+                var decoded = path.Contains('%') ? Uri.UnescapeDataString(path) : path;
+                var guarded = decoded.StartsWith("/bff", StringComparison.OrdinalIgnoreCase)
+                    || decoded.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
+                var firstSegment = decoded.Split('/', 3)[1];
+                var lowerSpelling = firstSegment is "bff" or "api" || !guarded;
+                if (path.Contains('%') || !lowerSpelling)
+                {
+                    await (guarded
+                        ? Errors.Write(403, "forbidden_origin", "cross-site request refused")
+                        : Errors.Write(404, "not_found", "not found")).ExecuteAsync(ctx);
+                    return;
+                }
+            }
+            await next(ctx);
+        });
+
+    /// <summary>
     /// Before routing, reading the body or opening a cookie: every request that is not GET or
     /// HEAD needs Origin equal to APP_ORIGIN byte for byte and a JSON content type, else 403
     /// forbidden_origin. Only /api is exempt (it ignores cookies and needs a bearer token);

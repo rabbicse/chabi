@@ -502,6 +502,16 @@ public class BffTests : IDisposable
         Assert.Empty(response.SetCookies());
     }
 
+    [Fact]
+    public async Task MfaSignInWithoutSessionIdIsUpstreamErrorAndSetsNoCookie()
+    {
+        app.Chabi.OnLoginMfa = (_, _) => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var response = await Post("/bff/signin/mfa", new { code = "123456" }, $"{AppFactory.CookieName}-mfa={app.MfaCookie()}");
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Null(response.CookieValue(AppFactory.CookieName));
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("-5")]

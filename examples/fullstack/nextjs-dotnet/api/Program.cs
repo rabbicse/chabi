@@ -75,6 +75,7 @@ app.UseStatusCodePages(async context =>
         await result.ExecuteAsync(context.HttpContext);
     }
 });
+app.UseCanonicalPaths();
 app.UseCrossSiteCheck(cfg);
 app.UseRouting();
 

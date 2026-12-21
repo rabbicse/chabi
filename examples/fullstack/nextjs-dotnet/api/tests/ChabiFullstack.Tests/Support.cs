@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using ChabiFullstack;
 using ChabiFullstack.Chabi;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -260,6 +261,27 @@ public sealed class FakeChabi : IChabiClient
     }
 }
 
+/// <summary>
+/// TestServer leaves the request's RawTarget empty, which Kestrel fills in. A test that wants the
+/// raw spelling checked sends it in X-Test-Raw-Target; this puts it where Kestrel would.
+/// </summary>
+public sealed class RawTargetFilter : Microsoft.AspNetCore.Hosting.IStartupFilter
+{
+    public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) =>
+        app =>
+        {
+            app.Use(async (ctx, n) =>
+            {
+                if (ctx.Request.Headers.TryGetValue("X-Test-Raw-Target", out var raw))
+                {
+                    ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget = raw.ToString();
+                }
+                await n(ctx);
+            });
+            next(app);
+        };
+}
+
 public sealed class CapturingLoggerProvider(System.Collections.Concurrent.ConcurrentQueue<string> lines) : Microsoft.Extensions.Logging.ILoggerProvider
 {
     public Microsoft.Extensions.Logging.ILogger CreateLogger(string category) => new Sink(lines);
@@ -316,6 +338,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
         }
         builder.ConfigureTestServices(services =>
         {
+            services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, RawTargetFilter>();
             services.AddLogging(l => l.SetMinimumLevel(LogLevel.Trace)
                 .AddProvider(new CapturingLoggerProvider(Logs)));
             services.RemoveAll<IChabiClient>();
