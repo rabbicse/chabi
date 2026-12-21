@@ -113,6 +113,7 @@ public class CsrfTests : IDisposable
     [InlineData("/%62ff/signin")]
     [InlineData("/bff//signin")]
     [InlineData("/bff/signin/..")]
+    [InlineData("/bff/signinx")] // differs from Request.Path with no special character
     public async Task NonCanonicalRawPathsNeverReachSignIn(string raw)
     {
         var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
