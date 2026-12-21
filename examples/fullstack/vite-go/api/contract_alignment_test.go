@@ -123,7 +123,7 @@ func TestMoreThanOneOriginHeaderIsRefused(t *testing.T) {
 }
 
 func TestMFARequiredWithANonPositiveLifetimeIsUpstreamError(t *testing.T) {
-	for _, exp := range []string{"0", "-1", "-300"} {
+	for _, exp := range []string{"0", "-1", "-300", "soon", "", "1.5"} {
 		h := newHarness(t, nil)
 		h.fake.login = func(e, p string) (chabi.Tokens, error) {
 			return chabi.Tokens{}, chabi.FromChabi("mfa_required", "two-step", map[string]string{"mfa_token": "mt", "expires_in": exp})

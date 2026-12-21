@@ -360,9 +360,10 @@ func (a *app) mfaRequired(w http.ResponseWriter, e *chabi.Error) {
 		return
 	}
 	life := int64(mfaCookieSeconds)
-	if n, err := strconv.ParseInt(e.Details["expires_in"], 10, 64); err == nil {
-		if n <= 0 { // an MFA token that is already over
-			a.writeChabiError(w, chabi.Upstream("mfa_required with a non-positive expires_in"))
+	if raw, present := e.Details["expires_in"]; present {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 { // not a number, or a token already over
+			a.writeChabiError(w, chabi.Upstream("mfa_required with an unusable expires_in"))
 			return
 		}
 		life = min(life, n)
