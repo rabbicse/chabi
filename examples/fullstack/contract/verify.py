@@ -415,7 +415,7 @@ def transport_findings(transport, w):
 
 # Ways to spell a state-changing BFF route that a router might still send to the handler
 # (CONTRACT.md 4.1: the check runs before routing; 5.17: unknown paths are 404). Each is sent
-# with a bad Origin and again as text/plain: the answer must be 403 or 404.
+# with a bad Origin and again as text/plain: the answer must be 403, 404 or 405.
 PATH_SPELLINGS = ["/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin",
                   "/bff/%2e/signin", "/bff/signin/", "/BFF/signin", "/bff//signin", "/api/%2e%2e/bff/signin"]
 

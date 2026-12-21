@@ -232,6 +232,15 @@ HTML form routes (outside `/bff/`) check rule 1 and require
 
 `/api/*` has no CSRF check: it ignores cookies and needs a bearer token.
 
+**Path spellings.** Every well-formed spelling of a state-changing route that is not the
+exact route (percent-encoded letters such as `/%62ff/signin`, `;` parameters, empty or dot
+segments, a trailing slash, case variants) must be answered by the app with `403`, `404`
+or `405`, with no cookie, and never with a `2xx` or `3xx`; it never reaches sign-in. A
+**malformed** request target (an invalid percent escape, an encoded `/` or `\`, a NUL,
+`..` above the root, characters outside the request-target grammar) may instead get the
+HTTP server's own `400` before the app runs, possibly without the app's security headers.
+Either way it never reaches sign-in and never answers `2xx` or `3xx`.
+
 ### 4.2 Refresh, single-flight
 
 Before handling any `/bff` request that carries a session cookie which opens (all
@@ -461,6 +470,7 @@ descending, then `email` ascending.
   (no directory listings, no path escaping the directory), otherwise `index.html` when the
   last path segment has no `.`, otherwise `404`. `index.html` is sent with
   `Cache-Control: no-cache`.
+- Other spellings of a known path (§4.1, "Path spellings"): `403`, `404` or `405`, never a redirect.
 - Never build a URL from the `Host` header; redirects (HTMX stack) are paths on `APP_ORIGIN`.
 
 ## 6. Bearer API (`/api/*`)
