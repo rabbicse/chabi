@@ -110,7 +110,7 @@ public class BffController {
         if (c.expiresAt() - now() < cfg.refreshLeewaySeconds()) {
             try {
                 Tokens t = refresher.refresh(c.refreshToken(), c.sessionId(), meta(req));
-                c = fromTokens(t, c.sessionId());
+                c = fromTokens(t, "");
                 jar.setSession(c, sessionAge(t));
             } catch (ChabiError e) {
                 if (Refresher.refused(e)) {
@@ -212,16 +212,17 @@ public class BffController {
             long lifetime = 300;
             String exp = e.details().get("expires_in");
             if (exp != null) {
-                long n;
+                java.math.BigDecimal n;
                 try {
-                    n = Long.parseLong(exp);
+                    n = new java.math.BigDecimal(exp);
                 } catch (NumberFormatException bad) {
                     throw ChabiError.upstream("mfa_required with an invalid expires_in");
                 }
-                if (n <= 0) {
+                // 300.0 is a whole number of seconds; 1.5 is not.
+                if (n.signum() <= 0 || n.stripTrailingZeros().scale() > 0) {
                     throw ChabiError.upstream("mfa_required with an invalid expires_in");
                 }
-                lifetime = Math.min(300, n);
+                lifetime = n.min(java.math.BigDecimal.valueOf(300)).longValue();
             }
             jar.setMfa(new Cookies.MfaCookie(token, now() + lifetime));
             return respond(req, res, Web.json(200, Map.of("status", "mfa_required")));

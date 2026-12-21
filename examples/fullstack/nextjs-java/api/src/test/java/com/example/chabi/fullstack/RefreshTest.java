@@ -236,12 +236,19 @@ class RefreshTest {
     }
 
     @Test
-    void refreshKeepsTheOldSessionIdWhenChabiSendsNone() throws Exception {
+    void refreshWithoutSessionIdCarriesOnWhileTheOldTokenIsValid() throws Exception {
         st.chabi.onRefresh = rt -> new Tokens(st.keys.tokenWith(), 900, "rt-new", 0, "");
         MvcResult r = st.mvc.perform(get("/bff/me").cookie(expiring())).andExpect(status().isOk()).andReturn();
-        String set = Stack.setCookie(r, st.cookies.sessionName()).orElseThrow();
-        assertThat(set).contains("Max-Age=2592000");
-        assertThat(st.cookies.openSession(Stack.value(set)).orElseThrow().sessionId()).isEqualTo("sess-1");
+        assertThat(Stack.setCookies(r)).isEmpty();
+    }
+
+    @Test
+    void refreshWithoutSessionIdFailsOnceTheOldTokenHasExpired() throws Exception {
+        st.chabi.onRefresh = rt -> new Tokens(st.keys.tokenWith(), 900, "rt-new", 0, "");
+        Cookie c = st.session(st.keys.tokenWith("exp", st.now() - 1), "rt-old", st.now() - 1, "sess-1");
+        MvcResult r = st.mvc.perform(get("/bff/me").cookie(c)).andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error.code").value("upstream_error")).andReturn();
+        assertThat(Stack.setCookies(r)).isEmpty();
     }
 
     @Test

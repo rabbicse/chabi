@@ -428,12 +428,20 @@ class BffTest {
 
     @Test
     void mfaRequiredWithBadExpiresInIsUpstreamError() throws Exception {
-        for (String bad : new String[] {"0", "-5", "abc", "", "1.5"}) {
+        for (String bad : new String[] {"0", "-5", "abc", "", "1.5", "0.0"}) {
             st.chabi.onLogin = () -> { throw ChabiError.fromChabi("mfa_required", "x",
                     Map.of("mfa_token", "t", "expires_in", bad)); };
             MvcResult r = signin().andExpect(status().isBadGateway())
                     .andExpect(jsonPath("$.error.code").value("upstream_error")).andReturn();
             assertThat(Stack.setCookies(r)).isEmpty();
         }
+    }
+
+    @Test
+    void mfaRequiredWholeNumberWithDecimalPointIsAccepted() throws Exception {
+        st.chabi.onLogin = () -> { throw ChabiError.fromChabi("mfa_required", "", Map.of("mfa_token", "m", "expires_in", "120.0")); };
+        MvcResult r = signin().andExpect(status().isOk()).andReturn();
+        assertThat(st.cookies.openMfa(Stack.value(Stack.setCookie(r, "chabi-nextjs-java-mfa").orElseThrow()))
+                .orElseThrow().expiresAt()).isEqualTo(st.now() + 120);
     }
 }

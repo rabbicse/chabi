@@ -61,15 +61,15 @@ class HeadersTest {
     }
 
     @Test
-    void encodedPathsStillGetNoStoreAndWwwAuthenticate() throws Exception {
+    void encodedPathsAreRefusedWithTheSameHeaders() throws Exception {
         Stack st = new Stack();
         MockHttpServletResponse r = run(st, get(java.net.URI.create("/%62ff/info")));
-        assertThat(r.getStatus()).isEqualTo(200);
+        assertThat(r.getStatus()).isEqualTo(404);
         assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(r.getHeader("Content-Security-Policy")).isEqualTo(CSP);
         r = run(st, get(java.net.URI.create("/%61pi/me")));
-        assertThat(r.getStatus()).isEqualTo(401);
+        assertThat(r.getStatus()).isEqualTo(404);
         assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
-        assertThat(r.getHeader("WWW-Authenticate")).startsWith("Bearer");
         r = run(st, get(java.net.URI.create("/api//nowhere;x=y")));
         assertThat(r.getHeader("Cache-Control")).isEqualTo("no-store");
     }

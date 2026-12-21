@@ -91,15 +91,38 @@ class CsrfTest {
                 .andExpect(status().isCreated());
     }
 
+    org.springframework.test.web.servlet.request.RequestPostProcessor uriOf(String raw) {
+        return r -> { ((org.springframework.mock.web.MockHttpServletRequest) r).setRequestURI(raw); return r; };
+    }
+
+    void neverReaches(MockHttpServletRequestBuilder req) throws Exception {
+        MvcResult r = st.mvc.perform(req).andReturn();
+        assertThat(r.getResponse().getStatus()).isIn(403, 404, 405);
+        assertThat(Stack.setCookies(r)).isEmpty();
+        assertThat(st.chabi.calls).isEmpty();
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"/%62ff/signin", "/bff/%73ignin", "/%62ff/%73ignin", "/bff//signin",
-            "/./bff/signin", "/x/../bff/signin", "/bff/./signin", "/bff/signin;a=b", "/bff;a=b/signin"})
-    void encodedOrOddPathsAreCheckedLikeBff(String path) throws Exception {
-        java.net.URI uri = java.net.URI.create(path);
-        refused(post(uri).content("{\"email\":\"a@example.com\",\"password\":\"p\"}")
-                .contentType("application/json").header("Origin", "http://evil.example"));
-        refused(post(uri).content("{\"email\":\"a@example.com\",\"password\":\"p\"}")
-                .contentType("text/plain").header("Origin", Stack.ORIGIN));
+    @ValueSource(strings = {"/%62ff/signin", "/bff/%73ignin", "/%62ff/%73ignin", "/bff/./signin", "/x/../bff/signin",
+            "/bff/signin;x", "/bff;a=b/signin", "/bff/signin/", "/BFF/signin", "//bff/signin", "/bff//signin",
+            "/./bff/signin", "/bff/%zz"})
+    void validOriginSpellingsNeverReachSignin(String path) throws Exception {
+        st.chabi.onLogin = () -> st.tokens("rt-1");
+        String body = "{\"email\":\"a@example.com\",\"password\":\"p\"}";
+        // The request URI is set as sent, whatever the URI parser would make of it.
+        neverReaches(post("/bff/signin").with(uriOf(path)).content(body).contentType("application/json")
+                .header("Origin", Stack.ORIGIN));
+        neverReaches(post("/bff/signin").with(uriOf(path)).content(body).contentType("application/json")
+                .header("Origin", "http://evil.example"));
+        neverReaches(post("/bff/signin").with(uriOf(path)).content(body).contentType("text/plain")
+                .header("Origin", Stack.ORIGIN));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/BFF/me", "/%62ff/me", "/bff/./me", "/bff/me/", "//bff/me"})
+    void readsBySpellingNeverSucceed(String path) throws Exception {
+        MvcResult r = st.mvc.perform(get("/bff/me").with(uriOf(path)).cookie(st.session())).andReturn();
+        assertThat(r.getResponse().getStatus()).isIn(404, 405);
         assertThat(st.chabi.calls).isEmpty();
     }
 }

@@ -91,37 +91,52 @@ public final class Web {
      * request URI would let /%62ff/signin route to /bff/signin without being treated as /bff.
      */
     static String path(HttpServletRequest req) {
-        String uri = req.getRequestURI();
-        String ctx = req.getContextPath();
-        String raw = ctx != null && !ctx.isEmpty() && uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
-        return normalize(raw);
+        String raw = rawPath(req);
+        String n = normalize(raw);
+        return n == null ? raw : n;
     }
 
+    /** The request URI without the context path, exactly as sent. */
+    static String rawPath(HttpServletRequest req) {
+        String uri = req.getRequestURI();
+        String ctx = req.getContextPath();
+        return ctx != null && !ctx.isEmpty() && uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
+    }
+
+    /**
+     * The canonical form of a path, or null when a percent escape cannot be decoded. Each segment
+     * is cut at ';' and percent-decoded on its own (as Spring does), then empty and "." segments
+     * are dropped and ".." is resolved.
+     */
     static String normalize(String raw) {
-        StringBuilder noParams = new StringBuilder();
+        java.util.ArrayDeque<String> out = new java.util.ArrayDeque<>();
         for (String seg : raw.split("/", -1)) {
             int semi = seg.indexOf(';');
-            noParams.append(semi < 0 ? seg : seg.substring(0, semi)).append('/');
-        }
-        String decoded;
-        try {
-            decoded = java.net.URLDecoder.decode(noParams.toString().replace("+", "%2B"),
-                    java.nio.charset.StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            decoded = noParams.toString();
-        }
-        java.util.ArrayDeque<String> out = new java.util.ArrayDeque<>();
-        for (String seg : decoded.split("/")) {
-            if (seg.isEmpty() || seg.equals(".")) {
-                continue;
+            String part = semi < 0 ? seg : seg.substring(0, semi);
+            String decoded;
+            try {
+                decoded = java.net.URLDecoder.decode(part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                return null;
             }
-            if (seg.equals("..")) {
-                out.pollLast();
-            } else {
-                out.addLast(seg);
+            for (String d : decoded.split("/")) {
+                if (d.isEmpty() || d.equals(".")) {
+                    continue;
+                }
+                if (d.equals("..")) {
+                    out.pollLast();
+                } else {
+                    out.addLast(d);
+                }
             }
         }
         return "/" + String.join("/", out);
+    }
+
+    /** True for /bff and /api paths (any case), however spelled. */
+    static boolean guarded(String p) {
+        String l = p.toLowerCase(java.util.Locale.ROOT);
+        return l.equals("/bff") || l.startsWith("/bff/") || l.equals("/api") || l.startsWith("/api/");
     }
 
     /** The request body as a JSON object of at most 16 KiB (section 5). */
