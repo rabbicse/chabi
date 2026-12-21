@@ -112,7 +112,7 @@ def rfc3339(value: object) -> str:
     """Section 7.3: any RFC 3339 time as UTC, whole seconds, ``Z``."""
     if not isinstance(value, str):
         raise upstream()
-    m = _TIME_RE.match(value)
+    m = _TIME_RE.fullmatch(value)
     if not m:
         raise upstream()
     offset = "+00:00" if m.group(4) in ("Z", "z") else m.group(4)

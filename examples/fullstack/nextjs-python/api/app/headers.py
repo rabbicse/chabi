@@ -62,8 +62,8 @@ def _header(scope: dict, name: bytes) -> bytes | None:
 
 def same_origin_json(scope: dict, origin: str) -> bool:
     """Section 4.1: Origin equals APP_ORIGIN byte for byte, and the media type is JSON."""
-    got = _header(scope, b"origin")
-    if got is None or got != origin.encode("latin-1"):
+    origins = [v for k, v in scope.get("headers", []) if k.lower() == b"origin"]
+    if len(origins) != 1 or origins[0] != origin.encode("latin-1"):
         return False
     ctype = _header(scope, b"content-type")
     if ctype is None:
@@ -82,6 +82,20 @@ class CrossSiteCheck:
         self.origin = origin
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        raw = scope.get("raw_path")
+        if scope["type"] == "http" and raw is not None and raw.split(b"?", 1)[0] != scope.get("path", "").encode():
+            # Section 5.17: a percent-encoded spelling of a path (/%62ff/signin) is never
+            # routed, so it cannot dodge the checks that look at the literal path.
+            body = error_body("not_found", "not found")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 404,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
         if (
             scope["type"] == "http"
             and scope.get("path", "").startswith("/bff/")

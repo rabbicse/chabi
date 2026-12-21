@@ -90,6 +90,7 @@ def build(
         redoc_url=None,
         openapi_url=None,
         lifespan=lifespan,
+        redirect_slashes=False,
         routes=[*bff.routes(deps), *resource.routes(deps), Route("/healthz", healthz, methods=["GET"])],
         exception_handlers={HTTPException: _not_routed},
     )

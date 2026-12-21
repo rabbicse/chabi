@@ -19,6 +19,12 @@ def assert_refused(r, code="invalid_token"):
     assert r.headers["www-authenticate"] == f'Bearer error="{code}"'
 
 
+def assert_unavailable(r):
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "chabi_unavailable"
+    assert "www-authenticate" not in r.headers
+
+
 async def test_valid_token(stack):
     r = await call(stack, token_for(stack.clock, "writer"))
     assert r.status_code == 200
@@ -186,21 +192,26 @@ async def test_bad_key_set_answer_keeps_old_keys(stack, bad):
     assert stack.jwks.fetches == 2
     r = await stack.get("/bff/me", cookie)
     assert r.status_code == 200 and "set-cookie" not in r.headers  # the session stays valid
-    # the 30 s refetch limit still holds after a bad answer
+    # the 30 s refetch limit still holds after a bad answer; no cached key matches an
+    # unknown kid while the key set is unreadable, so the answer is 503 (section 4.3 rule 2)
     stack.clock.now += 29
-    assert_refused(await call(stack, sign(claims(stack.clock), kid="unknown")))
+    assert_unavailable(await call(stack, sign(claims(stack.clock), kid="unknown")))
     assert stack.jwks.fetches == 2
     stack.clock.now += 1
-    assert_refused(await call(stack, sign(claims(stack.clock), kid="unknown")))
+    assert_unavailable(await call(stack, sign(claims(stack.clock), kid="unknown")))
     assert stack.jwks.fetches == 3
 
 
-async def test_bad_key_set_with_no_old_keys_refuses_as_json(stack):
-    stack.jwks.bad = httpx.Response(200, json={"keys": 5})
-    r = await call(stack, token_for(stack.clock))
-    assert_refused(r)
+@pytest.mark.parametrize("bad", list(BAD_KEY_SETS), ids=list(BAD_KEY_SETS))
+async def test_unreadable_key_set_with_no_keys_is_503_and_keeps_the_cookie(stack, bad):
+    stack.jwks.bad = BAD_KEY_SETS[bad]()
+    assert_unavailable(await call(stack, token_for(stack.clock)))
     r = await stack.get("/bff/me", stack.session_cookie())
-    assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_token"
+    assert r.status_code == 503 and r.json()["error"]["code"] == "chabi_unavailable"
+    assert "set-cookie" not in r.headers  # the token was not shown to be bad
+    stack.jwks.bad = None  # the key set comes back: the same cookie works again
+    stack.clock.now += 30
+    assert (await stack.get("/bff/me", stack.session_cookie())).status_code == 200
 
 
 async def test_valid_empty_key_set_replaces_keys(stack):

@@ -135,7 +135,7 @@ def load(env: dict[str, str] | None = None, dotenv: Path | None = None) -> Confi
         raise ConfigError("SESSION_SECRET must be at least 32 bytes")
 
     cookie = get("SESSION_COOKIE", DEFAULT_COOKIE)
-    if not _COOKIE_RE.match(cookie):
+    if not _COOKIE_RE.fullmatch(cookie):
         raise ConfigError("SESSION_COOKIE must be 1 to 40 characters from a-z, 0-9 and -")
 
     leeway_raw = get("SESSION_REFRESH_LEEWAY_SECONDS", "30")

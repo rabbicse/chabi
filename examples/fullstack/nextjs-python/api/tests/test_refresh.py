@@ -75,17 +75,27 @@ async def test_not_now_with_expired_token_answers_the_error(stack):
     assert set_cookies(r) == {}
 
 
-async def test_new_session_id_kept_when_chabi_sends_none(stack):
+def _refresh_without_session_id(stack):
     async def refresh(token, meta):
         stack.chabi.calls.append(("refresh", (token,)))
         t = stack.chabi.tokens()
         return type(t)(t.access_token, t.expires_in, t.refresh_token, 0, "")
 
     stack.chabi.refresh = refresh
+
+
+async def test_refresh_answer_without_session_id_is_upstream_error_and_sets_no_cookie(stack):
+    _refresh_without_session_id(stack)
+    r = await stack.get("/bff/me", stack.session_cookie(expires_in=-1))  # expired: the error is answered
+    assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_error"
+    assert set_cookies(r) == {}
+    assert len(stack.deps.refresher) == 0  # not remembered
+
+
+async def test_refresh_answer_without_session_id_continues_with_unexpired_token(stack):
+    _refresh_without_session_id(stack)
     r = await stack.get("/bff/me", stack.session_cookie(expires_in=10))
-    c = set_cookies(r)[stack.deps.cfg.cookie_name]
-    assert stack.open_session(c)["session_id"] == "sess-1"
-    assert "Max-Age=2592000" in c
+    assert r.status_code == 200 and set_cookies(r) == {}
 
 
 async def test_signout_uses_newest_token_and_forgets(stack):
