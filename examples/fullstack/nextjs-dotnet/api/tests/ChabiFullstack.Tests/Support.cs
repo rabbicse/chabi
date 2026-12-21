@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ChabiFullstack.Tests;
@@ -315,7 +316,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
         }
         builder.ConfigureTestServices(services =>
         {
-            services.AddLogging(l => l.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace)
+            services.AddLogging(l => l.SetMinimumLevel(LogLevel.Trace)
                 .AddProvider(new CapturingLoggerProvider(Logs)));
             services.RemoveAll<IChabiClient>();
             services.AddSingleton<IChabiClient>(Chabi);

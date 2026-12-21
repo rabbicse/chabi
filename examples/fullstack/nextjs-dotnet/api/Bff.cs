@@ -105,7 +105,11 @@ public sealed partial class Bff(
             {
                 return Errors.Write(502, ChabiError.Upstream, "the sign-in service asked for a second factor without a token");
             }
-            var lifetime = e.Details.TryGetValue("expires_in", out var s) && long.TryParse(s, out var seconds) ? Math.Min(300, seconds) : 300;
+            long lifetime = 300;
+            if (e.Details.TryGetValue("expires_in", out var s))
+            {
+                lifetime = long.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) ? Math.Min(300, seconds) : 0;
+            }
             if (lifetime <= 0)
             {
                 return Errors.Write(502, ChabiError.Upstream, "the sign-in service gave a second-factor token that is already expired");

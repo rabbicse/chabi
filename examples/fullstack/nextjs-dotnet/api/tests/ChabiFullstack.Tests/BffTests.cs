@@ -505,6 +505,8 @@ public class BffTests : IDisposable
     [Theory]
     [InlineData("0")]
     [InlineData("-5")]
+    [InlineData("soon")]
+    [InlineData("")]
     public async Task MfaRequiredWithNonPositiveLifetimeIsUpstreamError(string expiresIn)
     {
         app.Chabi.OnLogin = (_, _) => throw new ChabiError("mfa_required", "x",
