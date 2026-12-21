@@ -108,6 +108,11 @@ class WitnessTest(unittest.TestCase):
         self.assertEqual(json.loads(raw)["graphql_ops"], {"Refresh": 2, "me": 1, "(unparsed)": 2})
         self.assertNotIn("secret-token-xyz", raw)
 
+    def test_deeply_nested_json_is_unparsed_not_a_crash(self):
+        deep = b"[" * 200000 + b"]" * 200000
+        self.assertEqual(witness.graphql_operation(deep), "(unparsed)")
+        self.assertEqual(witness.graphql_operation(b'{"a":' * 200000), "(unparsed)")
+
     def test_graphql_operations_are_bounded(self):
         port = self.start("graphql")
         for i in range(150):

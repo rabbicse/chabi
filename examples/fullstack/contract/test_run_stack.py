@@ -20,11 +20,29 @@ class RunStackDryTest(unittest.TestCase):
             r = dry(s["name"], "rest")
             self.assertEqual(r.returncode, 0, (s["name"], r.stdout, r.stderr))
             lines = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
-            self.assertEqual(lines["health"], s["health"], s["name"])
+            self.assertEqual(lines["health"], s["health"] if s["start"]["web"] else s["api_health"], s["name"])
+            self.assertEqual(lines["api_health"], s["api_health"], s["name"])
+            self.assertEqual(lines["configure"], s.get("configure", "api/configure.sh"), s["name"])
             self.assertEqual(lines["api"], s["start"]["api"], s["name"])
             self.assertEqual(lines["web"], s["start"]["web"] or "", s["name"])
             self.assertEqual(lines["grpc_target"], "127.0.0.1:8091", "the backend dials the counting proxy, not Chabi's gRPC port")
             self.assertEqual(lines["trust_proxy_headers"], "false")
+
+    def test_configure_script_is_where_each_stack_keeps_it(self):
+        stacks_dir = os.path.join(HERE, "..")
+        for s in STACKS:
+            d = os.path.join(stacks_dir, s["name"])
+            if os.path.isdir(d):  # stacks not built yet have no directory
+                self.assertTrue(os.access(os.path.join(d, s.get("configure", "api/configure.sh")), os.X_OK), s["name"])
+
+    def test_stacks_without_a_web_part_are_checked_on_the_api_port(self):
+        for s in STACKS:
+            if s["start"]["web"] is None:
+                self.assertEqual(s["health"], s["api_health"], s["name"])
+
+    def test_python_starts_with_app_main(self):
+        py = next(s for s in STACKS if s["name"] == "nextjs-python")
+        self.assertIn("python3 -m app.main", py["start"]["api"])
 
     def test_unknown_stack_and_bad_transport_fail(self):
         self.assertNotEqual(dry("no-such-stack", "rest").returncode, 0)

@@ -34,8 +34,11 @@ for stack in "${stacks[@]}"; do
       slow=(); [ "${GRID_SKIP_SLOW:-0}" = 1 ] && slow=(--skip-slow)
       if python3 -I "$here/verify.py" --base "$base" --stack "$stack" --transport "$t" --origin "$origin" \
            --witness "http://127.0.0.1:8090" "${slow[@]}"; then v=ok; else v=FAIL; fi
-      if [ "${GRID_SKIP_BROWSER:-0}" != 1 ] && [ -f "$root/examples/fullstack/e2e/contract.spec.ts" ]; then
-        if (cd "$root/examples/fullstack/e2e" && E2E_STACK="$stack" E2E_BASE_URL="$origin" E2E_TRANSPORT="$t" \
+      if [ "${GRID_SKIP_BROWSER:-0}" != 1 ]; then
+        # A missing suite is a failure: a skip must never pass.
+        spec="${GRID_SPEC:-$root/examples/fullstack/e2e/contract.spec.ts}"
+        if [ ! -f "$spec" ]; then echo "error: $spec is missing" >&2; b=FAIL
+        elif (cd "$root/examples/fullstack/e2e" && E2E_STACK="$stack" E2E_BASE_URL="$origin" E2E_TRANSPORT="$t" \
               npx playwright test contract.spec.ts); then b=ok; else b=FAIL; fi
       fi
     else

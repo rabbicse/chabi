@@ -67,23 +67,26 @@ if [ "$stack" != chabi-only ]; then
 import json, sys
 for s in json.load(open(sys.argv[1])):
     if s["name"] == sys.argv[2]:
-        print(s["health"]); print(s["start"]["api"]); print(s["start"]["web"] or ""); break
+        web = s["start"]["web"] or ""
+        # Without a web part the api is the whole stack: check the api port, not the web port.
+        print(s["health"] if web else s["api_health"]); print(s["api_health"]); print(s["start"]["api"]); print(web)
+        print(s.get("configure", "api/configure.sh")); break
 else:
     sys.exit("unknown stack " + sys.argv[2])
 PY
 )" || exit 1
   # The third line is empty for stacks without a web command: read returns 1 at the end of
   # input, which must not stop the script.
-  { read -r health || true; read -r start_api || true; read -r start_web || true; } <<< "$entry"
+  { read -r health || true; read -r api_health || true; read -r start_api || true; read -r start_web || true; read -r configure || true; } <<< "$entry"
   stackdir="$root/examples/fullstack/$stack"
   if [ "${RUN_STACK_DRY:-0}" = 1 ]; then
     # Prints what would be started and starts nothing (the script's test uses it).
-    printf 'stack=%s\ntransport=%s\nhealth=%s\napi=%s\nweb=%s\ngrpc_target=%s\ntrust_proxy_headers=false\n' \
-      "$stack" "$transport" "$health" "$start_api" "$start_web" "$grpc_proxy"
+    printf 'stack=%s\ntransport=%s\nhealth=%s\napi_health=%s\nconfigure=%s\napi=%s\nweb=%s\ngrpc_target=%s\ntrust_proxy_headers=false\n' \
+      "$stack" "$transport" "$health" "$api_health" "$configure" "$start_api" "$start_web" "$grpc_proxy"
     exit 0
   fi
   [ -d "$stackdir" ] || { echo "error: $stackdir does not exist yet" >&2; exit 1; }
-  [ -x "$stackdir/configure.sh" ] || { echo "error: $stackdir/configure.sh is missing or not executable" >&2; exit 1; }
+  [ -x "$stackdir/$configure" ] || { echo "error: $stackdir/$configure is missing or not executable" >&2; exit 1; }
 fi
 
 if [ -f "$state/pids" ]; then echo "error: $state/pids exists: run '$0 stop' first" >&2; exit 1; fi
@@ -122,7 +125,7 @@ if [ "$stack" = chabi-only ]; then
   exit 0
 fi
 
-(cd "$stackdir" && ./configure.sh > /dev/null) || fail "$stack/configure.sh failed"
+(cd "$stackdir/$(dirname "$configure")" && "./$(basename "$configure")" > /dev/null) || fail "$stack/configure.sh failed"
 
 python3 "$here/witness.py" --listen "$witness_addr" --upstream "http://$chabi_http" --mode "$transport" \
   --grpc-listen "$grpc_proxy" --grpc-upstream "$chabi_grpc" &
@@ -141,7 +144,8 @@ if [ -n "$start_web" ]; then
   (cd "$stackdir" && exec env "${backend_env[@]}" bash -c "$start_web") > "$state/web.log" 2>&1 &
   remember web $!
 fi
-wait_for "$health" 180 "$stack"
+wait_for "$api_health" 180 "$stack api"
+[ "$health" = "$api_health" ] || wait_for "$health" 180 "$stack web"
 
 echo "PIDS $(tr '\n' ' ' < "$state/pids")"
 echo "READY $stack $transport $health"

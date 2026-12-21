@@ -46,7 +46,7 @@ def graphql_operation(body):
     document, else "(unparsed)". Only this short name leaves the function."""
     try:
         doc = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # deeply nested JSON raises RecursionError
         return "(unparsed)"
     if not isinstance(doc, dict):
         return "(unparsed)"
