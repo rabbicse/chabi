@@ -212,7 +212,7 @@ class Run:
 
     # ---- the stack under test
     def send(self, method, path, body=None, raw=None, cookies=None, origin="default", ctype="default",
-             headers=None, bearer=None, ua="default", track=True):
+             headers=None, bearer=None, ua="default", track=True, extra=None):
         h = {"User-Agent": self.ua if ua == "default" else ua, "Accept": "application/json"}
         if origin == "default":
             origin = self.origin if method not in ("GET", "HEAD") and path.startswith("/bff/") else False
@@ -231,7 +231,15 @@ class Run:
             h["Authorization"] = "Bearer " + bearer
         h.update(headers or {})
         conn = http.client.HTTPConnection(self.host, self.port, timeout=30)
-        conn.request(method, path, body=data, headers=h)
+        if extra:  # headers that must appear more than once: sent one by one, as (name, value) pairs
+            conn.putrequest(method, path, skip_accept_encoding=True)
+            for k, v in list(h.items()) + list(extra):
+                conn.putheader(k, v)
+            if data is not None:
+                conn.putheader("Content-Length", str(len(data)))
+            conn.endheaders(data)
+        else:
+            conn.request(method, path, body=data, headers=h)
         res = conn.getresponse()
         r = Resp(res.status, res.getheaders(), res.read())
         conn.close()
@@ -405,6 +413,43 @@ def transport_findings(transport, w):
     return out
 
 
+# Ways to spell a state-changing BFF route that a router might still send to the handler
+# (CONTRACT.md 4.1: the check runs before routing; 5.17: unknown paths are 404). Each is sent
+# with a bad Origin and again as text/plain: the answer must be 403 or 404.
+PATH_SPELLINGS = ["/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin",
+                  "/bff/%2e/signin", "/bff/signin/", "/BFF/signin", "/bff//signin", "/api/%2e%2e/bff/signin"]
+
+
+def spelling_problem(r):
+    """What is wrong with an answer to a mis-spelled state-changing BFF path, or None.
+    Allowed: 403 or 404, no cookie, no redirect."""
+    if r.status not in (403, 404):
+        return "status %s, want 403 or 404" % r.status
+    if r.cookies():
+        return "it set a cookie"
+    if r.header("Location") is not None:
+        return "it sent a Location header"
+    return None
+
+
+def login_count(transport, counts):
+    """Login calls the witness has seen (REST path, GraphQL operation); None for gRPC."""
+    if transport == "rest":
+        return (counts.get("allowed") or {}).get("/api/v1/auth/login", 0)
+    if transport == "graphql":
+        return (counts.get("graphql_ops") or {}).get("Login", 0)
+    return None
+
+
+def revoke_count(transport, counts):
+    """RevokeMySession calls the witness has seen; None for gRPC."""
+    if transport == "rest":
+        return sum(v for k, v in (counts.get("allowed") or {}).items() if k.startswith("/api/v1/users/me/sessions/"))
+    if transport == "graphql":
+        return (counts.get("graphql_ops") or {}).get("RevokeMySession", 0)
+    return None
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--base", required=True, help="where the stack listens, e.g. http://127.0.0.1:3004")
@@ -572,6 +617,38 @@ def checks(run):
     check("a forged X-Forwarded-For is ignored: Chabi records the socket peer 127.0.0.1, not %s (the stack runs with TRUST_PROXY_HEADERS=false)" % forged_ip,
           len(cur) == 1 and cur[0].get("ip") == "127.0.0.1", str(cur[:1] and cur[0].get("ip")))
 
+    # ------------------------------------------------------------ path spellings
+    print("\nPath spellings, trailing slash, duplicate Origin")
+
+    def counted(fn):
+        return fn(r_.transport, witness_counts(r_)) if r_.witness else None
+
+    logins_before = counted(login_count)
+    for path in PATH_SPELLINGS:
+        for label, kw in (("a foreign Origin", {"origin": "http://evil.example"}), ("text/plain", {"ctype": "text/plain"})):
+            r = r_.send("POST", path, bogus, track=False, **kw)
+            why = spelling_problem(r)
+            check("POST %s with %s is 403 or 404, never sign-in (4.1, 5.17)" % (path, label), why is None, "%s %s" % (r.brief(), why))
+    logins_after = counted(login_count)
+    if logins_before is not None:
+        check("  none of them reached Chabi's Login (4.1)", logins_after == logins_before, "%s -> %s" % (logins_before, logins_after))
+    for path in ("/%62ff/me", "/BFF/me"):
+        r = r_.send("GET", path, cookies=dict(a0.jar), track=False)
+        check("GET %s is not 2xx, or is 200 with Cache-Control: no-store (4.5)" % path,
+              not 200 <= r.status < 300 or r.header("Cache-Control") == "no-store", r.brief())
+    for path in ("/%61pi/me", "/api;x/me"):
+        r = r_.send("GET", path, track=False)
+        check("GET %s is 404, or 401 missing_token with WWW-Authenticate (6)" % path,
+              r.status == 404 or (r.status == 401 and r.code == "missing_token" and r.header("WWW-Authenticate") == 'Bearer error="missing_token"'), r.brief())
+    r = r_.send("GET", "/bff/me/", cookies=dict(a0.jar))
+    check("GET /bff/me/ is 404 not_found, never a redirect (5.17)", r.status == 404 and r.code == "not_found" and r.header("Location") is None, r.brief())
+    r = r_.send("POST", "/bff/signin/", bogus)
+    check("POST /bff/signin/ with a good Origin is 404 not_found, never a redirect (5.17)", r.status == 404 and r.code == "not_found" and r.header("Location") is None, r.brief())
+    r = r_.send("POST", "/bff/signin", bogus, origin=False, extra=[("Origin", r_.origin), ("Origin", "http://evil.example")])
+    check("two Origin headers are 403 forbidden_origin (4.1)", r.status == 403 and r.code == "forbidden_origin", r.brief())
+    r = r_.send("POST", "/bff/signin", bogus, origin=False, extra=[("Origin", r_.origin), ("Origin", r_.origin)])
+    check("  even two equal ones (4.1)", r.status == 403 and r.code == "forbidden_origin", r.brief())
+
     # ------------------------------------------------------------ roles and notes
     print("\nRoles and notes")
     for p, role in ((A, "writer"), (B, "writer"), (R, "reader"), (C, "editor")):
@@ -666,13 +743,37 @@ def checks(run):
     if r_.transport in ("rest", "graphql"):
         check("  the user agent is the browser's (REST and GraphQL forward it)", cur and cur[0].get("user_agent") == r_.ua, str(cur[:1] and cur[0].get("user_agent")))
     check("  the session of the other browser is listed", any(s.get("id") == sid2 for s in items), "")
+    revokes_before = r_.witness and revoke_count(r_.transport, witness_counts(r_))
+    for label, sid in (("65 characters", "a" * 65), ("a trailing newline", "abc%0A"), ("a trailing newline after a real-looking ID", "a" * 20 + "%0A")):
+        expect("DELETE /bff/sessions/{id} with %s is 404 not_found (5.9)" % label, s1.call("DELETE", "/bff/sessions/" + sid), 404, "not_found")
+    if r_.witness and revokes_before is not None:
+        now = revoke_count(r_.transport, witness_counts(r_))
+        check("  and made no call to Chabi (5.9)", now == revokes_before, "%s -> %s" % (revokes_before, now))
     expect("DELETE /bff/sessions/{id} of another session is 204", s1.call("DELETE", "/bff/sessions/" + str(sid2)), 204)
+    live2 = s2.copy().call("GET", "/bff/me/live")
+    check("  the revoked session on /bff/me/live is 401 invalid_token and its cookie is cleared (5.7, 3.4)",
+          live2.status == 401 and live2.code == "invalid_token" and live2.cookie(r_.cookie_name) is not None and is_cleared(live2.cookie(r_.cookie_name)), live2.brief())
     r = s2.call("GET", "/bff/me")
     check("  the revoked session's cookie is then refused (401 invalid_token) and cleared", r.status == 401 and r.code == "invalid_token" and r_.cookie_name not in s2.jar, r.brief())
     check("  and it is no longer listed", all(s.get("id") != sid2 for s in ((s1.call("GET", "/bff/sessions").json or {}).get("items") or [])), "")
     expect("revoking a session that does not exist is 404 not_found", s1.call("DELETE", "/bff/sessions/" + sid2), 404, "not_found")
     r = s1.call("DELETE", "/bff/sessions/" + str(sid1))
     check("revoking the caller's own session is 204 and clears the cookie", r.status == 204 and r.cookie(r_.cookie_name) is not None and is_cleared(r.cookie(r_.cookie_name)), r.brief())
+
+    if r_.transport in ("rest", "graphql"):
+        ua_long = "u" * 600
+        ub = Browser(r_)
+        sign_in(ub, A, ua=ua_long)
+        cur = [x for x in ((ub.call("GET", "/bff/sessions").json or {}).get("items") or []) if x.get("current")]
+        check("a 600-byte User-Agent is stored cut to its first 512 bytes (4.4)", bool(cur) and cur[0].get("user_agent") == ua_long[:512], str(len(str((cur or [{}])[0].get("user_agent", "")))))
+    lk = person("lock")
+    sign_up(Browser(r_), lk)
+    last = None
+    for _ in range(6):
+        last = Browser(r_).call("POST", "/bff/signin", {"email": lk["email"], "password": "wrong " + tag})
+    ra = last.header("Retry-After")
+    check("six wrong passwords lock the account: 423 account_locked, Retry-After digits when sent (8.1)",
+          last.status == 423 and last.code == "account_locked" and (ra is None or ra.isdigit()), last.brief() + " Retry-After=%s" % ra)
 
     # ------------------------------------------------------------ sign-out
     print("\nSign-out")
@@ -699,6 +800,8 @@ def checks(run):
     secret = bj.get("secret", "")
     r = m.call("POST", "/bff/mfa/totp/confirm", {"code": "000000" if totp(secret) != "000000" else "000001"})
     check("confirming with a wrong code is 401 invalid_mfa_code", r.status == 401 and r.code == "invalid_mfa_code", r.brief())
+    m2 = Browser(r_)
+    sign_in(m2, M)
     confirm = m.call("POST", "/bff/mfa/totp/confirm", {"code": totp(secret)})
     codes = (confirm.json or {}).get("recovery_codes") if isinstance(confirm.json, dict) else None
     confirmed_step = int(time.time() // 30)
@@ -707,6 +810,9 @@ def checks(run):
     st = m.call("GET", "/bff/mfa")
     check("GET /bff/mfa is now {enabled true, recovery_codes_left 10}", st.json == {"enabled": True, "recovery_codes_left": 10}, str(st.json))
     expect("the session that turned it on stays signed in", m.call("GET", "/bff/me"), 200)
+    r = m2.call("GET", "/bff/me")
+    check("confirming ended the user's other sessions: the other browser is 401 invalid_token and cleared (5.12)",
+          r.status == 401 and r.code == "invalid_token" and r_.cookie_name not in m2.jar, r.brief())
     expect("turning it on twice is 409 mfa_already_enabled", m.call("POST", "/bff/mfa/totp", {"password": M["password"]}), 409, "mfa_already_enabled")
 
     t = Browser(r_)
@@ -737,6 +843,16 @@ def checks(run):
     sign_in(t4, M)
     r = t4.call("POST", "/bff/signin/mfa", {"code": 123456})
     check("a code of the wrong type is 400 validation_failed with details.code", r.status == 400 and r.code == "validation_failed" and isinstance(r.details, dict) and "code" in r.details, r.brief())
+
+    # sign-in and sign-up clear an MFA cookie the browser carried (3.4, 5.3)
+    for label, call in (("sign-in", lambda x: sign_in(x, B)), ("sign-up", lambda x: sign_up(x, person("n")))):
+        x = Browser(r_)
+        sign_in(x, M)  # M has two-step sign-in: this sets the MFA cookie
+        had = r_.mfa_name in x.jar
+        r = call(x)
+        cc = r.cookie(r_.mfa_name)
+        check("%s with an MFA cookie answers signed_in and clears the MFA cookie (3.4)" % label,
+              had and r.status in (200, 201) and r.json == {"status": "signed_in"} and cc is not None and is_cleared(cc), r.brief() + ("" if had else " (no MFA cookie to start with)"))
 
     # ------------------------------------------------------------ Bearer
     print("\nBearer API")

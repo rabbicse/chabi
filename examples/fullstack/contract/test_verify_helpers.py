@@ -1,6 +1,9 @@
 """Tests for the helpers in verify.py (the checks themselves run against a real stack)."""
 import base64
 import hashlib
+import http.server
+import threading
+import types
 import unittest
 
 import verify
@@ -135,6 +138,63 @@ class ArgsTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             verify.parse_args(self.base + ["--witness", "http://w", "--no-witness"])
         self.assertEqual(e.exception.code, 2)
+
+
+class PathSpellingTest(unittest.TestCase):
+    def test_required_spellings_are_covered(self):
+        for p in ("/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/bff/%2e/signin", "/bff/signin/"):
+            self.assertIn(p, verify.PATH_SPELLINGS)
+
+    def resp(self, status, headers=()):
+        return verify.Resp(status, list(headers), b"")
+
+    def test_only_403_and_404_without_cookie_or_redirect_pass(self):
+        self.assertIsNone(verify.spelling_problem(self.resp(403)))
+        self.assertIsNone(verify.spelling_problem(self.resp(404)))
+        for status in (200, 201, 204, 301, 307, 401, 405, 423, 429):
+            self.assertIsNotNone(verify.spelling_problem(self.resp(status)), status)
+        self.assertIsNotNone(verify.spelling_problem(self.resp(404, [("Set-Cookie", "a=b")])))
+        self.assertIsNotNone(verify.spelling_problem(self.resp(404, [("Location", "http://h/")])))
+
+
+class WitnessCountersTest(unittest.TestCase):
+    def test_login_and_revoke_counts_per_transport(self):
+        w = {"allowed": {"/api/v1/auth/login": 2, "/api/v1/users/me/sessions/x": 1, "/api/v1/users/me/sessions": 5},
+             "graphql_ops": {"Login": 3, "RevokeMySession": 4}}
+        self.assertEqual(verify.login_count("rest", w), 2)
+        self.assertEqual(verify.login_count("graphql", w), 3)
+        self.assertIsNone(verify.login_count("grpc", w))
+        self.assertEqual(verify.revoke_count("rest", w), 1, "the list path is not a revoke")
+        self.assertEqual(verify.revoke_count("graphql", w), 4)
+        self.assertIsNone(verify.revoke_count("grpc", w))
+        self.assertEqual(verify.login_count("rest", {}), 0)
+
+
+class DuplicateHeaderTest(unittest.TestCase):
+    def test_send_can_repeat_a_header(self):
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.headers.get_all("Origin"))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            a = types.SimpleNamespace(base="http://127.0.0.1:%d" % srv.server_address[1], stack="vite-go", origin="http://localhost:3004",
+                                      witness=None, no_witness=True, skip_slow=True)
+            run = verify.Run(a)
+            r = run.send("POST", "/bff/signin", {"a": 1}, origin=False, extra=[("Origin", "http://a"), ("Origin", "http://b")], track=False)
+            self.assertEqual(r.status, 204)
+            self.assertEqual(seen, [["http://a", "http://b"]])
+        finally:
+            srv.shutdown()
 
 
 if __name__ == "__main__":
