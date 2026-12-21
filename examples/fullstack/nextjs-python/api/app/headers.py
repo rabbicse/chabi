@@ -82,6 +82,20 @@ class CrossSiteCheck:
         self.origin = origin
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        raw = scope.get("raw_path")
+        if scope["type"] == "http" and raw is not None and raw.split(b"?", 1)[0] != scope.get("path", "").encode():
+            # Section 5.17: a percent-encoded spelling of a path (/%62ff/signin) is never
+            # routed, so it cannot dodge the checks that look at the literal path.
+            body = error_body("not_found", "not found")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 404,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
         if (
             scope["type"] == "http"
             and scope.get("path", "").startswith("/bff/")

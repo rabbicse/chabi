@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.responses import JSONResponse, Response
 
 from .chabi.client import ChabiClient, ClientMeta
 from .chabi.errors import BACKEND_STATUS, CHABI_STATUS, ChabiError
@@ -150,9 +150,11 @@ def endpoint(deps: Deps, fn: Handler, bearer: bool = False) -> Callable[[Request
                 return error_response(ctx, exc, bearer)
         except Exception as exc:  # noqa: BLE001 - a bug; never log its message (it may hold a token)
             log.error("unhandled %s in %s %s", type(exc).__name__, request.method, request.url.path)
-            # CONTRACT.md section 8.2 has no code for the backend's own failure, so this
-            # stays a plain 500 with no cookie changes; the security headers still apply.
-            return PlainTextResponse("Internal Server Error", status_code=500)
+            # CONTRACT.md section 8.2: a fixed message, no cookie changes; the security
+            # headers still apply.
+            return JSONResponse(
+                {"error": {"code": "internal_error", "message": "internal error"}}, status_code=500
+            )
 
     return run
 

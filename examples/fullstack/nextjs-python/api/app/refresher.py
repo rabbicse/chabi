@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .chabi.client import ChabiClient, ClientMeta, Tokens
-from .chabi.errors import ChabiError
+from .chabi.errors import ChabiError, upstream
 
 MEMORY_SECONDS = 10.0
 
@@ -75,9 +75,11 @@ class Refresher:
         except BaseException:
             self._drop(key, entry)
             raise
+        if not tokens.session_id:  # section 5.4: unreadable answer, not remembered
+            self._drop(key, entry)
+            raise upstream()
         entry.done_at = self._clock()
-        if tokens.session_id:
-            entry.session_ids.add(tokens.session_id)
+        entry.session_ids.add(tokens.session_id)
         return tokens
 
     def newest(self, refresh_token: str) -> str:

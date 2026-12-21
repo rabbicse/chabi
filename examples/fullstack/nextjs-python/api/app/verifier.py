@@ -17,6 +17,8 @@ from typing import Any, Callable, Iterable
 import httpx
 import jwt
 
+from .chabi.errors import ChabiError
+
 JWKS_TTL = 300.0
 JWKS_MIN_REFETCH = 30.0
 LEEWAY = 5
@@ -40,6 +42,7 @@ class KeySet:
         self._clock = clock
         self._keys: dict[str, Any] = {}
         self._fetched_at: float | None = None
+        self.readable = True  # false while the latest fetch failed or was not a key set
         self._lock = asyncio.Lock()
 
     async def _fetch(self) -> None:
@@ -47,6 +50,7 @@ class KeySet:
         anything that is not ``{"keys": [...]}`` keeps the keys already held (so one bad
         answer cannot sign every user out). Either way the attempt counts for the limits."""
         self._fetched_at = self._clock()
+        self.readable = False
         try:
             resp = await self._http.get(self._url, timeout=5.0, follow_redirects=False)
             if resp.status_code != 200:
@@ -68,6 +72,7 @@ class KeySet:
             except jwt.PyJWTError:
                 continue
         self._keys = keys
+        self.readable = True
 
     async def key(self, kid: str) -> Any:
         async with self._lock:
@@ -111,6 +116,8 @@ class Verifier:
         # 2. The JWKS key with that kid (RSA, same alg).
         key = await self._keys.key(kid)
         if key is None:
+            if not self._keys.readable:  # section 4.3 rule 2: the token was not shown to be bad
+                raise ChabiError("chabi_unavailable", "the key set could not be read")
             raise _invalid()
         # 3. Signature.
         try:

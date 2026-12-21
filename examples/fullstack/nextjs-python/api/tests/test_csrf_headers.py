@@ -83,6 +83,24 @@ async def test_encoded_path_with_bad_origin_never_reaches_signin(stack, path):
     assert set_cookies(r) == {} and stack.chabi.calls == []
 
 
+async def test_encoded_path_with_good_origin_never_signs_in(stack):
+    r = await stack.http.post(
+        "/%62ff/signin",
+        headers={"Origin": ORIGIN, "Content-Type": "application/json"},
+        content=b'{"email":"a","password":"b"}',
+    )
+    assert r.status_code in (403, 404, 405), r.text
+    assert set_cookies(r) == {} and "location" not in r.headers
+    assert stack.chabi.calls == []
+
+
+@pytest.mark.parametrize("path", ["/BFF/me", "/Bff/me", "/%62ff/me", "/bff/%6De"])
+async def test_other_path_spellings_never_answer_a_session_get(stack, path):
+    r = await stack.get(path, stack.session_cookie())
+    assert r.status_code in (403, 404, 405), r.text
+    assert "location" not in r.headers and stack.chabi.calls == []
+
+
 def check_headers(r, https=False, api=True):
     csp = CSP + ("; upgrade-insecure-requests" if https else "")
     assert r.headers["content-security-policy"] == csp

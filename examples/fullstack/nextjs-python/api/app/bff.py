@@ -46,11 +46,13 @@ class Session:
 
 
 def payload_from(tokens: Tokens, now: float, old_session_id: str = "") -> dict[str, Any]:
+    if not tokens.session_id:  # section 3.3: an answer with no session ID is unreadable
+        raise upstream()
     return {
         "access_token": tokens.access_token,
         "refresh_token": tokens.refresh_token,
         "expires_at": int(now) + int(tokens.expires_in),
-        "session_id": tokens.session_id or old_session_id,
+        "session_id": tokens.session_id,
     }
 
 
@@ -129,12 +131,10 @@ async def signup(ctx: Ctx) -> Response:
 
 
 def _mfa_lifetime(details: dict[str, str]) -> int:
-    raw = details.get("expires_in")
-    if raw is None:
-        return 300
+    raw = details.get("expires_in", "")
     if raw.isascii() and raw.isdecimal():
         return min(300, int(raw))
-    return 0  # present but negative or not a number: refused by the caller
+    return 0  # missing, negative or not a number: refused by the caller
 
 
 async def signin(ctx: Ctx) -> Response:
