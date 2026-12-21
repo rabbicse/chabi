@@ -1,7 +1,9 @@
 """Tests for the helpers in verify.py (the checks themselves run against a real stack)."""
 import base64
 import hashlib
+import contextlib
 import http.server
+import io
 import threading
 import types
 import unittest
@@ -128,14 +130,14 @@ class ArgsTest(unittest.TestCase):
     base = ["--base", "http://x", "--stack", "vite-go", "--transport", "rest"]
 
     def test_witness_is_required_unless_declined(self):
-        with self.assertRaises(SystemExit) as e:
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
             verify.parse_args(self.base)
         self.assertEqual(e.exception.code, 2)
         self.assertEqual(verify.parse_args(self.base + ["--witness", "http://w"]).witness, "http://w")
         self.assertTrue(verify.parse_args(self.base + ["--no-witness"]).no_witness)
 
     def test_both_flags_are_refused(self):
-        with self.assertRaises(SystemExit) as e:
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
             verify.parse_args(self.base + ["--witness", "http://w", "--no-witness"])
         self.assertEqual(e.exception.code, 2)
 
@@ -187,7 +189,7 @@ class DuplicateHeaderTest(unittest.TestCase):
         srv = http.server.HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            a = types.SimpleNamespace(base="http://127.0.0.1:%d" % srv.server_address[1], stack="vite-go", origin="http://localhost:3004",
+            a = types.SimpleNamespace(base="http://127.0.0.1:%d" % srv.server_address[1], stack="vite-go", transport="rest", origin="http://localhost:3004",
                                       witness=None, no_witness=True, skip_slow=True)
             run = verify.Run(a)
             r = run.send("POST", "/bff/signin", {"a": 1}, origin=False, extra=[("Origin", "http://a"), ("Origin", "http://b")], track=False)
