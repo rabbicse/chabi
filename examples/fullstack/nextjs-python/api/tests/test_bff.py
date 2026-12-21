@@ -271,6 +271,63 @@ async def test_revoke_bad_id(stack, sid):
     assert stack.chabi.calls == []
 
 
+@pytest.mark.parametrize("sid", ["abc%0A", "abc%0a", "%0Aabc", "abc%0D%0A"])
+async def test_revoke_id_with_newline_is_not_found_without_chabi_call(stack, sid):
+    r = await stack.delete(f"/bff/sessions/{sid}", cookie=stack.session_cookie())
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert stack.chabi.calls == []
+
+
+async def test_trailing_slash_is_404_without_redirect(stack):
+    r = await stack.get("/bff/me/", stack.session_cookie())
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert "location" not in r.headers
+    assert stack.chabi.calls == []
+
+
+async def test_trailing_slash_ignores_host_header(stack):
+    r = await stack.get("/bff/me/", stack.session_cookie(), headers={"Host": "evil.example"})
+    assert r.status_code == 404 and "location" not in r.headers
+
+
+@pytest.mark.parametrize("expires_in", ["0", "-5", "-1"])
+async def test_signin_mfa_required_nonpositive_expiry_is_upstream_error(stack, expires_in):
+    stack.chabi.errors["login"] = ChabiError(
+        "mfa_required", "second factor", {"mfa_token": "secret-mfa-token", "expires_in": expires_in}
+    )
+    r = await stack.post("/bff/signin", {"email": "a", "password": "b"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_error"
+    assert set_cookies(r) == {}
+    assert "secret-mfa-token" not in r.text
+
+
+async def test_logs_hold_no_secrets(stack, caplog):
+    stack.chabi.errors["login"] = ChabiError(
+        "mfa_required", "second factor", {"mfa_token": "secret-mfa-token-77", "expires_in": "120"}
+    )
+    with caplog.at_level("DEBUG"):
+        await stack.post("/bff/signin", {"email": "a@example.com", "password": "pw-secret-99"})
+        stack.chabi.errors.clear()
+        await stack.post("/bff/signin/mfa", {"code": "123456"}, cookie=stack.mfa_cookie("secret-mfa-token-77"))
+        r = await stack.post("/bff/signin", {"email": "a@example.com", "password": "pw-secret-99"})
+        issued = stack.open_session(set_cookies(r)["chabi-nextjs-python"])
+
+        async def boom(access, meta):
+            raise RuntimeError("boom")
+
+        stack.chabi.me = boom
+        await stack.get("/bff/me", stack.session_cookie(refresh="refresh-secret-55"))
+    assert r.status_code == 200
+    for secret in (
+        "pw-secret-99",
+        "secret-mfa-token-77",
+        "refresh-secret-55",
+        issued["access_token"],
+        issued["refresh_token"],
+    ):
+        assert secret not in caplog.text
+
+
 async def test_revoke_not_found_passthrough(stack):
     stack.chabi.errors["revoke_session"] = ChabiError("not_found")
     r = await stack.delete("/bff/sessions/sess-9", cookie=stack.session_cookie())

@@ -53,6 +53,36 @@ async def test_get_and_api_have_no_csrf_check(stack):
     assert r.json()["error"]["code"] == "missing_token"
 
 
+async def test_two_origin_headers_refused(stack):
+    headers = [
+        ("Origin", ORIGIN),
+        ("Origin", "http://evil.example"),
+        ("Content-Type", "application/json"),
+        ("Cookie", stack.session_cookie()),
+    ]
+    r = await stack.http.post("/bff/signin", headers=headers, content=b'{"email":"a","password":"b"}')
+    assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden_origin"
+    assert set_cookies(r) == {} and stack.chabi.calls == []
+    # the same value twice is still more than one header
+    r = await stack.http.post(
+        "/bff/signin",
+        headers=[("Origin", ORIGIN), ("Origin", ORIGIN), ("Content-Type", "application/json")],
+        content=b"{}",
+    )
+    assert r.status_code == 403 and stack.chabi.calls == []
+
+
+@pytest.mark.parametrize("path", ["/%62ff/signin", "/b%66f/signin", "/%62ff/signin/"])
+async def test_encoded_path_with_bad_origin_never_reaches_signin(stack, path):
+    r = await stack.http.post(
+        path,
+        headers={"Origin": "http://evil.example", "Content-Type": "application/json"},
+        content=b'{"email":"a","password":"b"}',
+    )
+    assert r.status_code in (403, 404)
+    assert set_cookies(r) == {} and stack.chabi.calls == []
+
+
 def check_headers(r, https=False, api=True):
     csp = CSP + ("; upgrade-insecure-requests" if https else "")
     assert r.headers["content-security-policy"] == csp

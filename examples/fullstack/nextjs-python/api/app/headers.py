@@ -62,8 +62,8 @@ def _header(scope: dict, name: bytes) -> bytes | None:
 
 def same_origin_json(scope: dict, origin: str) -> bool:
     """Section 4.1: Origin equals APP_ORIGIN byte for byte, and the media type is JSON."""
-    got = _header(scope, b"origin")
-    if got is None or got != origin.encode("latin-1"):
+    origins = [v for k, v in scope.get("headers", []) if k.lower() == b"origin"]
+    if len(origins) != 1 or origins[0] != origin.encode("latin-1"):
         return False
     ctype = _header(scope, b"content-type")
     if ctype is None:

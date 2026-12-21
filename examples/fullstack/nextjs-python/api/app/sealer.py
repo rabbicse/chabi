@@ -41,7 +41,7 @@ class Sealer:
 
     def open(self, name: str, value: str) -> dict[str, Any] | None:
         """The payload, or None when the value does not open under this name."""
-        if not value or not _VALUE_RE.match(value):
+        if not value or not _VALUE_RE.fullmatch(value):
             return None
         try:
             raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))

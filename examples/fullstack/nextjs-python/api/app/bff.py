@@ -132,6 +132,8 @@ def _mfa_lifetime(details: dict[str, str]) -> int:
     raw = details.get("expires_in", "")
     if raw.isascii() and raw.isdecimal():
         return min(300, int(raw))
+    if raw.startswith("-") and raw[1:].isascii() and raw[1:].isdecimal():
+        return -1
     return 300
 
 
@@ -146,7 +148,10 @@ async def signin(ctx: Ctx) -> Response:
         mfa_token = err.details.get("mfa_token", "")
         if not mfa_token:
             raise upstream() from None
-        expires_at = int(ctx.deps.clock()) + _mfa_lifetime(err.details)
+        lifetime = _mfa_lifetime(err.details)
+        if lifetime <= 0:
+            raise upstream() from None
+        expires_at = int(ctx.deps.clock()) + lifetime
         ctx.set_mfa({"mfa_token": mfa_token, "expires_at": expires_at})
         return ctx.json(200, {"status": "mfa_required"})
     set_signed_in(ctx, tokens)
@@ -248,7 +253,7 @@ async def sessions(ctx: Ctx) -> Response:
 
 async def revoke_session(ctx: Ctx) -> Response:
     sid = ctx.request.path_params["id"]
-    if not _SESSION_ID_RE.match(sid):
+    if not _SESSION_ID_RE.fullmatch(sid):
         raise ApiError("not_found", "no such session")
     s = await session(ctx)
     await ctx.deps.client.revoke_session(s.access, sid, ctx.meta)
