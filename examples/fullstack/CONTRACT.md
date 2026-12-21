@@ -203,6 +203,11 @@ freely; readers accept any JSON object and ignore unknown members.
 | `/bff/signout` | cleared | cleared |
 | `DELETE /bff/sessions/{id}` with the caller's own session ID | cleared | untouched |
 | A cookie fails to open (§3.2) | cleared if it was this one | cleared if it was this one |
+| Signing keys cannot be fetched (§4.3 rule 2): `503 chabi_unavailable` | untouched | untouched |
+
+A session that was revoked at Chabi (sign-out elsewhere, `DELETE /bff/sessions/{id}`, a
+password change) is answered `401 invalid_token`, always that code, with the session cookie
+cleared.
 
 ## 4. Rules every backend implements
 
@@ -211,8 +216,9 @@ freely; readers accept any JSON object and ignore unknown members.
 For every request under `/bff/` whose method is not `GET` or `HEAD`, **before** routing,
 reading the body or opening a cookie:
 
-1. The `Origin` header must be present and equal `APP_ORIGIN` exactly (byte for byte;
-   `null`, a different scheme, host or port, a trailing `/` and look-alike hosts all fail).
+1. Exactly one `Origin` header must be present (two or more, even equal ones, are
+   refused) and equal `APP_ORIGIN` exactly (byte for byte; `null`, a different scheme, host
+   or port, a trailing `/` and look-alike hosts all fail).
 2. The `Content-Type` media type must be `application/json` (case-insensitive; parameters
    such as `charset` are ignored). This holds for bodiless requests too (`DELETE`,
    `POST /bff/signout`): the frontend sends the header anyway.
@@ -243,6 +249,9 @@ endpoints in §5 marked "session", but not `/bff/signout`):
    - **Refused** (Chabi answered `invalid_refresh_token`, `refresh_token_reused`,
      `invalid_client`, `account_disabled` or any other code with status 400, 401 or 403
      in §8.3): clear the session cookie and answer with Chabi's code and its §8.3 status.
+     A session revoked at Chabi is answered `invalid_token` (§3.4), the code Chabi sends
+     for a revoked session on a user call; refresh is not tried first when the access
+     token is still valid.
    - **Not now** (`rate_limited`, `chabi_unavailable`, `upstream_error`): if the access
      token has not expired yet, continue with it; otherwise answer with that error and its
      status (§8.2, §8.3). The cookie is untouched either way.
@@ -266,16 +275,20 @@ bearer token of `/api/*` (expected audience: any entry of `API_AUDIENCES`). In o
 2. The key is the JWKS entry with that `kid`, `kty` `RSA`, and an `alg` equal to the
    pinned algorithm. Key set from `CHABI_URL/.well-known/jwks.json`, over HTTP whatever the
    transport, cached 5 minutes; an unknown `kid` triggers a refetch at most once every
-   30 seconds.
+   30 seconds. When the key set cannot be fetched or read (no answer, a non-200 status, a
+   body that is not a key set) and no cached key matches, the answer is `503
+   chabi_unavailable` (§8.2) and the session cookie is **kept**: the token was not shown to
+   be bad. (Java and .NET do this; the Go backend answers `401` and clears the cookie today
+   and must be aligned.)
 3. The RSASSA-PKCS1-v1_5 signature verifies with that key and the algorithm's hash.
-4. `exp` is present and `now < exp + 5 s`; `nbf`, when present, `nbf - 5 s <= now`.
+4. `exp` is present (a token without `exp` is `invalid_token`) and `now < exp + 5 s`; `nbf`, when present, `nbf - 5 s <= now`.
 5. `iss` equals `CHABI_ISSUER`.
 6. `aud` (a string, or an array of strings) contains an expected audience.
 7. `token_use` equals `access` (ID tokens carry `id` and are refused).
 8. `sub` and `sid` are non-empty strings (only user tokens; client-credentials tokens
    have no `sid`).
 
-Failure of 4 on `exp` is `token_expired`; any other failure is `invalid_token`; both `401`.
+Failure of 4 on a present `exp` is `token_expired`; any other failure is `invalid_token`; both `401`.
 Roles and permissions for notes come from the verified claims `roles` and `permissions`.
 Every backend has a test per rule that fails when the rule is removed.
 
@@ -377,7 +390,8 @@ Register (§10.1; `name` omitted when `""`), then Login (§10.2).
 Login (§10.2).
 - Success: `200 {"status": "signed_in"}`, session cookie set, MFA cookie cleared if sent.
 - `mfa_required`: `200 {"status": "mfa_required"}`, MFA cookie set from the `mfa_token`.
-  The token is never in the body.
+  The token is never in the body. An `expires_in` that is missing, not a number or not
+  positive is an `upstream_error` (§8.2), with no cookie set.
 - Otherwise the error, e.g. `401 invalid_credentials`, `423 account_locked`, `429 rate_limited`.
 
 ### 5.4 `POST /bff/signin/mfa` `{"code"}`
@@ -515,7 +529,7 @@ details had `retry_after_seconds`, the response carries `Retry-After: <that valu
 |---|---|---|
 | `missing_session` | 401 | A "session" endpoint without a session cookie that opens |
 | `missing_token` | 401 | `/api/*` without `Authorization: Bearer <token>` |
-| `invalid_token` | 401 | §4.3 failed (not on `exp`); introspection inactive (§5.7) |
+| `invalid_token` | 401 | §4.3 failed (not on a present `exp`; a missing `exp` counts here); introspection inactive (§5.7); a session revoked at Chabi (§3.4) |
 | `token_expired` | 401 | §4.3 failed on `exp` |
 | `invalid_mfa_token` | 401 | `/bff/signin/mfa` without an MFA cookie that opens (Chabi's code, reused) |
 | `forbidden` | 403 | Missing permission or role, or not the author (§5.13 to §5.16, §6) |
@@ -526,6 +540,7 @@ details had `retry_after_seconds`, the response carries `Retry-After: <that valu
 | `validation_failed` | 400 | A member of the wrong type; note text (§7.2) |
 | `payload_too_large` | 413 | Body over 16 KiB |
 | `chabi_unavailable` | 503 | No answer from Chabi: connection refused or reset, timeout, gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` without Chabi's error detail, or HTTP 502/503/504 without Chabi's error body |
+| `internal_error` | 500 | An unexpected failure in the backend itself. A JSON body in the §8.1 shape with a fixed message, never the exception text, a stack or a secret; logged without secrets. Chabi's own `internal_error` is not this: it is an `upstream_error` |
 | `upstream_error` | 502 | Chabi answered but not in a shape §8.4 can read, or with a code not in §8.3 (including `internal_error` and `invalid_query`) |
 
 ### 8.3 Chabi's codes: passed through, status from this table
