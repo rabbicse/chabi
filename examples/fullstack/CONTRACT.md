@@ -187,7 +187,8 @@ MFA cookie:
 ```
 
 `expires_at` is `now + min(300, expires_in)`, where `expires_in` is the lifetime Chabi sent
-with `mfa_required` (300 if it is missing or not an integer). Writers may order members
+with `mfa_required` (300 if it is missing; a present value that is not a positive integer
+is an `upstream_error`, §5.3). Writers may order members
 freely; readers accept any JSON object and ignore unknown members.
 
 ### 3.4 Lifecycle
@@ -392,8 +393,9 @@ Register (§10.1; `name` omitted when `""`), then Login (§10.2).
 Login (§10.2).
 - Success: `200 {"status": "signed_in"}`, session cookie set, MFA cookie cleared if sent.
 - `mfa_required`: `200 {"status": "mfa_required"}`, MFA cookie set from the `mfa_token`.
-  The token is never in the body. An `expires_in` that is missing, not a number or not
-  positive is an `upstream_error` (§8.2), with no cookie set.
+  The token is never in the body. An `expires_in` that is present but not a positive integer (0, negative,
+  non-numeric, an empty string, a fraction, non-ASCII digits) is an `upstream_error` (§8.2),
+  with no MFA cookie set; a missing `expires_in` means 300 (§3.3).
 - Otherwise the error, e.g. `401 invalid_credentials`, `423 account_locked`, `429 rate_limited`.
 
 ### 5.4 `POST /bff/signin/mfa` `{"code"}`
