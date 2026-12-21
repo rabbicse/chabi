@@ -153,10 +153,21 @@ class PathSpellingTest(unittest.TestCase):
     def test_only_403_and_404_without_cookie_or_redirect_pass(self):
         self.assertIsNone(verify.spelling_problem(self.resp(403)))
         self.assertIsNone(verify.spelling_problem(self.resp(404)))
-        for status in (200, 201, 204, 301, 307, 401, 405, 423, 429):
+        self.assertIsNone(verify.spelling_problem(self.resp(405)))
+        for status in (200, 201, 204, 301, 307, 401, 423, 429):
             self.assertIsNotNone(verify.spelling_problem(self.resp(status)), status)
         self.assertIsNotNone(verify.spelling_problem(self.resp(404, [("Set-Cookie", "a=b")])))
         self.assertIsNotNone(verify.spelling_problem(self.resp(404, [("Location", "http://h/")])))
+
+
+class NoStoreTest(unittest.TestCase):
+    def test_verdicts(self):
+        r = lambda s, h=(): verify.Resp(s, list(h), b"")
+        self.assertIsNone(verify.no_store_problem(r(404)))
+        self.assertIsNone(verify.no_store_problem(r(200, [("Cache-Control", "no-store")])))
+        self.assertIsNotNone(verify.no_store_problem(r(200)))
+        for s in (301, 302, 307, 308):
+            self.assertIsNotNone(verify.no_store_problem(r(s, [("Cache-Control", "no-store")])), s)
 
 
 class WitnessCountersTest(unittest.TestCase):

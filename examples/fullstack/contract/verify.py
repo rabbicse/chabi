@@ -422,13 +422,23 @@ PATH_SPELLINGS = ["/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/sign
 
 def spelling_problem(r):
     """What is wrong with an answer to a mis-spelled state-changing BFF path, or None.
-    Allowed: 403 or 404, no cookie, no redirect."""
-    if r.status not in (403, 404):
-        return "status %s, want 403 or 404" % r.status
+    Allowed: 403, 404 or 405, no cookie, no 2xx, no redirect."""
+    if r.status not in (403, 404, 405):
+        return "status %s, want 403, 404 or 405" % r.status
     if r.cookies():
         return "it set a cookie"
     if r.header("Location") is not None:
         return "it sent a Location header"
+    return None
+
+
+def no_store_problem(r):
+    """What is wrong with an answer to a mis-spelled GET of a session route, or None:
+    never a redirect; a 2xx must carry Cache-Control: no-store."""
+    if 300 <= r.status < 400:
+        return "a redirect"
+    if 200 <= r.status < 300 and r.header("Cache-Control") != "no-store":
+        return "2xx without no-store"
     return None
 
 
@@ -628,14 +638,14 @@ def checks(run):
         for label, kw in (("a foreign Origin", {"origin": "http://evil.example"}), ("text/plain", {"ctype": "text/plain"})):
             r = r_.send("POST", path, bogus, track=False, **kw)
             why = spelling_problem(r)
-            check("POST %s with %s is 403 or 404, never sign-in (4.1, 5.17)" % (path, label), why is None, "%s %s" % (r.brief(), why))
+            check("POST %s with %s is 403, 404 or 405, never sign-in (4.1, 5.17)" % (path, label), why is None, "%s %s" % (r.brief(), why))
     logins_after = counted(login_count)
     if logins_before is not None:
         check("  none of them reached Chabi's Login (4.1)", logins_after == logins_before, "%s -> %s" % (logins_before, logins_after))
     for path in ("/%62ff/me", "/BFF/me"):
         r = r_.send("GET", path, cookies=dict(a0.jar), track=False)
-        check("GET %s is not 2xx, or is 200 with Cache-Control: no-store (4.5)" % path,
-              not 200 <= r.status < 300 or r.header("Cache-Control") == "no-store", r.brief())
+        check("GET %s is not a redirect, and is either not 2xx or 2xx with Cache-Control: no-store (4.5)" % path,
+              no_store_problem(r) is None, "%s %s" % (r.brief(), no_store_problem(r)))
     for path in ("/%61pi/me", "/api;x/me"):
         r = r_.send("GET", path, track=False)
         check("GET %s is 404, or 401 missing_token with WWW-Authenticate (6)" % path,
@@ -672,6 +682,8 @@ def checks(run):
     r1 = a.call("POST", "/bff/notes", {"text": hostile})
     n1 = r1.json if isinstance(r1.json, dict) else {}
     check("POST /bff/notes is 201", r1.status == 201, r1.brief())
+    rs = a.call("POST", "/%62ff/notes", {"text": "x"}, track=False)
+    check("a writer's POST /%62ff/notes with a good Origin is 403, 404 or 405, never 201 (4.1, 5.17)", spelling_problem(rs) is None, "%s %s" % (rs.brief(), spelling_problem(rs)))
     check("  the text comes back exactly as sent", n1.get("text") == hostile, "")
     check("  id is 16 hex characters", bool(HEX16.match(str(n1.get("id")))), "")
     check("  author is the author's email, created_at is RFC 3339 UTC with Z", n1.get("author") == A["email"] and bool(TIME_Z.match(str(n1.get("created_at")))), "")

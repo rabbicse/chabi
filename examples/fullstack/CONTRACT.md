@@ -178,7 +178,9 @@ Session cookie:
 
 `expires_at` is the access token's expiry in whole seconds since the epoch, computed when
 the tokens arrive as `now + expires_in`. `session_id` is Chabi's session ID (the `sid`
-claim). MFA cookie:
+claim). A Chabi answer that carries tokens with an empty or missing `session_id`, at
+sign-in, sign-up, MFA sign-in or refresh, is an `upstream_error` (§8.2) and sets no cookie.
+MFA cookie:
 
 ```json
 {"mfa_token": "<opaque>", "expires_at": 1700000300}
@@ -244,8 +246,8 @@ endpoints in §5 marked "session", but not `/bff/signout`):
    for the same 10 seconds. A transient failure is removed at once.
 4. Outcomes:
    - **Success:** the request continues with the new tokens, and its response sets the
-     session cookie sealed from them (a fresh nonce per response is fine). If Chabi's
-     answer has no `session_id`, keep the old one.
+     session cookie sealed from them (a fresh nonce per response is fine). An answer with
+     an empty or missing `session_id` is an `upstream_error` and sets no cookie (§3.3).
    - **Refused** (Chabi answered `invalid_refresh_token`, `refresh_token_reused`,
      `invalid_client`, `account_disabled` or any other code with status 400, 401 or 403
      in §8.3): clear the session cookie and answer with Chabi's code and its §8.3 status.
