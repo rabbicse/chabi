@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/jwt"
+
+	"example.com/chabi-fullstack-vite-go/chabi"
 )
 
 // Key-set caching (CONTRACT.md section 4.3, rule 2).
@@ -31,6 +34,9 @@ func (e *tokenError) Error() string { return e.code }
 var (
 	errInvalidToken = &tokenError{"invalid_token"}
 	errTokenExpired = &tokenError{"token_expired"}
+	// errKeysUnavailable is not a verdict on the token: no signing key has
+	// ever been fetched and Chabi's key set cannot be reached now.
+	errKeysUnavailable = &tokenError{"chabi_unavailable"}
 )
 
 // verifier checks Chabi access tokens locally, against the key set Chabi
@@ -76,6 +82,7 @@ func (v *verifier) verify(ctx context.Context, token string, audiences []string)
 	// naming a key published for that alg (keyFor); the RSASSA-PKCS1-v1_5
 	// signature; exp present and not passed, nbf not ahead, both with 5 s
 	// leeway; iss exactly CHABI_ISSUER.
+	unavailable := false
 	c, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
 		// jwt has already refused any other alg (Algorithms below), and only
 		// keys published for the pinned alg are held; checked again here so
@@ -83,9 +90,18 @@ func (v *verifier) verify(ctx context.Context, token string, audiences []string)
 		if alg != v.alg {
 			return nil, false
 		}
-		return v.keyFor(ctx, kid)
+		key, ok, down := v.keyFor(ctx, kid)
+		unavailable = unavailable || down
+		return key, ok
 	}, jwt.Validation{Issuer: v.issuer, Now: v.now, Leeway: clockLeeway, Algorithms: []jwt.Algorithm{v.alg}})
+	if err != nil && unavailable {
+		return claims{}, errKeysUnavailable
+	}
 	if errors.Is(err, jwt.ErrExpired) {
+		// jwt reports a missing exp as expired; the contract calls it invalid.
+		if !hasExp(token) {
+			return claims{}, errInvalidToken
+		}
 		return claims{}, errTokenExpired
 	}
 	if err != nil {
@@ -107,26 +123,47 @@ func (v *verifier) verify(ctx context.Context, token string, audiences []string)
 	return claims{Sub: c.Subject, Email: c.Email, SessionID: c.SessionID, Roles: c.Roles, Permissions: c.Permissions}, nil
 }
 
-// keyFor returns the key for kid. Keys are cached for keysTTL; an unknown kid
+// hasExp reports whether the token's payload carries a non-zero numeric exp.
+func hasExp(token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var p struct {
+		Exp json.Number `json:"exp"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	n, err := p.Exp.Float64()
+	return err == nil && n != 0
+}
+
+// keyFor returns the key for kid. The third result is true when there is no
+// key because none has ever been fetched and the key set cannot be reached. Keys are cached for keysTTL; an unknown kid
 // (a key rotation, or a made-up kid) triggers a fetch, at most one every
 // minRefetch, so tokens cannot be used to hammer Chabi.
-func (v *verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
+func (v *verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, bool, bool) {
 	if kid == "" { // rule 1: the header names its key
-		return nil, false
+		return nil, false, false
 	}
 	v.mu.Lock()
 	now := v.now()
 	key, known := v.keys[kid]
 	if known && now.Sub(v.fetched) < keysTTL {
 		v.mu.Unlock()
-		return key, true
+		return key, true, false
 	}
 	wait := v.fetching
 	if wait == nil {
 		if v.keys != nil && now.Sub(v.attempted) < minRefetch {
 			// Fetched lately: answer from what we have, even if stale.
 			v.mu.Unlock()
-			return key, known
+			return key, known, !known && v.fetched.IsZero()
 		}
 		wait = make(chan struct{})
 		v.fetching = wait
@@ -136,17 +173,17 @@ func (v *verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, bool
 	if known {
 		// A stale key keeps working while the set is refreshed, so a slow or
 		// unreachable Chabi does not sign everyone out.
-		return key, true
+		return key, true, false
 	}
 	select {
 	case <-wait:
 	case <-ctx.Done():
-		return nil, false
+		return nil, false, false
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	key, known = v.keys[kid]
-	return key, known
+	return key, known, !known && v.fetched.IsZero()
 }
 
 // fetch loads the key set and keeps the RSA signing keys published for the
@@ -218,6 +255,10 @@ func (a *app) bearer(next func(w http.ResponseWriter, r *http.Request, c claims)
 			return
 		}
 		c, err := a.verifier.verify(r.Context(), token, a.cfg.Audiences)
+		if err == errKeysUnavailable {
+			writeError(w, http.StatusServiceUnavailable, chabi.CodeUnavailable, "the sign-in service is unavailable")
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, err.Error(), "the access token is invalid or expired")
 			return

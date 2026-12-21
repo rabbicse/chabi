@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func (a *app) handler() http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	})
-	return a.accessLog(securityHeaders(a.cfg.Secure(), a.csrf(routes)))
+	return a.accessLog(securityHeaders(a.cfg.Secure(), a.recoverer(a.canonicalPath(a.csrf(routes)))))
 }
 
 // csrf is CONTRACT.md section 4.1, run before routing, reading the body or
@@ -130,6 +131,44 @@ func (a *app) csrf(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "forbidden_origin", "cross-site request refused")
 				return
 			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// recoverer answers a panic with 500 internal_error in the section 8.1 shape.
+// Only the panic's type is logged: its value can hold request data.
+func (a *app) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				a.log.Printf("panic while serving %s %s: %T", r.Method, r.URL.Path, v)
+				writeError(w, http.StatusInternalServerError, "internal_error", "something went wrong")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// canonicalPath refuses, before CSRF and the mux, any spelling of an API path
+// that is not the canonical one: percent-encoding (/%62ff/signin), dot or empty
+// segments (/bff/./signin, //bff/signin) and another case (/BFF/signin) would
+// otherwise reach a handler under a different name than the one CSRF and the
+// routes were written for. Such a request is answered 404, whatever its Origin.
+func (a *app) canonicalPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _, _ := strings.Cut(r.RequestURI, "?")
+		if raw == "" {
+			raw = r.URL.EscapedPath()
+		}
+		p := r.URL.Path
+		folded := strings.ToLower(path.Clean("/" + p))
+		if isAPIPath(folded) && (raw != p || p != path.Clean(p) || !isAPIPath(p)) {
+			writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -180,6 +219,11 @@ func (a *app) session(next func(w http.ResponseWriter, r *http.Request, c claims
 			return
 		}
 		c, err := a.verifier.verify(r.Context(), s.AccessToken, []string{a.cfg.ClientID})
+		if err == errKeysUnavailable {
+			// Not a verdict on the session: the cookie stays.
+			writeError(w, http.StatusServiceUnavailable, chabi.CodeUnavailable, "the sign-in service is unavailable")
+			return
+		}
 		if err != nil {
 			a.cookies.clear(w, a.cookies.name)
 			writeError(w, http.StatusUnauthorized, err.Error(), "the session's access token is not valid")
@@ -218,7 +262,8 @@ func (a *app) sessionFor(w http.ResponseWriter, r *http.Request) (sessionData, b
 		next := sessionData{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken,
 			ExpiresAt: now.Unix() + t.ExpiresIn, SessionID: t.SessionID}
 		if next.SessionID == "" {
-			next.SessionID = s.SessionID
+			a.writeChabiError(w, chabi.Upstream("Chabi's tokens have no session ID"))
+			return s, false
 		}
 		if err := a.cookies.writeSession(w, next, t.RefreshExpiresIn); err != nil {
 			a.log.Printf("sealing the session cookie failed")
@@ -337,7 +382,12 @@ func (a *app) mfaRequired(w http.ResponseWriter, e *chabi.Error) {
 		return
 	}
 	life := int64(mfaCookieSeconds)
-	if n, err := strconv.ParseInt(e.Details["expires_in"], 10, 64); err == nil && n > 0 {
+	if raw, present := e.Details["expires_in"]; present {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 { // not a number, or a token already over
+			a.writeChabiError(w, chabi.Upstream("mfa_required with an unusable expires_in"))
+			return
+		}
 		life = min(life, n)
 	}
 	if err := a.cookies.writeMFA(w, mfaData{MFAToken: token, ExpiresAt: a.now().Unix() + life}); err != nil {

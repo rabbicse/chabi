@@ -471,7 +471,7 @@ func TestRefreshIsMergedAcrossConcurrentRequests(t *testing.T) {
 		if rt != "rt-1" {
 			t.Errorf("refresh token %q", rt)
 		}
-		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), nil), ExpiresIn: 900, RefreshToken: "rt-2", RefreshExpiresIn: 1000}, nil
+		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), nil), ExpiresIn: 900, RefreshToken: "rt-2", SessionID: "sid-ada", RefreshExpiresIn: 1000}, nil
 	}
 	h.fake.me = func(a string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
 
@@ -691,7 +691,7 @@ func TestSignOutDuringARefreshUsesTheNewestToken(t *testing.T) {
 	release := make(chan struct{})
 	h.fake.refresh = func(rt string) (chabi.Tokens, error) {
 		<-release
-		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), nil), ExpiresIn: 900, RefreshToken: "rt-2"}, nil
+		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), nil), ExpiresIn: 900, RefreshToken: "rt-2", SessionID: "sid-ada"}, nil
 	}
 	h.fake.me = func(string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
 	var loggedOut []string
@@ -773,7 +773,7 @@ func TestOneSetCookiePerName(t *testing.T) {
 	s.ExpiresAt = h.clock.Now().Add(10 * time.Second).Unix()
 	h.fake.refresh = func(string) (chabi.Tokens, error) {
 		return chabi.Tokens{AccessToken: tokenFor(t, h.clock.Now(), func(c *TestClaims) { c.Audience = []string{"other"} }),
-			ExpiresIn: 900, RefreshToken: "rt-2"}, nil
+			ExpiresIn: 900, RefreshToken: "rt-2", SessionID: "sid-ada"}, nil
 	}
 	w := h.do("GET", "/bff/me", "", h.sessionCookie(s))
 	if w.Code != 401 {
