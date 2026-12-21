@@ -174,7 +174,7 @@ func TestPathSpellingsWithABadOriginNeverReachSignIn(t *testing.T) {
 	for _, path := range []string{"/%62ff/signin", "/bff/signin;x", "//bff/signin", "/bff/./signin"} {
 		for _, origin := range []string{"Origin: http://evil.example", "Origin: null"} {
 			w := h.do("POST", path, `{"email":"a@b.c","password":"pw"}`, origin, "Content-Type: application/json")
-			if w.Code < 400 {
+			if !refusedStatus(w.Code) {
 				t.Errorf("%s with %s: %d %s", path, origin, w.Code, w.Body)
 			}
 			if len(setCookies(w)) != 0 {
@@ -184,5 +184,32 @@ func TestPathSpellingsWithABadOriginNeverReachSignIn(t *testing.T) {
 	}
 	if n := h.fake.n("Login"); n != 0 {
 		t.Errorf("Login reached %d times", n)
+	}
+}
+
+// refusedStatus is what a path spelling may get: 403, 404 or 405.
+func refusedStatus(code int) bool { return code == 403 || code == 404 || code == 405 }
+
+func TestPathSpellingsWithAValidOriginNeverReachSignIn(t *testing.T) {
+	h := newHarness(t, nil)
+	h.fake.login = func(e, p string) (chabi.Tokens, error) { return h.tokens(), nil }
+	h.fake.me = func(string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
+	for _, path := range []string{"/%62ff/signin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/BFF/signin"} {
+		w := h.post("POST", path, `{"email":"a@b.c","password":"pw"}`)
+		if !refusedStatus(w.Code) {
+			t.Errorf("POST %s: %d %s", path, w.Code, w.Body)
+		}
+		if len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Errorf("POST %s: cookies set", path)
+		}
+	}
+	if n := h.fake.n("Login"); n != 0 {
+		t.Errorf("Login reached %d times", n)
+	}
+	for _, path := range []string{"/BFF/me", "/%62ff/me"} {
+		w := h.do("GET", path, "", h.sessionCookie(h.freshSession()))
+		if !refusedStatus(w.Code) {
+			t.Errorf("GET %s: %d %s", path, w.Code, w.Body)
+		}
 	}
 }
