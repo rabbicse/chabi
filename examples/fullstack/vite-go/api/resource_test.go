@@ -99,7 +99,7 @@ func TestBearerTokenChecks(t *testing.T) {
 		{"3 signature by another key", sign(t, jwt.Signer{Key: other, KeyID: testKID, Algorithm: jwt.RS512}, claimsAt(now)), "invalid_token"},
 		{"3 signature tampered", parts[0] + "." + parts[1] + "." + flip(parts[2]), "invalid_token"},
 		{"4 expired", edit(func(c *TestClaims) { c.ExpiresAt = now.Add(-6 * time.Second).Unix() }), "token_expired"},
-		{"4 no exp", edit(func(c *TestClaims) { c.ExpiresAt = 0 }), "token_expired"},
+		{"4 no exp", edit(func(c *TestClaims) { c.ExpiresAt = 0 }), "invalid_token"},
 		{"4 not yet valid", edit(func(c *TestClaims) { c.NotBefore = now.Add(6 * time.Second).Unix() }), "invalid_token"},
 		{"5 issuer", edit(func(c *TestClaims) { c.Issuer = testIssuer + "/" }), "invalid_token"},
 		{"6 audience", edit(func(c *TestClaims) { c.Audience = jwt.Audience{"other-app"} }), "invalid_token"},

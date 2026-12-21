@@ -68,6 +68,7 @@ func (c *clock) Add(d time.Duration) {
 type jwksServer struct {
 	*httptest.Server
 	fetches atomic.Int32
+	down    atomic.Bool // answer 503 instead of the key set
 	mu      sync.Mutex
 	keys    []jwt.JWK
 }
@@ -83,6 +84,10 @@ func newJWKS(t testing.TB) *jwksServer {
 			return
 		}
 		j.fetches.Add(1)
+		if j.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		json.NewEncoder(w).Encode(jwt.JWKS{Keys: j.keys})
