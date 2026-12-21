@@ -84,6 +84,16 @@ public class CsrfTests : IDisposable
     }
 
     [Fact]
+    public async Task EncodedPathsAreCheckedLikeDecodedOnes()
+    {
+        var encoded = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/%62ff/signin", SignIn, origin: "http://evil.example", contentType: "text/plain"));
+        Assert.Equal(HttpStatusCode.Forbidden, encoded.StatusCode);
+        Assert.Equal(0, app.Chabi.AnyCalls);
+        var api = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/%61pi/notes", new { }, origin: "http://evil.example"));
+        Assert.NotEqual(HttpStatusCode.Forbidden, api.StatusCode);
+    }
+
+    [Fact]
     public async Task GetIsNotChecked()
     {
         var response = await app.Client().SendAsync(Http.Get("/bff/info"));

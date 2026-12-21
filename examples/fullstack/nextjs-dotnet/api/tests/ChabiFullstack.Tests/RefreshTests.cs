@@ -136,6 +136,21 @@ public class RefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task SignOutForgetsTheRefreshEntryWhenLogoutThrows()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens());
+        app.Chabi.OnLogout = _ => throw new TaskCanceledException();
+        var cookie = ExpiringCookie();
+        Assert.Equal(HttpStatusCode.OK, (await Me(cookie)).StatusCode);
+        var signout = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/bff/signout", cookie: cookie));
+        Assert.Equal(HttpStatusCode.NoContent, signout.StatusCode);
+        app.Chabi.OnRefresh = _ => throw new ChabiError("refresh_token_reused", "reused");
+        var copy = await Me(cookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, copy.StatusCode);
+        Assert.Equal(2, app.Chabi.RefreshCalls);
+    }
+
+    [Fact]
     public async Task RevokingOwnSessionForgetsIt()
     {
         app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens());

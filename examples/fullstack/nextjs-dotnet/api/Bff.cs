@@ -63,14 +63,18 @@ public sealed partial class Bff(
         try
         {
             await chabi.RegisterAsync(new RegisterRequest(email, password, name), meta, ctx.RequestAborted);
-            var tokens = await chabi.LoginAsync(email, password, meta, ctx.RequestAborted);
+            Tokens tokens;
+            try
+            {
+                tokens = await chabi.LoginAsync(email, password, meta, ctx.RequestAborted);
+            }
+            catch (ChabiError e) when (e.Code is "invalid_credentials" or "email_not_verified" or "mfa_required" or "account_locked")
+            {
+                // Registered, but Chabi hides whether the address already had an account.
+                return Results.Json(new { status = "check_email" }, statusCode: 202);
+            }
             StartSession(ctx, tokens);
             return Results.Json(new { status = "signed_in" }, statusCode: 201);
-        }
-        catch (ChabiError e) when (e.Code is "invalid_credentials" or "email_not_verified" or "mfa_required" or "account_locked")
-        {
-            // Registered, but Chabi hides whether the address already had an account.
-            return Results.Json(new { status = "check_email" }, statusCode: 202);
         }
         catch (ChabiError e)
         {
@@ -149,11 +153,11 @@ public sealed partial class Bff(
         var (state, session) = cookies.ReadSession(ctx.Request);
         if (state == CookieState.Valid)
         {
-            // Not the request's token: a browser that goes away still gets its tokens revoked.
-            // Bounded by Chabi's call timeout, for the wait on an in-flight refresh too.
-            using var bounded = new CancellationTokenSource(RestChabiClient.Timeout);
             try
             {
+                // Not the request's token: a browser that goes away still gets its tokens revoked.
+                // Bounded by Chabi's call timeout, for the wait on an in-flight refresh too.
+                using var bounded = new CancellationTokenSource(RestChabiClient.Timeout);
                 var newest = await refresher.NewestAsync(session!.RefreshToken, bounded.Token);
                 await chabi.LogoutAsync(newest, Meta(ctx), bounded.Token);
             }
@@ -161,7 +165,15 @@ public sealed partial class Bff(
             {
                 log.LogWarning("Logout at Chabi failed with {Code}; the cookies are cleared anyway", e.Code);
             }
-            refresher.Forget(session!.SessionId);
+            catch (Exception e)
+            {
+                // Timeouts and anything unexpected: sign-out still answers 204. No message, it could carry tokens.
+                log.LogWarning("Logout at Chabi failed ({Type}); the cookies are cleared anyway", e.GetType().Name);
+            }
+            finally
+            {
+                refresher.Forget(session!.SessionId);
+            }
         }
         cookies.ClearSession(ctx.Response);
         cookies.ClearMfa(ctx.Response);

@@ -463,6 +463,35 @@ public class BffTests : IDisposable
     }
 
     [Fact]
+    public async Task SignOutSurvivesChabiTimeout()
+    {
+        app.Chabi.OnLogout = _ => throw new TaskCanceledException();
+        var response = await Post("/bff/signout", cookie: Session());
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("", response.CookieValue(AppFactory.CookieName));
+        Assert.Equal("", response.CookieValue(AppFactory.CookieName + "-mfa"));
+    }
+
+    [Fact]
+    public async Task SignOutSurvivesAnyException()
+    {
+        app.Chabi.OnLogout = _ => throw new InvalidOperationException("boom");
+        var response = await Post("/bff/signout", cookie: Session());
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("", response.CookieValue(AppFactory.CookieName));
+        Assert.Equal("", response.CookieValue(AppFactory.CookieName + "-mfa"));
+    }
+
+    [Fact]
+    public async Task SignUpCheckEmailCodesFromRegisterAreErrors()
+    {
+        app.Chabi.OnRegister = _ => throw new ChabiError("account_locked", "locked");
+        var response = await Post("/bff/signup", new { email = "ada@example.com", password = "pw" });
+        Assert.NotEqual(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(0, app.Chabi.LoginCalls);
+    }
+
+    [Fact]
     public async Task UnexpectedErrorIsInternalErrorJson()
     {
         app.Chabi.OnMe = _ => throw new InvalidOperationException("bug");
