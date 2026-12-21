@@ -84,6 +84,101 @@ public class CsrfTests : IDisposable
     }
 
     [Fact]
+    public async Task EncodedPathsAreCheckedLikeDecodedOnes()
+    {
+        var encoded = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/%62ff/signin", SignIn, origin: "http://evil.example", contentType: "text/plain"));
+        Assert.Equal(HttpStatusCode.Forbidden, encoded.StatusCode);
+        Assert.Equal(0, app.Chabi.AnyCalls);
+        var api = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/%61pi/notes", new { }, origin: "http://evil.example"));
+        Assert.NotEqual(HttpStatusCode.Forbidden, api.StatusCode);
+    }
+
+    [Fact]
+    public async Task EncodedBffPathWithValidOriginNeverReachesSignIn()
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/%62ff/signin");
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Theory]
+    [InlineData("/bff/./signin")]
+    [InlineData("/x/../bff/signin")]
+    [InlineData("//bff/signin")]
+    [InlineData("/bff/signin;x")]
+    [InlineData("/BFF/signin")]
+    [InlineData("/%62ff/signin")]
+    [InlineData("/bff//signin")]
+    [InlineData("/bff/signin/..")]
+    [InlineData("/bff/signinx")] // differs from Request.Path with no special character
+    public async Task NonCanonicalRawPathsNeverReachSignIn(string raw)
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+        // The 403 and 404 answers carry the security headers too.
+        Assert.True(response.Headers.Contains("Content-Security-Policy"));
+    }
+
+    [Theory]
+    [InlineData("http://localhost/bff/signin")]
+    [InlineData("*")]
+    public async Task NonOriginFormTargetForAnApiPathIsRefused(string raw)
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 400, 404 });
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task EmptyRawTargetFallsBackToTheDecodedPath()
+    {
+        // No raw target at all (TestServer): the case rule still applies to Request.Path.
+        var response = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/BFF/signin", SignIn));
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task UpperCaseBffPathWithValidSessionIsRefused()
+    {
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access())}";
+        var request = Http.Get("/bff/me", cookie: cookie);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/BFF/me");
+        var response = await app.Client().SendAsync(request);
+        Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
+    public async Task EncodedApiPathWithValidBearerIsNotSuccess()
+    {
+        var request = Http.Get("/api/me", bearer: app.Tokens.Access());
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", "/%61pi/me");
+        var response = await app.Client().SendAsync(request);
+        Assert.True((int)response.StatusCode >= 400, $"got {(int)response.StatusCode}");
+    }
+
+    [Fact]
+    public async Task MoreThanOneOriginHeaderIsRefused()
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("Origin", AppFactory.Origin);
+        var response = await app.Client().SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
     public async Task GetIsNotChecked()
     {
         var response = await app.Client().SendAsync(Http.Get("/bff/info"));

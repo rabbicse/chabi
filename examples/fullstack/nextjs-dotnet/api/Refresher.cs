@@ -57,6 +57,10 @@ public sealed class Refresher(TimeProvider clock)
         {
             // Not the request's cancellation token: other requests wait for this call too.
             var tokens = await chabi.RefreshAsync(refreshToken, meta, CancellationToken.None);
+            if (string.IsNullOrEmpty(tokens.SessionId))
+            {
+                throw ChabiError.BadAnswer("Chabi returned tokens without a session id");
+            }
             var refreshed = new Refreshed(tokens, clock.GetUtcNow().ToUnixTimeSeconds() + tokens.ExpiresIn);
             Finish(entry);
             entry.Result.SetResult(refreshed);

@@ -39,7 +39,7 @@ public sealed partial class Bff(
 
     private static readonly IResult SignedIn = Results.Json(new { status = "signed_in" });
 
-    [GeneratedRegex("^[A-Za-z0-9-]{1,64}$")]
+    [GeneratedRegex(@"\A[A-Za-z0-9-]{1,64}\z")]
     private static partial Regex SessionIdPattern();
 
     private long Now => clock.GetUtcNow().ToUnixTimeSeconds();
@@ -63,14 +63,18 @@ public sealed partial class Bff(
         try
         {
             await chabi.RegisterAsync(new RegisterRequest(email, password, name), meta, ctx.RequestAborted);
-            var tokens = await chabi.LoginAsync(email, password, meta, ctx.RequestAborted);
+            Tokens tokens;
+            try
+            {
+                tokens = await chabi.LoginAsync(email, password, meta, ctx.RequestAborted);
+            }
+            catch (ChabiError e) when (e.Code is "invalid_credentials" or "email_not_verified" or "mfa_required" or "account_locked")
+            {
+                // Registered, but Chabi hides whether the address already had an account.
+                return Results.Json(new { status = "check_email" }, statusCode: 202);
+            }
             StartSession(ctx, tokens);
             return Results.Json(new { status = "signed_in" }, statusCode: 201);
-        }
-        catch (ChabiError e) when (e.Code is "invalid_credentials" or "email_not_verified" or "mfa_required" or "account_locked")
-        {
-            // Registered, but Chabi hides whether the address already had an account.
-            return Results.Json(new { status = "check_email" }, statusCode: 202);
         }
         catch (ChabiError e)
         {
@@ -101,7 +105,15 @@ public sealed partial class Bff(
             {
                 return Errors.Write(502, ChabiError.Upstream, "the sign-in service asked for a second factor without a token");
             }
-            var lifetime = e.Details.TryGetValue("expires_in", out var s) && long.TryParse(s, out var seconds) ? Math.Min(300, seconds) : 300;
+            long lifetime = 300;
+            if (e.Details.TryGetValue("expires_in", out var s))
+            {
+                lifetime = long.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) ? Math.Min(300, seconds) : 0;
+            }
+            if (lifetime <= 0)
+            {
+                return Errors.Write(502, ChabiError.Upstream, "the sign-in service gave a second-factor token that is already expired");
+            }
             cookies.SetMfa(ctx.Response, new MfaPayload(mfaToken, Now + lifetime));
             return Results.Json(new { status = "mfa_required" });
         }
@@ -149,11 +161,11 @@ public sealed partial class Bff(
         var (state, session) = cookies.ReadSession(ctx.Request);
         if (state == CookieState.Valid)
         {
-            // Not the request's token: a browser that goes away still gets its tokens revoked.
-            // Bounded by Chabi's call timeout, for the wait on an in-flight refresh too.
-            using var bounded = new CancellationTokenSource(RestChabiClient.Timeout);
             try
             {
+                // Not the request's token: a browser that goes away still gets its tokens revoked.
+                // Bounded by Chabi's call timeout, for the wait on an in-flight refresh too.
+                using var bounded = new CancellationTokenSource(RestChabiClient.Timeout);
                 var newest = await refresher.NewestAsync(session!.RefreshToken, bounded.Token);
                 await chabi.LogoutAsync(newest, Meta(ctx), bounded.Token);
             }
@@ -161,7 +173,15 @@ public sealed partial class Bff(
             {
                 log.LogWarning("Logout at Chabi failed with {Code}; the cookies are cleared anyway", e.Code);
             }
-            refresher.Forget(session!.SessionId);
+            catch (Exception e)
+            {
+                // Timeouts and anything unexpected: sign-out still answers 204. No message, it could carry tokens.
+                log.LogWarning("Logout at Chabi failed ({Type}); the cookies are cleared anyway", e.GetType().Name);
+            }
+            finally
+            {
+                refresher.Forget(session!.SessionId);
+            }
         }
         cookies.ClearSession(ctx.Response);
         cookies.ClearMfa(ctx.Response);
@@ -251,6 +271,10 @@ public sealed partial class Bff(
 
     private void StartSession(HttpContext ctx, Tokens t)
     {
+        if (string.IsNullOrEmpty(t.SessionId))
+        {
+            throw ChabiError.BadAnswer("Chabi returned tokens without a session id");
+        }
         cookies.SetSession(ctx.Response, new SessionPayload(t.AccessToken, t.RefreshToken, Now + t.ExpiresIn, t.SessionId), t.RefreshExpiresIn);
         if (cookies.ReadMfa(ctx.Request).State != CookieState.Absent)
         {

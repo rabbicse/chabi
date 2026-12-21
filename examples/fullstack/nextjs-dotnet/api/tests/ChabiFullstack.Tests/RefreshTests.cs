@@ -69,16 +69,6 @@ public class RefreshTests : IDisposable
         Assert.Equal("refresh_token_reused", await late.ErrorCode());
     }
 
-    [Fact]
-    public async Task MissingSessionIdKeepsTheOldOne()
-    {
-        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens(sessionId: ""));
-        var response = await Me(ExpiringCookie());
-        var opened = SessionCookies.ParseSession(new Sealer(AppFactory.Secret, Sealer.SessionInfo)
-            .Open(AppFactory.CookieName, response.CookieValue(AppFactory.CookieName)!)!);
-        Assert.Equal("sess-1", opened!.SessionId);
-    }
-
     [Theory]
     [InlineData("invalid_refresh_token", 401)]
     [InlineData("refresh_token_reused", 401)]
@@ -133,6 +123,43 @@ public class RefreshTests : IDisposable
         var copy = await Me(cookie);
         Assert.Equal(HttpStatusCode.Unauthorized, copy.StatusCode);
         Assert.Equal(2, app.Chabi.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task SignOutForgetsTheRefreshEntryWhenLogoutThrows()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens());
+        app.Chabi.OnLogout = _ => throw new TaskCanceledException();
+        var cookie = ExpiringCookie();
+        Assert.Equal(HttpStatusCode.OK, (await Me(cookie)).StatusCode);
+        var signout = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/bff/signout", cookie: cookie));
+        Assert.Equal(HttpStatusCode.NoContent, signout.StatusCode);
+        app.Chabi.OnRefresh = _ => throw new ChabiError("refresh_token_reused", "reused");
+        var copy = await Me(cookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, copy.StatusCode);
+        Assert.Equal(2, app.Chabi.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task RefreshWithoutSessionIdWhileAccessTokenIsValidCarriesOnWithNoNewCookie()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var response = await Me(ExpiringCookie());
+        // The old access token is still good, so the request carries on; the answer is not stored.
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Null(response.CookieValue(AppFactory.CookieName));
+        Assert.Equal(1, app.Chabi.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task RefreshWithoutSessionIdAfterAccessTokenExpiryIsUpstreamErrorAndLeavesTheCookie()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access(), "refresh-1", app.Clock.Unix - 1)}";
+        var response = await Me(cookie);
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Empty(response.SetCookies());
     }
 
     [Fact]
