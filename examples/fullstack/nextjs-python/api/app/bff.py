@@ -131,10 +131,12 @@ async def signup(ctx: Ctx) -> Response:
 
 
 def _mfa_lifetime(details: dict[str, str]) -> int:
-    raw = details.get("expires_in", "")
+    raw = details.get("expires_in")
+    if raw is None:
+        return 300  # missing: the default (CONTRACT.md section 3.3)
     if raw.isascii() and raw.isdecimal():
         return min(300, int(raw))
-    return 0  # missing, negative or not a number: refused by the caller
+    return 0  # present but negative or not a number: refused by the caller
 
 
 async def signin(ctx: Ctx) -> Response:

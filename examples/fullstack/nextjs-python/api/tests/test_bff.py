@@ -63,7 +63,7 @@ async def test_signin_mfa_required_sets_mfa_cookie_without_token_in_body(stack):
     }
 
 
-@pytest.mark.parametrize("raw,lifetime", [("900", 300), ("60", 60)])
+@pytest.mark.parametrize("raw,lifetime", [("900", 300), (None, 300), ("60", 60)])
 async def test_mfa_lifetime(stack, raw, lifetime):
     details = {"mfa_token": "t"}
     if raw is not None:
@@ -314,12 +314,12 @@ async def test_trailing_slash_ignores_host_header(stack):
     assert r.status_code == 404 and "location" not in r.headers
 
 
-@pytest.mark.parametrize("expires_in", ["0", "-5", "-1", "soon", "", "1.5", "12\n", None])
+@pytest.mark.parametrize("expires_in", ["0", "-5", "-1", "soon", "", "1.5", "12\n"])
 async def test_signin_mfa_required_bad_expiry_is_upstream_error(stack, expires_in):
     stack.chabi.errors["login"] = ChabiError(
         "mfa_required",
         "second factor",
-        {"mfa_token": "secret-mfa-token", **({} if expires_in is None else {"expires_in": expires_in})},
+        {"mfa_token": "secret-mfa-token", "expires_in": expires_in},
     )
     r = await stack.post("/bff/signin", {"email": "a", "password": "b"})
     assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_error"
