@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"strings"
 	"testing"
@@ -211,5 +212,47 @@ func TestPathSpellingsWithAValidOriginNeverReachSignIn(t *testing.T) {
 		if !refusedStatus(w.Code) {
 			t.Errorf("GET %s: %d %s", path, w.Code, w.Body)
 		}
+	}
+}
+
+func TestAPIBoundPathsMustBeCanonical(t *testing.T) {
+	h := newHarness(t, nil)
+	h.fake.login = func(e, p string) (chabi.Tokens, error) { return h.tokens(), nil }
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api;x/me"}, {"GET", "/API;x/me"}, {"POST", "/bff;a=b/signin"}, {"GET", "/bff;a=b/me"},
+	} {
+		var w = h.do(c.method, c.path, "", "Authorization: Bearer "+h.tokens().AccessToken, h.sessionCookie(h.freshSession()))
+		if c.method == "POST" {
+			w = h.post(c.method, c.path, `{"email":"a@b.c","password":"pw"}`)
+		}
+		if w.Code != 404 || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body)
+		}
+		if len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Errorf("%s %s: cookies set", c.method, c.path)
+		}
+	}
+	if n := h.fake.n("Login"); n != 0 {
+		t.Errorf("Login reached %d times", n)
+	}
+}
+
+func TestCanonicalPathsStillWork(t *testing.T) {
+	h := newHarness(t, nil)
+	w := h.post("POST", "/bff/notes", `{"text":"hi"}`, h.sessionCookie(h.freshSession()))
+	if w.Code != 201 {
+		t.Fatalf("POST /bff/notes: %d %s", w.Code, w.Body)
+	}
+	var n struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &n); err != nil || n.ID == "" {
+		t.Fatalf("note %s: %v", w.Body, err)
+	}
+	if w := h.do("GET", "/api/notes", "", bearer(h.tokens().AccessToken)); w.Code != 200 {
+		t.Errorf("GET /api/notes: %d %s", w.Code, w.Body)
+	}
+	if w := h.post("DELETE", "/bff/notes/"+n.ID, "", h.sessionCookie(h.freshSession())); w.Code != 204 {
+		t.Errorf("DELETE /bff/notes/{id}: %d %s", w.Code, w.Body)
 	}
 }

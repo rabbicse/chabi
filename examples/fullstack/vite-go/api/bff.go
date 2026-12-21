@@ -155,7 +155,8 @@ func (a *app) recoverer(next http.Handler) http.Handler {
 
 // canonicalPath refuses, before CSRF and the mux, any spelling of an API path
 // that is not the canonical one: percent-encoding (/%62ff/signin), dot or empty
-// segments (/bff/./signin, //bff/signin) and another case (/BFF/signin) would
+// segments (/bff/./signin, //bff/signin), another case (/BFF/signin) and a
+// path parameter on the first segment (/api;x/me) would
 // otherwise reach a handler under a different name than the one CSRF and the
 // routes were written for. Such a request is answered 404, whatever its Origin.
 func (a *app) canonicalPath(next http.Handler) http.Handler {
@@ -165,8 +166,11 @@ func (a *app) canonicalPath(next http.Handler) http.Handler {
 			raw = r.URL.EscapedPath()
 		}
 		p := r.URL.Path
-		folded := strings.ToLower(path.Clean("/" + p))
-		if isAPIPath(folded) && (raw != p || p != path.Clean(p) || !isAPIPath(p)) {
+		// API-bound: the first segment, cut at the first ';' and folded to
+		// lower case, is api or bff. Such a path must be spelled exactly.
+		first, _, _ := strings.Cut(strings.TrimPrefix(path.Clean("/"+p), "/"), "/")
+		first, _, _ = strings.Cut(strings.ToLower(first), ";")
+		if (first == "api" || first == "bff") && (raw != p || p != path.Clean(p) || !isAPIPath(p)) {
 			writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 			return
 		}
