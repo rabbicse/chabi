@@ -768,7 +768,8 @@ def checks(run):
     r = s2.call("GET", "/bff/me")
     check("  the revoked session's cookie is then refused (401 invalid_token) and cleared", r.status == 401 and r.code == "invalid_token" and r_.cookie_name not in s2.jar, r.brief())
     check("  and it is no longer listed", all(s.get("id") != sid2 for s in ((s1.call("GET", "/bff/sessions").json or {}).get("items") or [])), "")
-    expect("revoking a session that does not exist is 404 not_found", s1.call("DELETE", "/bff/sessions/" + sid2), 404, "not_found")
+    expect("revoking an already-revoked session is 204 (Chabi keeps it; 5.9)", s1.call("DELETE", "/bff/sessions/" + sid2), 204)
+    expect("revoking a session ID that never existed is 404 not_found (5.9)", s1.call("DELETE", "/bff/sessions/never-existed-" + tag), 404, "not_found")
     r = s1.call("DELETE", "/bff/sessions/" + str(sid1))
     check("revoking the caller's own session is 204 and clears the cookie", r.status == 204 and r.cookie(r_.cookie_name) is not None and is_cleared(r.cookie(r_.cookie_name)), r.brief())
 
@@ -777,7 +778,7 @@ def checks(run):
         ub = Browser(r_)
         sign_in(ub, A, ua=ua_long)
         cur = [x for x in ((ub.call("GET", "/bff/sessions").json or {}).get("items") or []) if x.get("current")]
-        check("a 600-byte User-Agent is stored cut to its first 512 bytes (4.4)", bool(cur) and cur[0].get("user_agent") == ua_long[:512], str(len(str((cur or [{}])[0].get("user_agent", "")))))
+        check("a 600-byte User-Agent is stored as its first 256 bytes: the backend forwards at most 512, Chabi keeps 256 (4.4)", bool(cur) and cur[0].get("user_agent") == ua_long[:256], str(len(str((cur or [{}])[0].get("user_agent", "")))))
     lk = person("lock")
     sign_up(Browser(r_), lk)
     last = None

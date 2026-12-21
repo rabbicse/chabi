@@ -313,7 +313,8 @@ The BFF tells Chabi who the browser is, on every call it makes for a browser req
   otherwise the socket peer address. Sent as one `X-Forwarded-For: <address>` header
   (REST, GraphQL) or `x-forwarded-for` metadata entry (gRPC). Chabi uses it only with
   `CHABI_TRUST_PROXY_HEADERS=true`.
-- User agent: the browser's `User-Agent`, cut to 512 bytes, as the `User-Agent` header
+- User agent: the browser's `User-Agent`, cut to 512 bytes (the backend forwards at most
+  512; Chabi itself keeps the first 256 of what it receives), as the `User-Agent` header
   (REST, GraphQL). **gRPC cannot carry it per call**: gRPC libraries own the `user-agent`
   header (grpc-go drops it from call metadata), so over gRPC Chabi records the channel's
   user agent. Set the channel's user agent to `chabi-example/<stack id>` where the library
@@ -435,7 +436,9 @@ in Chabi's order (newest first); `current` is `id == session_id` of the cookie;
 ### 5.9 `DELETE /bff/sessions/{id}` — session
 `{id}` is 1 to 64 characters of `A-Z a-z 0-9 -` (else `404 not_found` without a Chabi
 call). RevokeMySession (§10.9). `204`; for the caller's own session ID also §3.4 and §4.2
-step 5. Chabi's `not_found` is `404 not_found`.
+step 5. Chabi's `not_found` is `404 not_found`; Chabi answers it only for an ID it does not
+have (or one of another user or tenant). A session that exists but is already revoked
+is `204`.
 
 ### 5.10 `GET /bff/mfa` — session
 GetMyMFA (§10.10). `200 {"enabled": false, "recovery_codes_left": 0}`.

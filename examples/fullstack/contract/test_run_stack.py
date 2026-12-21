@@ -44,6 +44,12 @@ class RunStackDryTest(unittest.TestCase):
         py = next(s for s in STACKS if s["name"] == "nextjs-python")
         self.assertIn("python3 -m app.main", py["start"]["api"])
 
+    def test_unsupported_transport_is_refused_clearly(self):
+        r = dry("vite-go", "graphql")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("supports only: rest", r.stderr)
+        self.assertEqual(dry("vite-go", "rest").returncode, 0)
+
     def test_unknown_stack_and_bad_transport_fail(self):
         self.assertNotEqual(dry("no-such-stack", "rest").returncode, 0)
         self.assertNotEqual(dry("vite-go", "soap").returncode, 0)

@@ -70,14 +70,15 @@ for s in json.load(open(sys.argv[1])):
         web = s["start"]["web"] or ""
         # Without a web part the api is the whole stack: check the api port, not the web port.
         print(s["health"] if web else s["api_health"]); print(s["api_health"]); print(s["start"]["api"]); print(web)
-        print(s.get("configure", "api/configure.sh")); break
+        print(s.get("configure", "api/configure.sh")); print(",".join(s.get("transports", ["rest", "graphql", "grpc"]))); break
 else:
     sys.exit("unknown stack " + sys.argv[2])
 PY
 )" || exit 1
   # The third line is empty for stacks without a web command: read returns 1 at the end of
   # input, which must not stop the script.
-  { read -r health || true; read -r api_health || true; read -r start_api || true; read -r start_web || true; read -r configure || true; } <<< "$entry"
+  { read -r health || true; read -r api_health || true; read -r start_api || true; read -r start_web || true; read -r configure || true; read -r transports || true; } <<< "$entry"
+  case ",$transports," in *",$transport,"*) ;; *) echo "error: $stack supports only: ${transports//,/ } (not $transport)" >&2; exit 1 ;; esac
   stackdir="$root/examples/fullstack/$stack"
   if [ "${RUN_STACK_DRY:-0}" = 1 ]; then
     # Prints what would be started and starts nothing (the script's test uses it).
