@@ -528,7 +528,7 @@ public class BffTests : IDisposable
             new Dictionary<string, string> { ["mfa_token"] = "mfa-secret-5", ["expires_in"] = "300" });
         await Post("/bff/signin", new { email = "ada@example.com", password = "pw-secret-7" });
         app.Chabi.OnLogout = _ => throw new ChabiError("chabi_unavailable", "down refresh-secret-9");
-        await Post("/bff/signout", cookie: Session());
+        await Post("/bff/signout", cookie: $"{AppFactory.CookieName}={app.SessionCookie(tokens.AccessToken, refresh: "refresh-secret-9")}");
         app.Chabi.OnMe = _ => throw new InvalidOperationException("bug");
         await app.Client().SendAsync(Http.Get("/bff/me", Session()));
         var log = string.Join("\n", app.Logs);
