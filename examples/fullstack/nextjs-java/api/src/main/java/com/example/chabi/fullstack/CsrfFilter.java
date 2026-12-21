@@ -35,6 +35,17 @@ public class CsrfFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws ServletException, IOException {
+        // A path that is not in canonical form is refused before anything else: only the exact
+        // spelling /bff/... or /api/... reaches a handler, so no spelling can dodge the check below.
+        String raw = Web.rawPath(req);
+        String canon = Web.normalize(raw);
+        if (canon == null || (!raw.equals(canon) && (Web.guarded(canon) || Web.guarded(raw)))) {
+            var r = Web.error(req, new ChabiError(404, "not_found", "not found"));
+            res.setStatus(404);
+            res.setContentType("application/json");
+            res.getOutputStream().write(r.getBody());
+            return;
+        }
         String m = req.getMethod();
         if (Web.isBff(req) && !"GET".equals(m) && !"HEAD".equals(m)) {
             if (!origin.equals(req.getHeader("Origin")) || !json(req.getHeader("Content-Type"))) {

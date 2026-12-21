@@ -79,6 +79,9 @@ public class BffController {
 
     private Cookies.SessionCookie fromTokens(Tokens t, String oldSessionId) {
         String sid = t.sessionId() == null || t.sessionId().isEmpty() ? oldSessionId : t.sessionId();
+        if (sid == null || sid.isEmpty()) {
+            throw ChabiError.upstream("Chabi's answer has no session_id");
+        }
         return new Cookies.SessionCookie(t.accessToken(), t.refreshToken(), now() + t.expiresIn(), sid);
     }
 
@@ -107,7 +110,7 @@ public class BffController {
         if (c.expiresAt() - now() < cfg.refreshLeewaySeconds()) {
             try {
                 Tokens t = refresher.refresh(c.refreshToken(), c.sessionId(), meta(req));
-                c = fromTokens(t, c.sessionId());
+                c = fromTokens(t, "");
                 jar.setSession(c, sessionAge(t));
             } catch (ChabiError e) {
                 if (Refresher.refused(e)) {
@@ -178,6 +181,9 @@ public class BffController {
             throw e;
         }
         signIn(jar, t);
+        if (Cookies.read(req, cookies.mfaName()).isPresent()) {
+            jar.clearMfa();
+        }
         return respond(req, res, Web.json(201, Map.of("status", "signed_in")));
     }
 
@@ -204,10 +210,19 @@ public class BffController {
                 throw ChabiError.upstream("mfa_required without an MFA token");
             }
             long lifetime = 300;
-            try {
-                lifetime = Math.min(300, Long.parseLong(e.details().getOrDefault("expires_in", "300")));
-            } catch (NumberFormatException ignored) {
-                // 300 when Chabi's value is not an integer
+            String exp = e.details().get("expires_in");
+            if (exp != null) {
+                java.math.BigDecimal n;
+                try {
+                    n = new java.math.BigDecimal(exp);
+                } catch (NumberFormatException bad) {
+                    throw ChabiError.upstream("mfa_required with an invalid expires_in");
+                }
+                // 300.0 is a whole number of seconds; 1.5 is not.
+                if (n.signum() <= 0 || n.stripTrailingZeros().scale() > 0) {
+                    throw ChabiError.upstream("mfa_required with an invalid expires_in");
+                }
+                lifetime = n.min(java.math.BigDecimal.valueOf(300)).longValue();
             }
             jar.setMfa(new Cookies.MfaCookie(token, now() + lifetime));
             return respond(req, res, Web.json(200, Map.of("status", "mfa_required")));
@@ -316,11 +331,11 @@ public class BffController {
     // 5.9
     @DeleteMapping("/bff/sessions/{id}")
     public ResponseEntity<byte[]> revoke(@PathVariable("id") String id, HttpServletRequest req, HttpServletResponse res) {
-        Cookies.Jar jar = cookies.jar(req);
-        Signed s = session(req, jar);
         if (!SESSION_ID.matcher(id).matches()) {
             throw new ChabiError(404, "not_found", "no such session");
         }
+        Cookies.Jar jar = cookies.jar(req);
+        Signed s = session(req, jar);
         userCall(jar, () -> {
             chabi.revokeSession(s.cookie().accessToken(), id, meta(req));
             return null;

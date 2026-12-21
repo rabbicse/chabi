@@ -85,10 +85,58 @@ public final class Web {
         return p.equals("/bff") || p.startsWith("/bff/");
     }
 
+    /**
+     * The path as the router will see it, for every security decision: ";params" cut from each
+     * segment, percent-decoded, empty and "." segments dropped, ".." resolved. Deciding on the raw
+     * request URI would let /%62ff/signin route to /bff/signin without being treated as /bff.
+     */
     static String path(HttpServletRequest req) {
+        String raw = rawPath(req);
+        String n = normalize(raw);
+        return n == null ? raw : n;
+    }
+
+    /** The request URI without the context path, exactly as sent. */
+    static String rawPath(HttpServletRequest req) {
         String uri = req.getRequestURI();
         String ctx = req.getContextPath();
         return ctx != null && !ctx.isEmpty() && uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
+    }
+
+    /**
+     * The canonical form of a path, or null when a percent escape cannot be decoded. Each segment
+     * is cut at ';' and percent-decoded on its own (as Spring does), then empty and "." segments
+     * are dropped and ".." is resolved.
+     */
+    static String normalize(String raw) {
+        java.util.ArrayDeque<String> out = new java.util.ArrayDeque<>();
+        for (String seg : raw.split("/", -1)) {
+            int semi = seg.indexOf(';');
+            String part = semi < 0 ? seg : seg.substring(0, semi);
+            String decoded;
+            try {
+                decoded = java.net.URLDecoder.decode(part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+            for (String d : decoded.split("/")) {
+                if (d.isEmpty() || d.equals(".")) {
+                    continue;
+                }
+                if (d.equals("..")) {
+                    out.pollLast();
+                } else {
+                    out.addLast(d);
+                }
+            }
+        }
+        return "/" + String.join("/", out);
+    }
+
+    /** True for /bff and /api paths (any case), however spelled. */
+    static boolean guarded(String p) {
+        String l = p.toLowerCase(java.util.Locale.ROOT);
+        return l.equals("/bff") || l.startsWith("/bff/") || l.equals("/api") || l.startsWith("/api/");
     }
 
     /** The request body as a JSON object of at most 16 KiB (section 5). */
