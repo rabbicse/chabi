@@ -39,7 +39,7 @@ public sealed partial class Bff(
 
     private static readonly IResult SignedIn = Results.Json(new { status = "signed_in" });
 
-    [GeneratedRegex("^[A-Za-z0-9-]{1,64}$")]
+    [GeneratedRegex(@"\A[A-Za-z0-9-]{1,64}\z")]
     private static partial Regex SessionIdPattern();
 
     private long Now => clock.GetUtcNow().ToUnixTimeSeconds();
@@ -106,6 +106,10 @@ public sealed partial class Bff(
                 return Errors.Write(502, ChabiError.Upstream, "the sign-in service asked for a second factor without a token");
             }
             var lifetime = e.Details.TryGetValue("expires_in", out var s) && long.TryParse(s, out var seconds) ? Math.Min(300, seconds) : 300;
+            if (lifetime <= 0)
+            {
+                return Errors.Write(502, ChabiError.Upstream, "the sign-in service gave a second-factor token that is already expired");
+            }
             cookies.SetMfa(ctx.Response, new MfaPayload(mfaToken, Now + lifetime));
             return Results.Json(new { status = "mfa_required" });
         }
@@ -263,6 +267,10 @@ public sealed partial class Bff(
 
     private void StartSession(HttpContext ctx, Tokens t)
     {
+        if (string.IsNullOrEmpty(t.SessionId))
+        {
+            throw ChabiError.BadAnswer("Chabi returned tokens without a session id");
+        }
         cookies.SetSession(ctx.Response, new SessionPayload(t.AccessToken, t.RefreshToken, Now + t.ExpiresIn, t.SessionId), t.RefreshExpiresIn);
         if (cookies.ReadMfa(ctx.Request).State != CookieState.Absent)
         {

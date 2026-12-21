@@ -37,10 +37,10 @@ public sealed partial class Config
     public override string ToString() =>
         $"Config {{ ChabiUrl = {ChabiUrl}, Transport = {Transport}, AppOrigin = {AppOrigin}, ListenAddr = {ListenAddr} }}";
 
-    [GeneratedRegex("^[a-z0-9-]{1,40}$")]
+    [GeneratedRegex(@"\A[a-z0-9-]{1,40}\z")]
     private static partial Regex CookieNamePattern();
 
-    [GeneratedRegex(@"^https?://[^/?#@\s]+$")]
+    [GeneratedRegex(@"\Ahttps?://[^/?#@\s]+\z")]
     private static partial Regex OriginPattern();
 
     /// <summary>Reads and checks every setting; <paramref name="get"/> returns null for an unset one.</summary>

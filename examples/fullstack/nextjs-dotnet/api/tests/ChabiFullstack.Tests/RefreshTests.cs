@@ -151,6 +151,16 @@ public class RefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshWithoutSessionIdIsUpstreamError()
+    {
+        app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var response = await Me(ExpiringCookie());
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Null(response.CookieValue(AppFactory.CookieName));
+    }
+
+    [Fact]
     public async Task RevokingOwnSessionForgetsIt()
     {
         app.Chabi.OnRefresh = _ => Task.FromResult(app.NewTokens());

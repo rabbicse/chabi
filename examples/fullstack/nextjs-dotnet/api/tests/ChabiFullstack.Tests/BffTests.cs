@@ -352,6 +352,7 @@ public class BffTests : IDisposable
     [Theory]
     [InlineData("bad%20id")]
     [InlineData("a.b")]
+    [InlineData("abc%0A")]
     [InlineData("0123456789012345678901234567890123456789012345678901234567890123456789")]
     public async Task RevokeChecksTheIdFormat(string id)
     {
@@ -489,6 +490,51 @@ public class BffTests : IDisposable
         var response = await Post("/bff/signup", new { email = "ada@example.com", password = "pw" });
         Assert.NotEqual(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(0, app.Chabi.LoginCalls);
+    }
+
+    [Fact]
+    public async Task SignInWithoutSessionIdIsUpstreamErrorAndSetsNoCookie()
+    {
+        app.Chabi.OnLogin = (_, _) => Task.FromResult(app.NewTokens() with { SessionId = "" });
+        var response = await Post("/bff/signin", Credentials);
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Empty(response.SetCookies());
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public async Task MfaRequiredWithNonPositiveLifetimeIsUpstreamError(string expiresIn)
+    {
+        app.Chabi.OnLogin = (_, _) => throw new ChabiError("mfa_required", "x",
+            new Dictionary<string, string> { ["mfa_token"] = "secret-mfa-token", ["expires_in"] = expiresIn });
+        var response = await Post("/bff/signin", Credentials);
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("upstream_error", await response.ErrorCode());
+        Assert.Null(response.CookieValue(AppFactory.CookieName + "-mfa"));
+    }
+
+    [Fact]
+    public async Task LogsCarryNoPasswordsOrTokens()
+    {
+        var tokens = app.NewTokens("refresh-secret-9");
+        app.Chabi.OnLogin = (_, _) => Task.FromResult(tokens);
+        var signin = await Post("/bff/signin", new { email = "ada@example.com", password = "pw-secret-7" });
+        Assert.Equal(HttpStatusCode.OK, signin.StatusCode);
+        app.Chabi.OnLogin = (_, _) => throw new ChabiError("mfa_required", "x",
+            new Dictionary<string, string> { ["mfa_token"] = "mfa-secret-5", ["expires_in"] = "300" });
+        await Post("/bff/signin", new { email = "ada@example.com", password = "pw-secret-7" });
+        app.Chabi.OnLogout = _ => throw new ChabiError("chabi_unavailable", "down refresh-secret-9");
+        await Post("/bff/signout", cookie: Session());
+        app.Chabi.OnMe = _ => throw new InvalidOperationException("bug");
+        await app.Client().SendAsync(Http.Get("/bff/me", Session()));
+        var log = string.Join("\n", app.Logs);
+        Assert.NotEmpty(app.Logs);
+        foreach (var secret in new[] { "pw-secret-7", "refresh-secret-9", "mfa-secret-5", tokens.AccessToken })
+        {
+            Assert.DoesNotContain(secret, log);
+        }
     }
 
     [Fact]

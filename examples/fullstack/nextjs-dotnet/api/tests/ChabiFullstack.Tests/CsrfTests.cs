@@ -94,6 +94,16 @@ public class CsrfTests : IDisposable
     }
 
     [Fact]
+    public async Task MoreThanOneOriginHeaderIsRefused()
+    {
+        var request = Http.Request(HttpMethod.Post, "/bff/signin", SignIn);
+        request.Headers.TryAddWithoutValidation("Origin", AppFactory.Origin);
+        var response = await app.Client().SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Fact]
     public async Task GetIsNotChecked()
     {
         var response = await app.Client().SendAsync(Http.Get("/bff/info"));
