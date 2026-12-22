@@ -573,15 +573,6 @@ func TestUnknownRoutesAndMethods(t *testing.T) {
 
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
-// HTML pages send same-origin, so a JavaScript-off form post carries the real
-// Origin and not "null"; everything else keeps no-referrer.
-func wantReferrer(path string) string {
-	if isPagePath(path) {
-		return "same-origin"
-	}
-	return "no-referrer"
-}
-
 func TestHeadersOnEveryResponse(t *testing.T) {
 	for _, tc := range []struct {
 		origin, csp, hsts string
@@ -591,12 +582,16 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 	} {
 		h := newHarness(t, func(c *Config) { c.AppOrigin = tc.origin })
 		for _, r := range []struct {
-			path    string
-			status  int
-			noStore bool
+			path     string
+			status   int
+			noStore  bool
+			referrer string // HTML pages send same-origin (a JavaScript-off form post then carries its Origin); the rest no-referrer
 		}{
-			{"/bff/info", 200, true}, {"/bff/nope", 404, true}, {"/api/me", 401, true}, {"/api/nope", 404, true},
-			{"/", 200, false}, {"/missing.js", 404, false}, {"/static/htmx.min.js", 200, false},
+			{"/bff/info", 200, true, "no-referrer"}, {"/bff/nope", 404, true, "no-referrer"},
+			{"/api/me", 401, true, "no-referrer"}, {"/api/nope", 404, true, "no-referrer"},
+			{"/", 200, false, "same-origin"}, {"/missing.js", 404, false, "same-origin"},
+			{"/signin", 200, false, "same-origin"}, {"/static/htmx.min.js", 200, false, "no-referrer"},
+			{"/healthz", 200, false, "no-referrer"},
 		} {
 			w := h.do("GET", r.path, "")
 			if w.Code != r.status {
@@ -604,7 +599,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 			}
 			hd := w.Header()
 			if hd.Get("Content-Security-Policy") != tc.csp || hd.Get("X-Content-Type-Options") != "nosniff" ||
-				hd.Get("Referrer-Policy") != wantReferrer(r.path) || hd.Get("Strict-Transport-Security") != tc.hsts {
+				hd.Get("Referrer-Policy") != r.referrer || hd.Get("Strict-Transport-Security") != tc.hsts {
 				t.Errorf("%s %s: headers %v", tc.origin, r.path, hd)
 			}
 			if r.noStore && hd.Get("Cache-Control") != "no-store" {

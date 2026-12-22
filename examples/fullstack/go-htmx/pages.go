@@ -114,6 +114,7 @@ var noticeTexts = map[string]string{
 	"check_email":         "Check your email to finish creating your account.",
 	"session_ended":       "Your session ended. Sign in again.",
 	"session_ended_other": "Session ended.",
+	"totp_on_signed_out":  "Two-step sign-in is on. Save these recovery codes now: they are shown once. Your session ended, so sign in again.",
 	"totp_on":             "Two-step sign-in is on. Save these recovery codes now: they are shown once.",
 }
 
@@ -755,22 +756,27 @@ func (a *app) securityPage(w http.ResponseWriter, r *http.Request) {
 // loadMFA fills in the two-step sign-in state. On false it has answered.
 func (p *pageReq) loadMFA(vm *view) bool {
 	res := p.call("GET", "/bff/mfa", nil)
+	if endsSession(res.Code) {
+		p.refuse(res, "")
+		return false
+	}
+	p.applyMFA(vm, res)
+	return true
+}
+
+// applyMFA puts the answer of GET /bff/mfa (or its error) into the view.
+func (p *pageReq) applyMFA(vm *view, res bffResult) {
 	var m struct {
 		Enabled           bool `json:"enabled"`
 		RecoveryCodesLeft int  `json:"recovery_codes_left"`
 	}
 	if !res.ok() {
-		if endsSession(res.Code) {
-			p.refuse(res, "")
-			return false
-		}
 		vm.Error = errorText(errorKey(res))
-		return true
+		return
 	}
 	if res.into(&m) {
 		vm.MFAKnown, vm.MFAEnabled, vm.CodesLeft = true, m.Enabled, m.RecoveryCodesLeft
 	}
-	return true
 }
 
 // beginTOTPPost answers with the page itself (not a redirect): the
@@ -835,8 +841,14 @@ func (a *app) confirmTOTPPost(w http.ResponseWriter, r *http.Request) {
 	vm.Notice = noticeTexts["totp_on"]
 	vm.RecoveryCodes = c.RecoveryCodes
 	w.Header().Set("HX-Replace-Url", "/security")
-	if !p.loadMFA(vm) {
-		return
+	// The codes are shown once and cannot be fetched again, so they are
+	// rendered even when the session ends while the page is built.
+	if res := p.call("GET", "/bff/mfa", nil); endsSession(res.Code) {
+		vm.Viewer, vm.Nav = nil, nil
+		vm.MFAKnown, vm.MFAEnabled = true, true
+		vm.Notice = noticeTexts["totp_on_signed_out"]
+	} else {
+		p.applyMFA(vm, res)
 	}
 	a.render(w, http.StatusOK, "security", vm)
 }

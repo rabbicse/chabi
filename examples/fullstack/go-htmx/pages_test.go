@@ -661,3 +661,27 @@ func TestStylesHaveNoYellow(t *testing.T) {
 		t.Errorf("the stylesheet mentions %q", m)
 	}
 }
+
+// The recovery codes are shown once: if the session ends while the page after a
+// successful confirm is built, they are still shown (from the answer already
+// in hand), with a notice to sign in again. Never in a URL.
+func TestRecoveryCodesSurviveASessionThatEndsAfterConfirm(t *testing.T) {
+	h := newHarness(t, nil)
+	cookie := h.signedIn(writer)
+	h.fake.confirmTOTP = func(access, code string) ([]string, error) { return []string{"rc-a", "rc-b"}, nil }
+	h.fake.mfa = func(string) (chabi.MFAStatus, error) {
+		return chabi.MFAStatus{}, chabi.FromChabi("invalid_token", "x", nil)
+	}
+	w := h.form("/security/totp/confirm", url.Values{"code": {"123456"}}, cookie)
+	page := w.Body.String()
+	if w.Code != 200 || location(w) != "" || !strings.Contains(page, "<code>rc-a</code>") || !strings.Contains(page, "<code>rc-b</code>") ||
+		!strings.Contains(page, "sign in again") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("confirm after the session ended: %d %q %s", w.Code, location(w), page)
+	}
+	if c := setCookies(w)[h.app.cookies.name]; c == nil || c.MaxAge >= 0 {
+		t.Error("the ended session's cookie was not cleared")
+	}
+	if strings.Contains(page, `href="/dashboard"`) {
+		t.Error("signed-in navigation shown for an ended session")
+	}
+}
