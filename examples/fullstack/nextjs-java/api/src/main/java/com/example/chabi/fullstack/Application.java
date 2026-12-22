@@ -1,6 +1,7 @@
 package com.example.chabi.fullstack;
 
 import com.example.chabi.fullstack.chabi.ChabiClient;
+import com.example.chabi.fullstack.chabi.ChabiClients;
 import com.example.chabi.fullstack.chabi.RestChabiClient;
 import jakarta.servlet.DispatcherType;
 import java.nio.file.Path;
@@ -37,11 +38,6 @@ public class Application {
             System.exit(2);
             return;
         }
-        if (!"rest".equals(cfg.transport())) {
-            System.err.println("error: CHABI_TRANSPORT " + cfg.transport() + " is not built into this backend yet; use rest");
-            System.exit(2);
-            return;
-        }
         SpringApplication app = new SpringApplication(Application.class);
         app.setDefaultProperties(Map.of(
                 "server.address", cfg.listenHost(),
@@ -57,7 +53,7 @@ public class Application {
 
     @Bean
     ChabiClient chabiClient(Config cfg) {
-        return RestChabiClient.create(cfg);
+        return ChabiClients.create(cfg);
     }
 
     /** The key set over HTTP, whatever the transport (CONTRACT.md section 10.13). */

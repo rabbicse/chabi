@@ -26,6 +26,9 @@ breaking changes; they are marked **Breaking**.
   shared contract checks apply to it. Pages work with JavaScript off (forms post to the program,
   which answers `303`, except the two one-time-secret pages); the vendored htmx 2.0.11 only avoids full page loads. Page forms check
   the `Origin` header and the form content type like `/bff` does. Reaches Chabi over REST for now.
+- **Java full-stack backend over GraphQL and gRPC** (`examples/fullstack/nextjs-java`):
+  `CHABI_TRANSPORT` now selects REST, GraphQL or gRPC, with the same error codes in the
+  browser on each. gRPC is plaintext, for loopback or private networks only.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
