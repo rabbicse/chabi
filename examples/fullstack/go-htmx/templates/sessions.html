@@ -1,0 +1,16 @@
+{{define "content"}}<header class="page-head">
+  <h1>Sessions</h1>
+  <p>Each sign-in is a session. Ending one signs that browser out.</p>
+</header>
+<section class="panel">
+  <ul class="list" aria-label="Sessions">
+    {{range .Sessions}}<li>
+      <div class="meta">
+        <span>{{if .UserAgent}}{{.UserAgent}}{{else}}unknown device{{end}}</span>
+        <span class="small">{{.IP}} · {{when .CreatedAt}}</span>
+      </div>
+      {{if .Current}}<span class="pill pill-ok">This browser</span>{{else}}<form method="post" action="/sessions/{{.ID}}/delete" class="inline-form"><button type="submit" class="text-button danger">End session</button></form>{{end}}
+    </li>
+    {{end}}</ul>
+</section>
+{{end}}

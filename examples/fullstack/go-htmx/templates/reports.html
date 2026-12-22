@@ -1,0 +1,10 @@
+{{define "content"}}<header class="page-head">
+  <h1>Reports</h1>
+</header>
+{{if .ReportKnown}}<section class="panel stack">
+  <p>Notes: {{.ReportNotes}}</p>
+  <ul class="list" aria-label="Authors">
+    {{range .Authors}}<li>{{.Email}}: {{.Count}}</li>
+    {{end}}</ul>
+</section>{{end}}
+{{end}}

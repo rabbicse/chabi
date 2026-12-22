@@ -1,0 +1,21 @@
+{{define "content"}}<div class="auth auth-single">
+  <section class="auth-form">
+    <header class="page-head">
+      <h1>Sign in</h1>
+      <p>Welcome back. Use the email and password you registered with.</p>
+    </header>
+    <form class="form" method="post" action="/signin">
+      <label class="field">
+        <span class="field-label">Email</span>
+        <input name="email" type="email" autocomplete="username" placeholder="ada@example.com">
+      </label>
+      <label class="field">
+        <span class="field-label">Password</span>
+        <input name="password" type="password" autocomplete="current-password">
+      </label>
+      <button type="submit" class="button button-block">Sign in</button>
+    </form>
+    <p class="auth-switch">New here? <a href="/signup">Create account</a></p>
+  </section>
+</div>
+{{end}}

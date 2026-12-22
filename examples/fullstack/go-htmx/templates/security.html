@@ -1,0 +1,28 @@
+{{define "content"}}<header class="page-head">
+  <h1>Security</h1>
+  <p>Add a second step to signing in with an authenticator app.</p>
+</header>
+<section class="panel stack">
+  {{if .MFAKnown}}<p><strong>{{if .MFAEnabled}}Two-step sign-in is on{{else}}Two-step sign-in is off{{end}}</strong></p>{{end}}
+  {{if .MFAEnabled}}<p>Recovery codes left: {{.CodesLeft}}</p>{{end}}
+  {{if .RecoveryCodes}}<ul class="recovery" aria-label="Recovery codes">
+    {{range .RecoveryCodes}}<li><code>{{.}}</code></li>
+    {{end}}</ul>{{end}}
+  {{if and .MFAKnown (not .MFAEnabled) (not .Confirm)}}<form class="form" method="post" action="/security/totp">
+    <label class="field">
+      <span class="field-label">Password</span>
+      <input name="password" type="password" autocomplete="current-password">
+    </label>
+    <button type="submit" class="button">Turn on</button>
+  </form>{{end}}
+  {{if and .MFAKnown (not .MFAEnabled) .Confirm}}<form class="form" method="post" action="/security/totp/confirm">
+    {{if .Secret}}<p>Add this key to your authenticator app (enter it by hand, as a time-based key):</p>
+    <code class="secret" aria-label="Authenticator secret">{{.Secret}}</code>{{else}}<p>Enter the code your authenticator app shows.</p>{{end}}
+    <label class="field">
+      <span class="field-label">Code</span>
+      <input name="code" inputmode="numeric" autocomplete="one-time-code">
+    </label>
+    <button type="submit" class="button">Confirm</button>
+  </form>{{end}}
+</section>
+{{end}}
