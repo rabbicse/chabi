@@ -420,7 +420,9 @@ Stated plainly, so nobody assumes otherwise:
   their account-recovery and email rules, and changes to their APIs are not tested. Nothing
   runs a browser through a provider's pages. There is no independent review.
 - **MFA with a real authenticator app.** The tests create their own codes. They check the
-  content of the QR code address, but do not scan one. The examples do not support MFA.
+  content of the QR code address, but do not scan one. Of the examples, only the full-stack
+  apps and the single sign-on sign-in app ask for the second step; the others and the
+  mobile apps do not support MFA.
 - **Other browsers, and other apps.** The browser tests run Chromium only, and only against
   the full-stack example.
 - **The mobile apps on a phone, emulator or simulator.** CI runs their sign-in tests against
