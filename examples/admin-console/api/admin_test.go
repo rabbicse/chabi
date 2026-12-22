@@ -189,6 +189,17 @@ func TestRevokedAdminSignedOut(t *testing.T) {
 			t.Error("the Chabi session was not ended")
 		}
 	})
+	t.Run("management call with an inactive token", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.fake.introspect = func(string) (chabi.Introspection, error) { return chabi.Introspection{}, nil }
+		h.fake.manage = func(string, chabi.ManageRequest) (chabi.ManageResponse, error) {
+			return chabi.ManageResponse{}, chabi.FromChabi("forbidden", "no", nil)
+		}
+		w := h.do("GET", "/bff/users", "", h.sessionCookie(h.freshSession()))
+		if c := setCookies(w)[h.app.cookies.name]; w.Code != 401 || errorCode(t, w) != "invalid_token" || c == nil || c.MaxAge >= 0 {
+			t.Fatalf("%d %s, cookie %v", w.Code, w.Body, c)
+		}
+	})
 	t.Run("forbidden while still an administrator stands", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.fake.manage = func(string, chabi.ManageRequest) (chabi.ManageResponse, error) {

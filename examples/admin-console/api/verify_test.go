@@ -37,7 +37,7 @@ func rawToken(t *testing.T, header, payload map[string]any) string {
 
 func payloadFor(now time.Time) map[string]any {
 	return map[string]any{"iss": testIssuer, "sub": "user-ada", "aud": testClientID, "exp": now.Add(15 * time.Minute).Unix(),
-		"sid": "sid-ada", "email": "ada@example.com", "token_use": "access", "roles": []string{"writer"},
+		"sid": "sid-ada", "tid": testTenant, "email": "ada@example.com", "token_use": "access", "roles": []string{"writer"},
 		"permissions": []string{"notes:read"}}
 }
 
@@ -89,6 +89,7 @@ func TestSessionTokenChecks(t *testing.T) {
 		{"8 no sub", edit(func(c *TestClaims) { c.Subject = "" }), "invalid_token"},
 		{"8 no sid (client credentials)", edit(func(c *TestClaims) { c.SessionID = "" }), "invalid_token"},
 		{"console: a tid other than the session's tenant", edit(func(c *TestClaims) { c.TenantID = "t2" }), "invalid_token"},
+		{"console: no tid", edit(func(c *TestClaims) { c.TenantID = "" }), "invalid_token"},
 	}
 	for _, tc := range cases {
 		w := h.meWith(tc.token)
@@ -107,7 +108,6 @@ func TestSessionTokenChecks(t *testing.T) {
 		"exp 4 s ago":    edit(func(c *TestClaims) { c.ExpiresAt = now.Add(-4 * time.Second).Unix() }),
 		"nbf in 4 s":     edit(func(c *TestClaims) { c.NotBefore = now.Add(4 * time.Second).Unix() }),
 		"array audience": edit(func(c *TestClaims) { c.Audience = jwt.Audience{"other-app", testClientID} }),
-		"no tid":         edit(func(c *TestClaims) { c.TenantID = "" }),
 		"good":           good,
 	} {
 		if w := h.meWith(tok); w.Code != 200 {
@@ -155,7 +155,7 @@ func TestJWKSRefetchIsRateLimited(t *testing.T) {
 
 func claimsAt(now time.Time) jwt.Claims {
 	return jwt.Claims{Issuer: testIssuer, Subject: "user-ada", Audience: jwt.Audience{testClientID},
-		ExpiresAt: now.Add(15 * time.Minute).Unix(), SessionID: "sid-ada", TokenUse: jwt.UseAccess}
+		ExpiresAt: now.Add(15 * time.Minute).Unix(), SessionID: "sid-ada", TenantID: testTenant, TokenUse: jwt.UseAccess}
 }
 
 func flip(s string) string {

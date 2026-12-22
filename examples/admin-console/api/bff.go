@@ -214,9 +214,9 @@ func (a *app) session(next func(w http.ResponseWriter, r *http.Request, c claims
 			writeError(w, http.StatusServiceUnavailable, chabi.CodeUnavailable, "the sign-in service is unavailable")
 			return
 		}
-		// A token naming another tenant than the one introspection gave at
-		// sign-in is not this session's.
-		if err == nil && c.TenantID != "" && c.TenantID != s.TenantID {
+		// A token must name the tenant introspection gave at sign-in; one
+		// naming another tenant, or none, is not this session's.
+		if err == nil && c.TenantID != s.TenantID {
 			err = errInvalidToken
 		}
 		if err != nil {

@@ -83,6 +83,14 @@ func (a *app) revoked(w http.ResponseWriter, r *http.Request, s sessionData) {
 	writeError(w, http.StatusForbidden, "not_admin", notAdminMessage)
 }
 
+// ended answers for a session Chabi no longer knows (revoked or expired
+// there): cookie cleared, 401 invalid_token.
+func (a *app) ended(w http.ResponseWriter, s sessionData) {
+	a.refresh.forget(s.SessionID)
+	a.cookies.clear(w, a.cookies.name)
+	writeError(w, http.StatusUnauthorized, "invalid_token", "the session has ended")
+}
+
 // me is the page-load check: introspection again (roles are read live), so
 // an administrator whose role was removed is signed out here.
 func (a *app) me(w http.ResponseWriter, r *http.Request, _ claims) {
@@ -92,9 +100,7 @@ func (a *app) me(w http.ResponseWriter, r *http.Request, _ claims) {
 	case err != nil:
 		a.userFail(w, err)
 	case v == verdictInactive:
-		a.refresh.forget(s.SessionID)
-		a.cookies.clear(w, a.cookies.name)
-		writeError(w, http.StatusUnauthorized, "invalid_token", "the session has ended")
+		a.ended(w, s)
 	case v == verdictNotAdmin:
 		a.revoked(w, r, s)
 	default:
@@ -109,12 +115,19 @@ func (a *app) me(w http.ResponseWriter, r *http.Request, _ claims) {
 
 // manageFail answers a failed management call. forbidden may mean the user
 // has lost chabi:admin since sign-in: introspection decides between signing
-// them out (not_admin) and passing Chabi's forbidden on.
+// them out (not_admin), ending an inactive session as /bff/me does, and
+// passing Chabi's forbidden on.
 func (a *app) manageFail(w http.ResponseWriter, r *http.Request, err error) {
 	var e *chabi.Error
 	if errors.As(err, &e) && e.Code == "forbidden" {
 		s := sessionFrom(r.Context())
-		if _, v, ierr := a.checkAdmin(r, s.AccessToken, s.TenantID); ierr == nil && v != verdictAdmin {
+		_, v, ierr := a.checkAdmin(r, s.AccessToken, s.TenantID)
+		switch {
+		case ierr != nil:
+		case v == verdictInactive:
+			a.ended(w, s)
+			return
+		case v == verdictNotAdmin:
 			a.revoked(w, r, s)
 			return
 		}
