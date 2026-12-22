@@ -13,7 +13,8 @@ import {
 // writes the administrator's key that grant-role.sh reads.
 
 const status = (page: Page) => page.getByRole("status");
-const alert = (page: Page) => page.getByRole("alert");
+// Next.js adds its own empty role="alert" route announcer to every page; it is not an app message.
+const alert = (page: Page) => page.locator('[role="alert"]:not(#__next-route-announcer__)');
 const note = () => `note-${randomBytes(6).toString("hex")}`;
 
 async function addNote(page: Page, text: string) {
