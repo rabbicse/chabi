@@ -1,0 +1,55 @@
+# nextjs-python: FastAPI backend
+
+Stack 4 of the full-stack examples; the rules every stack follows are in
+[`../CONTRACT.md`](../CONTRACT.md) and the overview is in
+[docs/examples/fullstack.md](../../../docs/examples/fullstack.md). A notes app signed in
+with Chabi: the shared Next.js web in `web/` in front of a Python backend in `api/` that is
+the backend-for-frontend (`/bff/*`) and the notes API (`/api/*`).
+
+```
+browser ──▶ Next.js (localhost:3003) ──/bff/* rewrite──▶ Python backend (127.0.0.1:9023) ──▶ Chabi
+```
+
+## Run
+
+```sh
+examples/setup.sh                      # needs a running Chabi
+examples/fullstack/nextjs-python/api/configure.sh
+cd examples/fullstack/nextjs-python/api && pip install -r requirements.txt && python3 -m app.main
+cd ../web && npm ci && npm run build && PORT=3003 npm run start
+```
+
+## Settings
+
+The backend settings are in section 2.2 of the contract and are written to `api/.env` by
+`configure.sh` (see `api/.env.example`). The ones you will change:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CHABI_TRANSPORT` | `rest` | `rest`, `graphql` or `grpc` |
+| `CHABI_URL` | `http://localhost:8080` | Chabi's HTTP address (REST, GraphQL, signing keys) |
+| `CHABI_GRPC_TARGET` | `127.0.0.1:9090` | Chabi's gRPC address; plaintext, so loopback or a private network only |
+| `APP_ORIGIN` | `http://localhost:3003` | The browser origin, checked on every write |
+| `LISTEN_ADDR` | `127.0.0.1:9023` | Where the backend listens |
+
+`web/` holds no secret; `BFF_URL` (read by `next build`) says where `/bff/*` goes.
+
+## Files that matter
+
+| What | Where |
+|---|---|
+| Browser API and session | `api/app/bff.py`, `api/app/sealer.py`, `api/app/refresher.py` |
+| Token check and notes API | `api/app/verifier.py`, `api/app/resource.py`, `api/app/notes.py` |
+| The three Chabi clients | `api/app/chabi/` (generated gRPC code in `api/app/gen/`) |
+| Settings | `api/app/config.py` |
+
+## Versions pinned
+
+Python 3.12, FastAPI 0.165.0, uvicorn 0.55.0, httpx 0.29.0, PyJWT 2.15.1, grpcio 1.86.0
+(all in `api/requirements.txt`; tests in `api/requirements-dev.txt`).
+
+## Tests
+
+```sh
+cd api && pip install -r requirements-dev.txt && pytest
+```

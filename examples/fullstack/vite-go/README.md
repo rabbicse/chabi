@@ -105,3 +105,8 @@ you use the dev server, or sign-in is refused with `forbidden_origin`.
   rendered as text, so markup in a note is displayed, not run.
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.
+
+## Versions pinned
+
+React 19.3.1 and Vite 8.4.2 (`web/package.json`; Go version in `api/go.mod`). More on the
+whole matrix: [docs/examples/fullstack.md](../../../docs/examples/fullstack.md).

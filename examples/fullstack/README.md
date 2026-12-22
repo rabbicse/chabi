@@ -1,3 +1,23 @@
+# Full-stack examples
+
+A notes application built seven ways, all signed in with Chabi, none letting a token reach
+the browser's JavaScript. Every stack follows [`CONTRACT.md`](CONTRACT.md); the design and
+the choices are explained in [docs/examples/fullstack.md](../../docs/examples/fullstack.md).
+
+| Stack | Front end | Backend | Port | Chabi transports |
+|---|---|---|---|---|
+| `nextjs-go` (this folder's `api/` and `web/`, below) | Next.js | Go | 3000 | REST |
+| [`nextjs-java`](nextjs-java) | Next.js | Java 21, Spring Boot | 3001 | REST, GraphQL, gRPC |
+| [`nextjs-dotnet`](nextjs-dotnet) | Next.js | .NET 10 | 3002 | REST, GraphQL, gRPC |
+| [`nextjs-python`](nextjs-python) | Next.js | Python, FastAPI | 3003 | REST, GraphQL, gRPC |
+| [`vite-go`](vite-go) | React + Vite | Go | 3004 | REST, GraphQL, gRPC |
+| [`angular-go`](angular-go) | Angular | Go | 3005 | REST, GraphQL, gRPC |
+| [`go-htmx`](go-htmx) | Go templates + htmx | Go | 3006 | REST |
+
+The first stack's walkthrough follows.
+
+---
+
 # Full-stack example: Next.js + Go + Chabi
 
 A notes application with a React front end (Next.js), a Go API, and Chabi for

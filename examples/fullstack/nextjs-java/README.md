@@ -56,3 +56,9 @@ cd api
 ```
 
 `CHABI_EXAMPLE_REQUIRE_LIVE=1` makes `LiveIT` fail instead of skip when no Chabi is configured.
+
+## Versions pinned
+
+Java 21, Spring Boot 4.2.0, grpc-java 1.86.0, protobuf 4.37.1, Next.js 16.5.0, React 19.3.1
+(`api/pom.xml`, `web/package.json`). More on the whole matrix:
+[docs/examples/fullstack.md](../../../docs/examples/fullstack.md).

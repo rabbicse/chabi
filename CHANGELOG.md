@@ -10,6 +10,9 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Docs: full-stack examples page** (`docs/examples/fullstack.md`). Why a backend for frontend, the seven
+  stacks side by side, REST, GraphQL and gRPC compared, the operation mapping, security notes,
+  troubleshooting and how to run the shared checks. A README for `nextjs-python`.
 - **Full-stack example: Angular + Go** (`examples/fullstack/angular-go`). An Angular 22 front end
   (standalone components, signals, functional route guards) on the same Go backend-for-frontend
   as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
