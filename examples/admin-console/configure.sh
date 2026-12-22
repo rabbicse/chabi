@@ -37,12 +37,18 @@ fi
 slug="admin-console-example"
 envfile="$here/api/.env"
 
+# Secrets never go in curl's arguments (other users could read them with ps).
+# curl reads its options from stdin ("--config -"): the caller prints the
+# secret lines and the plain arguments stay on the command line.
+cq() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 # call METHOD URL [BODY] [AUTH]: prints the body, fails on any status of 300 or more.
 # AUTH is the bearer credential; it defaults to the root key.
 call() {
   local method="$1" url="$2" body="${3:-}" token="${4:-$CHABI_ADMIN_KEY}" response status
-  response="$(curl -sS -X "$method" "$url" -H "Authorization: Bearer $token" \
-    -H "Content-Type: application/json" ${body:+-d "$body"} -w $'\n%{http_code}')"
+  response="$({
+    printf 'header = "Authorization: Bearer %s"\n' "$token"
+    [ -z "$body" ] || printf 'data = "%s"\n' "$(cq "$body")"
+  } | curl -sS --config - -X "$method" -H "Content-Type: application/json" -w $'\n%{http_code}' "$url")"
   status="${response##*$'\n'}"
   if [ "$status" -ge 300 ]; then
     echo "error: $method ${url#"$CHABI_URL"} returned $status: ${response%$'\n'*}" >&2
@@ -83,14 +89,15 @@ curl -sSf "$CHABI_URL/readyz" > /dev/null || { echo "error: Chabi is not reachab
 
 # A second run would trip over the tenant, so find that out first.
 tmp_body="$(umask 077 && mktemp)"
-status="$(curl -sS -o "$tmp_body" -w '%{http_code}' -X POST "$CHABI_URL/api/v1/tenants" \
-  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
-  -d "{\"slug\":\"$slug\",\"name\":\"Admin console example\"}")"
+status="$({
+  printf 'header = "Authorization: Bearer %s"\n' "$CHABI_ADMIN_KEY"
+  printf 'data = "%s"\n' "$(cq "{\"slug\":\"$slug\",\"name\":\"Admin console example\"}")"
+} | curl -sS --config - -o "$tmp_body" -w '%{http_code}' -X POST -H "Content-Type: application/json" "$CHABI_URL/api/v1/tenants")"
 body="$(cat "$tmp_body")"
 rm -f "$tmp_body"
 case "$status" in
   201) ;;
-  409) echo "error: the tenant $slug already exists. Run configure.sh once per Chabi database. For a fresh database, move the old api/.env aside (run.sh does this itself) and run it again." >&2; exit 1 ;;
+  409) echo "error: the tenant $slug already exists. Run configure.sh once per Chabi database. For a fresh database, move the old api/.env aside (run.sh moves it to .data/ itself) and run it again." >&2; exit 1 ;;
   *) echo "error: creating the tenant returned $status" >&2; exit 1 ;;
 esac
 tenant_id="$(printf '%s' "$body" | field id)"
@@ -120,16 +127,20 @@ call PUT "$T/users/$user_id/roles/$admin_role_id" > /dev/null
 echo "created $ADMIN_EMAIL and gave it the chabi-admin role"
 
 # Turn on TOTP as that user: log in, ask for a secret, confirm with a code.
-login="$(curl -sSf -u "$client_id:$client_secret" -X POST "$CHABI_URL/api/v1/auth/login" \
-  -H "Content-Type: application/json" -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}")"
+login="$({
+  printf 'user = "%s:%s"\n' "$client_id" "$client_secret"
+  printf 'data = "%s"\n' "$(cq "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}")"
+} | curl -sSf --config - -X POST -H "Content-Type: application/json" "$CHABI_URL/api/v1/auth/login")"
 access="$(printf '%s' "$login" | field access_token)"
 refresh="$(printf '%s' "$login" | field refresh_token)"
 [ -n "$access" ] || { echo "error: signing in as the administrator gave no access token" >&2; exit 1; }
 totp_secret="$(call POST "$CHABI_URL/api/v1/users/me/mfa/totp" "{\"password\":\"$ADMIN_PASSWORD\"}" "$access" | field secret)"
 [ -n "$totp_secret" ] || { echo "error: no TOTP secret in the answer (does Chabi have CHABI_MFA_KEY?)" >&2; exit 1; }
 call POST "$CHABI_URL/api/v1/users/me/mfa/totp/confirm" "{\"mfa_code\":\"$(totp "$totp_secret")\"}" "$access" > /dev/null
-curl -sS -o /dev/null -u "$client_id:$client_secret" -X POST "$CHABI_URL/api/v1/auth/logout" \
-  -H "Content-Type: application/json" -d "{\"refresh_token\":\"$refresh\"}" || true
+{
+  printf 'user = "%s:%s"\n' "$client_id" "$client_secret"
+  printf 'data = "%s"\n' "$(cq "{\"refresh_token\":\"$refresh\"}")"
+} | curl -sS -o /dev/null --config - -X POST -H "Content-Type: application/json" "$CHABI_URL/api/v1/auth/logout" || true
 echo "turned on authenticator-app sign-in"
 
 # The backend's settings. The root key is not among them. An existing session
