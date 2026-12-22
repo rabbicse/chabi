@@ -2852,6 +2852,31 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Users]
+      operationId: listEffectivePermissions
+      summary: Permissions a user holds and the roles that grant each
+      description: |
+        For a tenant administrator or the root key. Sorted by permission, roles sorted by name.
+        A user with no roles gets an empty list. Nothing is written to the audit log.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: Effective permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/EffectivePermission" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/users/{id}/roles/{role_id}:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -4091,6 +4116,18 @@ components:
         permissions: { type: array, items: { type: string } }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    EffectivePermission:
+      type: object
+      properties:
+        permission: { type: string }
+        reserved: { type: boolean, description: True for the built-in chabi- permissions (and the legacy keyora- ones). }
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
     Session:
       type: object
       properties:

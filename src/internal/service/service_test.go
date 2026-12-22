@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -916,4 +917,61 @@ func TestPasswordRehashOnLogin(t *testing.T) {
 	if _, _, err := strong.Svc.Login(ctx, app, u.Email, password, meta); err != nil {
 		t.Fatalf("login fails after rehash: %v", err)
 	}
+}
+
+func TestEffectivePermissions(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	for _, p := range []string{"notes:read", "notes:write"} {
+		_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, p, "", meta)
+		must(t, err)
+	}
+	got, err := w.Svc.EffectivePermissions(ctx, w.tenant.ID, u.ID)
+	must(t, err)
+	if got == nil || len(got) != 0 {
+		t.Fatalf("no roles: %#v", got)
+	}
+	editor, err := w.Svc.CreateRole(ctx, w.tenant.ID, "editor", "", []string{"notes:write", "notes:read"}, meta)
+	must(t, err)
+	reader, err := w.Svc.CreateRole(ctx, w.tenant.ID, "reader", "", []string{"notes:read"}, meta)
+	must(t, err)
+	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, reader.ID, meta))
+	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, editor.ID, meta))
+	got, err = w.Svc.EffectivePermissions(ctx, w.tenant.ID, u.ID)
+	must(t, err)
+	want := []domain.EffectivePermission{
+		{Permission: "notes:read", Roles: []domain.RoleRef{{ID: editor.ID, Name: "editor"}, {ID: reader.ID, Name: "reader"}}},
+		{Permission: "notes:write", Roles: []domain.RoleRef{{ID: editor.ID, Name: "editor"}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+
+	// The built-in admin role is reported as reserved.
+	roles, _, _ := w.Svc.ListRoles(ctx, w.tenant.ID, service.PageRequest{Limit: 10})
+	var admin *domain.Role
+	for _, r := range roles {
+		if r.Name == "chabi-admin" {
+			admin = r
+		}
+	}
+	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, admin.ID, meta))
+	got, err = w.Svc.EffectivePermissions(ctx, w.tenant.ID, u.ID)
+	must(t, err)
+	if len(got) != 3 || got[0].Permission != "chabi:admin" || !got[0].Reserved || got[0].Roles[0].Name != "chabi-admin" || got[1].Reserved {
+		t.Fatalf("admin: %#v", got)
+	}
+
+	// A disabled user still lists.
+	_, err = w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{Status: ptr(domain.StatusDisabled)}, meta)
+	must(t, err)
+	if again, err := w.Svc.EffectivePermissions(ctx, w.tenant.ID, u.ID); err != nil || len(again) != 3 {
+		t.Fatalf("disabled: %v %v", again, err)
+	}
+
+	_, err = w.Svc.EffectivePermissions(ctx, w.tenant.ID, "00000000-0000-0000-0000-000000000000")
+	wantErr(t, err, domain.ErrNotFound)
+	other, _, _ := w.newTenant("other")
+	_, err = w.Svc.EffectivePermissions(ctx, other.ID, u.ID)
+	wantErr(t, err, domain.ErrNotFound)
 }

@@ -890,3 +890,33 @@ func TestRequestEmailVerificationOverHTTP(t *testing.T) {
 	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chv_"):])[0]
 	h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "", M{"token": token}), 204, "")
 }
+
+func TestEffectivePermissionsOverHTTP(t *testing.T) {
+	h := newHarness(t, nil)
+	tidA, clientA := h.tenant("acme")
+	tidB, clientB := h.tenant("beta")
+	adminA, accessA, _ := h.user(clientA, "admin@example.com")
+	h.makeAdmin(tidA, adminA)
+	adminB, accessB, _ := h.user(clientB, "badmin@example.com")
+	h.makeAdmin(tidB, adminB)
+	a, b := "/api/v1/tenants/"+tidA, "/api/v1/tenants/"+tidB
+
+	r := h.expect(h.do("GET", a+"/users/"+adminA+"/effective-permissions", accessA, nil), 200, "")
+	var list []struct {
+		Permission string
+		Reserved   bool
+		Roles      []struct{ ID, Name string }
+	}
+	if err := json.Unmarshal(r.Body.Data, &list); err != nil || len(list) != 1 ||
+		list[0].Permission != "chabi:admin" || !list[0].Reserved || len(list[0].Roles) != 1 || list[0].Roles[0].Name != "chabi-admin" {
+		t.Fatalf("body %s: %v", r.Raw, err)
+	}
+	h.expect(h.do("GET", a+"/users/"+adminA+"/effective-permissions", adminKey, nil), 200, "")
+
+	// Tenant B's admin asking about tenant A: same answer as for /roles.
+	for _, suffix := range []string{"/roles", "/effective-permissions"} {
+		h.expect(h.do("GET", a+"/users/"+adminA+suffix, accessB, nil), 403, "forbidden")
+		h.expect(h.do("GET", b+"/users/"+adminA+suffix, accessB, nil), 404, "not_found")
+	}
+	h.expect(h.do("GET", a+"/users/"+adminA+"/effective-permissions", "", nil), 401, "unauthenticated")
+}
