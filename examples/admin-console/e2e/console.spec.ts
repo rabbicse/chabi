@@ -257,11 +257,13 @@ test("a role description holding HTML is shown as text", async () => {
   await page.getByLabel("Description (optional)").fill(payload);
   await page.getByRole("button", { name: "Create role" }).click();
   await expect(page.getByRole("heading", { name })).toBeVisible();
+  await expect(page.locator(".page-head p")).toBeVisible();
   await expect(page.locator(".page-head p")).toHaveText(payload);
   expect(await page.locator('img[src="x"]').count(), "no img element on the role page").toBe(0);
 
   await nav(page, "Roles");
   const row = page.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
+  await expect(row.getByRole("cell").nth(1)).toBeVisible();
   await expect(row.getByRole("cell").nth(1)).toHaveText(payload);
   expect(await page.locator('img[src="x"]').count(), "no img element on the roles list").toBe(0);
   expect(dialogs, "no dialog opened").toBe(0);

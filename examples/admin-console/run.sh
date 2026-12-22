@@ -15,18 +15,39 @@
 # web page.
 set -euo pipefail
 
-here="$(cd "$(dirname "$0")" && pwd)"
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# Run as "bash <full path>/run.sh", so that "stop" and a second run.sh can tell
+# this script from any other run.sh by its full path.
+[ "$0" = "$here/run.sh" ] || exec bash "$here/run.sh" "$@"
 root="$(cd "$here/../.." && pwd)"
 data="$here/.data"
 chabi_addr="${CHABI_HTTP_ADDR:-127.0.0.1:8080}"
 chabi_url="http://$chabi_addr"
 pidfile="$data/run.pid"
 
-# ./run.sh stop: the running run.sh stops Chabi and the backend itself (its trap).
-if [ "${1:-}" = stop ]; then
+# The pid of a run.sh of this directory that is still running, if any.
+running() {
+  local pid
   pid="$(cat "$pidfile" 2> /dev/null || true)"
-  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && ps -p "$pid" -o args= | grep -q 'run\.sh'; then
+  [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && ps -ww -p "$pid" -o args= | grep -qF "bash $here/run.sh" && echo "$pid"
+  return 0
+}
+# Every process below a pid, children first.
+descendants() {
+  local child
+  for child in $(pgrep -P "$1" 2> /dev/null || true); do descendants "$child"; echo "$child"; done
+}
+
+# ./run.sh stop: the running run.sh stops Chabi and the backend itself (its
+# trap). Its other children (a build, npm ci, configure.sh) get TERM too, so a
+# stop during startup does not wait for them to finish.
+if [ "${1:-}" = stop ]; then
+  pid="$(running)"
+  if [ -n "$pid" ]; then
+    kids="$(descendants "$pid")"
     kill -TERM "$pid"
+    # shellcheck disable=SC2086 # one pid per word
+    [ -z "$kids" ] || kill -TERM $kids 2> /dev/null || true
     for _ in $(seq 1 30); do kill -0 "$pid" 2> /dev/null || break; sleep 1; done
     if kill -0 "$pid" 2> /dev/null; then echo "error: run.sh ($pid) did not stop" >&2; exit 1; fi
     echo "stopped"
@@ -37,6 +58,9 @@ if [ "${1:-}" = stop ]; then
   exit 0
 fi
 
+pid="$(running)"
+if [ -n "$pid" ]; then echo "error: run.sh is already running here (pid $pid); use ./run.sh stop" >&2; exit 1; fi
+
 pids=()
 cleanup() {
   local pid
@@ -45,7 +69,11 @@ cleanup() {
   [ "$(cat "$pidfile" 2> /dev/null || true)" = "$$" ] && rm -f "$pidfile"
   return 0
 }
-trap cleanup EXIT INT TERM
+# A signal ends the script, also during startup; the EXIT trap then stops
+# whatever was started.
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # Every tool, before anything is built or started: a check that fails after
 # Chabi has started would leave a database without api/.env.
