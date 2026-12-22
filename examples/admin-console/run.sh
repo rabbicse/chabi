@@ -10,7 +10,8 @@
 #   CHABI_ADMIN_KEY  Chabi's root key; default is a random one for this run,
 #                    set it yourself to run configure.sh again later
 # Chabi's data, signing keys and MFA key live in .data/ (git-ignored). Needs
-# Go, openssl, curl, and Node.js with npm for the web page.
+# Go, openssl, curl, python3 (for configure.sh), and Node.js with npm for the
+# web page.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -25,6 +26,13 @@ cleanup() {
   wait 2> /dev/null || true
 }
 trap cleanup EXIT INT TERM
+
+# Every tool, before anything is built or started: a check that fails after
+# Chabi has started would leave a database without api/.env.
+for tool in go curl openssl; do
+  command -v "$tool" > /dev/null || { echo "error: $tool is needed and was not found" >&2; exit 1; }
+done
+if [ ! -f "$here/api/.env" ] || [ ! -f "$data/chabi.db" ]; then "$here/configure.sh" --check; fi
 
 # The web page: build it if a build is missing and the sources exist.
 if [ ! -f "$here/web/dist/index.html" ]; then
