@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fails when the copies in examples/fullstack drift (design spec 5.4):
 #
-#   vite-go/api   vs  angular-go/api        identical except .env.example
+#   vite-go/api   vs  angular-go/api        identical except .env.example and the stack name,
+#                                           module path and port (normalize() below)
 #   chabi/ client package (api/chabi, or chabi/ for go-htmx) in every Go stack
 #   nextjs-java/web, nextjs-dotnet/web, nextjs-python/web   identical except .env.example
 #
@@ -57,8 +58,17 @@ allowed() { # first-dir relpath
   return 1
 }
 
-compare() { # label dirA dirB
-  local label="$1" a="$root/$2" b="$root/$3" rel problems=()
+# Text of a file with what differs between two stacks on purpose (stack name, port, the
+# framework named in one comment) replaced by placeholders: a copy may differ in nothing else.
+normalize() { # file
+  sed -e 's/vite-go/@STACK@/g; s/angular-go/@STACK@/g; s/300[45]/@PORT@/g' \
+      -e 's/the React + Vite app it serves/the @APP@ it serves/; s/the Angular app it serves/the @APP@ it serves/' "$1"
+}
+
+# compare label dirA dirB [normalized]: with a fourth argument, the differences normalize()
+# hides do not count (the Go backends differ in module path, stack name and port).
+compare() { # label dirA dirB [normalized]
+  local label="$1" a="$root/$2" b="$root/$3" rel problems=() norm="${4:-}"
   if [ ! -d "$a" ] || [ ! -d "$b" ]; then
     if [ "$strict" = 1 ]; then echo "FAIL  $label: $2 or $3 is missing"; failed=1
     else echo "skip  $label: $2 or $3 does not exist yet"; fi
@@ -73,7 +83,10 @@ compare() { # label dirA dirB
     grep -qxF -- "$rel" <<< "$la" && ina=1
     grep -qxF -- "$rel" <<< "$lb" && inb=1
     if [ $ina = 1 ] && [ $inb = 1 ]; then
-      cmp -s "$a/$rel" "$b/$rel" || problems+=("differs: $rel")
+      if ! cmp -s "$a/$rel" "$b/$rel"; then
+        if [ -n "$norm" ] && [ "$(normalize "$a/$rel")" = "$(normalize "$b/$rel")" ]; then :
+        else problems+=("differs: $rel"); fi
+      fi
     elif [ $ina = 1 ]; then problems+=("only in $2: $rel")
     else problems+=("only in $3: $rel"); fi
   done < <(sort -u <<< "$la"$'\n'"$lb")
@@ -86,7 +99,7 @@ compare() { # label dirA dirB
   fi
 }
 
-compare "vite-go/api = angular-go/api" vite-go/api angular-go/api
+compare "vite-go/api = angular-go/api" vite-go/api angular-go/api normalized
 for s in nextjs-dotnet nextjs-python; do
   compare "nextjs-java/web = $s/web" nextjs-java/web "$s/web"
 done

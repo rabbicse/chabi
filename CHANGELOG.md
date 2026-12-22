@@ -10,6 +10,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Full-stack example: Angular + Go** (`examples/fullstack/angular-go`). An Angular 22 front end
+  (standalone components, signals, functional route guards) on the same Go backend-for-frontend
+  as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
+  cookie, no token in the browser, password sign-in with an authenticator app or recovery code.
+  Not a production template.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
