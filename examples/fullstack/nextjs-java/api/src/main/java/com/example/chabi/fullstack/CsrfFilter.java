@@ -6,6 +6,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -32,6 +34,12 @@ public class CsrfFilter extends OncePerRequestFilter {
         return media.toLowerCase(Locale.ROOT).equals("application/json");
     }
 
+    /** Exactly one Origin header (however many lines or values it came as), equal to APP_ORIGIN. */
+    private boolean exactlyOneOrigin(HttpServletRequest req) {
+        List<String> all = Collections.list(req.getHeaders("Origin"));
+        return all.size() == 1 && origin.equals(all.get(0));
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws ServletException, IOException {
@@ -48,7 +56,7 @@ public class CsrfFilter extends OncePerRequestFilter {
         }
         String m = req.getMethod();
         if (Web.isBff(req) && !"GET".equals(m) && !"HEAD".equals(m)) {
-            if (!origin.equals(req.getHeader("Origin")) || !json(req.getHeader("Content-Type"))) {
+            if (!exactlyOneOrigin(req) || !json(req.getHeader("Content-Type"))) {
                 var r = Web.error(req, new ChabiError(403, "forbidden_origin", "cross-site request refused"));
                 res.setStatus(403);
                 res.setContentType("application/json");
