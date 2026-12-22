@@ -220,7 +220,7 @@ public sealed class RestChabiClient(HttpClient http, ChabiCredentials credential
     }
 
     /// <summary>Printable ASCII only (header-safe), at most 512 bytes.</summary>
-    private static string HeaderSafe(string value)
+    internal static string HeaderSafe(string value)
     {
         var safe = new string(value.Where(ch => ch is >= ' ' and <= '~').ToArray());
         return safe.Length > MaxUserAgentBytes ? safe[..MaxUserAgentBytes] : safe;
