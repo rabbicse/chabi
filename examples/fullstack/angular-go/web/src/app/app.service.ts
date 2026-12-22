@@ -40,8 +40,9 @@ export class AppService {
   }
 
   async call<T = unknown>(method: string, path: string, body?: unknown): Promise<Result<T>> {
-    let headers = new HttpHeaders({ Accept: "application/json" });
-    if (body !== undefined) headers = headers.set("Content-Type", "application/json");
+    // Every /bff request carries the JSON content type, bodiless ones too: the backend
+    // answers 403 to a state-changing request without it (CONTRACT 4.1 rule 2).
+    const headers = new HttpHeaders({ Accept: "application/json", "Content-Type": "application/json" });
     let status: number;
     let text: string | null;
     try {
