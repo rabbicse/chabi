@@ -241,6 +241,15 @@ or `405`, with no cookie, and never with a `2xx` or `3xx`; it never reaches sign
 HTTP server's own `400` before the app runs, possibly without the app's security headers.
 Either way it never reaches sign-in and never answers `2xx` or `3xx`.
 
+**Exception, Next.js frontends only (stacks 1 to 4).** Next.js answers a request target with a
+repeated slash (`//bff/signin`, `/bff//signin`) with its own `308` before any application
+code runs; nothing in the app (`proxy.ts`, `next.config.ts` rewrites, redirects or
+`skipMiddlewareUrlNormalize`) can intercept it. For those two spellings of `/bff/signin`, that
+`308` is accepted when its `Location` is the same-origin canonical path (the slashes
+collapsed, no query, no fragment) and it sets no cookie. `verify.py` checks exactly that, and
+that a `POST` to the canonical path with the same foreign `Origin` (or `text/plain`) is still
+`403 forbidden_origin`. Every other spelling, and every other frontend, keeps the never-`3xx` rule.
+
 ### 4.2 Refresh, single-flight
 
 Before handling any `/bff` request that carries a session cookie which opens (all

@@ -152,12 +152,52 @@ class Resp:
         return "-> %s %s" % (self.status, self.code or "")
 
 
+def stack_entry(name):
+    """The stacks.json entry of a stack, or {} for a name that is not there."""
+    with open(os.path.join(HERE, "stacks.json")) as f:
+        for s in json.load(f):
+            if s["name"] == name:
+                return s
+    return {}
+
+
+def api_base(entry, base):
+    """Where /api/* checks go. A stack with a separate web server (start.web set: the Next.js
+    stacks) does not proxy /api, so they go to the backend's own address, the origin of its
+    api_health. A stack where one process serves both keeps the base it was given."""
+    if (entry.get("start") or {}).get("web") and entry.get("api_health"):
+        u = urllib.parse.urlsplit(entry["api_health"])
+        return "%s://%s" % (u.scheme, u.netloc)
+    return base
+
+
+def same_server(a, b):
+    ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    return (ua.scheme, ua.hostname, ua.port or 80) == (ub.scheme, ub.hostname, ub.port or 80)
+
+
+def is_api_path(path):
+    """True for the exact spelling /api or /api/...; look-alikes (/%61pi/me, /api;x/me) stay on the base."""
+    p = path.split("?")[0]
+    return p == "/api" or p.startswith("/api/")
+
+
+def collapse_slashes(path):
+    return re.sub("/{2,}", "/", path)
+
+
 class Run:
     def __init__(self, a):
         self.base = a.base.rstrip("/")
         u = urllib.parse.urlsplit(self.base)
         self.host, self.port = u.hostname, u.port or 80
         self.stack, self.transport = a.stack, a.transport
+        self.entry = stack_entry(self.stack)
+        # /api/* is the backend's own: when a separate web server is in front, it is not proxied there.
+        au = urllib.parse.urlsplit(getattr(a, "api_base", None).rstrip("/") if getattr(a, "api_base", None) else api_base(self.entry, self.base))
+        self.api_host, self.api_port = au.hostname, au.port or 80
+        # The framework exception (CONTRACT.md 4.1) is for the Next.js web only: not when --base is the backend itself.
+        self.nextjs = self.entry.get("frontend") == "nextjs" and not same_server(self.base, "%s://%s" % (au.scheme, au.netloc))
         self.origin = (a.origin or self.stack_origin()).rstrip("/")
         self.secure = self.origin.startswith("https://")
         name = os.environ.get("SESSION_COOKIE") or "chabi-" + self.stack
@@ -175,10 +215,8 @@ class Run:
         self.forbidden_in_bodies = [v for v in (self.env.get("CHABI_CLIENT_SECRET"),) if v]
 
     def stack_origin(self):
-        with open(os.path.join(HERE, "stacks.json")) as f:
-            for s in json.load(f):
-                if s["name"] == self.stack:
-                    return s["origin"]
+        if "origin" in self.entry:
+            return self.entry["origin"]
         sys.exit("unknown stack %s (see stacks.json), or pass --origin" % self.stack)
 
     @staticmethod
@@ -230,7 +268,10 @@ class Run:
         if bearer:
             h["Authorization"] = "Bearer " + bearer
         h.update(headers or {})
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=30)
+        if is_api_path(path):
+            conn = http.client.HTTPConnection(self.api_host, self.api_port, timeout=30)
+        else:
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=30)
         if extra:  # headers that must appear more than once: sent one by one, as (name, value) pairs
             conn.putrequest(method, path, skip_accept_encoding=True)
             for k, v in list(h.items()) + list(extra):
@@ -432,6 +473,37 @@ def spelling_problem(r):
     return None
 
 
+def repeated_slash_problem(r, path, base):
+    """The one framework exception to the never-redirect rule (CONTRACT.md 4.1), for Next.js
+    frontends: a repeated-slash spelling may be answered 308 whose Location is the same-origin
+    canonical path (repeated slashes collapsed), with no Set-Cookie. Returns what is wrong, or None."""
+    canon = collapse_slashes(path)
+    if canon == path:
+        return "not a repeated-slash spelling"
+    if r.status != 308:
+        return "status %s, want 308" % r.status
+    if r.cookies():
+        return "it set a cookie"
+    loc = r.header("Location")
+    if not loc:
+        return "no Location"
+    bu, lu = urllib.parse.urlsplit(base), urllib.parse.urlsplit(loc)
+    if loc.startswith("//") or lu.scheme not in ("", bu.scheme) or (lu.netloc and lu.netloc != bu.netloc):
+        return "Location %r is not on this origin" % loc
+    if lu.path != canon or lu.query or lu.fragment:
+        return "Location %r is not the canonical path %s" % (loc, canon)
+    return None
+
+
+def spelling_verdict(r, path, base, nextjs):
+    """spelling_problem, except that a Next.js frontend may redirect a repeated-slash spelling
+    of /bff/signin to its canonical path (repeated_slash_problem)."""
+    why = spelling_problem(r)
+    if why is None or not nextjs or collapse_slashes(path) != "/bff/signin":
+        return why
+    return None if repeated_slash_problem(r, path, base) is None else why
+
+
 def no_store_problem(r):
     """What is wrong with an answer to a mis-spelled GET of a session route, or None:
     never a redirect; a 2xx must carry Cache-Control: no-store."""
@@ -468,6 +540,7 @@ def parse_args(argv=None):
     ap.add_argument("--witness", help="the witness URL; its counters are checked at the end (required unless --no-witness)")
     ap.add_argument("--no-witness", action="store_true", help="run without proof of the transport: reported as UNPROVEN and counted as a failed check")
     ap.add_argument("--origin", help="APP_ORIGIN of the stack (default: from stacks.json)")
+    ap.add_argument("--api-base", help="where /api/* is sent (default: the backend's own address from stacks.json for stacks with a separate web server, else --base)")
     ap.add_argument("--skip-slow", action="store_true", help="skip the checks that wait for tokens to expire (about 70 s)")
     a = ap.parse_args(argv)
     if a.witness and a.no_witness:
@@ -637,8 +710,13 @@ def checks(run):
     for path in PATH_SPELLINGS:
         for label, kw in (("a foreign Origin", {"origin": "http://evil.example"}), ("text/plain", {"ctype": "text/plain"})):
             r = r_.send("POST", path, bogus, track=False, **kw)
-            why = spelling_problem(r)
+            why = spelling_verdict(r, path, r_.base, r_.nextjs)
             check("POST %s with %s is 403, 404 or 405, never sign-in (4.1, 5.17)" % (path, label), why is None, "%s %s" % (r.brief(), why))
+    if r_.nextjs:
+        # The framework exception only holds if the canonical path, hit directly, still refuses the same request.
+        for label, kw, code in (("the foreign Origin", {"origin": "http://evil.example"}, "forbidden_origin"), ("text/plain", {"ctype": "text/plain"}, "forbidden_origin")):
+            r = r_.send("POST", "/bff/signin", bogus, track=False, **kw)
+            check("POST /bff/signin (the canonical path of a redirected spelling) with %s is still 403 %s" % (label, code), r.status == 403 and r.code == code, r.brief())
     logins_after = counted(login_count)
     if logins_before is not None:
         check("  none of them reached Chabi's Login (4.1)", logins_after == logins_before, "%s -> %s" % (logins_before, logins_after))
