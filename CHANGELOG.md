@@ -10,6 +10,9 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Java full-stack backend over GraphQL and gRPC** (`examples/fullstack/nextjs-java`):
+  `CHABI_TRANSPORT` now selects REST, GraphQL or gRPC, with the same error codes in the
+  browser on each. gRPC is plaintext, for loopback or private networks only.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application

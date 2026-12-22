@@ -1,0 +1,3 @@
+mutation BeginTotp($password: String!) {
+  beginTotp(password: $password) { secret otpauthUri }
+}
