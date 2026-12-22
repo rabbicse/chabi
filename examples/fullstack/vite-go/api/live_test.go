@@ -194,8 +194,11 @@ func (l *live) mfa() {
 	if st, err := l.c.MFA(l.ctx(m), tok2.AccessToken); err != nil || st.RecoveryCodesLeft != 9 {
 		t.Errorf("after a recovery code: %+v, %v", st, err)
 	}
-	// The MFA token is spent.
-	_, err = l.c.LoginMFA(l.ctx(m), e.Details["mfa_token"], recovery[1], m)
+	// A recovery code works once (Chabi's MFA token itself stays valid for
+	// its lifetime; each use still needs a code).
+	_, err = l.c.LoginMFA(l.ctx(m), e.Details["mfa_token"], recovery[0], m)
+	l.wantError(err, "invalid_mfa_code", 401)
+	_, err = l.c.LoginMFA(l.ctx(m), "not-an-mfa-token", recovery[1], m)
 	l.wantError(err, "invalid_mfa_token", 401)
 }
 
