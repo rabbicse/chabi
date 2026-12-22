@@ -1,0 +1,3 @@
+query IntrospectToken($token: String!) {
+  introspectToken(token: $token) { active subject email roles permissions sessionId }
+}

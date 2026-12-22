@@ -199,9 +199,9 @@ public static class Guards
     /// <summary>
     /// Before everything that reads a path: the raw request target decides, not the decoded
     /// Request.Path. The raw path (without its query) must equal Request.Path.Value and be
-    /// canonical: no '%', ';', empty or '.'/'..' segments, and a /bff or /api prefix in lower case.
-    /// Anything else is refused before routing or sign-in, whatever Origin it carries: 403 when it
-    /// mentions bff or api, else 404. An empty RawTarget falls back to Request.Path.Value, and a
+    /// canonical: no '%' (except in the {id} of /bff/sessions and /bff/notes), ';', empty or '.'/'..'
+    /// segments, no trailing slash, and a /bff or /api prefix in lower case. Anything else is
+    /// refused with 404 before routing or sign-in, whatever Origin it carries. An empty RawTarget falls back to Request.Path.Value, and a
     /// non-origin-form target (absolute-form, '*') for an API path is 400. Fails closed.
     /// </summary>
     public static IApplicationBuilder UseCanonicalPaths(this IApplicationBuilder app) =>
@@ -226,16 +226,25 @@ public static class Guards
             var end = raw.IndexOfAny(['?', '#']);
             var path = end < 0 ? raw : raw[..end];
             var segments = path.Split('/');
-            var canonical = string.Equals(path, decodedPath, StringComparison.Ordinal)
-                && !path.Contains('%') && !path.Contains(';') && !path.Contains("//")
+            // The one place a percent escape is legitimate: the {id} of /bff/sessions/{id} and
+            // /bff/notes/{id}; the handler validates it (and answers 404 for a bad one).
+            var idTail = segments.Length == 4 && segments[1] == "bff" && segments[2] is "sessions" or "notes";
+            var routePart = idTail ? string.Join('/', segments[..3]) : path;
+            // API-bound: the first segment cut at ';' and case-folded is api or bff. It must be
+            // spelled exactly: no escapes, ';', empty or dot segments, trailing slash, upper case.
+            var first = segments.Length > 1 ? segments[1] : "";
+            var cut = first.Contains(';') ? first[..first.IndexOf(';')] : first;
+            var apiBound = cut.Equals("api", StringComparison.OrdinalIgnoreCase) || cut.Equals("bff", StringComparison.OrdinalIgnoreCase)
+                || Uri.UnescapeDataString(first).Equals("api", StringComparison.OrdinalIgnoreCase)
+                || Uri.UnescapeDataString(first).Equals("bff", StringComparison.OrdinalIgnoreCase);
+            var canonical = (idTail ? path.StartsWith(routePart + "/", StringComparison.Ordinal) : string.Equals(path, decodedPath, StringComparison.Ordinal))
+                && !routePart.Contains('%') && !path.Contains(';') && !path.Contains("//")
                 && !segments.Any(x => x is "." or "..")
-                && (segments.Length < 2 || !(segments[1].Equals("bff", StringComparison.OrdinalIgnoreCase)
-                    || segments[1].Equals("api", StringComparison.OrdinalIgnoreCase)) || segments[1] is "bff" or "api");
+                && !(path.Length > 1 && path.EndsWith('/'))
+                && (!apiBound || first is "bff" or "api");
             if (!canonical)
             {
-                await (MentionsApi(decodedPath) || MentionsApi(Uri.UnescapeDataString(path))
-                    ? Errors.Write(403, "forbidden_origin", "cross-site request refused")
-                    : Errors.Write(404, "not_found", "not found")).ExecuteAsync(ctx);
+                await Errors.Write(404, "not_found", "not found").ExecuteAsync(ctx);
                 return;
             }
             await next(ctx);

@@ -1,0 +1,3 @@
+mutation Refresh($refreshToken: String!) {
+  refresh(refreshToken: $refreshToken) { accessToken expiresIn refreshToken refreshExpiresIn sessionId }
+}

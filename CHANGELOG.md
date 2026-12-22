@@ -15,6 +15,11 @@ breaking changes; they are marked **Breaking**.
   as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
   cookie, no token in the browser, password sign-in with an authenticator app or recovery code.
   Not a production template.
+- **Full-stack matrix, .NET backend over GraphQL and gRPC** (`examples/fullstack/nextjs-dotnet`).
+  `CHABI_TRANSPORT=graphql` or `grpc` makes the ASP.NET Core backend call Chabi over GraphQL
+  or gRPC instead of REST; the browser sees the same error codes either way. The gRPC channel
+  is plaintext HTTP/2 (Chabi's listener has no TLS), so use it only on loopback or a private
+  network.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
