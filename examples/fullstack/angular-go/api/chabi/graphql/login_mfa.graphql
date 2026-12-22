@@ -1,0 +1,5 @@
+mutation LoginMfa($mfaToken: String!, $mfaCode: String!) {
+  loginMfa(mfaToken: $mfaToken, mfaCode: $mfaCode) {
+    tokens { accessToken expiresIn refreshToken refreshExpiresIn sessionId }
+  }
+}

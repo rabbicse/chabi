@@ -66,6 +66,24 @@ and defaults are in section 2.2 of the contract. `api/configure.sh` writes `api/
 from the settings `examples/setup.sh` produced. The front end has no settings and needs
 no `.env` file; nothing in it is secret.
 
+### Choosing the transport
+
+`CHABI_TRANSPORT` is `rest` (the default), `graphql` or `grpc`; any other value stops the
+backend at start. The three clients live in `chabi/` (`rest.go`, `graphql.go` with the
+documents in `graphql/`, `grpc.go`) behind one interface, and give the browser the same
+status and error code whichever is in use.
+
+- `rest` calls `CHABI_URL/api/v1/...`; `graphql` posts to `CHABI_URL/graphql`.
+- `grpc` dials `CHABI_GRPC_TARGET` (default `127.0.0.1:9090`, Chabi's
+  `CHABI_GRPC_ADDR`). **The gRPC channel is plaintext HTTP/2**: Chabi's gRPC listener has
+  no TLS, and the client secret and the users' tokens travel in its metadata. Use it only
+  on loopback or a private network you control; anything else needs a TLS-terminating
+  proxy in front of Chabi and a client built for it.
+- Over gRPC, Chabi records the channel's user agent (`chabi-example/angular-go ...`) for new
+  sessions, not the browser's, so the Sessions page shows that instead.
+- The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
+  transport.
+
 ## Build and run
 
 ```sh
