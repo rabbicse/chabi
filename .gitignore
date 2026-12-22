@@ -52,3 +52,5 @@ examples/sso/.env
 examples/fullstack/*/api/.env
 examples/fullstack/*/web/.env
 examples/fullstack/go-htmx/.env
+
+examples/admin-console/.data/
