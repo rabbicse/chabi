@@ -18,7 +18,7 @@
 # (default: a random one, printed once).
 # Run it once per Chabi database: a second run stops at the existing tenant,
 # because the console's client secret is shown only when the application is
-# created. Needs bash, curl, openssl and sed.
+# created. Needs bash (3.2 or newer), curl, openssl, sed, tr and python3 3.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -52,34 +52,34 @@ call() {
 }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -n 1; }
 
-# TOTP (RFC 6238, SHA-1, 6 digits, 30 s) from a base32 secret, with openssl.
-b32hex() {
-  local s="${1^^}" alpha=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567 bits="" c i v b out=""
-  s="${s%%=*}"
-  for ((i = 0; i < ${#s}; i++)); do
-    c="${s:i:1}"
-    v="${alpha%%"$c"*}"
-    [ "${#v}" -lt 32 ] || { echo "error: bad base32 secret" >&2; return 1; }
-    v="${#v}"
-    for b in 4 3 2 1 0; do bits+="$(((v >> b) & 1))"; done
-  done
-  for ((i = 0; i + 8 <= ${#bits}; i += 8)); do
-    out+="$(printf '%02x' "$((2#${bits:i:8}))")"
-  done
-  printf '%s' "$out"
-}
+# TOTP (RFC 6238, SHA-1, 6 digits, 30 s) with python3 (macOS and Linux). The
+# secret goes in through the environment, never in a command line. TOTP_AT is
+# a Unix time for the self-check; without it the code is for now.
 totp() {
-  local key counter mac off code
-  key="$(b32hex "$1")"
-  counter="$(printf '%016x' "$(($(date +%s) / 30))")"
-  mac="$(printf '%s' "$counter" | xxd -r -p | openssl dgst -sha1 -mac HMAC -macopt "hexkey:$key" | sed 's/.*= //')"
-  off="$((16#${mac:39:1}))"
-  code="$(((16#${mac:off*2:8} & 0x7fffffff) % 1000000))"
-  printf '%06d' "$code"
+  TOTP_SECRET="$1" python3 -c '
+import base64, hashlib, hmac, os, struct, time
+s = os.environ["TOTP_SECRET"].upper().rstrip("=")
+key = base64.b32decode(s + "=" * (-len(s) % 8))
+t = int(os.environ.get("TOTP_AT") or time.time())
+h = hmac.new(key, struct.pack(">Q", t // 30), hashlib.sha1).digest()
+o = h[-1] & 15
+print("%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000))
+'
 }
 
+# Preflight: every tool, and the TOTP code against the RFC 6238 test vector
+# (time 59 gives 94287082, so 287082 in six digits), before anything is created
+# in Chabi. A failure later would leave a half-configured tenant.
+for tool in curl openssl sed tr python3; do
+  command -v "$tool" > /dev/null || { echo "error: $tool is needed and was not found" >&2; exit 1; }
+done
+[ "$(TOTP_AT=59 totp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ 2> /dev/null)" = 287082 ] ||
+  { echo "error: python3 cannot compute the TOTP check value (needs hmac, hashlib, base64)" >&2; exit 1; }
+case "$ADMIN_EMAIL$ADMIN_PASSWORD" in
+  *'"'* | *'\'*) echo "error: ADMIN_EMAIL and ADMIN_PASSWORD must not contain a quote or a backslash" >&2; exit 1 ;;
+esac
+
 curl -sSf "$CHABI_URL/readyz" > /dev/null || { echo "error: Chabi is not reachable at $CHABI_URL" >&2; exit 1; }
-command -v xxd > /dev/null || { echo "error: xxd is needed to compute the TOTP code" >&2; exit 1; }
 
 # A second run would trip over the tenant, so find that out first.
 tmp_body="$(umask 077 && mktemp)"
@@ -90,7 +90,7 @@ body="$(cat "$tmp_body")"
 rm -f "$tmp_body"
 case "$status" in
   201) ;;
-  409) echo "error: the tenant $slug already exists. Run configure.sh once per Chabi database; remove the database (or pick a fresh one) and run it again." >&2; exit 1 ;;
+  409) echo "error: the tenant $slug already exists. Run configure.sh once per Chabi database. For a fresh database, move the old api/.env aside (run.sh does this itself) and run it again." >&2; exit 1 ;;
   *) echo "error: creating the tenant returned $status" >&2; exit 1 ;;
 esac
 tenant_id="$(printf '%s' "$body" | field id)"

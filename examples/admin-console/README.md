@@ -24,8 +24,7 @@
   the configure script turns it on for the first administrator.
 
 The console never holds the root admin key and does not create, list or suspend tenants.
-It uses REST only; **gRPC is not used** (and, where used elsewhere, gRPC is plaintext and
-belongs only on a loopback or private network).
+It uses REST only; **gRPC is not used**.
 
 ## Secrets, and why rotation is CLI-only
 
@@ -48,7 +47,7 @@ belongs only on a loopback or private network).
 
 ## Run it
 
-Needs Go, Node.js with npm, curl and openssl.
+Needs bash (3.2 or newer, so the macOS one works), Go, Node.js with npm, curl, openssl, sed, tr and python3 (for the TOTP code). `configure.sh` checks these, and the TOTP code against the RFC 6238 test vector, before it creates anything.
 
 ```sh
 ./examples/admin-console/run.sh
@@ -56,7 +55,7 @@ Needs Go, Node.js with npm, curl and openssl.
 
 It builds Chabi and the backend, builds `web/` if `web/dist` is missing, starts Chabi on
 SQLite (data in `examples/admin-console/.data`, git-ignored) and the console on
-<http://localhost:3010>, and on the first run calls `configure.sh`. That script creates:
+<http://localhost:3010>, and calls `configure.sh` when `api/.env` or the database is missing. If the database is new but an old `api/.env` exists, the old file is moved aside (`api/.env.old-<time>`). That script creates:
 
 - a tenant `admin-console-example`, and the console's own confidential application;
 - the permissions `notes:read` and `notes:write` and the roles `reader` and `editor`;
@@ -65,13 +64,20 @@ SQLite (data in `examples/admin-console/.data`, git-ignored) and the console on
 - `api/.env`, mode 600.
 
 **It prints the administrator's password (if it generated one) and the TOTP secret once.**
-Add the secret to an authenticator app straight away; it is not stored anywhere you can read
-it again.
+Add the secret to an authenticator app straight away; the script does not keep it.
 
 To run the steps by hand: start Chabi with `CHABI_MFA_KEY` and `CHABI_ADMIN_KEY` set, run
 `CHABI_ADMIN_KEY=... ./examples/admin-console/configure.sh` once per database, then start the
 backend in `api/` (it reads `api/.env`; see `api/.env.example`). Set `CHABI_HTTP_ADDR`,
 `APP_ORIGIN` and `LISTEN_ADDR` to use other ports.
+
+### Vite dev server
+
+The backend refuses a state-changing request whose `Origin` is not exactly `APP_ORIGIN`
+(its CSRF check). Under `npm run dev` the browser's origin is `http://localhost:5173`, so
+either set `APP_ORIGIN=http://localhost:5173` in `api/.env` (or in the environment) and
+restart the backend, or skip the dev server and use the built `web/dist` that `run.sh`
+serves at `http://localhost:3010`.
 
 ## Layout
 

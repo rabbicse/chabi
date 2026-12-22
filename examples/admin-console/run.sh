@@ -43,6 +43,9 @@ mkdir -p "$data"
 [ -s "$data/mfa.key" ] || openssl rand -hex 32 > "$data/mfa.key"
 admin_key="${CHABI_ADMIN_KEY:-$(openssl rand -hex 32)}"
 
+new_db=true
+[ -f "$data/chabi.db" ] && new_db=false
+curl -fs -o /dev/null "$chabi_url/readyz" && { echo "error: something already answers at $chabi_url" >&2; exit 1; }
 (cd "$data" && exec env CHABI_HTTP_ADDR="$chabi_addr" CHABI_ISSUER="$chabi_url" \
   CHABI_DB_DRIVER=sqlite CHABI_DB_DSN="$data/chabi.db" CHABI_KEYS_DIR="$data/keys" \
   CHABI_ADMIN_KEY="$admin_key" CHABI_MFA_KEY="$(cat "$data/mfa.key")" \
@@ -51,6 +54,14 @@ pids+=("$!")
 for _ in $(seq 1 60); do curl -fs -o /dev/null "$chabi_url/readyz" && break; sleep 1; done
 curl -fs -o /dev/null "$chabi_url/readyz" || { echo "error: Chabi did not start; see $data/chabi.log" >&2; exit 1; }
 
+# Setup counts as done only with both the settings and the database. A new
+# database with an old api/.env would hold a client the database does not know,
+# so the old file is moved aside, not reused.
+if [ -f "$here/api/.env" ] && [ "$new_db" = true ]; then
+  stamp="$here/api/.env.old-$(date +%Y%m%d%H%M%S)"
+  mv "$here/api/.env" "$stamp"
+  echo "note: the database is new, so the old api/.env was moved to $stamp"
+fi
 if [ ! -f "$here/api/.env" ]; then
   CHABI_URL="$chabi_url" CHABI_ADMIN_KEY="$admin_key" "$here/configure.sh"
 fi
