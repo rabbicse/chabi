@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { adminRole, call, reservedPermission, seg, type One, type Permission, type Role } from "../api";
 import { useApp } from "../context";
 import { Link } from "../router";
-import { Confirm, Empty, fetchAll } from "../ui";
+import { Confirm, Empty, fetchAll, LoadFailed } from "../ui";
 
 export function RoleDetail({ id }: { id: string }) {
   const app = useApp();
@@ -14,6 +14,8 @@ export function RoleDetail({ id }: { id: string }) {
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Which first loads failed; the alert region says why.
+  const [failed, setFailed] = useState({ role: false, all: false });
 
   const show = useCallback((r: Role, tag: string | undefined) => {
     setRole(r);
@@ -23,13 +25,21 @@ export function RoleDetail({ id }: { id: string }) {
 
   const load = useCallback(async () => {
     const r = await call<One<Role>>("GET", base);
-    if (!r.ok) return fail(r.code, r.details);
+    if (!r.ok) {
+      setFailed((f) => ({ ...f, role: true }));
+      return fail(r.code, r.details);
+    }
+    setFailed((f) => ({ ...f, role: false }));
     show(r.data.data, r.etag);
   }, [base, fail, show]);
 
   useEffect(() => {
     void load();
-    void fetchAll<Permission>("/bff/permissions").then((r) => (r.ok ? setAll(r.items) : fail(r.code)));
+    void fetchAll<Permission>("/bff/permissions").then((r) => {
+      if (r.ok) return setAll(r.items);
+      setFailed((f) => ({ ...f, all: true }));
+      fail(r.code);
+    });
   }, [load, fail]);
 
   // The seeded admin role cannot be renamed or deleted (Chabi refuses it as
@@ -81,7 +91,10 @@ export function RoleDetail({ id }: { id: string }) {
     });
   }
 
-  if (!role) return <p className="muted">Loading…</p>;
+  if (!role) {
+    if (!failed.role) return <p className="muted">Loading…</p>;
+    return <LoadFailed retry={() => void load()}>This role could not be loaded.</LoadFailed>;
+  }
 
   // Every defined permission, plus any the role holds that the list missed.
   const names = [...new Set([...(all ?? []).map((p) => p.name), ...(role.permissions ?? [])])].sort();
@@ -103,7 +116,7 @@ export function RoleDetail({ id }: { id: string }) {
       <section className="panel">
         <h2>Permissions</h2>
         <p className="muted small section-note">Tick the permissions this role grants. Built-in permissions are read-only here.</p>
-        {all === null ? <p className="muted">Loading…</p> : names.length === 0 ? <Empty>No permissions are defined yet.</Empty> : (
+        {all === null ? <p className="muted">{failed.all ? "The permissions could not be loaded." : "Loading…"}</p> : names.length === 0 ? <Empty>No permissions are defined yet.</Empty> : (
           <fieldset className="checklist">
             <legend className="sr-only">Permissions of {role.name}</legend>
             {names.map((n) => {

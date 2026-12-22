@@ -3,7 +3,7 @@ import { call, lines, seg, when, type Application, type One } from "../api";
 import { rotateSecret } from "../commands";
 import { useApp } from "../context";
 import { Link } from "../router";
-import { Cli, StatusPill } from "../ui";
+import { Cli, LoadFailed, StatusPill } from "../ui";
 
 export function ApplicationDetail({ id }: { id: string }) {
   const app = useApp();
@@ -14,9 +14,11 @@ export function ApplicationDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   // Bumped after a save so the form's default values are read again.
   const [version, setVersion] = useState(0);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     const r = await call<One<Application>>("GET", base);
+    setFailed(!r.ok);
     if (!r.ok) return fail(r.code, r.details);
     setItem(r.data.data);
     setEtag(r.etag);
@@ -46,7 +48,10 @@ export function ApplicationDetail({ id }: { id: string }) {
     app.flash({ status: "Application saved." });
   }
 
-  if (!item) return <p className="muted">Loading…</p>;
+  if (!item) {
+    if (!failed) return <p className="muted">Loading…</p>;
+    return <LoadFailed retry={() => void load()}>This application could not be loaded.</LoadFailed>;
+  }
   // The application the console signs in with is read-only here (the backend
   // refuses changes to it as well), so an administrator cannot break their
   // own sign-in.

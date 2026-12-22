@@ -28,6 +28,9 @@ export function Root() {
   // undefined while the first answer is pending, null when signed out.
   const [viewer, setViewer] = useState<Me | null | undefined>(undefined);
   const [flash, setFlash] = useState<Flash>({});
+  // Set when /bff/me could not say who is signed in (Chabi unavailable, a
+  // network error): the session may still be good, so stay put and offer a retry.
+  const [meFailed, setMeFailed] = useState(false);
 
   const nav = useCallback((to: string, f: Flash = {}) => {
     setFlash(f);
@@ -36,15 +39,23 @@ export function Root() {
 
   // The backend checks chabi:admin live on every /bff/me: a revoked
   // administrator is signed out there and gets not_admin.
+  // Only a 401 (no session, or one that has ended) and not_admin (the backend
+  // has signed the user out) mean signed out; anything else keeps the viewer.
   const refresh = useCallback(async () => {
     const r = await call<Me>("GET", "/bff/me");
     if (r.ok) {
+      setMeFailed(false);
       setViewer(r.data);
       return r.data;
     }
-    setViewer(null);
-    if (r.code === "not_admin") setFlash({ error: notAdminText });
-    else if (!endsSession(r.code)) setFlash({ error: say(r.code, r.details) });
+    if (r.code === "not_admin" || r.status === 401) {
+      setMeFailed(false);
+      setViewer(null);
+      if (r.code === "not_admin") setFlash({ error: notAdminText });
+      return null;
+    }
+    setFlash({ error: say(r.code, r.details) });
+    setMeFailed(true);
     return null;
   }, []);
 
@@ -82,7 +93,16 @@ export function Root() {
   }
 
   let page: React.ReactNode = null;
-  if (viewer === undefined) page = <p className="muted">Loading…</p>;
+  if (viewer === undefined) {
+    page = meFailed ? (
+      <section className="panel">
+        <p className="muted">The console could not check who is signed in.</p>
+        <div className="actions-row">
+          <button type="button" className="button button-secondary" onClick={() => { setFlash({}); void refresh(); }}>Try again</button>
+        </div>
+      </section>
+    ) : <p className="muted">Loading…</p>;
+  }
   else if (!viewer && signedOutPage) page = path === "/signin" ? <SignIn /> : <Mfa />;
   else if (viewer && !signedOutPage && path !== "/") page = route(path);
 

@@ -118,6 +118,22 @@ export function Cli(props: { title: string; children: React.ReactNode; command: 
   );
 }
 
+/** What a detail page shows when its first request failed; the alert says why. */
+export function LoadFailed(props: { children: React.ReactNode; retry: () => void }) {
+  const { flash } = useApp();
+  return (
+    <section className="panel">
+      <p className="muted">{props.children}</p>
+      <div className="actions-row">
+        <button type="button" className="button button-secondary" onClick={() => {
+          flash({});
+          props.retry();
+        }}>Try again</button>
+      </div>
+    </section>
+  );
+}
+
 export function Empty(props: { children: React.ReactNode }) {
   return <p className="empty">{props.children}</p>;
 }

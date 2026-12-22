@@ -5,7 +5,7 @@ import {
 } from "../api";
 import { useApp } from "../context";
 import { Link } from "../router";
-import { Confirm, Empty, fetchAll, StatusPill } from "../ui";
+import { Confirm, Empty, fetchAll, LoadFailed, StatusPill } from "../ui";
 
 type Pending = { title: string; text: string; label: string; run: () => Promise<void> };
 
@@ -22,13 +22,20 @@ export function UserDetail({ id }: { id: string }) {
   const [allRoles, setAllRoles] = useState<Role[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
+  // Which first loads failed; the alert region says why.
+  const [failed, setFailed] = useState({ user: false, access: false, sessions: false });
+  const failedPart = (part: keyof typeof failed) => setFailed((f) => ({ ...f, [part]: true }));
 
   // The signed-in administrator, by user ID (from /bff/me), not by email.
   const isSelf = viewer !== null && viewer.user_id === id;
 
   const loadUser = useCallback(async () => {
     const r = await call<One<User>>("GET", base);
-    if (!r.ok) return fail(r.code, r.details);
+    if (!r.ok) {
+      failedPart("user");
+      return fail(r.code, r.details);
+    }
+    setFailed((f) => ({ ...f, user: false }));
     setUser(r.data.data);
     setEtag(r.etag);
   }, [base, fail]);
@@ -38,15 +45,22 @@ export function UserDetail({ id }: { id: string }) {
       call<List<Role>>("GET", `${base}/roles`),
       call<List<EffectivePermission>>("GET", `${base}/effective-permissions`),
     ]);
-    if (!rr.ok) return fail(rr.code, rr.details);
-    if (!er.ok) return fail(er.code, er.details);
+    const bad = !rr.ok ? rr : !er.ok ? er : null;
+    if (bad) {
+      failedPart("access");
+      return fail(bad.code, bad.details);
+    }
+    if (!rr.ok || !er.ok) return;
     setRoles(rr.data.data ?? []);
     setEffective(er.data.data ?? []);
   }, [base, fail]);
 
   const loadSessions = useCallback(async () => {
     const r = await call<List<Session>>("GET", `${base}/sessions${showEnded ? "?limit=50" : "?active=true&limit=50"}`);
-    if (!r.ok) return fail(r.code, r.details);
+    if (!r.ok) {
+      failedPart("sessions");
+      return fail(r.code, r.details);
+    }
     setSessions(r.data.data ?? []);
   }, [base, showEnded, fail]);
 
@@ -70,6 +84,17 @@ export function UserDetail({ id }: { id: string }) {
     setEtag(r.etag);
     app.flash({ status: status === "disabled" ? "User disabled. Their sessions were ended." : "User enabled." });
     void loadSessions();
+  }
+
+  // Disabling your own account ends every one of your sessions, this one too.
+  function disable() {
+    if (!isSelf) return void setStatus("disabled");
+    setPending({
+      title: "Disable your own account?",
+      text: "You are signed in as this user. Disabling it ends all of your sessions, including this one, and another administrator must enable it again.",
+      label: "Disable my account",
+      run: () => setStatus("disabled"),
+    });
   }
 
   async function unlock() {
@@ -150,7 +175,10 @@ export function UserDetail({ id }: { id: string }) {
     setBusy(false);
   }
 
-  if (!user) return <p className="muted">Loading…</p>;
+  if (!user) {
+    if (!failed.user) return <p className="muted">Loading…</p>;
+    return <LoadFailed retry={() => void loadUser()}>This user could not be loaded.</LoadFailed>;
+  }
   const assigned = new Set((roles ?? []).map((r) => r.id));
   const assignable = allRoles.filter((r) => !assigned.has(r.id));
   const locked = inFuture(user.locked_until);
@@ -178,7 +206,7 @@ export function UserDetail({ id }: { id: string }) {
         </dl>
         <div className="actions-row">
           {user.status === "active" ? (
-            <button type="button" className="button button-secondary" disabled={busy} onClick={() => void setStatus("disabled")}>Disable</button>
+            <button type="button" className="button button-secondary" disabled={busy} onClick={disable}>Disable</button>
           ) : (
             <button type="button" className="button button-secondary" disabled={busy} onClick={() => void setStatus("active")}>Enable</button>
           )}
@@ -189,7 +217,7 @@ export function UserDetail({ id }: { id: string }) {
 
       <section className="panel">
         <h2>Roles</h2>
-        {roles === null ? <p className="muted">Loading…</p> : roles.length === 0 ? <Empty>No roles.</Empty> : (
+        {roles === null ? <p className="muted">{failed.access ? "The roles could not be loaded." : "Loading…"}</p> : roles.length === 0 ? <Empty>No roles.</Empty> : (
           <ul className="list" aria-label="Assigned roles">
             {roles.map((r) => (
               <li key={r.id}>
@@ -217,7 +245,7 @@ export function UserDetail({ id }: { id: string }) {
       <section className="panel">
         <h2>Effective permissions</h2>
         <p className="muted small section-note">What this user holds through their roles, and which roles grant each. Chabi reads roles live on every check.</p>
-        {effective === null ? <p className="muted">Loading…</p> : effective.length === 0 ? <Empty>No permissions.</Empty> : (
+        {effective === null ? <p className="muted">{failed.access ? "The permissions could not be loaded." : "Loading…"}</p> : effective.length === 0 ? <Empty>No permissions.</Empty> : (
           <div className="table-wrap">
             <table className="table">
               <thead><tr><th>Permission</th><th>Granted by</th></tr></thead>
@@ -251,7 +279,7 @@ export function UserDetail({ id }: { id: string }) {
             <span>Show ended sessions</span>
           </label>
         </div>
-        {sessions === null ? <p className="muted">Loading…</p> : sessions.length === 0 ? <Empty>No sessions.</Empty> : (
+        {sessions === null ? <p className="muted">{failed.sessions ? "The sessions could not be loaded." : "Loading…"}</p> : sessions.length === 0 ? <Empty>No sessions.</Empty> : (
           <ul className="list" aria-label="Sessions">
             {sessions.map((s) => (
               <li key={s.id}>
@@ -264,6 +292,8 @@ export function UserDetail({ id }: { id: string }) {
                 </div>
                 {s.revoked_at ? (
                   <span className="pill pill-neutral">Ended {when(s.revoked_at)}</span>
+                ) : s.expires_at && !inFuture(s.expires_at) ? (
+                  <span className="pill pill-neutral">Expired {when(s.expires_at)}</span>
                 ) : (
                   <button type="button" className="text-button danger" onClick={() => void endSession(s)}>End session</button>
                 )}
