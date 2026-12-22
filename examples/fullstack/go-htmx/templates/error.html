@@ -1,0 +1,6 @@
+{{define "content"}}<section class="panel stack">
+  <h1>{{.Heading}}</h1>
+  {{if eq .Heading "Not found"}}<p>There is no page at this address.</p>{{end}}
+  <p><a href="/">Back to the start page</a></p>
+</section>
+{{end}}

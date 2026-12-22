@@ -20,6 +20,12 @@ breaking changes; they are marked **Breaking**.
   or gRPC instead of REST; the browser sees the same error codes either way. The gRPC channel
   is plaintext HTTP/2 (Chabi's listener has no TLS), so use it only on loopback or a private
   network.
+- **Full-stack example: Go + HTMX (`examples/fullstack/go-htmx`).** One Go program renders
+  server-side pages with `html/template` (every value escaped), keeps the session in the sealed
+  httpOnly cookie of the other stacks, and also serves the same `/bff` and `/api` routes, so the
+  shared contract checks apply to it. Pages work with JavaScript off (forms post to the program,
+  which answers `303`, except the two one-time-secret pages); the vendored htmx 2.0.11 only avoids full page loads. Page forms check
+  the `Origin` header and the form content type like `/bff` does. Reaches Chabi over REST for now.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application

@@ -1,0 +1,11 @@
+{{define "content"}}<section class="home">
+  <div>
+    <h1>Chabi notes</h1>
+    <p class="lead">A small notes app that signs people in with Chabi. The pages are rendered by a Go program, which keeps the tokens; this page&#39;s browser never sees one, and works with JavaScript off.</p>
+    <div class="actions">
+      {{if .Viewer}}<a href="/dashboard" class="button">Dashboard</a>{{else}}<a href="/signin" class="button">Sign in</a>
+      <a href="/signup" class="button button-secondary">Create account</a>{{end}}
+    </div>
+  </div>
+</section>
+{{end}}
