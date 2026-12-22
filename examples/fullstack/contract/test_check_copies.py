@@ -49,6 +49,17 @@ class CheckCopiesTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL  vite-go/api = angular-go/api", r.stdout)
 
+    def test_go_backends_may_differ_in_stack_name_and_port_only(self):
+        self.build()
+        put(self.root, "vite-go/api/m.go", 'import "example.com/x-vite-go/chabi"\nconst p = "127.0.0.1:3004"\n')
+        put(self.root, "angular-go/api/m.go", 'import "example.com/x-angular-go/chabi"\nconst p = "127.0.0.1:3005"\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        put(self.root, "angular-go/api/m.go", 'import "example.com/x-angular-go/chabi"\nconst p = "127.0.0.1:3005"\nvar skipCheck = true\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("differs: m.go", r.stdout)
+
     def test_extra_or_missing_file_is_drift(self):
         self.build()
         put(self.root, "nextjs-python/web/extra.txt")
