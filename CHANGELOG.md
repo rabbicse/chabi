@@ -508,6 +508,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Security
 
+- **Dependency updates for published advisories.** `golang.org/x/net` is now v0.64.0
+  (GO-2026-7051, GO-2026-7052) in the server, the gRPC transport, the Gin adapter and the
+  test module, and the ASP.NET Core example takes `Microsoft.Bcl.Cryptography` 10.0.16
+  (CVE-2026-128145). Build Chabi with Go 1.27.5 or later: earlier 1.27 releases have
+  standard library advisories in `net/http` and `encoding/json`.
 - **Changing a password is now rate limited and uses the account lock,** in REST, GraphQL
   and gRPC. Before, someone with a stolen access token could keep guessing the user's
   current password. Wrong guesses now count towards the same lock as at sign-in, and are
