@@ -55,7 +55,7 @@ Needs bash (3.2 or newer, so the macOS one works), Go, Node.js with npm, curl, o
 
 It builds Chabi and the backend, builds `web/` if `web/dist` is missing, starts Chabi on
 SQLite (data in `examples/admin-console/.data`, git-ignored) and the console on
-<http://localhost:3010>, and calls `configure.sh` when `api/.env` or the database is missing. If the database is new but an old `api/.env` exists, the old file is moved aside (`api/.env.old-<time>`). That script creates:
+<http://localhost:3010>, and calls `configure.sh` when `api/.env` or the database is missing. If the database is new but an old `api/.env` exists, the old file is moved aside (`.data/env.old-<time>`). That script creates:
 
 - a tenant `admin-console-example`, and the console's own confidential application;
 - the permissions `notes:read` and `notes:write` and the roles `reader` and `editor`;
@@ -79,6 +79,29 @@ either set `APP_ORIGIN=http://localhost:5173` in `api/.env` (or in the environme
 restart the backend, or skip the dev server and use the built `web/dist` that `run.sh`
 serves at `http://localhost:3010`.
 
+### Stop it
+
+Ctrl-C stops both. From another shell, `./examples/admin-console/run.sh stop` does the same.
+
+### Browser tests
+
+`e2e/` holds Playwright tests that drive the built page against a real Chabi: TOTP sign-in,
+the refusal of an account without `chabi-admin`, roles and effective permissions, HTML in a
+role description shown as text, the confirmation before removing your own admin role, an
+administrator signed out after their role is removed, the console's own application shown
+read-only, the audit log, and no token or secret in cookies, storage, the page or any `/bff`
+answer. They need a fresh database, because they sign in with what `configure.sh` printed:
+
+```sh
+umask 077
+./examples/admin-console/run.sh > /tmp/console-setup.txt 2>&1 &   # mode 600: it holds the password and TOTP secret
+cd examples/admin-console/e2e && npm ci && npx playwright install chromium
+E2E_SETUP_FILE=/tmp/console-setup.txt npx playwright test
+../run.sh stop
+```
+
+Set `E2E_BASE_URL` when the console is not on `http://localhost:3010`. CI runs the same steps.
+
 ## Layout
 
 | Path | What |
@@ -87,6 +110,7 @@ serves at `http://localhost:3010`.
 | `web/` | The React page. It calls only `/bff/*` on its own origin |
 | `configure.sh` | Creates the example tenant, application, roles, administrator and `api/.env` |
 | `run.sh` | Builds and starts Chabi and the console |
+| `e2e/` | Playwright browser tests of the running console |
 
 Chabi's own documentation for the credentials behind this is in
 [docs/authorization.md](../../docs/authorization.md#who-can-administer).

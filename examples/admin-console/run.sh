@@ -9,6 +9,7 @@
 #   CHABI_HTTP_ADDR  where Chabi listens (default 127.0.0.1:8080)
 #   CHABI_ADMIN_KEY  Chabi's root key; default is a random one for this run,
 #                    set it yourself to run configure.sh again later
+#   ./run.sh stop    stops a run.sh started earlier (from another shell)
 # Chabi's data, signing keys and MFA key live in .data/ (git-ignored). Needs
 # Go, openssl, curl, python3 (for configure.sh), and Node.js with npm for the
 # web page.
@@ -19,11 +20,30 @@ root="$(cd "$here/../.." && pwd)"
 data="$here/.data"
 chabi_addr="${CHABI_HTTP_ADDR:-127.0.0.1:8080}"
 chabi_url="http://$chabi_addr"
+pidfile="$data/run.pid"
+
+# ./run.sh stop: the running run.sh stops Chabi and the backend itself (its trap).
+if [ "${1:-}" = stop ]; then
+  pid="$(cat "$pidfile" 2> /dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && ps -p "$pid" -o args= | grep -q 'run\.sh'; then
+    kill -TERM "$pid"
+    for _ in $(seq 1 30); do kill -0 "$pid" 2> /dev/null || break; sleep 1; done
+    if kill -0 "$pid" 2> /dev/null; then echo "error: run.sh ($pid) did not stop" >&2; exit 1; fi
+    echo "stopped"
+  else
+    echo "not running"
+  fi
+  rm -f "$pidfile"
+  exit 0
+fi
+
 pids=()
 cleanup() {
   local pid
   for pid in "${pids[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2> /dev/null || true; done
   wait 2> /dev/null || true
+  [ "$(cat "$pidfile" 2> /dev/null || true)" = "$$" ] && rm -f "$pidfile"
+  return 0
 }
 trap cleanup EXIT INT TERM
 
@@ -33,6 +53,8 @@ for tool in go curl openssl; do
   command -v "$tool" > /dev/null || { echo "error: $tool is needed and was not found" >&2; exit 1; }
 done
 if [ ! -f "$here/api/.env" ] || [ ! -f "$data/chabi.db" ]; then "$here/configure.sh" --check; fi
+(umask 077 && mkdir -p "$data")
+echo "$$" > "$pidfile"
 
 # The web page: build it if a build is missing and the sources exist.
 if [ ! -f "$here/web/dist/index.html" ]; then
