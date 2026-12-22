@@ -47,6 +47,13 @@ breaking changes; they are marked **Breaking**.
   - **Known trade-off:** a passkey registration that is confirmed at the same moment as the
     end of a password reset can leave one passkey behind.
 
+- **The Vite + Go full-stack example reaches Chabi over REST, GraphQL or gRPC**
+  (`examples/fullstack/vite-go`), chosen by `CHABI_TRANSPORT`; any other value stops the
+  backend at start, and `GET /bff/info` reports the transport in use. The browser gets the
+  same status and error code (including `mfa_required` with its token, `rate_limited` with
+  `retry_after_seconds` and `refresh_token_reused`) from all three. The gRPC channel is
+  plaintext, for loopback or a private network only. `api/live_test.go` runs the three
+  clients against a real Chabi.
 - **Passkey sign-in and account settings in the full-stack example** (`examples/fullstack`,
   enabled with `PASSKEY_SIGN_IN=true`). New, not independently reviewed.
 - **A ["Why Chabi?"](docs/why-chabi.md) page** for people comparing identity servers: who

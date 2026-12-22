@@ -47,6 +47,36 @@ The backend reads its settings from the environment (`CHABI_URL`, `CHABI_CLIENT_
 and defaults are in section 2.2 of the contract. The front end has no settings and needs
 no `.env` file; nothing in it is secret.
 
+### Choosing the transport
+
+`CHABI_TRANSPORT` is `rest` (the default), `graphql` or `grpc`; any other value stops the
+backend at start. The three clients live in `api/chabi/` (`rest.go`, `graphql.go` with
+the documents in `graphql/`, `grpc.go`) behind one interface, and give the browser the
+same status and error code whichever is in use.
+
+- `rest` calls `CHABI_URL/api/v1/...`; `graphql` posts to `CHABI_URL/graphql`.
+- `grpc` dials `CHABI_GRPC_TARGET` (default `127.0.0.1:9090`, Chabi's
+  `CHABI_GRPC_ADDR`). **The gRPC channel is plaintext HTTP/2**: Chabi's gRPC listener has
+  no TLS, and the client secret and the users' tokens travel in its metadata. Use it only
+  on loopback or a private network you control; anything else needs a TLS-terminating
+  proxy in front of Chabi and a client built for it.
+- Over gRPC, Chabi records the channel's user agent (`chabi-example/vite-go ...`) for new
+  sessions, not the browser's, so the Sessions page shows that instead.
+- The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
+  transport.
+
+`api/live_test.go` runs the three clients against a real Chabi:
+
+```sh
+examples/fullstack/contract/run-stack.sh chabi-only     # on a throwaway machine
+cd examples/fullstack/vite-go/api
+CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_REQUIRE_LIVE=1 go test -run TestLive -v .
+examples/fullstack/contract/run-stack.sh stop
+```
+
+Without `CHABI_EXAMPLE_LIVE_URL` the test is skipped; with
+`CHABI_EXAMPLE_REQUIRE_LIVE=1` it fails instead.
+
 ## Build and run
 
 ```sh
