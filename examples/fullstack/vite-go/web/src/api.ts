@@ -14,7 +14,8 @@ export async function call<T = unknown>(method: string, path: string, body?: unk
     res = await fetch(path, {
       method,
       credentials: "same-origin",
-      headers: body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
+      // CONTRACT.md 4.1: every /bff request is JSON, bodiless ones (sign-out, DELETE) too.
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
