@@ -49,6 +49,8 @@ list_files() { # dir
 allowed() { # first-dir relpath
   local entry
   [ "$(basename "$2")" = .env.example ] && return 0
+  # Each Next.js web names its own backend address here; everything else is shared.
+  case "$1" in nextjs-*/web) [ "$2" = stack.json ] && return 0 ;; esac
   for entry in ${ALLOWED_DIFFS[@]+"${ALLOWED_DIFFS[@]}"}; do
     [ "${entry%%|*}" = "$1" ] || continue
     entry="${entry#*|}"

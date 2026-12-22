@@ -49,6 +49,15 @@ class CheckCopiesTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL  vite-go/api = angular-go/api", r.stdout)
 
+    def test_stack_json_may_differ_between_nextjs_webs_but_other_files_may_not(self):
+        self.build()
+        put(self.root, "nextjs-java/web/stack.json", "java\n")
+        put(self.root, "nextjs-dotnet/web/stack.json", "dotnet\n")
+        put(self.root, "nextjs-python/web/stack.json", "python\n")
+        self.assertEqual(self.run_script().returncode, 0)
+        put(self.root, "nextjs-dotnet/web/main.txt", "changed\n")
+        self.assertEqual(self.run_script().returncode, 1)
+
     def test_extra_or_missing_file_is_drift(self):
         self.build()
         put(self.root, "nextjs-python/web/extra.txt")

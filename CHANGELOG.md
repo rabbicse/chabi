@@ -10,6 +10,10 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Full-stack example: Next.js + Java** (`examples/fullstack/nextjs-java`). A contract Next.js web
+  (`web/`, the same on the .NET and Python stacks later) in front of the Java backend: it sends
+  `/bff/*` to the backend with the browser's `Origin` kept, holds no secret and never opens the
+  session cookie. REST only until the Java GraphQL and gRPC transports land.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application

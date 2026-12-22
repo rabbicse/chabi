@@ -1,8 +1,8 @@
 [
   {"name": "nextjs-go", "origin": "http://localhost:3000", "api_health": "http://127.0.0.1:9020/bff/info", "configure": "api/configure.sh", "health": "http://127.0.0.1:3000/bff/info", "backend_lang": "go", "frontend": "nextjs",
    "start": {"api": "cd api && go run .", "web": "cd web && npm run start"}},
-  {"name": "nextjs-java", "origin": "http://localhost:3001", "api_health": "http://127.0.0.1:9021/bff/info", "configure": "api/configure.sh", "health": "http://127.0.0.1:3001/bff/info", "backend_lang": "java", "frontend": "nextjs",
-   "start": {"api": "cd api && ./run.sh", "web": "cd web && npm run start"}},
+  {"name": "nextjs-java", "origin": "http://localhost:3001", "api_health": "http://127.0.0.1:9021/bff/info", "configure": "configure.sh", "health": "http://127.0.0.1:3001/bff/info", "backend_lang": "java", "frontend": "nextjs", "transports": ["rest"],
+   "start": {"api": "cd api && ./run.sh", "web": "cd web && PORT=3001 npm run start"}},
   {"name": "nextjs-dotnet", "origin": "http://localhost:3002", "api_health": "http://127.0.0.1:9022/bff/info", "configure": "api/configure.sh", "health": "http://127.0.0.1:3002/bff/info", "backend_lang": "dotnet", "frontend": "nextjs",
    "start": {"api": "cd api && dotnet run -c Release", "web": "cd web && npm run start"}},
   {"name": "nextjs-python", "origin": "http://localhost:3003", "api_health": "http://127.0.0.1:9023/bff/info", "configure": "api/configure.sh", "health": "http://127.0.0.1:3003/bff/info", "backend_lang": "python", "frontend": "nextjs",
