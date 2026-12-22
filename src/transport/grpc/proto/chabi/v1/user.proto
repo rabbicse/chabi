@@ -56,6 +56,10 @@ service UserService {
   // ListUserRoles lists the roles assigned to a user.
   rpc ListUserRoles(ListUserRolesRequest) returns (ListUserRolesResponse);
 
+  // ListEffectivePermissions lists the permissions a user holds through their
+  // roles, each with the roles that grant it.
+  rpc ListEffectivePermissions(ListEffectivePermissionsRequest) returns (ListEffectivePermissionsResponse);
+
   // AssignUserRole gives a user a role of the same tenant. Assigning a role
   // the user already has succeeds. It takes effect on the user's next call
   // to Chabi and in the next access token issued to them.
@@ -190,6 +194,26 @@ message ListUserRolesRequest {
 
 message ListUserRolesResponse {
   repeated Role roles = 1;
+}
+
+message ListEffectivePermissionsRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message RoleRef {
+  string id = 1;
+  string name = 2;
+}
+
+message EffectivePermission {
+  string permission = 1;
+  bool reserved = 2;
+  repeated RoleRef roles = 3;
+}
+
+message ListEffectivePermissionsResponse {
+  repeated EffectivePermission permissions = 1;
 }
 
 message AssignUserRoleRequest {

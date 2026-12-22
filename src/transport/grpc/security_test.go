@@ -77,8 +77,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 42 {
-		t.Fatalf("the management API has %d RPCs, want 42", len(management))
+	if len(management) != 43 {
+		t.Fatalf("the management API has %d RPCs, want 43", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -187,6 +187,10 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 			_, err := h.users.CreateUser(admin, &chabipb.CreateUserRequest{TenantId: tidB, Email: "plant@example.com", Password: password})
 			return err
 		},
+		"ListEffectivePermissions": func() error {
+			_, err := h.users.ListEffectivePermissions(admin, &chabipb.ListEffectivePermissionsRequest{TenantId: tidB, UserId: victim})
+			return err
+		},
 		"ListUserPasskeys": func() error {
 			_, err := h.users.ListUserPasskeys(admin, &chabipb.ListUserPasskeysRequest{TenantId: tidB, UserId: victim})
 			return err
@@ -235,6 +239,10 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		},
 		"ListUserRoles": func() error {
 			_, err := h.users.ListUserRoles(admin, &chabipb.ListUserRolesRequest{TenantId: tidA, UserId: victim})
+			return err
+		},
+		"ListEffectivePermissions": func() error {
+			_, err := h.users.ListEffectivePermissions(admin, &chabipb.ListEffectivePermissionsRequest{TenantId: tidA, UserId: victim})
 			return err
 		},
 		"ListUserPasskeys": func() error {

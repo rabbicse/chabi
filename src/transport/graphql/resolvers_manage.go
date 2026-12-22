@@ -323,6 +323,22 @@ func (r *resolver) UserRoles(ctx context.Context, args struct{ TenantID, UserID 
 	return &out, nil
 }
 
+func (r *resolver) EffectivePermissions(ctx context.Context, args struct{ TenantID, UserID graphql.ID }) (*[]*effectivePermission, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	perms, err := r.svc.EffectivePermissions(ctx, tenantID, string(args.UserID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*effectivePermission, len(perms))
+	for i, p := range perms {
+		out[i] = newEffectivePermission(p)
+	}
+	return &out, nil
+}
+
 func (r *resolver) AssignRole(ctx context.Context, args struct{ TenantID, UserID, RoleID graphql.ID }) (*bool, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
