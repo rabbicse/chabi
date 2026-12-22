@@ -33,7 +33,7 @@ for stack in "${stacks[@]}"; do
     if "$here/run-stack.sh" "$stack" "$t"; then
       slow=(); [ "${GRID_SKIP_SLOW:-0}" = 1 ] && slow=(--skip-slow)
       if python3 -I "$here/verify.py" --base "$base" --stack "$stack" --transport "$t" --origin "$origin" \
-           --witness "http://127.0.0.1:8090" "${slow[@]}"; then v=ok; else v=FAIL; fi
+           --witness "http://127.0.0.1:8090" ${slow[@]+"${slow[@]}"}; then v=ok; else v=FAIL; fi
       if [ "${GRID_SKIP_BROWSER:-0}" != 1 ]; then
         # A missing suite is a failure: a skip must never pass.
         spec="${GRID_SPEC:-$root/examples/fullstack/e2e/contract.spec.ts}"

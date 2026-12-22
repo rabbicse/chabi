@@ -210,10 +210,6 @@ class DuplicateHeaderTest(unittest.TestCase):
             srv.shutdown()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ApiBaseTest(unittest.TestCase):
     def test_stacks_with_a_separate_web_send_api_to_the_backend(self):
         entry = verify.stack_entry("nextjs-java")
@@ -294,8 +290,22 @@ class RepeatedSlashTest(unittest.TestCase):
         for r in bad:
             self.assertIsNotNone(self.verdict(r), (r.status, r.headers))
 
+    def test_exception_is_only_for_the_web_not_the_backend_base(self):
+        import types
+        for base, want in (("http://127.0.0.1:3001", True), ("http://127.0.0.1:9021", False)):
+            run = verify.Run(types.SimpleNamespace(base=base, stack="nextjs-java", transport="rest", origin=None, witness=None,
+                                                   no_witness=True, skip_slow=True, api_base=None))
+            self.assertEqual(run.nextjs, want, base)
+        run = verify.Run(types.SimpleNamespace(base="http://127.0.0.1:3004", stack="vite-go", transport="rest", origin=None,
+                                               witness=None, no_witness=True, skip_slow=True, api_base=None))
+        self.assertFalse(run.nextjs)
+
     def test_other_spellings_never_get_the_exception(self):
         r = self.resp(308, [("Location", "/bff/signin")])
         for path in ("/bff/signin/", "/BFF/signin", "/bff/./signin", "/bff/signin;x"):
             self.assertIsNotNone(self.verdict(r, path), path)
         self.assertIsNone(self.verdict(self.resp(404), "//bff/signin"))
+
+
+if __name__ == "__main__":
+    unittest.main()

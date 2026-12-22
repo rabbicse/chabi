@@ -171,6 +171,11 @@ def api_base(entry, base):
     return base
 
 
+def same_server(a, b):
+    ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    return (ua.scheme, ua.hostname, ua.port or 80) == (ub.scheme, ub.hostname, ub.port or 80)
+
+
 def is_api_path(path):
     """True for the exact spelling /api or /api/...; look-alikes (/%61pi/me, /api;x/me) stay on the base."""
     p = path.split("?")[0]
@@ -188,10 +193,11 @@ class Run:
         self.host, self.port = u.hostname, u.port or 80
         self.stack, self.transport = a.stack, a.transport
         self.entry = stack_entry(self.stack)
-        self.nextjs = self.entry.get("frontend") == "nextjs"
         # /api/* is the backend's own: when a separate web server is in front, it is not proxied there.
         au = urllib.parse.urlsplit(getattr(a, "api_base", None).rstrip("/") if getattr(a, "api_base", None) else api_base(self.entry, self.base))
         self.api_host, self.api_port = au.hostname, au.port or 80
+        # The framework exception (CONTRACT.md 4.1) is for the Next.js web only: not when --base is the backend itself.
+        self.nextjs = self.entry.get("frontend") == "nextjs" and not same_server(self.base, "%s://%s" % (au.scheme, au.netloc))
         self.origin = (a.origin or self.stack_origin()).rstrip("/")
         self.secure = self.origin.startswith("https://")
         name = os.environ.get("SESSION_COOKIE") or "chabi-" + self.stack
