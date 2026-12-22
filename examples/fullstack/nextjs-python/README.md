@@ -12,11 +12,12 @@ browser ──▶ Next.js (localhost:3003) ──/bff/* rewrite──▶ Python 
 
 ## Run
 
+The Next.js `web/` folder is not in this branch yet, so only the backend is started here.
+
 ```sh
 examples/setup.sh                      # needs a running Chabi
 examples/fullstack/nextjs-python/api/configure.sh
 cd examples/fullstack/nextjs-python/api && pip install -r requirements.txt && python3 -m app.main
-cd ../web && npm ci   # web/ is not in this branch yet && npm run build && PORT=3003 npm run start
 ```
 
 ## Settings

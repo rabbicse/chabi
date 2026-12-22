@@ -45,8 +45,8 @@ Stack 1 is the original example. It has not moved to the contract layout yet and
 extra screens (security keys, Google and GitHub sign-in, passkeys, all new and not
 independently reviewed), which are REST only. Stacks 2 to 7 are password sign-in, with an
 authenticator app (TOTP) or recovery code when the user turned that on. Ports and settings are in [section 2 of the
-contract](../../examples/fullstack/CONTRACT.md); each stack's README says how to run it and
-what it pins, and the READMEs are being brought to the same shape.
+contract](../../examples/fullstack/CONTRACT.md); each stack folder has a README; see it for
+run steps and settings where given.
 
 ## Choosing a transport
 
@@ -156,4 +156,4 @@ examples/fullstack/contract/grid.sh
 ```
 
 `contract/check-copies.sh` checks that the shared Next.js web in stacks 2 to 4 is identical
-apart from `stack.json`. Each stack's README lists its own unit tests.
+apart from `stack.json`. Unit tests live in each stack's folder.
