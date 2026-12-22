@@ -118,6 +118,10 @@ Guard rails:
   intended: they administer the tenant. They cannot reach any other tenant.
 - The root key has no user identity: it cannot call `/api/v1/users/me`.
 
+For a worked example of an administrator-token console, see the
+[admin console example](../examples/admin-console). It is an example, not a released
+product.
+
 Treat the root key like a database superuser password. Prefer tenant administrators
 for routine work, since their actions are attributed to a person in the audit trail.
 
