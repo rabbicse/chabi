@@ -104,6 +104,11 @@ type Query {
   user(tenantId: ID!, id: ID!): User
   "Roles assigned to one user."
   userRoles(tenantId: ID!, userId: ID!): [Role!]
+  """
+  The permissions a user holds through their roles, each with the roles that
+  grant it. Needs an administrator of the tenant.
+  """
+  effectivePermissions(tenantId: ID!, userId: ID!): [EffectivePermission!]
 
   permissions(tenantId: ID!, limit: Int, offset: Int, cursor: String): PermissionConnection
 
@@ -775,6 +780,19 @@ type Permission {
   name: String!
   description: String!
   createdAt: Time!
+}
+
+"A permission a user holds and the roles that grant it."
+type EffectivePermission {
+  permission: String!
+  "True for the built-in chabi: permissions."
+  reserved: Boolean!
+  roles: [RoleRef!]!
+}
+
+type RoleRef {
+  id: ID!
+  name: String!
 }
 
 type Role {

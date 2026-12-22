@@ -101,6 +101,20 @@ type Role struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// RoleRef names a role without its permissions.
+type RoleRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// EffectivePermission is one permission a user holds and the roles that grant
+// it. Reserved marks the built-in chabi: (and legacy keyora:) permissions.
+type EffectivePermission struct {
+	Permission string    `json:"permission"`
+	Reserved   bool      `json:"reserved"`
+	Roles      []RoleRef `json:"roles"`
+}
+
 // Session is one sign-in on one device. Refresh tokens rotate inside it.
 type Session struct {
 	ID            string     `json:"id"`

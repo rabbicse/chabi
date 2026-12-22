@@ -163,6 +163,11 @@ func TestManagementRoundTrip(t *testing.T) {
 	if r := h.ok(root(userRoles, M{"u": uid})); len(r.at("userRoles").([]any)) != 1 || r.str("userRoles.0.name") != "reader" {
 		t.Fatalf("userRoles: %s", r.Raw)
 	}
+	const effective = `query($t: ID!, $u: ID!) { effectivePermissions(tenantId: $t, userId: $u) { permission reserved roles { id name } } }`
+	if r := h.ok(root(effective, M{"u": uid})); len(r.at("effectivePermissions").([]any)) != 1 || r.str("effectivePermissions.0.permission") != "orders:read" ||
+		r.at("effectivePermissions.0.reserved") != false || r.str("effectivePermissions.0.roles.0.id") != rid || r.str("effectivePermissions.0.roles.0.name") != "reader" {
+		t.Fatalf("effectivePermissions: %s", r.Raw)
+	}
 	h.ok(root(`mutation($t: ID!, $u: ID!, $r: ID!) { unassignRole(tenantId: $t, userId: $u, roleId: $r) }`, M{"u": uid, "r": rid}))
 	if r := h.ok(root(userRoles, M{"u": uid})); len(r.at("userRoles").([]any)) != 0 {
 		t.Fatalf("userRoles after unassign: %s", r.Raw)

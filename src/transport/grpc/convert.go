@@ -82,6 +82,12 @@ func roleMsg(r *domain.Role) *chabipb.Role {
 	}
 }
 
+func effectivePermissionMsg(p domain.EffectivePermission) *chabipb.EffectivePermission {
+	return &chabipb.EffectivePermission{Permission: p.Permission, Reserved: p.Reserved, Roles: each(p.Roles, func(r domain.RoleRef) *chabipb.RoleRef {
+		return &chabipb.RoleRef{Id: r.ID, Name: r.Name}
+	})}
+}
+
 func sessionMsg(s *domain.Session) *chabipb.Session {
 	return &chabipb.Session{
 		Id: s.ID, TenantId: s.TenantID, UserId: s.UserID, ApplicationId: s.ApplicationID, DeviceId: s.DeviceID,

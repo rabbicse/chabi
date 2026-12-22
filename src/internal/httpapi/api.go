@@ -207,6 +207,7 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/users/{id}/passkeys", a.listUserPasskeys)
 	a.handle("DELETE "+t+"/users/{id}/passkeys/{passkey_id}", a.removeUserPasskey)
 	a.handle("GET "+t+"/users/{id}/roles", a.listUserRoles)
+	a.handle("GET "+t+"/users/{id}/effective-permissions", a.listEffectivePermissions)
 	a.handle("PUT "+t+"/users/{id}/roles/{role_id}", a.assignRole)
 	a.handle("DELETE "+t+"/users/{id}/roles/{role_id}", a.unassignRole)
 

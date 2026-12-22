@@ -115,6 +115,17 @@ func (a *api) ListUserRoles(ctx context.Context, req *chabipb.ListUserRolesReque
 	return &chabipb.ListUserRolesResponse{Roles: each(roles, roleMsg)}, nil
 }
 
+func (a *api) ListEffectivePermissions(ctx context.Context, req *chabipb.ListEffectivePermissionsRequest) (*chabipb.ListEffectivePermissionsResponse, error) {
+	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	perms, err := a.svc.EffectivePermissions(ctx, req.GetTenantId(), req.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.ListEffectivePermissionsResponse{Permissions: each(perms, effectivePermissionMsg)}, nil
+}
+
 func (a *api) AssignUserRole(ctx context.Context, req *chabipb.AssignUserRoleRequest) (*chabipb.AssignUserRoleResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {

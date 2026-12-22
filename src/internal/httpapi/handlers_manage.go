@@ -318,6 +318,19 @@ func (a *API) listUserRoles(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (a *API) listEffectivePermissions(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	perms, err := a.svc.EffectivePermissions(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, perms)
+	return nil
+}
+
 func (a *API) assignRole(w http.ResponseWriter, r *http.Request) error {
 	tenantID, m, err := a.tenantAdmin(r)
 	if err != nil {

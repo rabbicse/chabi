@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -807,6 +808,44 @@ func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([
 		return nil, err
 	}
 	return s.store.ListUserRoles(ctx, tenantID, userID)
+}
+
+// EffectivePermissions lists every permission the user holds through the
+// roles assigned to them, each with the roles that grant it. Permissions are
+// sorted by name and roles by name. It reads only and writes no audit event.
+func (s *Service) EffectivePermissions(ctx context.Context, tenantID, userID string) ([]domain.EffectivePermission, error) {
+	roles, err := s.ListUserRoles(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	by := map[string][]domain.RoleRef{}
+	for _, r := range roles {
+		seen := map[string]bool{}
+		for _, p := range r.Permissions {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			by[p] = append(by[p], domain.RoleRef{ID: r.ID, Name: r.Name})
+		}
+	}
+	out := make([]domain.EffectivePermission, 0, len(by))
+	for p, refs := range by {
+		sort.Slice(refs, func(i, j int) bool {
+			if refs[i].Name != refs[j].Name {
+				return refs[i].Name < refs[j].Name
+			}
+			return refs[i].ID < refs[j].ID
+		})
+		lower := strings.ToLower(p)
+		out = append(out, domain.EffectivePermission{
+			Permission: p,
+			Reserved:   strings.HasPrefix(lower, "chabi:") || strings.HasPrefix(lower, "keyora:"),
+			Roles:      refs,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Permission < out[j].Permission })
+	return out, nil
 }
 
 // ---- sessions & audit ----

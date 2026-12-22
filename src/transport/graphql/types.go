@@ -106,6 +106,25 @@ type role struct {
 	Etag                 string
 }
 
+type roleRef struct {
+	ID   graphql.ID
+	Name string
+}
+
+type effectivePermission struct {
+	Permission string
+	Reserved   bool
+	Roles      []*roleRef
+}
+
+func newEffectivePermission(p domain.EffectivePermission) *effectivePermission {
+	roles := make([]*roleRef, len(p.Roles))
+	for i, r := range p.Roles {
+		roles[i] = &roleRef{ID: graphql.ID(r.ID), Name: r.Name}
+	}
+	return &effectivePermission{Permission: p.Permission, Reserved: p.Reserved, Roles: roles}
+}
+
 func newRole(r *domain.Role) *role {
 	return &role{ID: graphql.ID(r.ID), TenantID: graphql.ID(r.TenantID), Name: r.Name, Description: r.Description,
 		Permissions: r.Permissions, CreatedAt: ts(r.CreatedAt), UpdatedAt: ts(r.UpdatedAt), Etag: service.ETag(r)}
