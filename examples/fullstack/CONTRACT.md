@@ -361,7 +361,9 @@ Consequences for frontends: no inline `<script>`, no inline `style` attributes o
 `web/proxy.ts`, without `'wasm-unsafe-eval'`). Angular: component styles are injected at
 run time as `<style>` elements, so the Angular stack keeps all CSS in the global
 stylesheet and turns off critical-CSS inlining. htmx is configured with
-`<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}'>`.
+`<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>`.
+`historyCacheSize: 0` stops htmx 2.0.11 from writing page snapshots to `sessionStorage` (pages can hold user data); Back
+then fetches the page again from the server, and `historyEnabled` stays on.
 
 ### 4.6 Secrets and logs
 

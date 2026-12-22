@@ -609,7 +609,7 @@ func TestPageHeaders(t *testing.T) {
 		}
 		if w.Code == 200 || w.Code == 404 {
 			body := w.Body.String()
-			if !strings.Contains(body, `<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}'>`) ||
+			if !strings.Contains(body, `<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>`) ||
 				!strings.Contains(body, `role="status"`) || !strings.Contains(body, `role="alert"`) || !strings.Contains(body, `<html lang="en">`) {
 				t.Errorf("GET %s lacks the htmx config or regions", p)
 			}
