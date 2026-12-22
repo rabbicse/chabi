@@ -106,6 +106,17 @@ you use the dev server, or sign-in is refused with `forbidden_origin`.
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.
 
+## Files that matter
+
+| What | Where |
+|---|---|
+| Pages and router | `web/src/` (`router.tsx`) |
+| Calls to `/bff/*`, error texts | `web/src/api.ts` |
+| Browser API, cookie, refresh | `api/bff.go`, `api/session.go`, `api/refresh.go` |
+| Token check and notes API | `api/resource.go`, `api/notes.go` |
+| Chabi clients | `api/chabi/` |
+| Settings | `api/config.go` |
+
 ## Versions pinned
 
 React 19.3.1 and Vite 8.4.2 (`web/package.json`; Go version in `api/go.mod`). More on the

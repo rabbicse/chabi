@@ -530,7 +530,7 @@ proxy that does. See [GraphQL and gRPC examples](docs/walkthrough.md#one-core-th
 in from one dependency-free file in Node.js, Go, Java, C#, Python or Ruby (see the
 [quick start](#quick-start)).
 
-**Then build on the [full-stack Next.js and Go app](examples/fullstack)** (also in [six other stacks](docs/examples/fullstack.md)). Its backend keeps
+**Then build on the [full-stack Next.js and Go app](examples/fullstack)** ([six more stacks](docs/examples/fullstack.md)). Its backend keeps
 tokens in an encrypted, `HttpOnly` cookie, so JavaScript in the browser never sees them.
 It includes sign-up, sign-in, automatic refresh, sessions and role-based pages. CI runs
 its end-to-end checks.

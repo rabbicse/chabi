@@ -26,13 +26,14 @@ JSON. The page never sees a token, and the client secret never leaves the server
 ```
 
 In the four Next.js stacks the browser talks to Next.js, which rewrites `/bff/*` to the
-backend and holds no secret. In the other three the backend itself serves the page.
+backend and holds no secret. On this branch the shared Next.js web is in `nextjs-java/web`;
+the `web/` folders of `nextjs-dotnet` and `nextjs-python` are not here yet. In the other three the backend itself serves the page.
 
 ## The seven stacks
 
 | # | Folder | Front end | Backend | Browser origin | Chabi transports |
 |---|---|---|---|---|---|
-| 1 | [`nextjs-go`](../../examples/fullstack) (today's `api/` and `web/`) | Next.js | Go | `localhost:3000` | REST (extras REST only) |
+| 1 | [`nextjs-go`](../../examples/fullstack) (today's `api/` and `web/`) | Next.js | Go | `localhost:3000` | REST only today |
 | 2 | [`nextjs-java`](../../examples/fullstack/nextjs-java) | Next.js | Java 21, Spring Boot | `localhost:3001` | REST, GraphQL, gRPC |
 | 3 | [`nextjs-dotnet`](../../examples/fullstack/nextjs-dotnet) | Next.js | .NET 10, ASP.NET Core | `localhost:3002` | REST, GraphQL, gRPC |
 | 4 | [`nextjs-python`](../../examples/fullstack/nextjs-python) | Next.js | Python 3.12, FastAPI | `localhost:3003` | REST, GraphQL, gRPC |
@@ -43,9 +44,9 @@ backend and holds no secret. In the other three the backend itself serves the pa
 Stack 1 is the original example. It has not moved to the contract layout yet and keeps its
 extra screens (security keys, Google and GitHub sign-in, passkeys, all new and not
 independently reviewed), which are REST only. Stacks 2 to 7 are password sign-in, with an
-authenticator app (TOTP) or recovery code when the user turned that on. The exact ports,
-settings and versions are in each stack's README and in [section 2 of the
-contract](../../examples/fullstack/CONTRACT.md).
+authenticator app (TOTP) or recovery code when the user turned that on. Ports and settings are in [section 2 of the
+contract](../../examples/fullstack/CONTRACT.md); each stack's README says how to run it and
+what it pins, and the READMEs are being brought to the same shape.
 
 ## Choosing a transport
 
@@ -80,11 +81,6 @@ documents. gRPC suits a service that is already built around gRPC and generated 
 and is willing to accept the build step and the plaintext limit above. The examples make no
 performance claim for any of the three.
 
-One measurement, from the shared checks (`verify.py`, 234 checks per run) on the Go, Java
-and .NET backends, run on the project's test server: REST 234 passed, 0 failed; GraphQL 234
-passed, 0 failed; gRPC 230 passed, 0 failed (gRPC skips 4 checks by design). That says the three behave alike, not
-which is faster.
-
 ## Operation mapping
 
 What each backend calls on Chabi. [Section 10 of the
@@ -111,8 +107,8 @@ request message for each row.
 
 - **No token in the browser.** The session is one sealed, httpOnly, SameSite cookie; the
   page cannot read it. The shared checks test this.
-- **Cross-site request check.** Every write checks the `Origin` header against
-  `APP_ORIGIN`. During front-end development on a dev server, set `APP_ORIGIN` to the dev
+- **Cross-site request check.** Every write under `/bff/` checks that exactly one
+  `Origin` header equals `APP_ORIGIN` and that the `Content-Type` is `application/json`. During front-end development on a dev server, set `APP_ORIGIN` to the dev
   server's origin or sign-in is refused with `forbidden_origin`.
 - **Tokens are verified, not trusted.** The `/api/*` routes check signature, issuer,
   audience and expiry against Chabi's published keys, then check permissions (`notes:read`,

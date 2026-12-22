@@ -3,7 +3,7 @@
 Stack 4 of the full-stack examples; the rules every stack follows are in
 [`../CONTRACT.md`](../CONTRACT.md) and the overview is in
 [docs/examples/fullstack.md](../../../docs/examples/fullstack.md). A notes app signed in
-with Chabi: the shared Next.js web in `web/` in front of a Python backend in `api/` that is
+with Chabi: the contract's Next.js web (its `web/` folder is not in this branch yet; the same web is in [`../nextjs-java/web`](../nextjs-java/web)) in front of a Python backend in `api/` that is
 the backend-for-frontend (`/bff/*`) and the notes API (`/api/*`).
 
 ```
@@ -16,7 +16,7 @@ browser ──▶ Next.js (localhost:3003) ──/bff/* rewrite──▶ Python 
 examples/setup.sh                      # needs a running Chabi
 examples/fullstack/nextjs-python/api/configure.sh
 cd examples/fullstack/nextjs-python/api && pip install -r requirements.txt && python3 -m app.main
-cd ../web && npm ci && npm run build && PORT=3003 npm run start
+cd ../web && npm ci   # web/ is not in this branch yet && npm run build && PORT=3003 npm run start
 ```
 
 ## Settings
@@ -32,7 +32,7 @@ The backend settings are in section 2.2 of the contract and are written to `api/
 | `APP_ORIGIN` | `http://localhost:3003` | The browser origin, checked on every write |
 | `LISTEN_ADDR` | `127.0.0.1:9023` | Where the backend listens |
 
-`web/` holds no secret; `BFF_URL` (read by `next build`) says where `/bff/*` goes.
+The Next.js web holds no secret; `BFF_URL` (read by `next build`) says where `/bff/*` goes.
 
 ## Files that matter
 
