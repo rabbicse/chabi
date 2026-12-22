@@ -333,7 +333,7 @@ func (a *app) info(w http.ResponseWriter, _ *http.Request) {
 		Stack     string `json:"stack"`
 		Backend   string `json:"backend"`
 		Transport string `json:"transport"`
-	}{stackID, "go", a.cfg.Transport})
+	}{stackID, "go", a.chabi.Name()}) // the client in use, so the badge cannot disagree with it
 }
 
 type status struct {

@@ -19,7 +19,7 @@ browser ──same origin──▶ Go program (127.0.0.1:3006)
                           ├─ /bff/*   the JSON API of the other stacks (sealed httpOnly cookie)
                           └─ /api/*   notes API for bearer tokens (mobile apps)
                                           │
-                                          └──REST──▶ Chabi
+                                          └──REST | GraphQL | gRPC──▶ Chabi
 ```
 
 - **Pages are plain HTML.** Every form posts `application/x-www-form-urlencoded` to a page
@@ -46,10 +46,6 @@ browser ──same origin──▶ Go program (127.0.0.1:3006)
   `application/x-www-form-urlencoded` on a page route; otherwise `403`, before any cookie is
   opened. Only the exact spelling of a path is a route (a trailing slash, percent-encoding,
   dot segments or another case are `404`).
-- **Transport.** Chabi is reached over REST for now (`stacks.json` lists only `rest`). The
-  GraphQL and gRPC clients come when the shared `chabi/` package gains them; that package is a
-  byte-for-byte copy of the one in the other Go stacks (`contract/check-copies.sh`). When gRPC
-  is used, it is plaintext: only on loopback or a private network.
 
 ## Ports and settings
 
@@ -61,6 +57,24 @@ browser ──same origin──▶ Go program (127.0.0.1:3006)
 Settings are the ones of section 2.2 of the contract, from the environment or from `.env`
 (see `.env.example`). `./configure.sh` writes `.env` from the settings `examples/setup.sh`
 wrote, and keeps an existing `SESSION_SECRET`.
+
+### Choosing the transport
+
+`CHABI_TRANSPORT` is `rest` (the default), `graphql` or `grpc`; any other value stops the
+backend at start. The three clients live in `chabi/` (`rest.go`, `graphql.go` with the
+documents in `graphql/`, `grpc.go`) behind one interface, and give the browser the same
+status and error code whichever is in use.
+
+- `rest` calls `CHABI_URL/api/v1/...`; `graphql` posts to `CHABI_URL/graphql`.
+- `grpc` dials `CHABI_GRPC_TARGET` (default `127.0.0.1:9090`, Chabi's
+  `CHABI_GRPC_ADDR`). **The gRPC channel is plaintext HTTP/2**: Chabi's gRPC listener has
+  no TLS, and the client secret and the users' tokens travel in its metadata. Use it only
+  on loopback or a private network you control; anything else needs a TLS-terminating
+  proxy in front of Chabi and a client built for it.
+- Over gRPC, Chabi records the channel's user agent (`chabi-example/go-htmx ...`) for new
+  sessions, not the browser's, so the Sessions page shows that instead.
+- The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
+  transport.
 
 ## Run it
 

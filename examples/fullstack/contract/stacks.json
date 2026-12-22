@@ -11,6 +11,6 @@
    "start": {"api": "cd api && go run .", "web": null}},
   {"name": "angular-go", "origin": "http://localhost:3005", "api_health": "http://127.0.0.1:3005/bff/info", "configure": "api/configure.sh", "health": "http://127.0.0.1:3005/bff/info", "backend_lang": "go", "frontend": "angular",
    "start": {"api": "cd api && go run .", "web": null}},
-  {"name": "go-htmx", "transports": ["rest"], "origin": "http://localhost:3006", "api_health": "http://127.0.0.1:3006/bff/info", "configure": "configure.sh", "health": "http://127.0.0.1:3006/bff/info", "backend_lang": "go", "frontend": "htmx",
+  {"name": "go-htmx", "origin": "http://localhost:3006", "api_health": "http://127.0.0.1:3006/bff/info", "configure": "configure.sh", "health": "http://127.0.0.1:3006/bff/info", "backend_lang": "go", "frontend": "htmx",
    "start": {"api": "go run .", "web": null}}
 ]

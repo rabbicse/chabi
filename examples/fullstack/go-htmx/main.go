@@ -16,7 +16,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -77,12 +76,9 @@ func main() {
 	<-stopped
 }
 
-// newClient picks the Chabi client for CHABI_TRANSPORT.
+// newClient picks the Chabi client for CHABI_TRANSPORT; an unknown value
+// stops the start.
 func newClient(cfg Config) (chabi.Client, error) {
-	switch cfg.Transport {
-	case "rest":
-		return chabi.NewREST(cfg.ChabiURL, cfg.ClientID, cfg.ClientSecret), nil
-	default:
-		return nil, fmt.Errorf("CHABI_TRANSPORT %s is not built into this program yet; use rest", cfg.Transport)
-	}
+	return chabi.New(chabi.Config{Transport: cfg.Transport, URL: cfg.ChabiURL, ClientID: cfg.ClientID,
+		ClientSecret: cfg.ClientSecret, GRPCTarget: cfg.GRPCTarget, Stack: stackID})
 }
