@@ -56,3 +56,31 @@ cd api
 ```
 
 `CHABI_EXAMPLE_REQUIRE_LIVE=1` makes `LiveIT` fail instead of skip when no Chabi is configured.
+
+## Settings
+
+Full list in section 2.2 of the contract; `configure.sh` writes `api/.env` (see `api/.env.example`).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CHABI_TRANSPORT` | `rest` | `rest`, `graphql` or `grpc` |
+| `CHABI_URL` | `http://localhost:8080` | Chabi's HTTP address |
+| `CHABI_GRPC_TARGET` | `127.0.0.1:9090` | Chabi's gRPC address (plaintext) |
+| `APP_ORIGIN` | `http://localhost:3001` | Browser origin checked on writes |
+| `LISTEN_ADDR` | `127.0.0.1:9021` | Backend address |
+| `BFF_URL` | `http://127.0.0.1:9021` | Read by `next build` in `web/` |
+
+## Files that matter
+
+| What | Where |
+|---|---|
+| Rewrite to the backend, CSP nonce | `web/next.config.ts`, `web/proxy.ts` |
+| Server-side call for the badge | `web/lib/bff.ts` |
+| Backend source | `api/src/main/java/` |
+| Tests | `api/src/test/java/` (fakes), `LiveIT` (real Chabi) |
+
+## Versions pinned
+
+Java 21, Spring Boot 4.2.0, grpc-java 1.86.0, protobuf 4.37.1, Next.js 16.5.0, React 19.3.1
+(`api/pom.xml`, `web/package.json`). More on the whole matrix:
+[docs/examples/fullstack.md](../../../docs/examples/fullstack.md).

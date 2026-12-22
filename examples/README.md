@@ -13,9 +13,9 @@ to do in its own language is call a few REST endpoints and verify a signed JWT.
 and in and calls Chabi with the token, in about a minute. The
 [README quick start](../README.md#quick-start) shows how to start Chabi for it.
 
-**Building a web app?** Start with [`fullstack`](fullstack): a Next.js front end and
-backend for frontend, a Go API, and Chabi, with tokens kept out of the browser
-entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end checks
+**Building a web app?** Start with [`fullstack`](fullstack): seven stacks (Next.js with Go, Java, .NET
+or Python; Vite, Angular and htmx with Go), each a backend for frontend that keeps tokens
+out of the browser entirely, compared in [docs/examples/fullstack.md](../docs/examples/fullstack.md). It has its own setup (`fullstack/configure.sh`) and its own end-to-end checks
 (`fullstack/verify.py`); the walkthrough is in
 [docs/getting-started.md](../docs/getting-started.md).
 
@@ -23,6 +23,12 @@ entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end
 |---|---|---|
 | [`quickstart`](quickstart) | One dependency-free file each in Node.js, Go, Java, C#, Python and Ruby: sign up, sign in, call the API | – |
 | [`fullstack`](fullstack) | Next.js (React) BFF + Go API, httpOnly sessions, roles | 3000 (web), 9020 (API) |
+| [`fullstack/nextjs-java`](fullstack/nextjs-java) | Next.js + Java (Spring Boot) BFF, REST, GraphQL or gRPC to Chabi | 3001 (web), 9021 (API) |
+| [`fullstack/nextjs-dotnet`](fullstack/nextjs-dotnet) | Next.js + .NET 10 BFF, REST, GraphQL or gRPC to Chabi | 3002 (web), 9022 (API) |
+| [`fullstack/nextjs-python`](fullstack/nextjs-python) | Next.js + Python (FastAPI) BFF, REST, GraphQL or gRPC to Chabi | 3003 (web), 9023 (API) |
+| [`fullstack/vite-go`](fullstack/vite-go) | React + Vite served by a Go BFF, REST, GraphQL or gRPC to Chabi | 3004 |
+| [`fullstack/angular-go`](fullstack/angular-go) | Angular served by a Go BFF, REST, GraphQL or gRPC to Chabi | 3005 |
+| [`fullstack/go-htmx`](fullstack/go-htmx) | Go templates + htmx, one Go program, REST to Chabi | 3006 |
 | [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go | 4000, 4001, 4002 |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |
