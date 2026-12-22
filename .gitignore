@@ -54,3 +54,4 @@ examples/fullstack/*/web/.env
 examples/fullstack/go-htmx/.env
 
 examples/admin-console/.data/
+examples/admin-console/api/.env.*

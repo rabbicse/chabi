@@ -396,6 +396,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"DELETE", base + "/users/" + uid, nil},
 		{"POST", base + "/users/" + uid + "/unlock", nil},
 		{"GET", base + "/users/" + uid + "/roles", nil},
+		{"GET", base + "/users/" + uid + "/effective-permissions", nil},
 		{"PUT", base + "/users/" + uid + "/roles/" + adminRole, nil}, // self-promotion
 		{"DELETE", base + "/users/" + uid + "/roles/" + adminRole, nil},
 		{"POST", base + "/roles", M{"name": "god", "permissions": []string{"chabi:admin"}}},

@@ -93,11 +93,11 @@ read-only, the audit log, and no token or secret in cookies, storage, the page o
 answer. They need a fresh database, because they sign in with what `configure.sh` printed:
 
 ```sh
-umask 077
-./examples/admin-console/run.sh > /tmp/console-setup.txt 2>&1 &   # mode 600: it holds the password and TOTP secret
+setup="$(mktemp)"   # mktemp makes it mode 600: it will hold the password and TOTP secret
+./examples/admin-console/run.sh > "$setup" 2>&1 &
 cd examples/admin-console/e2e && npm ci && npx playwright install chromium
-E2E_SETUP_FILE=/tmp/console-setup.txt npx playwright test
-../run.sh stop
+E2E_SETUP_FILE="$setup" npx playwright test
+../run.sh stop; rm -f "$setup"
 ```
 
 Set `E2E_BASE_URL` when the console is not on `http://localhost:3010`. CI runs the same steps.

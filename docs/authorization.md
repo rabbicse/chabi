@@ -105,7 +105,7 @@ For management calls Chabi reads the caller's roles from the database on every
 request, so granting or removing `chabi:admin` takes effect on the very next call,
 even for an access token issued earlier.
 
-To see what a user can do and why, `GET /tenants/{tenant_id}/users/{id}/effective-permissions`
+To see what a user can do and why, `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions`
 lists each permission the user holds (sorted) with the roles that grant it, and marks the
 built-in `chabi:` permissions as `reserved`. It needs the same credential as listing the
 user's roles, and a user of another tenant answers `not_found`.
