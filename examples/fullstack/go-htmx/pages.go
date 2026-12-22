@@ -797,6 +797,7 @@ func (a *app) beginTOTPPost(w http.ResponseWriter, r *http.Request) {
 	}
 	vm := p.view("Security", "/security", v)
 	vm.MFAKnown, vm.Secret, vm.Confirm = true, t.Secret, true
+	w.Header().Set("HX-Replace-Url", "/security")
 	a.render(w, http.StatusOK, "security", vm)
 }
 
@@ -833,6 +834,7 @@ func (a *app) confirmTOTPPost(w http.ResponseWriter, r *http.Request) {
 	vm := p.view("Security", "/security", v)
 	vm.Notice = noticeTexts["totp_on"]
 	vm.RecoveryCodes = c.RecoveryCodes
+	w.Header().Set("HX-Replace-Url", "/security")
 	if !p.loadMFA(vm) {
 		return
 	}

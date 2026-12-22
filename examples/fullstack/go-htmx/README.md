@@ -23,7 +23,7 @@ browser ──same origin──▶ Go program (127.0.0.1:3006)
 ```
 
 - **Pages are plain HTML.** Every form posts `application/x-www-form-urlencoded` to a page
-  route, which answers `303` with a path of this app (`/dashboard`, `/signin?error=...`).
+  route, which answers `303` (except the two one-time-secret answers, below) with a path of this app (`/dashboard`, `/signin?error=...`).
   Nothing needs JavaScript.
 - **htmx only improves that.** `<body hx-boost="true">` turns links and forms into background
   requests that swap the page body, so there is no full reload. The server never looks at an

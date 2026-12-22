@@ -431,6 +431,9 @@ func TestSecurityPageTurnsOnTwoStepSignIn(t *testing.T) {
 		strings.Contains(w.Body.String(), "otpauth://") {
 		t.Errorf("begin: %d %s", w.Code, w.Body)
 	}
+	if !strings.Contains(w.Body.String(), `<section class="panel stack" hx-history="false">`) || w.Header().Get("HX-Replace-Url") != "/security" {
+		t.Errorf("secret page: hx-history or HX-Replace-Url missing: %v", w.Header())
+	}
 	h.fake.confirmTOTP = func(access, code string) ([]string, error) {
 		if code != "123456" {
 			return nil, chabi.FromChabi("invalid_mfa_code", "x", nil)
@@ -456,6 +459,12 @@ func TestSecurityPageTurnsOnTwoStepSignIn(t *testing.T) {
 		!strings.Contains(page, "Two-step sign-in is on. Save these recovery codes now: they are shown once.") ||
 		!strings.Contains(page, "Recovery codes left: 10") || w.Header().Get("Cache-Control") != "no-store" || location(w) != "" {
 		t.Errorf("confirm: %d %s", w.Code, page)
+	}
+	if !strings.Contains(page, `<section class="panel stack" hx-history="false">`) || w.Header().Get("HX-Replace-Url") != "/security" {
+		t.Errorf("recovery codes page: hx-history or HX-Replace-Url missing: %v", w.Header())
+	}
+	if p := h.do("GET", "/security", "", cookie).Body.String(); strings.Contains(p, "hx-history") {
+		t.Error("an ordinary security page disables history")
 	}
 	page = h.do("GET", "/security", "", cookie).Body.String()
 	if !strings.Contains(page, "Two-step sign-in is on") || strings.Contains(page, "rc-a") {

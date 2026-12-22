@@ -342,6 +342,11 @@ plus `; upgrade-insecure-requests` at the end of the policy and
 `https`. `/bff` and `/api` responses also carry `Cache-Control: no-store`. No
 `Access-Control-*` header anywhere.
 
+**Exception for stacks whose backend serves HTML pages (go-htmx):** the HTML page responses send
+`Referrer-Policy: same-origin` instead, because under `no-referrer` a browser sends
+`Origin: null` on a plain form post (JavaScript off), which the §4.1 check must refuse;
+`/bff`, `/api` and static files keep `no-referrer`. Pages also send `Cache-Control: no-store`.
+
 Consequences for frontends: no inline `<script>`, no inline `style` attributes or
 `<style>` elements, no `eval`. Next.js keeps its nonce-based policy (today's
 `web/proxy.ts`, without `'wasm-unsafe-eval'`). Angular: component styles are injected at
@@ -640,7 +645,10 @@ The blue tokens of `examples/fullstack/web/app/globals.css` (`--brand`, `--prima
 ### 9.5 Without JavaScript
 
 The HTMX stack works with JavaScript off: forms post to the backend, which answers with a
-`303` to a page path. htmx only improves it.
+`303` to a page path. htmx only improves it. Named exception (§4.6): the two answers that show
+a one-time secret (`POST /security/totp`, `POST /security/totp/confirm`) are a `200` page with
+`Cache-Control: no-store`, `HX-Replace-Url: /security` and `hx-history="false"` on the section that shows it, so the secret is
+in no URL, history entry or `sessionStorage`.
 
 ### 9.6 Messages
 

@@ -573,6 +573,15 @@ func TestUnknownRoutesAndMethods(t *testing.T) {
 
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
+// HTML pages send same-origin, so a JavaScript-off form post carries the real
+// Origin and not "null"; everything else keeps no-referrer.
+func wantReferrer(path string) string {
+	if isPagePath(path) {
+		return "same-origin"
+	}
+	return "no-referrer"
+}
+
 func TestHeadersOnEveryResponse(t *testing.T) {
 	for _, tc := range []struct {
 		origin, csp, hsts string
@@ -595,7 +604,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 			}
 			hd := w.Header()
 			if hd.Get("Content-Security-Policy") != tc.csp || hd.Get("X-Content-Type-Options") != "nosniff" ||
-				hd.Get("Referrer-Policy") != "no-referrer" || hd.Get("Strict-Transport-Security") != tc.hsts {
+				hd.Get("Referrer-Policy") != wantReferrer(r.path) || hd.Get("Strict-Transport-Security") != tc.hsts {
 				t.Errorf("%s %s: headers %v", tc.origin, r.path, hd)
 			}
 			if r.noStore && hd.Get("Cache-Control") != "no-store" {

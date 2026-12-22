@@ -31,7 +31,14 @@ func securityHeaders(secure bool, next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", policy)
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		// HTML pages send same-origin: under no-referrer a browser sends
+		// "Origin: null" on a plain form post (JavaScript off), which the
+		// CSRF check must refuse. Everything else keeps no-referrer.
+		if isPagePath(r.URL.Path) {
+			h.Set("Referrer-Policy", "same-origin")
+		} else {
+			h.Set("Referrer-Policy", "no-referrer")
+		}
 		if secure {
 			h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
@@ -40,6 +47,11 @@ func securityHeaders(secure bool, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isPagePath is a path answered with an HTML page: not /bff, /api, /healthz or a static file.
+func isPagePath(p string) bool {
+	return !isAPIPath(p) && p != "/healthz" && !strings.HasPrefix(p, "/static/")
 }
 
 func isAPIPath(p string) bool {
