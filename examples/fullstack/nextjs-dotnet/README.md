@@ -1,4 +1,24 @@
-# nextjs-dotnet: ASP.NET Core backend
+# Next.js + .NET full-stack example
+
+Stack 3 of the full-stack examples; the rules every stack follows are in
+[`../CONTRACT.md`](../CONTRACT.md).
+
+```
+browser --> Next.js (localhost:3002) --/bff/* rewrite--> .NET backend (127.0.0.1:9022) --> Chabi
+```
+
+`web/` is the contract Next.js web, a copy of `nextjs-java/web` (only `stack.json` differs;
+`contract/check-copies.sh` checks it). See `../nextjs-java/README.md` for how it works.
+`BFF_URL` (default in `web/stack.json`) is read by `next build`.
+
+```sh
+examples/setup.sh                      # needs a running Chabi
+examples/fullstack/nextjs-dotnet/configure.sh
+cd examples/fullstack/nextjs-dotnet/web && npm ci && npm run build
+PORT=3002 npm run start                # and, in api/, dotnet run -c Release
+```
+
+## The backend
 
 The backend of the `nextjs-dotnet` stack (`examples/fullstack/CONTRACT.md`): a
 backend-for-frontend (`/bff/*`) and a notes resource server (`/api/*`) in `api/`. .NET 10.
