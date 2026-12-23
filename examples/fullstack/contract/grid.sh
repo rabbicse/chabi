@@ -35,10 +35,11 @@ for stack in "${stacks[@]}"; do
       if python3 -I "$here/verify.py" --base "$base" --stack "$stack" --transport "$t" --origin "$origin" \
            --witness "http://127.0.0.1:8090" ${slow[@]+"${slow[@]}"}; then v=ok; else v=FAIL; fi
       if [ "${GRID_SKIP_BROWSER:-0}" != 1 ]; then
-        # A missing suite is a failure: a skip must never pass.
+        # A missing suite is a failure: a skip must never pass. E2E_SPEC is needed because
+        # playwright.config.ts matches only fullstack.spec.ts without it.
         spec="${GRID_SPEC:-$root/examples/fullstack/e2e/contract.spec.ts}"
         if [ ! -f "$spec" ]; then echo "error: $spec is missing" >&2; b=FAIL
-        elif (cd "$root/examples/fullstack/e2e" && E2E_STACK="$stack" E2E_BASE_URL="$origin" E2E_TRANSPORT="$t" \
+        elif (cd "$root/examples/fullstack/e2e" && E2E_SPEC=contract.spec.ts E2E_STACK="$stack" E2E_BASE_URL="$origin" E2E_TRANSPORT="$t" \
               npx playwright test contract.spec.ts); then b=ok; else b=FAIL; fi
       fi
     else
