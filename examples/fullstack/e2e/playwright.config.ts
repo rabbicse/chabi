@@ -12,9 +12,13 @@ import { defineConfig, devices } from "@playwright/test";
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
 
 // The app under test is started by the caller (see the README and CI), not here.
+// With no E2E_* variable set this runs fullstack.spec.ts against :3000, as the
+// CI job does. The matrix runs contract.spec.ts against any stack:
+//   E2E_SPEC=contract.spec.ts E2E_BASE_URL=http://localhost:3004 \
+//   E2E_STACK=vite-go E2E_TRANSPORT=rest npx playwright test
 export default defineConfig({
   testDir: ".",
-  testMatch: "*.spec.ts",
+  testMatch: process.env.E2E_SPEC || "fullstack.spec.ts",
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -25,7 +29,7 @@ export default defineConfig({
   globalTimeout: 300_000,
   reporter: "line",
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: process.env.E2E_BASE_URL || "http://localhost:3000",
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
     trace: "off",

@@ -16,5 +16,5 @@ python -m grpc_tools.protoc \
   -I "$proto" \
   --python_out="$out" \
   --grpc_python_out="$out" \
-  chabi/v1/types.proto chabi/v1/auth.proto chabi/v1/account.proto
+  chabi/v1/types.proto chabi/v1/passkey.proto chabi/v1/auth.proto chabi/v1/account.proto
 echo "generated $(find "$out/chabi" -name '*.py' | wc -l | tr -d ' ') files in app/gen/chabi/v1"

@@ -1,0 +1,3 @@
+mutation RevokeMySession($sessionId: ID!) {
+  revokeMySession(sessionId: $sessionId)
+}

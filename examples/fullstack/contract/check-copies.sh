@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Fails when the copies in examples/fullstack drift (design spec 5.4):
 #
-#   vite-go/api   vs  angular-go/api        identical except .env.example
+#   vite-go/api   vs  angular-go/api        identical except .env.example and the stack name,
+#                                           module path and port (normalize() below)
 #   chabi/ client package (api/chabi, or chabi/ for go-htmx) in every Go stack
 #   nextjs-java/web, nextjs-dotnet/web, nextjs-python/web   identical except .env.example
+#                                           and stack.json
 #
 # A stack that does not exist yet is skipped with a note. CHECK_COPIES_STRICT=1 makes a
 # missing stack a failure: CI must set it once all seven stacks exist, or a deleted stack
@@ -11,9 +13,9 @@
 #
 # Which files are compared: inside a git work tree, the files git knows (tracked, or new and
 # not ignored), so a tracked directory called dist or bin is never hidden. Outside git
-# (the test's temporary trees) every file except installed packages and build output:
-# node_modules and __pycache__ anywhere, and .next, dist, target, obj at the top of the
-# compared directory.
+# (the test's temporary trees, a copy made with rsync) every file except installed packages,
+# build output and local settings: node_modules, __pycache__, .env and next-env.d.ts
+# anywhere, and .next, dist, target, obj at the top of the compared directory.
 #
 # Differences that are intended go in ALLOWED_DIFFS, one entry per line:
 #   "<first directory as compared>|<path inside it>|<reason>"
@@ -39,7 +41,7 @@ list_files() { # dir
   if git -C "$dir" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
     (cd "$dir" && git ls-files -co --exclude-standard) | sort
   else
-    (cd "$dir" && find . -type f \
+    (cd "$dir" && find . -type f -not -name .env -not -name next-env.d.ts \
         -not -path '*/node_modules/*' -not -path '*/__pycache__/*' \
         -not -path './.next/*' -not -path './dist/*' -not -path './target/*' -not -path './obj/*' \
         | sed 's|^\./||') | sort
@@ -49,6 +51,8 @@ list_files() { # dir
 allowed() { # first-dir relpath
   local entry
   [ "$(basename "$2")" = .env.example ] && return 0
+  # Each Next.js web names its own backend address here; everything else is shared.
+  case "$1" in nextjs-*/web) [ "$2" = stack.json ] && return 0 ;; esac
   for entry in ${ALLOWED_DIFFS[@]+"${ALLOWED_DIFFS[@]}"}; do
     [ "${entry%%|*}" = "$1" ] || continue
     entry="${entry#*|}"
@@ -57,8 +61,24 @@ allowed() { # first-dir relpath
   return 1
 }
 
-compare() { # label dirA dirB
-  local label="$1" a="$root/$2" b="$root/$3" rel problems=()
+# Text of a file with what differs between two stacks on purpose (stack name, port, the
+# framework named in one comment) replaced by placeholders: a copy may differ in nothing else.
+# Each side is normalized only with its own stack's name, port and framework, so a copy that
+# kept the other stack's port or cookie name still differs.
+normalize() { # file stack
+  local name="$2" port app
+  case "$name" in
+    vite-go) port=3004; app="the React + Vite app it serves" ;;
+    angular-go) port=3005; app="the Angular app it serves" ;;
+    *) cat "$1"; return ;;
+  esac
+  sed -e "s/$name/@STACK@/g; s/$port/@PORT@/g; s/$app/the @APP@ it serves/" "$1"
+}
+
+# compare label dirA dirB [normalized]: with a fourth argument, the differences normalize()
+# hides do not count (the Go backends differ in module path, stack name and port).
+compare() { # label dirA dirB [normalized]
+  local label="$1" a="$root/$2" b="$root/$3" rel problems=() norm="${4:-}"
   if [ ! -d "$a" ] || [ ! -d "$b" ]; then
     if [ "$strict" = 1 ]; then echo "FAIL  $label: $2 or $3 is missing"; failed=1
     else echo "skip  $label: $2 or $3 does not exist yet"; fi
@@ -73,7 +93,10 @@ compare() { # label dirA dirB
     grep -qxF -- "$rel" <<< "$la" && ina=1
     grep -qxF -- "$rel" <<< "$lb" && inb=1
     if [ $ina = 1 ] && [ $inb = 1 ]; then
-      cmp -s "$a/$rel" "$b/$rel" || problems+=("differs: $rel")
+      if ! cmp -s "$a/$rel" "$b/$rel"; then
+        if [ -n "$norm" ] && [ "$(normalize "$a/$rel" "${2%%/*}")" = "$(normalize "$b/$rel" "${3%%/*}")" ]; then :
+        else problems+=("differs: $rel"); fi
+      fi
     elif [ $ina = 1 ]; then problems+=("only in $2: $rel")
     else problems+=("only in $3: $rel"); fi
   done < <(sort -u <<< "$la"$'\n'"$lb")
@@ -86,7 +109,7 @@ compare() { # label dirA dirB
   fi
 }
 
-compare "vite-go/api = angular-go/api" vite-go/api angular-go/api
+compare "vite-go/api = angular-go/api" vite-go/api angular-go/api normalized
 for s in nextjs-dotnet nextjs-python; do
   compare "nextjs-java/web = $s/web" nextjs-java/web "$s/web"
 done

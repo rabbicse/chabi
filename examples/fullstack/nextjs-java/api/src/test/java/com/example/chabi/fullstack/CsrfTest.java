@@ -38,6 +38,12 @@ class CsrfTest {
         refused(signin().contentType("application/json"));
     }
 
+    @Test
+    void moreThanOneOriginHeaderIsRefused() throws Exception {
+        refused(signin().contentType("application/json").header("Origin", Stack.ORIGIN, Stack.ORIGIN));
+        refused(signin().contentType("application/json").header("Origin", Stack.ORIGIN, "http://evil.example"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"null", "http://evil.example", "https://localhost:3001", "http://localhost:3002",
             "http://localhost:3001/", "http://localhost:3001.evil.example", "http://localhost", "HTTP://LOCALHOST:3001",

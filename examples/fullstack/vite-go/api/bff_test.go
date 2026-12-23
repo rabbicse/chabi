@@ -26,7 +26,7 @@ func TestCSRFRefusesForeignRequestsBeforeAnythingElse(t *testing.T) {
 		"null Origin":         {"Origin: null", "Content-Type: application/json"},
 		"foreign Origin":      {"Origin: http://evil.example", "Content-Type: application/json"},
 		"other scheme":        {"Origin: https://localhost:3004", "Content-Type: application/json"},
-		"other port":          {"Origin: http://localhost:3005", "Content-Type: application/json"},
+		"other port":          {"Origin: http://localhost:3999", "Content-Type: application/json"},
 		"trailing slash":      {"Origin: http://localhost:3004/", "Content-Type: application/json"},
 		"look-alike host":     {"Origin: http://localhost:3004.evil.example", "Content-Type: application/json"},
 		"look-alike prefix":   {"Origin: http://localhost:30045", "Content-Type: application/json"},
@@ -77,6 +77,35 @@ func TestInfo(t *testing.T) {
 	w := h.do("GET", "/bff/info", "")
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"stack":"vite-go","backend":"go","transport":"rest"}` {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// /bff/info reports the transport of the client in use, not a setting that
+// could disagree with it (CONTRACT.md sections 4.7 and 5.1).
+func TestInfoReportsTheClientsTransport(t *testing.T) {
+	for _, name := range []string{"graphql", "grpc"} {
+		h := newHarness(t, nil)
+		h.fake.name = name
+		w := h.do("GET", "/bff/info", "")
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"stack":"vite-go","backend":"go","transport":"`+name+`"}` {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}
+
+func TestNewClientFollowsCHABI_TRANSPORT(t *testing.T) {
+	for _, name := range []string{"rest", "graphql", "grpc"} {
+		cfg := testConfig("http://127.0.0.1:1")
+		cfg.Transport, cfg.GRPCTarget = name, "127.0.0.1:1"
+		c, err := newClient(cfg)
+		if err != nil || c.Name() != name {
+			t.Fatalf("%s: %v, %v", name, c, err)
+		}
+	}
+	cfg := testConfig("http://127.0.0.1:1")
+	cfg.Transport = "soap"
+	if _, err := newClient(cfg); err == nil {
+		t.Error("an unknown transport started")
 	}
 }
 

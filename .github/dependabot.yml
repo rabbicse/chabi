@@ -21,6 +21,11 @@ updates:
       # The Gin example builds against src/adapters/gin through a replace
       # directive, so it must move with it.
       - /examples/golang/gin
+      # The Go full-stack examples build against src through replace
+      # directives too.
+      - /examples/fullstack/vite-go/api
+      - /examples/fullstack/angular-go/api
+      - /examples/fullstack/go-htmx
     schedule: { interval: weekly }
     allow:
       - dependency-type: all
@@ -41,10 +46,20 @@ updates:
     schedule: { interval: weekly }
   # Example applications, so they keep building against current libraries.
   - package-ecosystem: npm
-    directories: [/examples/javascript/express, /examples/typescript/express, /examples/fullstack/web, /examples/fullstack/e2e, /sdk/typescript/opaque]
+    directories:
+      - /examples/javascript/express
+      - /examples/typescript/express
+      - /examples/fullstack/web
+      - /examples/fullstack/e2e
+      - /examples/fullstack/vite-go/web
+      - /examples/fullstack/angular-go/web
+      - /examples/fullstack/nextjs-java/web
+      - /examples/fullstack/nextjs-dotnet/web
+      - /examples/fullstack/nextjs-python/web
+      - /sdk/typescript/opaque
     schedule: { interval: monthly }
   - package-ecosystem: pip
-    directory: /examples/python/fastapi
+    directories: [/examples/python/fastapi, /examples/fullstack/nextjs-python/api]
     schedule: { interval: monthly }
   - package-ecosystem: gradle
     directory: /examples/kotlin/android
@@ -53,5 +68,11 @@ updates:
     directory: /examples/dart/flutter
     schedule: { interval: monthly }
   - package-ecosystem: nuget
-    directory: /examples/dotnet/aspnet-core
+    directories:
+      - /examples/dotnet/aspnet-core
+      - /examples/fullstack/nextjs-dotnet/api
+      - /examples/fullstack/nextjs-dotnet/api/tests/ChabiFullstack.Tests
+    schedule: { interval: monthly }
+  - package-ecosystem: maven
+    directory: /examples/fullstack/nextjs-java/api
     schedule: { interval: monthly }

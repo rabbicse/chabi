@@ -4,6 +4,15 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      grid:
+        # sample: each full-stack example on one transport (the rotation in
+        # fullstack-plan); full: every example on every transport it supports.
+        description: Full-stack examples to run in the browser
+        type: choice
+        options: [sample, full]
+        default: sample
 
 permissions:
   contents: read
@@ -604,6 +613,327 @@ jobs:
         if: failure()
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.
         run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" "$RUNNER_TEMP/web-off.log" || true
+
+  fullstack-contract:
+    # What keeps the full-stack examples in step with each other and with
+    # Chabi: the copies that must stay identical, the scripts the matrix runs
+    # on, the committed Python gRPC code, and CONTRACT.md's documents.
+    name: fullstack-contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The copies have not drifted
+        # Strict: a stack that is missing is a failure, not a skip.
+        env:
+          CHECK_COPIES_STRICT: "1"
+        run: examples/fullstack/contract/check-copies.sh
+      - name: Tests of the matrix scripts
+        run: python3 -m unittest discover -v -s examples/fullstack/contract -p 'test_*.py'
+      - name: The Python backend's gRPC code matches Chabi's protos
+        working-directory: examples/fullstack/nextjs-python/api
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-dev.txt
+          scripts/gen-grpc.sh
+          git diff --exit-code -- app/gen
+          if [ -n "$(git status --porcelain -- app/gen)" ]; then
+            git status --porcelain -- app/gen; echo "::error::scripts/gen-grpc.sh made files that are not committed"; exit 1
+          fi
+      - name: CONTRACT.md's documents against a real Chabi
+        # run-stack.sh makes a random admin key and discards Chabi's log.
+        run: |
+          set -euo pipefail
+          export RUN_STACK_DIR="$RUNNER_TEMP/run-stack"
+          trap 'examples/fullstack/contract/run-stack.sh stop' EXIT
+          examples/fullstack/contract/run-stack.sh chabi-only
+          python3 -I examples/fullstack/contract/tools/check_documents.py http://127.0.0.1:8080
+
+  fullstack-plan:
+    # Reads examples/fullstack/contract/stacks.json and plans one job per
+    # example (except nextjs-go: that is the fullstack job above). On a push or
+    # pull request each example's browser suite runs on one transport, chosen
+    # so that every transport, backend language and frontend is covered; with
+    # the grid input "full" it runs on every transport the example supports.
+    # The live tests always run on every transport the example supports.
+    name: fullstack-plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: plan
+        env:
+          GRID: ${{ inputs.grid || 'sample' }}
+        run: |
+          python3 -I - examples/fullstack/contract/stacks.json <<'PY'
+          import json, os, sys
+          grid = os.environ["GRID"]
+          if grid not in ("sample", "full"):
+              sys.exit(f"grid must be sample or full, not {grid!r}")
+          # The transport of each example's browser suite on a push (design spec
+          # section 10). stacks.json is the source of truth: if it does not list
+          # the transport here for an example (or the example is not here), the
+          # plan fails, so the rotation never changes without this table changing.
+          prefer = {"nextjs-java": "grpc", "nextjs-dotnet": "graphql", "nextjs-python": "grpc",
+                    "vite-go": "graphql", "angular-go": "rest", "go-htmx": "grpc"}
+          covered = {"rest"}  # nextjs-go on REST, in the fullstack job
+          include = []
+          for s in json.load(open(sys.argv[1])):
+              name = s["name"]
+              if name == "nextjs-go":
+                  continue
+              transports = s.get("transports", ["rest", "graphql", "grpc"])
+              if grid == "full":
+                  browser = transports
+              else:
+                  t = prefer.get(name)
+                  if t not in transports:
+                      sys.exit(f"{name}: its rotation transport is {t}, but stacks.json lists only {transports}; "
+                               "change the table in fullstack-plan or stacks.json")
+                  browser = [t]
+              covered.update(browser)
+              api = s["start"]["api"]
+              api_dir = api[3:api.index(" && ")] if api.startswith("cd ") else "."
+              include.append({
+                  "stack": name, "lang": s["backend_lang"], "frontend": s["frontend"],
+                  "api_dir": api_dir, "live": " ".join(transports), "browser": " ".join(browser),
+                  "origin": s["origin"], "base": s["health"].removesuffix("/bff/info"),
+              })
+          missing = {"rest", "graphql", "grpc"} - covered
+          if missing:
+              sys.exit(f"no example runs its browser suite on {sorted(missing)}")
+          for e in include:
+              print(f"{e['stack']}: browser on {e['browser']}, live tests on {e['live']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("matrix=" + json.dumps({"include": include}) + "\n")
+          PY
+
+  fullstack-stack:
+    # One full-stack example: its backend's unit and fake-transport tests, its
+    # live tests against a real Chabi on every transport it supports, then the
+    # example started by contract/run-stack.sh behind the witness, checked by
+    # contract/verify.py --witness and the shared browser suite
+    # (e2e/contract.spec.ts). A live test or browser test that skips fails.
+    # run-stack.sh discards Chabi's log (its log mailer prints live tokens);
+    # the admin key is random and masked, and so is every secret in
+    # examples/.env and the example's own .env files (session secrets), as soon
+    # as run-stack.sh, which writes them, returns. The check name has no
+    # transport in it, so it stays the same when the rotation changes.
+    name: fullstack-${{ matrix.stack }}
+    needs: fullstack-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.grid == 'full' && 120 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.fullstack-plan.outputs.matrix) }}
+    env:
+      STACK: ${{ matrix.stack }}
+      BACKEND_LANG: ${{ matrix.lang }}
+      FRONTEND: ${{ matrix.frontend }}
+      API_DIR: examples/fullstack/${{ matrix.stack }}/${{ matrix.api_dir }}
+      LIVE: ${{ matrix.live }}
+      BROWSER: ${{ matrix.browser }}
+      ORIGIN: ${{ matrix.origin }}
+      BASE: ${{ matrix.base }}
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            src/cmd/chabi/go.sum
+            examples/fullstack/**/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - if: matrix.lang == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - if: matrix.lang == 'dotnet'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build Chabi
+        # A random admin key for this job, masked; run-stack.sh uses it.
+        run: |
+          CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$CHABI_ADMIN_KEY"
+          echo "CHABI_ADMIN_KEY=$CHABI_ADMIN_KEY" >> "$GITHUB_ENV"
+          echo "RUN_STACK_DIR=$RUNNER_TEMP/run-stack" >> "$GITHUB_ENV"
+          make -C src build
+      - name: Backend unit and fake-transport tests
+        working-directory: ${{ env.API_DIR }}
+        run: |
+          set -euo pipefail
+          case "$BACKEND_LANG" in
+            go) go vet ./... && go test -race -count=1 ./... ;;
+            java) ./mvnw -B test ;;
+            dotnet) dotnet build -c Release -warnaserror && (cd tests/ChabiFullstack.Tests && dotnet test) ;;
+            python) python -m pip install -r requirements-dev.txt && python -m pytest ;;
+            *) echo "::error::no unit test command for backend language $BACKEND_LANG"; exit 1 ;;
+          esac
+      - name: Build the web app
+        run: |
+          set -euo pipefail
+          case "$FRONTEND" in
+            nextjs|vite|angular)
+              cd "examples/fullstack/$STACK/web"
+              npm ci
+              npm run build
+              npm run typecheck ;;
+            htmx) echo "$STACK renders its pages in its Go backend: nothing to build" ;;
+            *) echo "::error::no build command for frontend $FRONTEND"; exit 1 ;;
+          esac
+      - name: Live tests against a real Chabi (${{ matrix.live }})
+        # CHABI_EXAMPLE_REQUIRE_LIVE=1 makes a live test that cannot reach
+        # Chabi fail instead of skip; each language's check below also fails
+        # unless the live tests ran and passed.
+        run: |
+          set -euo pipefail
+          trap 'examples/fullstack/contract/run-stack.sh stop' EXIT
+          examples/fullstack/contract/run-stack.sh chabi-only
+          .github/scripts/mask-env.sh examples/.env
+          set -a; . examples/.env; set +a
+          export CHABI_EXAMPLE_REQUIRE_LIVE=1 CHABI_GRPC_TARGET=127.0.0.1:9090
+          log="$RUNNER_TEMP/live.log"
+          case "$BACKEND_LANG" in
+            go)
+              (cd "$API_DIR" && CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_LIVE_GRPC_TARGET=127.0.0.1:9090 \
+                go test -count=1 -v -run '^TestLive$' .) | tee "$log"
+              # Every subtest by full name: TestLive/<transport>/<flow>.
+              names=(TestLive)
+              for t in $LIVE; do
+                names+=("TestLive/$t")
+                for flow in SignUpSignIn MFA RefreshRotation Sessions Logout; do names+=("TestLive/$t/$flow"); done
+              done
+              .github/scripts/require-passed.sh "$log" "${names[@]}" ;;
+            java)
+              (cd "$API_DIR" && ./mvnw -B verify)
+              python3 -I - "$API_DIR/target/failsafe-reports/TEST-com.example.chabi.fullstack.chabi.LiveIT.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          # Each test by name. Failsafe names a parameterized case by its index:
+          # [1] rest, [2] graphql, [3] grpc (the @ValueSource order in LiveIT.java).
+          required = [f"signUpSignInRefreshAndOut(String)[{i}]" for i in (1, 2, 3)]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error", "rerunFailure", "flakyFailure")]
+              if bad:
+                  other.append(f"{c.get('name')}: {bad}")
+              else:
+                  passed.add(c.get("name"))
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + "LiveIT." + n)
+          if missing or other:
+              sys.exit(f"LiveIT: not passed: {missing}; skipped or failed: {other}")
+          PY
+              ;;
+            dotnet)
+              (cd "$API_DIR/tests/ChabiFullstack.Tests" && dotnet test --filter "FullyQualifiedName~ChabiFullstack.Tests.LiveTests" \
+                --logger "trx;LogFileName=live.trx" --results-directory "$RUNNER_TEMP/live")
+              python3 -I - "$RUNNER_TEMP/live/live.trx" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          root = ET.parse(sys.argv[1]).getroot()
+          # Each test by name: two theories on every transport, and the fact that
+          # a live Chabi is required. Any result that is not Passed fails.
+          c = "ChabiFullstack.Tests.LiveTests."
+          required = [f'{c}{m}(transport: "{t}")' for m in ("SignUpSignInProfileSessionsRefreshAndReuse",
+                      "TwoStepSignInSendsAnMfaTokenAndTotpTurnsOn") for t in ("rest", "graphql", "grpc")]
+          required.append(c + "LiveChabiIsRequiredWhenAskedFor")
+          results = [(r.get("testName"), r.get("outcome")) for r in root.iterfind(".//t:UnitTestResult", ns)]
+          passed = {n for n, o in results if o == "Passed"}
+          other = [f"{n}: {o}" for n, o in results if o != "Passed"]
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"LiveTests: not passed: {missing}; not Passed: {other}")
+          PY
+              ;;
+            python)
+              (cd "$API_DIR" && CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_LIVE_GRPC_TARGET=127.0.0.1:9090 \
+                python -m pytest -v tests/test_live.py --junitxml="$RUNNER_TEMP/live-junit.xml")
+              python3 -I - "$RUNNER_TEMP/live-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          # Every test by node ID, each passed: none skipped, failed or missing.
+          tests = ("sign_up_sign_in", "mfa", "refresh_rotation", "sessions", "logout")
+          required = [f"tests/test_live.py::test_live_{n}[{t}]" for n in tests for t in ("rest", "graphql", "grpc")]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              node = c.get("classname", "").replace(".", "/") + ".py::" + c.get("name", "")
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error")]
+              if bad:
+                  other.append(f"{node}: {bad}")
+              else:
+                  passed.add(node)
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"Python live tests: not passed: {missing}; skipped or failed: {other}")
+          PY
+              ;;
+            *) echo "::error::no live test command for backend language $BACKEND_LANG"; exit 1 ;;
+          esac
+      - name: Install the browser tests' packages and Chromium
+        working-directory: examples/fullstack/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Shared checks and browser suite (${{ matrix.browser }})
+        # A skipped, flaky or failed browser test fails the step.
+        run: |
+          set -uo pipefail
+          failed=0
+          for t in $BROWSER; do
+            echo "::group::$STACK on $t"
+            started=0
+            examples/fullstack/contract/run-stack.sh "$STACK" "$t" && started=1
+            # Mask what run-stack.sh and the example's configure.sh just wrote
+            # (client secrets, session secrets), whether or not it started.
+            mapfile -t envs < <(find "examples/fullstack/$STACK" -name .env -not -path '*/node_modules/*')
+            .github/scripts/mask-env.sh examples/.env ${envs[@]+"${envs[@]}"}
+            if [ "$started" = 1 ]; then
+              python3 -I examples/fullstack/contract/verify.py --base "$BASE" --stack "$STACK" --transport "$t" \
+                --origin "$ORIGIN" --witness http://127.0.0.1:8090 || { echo "::error::verify.py failed for $STACK on $t"; failed=1; }
+              out="$RUNNER_TEMP/browser-$t.txt"
+              (cd examples/fullstack/e2e && E2E_SPEC=contract.spec.ts E2E_STACK="$STACK" E2E_BASE_URL="$ORIGIN" E2E_TRANSPORT="$t" \
+                npx playwright test --reporter=list) | tee "$out"
+              if [ "${PIPESTATUS[0]}" -ne 0 ] || ! grep -Eq '^ *[0-9]+ passed' "$out" \
+                 || grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$out"; then
+                echo "::error::the browser suite did not pass in full for $STACK on $t"; failed=1
+              fi
+            else
+              echo "::error::$STACK did not start on $t"; failed=1
+            fi
+            for f in api web; do [ ! -f "$RUN_STACK_DIR/$f.log" ] || cp "$RUN_STACK_DIR/$f.log" "$RUNNER_TEMP/$f-$t.log"; done
+            examples/fullstack/contract/run-stack.sh stop
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Logs
+        if: failure()
+        # The example's own logs only: run-stack.sh never keeps Chabi's.
+        run: |
+          for f in "$RUNNER_TEMP"/api-*.log "$RUNNER_TEMP"/web-*.log; do
+            [ -f "$f" ] || continue; echo "== $f"; cat "$f"
+          done
 
   admin-console:
     # The admin console example (an example, not a released product) end to

@@ -81,7 +81,7 @@ backend at start with a message naming the setting (never its value).
 | `SESSION_COOKIE` | per stack (§2.1) | Base cookie name: 1 to 40 characters from `a-z`, `0-9` and `-`. Anything else stops the start. |
 | `SESSION_REFRESH_LEEWAY_SECONDS` | `30` | Refresh when fewer seconds than this remain on the access token (§4.2). Integer 0 to 3600. |
 | `LISTEN_ADDR` | per stack (§2.1) | `host:port` the backend listens on. |
-| `WEB_DIST` | `vite-go`: `../web/dist`; `angular-go`: `../web/dist/web/browser`; others: unset | Directory of the built frontend the backend serves (§5.17). Ignored by stacks that do not serve files. |
+| `WEB_DIST` | `vite-go`: `../web/dist`; `angular-go`: `../web/dist`; others: unset | Directory of the built frontend the backend serves (§5.17). Ignored by stacks that do not serve files. |
 | `TRUST_PROXY_HEADERS` | `false` | `true` or `false`. Whether the client address is taken from `X-Forwarded-For` (§4.4). |
 
 ### 2.3 Next.js web settings (stacks 1 to 4)
@@ -241,6 +241,21 @@ or `405`, with no cookie, and never with a `2xx` or `3xx`; it never reaches sign
 HTTP server's own `400` before the app runs, possibly without the app's security headers.
 Either way it never reaches sign-in and never answers `2xx` or `3xx`.
 
+**Exception, Next.js frontends only (stacks 1 to 4).** Next.js answers a request target with a
+repeated slash (`//bff/signin`, `/bff//signin`) with its own `308` before any application
+code runs; nothing inside Next.js (`proxy.ts`, `next.config.ts` rewrites, redirects or
+`skipMiddlewareUrlNormalize`) can intercept it. Stack 1 has only Next.js, so it answers that
+`308`; the web of stacks 2 to 4 answers `404` instead (see below), which the rule also allows. For those two spellings of `/bff/signin`, that
+`308` is accepted when its `Location` is the same-origin canonical path (the slashes
+collapsed, no query, no fragment) and it sets no cookie. `verify.py` checks exactly that, and
+that a `POST` to the canonical path with the same foreign `Origin` (or `text/plain`) is still
+`403 forbidden_origin`. Every other spelling, and every other frontend, keeps the never-`3xx` rule.
+Next.js also resolves dot segments and percent-encoded dots (`/bff/./signin`, `/bff/%2e/notes`)
+before `proxy.ts` or a rewrite sees the path, so the shared web of stacks 2 to 4 runs Next.js
+behind a small Node server (`web/server.mjs`, `npm run start`) that reads the raw request
+target and answers `404` for any non-canonical `/bff` spelling, repeated slashes and
+backslashes included.
+
 ### 4.2 Refresh, single-flight
 
 Before handling any `/bff` request that carries a session cookie which opens (all
@@ -342,12 +357,21 @@ plus `; upgrade-insecure-requests` at the end of the policy and
 `https`. `/bff` and `/api` responses also carry `Cache-Control: no-store`. No
 `Access-Control-*` header anywhere.
 
+**Exception for stacks whose backend serves HTML pages (go-htmx):** the HTML page responses send
+`Referrer-Policy: same-origin` instead, because under `no-referrer` a browser sends
+`Origin: null` on a plain form post (JavaScript off), which the §4.1 check must refuse;
+`/bff`, `/api` and static files keep `no-referrer`. Pages also send `Cache-Control: no-store`.
+
 Consequences for frontends: no inline `<script>`, no inline `style` attributes or
 `<style>` elements, no `eval`. Next.js keeps its nonce-based policy (today's
 `web/proxy.ts`, without `'wasm-unsafe-eval'`). Angular: component styles are injected at
 run time as `<style>` elements, so the Angular stack keeps all CSS in the global
 stylesheet and turns off critical-CSS inlining. htmx is configured with
-`<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}'>`.
+`<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>`.
+`historyCacheSize: 0` stops htmx 2.0.11 from writing page snapshots to `sessionStorage` (pages can hold user data); Back
+then fetches the page again from the server, and `historyEnabled` stays on.
+One exception: htmx 2.0.11 always stores the current page path (with its query string, if the page has one) under the `sessionStorage` key `htmx-current-path-for-history`
+(no user data: go-htmx puts only fixed codes such as `?notice=signed_out` in a query). The go-htmx browser test allows exactly that key, and checks on the dashboard that the stored value is a plain path with no query string or fragment; any other key or value fails.
 
 ### 4.6 Secrets and logs
 
@@ -640,7 +664,10 @@ The blue tokens of `examples/fullstack/web/app/globals.css` (`--brand`, `--prima
 ### 9.5 Without JavaScript
 
 The HTMX stack works with JavaScript off: forms post to the backend, which answers with a
-`303` to a page path. htmx only improves it.
+`303` to a page path. htmx only improves it. Named exception (§4.6): the two answers that show
+a one-time secret (`POST /security/totp`, `POST /security/totp/confirm`) are a `200` page with
+`Cache-Control: no-store`, `HX-Replace-Url: /security` and `hx-history="false"` on the section that shows it, so the secret is
+in no URL, history entry or `sessionStorage`.
 
 ### 9.6 Messages
 

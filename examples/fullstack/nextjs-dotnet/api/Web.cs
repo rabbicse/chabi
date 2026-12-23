@@ -199,9 +199,9 @@ public static class Guards
     /// <summary>
     /// Before everything that reads a path: the raw request target decides, not the decoded
     /// Request.Path. The raw path (without its query) must equal Request.Path.Value and be
-    /// canonical: no '%', ';', empty or '.'/'..' segments, and a /bff or /api prefix in lower case.
-    /// Anything else is refused before routing or sign-in, whatever Origin it carries: 403 when it
-    /// mentions bff or api, else 404. An empty RawTarget falls back to Request.Path.Value, and a
+    /// canonical: no '%', ';', empty or '.'/'..'
+    /// segments, no trailing slash, and a /bff or /api prefix in lower case. Anything else is
+    /// refused with 404 before routing or sign-in, whatever Origin it carries. An empty RawTarget falls back to Request.Path.Value, and a
     /// non-origin-form target (absolute-form, '*') for an API path is 400. Fails closed.
     /// </summary>
     public static IApplicationBuilder UseCanonicalPaths(this IApplicationBuilder app) =>
@@ -226,16 +226,23 @@ public static class Guards
             var end = raw.IndexOfAny(['?', '#']);
             var path = end < 0 ? raw : raw[..end];
             var segments = path.Split('/');
+            // API-bound: the first segment cut at ';' and case-folded is api or bff. It must be
+            // spelled exactly: no escapes, ';', empty or dot segments, trailing slash, upper case.
+            var first = segments.Length > 1 ? segments[1] : "";
+            var cut = first.Contains(';') ? first[..first.IndexOf(';')] : first;
+            var apiBound = cut.Equals("api", StringComparison.OrdinalIgnoreCase) || cut.Equals("bff", StringComparison.OrdinalIgnoreCase)
+                || Uri.UnescapeDataString(first).Equals("api", StringComparison.OrdinalIgnoreCase)
+                || Uri.UnescapeDataString(first).Equals("bff", StringComparison.OrdinalIgnoreCase);
+            // Kestrel decodes escapes and removes dot segments before Request.Path, so any '%' is
+            // refused: an {id} with an escape is not a valid id either (404, like a bad id).
             var canonical = string.Equals(path, decodedPath, StringComparison.Ordinal)
                 && !path.Contains('%') && !path.Contains(';') && !path.Contains("//")
                 && !segments.Any(x => x is "." or "..")
-                && (segments.Length < 2 || !(segments[1].Equals("bff", StringComparison.OrdinalIgnoreCase)
-                    || segments[1].Equals("api", StringComparison.OrdinalIgnoreCase)) || segments[1] is "bff" or "api");
+                && !(path.Length > 1 && path.EndsWith('/'))
+                && (!apiBound || first is "bff" or "api");
             if (!canonical)
             {
-                await (MentionsApi(decodedPath) || MentionsApi(Uri.UnescapeDataString(path))
-                    ? Errors.Write(403, "forbidden_origin", "cross-site request refused")
-                    : Errors.Write(404, "not_found", "not found")).ExecuteAsync(ctx);
+                await Errors.Write(404, "not_found", "not found").ExecuteAsync(ctx);
                 return;
             }
             await next(ctx);

@@ -112,6 +112,11 @@ def load(env: dict[str, str] | None = None, dotenv: Path | None = None) -> Confi
     if transport not in ("rest", "graphql", "grpc"):
         raise ConfigError("CHABI_TRANSPORT must be rest, graphql or grpc")
     grpc_target = get("CHABI_GRPC_TARGET", "127.0.0.1:9090")
+    # Checked here so a bad value stops the start instead of failing every gRPC call.
+    g_host, g_sep, g_port = grpc_target.rpartition(":")
+    if (not g_sep or not g_host.strip("[]") or "/" in grpc_target or "@" in grpc_target
+            or not (g_port.isascii() and g_port.isdecimal() and len(g_port) <= 5) or not 0 < int(g_port) < 65536):
+        raise ConfigError("CHABI_GRPC_TARGET must be host:port")
 
     audiences = tuple(a.strip() for a in get("API_AUDIENCES", client_id).split(",") if a.strip())
     if not audiences or "*" in audiences:

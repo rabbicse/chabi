@@ -144,7 +144,7 @@ class ArgsTest(unittest.TestCase):
 
 class PathSpellingTest(unittest.TestCase):
     def test_required_spellings_are_covered(self):
-        for p in ("/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/bff/%2e/signin", "/bff/signin/"):
+        for p in ("/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/bff/%2e/signin", "/bff/signin/", "/bff\\signin"):
             self.assertIn(p, verify.PATH_SPELLINGS)
 
     def resp(self, status, headers=()):
@@ -208,6 +208,103 @@ class DuplicateHeaderTest(unittest.TestCase):
             self.assertEqual(seen, [["http://a", "http://b"]])
         finally:
             srv.shutdown()
+
+
+class ApiBaseTest(unittest.TestCase):
+    def test_stacks_with_a_separate_web_send_api_to_the_backend(self):
+        entry = verify.stack_entry("nextjs-java")
+        self.assertEqual(verify.api_base(entry, "http://127.0.0.1:3001"), "http://127.0.0.1:9021")
+
+    def test_one_process_stacks_keep_the_base(self):
+        for name in ("vite-go", "angular-go", "go-htmx"):
+            entry = verify.stack_entry(name)
+            self.assertEqual(verify.api_base(entry, "http://127.0.0.1:1234"), "http://127.0.0.1:1234", name)
+
+    def test_unknown_stack_keeps_the_base(self):
+        self.assertEqual(verify.stack_entry("nope"), {})
+        self.assertEqual(verify.api_base({}, "http://h:1"), "http://h:1")
+
+    def test_only_the_exact_api_prefix_is_the_backends(self):
+        for p in ("/api", "/api/me", "/api/notes?x=1", "/api/%2e%2e/bff/signin"):
+            self.assertTrue(verify.is_api_path(p), p)
+        for p in ("/bff/me", "/%61pi/me", "/api;x/me", "/apix", "/API/me", "/"):
+            self.assertFalse(verify.is_api_path(p), p)
+
+    def test_send_uses_the_right_server(self):
+        hits = {}
+
+        def server(name):
+            class H(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    hits.setdefault(name, []).append(self.path)
+                    self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+                def log_message(self, *a):
+                    pass
+            srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.shutdown)
+            return srv.server_address[1]
+
+        web, api = server("web"), server("api")
+        run = verify.Run.__new__(verify.Run)
+        run.host, run.port, run.api_host, run.api_port = "127.0.0.1", web, "127.0.0.1", api
+        run.ua, run.secure, run.problems, run.lock = "t", False, {}, threading.Lock()
+        run.origin, run.forbidden_in_bodies = "http://localhost", []
+        run.send("GET", "/bff/info", track=False)
+        run.send("GET", "/api/me", track=False)
+        run.send("GET", "/api;x/me", track=False)
+        self.assertEqual(hits, {"web": ["/bff/info", "/api;x/me"], "api": ["/api/me"]})
+
+
+class RepeatedSlashTest(unittest.TestCase):
+    base = "http://127.0.0.1:3001"
+
+    def resp(self, status, headers=()):
+        return verify.Resp(status, list(headers), b"")
+
+    def verdict(self, r, path="//bff/signin", nextjs=True):
+        return verify.spelling_verdict(r, path, self.base, nextjs)
+
+    def test_a_canonical_same_origin_308_passes_for_nextjs_only(self):
+        for loc in ("/bff/signin", "http://127.0.0.1:3001/bff/signin"):
+            r = self.resp(308, [("Location", loc)])
+            self.assertIsNone(self.verdict(r), loc)
+            self.assertIsNone(self.verdict(r, "/bff//signin"), loc)
+            self.assertIsNotNone(self.verdict(r, nextjs=False), loc)
+
+    def test_everything_else_still_fails(self):
+        bad = [
+            self.resp(308, [("Location", "/bff/signin"), ("Set-Cookie", "a=b")]),
+            self.resp(308),
+            self.resp(308, [("Location", "http://evil.example/bff/signin")]),
+            self.resp(308, [("Location", "//evil.example/bff/signin")]),
+            self.resp(308, [("Location", "https://127.0.0.1:3001/bff/signin")]),
+            self.resp(308, [("Location", "/bff/signin?x=1")]),
+            self.resp(308, [("Location", "/bff//signin")]),
+            self.resp(308, [("Location", "/bff/me")]),
+            self.resp(301, [("Location", "/bff/signin")]),
+            self.resp(307, [("Location", "/bff/signin")]),
+            self.resp(200),
+            self.resp(401),
+        ]
+        for r in bad:
+            self.assertIsNotNone(self.verdict(r), (r.status, r.headers))
+
+    def test_exception_is_only_for_the_web_not_the_backend_base(self):
+        import types
+        for base, want in (("http://127.0.0.1:3001", True), ("http://127.0.0.1:9021", False)):
+            run = verify.Run(types.SimpleNamespace(base=base, stack="nextjs-java", transport="rest", origin=None, witness=None,
+                                                   no_witness=True, skip_slow=True, api_base=None))
+            self.assertEqual(run.nextjs, want, base)
+        run = verify.Run(types.SimpleNamespace(base="http://127.0.0.1:3004", stack="vite-go", transport="rest", origin=None,
+                                               witness=None, no_witness=True, skip_slow=True, api_base=None))
+        self.assertFalse(run.nextjs)
+
+    def test_other_spellings_never_get_the_exception(self):
+        r = self.resp(308, [("Location", "/bff/signin")])
+        for path in ("/bff/signin/", "/BFF/signin", "/bff/./signin", "/bff/signin;x"):
+            self.assertIsNotNone(self.verdict(r, path), path)
+        self.assertIsNone(self.verdict(self.resp(404), "//bff/signin"))
 
 
 if __name__ == "__main__":

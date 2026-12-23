@@ -10,6 +10,39 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Full-stack examples matrix: seven stacks** (`examples/fullstack`, overview in
+  `docs/examples/fullstack.md`). The same notes app, signed in with Chabi, with no token in the
+  browser's JavaScript, built seven ways: the original Next.js + Go example (`nextjs-go`, port
+  3000, which stays at its current path `examples/fullstack` with its extra screens and joins the
+  contract layout later), and six stacks that follow `examples/fullstack/CONTRACT.md` (sealed
+  httpOnly session cookie, password sign-in with an authenticator app or recovery code):
+  `nextjs-java` (Spring Boot, 3001), `nextjs-dotnet` (ASP.NET Core, 3002), `nextjs-python`
+  (FastAPI, 3003), `vite-go` (React + Vite, 3004), `angular-go` (Angular 22, 3005) and `go-htmx`
+  (server-rendered pages with `html/template` and vendored htmx 2.0.11, 3006; pages work with
+  JavaScript off). The three `nextjs-*` stacks other than the original share one `web/` (only
+  `stack.json` and `.env.example` differ; its `npm run start` runs Next.js behind a small Node
+  server that refuses non-canonical `/bff` spellings, which Next.js would otherwise resolve).
+  Not production templates.
+  - **Transport switch.** Every stack except the original reaches Chabi over REST, GraphQL or
+    gRPC, chosen by `CHABI_TRANSPORT` (`rest` by default; any other value stops the backend at
+    start, and `GET /bff/info` reports it). The backend reads the same Chabi errors on all
+    three (including `mfa_required` with its MFA token, which goes only into the sealed MFA
+    cookie and never reaches the browser, `rate_limited` with `retry_after_seconds` and
+    `refresh_token_reused`), so the browser gets the same status and error code. The gRPC channel is plaintext, for loopback or a
+    private network only. `nextjs-go` stays on REST.
+  - **Shared checks and browser suite.** `examples/fullstack/contract` holds `stacks.json`,
+    `run-stack.sh`, `verify.py` (the same HTTP checks against stacks 2 to 7, with a witness that
+    shows which transport Chabi was reached on; the original keeps its own `verify.py` and
+    `fullstack.spec.ts`) and `grid.sh` (every stack on each transport `stacks.json` lists for it; the original is REST only, and a stack whose folder is missing is reported as not run).
+    One Playwright suite (`e2e/contract.spec.ts`) drives the browser flows of stacks 2 to 7,
+    including go-htmx with JavaScript off.
+    `check-copies.sh` fails when copied code drifts apart.
+  - **CI.** A job per stack (planned from `stacks.json`) builds it, runs its tests and live tests
+    on every transport it supports, and runs the browser suite on one transport per push or on
+    all of them with the `grid` input `full`.
+  - **Docs.** A full-stack examples page (why a backend for frontend, the stacks side by side,
+    the three transports compared, the operation mapping, security notes, troubleshooting) and a
+    README per stack.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added

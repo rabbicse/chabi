@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -152,18 +155,37 @@ func TestEmptySessionIDFromChabiIsUpstreamError(t *testing.T) {
 			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
 		}
 	})
-	t.Run("refresh", func(t *testing.T) {
+	// CONTRACT.md section 4.2: an unusable refresh answer is an upstream_error
+	// with no cookie; while the access token has not expired the request goes
+	// on with it, and the answer is not remembered.
+	refresh := func(t *testing.T, left time.Duration) (*harness, *httptest.ResponseRecorder) {
 		h := newHarness(t, nil)
 		h.fake.refresh = func(string) (chabi.Tokens, error) {
 			tk := h.tokens()
 			tk.SessionID = ""
 			return tk, nil
 		}
+		h.fake.me = func(string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
 		s := h.freshSession()
-		s.ExpiresAt = h.clock.Now().Add(10 * time.Second).Unix() // inside the leeway
-		w := h.do("GET", "/bff/me", "", h.sessionCookie(s))
+		s.ExpiresAt = h.clock.Now().Add(left).Unix()
+		return h, h.do("GET", "/bff/me", "", h.sessionCookie(s))
+	}
+	t.Run("refresh with a valid token", func(t *testing.T) {
+		h, w := refresh(t, 10*time.Second) // inside the leeway, not expired
+		if w.Code != 200 || len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
+		}
+		if n := h.app.refresh.size(); n != 0 {
+			t.Errorf("the unusable answer is remembered (%d entries)", n)
+		}
+	})
+	t.Run("refresh with an expired token", func(t *testing.T) {
+		h, w := refresh(t, -time.Second)
 		if w.Code != 502 || errorCode(t, w) != "upstream_error" || len(w.Header().Values("Set-Cookie")) != 0 {
 			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
+		}
+		if n := h.app.refresh.size(); n != 0 {
+			t.Errorf("the unusable answer is remembered (%d entries)", n)
 		}
 	})
 }
@@ -254,5 +276,40 @@ func TestCanonicalPathsStillWork(t *testing.T) {
 	}
 	if w := h.post("DELETE", "/bff/notes/"+n.ID, "", h.sessionCookie(h.freshSession())); w.Code != 204 {
 		t.Errorf("DELETE /bff/notes/{id}: %d %s", w.Code, w.Body)
+	}
+}
+
+// The GraphQL documents the backend sends are the ones in CONTRACT.md
+// section 10, word for word, and every document there is one the backend has.
+func TestGraphQLDocumentsAreTheContracts(t *testing.T) {
+	contract, err := os.ReadFile("../../CONTRACT.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inContract []string
+	for _, block := range strings.Split(string(contract), "```graphql\n")[1:] {
+		doc, _, _ := strings.Cut(block, "```")
+		inContract = append(inContract, strings.TrimSpace(doc))
+	}
+	files, err := filepath.Glob("chabi/graphql/*.graphql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no documents: %v", err)
+	}
+	ours := map[string]bool{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ours[strings.TrimSpace(string(b))] = true
+	}
+	for _, d := range inContract {
+		if !ours[d] {
+			t.Errorf("CONTRACT.md has a document the backend does not send:\n%s", d)
+		}
+		delete(ours, d)
+	}
+	for d := range ours {
+		t.Errorf("the backend sends a document CONTRACT.md does not have:\n%s", d)
 	}
 }
