@@ -200,7 +200,11 @@ func TestWebAuthn(t *testing.T) {
 	}
 	in := h.ok(h.gql(client, loginKeyMutation, M{"t": token, "id": chID, "cred": cred}))
 	h.ok(h.gql(in.str("loginMfa.tokens.accessToken"), `{ me { user { id } } }`, nil))
-	// A challenge works once, even with a right answer.
+	// The token is spent: it starts nothing more and finishes nothing more.
+	h.fails(h.gql(client, beginLoginMutation, M{"t": token}), "invalid_mfa_token")
+	h.fails(h.gql(client, loginKeyMutation, M{"t": token, "id": chID, "cred": assertion(ro, rpOrigin, "key-1", 2)}), "invalid_mfa_token")
+	// A challenge works once, even with a right answer and a new token.
+	token = h.challenge(h.gql(client, loginMutation, M{"email": "ada@example.com", "password": password}))
 	h.fails(h.gql(client, loginKeyMutation, M{"t": token, "id": chID, "cred": assertion(ro, rpOrigin, "key-1", 2)}), "invalid_webauthn_credential")
 	// A wrong answer is the same code.
 	chID, ro = h.startLogin(client, M{"t": token})
@@ -269,6 +273,10 @@ func TestWebAuthnAuthorize(t *testing.T) {
 	az := h.ok(h.gql("", authorizeMutation, M{"in": with(good)}, "Origin", rpOrigin))
 	h.ok(h.gql("", tokenMutation, M{"in": exchange(spa, az.str("authorize.code"))}))
 	again := M{"mfaToken": token, "webauthnChallengeId": chID, "webauthnCredential": assertion(ro, rpOrigin, "key-1", 2)}
+	// The token is spent.
+	h.fails(h.gql("", authorizeMutation, M{"in": with(again)}, "Origin", rpOrigin), "invalid_mfa_token")
+	// The challenge works once, even with a new token.
+	again["mfaToken"] = h.challenge(h.gql("", authorizeMutation, M{"in": authorizeInput(spa)}))
 	h.fails(h.gql("", authorizeMutation, M{"in": with(again)}, "Origin", rpOrigin), "invalid_webauthn_credential")
 }
 

@@ -510,6 +510,19 @@ breaking changes; they are marked **Breaking**.
 
 ### Security
 
+- **An `mfa_token` now works once.** The first second step that succeeds with it, with a
+  code, a recovery code or a security key, over REST, GraphQL or gRPC, spends it. A second
+  exchange answers `401 invalid_mfa_token` (GraphQL `extensions.code`, gRPC reason
+  `invalid_mfa_token`), even with a code that was never used. Before, a captured token and
+  one later code could open another session within the token's 5 minutes. A wrong code or
+  key still spends nothing, so the user can type again. Finishing a sign-in also spends the
+  user's older pending `mfa_token`s, so a second device that is waiting at the code step
+  must enter the password again. Two exchanges at once with different right codes give
+  exactly one success, on every instance and database. The token format, its lifetime and
+  the error codes do not change. New migrations add one column to `user_mfa`
+  (`0013_mfa_tokens`, MySQL `0010_mfa_tokens`). An `mfa_token` issued by an earlier version
+  is refused once, so a sign-in that is at the code step during the upgrade starts again
+  with the password.
 - **Dependency updates for published advisories.** `golang.org/x/net` is now v0.64.0
   (GO-2026-7051, GO-2026-7052) in the server, the gRPC transport, the Gin adapter and the
   test module, and the ASP.NET Core example takes `Microsoft.Bcl.Cryptography` 10.0.16

@@ -44,7 +44,9 @@ type AuthServiceClient interface {
 	// recovery code. Use the same application's credentials as for Login.
 	//
 	// A wrong code (reason "invalid_mfa_code") can be followed by another try
-	// with the same mfa_token until it expires. Each code works only once.
+	// with the same mfa_token until it expires. Each code works only once, and
+	// so does the mfa_token: after a success it fails with reason
+	// "invalid_mfa_token", as does every older mfa_token of the user.
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
 	LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error)
@@ -294,7 +296,9 @@ type AuthServiceServer interface {
 	// recovery code. Use the same application's credentials as for Login.
 	//
 	// A wrong code (reason "invalid_mfa_code") can be followed by another try
-	// with the same mfa_token until it expires. Each code works only once.
+	// with the same mfa_token until it expires. Each code works only once, and
+	// so does the mfa_token: after a success it fails with reason
+	// "invalid_mfa_token", as does every older mfa_token of the user.
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
 	LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error)

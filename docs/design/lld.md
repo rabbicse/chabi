@@ -255,7 +255,7 @@ second step checks the whole authorization request and the origin again.
 ```mermaid
 flowchart TB
     A["Decrypt the mfa_token"]:::part --> B{"Same application, not expired,<br/>user active, and the same<br/>password and MFA record?"}:::ask
-    B -->|no| X["invalid_mfa_token"]:::secret
+    B -->|"no, or the token<br/>is already spent"| X["invalid_mfa_token"]:::secret
     B -->|yes| S{"Can the TOTP secret<br/>be decrypted?"}:::ask
     S -->|no| I["internal_error.<br/>No guess is counted"]:::secret
     S -->|yes| C{"Is MFA locked?"}:::ask
@@ -263,7 +263,7 @@ flowchart TB
     C -->|no| D["Save failures + 1, and a lock<br/>if the limit is reached"]:::part
     D --> E{"Is it a newer app code,<br/>or an unused recovery code?"}:::ask
     E -->|no| F["invalid_mfa_code"]:::secret
-    E -->|yes| G["Use up the code and clear the<br/>failures and lock, in one update"]:::part
+    E -->|yes| G["Use up the code, spend the token<br/>and clear the failures and lock,<br/>in one update"]:::part
     G --> H["Open the session"]:::data
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
@@ -283,8 +283,16 @@ flowchart TB
   `CHABI_LOCKOUT_DURATION` × 2^(*n* − 1), up to 24 hours (or `CHABI_LOCKOUT_DURATION`, if
   that is longer).
 - **The `mfa_token` is AES-256-GCM ciphertext** tied to the application. It contains the
-  tenant, user and MFA record IDs, a MAC of the password hash, and its expiry time. A new
-  password or MFA record makes it stop working.
+  tenant, user and MFA record IDs, a MAC of the password hash, its expiry time and a
+  number: its issue time in Unix nanoseconds, or one more than the record's
+  `tokens_spent_through` if that is higher. A new password or MFA record makes it stop
+  working.
+- **An `mfa_token` works once.** The update that uses up the code also sets the record's
+  `tokens_spent_through` to the token's number, and refuses (`invalid_mfa_token`) a token
+  whose number is not above it. Because it is the same versioned update, of two requests
+  with one token and two right codes only one succeeds. A wrong code changes nothing but
+  the count. Older tokens of the user are spent with it: there is one mark, not a list. A
+  token without a number, from an earlier version, is refused.
 - **App codes** use HMAC-SHA-1, six digits and 30-second steps, because authenticator apps
   reliably support only these. SHA-1's known collision attacks do not affect HMAC. Chabi
   accepts one step either side, but only if it is later than the last step used.
@@ -537,15 +545,16 @@ sequenceDiagram
     K->>K: open the mfa_token, use up the challenge
     K->>K: count a failure, refuse if locked
     K->>V: VerifyAssertion
-    K->>K: sign-count rule, clear failures, record the use
+    K->>K: sign-count rule, clear failures and spend the mfa_token, record the use
 ```
 
 - **Counting comes before checking.** Finishing opens the `mfa_token`, uses up the challenge
   (it must match the user, the application, kind `login` and the MFA record), counts a
   failure on the MFA record (refusing while it is locked, with the same lock as codes), finds
   the key by the response's `id` among the user's live keys for this RP ID, verifies, applies
-  the sign-count rule, clears the failures and records the use. Any failure on the way is
-  `invalid_webauthn_credential`.
+  the sign-count rule, clears the failures and spends the `mfa_token` in one update (which
+  answers `invalid_mfa_token` if another request spent it first), and records the use. Any
+  other failure on the way is `invalid_webauthn_credential`.
 - **A challenge is single use.** `ConsumeWebAuthnChallenge` marks an unused, unexpired
   challenge used in one update, so only one request can finish with it. It is 32 random
   bytes and lasts 5 minutes; the options say `timeout: 300000`.
@@ -926,6 +935,7 @@ erDiagram
         text recovery_hashes "JSON"
         bigint failures
         bigint locked_until "nullable"
+        bigint tokens_spent_through "mfa_tokens up to this number are spent"
         bigint created_at
         bigint confirmed_at "nullable: MFA is off"
     }

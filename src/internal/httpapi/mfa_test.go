@@ -178,9 +178,14 @@ func TestMFAOverHTTP(t *testing.T) {
 	access, refresh := in.get(t, "access_token"), in.get(t, "refresh_token")
 	h.expect(h.do("GET", "/api/v1/users/me", access, nil), 200, "")
 	h.expect(h.do("POST", "/api/v1/auth/refresh", h.client, M{"refresh_token": refresh}), 200, "")
+	// The token is spent, even with a code that was never used.
+	h.expect(h.second(token, recovery[0]), 401, "invalid_mfa_token")
+	token = h.challenge(h.login())
 	h.expect(h.second(token, code), 401, "invalid_mfa_code")
 
 	h.expect(h.second(token, strings.ToLower(recovery[0])), 200, "")
+	h.expect(h.second(token, recovery[2]), 401, "invalid_mfa_token")
+	token = h.challenge(h.login())
 	h.expect(h.second(token, recovery[0]), 401, "invalid_mfa_code")
 
 	h.env.Clock.Advance(time.Minute)
@@ -243,6 +248,10 @@ func TestMFAAuthorizeOverHTTP(t *testing.T) {
 	if status != 200 || out["access_token"] == nil {
 		t.Fatalf("exchanging the code returned %d", status)
 	}
+	// The token is spent, even with a code that was never used.
+	h.env.Clock.Advance(31 * time.Second)
+	h.expect(h.authorize(with(M{"mfa_token": token, "mfa_code": h.code()})), 401, "invalid_mfa_token")
+	token = h.challenge(h.authorize(authBody(h.spa, "ada@example.com", password)))
 	h.expect(h.authorize(with(M{"mfa_token": token, "mfa_code": code})), 401, "invalid_mfa_code")
 }
 

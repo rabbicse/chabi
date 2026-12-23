@@ -143,14 +143,21 @@ func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 	for i, code := range codes.Recovery[:6] {
 		once(fmt.Sprintf("MFA step 2: recovery code %d", i+1), code, []instance{A, B}[i%2])
 	}
+	// An mfa_token works once: with two different right codes, one sent to
+	// each server at once, only one signs in.
+	good := codes.Recovery[6:]
+	if got := race(challenge("MFA step 2: one token, two codes", A), good[2], good[3]); got[http.StatusOK] != 1 || got[http.StatusUnauthorized] != 1 {
+		t.Fatalf("MFA step 2: one token with two right codes returned %v, want one 200 and one 401", got)
+	}
 
 	// Step 3: the servers count wrong codes together, even if they all arrive
 	// at once. A success has just cleared the count, apart from at most one
-	// failure from the last race. This success clears that too.
-	good := codes.Recovery[6:]
+	// failure from the last race. This success clears that too, and spends
+	// its token, so the guesses use a new one.
 	token := challenge("MFA step 3", A)
 	c.want(ctx, "MFA step 3: clear the count", B, "POST", "/api/v1/auth/login/mfa", "",
 		body("mfa_token", token, "mfa_code", good[0]), http.StatusOK, nil)
+	token = challenge("MFA step 3: a new token", B)
 	wrong := make([]string, 20)
 	for i := range wrong {
 		wrong[i] = "AAAA-AAAA-AAAA-AAAA" // well formed, but not one of the codes
@@ -168,6 +175,7 @@ func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 		body("mfa_token", token, "mfa_code", good[1]), http.StatusOK, nil)
 
 	// Step 4: a reset on one server applies on the other at once.
+	token = challenge("MFA step 4", B)
 	c.want(ctx, "MFA step 4: reset on A", A, "DELETE", userPath+"/mfa", adminKey, nil, http.StatusNoContent, nil)
 	c.want(ctx, "MFA step 4: an mfa_token from before the reset", B, "POST", "/api/v1/auth/login/mfa", "",
 		body("mfa_token", token, "mfa_code", good[2]), http.StatusUnauthorized, nil)

@@ -75,6 +75,11 @@ func TestMFA(t *testing.T) {
 		t.Fatal("LoginMFA returned another user")
 	}
 	must(h.account.GetMe(h.bearer(in.GetTokens().GetAccessToken()), &chabipb.GetMeRequest{}))(t)
+	// The token is spent, even with a code that was never used.
+	_, err = h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, MfaCode: recovery[0]})
+	expect(t, err, codes.Unauthenticated, "invalid_mfa_token")
+	_, err = h.auth.Login(h.basic(c), login)
+	token = challenge(t, err)
 	_, err = h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, MfaCode: totp(h, secret)})
 	expect(t, err, codes.Unauthenticated, "invalid_mfa_code")
 	must(h.auth.LoginMFA(h.ctx(), &chabipb.LoginMFARequest{ClientId: c.id, ClientSecret: c.secret, MfaToken: token, MfaCode: recovery[0]}))(t)

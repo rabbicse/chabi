@@ -1249,10 +1249,11 @@ func TestWebAuthnNeverMixesTheSteps(t *testing.T) {
 	if w.record().Failures != 0 || w.sessions() != before {
 		t.Fatal("a malformed request must not use an attempt or sign in")
 	}
-	// Nothing was used up: the key and the code both still work.
+	// Nothing was used up: the key and the code both still work (the code
+	// with a new token, since the key spends this one).
 	_, _, err := w.finishLogin(token, st, cred)
 	must(t, err)
-	_, _, err = w.Svc.LoginSecondStep(ctx, w.app, service.SignInInput{MFAToken: token, MFACode: code}, meta)
+	_, _, err = w.Svc.LoginSecondStep(ctx, w.app, service.SignInInput{MFAToken: w.challenge(), MFACode: code}, meta)
 	must(t, err)
 }
 

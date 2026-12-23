@@ -403,7 +403,8 @@ func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Applicatio
 //  4. find the key among the user's live keys for the application's RP ID;
 //  5. verify the answer;
 //  6. apply the sign count rule;
-//  7. clear the count of guesses;
+//  7. clear the count of guesses and spend the mfa_token, in one write that
+//     fails if another request spent it first;
 //  8. record the use, if the sign count has not moved since step 4;
 //  9. clear the count of wrong passwords, if the first step was the
 //     password (secondStepDone).
@@ -416,10 +417,11 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	if s.webauthn == nil {
 		return nil, m, domain.ErrNotFound
 	}
-	u, rec, first, err := s.openMFAToken(ctx, app, mfaToken)
+	u, rec, token, err := s.openMFAToken(ctx, app, mfaToken)
 	if err != nil {
 		return nil, m, err
 	}
+	first := token.firstFactor()
 	m.ActorType, m.ActorID = "user", u.ID
 
 	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), s.now())
@@ -468,7 +470,7 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 		return failed()
 	}
 
-	if err := s.clearMFAGuesses(ctx, rec); err != nil {
+	if err := s.spendMFAToken(ctx, rec, token.Number); err != nil {
 		return nil, m, err
 	}
 	switch err := s.store.UseWebAuthnCredential(ctx, u.TenantID, u.ID, key.ID, key.SignCount, count, s.now()); {

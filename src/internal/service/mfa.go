@@ -57,14 +57,27 @@ type TOTPSetup struct {
 }
 
 // mfaChallenge is the content of an mfa_token. It shows that a user gave the
-// right password to one application. Nothing is stored: the token is encrypted,
-// and it stops working if the password or MFA setup changes.
+// right password to one application. The token itself is not stored: it is
+// encrypted, and it stops working if the password or MFA setup changes.
+//
+// It works once. Number orders it among the user's tokens, and a second step
+// that succeeds with it raises the MFA record's TokensSpentThrough to Number
+// in the same write that uses up the code (or clears the guesses, for a
+// security key). From then on the record refuses it, and every token of the
+// user with the same or a lower number. A wrong code or key spends nothing.
 type mfaChallenge struct {
 	TenantID string `json:"t"`
 	UserID   string `json:"u"`
 	MFAID    string `json:"m"`
 	Password string `json:"p"`
 	Expires  int64  `json:"e"`
+	// Number is the issue time in Unix nanoseconds (from the clock, which
+	// steps in milliseconds), or one more than the record's
+	// TokensSpentThrough if that is higher, so a token issued after a sign-in
+	// finished is never already spent, even if this instance's clock is
+	// behind the one that finished it. A token without it is from a version
+	// that did not have it and is refused.
+	Number int64 `json:"n"`
 	// External marks a first step at a social provider rather than the
 	// password, so the second step does not reset the count of wrong
 	// passwords either. Tokens without it are a password's.
@@ -112,6 +125,7 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 	}
 	raw, err := json.Marshal(mfaChallenge{TenantID: u.TenantID, UserID: u.ID, MFAID: rec.ID,
 		Password: s.vault.MAC(macPassword, u.ID, u.PasswordHash), Expires: s.now().Add(MFATokenTTL).UnixMilli(),
+		Number:   max(s.now().UnixNano(), rec.TokensSpentThrough+1),
 		External: f == externalFactor, OPAQUE: f == opaqueFactor})
 	if err != nil {
 		return err
@@ -131,40 +145,45 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 }
 
 // openMFAToken checks an mfa_token and returns its user, their MFA record and
-// what the first step proved. It uses nothing up and counts nothing.
-func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, firstFactor, error) {
+// its content. It uses nothing up and counts nothing. It refuses a token
+// that is already spent, but only the write that finishes the second step
+// (useMFACode or spendMFAToken) decides, since another request may spend it
+// after this check.
+func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, *mfaChallenge, error) {
 	if s.vault == nil {
-		return nil, nil, 0, domain.ErrMFAUnavailable
+		return nil, nil, nil, domain.ErrMFAUnavailable
 	}
 	raw, err := s.vault.Open(sealChallenge, app.ID, token)
 	if err != nil {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
 	var ch mfaChallenge
 	if err := json.Unmarshal(raw, &ch); err != nil {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
 	if ch.TenantID != app.TenantID || s.now().UnixMilli() >= ch.Expires {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
 	u, err := s.store.GetUser(ctx, ch.TenantID, ch.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, err
 	}
 	if u.Status != domain.StatusActive || !security.ConstantTimeEqual(ch.Password, s.vault.MAC(macPassword, u.ID, u.PasswordHash)) {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
 	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, err
 	}
-	if rec == nil || rec.ID != ch.MFAID {
-		return nil, nil, 0, domain.ErrInvalidMFAToken
+	// The mark is never below 0, so this also refuses a token without a
+	// number (from a version before tokens were single use).
+	if rec == nil || rec.ID != ch.MFAID || ch.Number <= rec.TokensSpentThrough {
+		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
-	return u, rec, ch.firstFactor(), nil
+	return u, rec, &ch, nil
 }
 
 // completeMFA checks both the mfa_token and the code, and uses up the code.
@@ -177,15 +196,16 @@ func (s *Service) completeMFA(ctx context.Context, app *domain.Application, toke
 // directly (a social or OPAQUE sign-in) with errSSOFirstStep, before the code
 // is checked or used.
 func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, token, code string, m Meta, passwordOnly bool) (*domain.User, Meta, error) {
-	u, rec, first, err := s.openMFAToken(ctx, app, token)
+	u, rec, ch, err := s.openMFAToken(ctx, app, token)
 	if err != nil {
 		return nil, m, err
 	}
+	first := ch.firstFactor()
 	if passwordOnly && first != passwordFactor {
 		return nil, m, errSSOFirstStep
 	}
 	m.ActorType, m.ActorID = "user", u.ID
-	if err := s.useMFACode(ctx, rec, code, m, s.store.UpdateMFA); err != nil {
+	if err := s.useMFACodeFor(ctx, rec, code, ch.Number, m, s.store.UpdateMFA); err != nil {
 		return nil, m, err
 	}
 	return s.secondStepDone(ctx, u, rec, m, first)
@@ -403,11 +423,23 @@ func (s *Service) changeMFA(ctx context.Context, rec *domain.MFA, apply func(*do
 }
 
 // useMFACode checks a code and, if it is right, uses it up in the same write
-// that save makes. save must be UpdateMFA or DeleteMFA.
+// that save makes. save must be UpdateMFA or DeleteMFA. It is for a code that
+// confirms a change, with no mfa_token; useMFACodeFor is the second step of a
+// sign-in.
 //
 // The guess is counted before it is checked. Counting afterwards would let
 // requests sent at the same moment all be checked before any was counted.
 func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, m Meta,
+	save func(context.Context, *domain.MFA) error) error {
+	return s.useMFACodeFor(ctx, rec, code, 0, m, save)
+}
+
+// useMFACodeFor is useMFACode for the second step with the mfa_token whose
+// Number is token (0 for none). The write that uses up the code also spends
+// the token, and refuses with invalid_mfa_token if another request spent it
+// first, so of several requests with one token and different right codes only
+// one succeeds. A wrong code spends nothing.
+func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code string, token int64, m Meta,
 	save func(context.Context, *domain.MFA) error) error {
 	if s.vault == nil {
 		return domain.ErrMFAUnavailable
@@ -426,6 +458,9 @@ func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, 
 	recovery := false
 	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
 		recovery = false
+		if token != 0 && token <= cur.TokensSpentThrough {
+			return domain.ErrInvalidMFAToken
+		}
 		if step, ok := security.MatchTOTP(secret, code, s.now()); ok && step > cur.LastStep {
 			cur.LastStep = step
 		} else if i := s.matchRecoveryCode(cur, code); i >= 0 {
@@ -435,6 +470,9 @@ func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, 
 			return domain.ErrInvalidMFACode
 		}
 		cur.Failures, cur.LockedUntil = 0, nil
+		if token != 0 {
+			cur.TokensSpentThrough = token
+		}
 		return nil
 	}, save)
 	if errors.Is(err, domain.ErrInvalidMFACode) {
@@ -468,10 +506,15 @@ func (s *Service) countMFAGuess(ctx context.Context, rec *domain.MFA) (locked bo
 	return locked, err
 }
 
-// clearMFAGuesses clears the count of guesses after a right one.
-func (s *Service) clearMFAGuesses(ctx context.Context, rec *domain.MFA) error {
+// spendMFAToken clears the count of guesses after a right one (a security
+// key's answer) and, in the same write, spends the mfa_token whose Number is
+// token. It refuses with invalid_mfa_token if another request spent it first.
+func (s *Service) spendMFAToken(ctx context.Context, rec *domain.MFA, token int64) error {
 	return s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
-		cur.Failures, cur.LockedUntil = 0, nil
+		if token <= cur.TokensSpentThrough {
+			return domain.ErrInvalidMFAToken
+		}
+		cur.Failures, cur.LockedUntil, cur.TokensSpentThrough = 0, nil, token
 		return nil
 	}, s.store.UpdateMFA)
 }
