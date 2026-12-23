@@ -864,8 +864,28 @@ jobs:
           PY
               ;;
             python)
-              # A missing live test fails: the Python backend's live tests are still to come.
-              echo "::error::$STACK has no live tests yet"; exit 1 ;;
+              (cd "$API_DIR" && CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_LIVE_GRPC_TARGET=127.0.0.1:9090 \
+                python -m pytest -v tests/test_live.py --junitxml="$RUNNER_TEMP/live-junit.xml")
+              python3 -I - "$RUNNER_TEMP/live-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          # Every test by node ID, each passed: none skipped, failed or missing.
+          tests = ("sign_up_sign_in", "mfa", "refresh_rotation", "sessions", "logout")
+          required = [f"tests/test_live.py::test_live_{n}[{t}]" for n in tests for t in ("rest", "graphql", "grpc")]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              node = c.get("classname", "").replace(".", "/") + ".py::" + c.get("name", "")
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error")]
+              if bad:
+                  other.append(f"{node}: {bad}")
+              else:
+                  passed.add(node)
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"Python live tests: not passed: {missing}; skipped or failed: {other}")
+          PY
+              ;;
             *) echo "::error::no live test command for backend language $BACKEND_LANG"; exit 1 ;;
           esac
       - name: Install the browser tests' packages and Chromium
