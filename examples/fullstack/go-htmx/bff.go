@@ -46,7 +46,13 @@ func newApp(cfg Config, c chabi.Client, notes *noteStore, now func() time.Time) 
 		log: log.New(os.Stderr, "", log.LstdFlags)}
 	// The refresh call carries the browser of the request that started it.
 	a.refresh = newRefresher(func(ctx context.Context, rt string) (chabi.Tokens, error) {
-		return c.Refresh(ctx, rt, chabi.MetaFrom(ctx))
+		t, err := c.Refresh(ctx, rt, chabi.MetaFrom(ctx))
+		if err == nil && t.SessionID == "" {
+			// Unusable (CONTRACT.md section 4.2): an upstream_error, which the
+			// refresher does not remember, as it is not a refusal.
+			return chabi.Tokens{}, chabi.Upstream("Chabi's tokens have no session ID")
+		}
+		return t, err
 	}, now)
 	return a, nil
 }
@@ -292,12 +298,10 @@ func (a *app) sessionFor(w http.ResponseWriter, r *http.Request) (sessionData, b
 	t, err := a.refresh.Do(a.withMeta(r), s.RefreshToken, s.SessionID)
 	switch {
 	case err == nil:
+		// An answer without a session ID is an upstream_error by now (see
+		// newApp), handled by the "Not now" case below.
 		next := sessionData{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken,
 			ExpiresAt: now.Unix() + t.ExpiresIn, SessionID: t.SessionID}
-		if next.SessionID == "" {
-			a.writeChabiError(w, chabi.Upstream("Chabi's tokens have no session ID"))
-			return s, false
-		}
 		if err := a.cookies.writeSession(w, next, t.RefreshExpiresIn); err != nil {
 			a.log.Printf("sealing the session cookie failed")
 			writeError(w, http.StatusInternalServerError, "internal_error", "the session could not be stored")

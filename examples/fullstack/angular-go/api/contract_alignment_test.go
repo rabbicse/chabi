@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,18 +155,37 @@ func TestEmptySessionIDFromChabiIsUpstreamError(t *testing.T) {
 			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
 		}
 	})
-	t.Run("refresh", func(t *testing.T) {
+	// CONTRACT.md section 4.2: an unusable refresh answer is an upstream_error
+	// with no cookie; while the access token has not expired the request goes
+	// on with it, and the answer is not remembered.
+	refresh := func(t *testing.T, left time.Duration) (*harness, *httptest.ResponseRecorder) {
 		h := newHarness(t, nil)
 		h.fake.refresh = func(string) (chabi.Tokens, error) {
 			tk := h.tokens()
 			tk.SessionID = ""
 			return tk, nil
 		}
+		h.fake.me = func(string) (chabi.Profile, error) { return chabi.Profile{Sub: "user-ada"}, nil }
 		s := h.freshSession()
-		s.ExpiresAt = h.clock.Now().Add(10 * time.Second).Unix() // inside the leeway
-		w := h.do("GET", "/bff/me", "", h.sessionCookie(s))
+		s.ExpiresAt = h.clock.Now().Add(left).Unix()
+		return h, h.do("GET", "/bff/me", "", h.sessionCookie(s))
+	}
+	t.Run("refresh with a valid token", func(t *testing.T) {
+		h, w := refresh(t, 10*time.Second) // inside the leeway, not expired
+		if w.Code != 200 || len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
+		}
+		if n := h.app.refresh.size(); n != 0 {
+			t.Errorf("the unusable answer is remembered (%d entries)", n)
+		}
+	})
+	t.Run("refresh with an expired token", func(t *testing.T) {
+		h, w := refresh(t, -time.Second)
 		if w.Code != 502 || errorCode(t, w) != "upstream_error" || len(w.Header().Values("Set-Cookie")) != 0 {
 			t.Fatalf("%d %s %v", w.Code, w.Body, w.Header().Values("Set-Cookie"))
+		}
+		if n := h.app.refresh.size(); n != 0 {
+			t.Errorf("the unusable answer is remembered (%d entries)", n)
 		}
 	})
 }
