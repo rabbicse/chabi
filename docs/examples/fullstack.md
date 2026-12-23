@@ -26,8 +26,8 @@ JSON. The page never sees a token, and the client secret never leaves the server
 ```
 
 In the four Next.js stacks the browser talks to Next.js, which rewrites `/bff/*` to the
-backend and holds no secret. On this branch the shared Next.js web is in `nextjs-java/web`;
-the `web/` folders of `nextjs-dotnet` and `nextjs-python` are not here yet. In the other three the backend itself serves the page.
+backend and holds no secret. The shared Next.js web is the same in `nextjs-java`, `nextjs-dotnet` and `nextjs-python`
+(only `stack.json` and `.env.example` differ), and each stack's `configure.sh` writes `web/.env`. In the other three the backend itself serves the page.
 
 ## The seven stacks
 

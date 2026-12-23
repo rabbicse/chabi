@@ -33,6 +33,8 @@ breaking changes; they are marked **Breaking**.
 - **Java full-stack backend over GraphQL and gRPC** (`examples/fullstack/nextjs-java`):
   `CHABI_TRANSPORT` now selects REST, GraphQL or gRPC, with the same error codes in the
   browser on each. gRPC is plaintext, for loopback or private networks only.
+- **Full-stack example: Next.js + Python** (`examples/fullstack/nextjs-python`). The same contract
+  Next.js web in front of the Python (FastAPI) backend, which reaches Chabi over REST, GraphQL or gRPC.
 - **Full-stack example: Next.js + .NET** (`examples/fullstack/nextjs-dotnet`). The same contract
   Next.js web in front of the .NET backend, which reaches Chabi over REST, GraphQL or gRPC.
 - **Full-stack example: Next.js + Java** (`examples/fullstack/nextjs-java`). A contract Next.js web
