@@ -26,7 +26,7 @@ func TestCSRFRefusesForeignRequestsBeforeAnythingElse(t *testing.T) {
 		"null Origin":         {"Origin: null", "Content-Type: application/json"},
 		"foreign Origin":      {"Origin: http://evil.example", "Content-Type: application/json"},
 		"other scheme":        {"Origin: https://localhost:3004", "Content-Type: application/json"},
-		"other port":          {"Origin: http://localhost:3005", "Content-Type: application/json"},
+		"other port":          {"Origin: http://localhost:3999", "Content-Type: application/json"},
 		"trailing slash":      {"Origin: http://localhost:3004/", "Content-Type: application/json"},
 		"look-alike host":     {"Origin: http://localhost:3004.evil.example", "Content-Type: application/json"},
 		"look-alike prefix":   {"Origin: http://localhost:30045", "Content-Type: application/json"},

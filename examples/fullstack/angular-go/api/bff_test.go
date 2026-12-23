@@ -25,12 +25,12 @@ func TestCSRFRefusesForeignRequestsBeforeAnythingElse(t *testing.T) {
 		"no Origin":           {"Content-Type: application/json"},
 		"null Origin":         {"Origin: null", "Content-Type: application/json"},
 		"foreign Origin":      {"Origin: http://evil.example", "Content-Type: application/json"},
-		"other scheme":        {"Origin: https://localhost:3004", "Content-Type: application/json"},
-		"other port":          {"Origin: http://localhost:3005", "Content-Type: application/json"},
-		"trailing slash":      {"Origin: http://localhost:3004/", "Content-Type: application/json"},
-		"look-alike host":     {"Origin: http://localhost:3004.evil.example", "Content-Type: application/json"},
-		"look-alike prefix":   {"Origin: http://localhost:30045", "Content-Type: application/json"},
-		"upper case":          {"Origin: HTTP://LOCALHOST:3004", "Content-Type: application/json"},
+		"other scheme":        {"Origin: https://localhost:3005", "Content-Type: application/json"},
+		"other port":          {"Origin: http://localhost:3999", "Content-Type: application/json"},
+		"trailing slash":      {"Origin: http://localhost:3005/", "Content-Type: application/json"},
+		"look-alike host":     {"Origin: http://localhost:3005.evil.example", "Content-Type: application/json"},
+		"look-alike prefix":   {"Origin: http://localhost:30055", "Content-Type: application/json"},
+		"upper case":          {"Origin: HTTP://LOCALHOST:3005", "Content-Type: application/json"},
 		"no Content-Type":     {"Origin: " + testOrigin},
 		"form Content-Type":   {"Origin: " + testOrigin, "Content-Type: application/x-www-form-urlencoded"},
 		"text Content-Type":   {"Origin: " + testOrigin, "Content-Type: text/plain"},
@@ -334,7 +334,7 @@ func TestBodies(t *testing.T) {
 
 func TestSessionEndpointsNeedAnOpeningCookie(t *testing.T) {
 	h := newHarness(t, nil)
-	for _, cookie := range []string{"", "Cookie: chabi-vite-go=garbage", "Cookie: chabi-vite-go=" + vectorMFA} {
+	for _, cookie := range []string{"", "Cookie: chabi-angular-go=garbage", "Cookie: chabi-angular-go=" + vectorMFA} {
 		hs := []string{}
 		if cookie != "" {
 			hs = append(hs, cookie)
@@ -610,7 +610,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 	for _, tc := range []struct {
 		origin, csp, hsts string
 	}{
-		{"http://localhost:3004", csp, ""},
+		{"http://localhost:3005", csp, ""},
 		{"https://app.example.com", csp + "; upgrade-insecure-requests", "max-age=63072000; includeSubDomains"},
 	} {
 		h := newHarness(t, func(c *Config) { c.AppOrigin = tc.origin; c.WebDist = dist })

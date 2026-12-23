@@ -5,6 +5,7 @@
 #                                           module path and port (normalize() below)
 #   chabi/ client package (api/chabi, or chabi/ for go-htmx) in every Go stack
 #   nextjs-java/web, nextjs-dotnet/web, nextjs-python/web   identical except .env.example
+#                                           and stack.json
 #
 # A stack that does not exist yet is skipped with a note. CHECK_COPIES_STRICT=1 makes a
 # missing stack a failure: CI must set it once all seven stacks exist, or a deleted stack
@@ -12,9 +13,9 @@
 #
 # Which files are compared: inside a git work tree, the files git knows (tracked, or new and
 # not ignored), so a tracked directory called dist or bin is never hidden. Outside git
-# (the test's temporary trees) every file except installed packages and build output:
-# node_modules and __pycache__ anywhere, and .next, dist, target, obj at the top of the
-# compared directory.
+# (the test's temporary trees, a copy made with rsync) every file except installed packages,
+# build output and local settings: node_modules, __pycache__, .env and next-env.d.ts
+# anywhere, and .next, dist, target, obj at the top of the compared directory.
 #
 # Differences that are intended go in ALLOWED_DIFFS, one entry per line:
 #   "<first directory as compared>|<path inside it>|<reason>"
@@ -40,7 +41,7 @@ list_files() { # dir
   if git -C "$dir" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
     (cd "$dir" && git ls-files -co --exclude-standard) | sort
   else
-    (cd "$dir" && find . -type f \
+    (cd "$dir" && find . -type f -not -name .env -not -name next-env.d.ts \
         -not -path '*/node_modules/*' -not -path '*/__pycache__/*' \
         -not -path './.next/*' -not -path './dist/*' -not -path './target/*' -not -path './obj/*' \
         | sed 's|^\./||') | sort
@@ -62,9 +63,16 @@ allowed() { # first-dir relpath
 
 # Text of a file with what differs between two stacks on purpose (stack name, port, the
 # framework named in one comment) replaced by placeholders: a copy may differ in nothing else.
-normalize() { # file
-  sed -e 's/vite-go/@STACK@/g; s/angular-go/@STACK@/g; s/300[45]/@PORT@/g' \
-      -e 's/the React + Vite app it serves/the @APP@ it serves/; s/the Angular app it serves/the @APP@ it serves/' "$1"
+# Each side is normalized only with its own stack's name, port and framework, so a copy that
+# kept the other stack's port or cookie name still differs.
+normalize() { # file stack
+  local name="$2" port app
+  case "$name" in
+    vite-go) port=3004; app="the React + Vite app it serves" ;;
+    angular-go) port=3005; app="the Angular app it serves" ;;
+    *) cat "$1"; return ;;
+  esac
+  sed -e "s/$name/@STACK@/g; s/$port/@PORT@/g; s/$app/the @APP@ it serves/" "$1"
 }
 
 # compare label dirA dirB [normalized]: with a fourth argument, the differences normalize()
@@ -86,7 +94,7 @@ compare() { # label dirA dirB [normalized]
     grep -qxF -- "$rel" <<< "$lb" && inb=1
     if [ $ina = 1 ] && [ $inb = 1 ]; then
       if ! cmp -s "$a/$rel" "$b/$rel"; then
-        if [ -n "$norm" ] && [ "$(normalize "$a/$rel")" = "$(normalize "$b/$rel")" ]; then :
+        if [ -n "$norm" ] && [ "$(normalize "$a/$rel" "${2%%/*}")" = "$(normalize "$b/$rel" "${3%%/*}")" ]; then :
         else problems+=("differs: $rel"); fi
       fi
     elif [ $ina = 1 ]; then problems+=("only in $2: $rel")

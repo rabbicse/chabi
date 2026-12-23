@@ -23,7 +23,7 @@ import (
 const (
 	testIssuer   = "http://chabi.test"
 	testClientID = "app-bff"
-	testOrigin   = "http://localhost:3004"
+	testOrigin   = "http://localhost:3005"
 	testSecret   = "0123456789abcdef0123456789abcdef"
 	testKID      = "k1"
 )
@@ -127,7 +127,7 @@ func testConfig(jwksURL string) Config {
 	return Config{
 		ChabiURL: jwksURL, Issuer: testIssuer, Alg: "RS512", ClientID: testClientID, ClientSecret: "app-secret",
 		Transport: "rest", Audiences: []string{testClientID}, AppOrigin: testOrigin,
-		SessionSecret: testSecret, CookieName: "chabi-vite-go", RefreshLeeway: 30 * time.Second,
+		SessionSecret: testSecret, CookieName: "chabi-angular-go", RefreshLeeway: 30 * time.Second,
 		ListenAddr: "127.0.0.1:0", WebDist: "",
 	}
 }
