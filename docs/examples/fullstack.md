@@ -1,9 +1,10 @@
 # Full-stack examples: seven stacks, one contract
 
 `examples/fullstack` holds a notes application built seven ways. Every stack signs users
-in with Chabi, keeps their tokens away from the browser's JavaScript, and follows the same
-written contract, so you can compare stacks without guessing what is the same. Pick the
-one closest to what you build.
+in with Chabi and keeps their tokens away from the browser's JavaScript. Stacks 2 to 7
+follow the same written contract, so you can compare them without guessing what is the
+same; stack 1, the original example, has not moved to it yet (see below). Pick the one
+closest to what you build.
 
 This page explains the design and the choices. The rules themselves are in
 [`CONTRACT.md`](../../examples/fullstack/CONTRACT.md); this page links to it instead of
@@ -25,9 +26,13 @@ JSON. The page never sees a token, and the client secret never leaves the server
                                          permissions on every request
 ```
 
-In the four Next.js stacks (the original has its own `web/`; the other three share one) the browser talks to Next.js, which rewrites `/bff/*` to the
-backend and holds no secret. The shared Next.js web is the same in `nextjs-java`, `nextjs-dotnet` and `nextjs-python`
-(only `stack.json` and `.env.example` differ), and each stack's `configure.sh` writes `web/.env`. In the other three the backend itself serves the page.
+In stacks 2 to 4 the browser talks to Next.js, which rewrites `/bff/*` to the backend and
+holds no secret. Their Next.js web is shared: it is the same in `nextjs-java`, `nextjs-dotnet`
+and `nextjs-python` (only `stack.json` and `.env.example` differ), and each stack's
+`configure.sh` writes `web/.env`. In stack 1 the Next.js server is itself the BFF: its `web/`
+holds the client secret and the session key (`CHABI_CLIENT_SECRET`, `SESSION_SECRET`), so treat
+that server's environment and logs as secret. In stacks 5 to 7 the backend itself serves the
+page.
 
 ## The seven stacks
 
@@ -107,8 +112,10 @@ request message for each row.
 
 - **No token in the browser.** The session is one sealed, httpOnly, SameSite cookie; the
   page cannot read it. The shared checks test this.
-- **Cross-site request check.** Every write under `/bff/` checks that exactly one
-  `Origin` header equals `APP_ORIGIN` and that the `Content-Type` is `application/json`. During front-end development on a dev server, set `APP_ORIGIN` to the dev
+- **Cross-site request check.** In stacks 2 to 7, every write under `/bff/` checks that
+  exactly one `Origin` header equals `APP_ORIGIN` and that the `Content-Type` is
+  `application/json` (go-htmx's page forms: a form content type instead). Stack 1 checks
+  only that the `Origin` equals the app's origin. During front-end development on a dev server, set `APP_ORIGIN` to the dev
   server's origin or sign-in is refused with `forbidden_origin`.
 - **Tokens are verified, not trusted.** The `/api/*` routes check signature, issuer,
   audience and expiry against Chabi's published keys, then check permissions (`notes:read`,
@@ -135,7 +142,7 @@ reference.
 | Signed in on one stack, signed out on another | Cookies are per host, not per port. Each stack has its own cookie name (`SESSION_COOKIE`, for example `chabi-vite-go`) so they do not collide on `localhost`; if you changed it, keep the names distinct. |
 | `forbidden_origin` on sign-in | `APP_ORIGIN` does not match the address in the browser. Use `http://localhost:PORT`, not `127.0.0.1`, and set it to the dev server's origin in development. |
 | gRPC stack fails to start or every call times out | `CHABI_GRPC_TARGET` must reach Chabi's gRPC port (9090). Start Chabi with `CHABI_GRPC_ADDR=127.0.0.1:9090`. The channel is plaintext; a TLS proxy on that port will not work with these clients. |
-| Dashboard says "No role yet" | New accounts have no role. Run `examples/fullstack/grant-role.sh you@example.com writer` (stack 1) or the stack's own configure step. |
+| Dashboard says "No role yet" | New accounts have no role. Run `examples/fullstack/grant-role.sh you@example.com writer` (any stack; the configure steps only create the role), then sign out and in again. |
 | `CHABI_CLIENT_ID is not set` | Run `examples/setup.sh`, then the stack's `configure.sh`. |
 | Several backend instances sign users out | The refresh map is in memory. Use sticky sessions or one instance. |
 
@@ -155,5 +162,7 @@ examples/fullstack/contract/run-stack.sh stop
 examples/fullstack/contract/grid.sh
 ```
 
-`contract/check-copies.sh` checks that the shared Next.js web in stacks 2 to 4 is identical
-apart from `stack.json`. Unit tests live in each stack's folder.
+`contract/check-copies.sh` checks that the copies stay identical: the shared Next.js web in
+stacks 2 to 4 (apart from `stack.json` and `.env.example`), the Go backends of `vite-go` and
+`angular-go` (apart from the stack name and port), and the `chabi/` client package in every Go
+stack. Unit tests live in each stack's folder.

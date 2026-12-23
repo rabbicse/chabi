@@ -18,8 +18,17 @@ browser ──▶ Next.js (localhost:3003) ──/bff/* rewrite──▶ Python 
 ```sh
 examples/setup.sh                      # needs a running Chabi
 examples/fullstack/nextjs-python/configure.sh
-cd examples/fullstack/nextjs-python/api && pip install -r requirements.txt && python3 -m app.main
-cd ../web && npm ci && npm run build && PORT=3003 npm run start
+
+# Terminal 1: the backend, in a virtual environment (a bare pip install fails on
+# Pythons that are managed by the system or Homebrew)
+cd examples/fullstack/nextjs-python/api
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python3 -m app.main
+
+# Terminal 2: the web
+cd examples/fullstack/nextjs-python/web
+npm ci && npm run build && PORT=3003 npm run start
 ```
 
 ## Settings
@@ -36,6 +45,8 @@ The backend settings are in section 2.2 of the contract and are written to `api/
 | `LISTEN_ADDR` | `127.0.0.1:9023` | Where the backend listens |
 
 The Next.js web holds no secret; `BFF_URL` (read by `next build`) says where `/bff/*` goes.
+The backend keeps its single-flight refresh map in memory: with several instances, use
+sticky sessions or a shared store (CONTRACT.md 4.2).
 
 ## Files that matter
 

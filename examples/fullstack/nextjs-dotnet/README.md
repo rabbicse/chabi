@@ -42,6 +42,8 @@ says where `/bff/*` goes.
 
 The backend of the `nextjs-dotnet` stack (`examples/fullstack/CONTRACT.md`): a
 backend-for-frontend (`/bff/*`) and a notes resource server (`/api/*`) in `api/`. .NET 10.
+The single-flight refresh map is in memory: with several backend instances, use sticky
+sessions or a shared store (CONTRACT.md 4.2).
 
 ## Transport to Chabi
 
@@ -56,9 +58,10 @@ backend-for-frontend (`/bff/*`) and a notes resource server (`/api/*`) in `api/`
   has a 5 second deadline. gRPC cannot carry the browser's user agent per call, so Chabi
   records `chabi-example/nextjs-dotnet` for sessions made over gRPC.
 
-Errors reach the browser with the same codes on all three transports (`invalid_credentials`,
-`mfa_required` with its token, `refresh_token_reused`, `rate_limited` with
-`retry_after_seconds`).
+The backend reads the same Chabi errors on all three transports (`invalid_credentials`,
+`mfa_required` with its MFA token, `refresh_token_reused`, `rate_limited` with
+`retry_after_seconds`), so the browser sees the same status and code. The MFA token goes only
+into the sealed MFA cookie and never reaches the browser (CONTRACT.md 5.3).
 
 ## Files that matter
 

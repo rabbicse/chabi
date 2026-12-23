@@ -18,8 +18,8 @@ browser ──▶ Next.js (localhost:3001) ──/bff/* rewrite──▶ Java ba
   component cannot pass a refreshed `Set-Cookie` back. Everything that needs the session
   runs in the browser.
 - `api/` is the Java backend (see its `.env.example`).
-- Only `stack.json` differs between the Next.js webs of stacks 2 to 4 (the backend
-  address); `contract/check-copies.sh` checks the rest is identical.
+- Only `stack.json` (the backend address) and `.env.example` differ between the Next.js
+  webs of stacks 2 to 4; `contract/check-copies.sh` checks the rest is identical.
 
 ## Run
 
@@ -45,9 +45,10 @@ The Java backend reaches Chabi over REST, GraphQL or gRPC, chosen by
   the internet. The stubs are generated from `src/transport/grpc/proto` at build time. gRPC
   cannot carry the browser's user agent per call, so Chabi records the channel's
   (`chabi-example/nextjs-java`).
-- Every call to Chabi has a 5-second deadline, and the same errors (`invalid_credentials`,
-  `mfa_required` with its token, `refresh_token_reused`, `rate_limited` with
-  `retry_after_seconds`) reach the browser on every transport.
+- Every call to Chabi has a 5-second deadline. The backend reads the same Chabi errors on every
+  transport (`invalid_credentials`, `mfa_required` with its MFA token, `refresh_token_reused`,
+  `rate_limited` with `retry_after_seconds`), so the browser sees the same status and code. The
+  MFA token goes only into the sealed MFA cookie and never reaches the browser (CONTRACT.md 5.3).
 
 ```sh
 cd api

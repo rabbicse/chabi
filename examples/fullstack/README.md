@@ -1,8 +1,9 @@
 # Full-stack examples
 
 A notes application built seven ways, all signed in with Chabi, none letting a token reach
-the browser's JavaScript. Every stack follows [`CONTRACT.md`](CONTRACT.md); the design and
-the choices are explained in [docs/examples/fullstack.md](../../docs/examples/fullstack.md).
+the browser's JavaScript. Stacks 2 to 7 follow [`CONTRACT.md`](CONTRACT.md); `nextjs-go`
+(stack 1, this folder's `api/` and `web/`) has not moved to it yet, and its Next.js server is
+the BFF and holds the client secret. The design and the choices are explained in [docs/examples/fullstack.md](../../docs/examples/fullstack.md).
 
 | Stack | Front end | Backend | Port | Chabi transports |
 |---|---|---|---|---|

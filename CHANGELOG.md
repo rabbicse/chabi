@@ -23,14 +23,17 @@ breaking changes; they are marked **Breaking**.
   `stack.json` and `.env.example` differ). Not production templates.
   - **Transport switch.** Every stack except the original reaches Chabi over REST, GraphQL or
     gRPC, chosen by `CHABI_TRANSPORT` (`rest` by default; any other value stops the backend at
-    start, and `GET /bff/info` reports it). The browser gets the same status and error code
-    (including `mfa_required` with its token, `rate_limited` with `retry_after_seconds` and
-    `refresh_token_reused`) on all three. The gRPC channel is plaintext, for loopback or a
+    start, and `GET /bff/info` reports it). The backend reads the same Chabi errors on all
+    three (including `mfa_required` with its MFA token, which goes only into the sealed MFA
+    cookie and never reaches the browser, `rate_limited` with `retry_after_seconds` and
+    `refresh_token_reused`), so the browser gets the same status and error code. The gRPC channel is plaintext, for loopback or a
     private network only. `nextjs-go` stays on REST.
   - **Shared checks and browser suite.** `examples/fullstack/contract` holds `stacks.json`,
-    `run-stack.sh`, `verify.py` (the same HTTP checks against every stack, with a witness that
-    shows which transport Chabi was reached on) and `grid.sh` (every stack on each transport `stacks.json` lists for it; the original is REST only, and a stack whose folder is missing is reported as not run).
-    One Playwright suite (`e2e/contract.spec.ts`) drives each stack's browser flows.
+    `run-stack.sh`, `verify.py` (the same HTTP checks against stacks 2 to 7, with a witness that
+    shows which transport Chabi was reached on; the original keeps its own `verify.py` and
+    `fullstack.spec.ts`) and `grid.sh` (every stack on each transport `stacks.json` lists for it; the original is REST only, and a stack whose folder is missing is reported as not run).
+    One Playwright suite (`e2e/contract.spec.ts`) drives the browser flows of stacks 2 to 7,
+    including go-htmx with JavaScript off.
     `check-copies.sh` fails when copied code drifts apart.
   - **CI.** A job per stack (planned from `stacks.json`) builds it, runs its tests and live tests
     on every transport it supports, and runs the browser suite on one transport per push or on

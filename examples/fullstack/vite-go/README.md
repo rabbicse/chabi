@@ -84,10 +84,12 @@ cd examples/fullstack/vite-go/web
 npm ci
 npm run typecheck
 npm run build        # writes dist/
+cd ../api
+./configure.sh       # after examples/setup.sh
+go run .             # serves ../web/dist (WEB_DIST) and /bff on 127.0.0.1:3004
 ```
 
-Then start the backend with `WEB_DIST` set to `web/dist` (see the backend's own
-instructions) and open `http://localhost:3004`.
+Then open `http://localhost:3004`.
 
 For front-end work, run the backend and then `npm run dev`, and open
 `http://localhost:5173`. The backend checks the `Origin` header of every write
@@ -103,6 +105,8 @@ you use the dev server, or sign-in is refused with `forbidden_origin`.
 - Do not call Chabi or any other origin from the page. Go through `/bff/*`.
 - Do not use `dangerouslySetInnerHTML` or show server-provided text. Note text is
   rendered as text, so markup in a note is displayed, not run.
+- Do not run several backend instances without sticky sessions or a shared store: the
+  single-flight refresh map is in memory (CONTRACT.md 4.2).
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.
 

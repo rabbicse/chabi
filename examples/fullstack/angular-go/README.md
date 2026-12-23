@@ -46,7 +46,7 @@ browser ──same origin──▶ Go backend (127.0.0.1:3005)
 and switches that support off (`withNoXsrfProtection()` in `app.config.ts`). The CSRF
 defence is the backend's: every write must carry exactly one `Origin` header equal to
 `APP_ORIGIN` and a JSON content type, and the session cookie is `SameSite=Lax`
-(contract section 5). A cross-site form cannot send either.
+(contract section 4.1). A cross-site form cannot send either.
 
 The page uses no inline styles or scripts (`optimization.styles.inlineCritical` is
 `false` in `angular.json`), because the backend's Content-Security-Policy allows only
@@ -138,5 +138,7 @@ against `APP_ORIGIN`, so start it with `APP_ORIGIN=http://localhost:4200` while 
 - Do not call Chabi or any other origin from the page. Go through `/bff/*`.
 - Do not use `innerHTML`, `bypassSecurityTrust*` or show server-provided text. Note text
   is rendered with interpolation, so markup in a note is displayed, not run.
+- Do not run several backend instances without sticky sessions or a shared store: the
+  single-flight refresh map is in memory (CONTRACT.md 4.2).
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.

@@ -130,5 +130,7 @@ download the new release, compare the two sources, change the hash here and in t
   content security policy refuses them.
 - Do not render server text with `template.HTML`. Note text is escaped on purpose.
 - Do not read `Host` to build a redirect; redirects here are fixed paths of this app.
+- Do not run several backend instances without sticky sessions or a shared store: the
+  single-flight refresh map is in memory (CONTRACT.md 4.2).
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.

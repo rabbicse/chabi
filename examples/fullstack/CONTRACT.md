@@ -81,7 +81,7 @@ backend at start with a message naming the setting (never its value).
 | `SESSION_COOKIE` | per stack (§2.1) | Base cookie name: 1 to 40 characters from `a-z`, `0-9` and `-`. Anything else stops the start. |
 | `SESSION_REFRESH_LEEWAY_SECONDS` | `30` | Refresh when fewer seconds than this remain on the access token (§4.2). Integer 0 to 3600. |
 | `LISTEN_ADDR` | per stack (§2.1) | `host:port` the backend listens on. |
-| `WEB_DIST` | `vite-go`: `../web/dist`; `angular-go`: `../web/dist/web/browser`; others: unset | Directory of the built frontend the backend serves (§5.17). Ignored by stacks that do not serve files. |
+| `WEB_DIST` | `vite-go`: `../web/dist`; `angular-go`: `../web/dist`; others: unset | Directory of the built frontend the backend serves (§5.17). Ignored by stacks that do not serve files. |
 | `TRUST_PROXY_HEADERS` | `false` | `true` or `false`. Whether the client address is taken from `X-Forwarded-For` (§4.4). |
 
 ### 2.3 Next.js web settings (stacks 1 to 4)
