@@ -6,7 +6,8 @@ import { NextResponse, type NextRequest } from "next/server";
 // cookie. For /bff it adds nothing (the backend's own headers go through) except one
 // refusal: Next.js drops a trailing slash and ignores case before the rewrite, so
 // /bff/signin/ and /BFF/signin would reach the backend as /bff/signin; CONTRACT.md 4.1
-// wants those spellings refused.
+// wants those spellings refused. Dot segments and escapes are resolved before this runs:
+// server.mjs (npm run start) refuses those from the raw request target.
 
 const refusalPolicy =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
