@@ -5,15 +5,18 @@ import { AppService } from "./app.service";
 // Signed-out visits to signed-in pages go to /signin; signed-in visits to the
 // sign-in pages go to /dashboard.
 const signedIn: CanActivateFn = async () => {
+  // inject() only works before the first await.
   const app = inject(AppService);
+  const router = inject(Router);
   await app.ready();
-  return app.viewer() ? true : inject(Router).parseUrl("/signin");
+  return app.viewer() ? true : router.parseUrl("/signin");
 };
 
 const signedOut: CanActivateFn = async () => {
   const app = inject(AppService);
+  const router = inject(Router);
   await app.ready();
-  return app.viewer() ? inject(Router).parseUrl("/dashboard") : true;
+  return app.viewer() ? router.parseUrl("/dashboard") : true;
 };
 
 const loaded: CanActivateFn = async () => {
