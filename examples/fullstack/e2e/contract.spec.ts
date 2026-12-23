@@ -23,6 +23,28 @@ async function addNote(page: Page, text: string) {
   await expect(page.getByRole("list", { name: "Notes" }).getByText(text, { exact: true })).toBeVisible();
 }
 
+// Neither the authenticator secret nor a recovery code may be kept in browser storage
+// (CONTRACT.md 4.5): checked right after they are shown and after a navigation away.
+async function expectNoSecretStored(page: Page, secret: string, codes: string[]) {
+  const stored = await page.evaluate(() =>
+    JSON.stringify([Object.entries(window.localStorage), Object.entries(window.sessionStorage)]));
+  const kept = [secret, ...codes].some((v) => v.length > 0 && stored.includes(v));
+  expect(kept, "no authenticator secret or recovery code in localStorage or sessionStorage").toBe(false);
+}
+
+// Script and stylesheet requests of a page that failed: a page whose assets do not load is blank.
+function failedAssets(page: Page): string[] {
+  const failed: string[] = [];
+  const asset = (type: string) => type === "script" || type === "stylesheet";
+  page.on("response", (r) => {
+    if (asset(r.request().resourceType()) && r.status() >= 400) failed.push(`${r.status()} ${new URL(r.url()).pathname}`);
+  });
+  page.on("requestfailed", (r) => {
+    if (asset(r.resourceType())) failed.push(`failed ${new URL(r.url()).pathname}`);
+  });
+  return failed;
+}
+
 test("the transport badge shows the transport the stack was started with", async ({ browser }) => {
   expect(badgeText, "E2E_TRANSPORT is rest, graphql or grpc").toBeTruthy();
   const { context, page } = await freshPage(browser);
@@ -146,9 +168,13 @@ test("two-step sign-in: turn it on, then sign in with a code", async ({ browser 
     await expect(page.getByText("Two-step sign-in is off", { exact: true })).toBeVisible();
     const { secret, codes } = await turnOnTotp(page, user);
     expect(codes.every((c) => c.length > 0), "recovery codes are not empty").toBe(true);
+    await expectNoSecretStored(page, secret, codes);
     await expect(status(page)).toContainText("Two-step sign-in is on. Save these recovery codes now");
     await expect(page.getByText("Two-step sign-in is on", { exact: true })).toBeVisible();
     await expect(page.getByText("Recovery codes left: 10")).toBeVisible();
+    await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+    await expect(page).toHaveURL(signedInPath);
+    await expectNoSecretStored(page, secret, codes);
 
     await signOut(page);
     await passwordStep(page, user);
@@ -179,6 +205,64 @@ test("two-step sign-in: turn it on, then sign in with a code", async ({ browser 
     await context.close();
   }
 });
+
+test("a reload two levels deep (the second sign-in step) keeps the page working", async ({ browser }) => {
+  const { context, page } = await freshPage(browser);
+  try {
+    const user = newUser();
+    await signUp(page, user);
+    const { secret } = await turnOnTotp(page, user);
+    await signOut(page);
+    await passwordStep(page, user);
+    const failed = failedAssets(page);
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: "Two-step sign-in" })).toBeVisible();
+    await page.getByLabel("Code", { exact: true }).fill(totpCode(secret, Date.now() + 30_000));
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(signedInPath);
+    await page.goto("/no/such-page");
+    await page.waitForLoadState("networkidle");
+    expect(failed, "every script and stylesheet loaded").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// go-htmx promises that every page works with JavaScript off (CONTRACT.md 9.5). A plain form post
+// must carry the page's Origin, so no step may be refused with 403.
+if (stack === "go-htmx") {
+  test("go-htmx with JavaScript off: notes, two-step sign-in and sign-out", async ({ browser }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    const refused: string[] = [];
+    page.on("response", (r) => { if (r.status() === 403) refused.push(new URL(r.url()).pathname); });
+    try {
+      const user = await userWithRole(page, "writer");
+      const text = note();
+      await addNote(page, text);
+      const item = page.getByRole("list", { name: "Notes" }).getByRole("listitem").filter({ hasText: text });
+      await item.getByRole("button", { name: "Delete" }).click();
+      await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+
+      const { secret, codes } = await turnOnTotp(page, user);
+      expect(codes.length).toBe(10);
+      await page.goto("/security");
+      await expect(page.getByText("Two-step sign-in is on", { exact: true })).toBeVisible();
+
+      await signOut(page);
+      await expect(status(page)).toHaveText("You are signed out.");
+      await passwordStep(page, user);
+      await expect(page.getByRole("heading", { level: 1, name: "Two-step sign-in" })).toBeVisible();
+      await page.getByLabel("Code", { exact: true }).fill(totpCode(secret, Date.now() + 30_000));
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await expect(page).toHaveURL(signedInPath);
+      await expect(page.getByText(user.email, { exact: true }).first()).toBeVisible();
+      expect(refused, "no request was refused with 403").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("the sessions page marks this browser and can end another", async ({ browser }) => {
   const first = await freshPage(browser);
