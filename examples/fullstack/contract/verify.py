@@ -456,9 +456,14 @@ def transport_findings(transport, w):
 
 # Ways to spell a state-changing BFF route that a router might still send to the handler
 # (CONTRACT.md 4.1: the check runs before routing; 5.17: unknown paths are 404). Each is sent
-# with a bad Origin and again as text/plain: the answer must be 403, 404 or 405.
+# with a bad Origin, as text/plain, and with a good Origin and JSON: the answer must be 403,
+# 404 or 405 (or, through Next.js, the repeated-slash 308).
 PATH_SPELLINGS = ["/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin",
                   "/bff/%2e/signin", "/bff/signin/", "/BFF/signin", "/bff//signin", "/api/%2e%2e/bff/signin"]
+
+# Spellings of POST /bff/notes (and of the {id} route) that decode, or lose a dot segment, to it.
+NOTE_SPELLINGS = ["/bff/notes/%2e", "/bff/notes/%2E", "/bff/notes/.", "/bff/notes/%2e%2e", "/bff/notes/x/..",
+                  "/bff/notes/", "/bff/%6eotes", "/bff/./notes", "/bff/notes;x", "/%62ff/notes"]
 
 
 def spelling_problem(r):
@@ -708,7 +713,10 @@ def checks(run):
 
     logins_before = counted(login_count)
     for path in PATH_SPELLINGS:
-        for label, kw in (("a foreign Origin", {"origin": "http://evil.example"}), ("text/plain", {"ctype": "text/plain"})):
+        good = {"origin": r_.origin, "ctype": "application/json"}
+        for label, kw in (("a foreign Origin", {"origin": "http://evil.example", "ctype": "application/json"}),
+                          ("a good Origin and text/plain", {"origin": r_.origin, "ctype": "text/plain"}),
+                          ("a good Origin and JSON", good)):
             r = r_.send("POST", path, bogus, track=False, **kw)
             why = spelling_verdict(r, path, r_.base, r_.nextjs)
             check("POST %s with %s is 403, 404 or 405, never sign-in (4.1, 5.17)" % (path, label), why is None, "%s %s" % (r.brief(), why))
@@ -760,8 +768,6 @@ def checks(run):
     r1 = a.call("POST", "/bff/notes", {"text": hostile})
     n1 = r1.json if isinstance(r1.json, dict) else {}
     check("POST /bff/notes is 201", r1.status == 201, r1.brief())
-    rs = a.call("POST", "/%62ff/notes", {"text": "x"}, track=False)
-    check("a writer's POST /%62ff/notes with a good Origin is 403, 404 or 405, never 201 (4.1, 5.17)", spelling_problem(rs) is None, "%s %s" % (rs.brief(), spelling_problem(rs)))
     check("  the text comes back exactly as sent", n1.get("text") == hostile, "")
     check("  id is 16 hex characters", bool(HEX16.match(str(n1.get("id")))), "")
     check("  author is the author's email, created_at is RFC 3339 UTC with Z", n1.get("author") == A["email"] and bool(TIME_Z.match(str(n1.get("created_at")))), "")
@@ -775,6 +781,18 @@ def checks(run):
     listing = (a.call("GET", "/bff/notes").json or {}).get("items") or []
     check("GET /bff/notes lists the notes newest first", [n.get("id") for n in listing[:3]] == [(n_max.json or {}).get("id"), n2.get("id"), n1.get("id")], "")
     check("  and returns the stored text unchanged", any(n.get("text") == hostile for n in listing), "")
+    # Spellings of the notes routes, from a writer with a good Origin and JSON: only the path check
+    # can refuse them, and a router that decodes or removes dot segments would make a note (4.1).
+    spelled = "spelled-" + tag
+    for path in NOTE_SPELLINGS:
+        r = a.call("POST", path, {"text": spelled}, track=False, origin=r_.origin, ctype="application/json")
+        check("a writer's POST %s with a good Origin and JSON is 403, 404 or 405, never 201 (4.1)" % path,
+              spelling_problem(r) is None, "%s %s" % (r.brief(), spelling_problem(r)))
+    for path in ("/bff/notes/%2e", "/bff/notes/."):
+        r = a.call("DELETE", path, track=False, origin=r_.origin, ctype="application/json")
+        check("a writer's DELETE %s is 403, 404 or 405 (4.1)" % path, spelling_problem(r) is None, "%s %s" % (r.brief(), spelling_problem(r)))
+    listing = (a.call("GET", "/bff/notes").json or {}).get("items") or []
+    check("  no spelling made a note", not any(n.get("text") == spelled for n in listing), "")
 
     invalid = [("an empty text", ""), ("only spaces", "   "), ("only spaces and newlines", " \n \n"), ("501 code points", "x" * 501),
                ("501 emoji", "\U0001F600" * 501), ("a tab", "a\tb"), ("U+0000", "a\u0000b"), ("a carriage return", "a\rb"),
@@ -836,6 +854,13 @@ def checks(run):
     revokes_before = r_.witness and revoke_count(r_.transport, witness_counts(r_))
     for label, sid in (("65 characters", "a" * 65), ("a trailing newline", "abc%0A"), ("a trailing newline after a real-looking ID", "a" * 20 + "%0A")):
         expect("DELETE /bff/sessions/{id} with %s is 404 not_found (5.9)" % label, s1.call("DELETE", "/bff/sessions/" + sid), 404, "not_found")
+    sid2s = str(sid2 or "x")
+    for label, path in (("the other session's ID with its first character percent-encoded", "/bff/sessions/%%%02X%s" % (ord(sid2s[0]), sid2s[1:])),
+                        ("%2e", "/bff/sessions/%2e"), ("a dot segment", "/bff/sessions/x/.."), ("an escaped prefix", "/%62ff/sessions/" + sid2s)):
+        r = s1.call("DELETE", path, track=False, origin=r_.origin, ctype="application/json")
+        check("DELETE with %s (good Origin and JSON) is 403, 404 or 405 (4.1)" % label, spelling_problem(r) is None, "%s %s" % (r.brief(), spelling_problem(r)))
+    r = s2.copy().call("GET", "/bff/me")
+    check("  and the other session still works", r.status == 200, r.brief())
     if r_.witness and revokes_before is not None:
         now = revoke_count(r_.transport, witness_counts(r_))
         check("  and made no call to Chabi (5.9)", now == revokes_before, "%s -> %s" % (revokes_before, now))
