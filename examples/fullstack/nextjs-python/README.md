@@ -31,6 +31,10 @@ cd examples/fullstack/nextjs-python/web
 npm ci && npm run build && PORT=3003 npm run start
 ```
 
+`npm run start` runs Next.js behind `web/server.mjs`, which answers `404` for any
+non-canonical `/bff` spelling (CONTRACT.md 4.1). `npm run dev` skips that server, so use it
+only for local editing, never to check the contract.
+
 ## Settings
 
 The backend settings are in section 2.2 of the contract and are written to `api/.env` by

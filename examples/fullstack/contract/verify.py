@@ -459,7 +459,8 @@ def transport_findings(transport, w):
 # with a bad Origin, as text/plain, and with a good Origin and JSON: the answer must be 403,
 # 404 or 405 (or, through Next.js, the repeated-slash 308).
 PATH_SPELLINGS = ["/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin",
-                  "/bff/%2e/signin", "/bff/signin/", "/BFF/signin", "/bff//signin", "/api/%2e%2e/bff/signin"]
+                  "/bff/%2e/signin", "/bff/signin/", "/BFF/signin", "/bff//signin", "/bff\\signin",
+                  "/api/%2e%2e/bff/signin"]
 
 # Spellings of POST /bff/notes (and of the {id} route) that decode, or lose a dot segment, to it.
 NOTE_SPELLINGS = ["/bff/notes/%2e", "/bff/notes/%2E", "/bff/notes/.", "/bff/notes/%2e%2e", "/bff/notes/x/..",

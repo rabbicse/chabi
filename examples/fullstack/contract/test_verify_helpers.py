@@ -144,7 +144,7 @@ class ArgsTest(unittest.TestCase):
 
 class PathSpellingTest(unittest.TestCase):
     def test_required_spellings_are_covered(self):
-        for p in ("/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/bff/%2e/signin", "/bff/signin/"):
+        for p in ("/%62ff/signin", "/bff/%73ignin", "/bff/signin;x", "//bff/signin", "/bff/./signin", "/bff/%2e/signin", "/bff/signin/", "/bff\\signin"):
             self.assertIn(p, verify.PATH_SPELLINGS)
 
     def resp(self, status, headers=()):

@@ -30,6 +30,10 @@ cd examples/fullstack/nextjs-java/web && npm ci && npm run build
 PORT=3001 npm run start                # and, in api/, ./run.sh
 ```
 
+`npm run start` runs Next.js behind `web/server.mjs`, which answers `404` for any
+non-canonical `/bff` spelling (CONTRACT.md 4.1). `npm run dev` skips that server, so use it
+only for local editing, never to check the contract.
+
 `BFF_URL` (default in `web/stack.json`) is read by `next build`: set it before building if
 the backend is elsewhere. No setting starts with `NEXT_PUBLIC_`. The backend keeps its
 refresh map in memory: with several instances use sticky sessions.

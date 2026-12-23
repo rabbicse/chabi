@@ -243,8 +243,9 @@ Either way it never reaches sign-in and never answers `2xx` or `3xx`.
 
 **Exception, Next.js frontends only (stacks 1 to 4).** Next.js answers a request target with a
 repeated slash (`//bff/signin`, `/bff//signin`) with its own `308` before any application
-code runs; nothing in the app (`proxy.ts`, `next.config.ts` rewrites, redirects or
-`skipMiddlewareUrlNormalize`) can intercept it. For those two spellings of `/bff/signin`, that
+code runs; nothing inside Next.js (`proxy.ts`, `next.config.ts` rewrites, redirects or
+`skipMiddlewareUrlNormalize`) can intercept it. Stack 1 has only Next.js, so it answers that
+`308`; the web of stacks 2 to 4 answers `404` instead (see below), which the rule also allows. For those two spellings of `/bff/signin`, that
 `308` is accepted when its `Location` is the same-origin canonical path (the slashes
 collapsed, no query, no fragment) and it sets no cookie. `verify.py` checks exactly that, and
 that a `POST` to the canonical path with the same foreign `Origin` (or `text/plain`) is still
@@ -252,7 +253,8 @@ that a `POST` to the canonical path with the same foreign `Origin` (or `text/pla
 Next.js also resolves dot segments and percent-encoded dots (`/bff/./signin`, `/bff/%2e/notes`)
 before `proxy.ts` or a rewrite sees the path, so the shared web of stacks 2 to 4 runs Next.js
 behind a small Node server (`web/server.mjs`, `npm run start`) that reads the raw request
-target and answers `404` for any non-canonical `/bff` spelling, repeated slashes included.
+target and answers `404` for any non-canonical `/bff` spelling, repeated slashes and
+backslashes included.
 
 ### 4.2 Refresh, single-flight
 

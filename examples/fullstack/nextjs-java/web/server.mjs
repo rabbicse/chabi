@@ -12,13 +12,15 @@ const port = Number(process.env.PORT || 3000);
 const app = next({ dev: false, port });
 const handle = app.getRequestHandler();
 
-// A /bff path is spelled exactly: lower-case segments of letters, digits, '-' and '_', no
-// escapes, no dot or empty segments, no ';', no trailing slash.
+// A /bff path is spelled exactly: segments of ASCII letters, digits, '-' and '_' (proxy.ts
+// then refuses case variants), no escapes, no dot or empty segments, no ';', no backslash, no
+// trailing slash.
 const canonical = /^\/bff(\/[A-Za-z0-9_-]+)*$/;
 
 // Whether any segment of the raw path names bff once decoded, cut at ';' and case-folded.
+// Segments are split at '/' and at the backslash, which some servers treat as a separator.
 function touchesBff(path) {
-  return path.split("/").some((segment) => {
+  return path.split(/[\/\\]/).some((segment) => {
     let s = segment;
     try {
       s = decodeURIComponent(segment);
@@ -49,7 +51,11 @@ createServer((req, res) => {
     res.end(req.method === "HEAD" ? undefined : refusal);
     return;
   }
-  handle(req, res);
+  handle(req, res).catch((err) => {
+    console.error("request failed:", err);
+    if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+    res.end();
+  });
 }).listen(port, () => {
   console.log(`ready on port ${port}`);
 });
