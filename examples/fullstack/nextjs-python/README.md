@@ -3,7 +3,7 @@
 Stack 4 of the full-stack examples; the rules every stack follows are in
 [`../CONTRACT.md`](../CONTRACT.md) and the overview is in
 [docs/examples/fullstack.md](../../../docs/examples/fullstack.md). A notes app signed in
-with Chabi: the contract's Next.js web (its `web/` folder is not in this branch yet; the same web is in [`../nextjs-java/web`](../nextjs-java/web)) in front of a Python backend in `api/` that is
+with Chabi: the contract's Next.js web in `web/` in front of a Python backend in `api/` that is
 the backend-for-frontend (`/bff/*`) and the notes API (`/api/*`).
 
 ```
@@ -12,12 +12,14 @@ browser ──▶ Next.js (localhost:3003) ──/bff/* rewrite──▶ Python 
 
 ## Run
 
-The Next.js `web/` folder is not in this branch yet, so only the backend is started here.
+`web/` is a copy of `nextjs-java/web`; only `stack.json` and `.env.example` differ
+(`contract/check-copies.sh` checks it). `configure.sh` writes `api/.env` and `web/.env`.
 
 ```sh
 examples/setup.sh                      # needs a running Chabi
-examples/fullstack/nextjs-python/api/configure.sh
+examples/fullstack/nextjs-python/configure.sh
 cd examples/fullstack/nextjs-python/api && pip install -r requirements.txt && python3 -m app.main
+cd ../web && npm ci && npm run build && PORT=3003 npm run start
 ```
 
 ## Settings
