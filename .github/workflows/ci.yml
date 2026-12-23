@@ -932,6 +932,76 @@ jobs:
             [ -f "$f" ] || continue; echo "== $f"; cat "$f"
           done
 
+  admin-console:
+    # The admin console example (an example, not a released product) end to
+    # end: run.sh builds and starts Chabi and the console backend, which serves
+    # the built page, and Playwright drives it.
+    name: Example admin console (Go + browser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Test the console backend
+        working-directory: examples/admin-console/api
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Type-check and build the web page
+        # The built page must not name a token or a secret.
+        working-directory: examples/admin-console/web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          if grep -rEil "client_secret|refresh_token|access_token|mfa_token|ADMIN_KEY|SESSION_SECRET" dist; then echo "the built page names a token or a secret"; exit 1; fi
+      - name: Start the console
+        # run.sh starts Chabi with a random root key and runs configure.sh,
+        # which prints the administrator's password and TOTP secret once. That
+        # output goes to a mode 600 file for the browser tests and is never
+        # printed; nor is Chabi's log (its "log" mailer prints live tokens).
+        env:
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          umask 077
+          ./examples/admin-console/run.sh > "$RUNNER_TEMP/console-setup.txt" 2>&1 &
+          for _ in $(seq 1 300); do curl -fs 127.0.0.1:3010/healthz >/dev/null && exit 0; sleep 1; done
+          echo "the console did not start; run.sh said (secret lines left out):"
+          grep -v -E 'password|TOTP|otpauth' "$RUNNER_TEMP/console-setup.txt" | tail -40; exit 1
+      - name: Install the browser tests' packages and Chromium
+        working-directory: examples/admin-console/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Browser tests
+        # Playwright's own exit status counts (pipefail), and a skipped test or
+        # a run that never reports would look like a pass, so the step also
+        # fails unless all nine tests passed and none was skipped or failed.
+        working-directory: examples/admin-console/e2e
+        shell: bash
+        env:
+          E2E_BASE_URL: http://localhost:3010
+          E2E_SETUP_FILE: ${{ runner.temp }}/console-setup.txt
+        run: |
+          set -o pipefail
+          npx playwright test --reporter=list | tee "$RUNNER_TEMP/pw-console.txt"
+          grep -Eq '^ *9 passed' "$RUNNER_TEMP/pw-console.txt" || { echo "not all 9 browser tests passed"; exit 1; }
+          if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-console.txt"; then echo "a test was skipped or failed"; exit 1; fi
+      - name: Stop the console
+        run: |
+          ./examples/admin-console/run.sh stop
+          for port in 8080 3010; do
+            if curl -s -o /dev/null --max-time 2 "127.0.0.1:$port/"; then echo "port $port still answers"; exit 1; fi
+          done
+      - name: Logs
+        if: failure()
+        # The secret lines of configure.sh's output and Chabi's log are not shown.
+        run: grep -v -E 'password|TOTP|otpauth' "$RUNNER_TEMP/console-setup.txt" || true
+
   sso-example:
     # The single sign-on example (not ready: still being built and not
     # independently reviewed): the sign-in app and two web apps against a real

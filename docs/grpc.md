@@ -363,6 +363,7 @@ The client secret is returned only by `CreateApplication` and
 | `ListUserRoles` | `GET …/users/{id}/roles` |
 | `AssignUserRole` | `PUT …/users/{id}/roles/{role_id}` |
 | `UnassignUserRole` | `DELETE …/users/{id}/roles/{role_id}` |
+| `ListEffectivePermissions` | `GET …/users/{id}/effective-permissions` |
 
 ### RoleService
 

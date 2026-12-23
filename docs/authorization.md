@@ -105,6 +105,11 @@ For management calls Chabi reads the caller's roles from the database on every
 request, so granting or removing `chabi:admin` takes effect on the very next call,
 even for an access token issued earlier.
 
+To see what a user can do and why, `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions`
+lists each permission the user holds (sorted) with the roles that grant it, and marks the
+built-in `chabi:` permissions as `reserved`. It needs the same credential as listing the
+user's roles, and a user of another tenant answers `not_found`.
+
 Guard rails:
 
 - The `chabi:` permission prefix is reserved; tenants cannot define `chabi:anything`.
@@ -112,6 +117,10 @@ Guard rails:
 - A tenant administrator can grant `chabi-admin` to others in the tenant. That is
   intended: they administer the tenant. They cannot reach any other tenant.
 - The root key has no user identity: it cannot call `/api/v1/users/me`.
+
+For a worked example of an administrator-token console, see the
+[admin console example](../examples/admin-console). It is an example, not a released
+product.
 
 Treat the root key like a database superuser password. Prefer tenant administrators
 for routine work, since their actions are attributed to a person in the audit trail.

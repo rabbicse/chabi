@@ -283,6 +283,10 @@ func TestUserRoleAndSessionManagement(t *testing.T) {
 	if list := must(h.users.ListUserRoles(h.root(), &chabipb.ListUserRolesRequest{TenantId: tid, UserId: uid}))(t); len(list.GetRoles()) != 1 || list.GetRoles()[0].GetName() != "reader" {
 		t.Fatalf("user roles: %v", list)
 	}
+	if eff := must(h.users.ListEffectivePermissions(h.root(), &chabipb.ListEffectivePermissionsRequest{TenantId: tid, UserId: uid}))(t).GetPermissions(); len(eff) != 1 ||
+		eff[0].GetPermission() != "orders:read" || eff[0].GetReserved() || len(eff[0].GetRoles()) != 1 || eff[0].GetRoles()[0].GetId() != rid || eff[0].GetRoles()[0].GetName() != "reader" {
+		t.Fatalf("effective permissions: %v", eff)
+	}
 	must(h.users.UnassignUserRole(h.root(), &chabipb.UnassignUserRoleRequest{TenantId: tid, UserId: uid, RoleId: rid}))(t)
 	if list := must(h.users.ListUserRoles(h.root(), &chabipb.ListUserRolesRequest{TenantId: tid, UserId: uid}))(t); len(list.GetRoles()) != 0 {
 		t.Fatalf("user roles after unassigning: %v", list)

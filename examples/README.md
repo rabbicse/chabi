@@ -29,6 +29,7 @@ out of the browser entirely, compared in [docs/examples/fullstack.md](../docs/ex
 | [`fullstack/vite-go`](fullstack/vite-go) | React + Vite served by a Go BFF, REST, GraphQL or gRPC to Chabi | 3004 |
 | [`fullstack/angular-go`](fullstack/angular-go) | Angular served by a Go BFF, REST, GraphQL or gRPC to Chabi | 3005 |
 | [`fullstack/go-htmx`](fullstack/go-htmx) | Go templates + htmx, one Go program, REST, GraphQL or gRPC to Chabi | 3006 |
+| [`admin-console`](admin-console) | Tenant admin console (an example, not a released product): React + Go BFF, signed in as a tenant administrator | 3010 |
 | [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go | 4000, 4001, 4002 |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |

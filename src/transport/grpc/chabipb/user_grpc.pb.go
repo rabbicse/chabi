@@ -47,6 +47,9 @@ type UserServiceClient interface {
 	RemoveUserPasskey(ctx context.Context, in *RemoveUserPasskeyRequest, opts ...grpc.CallOption) (*RemoveUserPasskeyResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error)
+	// ListEffectivePermissions lists the permissions a user holds through their
+	// roles, each with the roles that grant it.
+	ListEffectivePermissions(ctx context.Context, in *ListEffectivePermissionsRequest, opts ...grpc.CallOption) (*ListEffectivePermissionsResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
 	// the user already has succeeds. It takes effect on the user's next call
 	// to Chabi and in the next access token issued to them.
@@ -157,6 +160,15 @@ func (c *userServiceClient) ListUserRoles(ctx context.Context, in *ListUserRoles
 	return out, nil
 }
 
+func (c *userServiceClient) ListEffectivePermissions(ctx context.Context, in *ListEffectivePermissionsRequest, opts ...grpc.CallOption) (*ListEffectivePermissionsResponse, error) {
+	out := new(ListEffectivePermissionsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/ListEffectivePermissions", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *userServiceClient) AssignUserRole(ctx context.Context, in *AssignUserRoleRequest, opts ...grpc.CallOption) (*AssignUserRoleResponse, error) {
 	out := new(AssignUserRoleResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.UserService/AssignUserRole", in, out, opts...)
@@ -217,6 +229,9 @@ type UserServiceServer interface {
 	RemoveUserPasskey(context.Context, *RemoveUserPasskeyRequest) (*RemoveUserPasskeyResponse, error)
 	// ListUserRoles lists the roles assigned to a user.
 	ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error)
+	// ListEffectivePermissions lists the permissions a user holds through their
+	// roles, each with the roles that grant it.
+	ListEffectivePermissions(context.Context, *ListEffectivePermissionsRequest) (*ListEffectivePermissionsResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
 	// the user already has succeeds. It takes effect on the user's next call
 	// to Chabi and in the next access token issued to them.
@@ -262,6 +277,9 @@ func (UnimplementedUserServiceServer) RemoveUserPasskey(context.Context, *Remove
 }
 func (UnimplementedUserServiceServer) ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListUserRoles not implemented")
+}
+func (UnimplementedUserServiceServer) ListEffectivePermissions(context.Context, *ListEffectivePermissionsRequest) (*ListEffectivePermissionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListEffectivePermissions not implemented")
 }
 func (UnimplementedUserServiceServer) AssignUserRole(context.Context, *AssignUserRoleRequest) (*AssignUserRoleResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method AssignUserRole not implemented")
@@ -464,6 +482,24 @@ func _UserService_ListUserRoles_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_ListEffectivePermissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListEffectivePermissionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).ListEffectivePermissions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.UserService/ListEffectivePermissions",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).ListEffectivePermissions(ctx, req.(*ListEffectivePermissionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _UserService_AssignUserRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AssignUserRoleRequest)
 	if err := dec(in); err != nil {
@@ -564,6 +600,10 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListUserRoles",
 			Handler:    _UserService_ListUserRoles_Handler,
+		},
+		{
+			MethodName: "ListEffectivePermissions",
+			Handler:    _UserService_ListEffectivePermissions_Handler,
 		},
 		{
 			MethodName: "AssignUserRole",
