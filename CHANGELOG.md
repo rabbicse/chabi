@@ -14,7 +14,8 @@ breaking changes; they are marked **Breaking**.
   (standalone components, signals, functional route guards) on the same Go backend-for-frontend
   as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
   cookie, no token in the browser, password sign-in with an authenticator app or recovery code.
-  Not a production template.
+  `CHABI_TRANSPORT` selects REST, GraphQL or gRPC (the gRPC channel is plaintext, for loopback or
+  private networks only; anything else needs a TLS-terminating proxy). Not a production template.
 - **Full-stack matrix, .NET backend over GraphQL and gRPC** (`examples/fullstack/nextjs-dotnet`).
   `CHABI_TRANSPORT=graphql` or `grpc` makes the ASP.NET Core backend call Chabi over GraphQL
   or gRPC instead of REST; the browser sees the same error codes either way. The gRPC channel

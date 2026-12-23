@@ -240,7 +240,6 @@ test("page JavaScript and HTML hold no token, secret or session", async ({ brows
     // htmx 2.0.11 keeps the current path in sessionStorage (no user data); go-htmx may hold exactly
     // that one key, and only with a plain path (CONTRACT.md 4.5). Nothing else, on any stack.
     const sessionEntries = JSON.parse(exposed.session) as [string, string][];
-    console.log(`sessionStorage on ${stack}: ${exposed.session}`);
     const htmxPathOnly =
       stack === "go-htmx" &&
       sessionEntries.length === 1 &&
