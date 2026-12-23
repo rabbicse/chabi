@@ -253,10 +253,12 @@ func TestMFACodesWorkOnce(t *testing.T) {
 	token, code := w.challenge(), w.code()
 	_, _, err := w.Svc.LoginMFA(ctx, w.app, token, code, meta)
 	must(t, err)
-	for _, tok := range []string{token, w.challenge()} {
-		_, _, err = w.Svc.LoginMFA(ctx, w.app, tok, code, meta)
-		wantErr(t, err, domain.ErrInvalidMFACode)
-	}
+	// The token is spent; a new one does not make the code work again.
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, token, code, meta)
+	wantErr(t, err, domain.ErrInvalidMFAToken)
+	token = w.challenge()
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, token, code, meta)
+	wantErr(t, err, domain.ErrInvalidMFACode)
 	// The code before it is still within the allowed clock difference, but a
 	// newer one has been used.
 	earlier := security.TOTPCode(w.secret, security.TOTPStep(w.Clock.Now())-1)

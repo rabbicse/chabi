@@ -71,6 +71,16 @@ class AuthServiceStub:
                 request_serializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.FromString,
                 _registered_method=True)
+        self.BeginPasskeyLogin = channel.unary_unary(
+                '/chabi.v1.AuthService/BeginPasskeyLogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.FromString,
+                _registered_method=True)
+        self.FinishPasskeyLogin = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishPasskeyLogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.FromString,
+                _registered_method=True)
         self.StartExternalLogin = channel.unary_unary(
                 '/chabi.v1.AuthService/StartExternalLogin',
                 request_serializer=chabi_dot_v1_dot_auth__pb2.StartExternalLoginRequest.SerializeToString,
@@ -175,7 +185,11 @@ class AuthServiceServicer:
         recovery code. Use the same application's credentials as for Login.
 
         A wrong code (reason "invalid_mfa_code") can be followed by another try
-        with the same mfa_token until it expires. Each code works only once.
+        with the same mfa_token until it expires. Each code works only once, and
+        so does the mfa_token: after a success it fails with reason
+        "invalid_mfa_token", as does every other mfa_token of the user issued up
+        to then (with clocks that differ between servers, also one issued a
+        moment later).
         Repeated wrong codes lock the user's MFA, for longer each time
         (FAILED_PRECONDITION, reason "account_locked").
         """
@@ -190,6 +204,26 @@ class AuthServiceServicer:
         options for navigator.credentials.get(); finish with LoginMFA, sending
         the challenge ID and the browser's answer. It fails with NOT_FOUND while
         the server has no WebAuthn support.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def BeginPasskeyLogin(self, request, context):
+        """BeginPasskeyLogin starts a sign-in with a passkey, without email or
+        password. Use the application's credentials as for Login. It returns a
+        challenge and the options for navigator.credentials.get(); finish with
+        FinishPasskeyLogin. New, not independently reviewed; NOT_FOUND unless
+        CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishPasskeyLogin(self, request, context):
+        """FinishPasskeyLogin signs in with the browser's answer to the options from
+        BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
+        independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -316,6 +350,16 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     servicer.BeginWebAuthnLogin,
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.SerializeToString,
+            ),
+            'BeginPasskeyLogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.BeginPasskeyLogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.SerializeToString,
+            ),
+            'FinishPasskeyLogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishPasskeyLogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.SerializeToString,
             ),
             'StartExternalLogin': grpc.unary_unary_rpc_method_handler(
                     servicer.StartExternalLogin,
@@ -488,6 +532,60 @@ class AuthService:
             '/chabi.v1.AuthService/BeginWebAuthnLogin',
             chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.SerializeToString,
             chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def BeginPasskeyLogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/BeginPasskeyLogin',
+            chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishPasskeyLogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishPasskeyLogin',
+            chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.FromString,
             options,
             channel_credentials,
             insecure,

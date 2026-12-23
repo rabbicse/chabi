@@ -74,8 +74,11 @@ type mfaDoc struct {
 	RecoveryHashes []string   `bson:"recovery_hashes"`
 	Failures       int        `bson:"failures"`
 	LockedUntil    *time.Time `bson:"locked_until"`
-	CreatedAt      time.Time  `bson:"created_at"`
-	ConfirmedAt    *time.Time `bson:"confirmed_at"`
+	// TokensSpentThrough is missing from records written before mfa_tokens
+	// were single use, which reads as 0: nothing spent.
+	TokensSpentThrough int64      `bson:"tokens_spent_through"`
+	CreatedAt          time.Time  `bson:"created_at"`
+	ConfirmedAt        *time.Time `bson:"confirmed_at"`
 }
 
 type permissionDoc struct {

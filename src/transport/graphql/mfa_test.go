@@ -76,9 +76,13 @@ func TestMFA(t *testing.T) {
 	h.fails(h.gql(client, loginMFAMutation, M{"token": "not-a-token", "code": totp(h, secret)}), "invalid_mfa_token")
 	in := h.ok(h.gql(client, loginMFAMutation, M{"token": token, "code": totp(h, secret)}))
 	h.ok(h.gql(in.str("loginMfa.tokens.accessToken"), `{ me { user { id } } }`, nil))
+	// The token is spent, even with a code that was never used.
+	h.fails(h.gql(client, loginMFAMutation, M{"token": token, "code": recovery[0]}), "invalid_mfa_token")
+	token = h.challenge(h.gql(client, loginMutation, creds))
 	h.fails(h.gql(client, loginMFAMutation, M{"token": token, "code": totp(h, secret)}), "invalid_mfa_code")
 	h.ok(h.gql(client, loginMFAMutation, M{"token": token, "code": recovery[0]}))
 	// The application must identify itself again.
+	token = h.challenge(h.gql(client, loginMutation, creds))
 	h.fails(h.gql("", loginMFAMutation, M{"token": token, "code": recovery[1]}), "invalid_client")
 
 	const regenerate = `mutation($p: String!, $c: String!) { regenerateRecoveryCodes(password: $p, mfaCode: $c) }`

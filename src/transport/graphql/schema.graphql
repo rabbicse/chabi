@@ -155,7 +155,8 @@ type Mutation {
   """
   Finishes signing in with a code from the authenticator app or a recovery
   code, or with a security key. Use the mfa_token from login, and the same
-  application's credentials. Each code works only once. Send mfaCode, or
+  application's credentials. Each code works only once, and so does the
+  mfa_token: after a success it fails with invalid_mfa_token. Send mfaCode, or
   webauthnChallengeId and webauthnCredential together (from
   beginWebauthnLogin and the browser): mixing them fails with
   invalid_request. The WebAuthn arguments are new, not independently

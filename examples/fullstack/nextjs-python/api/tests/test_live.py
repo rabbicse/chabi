@@ -162,7 +162,13 @@ async def test_live_mfa(live, transport):
     assert tok2.access_token and tok2.refresh_token and tok2.session_id
     assert tok2.session_id != tok.session_id
     assert (await live.c.mfa(tok2.access_token, m)).recovery_codes_left == 9
-    await want_error(live.c.login_mfa(mfa_token, recovery[0], m), "invalid_mfa_code", 401)
+    # The mfa_token works once: after a success it is spent, even with an unused code.
+    await want_error(live.c.login_mfa(mfa_token, recovery[1], m), "invalid_mfa_token", 401)
+    # A recovery code works once too: a fresh mfa_token with the used code.
+    with pytest.raises(ChabiError) as info:
+        await live.c.login(email, password, m)
+    assert info.value.code == "mfa_required"
+    await want_error(live.c.login_mfa(info.value.details["mfa_token"], recovery[0], m), "invalid_mfa_code", 401)
     await want_error(live.c.login_mfa("not-an-mfa-token", recovery[1], m), "invalid_mfa_token", 401)
 
 

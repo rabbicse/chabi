@@ -143,6 +143,12 @@ an authenticator app code (TOTP), a recovery code or a
 - **An `mfa_token` is not enough to sign in.** It needs the same application and an unused
   code. It stops working after 5 minutes, or if the user's password or MFA setup changes,
   or their account is disabled.
+- **An `mfa_token` works once, across all instances.** The update that uses up the code
+  (or, for a security key, clears the count of guesses) also marks the token spent, so a
+  captured token cannot open a second session even with a new code. Of several requests
+  with one token and different right codes, exactly one succeeds. A wrong code spends
+  nothing. This holds once every instance runs a version with single-use tokens: during a
+  rolling upgrade, instances on an earlier version still accept a token more than once.
 - **A stolen user token is not enough to change MFA,** for a user with a password.
   Turning it on needs the password. Turning it off or replacing the recovery codes needs
   the password and a code. A user with an OPAQUE record has no password to give, so a
@@ -681,6 +687,12 @@ These are decisions, with their cost stated.
   attribution. Use tenant administrators for routine work.
 - **MFA has limits,** including phishing and lockouts. See
   [multi-factor authentication](#multi-factor-authentication).
+- **Finishing a sign-in spends the user's other pending `mfa_token`s too.** The MFA record
+  keeps one mark, not a list of spent tokens. Each token's number is its issue time (or just
+  above the mark), so a token numbered at or below the one just used stops working. That is
+  every token issued earlier and, when the instances' clocks differ, possibly one issued a
+  moment later on another instance. A user waiting at the code step on a second device must
+  enter the password again.
 - **Device tokens do not rotate,** and a remembered device skips MFA with the password
   alone. See [known devices](#known-devices).
 - **OPAQUE sign-in is experimental and has limits** of its own. See

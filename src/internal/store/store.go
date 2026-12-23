@@ -286,7 +286,8 @@ type Store interface {
 	// user, tenant, ID and Version must all match. Otherwise they return
 	// domain.ErrConflict and the caller must read it again. UpdateMFA changes
 	// the stored version but not m, and saves LastStep, RecoveryHashes,
-	// Failures, LockedUntil and ConfirmedAt. The other fields never change.
+	// Failures, LockedUntil, TokensSpentThrough and ConfirmedAt. The other
+	// fields never change. CreateMFA stores TokensSpentThrough as 0.
 	UpdateMFA(ctx context.Context, m *domain.MFA) error
 	DeleteMFA(ctx context.Context, m *domain.MFA) error
 

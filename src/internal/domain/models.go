@@ -240,8 +240,15 @@ type MFA struct {
 	// counted before it is checked, and a lock running out does not reset it.
 	Failures    int
 	LockedUntil *time.Time
-	CreatedAt   time.Time
-	ConfirmedAt *time.Time
+	// TokensSpentThrough makes an mfa_token single use. Each mfa_token
+	// carries a number, its issue time in Unix nanoseconds or more (see
+	// service.requireMFA). A token whose number is at or below this one is
+	// spent. A successful second step sets it to its token's number in the
+	// same write that uses up the code, so it never goes down while the
+	// record lives. 0 for a new record.
+	TokensSpentThrough int64
+	CreatedAt          time.Time
+	ConfirmedAt        *time.Time
 }
 
 type AuditEvent struct {
