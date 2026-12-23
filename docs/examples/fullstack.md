@@ -151,7 +151,7 @@ python3 examples/fullstack/contract/verify.py --base http://127.0.0.1:3004 \
     --stack vite-go --transport grpc --witness http://127.0.0.1:8090
 examples/fullstack/contract/run-stack.sh stop
 
-# Every stack on every transport, with the browser suite (e2e/, Playwright)
+# Every stack on each transport stacks.json lists for it, with the browser suite (e2e/, Playwright)
 examples/fullstack/contract/grid.sh
 ```
 

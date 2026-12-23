@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The whole grid: every stack on every transport, each with the shared checks (verify.py) and
+# The whole grid: every stack on each transport stacks.json lists for it, each with the shared checks (verify.py) and
 # the shared browser suite (e2e/contract.spec.ts), then a summary table.
 #
 #   grid.sh                      all seven stacks, each on the transports stacks.json lists for it
