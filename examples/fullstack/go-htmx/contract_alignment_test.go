@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +256,40 @@ func TestCanonicalPathsStillWork(t *testing.T) {
 	}
 	if w := h.post("DELETE", "/bff/notes/"+n.ID, "", h.sessionCookie(h.freshSession())); w.Code != 204 {
 		t.Errorf("DELETE /bff/notes/{id}: %d %s", w.Code, w.Body)
+	}
+}
+
+// The GraphQL documents the backend sends are the ones in CONTRACT.md
+// section 10, word for word, and every document there is one the backend has.
+func TestGraphQLDocumentsAreTheContracts(t *testing.T) {
+	contract, err := os.ReadFile("../CONTRACT.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inContract []string
+	for _, block := range strings.Split(string(contract), "```graphql\n")[1:] {
+		doc, _, _ := strings.Cut(block, "```")
+		inContract = append(inContract, strings.TrimSpace(doc))
+	}
+	files, err := filepath.Glob("chabi/graphql/*.graphql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no documents: %v", err)
+	}
+	ours := map[string]bool{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ours[strings.TrimSpace(string(b))] = true
+	}
+	for _, d := range inContract {
+		if !ours[d] {
+			t.Errorf("CONTRACT.md has a document the backend does not send:\n%s", d)
+		}
+		delete(ours, d)
+	}
+	for d := range ours {
+		t.Errorf("the backend sends a document CONTRACT.md does not have:\n%s", d)
 	}
 }

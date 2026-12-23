@@ -17,7 +17,8 @@ breaking changes; they are marked **Breaking**.
   (standalone components, signals, functional route guards) on the same Go backend-for-frontend
   as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
   cookie, no token in the browser, password sign-in with an authenticator app or recovery code.
-  Not a production template.
+  `CHABI_TRANSPORT` selects REST, GraphQL or gRPC (the gRPC channel is plaintext, for loopback or
+  private networks only; anything else needs a TLS-terminating proxy). Not a production template.
 - **Full-stack matrix, .NET backend over GraphQL and gRPC** (`examples/fullstack/nextjs-dotnet`).
   `CHABI_TRANSPORT=graphql` or `grpc` makes the ASP.NET Core backend call Chabi over GraphQL
   or gRPC instead of REST; the browser sees the same error codes either way. The gRPC channel
@@ -28,7 +29,7 @@ breaking changes; they are marked **Breaking**.
   httpOnly cookie of the other stacks, and also serves the same `/bff` and `/api` routes, so the
   shared contract checks apply to it. Pages work with JavaScript off (forms post to the program,
   which answers `303`, except the two one-time-secret pages); the vendored htmx 2.0.11 only avoids full page loads. Page forms check
-  the `Origin` header and the form content type like `/bff` does. Reaches Chabi over REST for now.
+  the `Origin` header and the form content type like `/bff` does. `CHABI_TRANSPORT` selects REST, GraphQL or gRPC (gRPC is plaintext, for loopback or private networks only).
 - **Java full-stack backend over GraphQL and gRPC** (`examples/fullstack/nextjs-java`):
   `CHABI_TRANSPORT` now selects REST, GraphQL or gRPC, with the same error codes in the
   browser on each. gRPC is plaintext, for loopback or private networks only.

@@ -80,6 +80,35 @@ func TestInfo(t *testing.T) {
 	}
 }
 
+// /bff/info reports the transport of the client in use, not a setting that
+// could disagree with it (CONTRACT.md sections 4.7 and 5.1).
+func TestInfoReportsTheClientsTransport(t *testing.T) {
+	for _, name := range []string{"graphql", "grpc"} {
+		h := newHarness(t, nil)
+		h.fake.name = name
+		w := h.do("GET", "/bff/info", "")
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"stack":"angular-go","backend":"go","transport":"`+name+`"}` {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}
+
+func TestNewClientFollowsCHABI_TRANSPORT(t *testing.T) {
+	for _, name := range []string{"rest", "graphql", "grpc"} {
+		cfg := testConfig("http://127.0.0.1:1")
+		cfg.Transport, cfg.GRPCTarget = name, "127.0.0.1:1"
+		c, err := newClient(cfg)
+		if err != nil || c.Name() != name {
+			t.Fatalf("%s: %v, %v", name, c, err)
+		}
+	}
+	cfg := testConfig("http://127.0.0.1:1")
+	cfg.Transport = "soap"
+	if _, err := newClient(cfg); err == nil {
+		t.Error("an unknown transport started")
+	}
+}
+
 func TestSignInSetsTheSessionCookieAndNoTokenInTheBody(t *testing.T) {
 	h := newHarness(t, nil)
 	tok := h.tokens()

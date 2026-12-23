@@ -238,6 +238,14 @@ test("page JavaScript and HTML hold no token, secret or session", async ({ brows
       sessionCount: window.sessionStorage.length,
       session: JSON.stringify(Object.entries(window.sessionStorage)),
     }));
+    // htmx 2.0.11 keeps the current path in sessionStorage (no user data); go-htmx may hold exactly
+    // that one key, and only with a plain path (CONTRACT.md 4.5). Nothing else, on any stack.
+    const sessionEntries = JSON.parse(exposed.session) as [string, string][];
+    const htmxPathOnly =
+      stack === "go-htmx" &&
+      sessionEntries.length === 1 &&
+      sessionEntries[0][0] === "htmx-current-path-for-history" &&
+      /^\/[A-Za-z0-9/_-]*$/.test(sessionEntries[0][1]);
     const html = await page.content();
     const leaks = (text: string) =>
       value.length > 0 && (text.includes(value) || text.includes(encodeURIComponent(value)));
@@ -251,7 +259,7 @@ test("page JavaScript and HTML hold no token, secret or session", async ({ brows
       "document.cookie has no session cookie": !exposed.cookie.includes(`chabi-${stack}`),
       "document.cookie has no token": !token(exposed.cookie),
       "localStorage is empty": exposed.localCount === 0,
-      "sessionStorage is empty": exposed.sessionCount === 0,
+      "sessionStorage is empty (go-htmx: only the htmx current path)": exposed.sessionCount === 0 || htmxPathOnly,
       "localStorage has no token or cookie value": !token(exposed.local) && !leaks(exposed.local),
       "sessionStorage has no token or cookie value": !token(exposed.session) && !leaks(exposed.session),
       "the page HTML has no cookie value": !leaks(html),
