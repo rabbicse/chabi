@@ -313,7 +313,8 @@ mixes the two answers `400 invalid_request`.
 **Keep the `mfa_token` private and do not store it.** It shows that the password was
 right, but cannot sign anyone in without an unused code. It lasts 5 minutes, and Chabi
 does not store it. It works once: after a second step succeeds with it, it answers
-`invalid_mfa_token`. Finishing a sign-in also ends the user's older pending tokens, for
+`invalid_mfa_token`. Finishing a sign-in also ends the user's other pending tokens issued
+up to then (with clocks that differ between servers, also some issued a moment later), for
 example on another device that is waiting at the code step.
 
 - **App codes** are six digits. Chabi accepts the current 30-second code and the ones

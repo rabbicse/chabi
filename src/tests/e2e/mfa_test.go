@@ -144,10 +144,33 @@ func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 		once(fmt.Sprintf("MFA step 2: recovery code %d", i+1), code, []instance{A, B}[i%2])
 	}
 	// An mfa_token works once: with two different right codes, one sent to
-	// each server at once, only one signs in.
+	// each server at once, only one signs in. The loser's code is still
+	// unused, and step 4 needs one.
 	good := codes.Recovery[6:]
-	if got := race(challenge("MFA step 2: one token, two codes", A), good[2], good[3]); got[http.StatusOK] != 1 || got[http.StatusUnauthorized] != 1 {
-		t.Fatalf("MFA step 2: one token with two right codes returned %v, want one 200 and one 401", got)
+	unused := ""
+	{
+		token := challenge("MFA step 2: one token, two codes", A)
+		pair := good[2:4]
+		var statuses [2]int
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i, code := range pair {
+			wg.Go(func() {
+				<-start
+				statuses[i], _ = c.call(ctx, []instance{A, B}[i], "POST", "/api/v1/auth/login/mfa", "",
+					body("mfa_token", token, "mfa_code", code), nil)
+			})
+		}
+		close(start)
+		wg.Wait()
+		switch statuses {
+		case [2]int{http.StatusOK, http.StatusUnauthorized}:
+			unused = pair[1]
+		case [2]int{http.StatusUnauthorized, http.StatusOK}:
+			unused = pair[0]
+		default:
+			t.Fatalf("MFA step 2: one token with two right codes returned %v, want one 200 and one 401", statuses)
+		}
 	}
 
 	// Step 3: the servers count wrong codes together, even if they all arrive
@@ -174,11 +197,18 @@ func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 	c.want(ctx, "MFA step 3: the same code after the unlock", B, "POST", "/api/v1/auth/login/mfa", "",
 		body("mfa_token", token, "mfa_code", good[1]), http.StatusOK, nil)
 
-	// Step 4: a reset on one server applies on the other at once.
+	// Step 4: a reset on one server applies on the other at once. The token
+	// is new and the code unused, so only the reset can refuse them, and it
+	// must be as invalid_mfa_token.
 	token = challenge("MFA step 4", B)
 	c.want(ctx, "MFA step 4: reset on A", A, "DELETE", userPath+"/mfa", adminKey, nil, http.StatusNoContent, nil)
-	c.want(ctx, "MFA step 4: an mfa_token from before the reset", B, "POST", "/api/v1/auth/login/mfa", "",
-		body("mfa_token", token, "mfa_code", good[2]), http.StatusUnauthorized, nil)
+	status, raw, ok := c.send(ctx, B, "POST", "/api/v1/auth/login/mfa", "", body("mfa_token", token, "mfa_code", unused))
+	var refused struct {
+		Error struct{ Code string }
+	}
+	if !ok || json.Unmarshal(raw, &refused) != nil || status != http.StatusUnauthorized || refused.Error.Code != "invalid_mfa_token" {
+		t.Fatalf("MFA step 4: an mfa_token from before the reset returned %d %q, want 401 invalid_mfa_token", status, refused.Error.Code)
+	}
 	c.want(ctx, "MFA step 4: sign in with the password on B", B, "POST", "/api/v1/auth/login", "",
 		body("email", email, "password", password), http.StatusOK, nil)
 }

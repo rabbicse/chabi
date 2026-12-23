@@ -516,13 +516,16 @@ breaking changes; they are marked **Breaking**.
   `invalid_mfa_token`), even with a code that was never used. Before, a captured token and
   one later code could open another session within the token's 5 minutes. A wrong code or
   key still spends nothing, so the user can type again. Finishing a sign-in also spends the
-  user's older pending `mfa_token`s, so a second device that is waiting at the code step
-  must enter the password again. Two exchanges at once with different right codes give
+  user's other pending `mfa_token`s issued up to then (with clocks that differ between
+  instances, also some issued a moment later), so a second device that is waiting at the
+  code step must enter the password again. Two exchanges at once with different right codes give
   exactly one success, on every instance and database. The token format, its lifetime and
   the error codes do not change. New migrations add one column to `user_mfa`
   (`0013_mfa_tokens`, MySQL `0010_mfa_tokens`). An `mfa_token` issued by an earlier version
   is refused once, so a sign-in that is at the code step during the upgrade starts again
-  with the password.
+  with the password. **During a rolling upgrade, instances on the previous version ignore
+  the new field and still accept a token more than once; single use holds once every
+  instance runs this version.**
 - **Dependency updates for published advisories.** `golang.org/x/net` is now v0.64.0
   (GO-2026-7051, GO-2026-7052) in the server, the gRPC transport, the Gin adapter and the
   test module, and the ASP.NET Core example takes `Microsoft.Bcl.Cryptography` 10.0.16

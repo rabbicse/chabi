@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
@@ -52,9 +53,13 @@ func testMFASpentTokens(t *testing.T, f fixture) {
 		t.Fatalf("a change to the user changed the mark: %d", again.TokensSpentThrough)
 	}
 
-	// Setting MFA up again starts a new record, with nothing spent.
+	// Setting MFA up again starts a new record, with nothing spent, whatever
+	// mark the record passed to CreateMFA carries.
 	must(t, f.st.DeleteMFA(ctx, again))
-	fresh := f.mfa(u)
+	must(t, f.st.CreateMFA(ctx, &domain.MFA{ID: security.NewID(), UserID: u.ID, TenantID: tn.ID, TOTPSecret: "sealed",
+		TokensSpentThrough: mark, CreatedAt: ts(0)}))
+	fresh, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
 	if fresh.TokensSpentThrough != 0 {
 		t.Fatalf("a record set up again has mark %d, want 0", fresh.TokensSpentThrough)
 	}

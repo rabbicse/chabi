@@ -431,13 +431,18 @@ func (s *Service) changeMFA(ctx context.Context, rec *domain.MFA, apply func(*do
 // requests sent at the same moment all be checked before any was counted.
 func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, m Meta,
 	save func(context.Context, *domain.MFA) error) error {
-	return s.useMFACodeFor(ctx, rec, code, 0, m, save)
+	return s.useMFACodeFor(ctx, rec, code, noMFAToken, m, save)
 }
 
+// noMFAToken is useMFACodeFor's token for a code with no mfa_token. It is not
+// 0, so that a token without a number (0) that got this far is still checked,
+// and refused, by the write.
+const noMFAToken int64 = -1
+
 // useMFACodeFor is useMFACode for the second step with the mfa_token whose
-// Number is token (0 for none). The write that uses up the code also spends
-// the token, and refuses with invalid_mfa_token if another request spent it
-// first, so of several requests with one token and different right codes only
+// Number is token, or noMFAToken for none. The write that uses up the code
+// also spends the token, and refuses with invalid_mfa_token if it is already
+// spent, so of several requests with one token and different right codes only
 // one succeeds. A wrong code spends nothing.
 func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code string, token int64, m Meta,
 	save func(context.Context, *domain.MFA) error) error {
@@ -458,7 +463,7 @@ func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code strin
 	recovery := false
 	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
 		recovery = false
-		if token != 0 && token <= cur.TokensSpentThrough {
+		if token != noMFAToken && token <= cur.TokensSpentThrough {
 			return domain.ErrInvalidMFAToken
 		}
 		if step, ok := security.MatchTOTP(secret, code, s.now()); ok && step > cur.LastStep {
@@ -470,7 +475,7 @@ func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code strin
 			return domain.ErrInvalidMFACode
 		}
 		cur.Failures, cur.LockedUntil = 0, nil
-		if token != 0 {
+		if token != noMFAToken {
 			cur.TokensSpentThrough = token
 		}
 		return nil

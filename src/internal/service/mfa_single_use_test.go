@@ -188,6 +188,25 @@ func TestMFATokenRace(t *testing.T) {
 			}
 		}
 	})
+	t.Run("code and key", func(t *testing.T) {
+		for range 20 {
+			w := newWebAuthnWorld(t)
+			w.addKey("YubiKey", "key-1")
+			token, before := w.challenge(), w.sessions()
+			st := w.startLogin(w.app, token)
+			ok := raceEach(2, func(i int) error {
+				if i == 0 {
+					_, _, err := w.Svc.LoginMFA(ctx, w.app, token, w.recovery[0], meta)
+					return err
+				}
+				_, _, err := w.finishLogin(token, st, assertion(st, "key-1", 0))
+				return err
+			})
+			if ok != 1 || w.sessions() != before+1 {
+				t.Fatalf("one token opened %d sessions (%d calls succeeded)", w.sessions()-before, ok)
+			}
+		}
+	})
 	t.Run("keys", func(t *testing.T) {
 		// A synced passkey reports a sign count of 0 every time, so the sign
 		// count rule lets each answer through: only the token stops them.

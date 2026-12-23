@@ -354,7 +354,8 @@ paths:
         A wrong code answers `401 invalid_mfa_code`. The same `mfa_token` can be tried
         again until it expires, and each code works only once. The `mfa_token` works
         once too: after a second step succeeds with it, it answers
-        `401 invalid_mfa_token`, and so does every older `mfa_token` of the user. An
+        `401 invalid_mfa_token`, and so does every other `mfa_token` of the user issued up to
+        then (with clocks that differ between servers, also one issued a moment later). An
         expired `mfa_token`, or one that cannot be used for another reason, answers
         `401 invalid_mfa_token`: start again with the password.
 
