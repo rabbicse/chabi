@@ -305,14 +305,17 @@ mixes the two answers `400 invalid_request`.
 | Status | Code | What to do |
 |---|---|---|
 | 401 | `invalid_mfa_code` | Ask for another code. The same `mfa_token` still works until it expires. |
-| 401 | `invalid_mfa_token` | Start again with the password. The token expired, belongs to another application, or the user's password, status or MFA changed. |
+| 401 | `invalid_mfa_token` | Start again with the password. The token expired, was already used, belongs to another application, or the user's password, status or MFA changed. |
 | 423 | `account_locked` | Too many wrong codes. `Retry-After` says how long to wait. |
 | 409 | `mfa_busy` | Other requests kept changing the user's MFA record. Try again. |
 | 403 | `mfa_unavailable` | Chabi has no `CHABI_MFA_KEY`. |
 
 **Keep the `mfa_token` private and do not store it.** It shows that the password was
 right, but cannot sign anyone in without an unused code. It lasts 5 minutes, and Chabi
-does not store it.
+does not store it. It works once: after a second step succeeds with it, it answers
+`invalid_mfa_token`. Finishing a sign-in also ends the user's other pending tokens issued
+up to then (with clocks that differ between servers, also some issued a moment later), for
+example on another device that is waiting at the code step.
 
 - **App codes** are six digits. Chabi accepts the current 30-second code and the ones
   just before and after it, so the servers' clocks must be accurate. Once a code is used,

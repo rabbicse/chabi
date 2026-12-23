@@ -98,6 +98,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"RecreatedNames":                    testRecreatedNames,
 		"MFA":                               testMFA,
 		"MFARace":                           testMFARace,
+		"MFASpentTokens":                    testMFASpentTokens,
+		"MFASpendRace":                      testMFASpendRace,
 		"SSOSettings":                       testSSOSettings,
 		"SSOSessionLinks":                   testSSOSessionLinks,
 		"SSOSessions":                       testSSOSessions,

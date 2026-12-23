@@ -261,7 +261,11 @@ func TestWebAuthnOverHTTP(t *testing.T) {
 	in := h.expect(h.do("POST", "/api/v1/auth/login/mfa", h.client, keyFields(M{}, token, ch, h.assertion(ch, rpOrigin, "key-1", 1))), 200, "")
 	access := in.get(t, "access_token")
 	h.expect(h.do("GET", "/api/v1/users/me", access, nil), 200, "")
-	// A challenge works once, even with a right answer.
+	// The token is spent: it starts nothing more and finishes nothing more.
+	h.expect(h.do("POST", keyLoginPath, h.client, M{"mfa_token": token}), 401, "invalid_mfa_token")
+	h.expect(h.do("POST", "/api/v1/auth/login/mfa", h.client, keyFields(M{}, token, ch, h.assertion(ch, rpOrigin, "key-1", 2))), 401, "invalid_mfa_token")
+	// A challenge works once, even with a right answer and a new token.
+	token = h.challenge(h.login())
 	h.expect(h.do("POST", "/api/v1/auth/login/mfa", h.client, keyFields(M{}, token, ch, h.assertion(ch, rpOrigin, "key-1", 2))), 401, "invalid_webauthn_credential")
 	// A wrong answer is the same code.
 	ch = h.startKeyLogin(h.do("POST", keyLoginPath, h.client, M{"mfa_token": token}))
@@ -340,6 +344,10 @@ func TestWebAuthnAuthorizeOverHTTP(t *testing.T) {
 	if status != 200 || out["access_token"] == nil {
 		t.Fatalf("exchanging the code returned %d", status)
 	}
+	// The token is spent.
+	h.expect(h.authorize(with(keyFields(M{}, token, ch, h.assertion(ch, rpOrigin, "key-1", 2))), "Origin", rpOrigin), 401, "invalid_mfa_token")
+	// The challenge works once, even with a new token.
+	token = h.challenge(h.authorize(authBody(h.spa, "ada@example.com", password), "Origin", rpOrigin))
 	h.expect(h.authorize(with(keyFields(M{}, token, ch, h.assertion(ch, rpOrigin, "key-1", 2))), "Origin", rpOrigin), 401, "invalid_webauthn_credential")
 	h.checkNothingLogged()
 }

@@ -190,7 +190,15 @@ func TestWebAuthn(t *testing.T) {
 	}
 	in := must(h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, WebauthnChallengeId: chID, WebauthnCredentialJson: cred}))(t)
 	must(h.account.GetMe(h.bearer(in.GetTokens().GetAccessToken()), &chabipb.GetMeRequest{}))(t)
-	// A challenge works once, even with a right answer.
+	// The token is spent: it starts nothing more and finishes nothing more.
+	_, err = h.auth.BeginWebAuthnLogin(h.basic(c), &chabipb.BeginWebAuthnLoginRequest{MfaToken: token})
+	expect(t, err, codes.Unauthenticated, "invalid_mfa_token")
+	_, err = h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, WebauthnChallengeId: chID,
+		WebauthnCredentialJson: assertion(ro, rpOrigin, "key-1", 2)})
+	expect(t, err, codes.Unauthenticated, "invalid_mfa_token")
+	// A challenge works once, even with a right answer and a new token.
+	_, err = h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: "ada@example.com", Password: password})
+	token = challenge(t, err)
 	_, err = h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, WebauthnChallengeId: chID,
 		WebauthnCredentialJson: assertion(ro, rpOrigin, "key-1", 2)})
 	expect(t, err, codes.Unauthenticated, "invalid_webauthn_credential")
@@ -269,6 +277,12 @@ func TestWebAuthnAuthorize(t *testing.T) {
 	again := with(func(r *chabipb.AuthorizeRequest) {
 		r.WebauthnChallengeId, r.WebauthnCredentialJson = chID, assertion(ro, rpOrigin, "key-1", 2)
 	})
+	// The token is spent.
+	_, err = h.oauth.Authorize(h.ctx("origin", rpOrigin), again)
+	expect(t, err, codes.Unauthenticated, "invalid_mfa_token")
+	// The challenge works once, even with a new token.
+	_, err = h.oauth.Authorize(h.ctx(), authorizeRequest(spa))
+	again.MfaToken = challenge(t, err)
 	_, err = h.oauth.Authorize(h.ctx("origin", rpOrigin), again)
 	expect(t, err, codes.Unauthenticated, "invalid_webauthn_credential")
 }

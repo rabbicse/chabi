@@ -514,7 +514,8 @@ func (s *Store) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MF
 	}
 	return &domain.MFA{ID: d.MFA.ID, UserID: userID, TenantID: tenantID, Version: d.MFA.Version,
 		TOTPSecret: d.MFA.TOTPSecret, LastStep: d.MFA.LastStep, RecoveryHashes: d.MFA.RecoveryHashes,
-		Failures: d.MFA.Failures, LockedUntil: d.MFA.LockedUntil, CreatedAt: d.MFA.CreatedAt, ConfirmedAt: d.MFA.ConfirmedAt}, nil
+		Failures: d.MFA.Failures, LockedUntil: d.MFA.LockedUntil, TokensSpentThrough: d.MFA.TokensSpentThrough,
+		CreatedAt: d.MFA.CreatedAt, ConfirmedAt: d.MFA.ConfirmedAt}, nil
 }
 
 // changeMFA changes only the exact record that was read. If nothing matches,
@@ -530,6 +531,7 @@ func (s *Store) changeMFA(ctx context.Context, m *domain.MFA, change bson.D) err
 func (s *Store) UpdateMFA(ctx context.Context, m *domain.MFA) error {
 	return s.changeMFA(ctx, m, append(set(eq("mfa.last_step", m.LastStep), eq("mfa.recovery_hashes", m.RecoveryHashes),
 		eq("mfa.failures", m.Failures), eq("mfa.locked_until", m.LockedUntil),
+		eq("mfa.tokens_spent_through", m.TokensSpentThrough),
 		eq("mfa.confirmed_at", m.ConfirmedAt)), eq("$inc", bson.D{eq("mfa.version", 1)})))
 }
 

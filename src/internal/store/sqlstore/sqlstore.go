@@ -976,10 +976,10 @@ func (s *Store) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MF
 	var created int64
 	var locked, confirmed sql.NullInt64
 	err := s.db.QueryRowContext(ctx, s.q(`SELECT id, user_id, tenant_id, version, totp_secret, last_step, recovery_hashes,
-		failures, locked_until, created_at, confirmed_at
+		failures, locked_until, tokens_spent_through, created_at, confirmed_at
 		FROM user_mfa WHERE tenant_id = ? AND user_id = ?`), tenantID, userID).
 		Scan(&m.ID, &m.UserID, &m.TenantID, &m.Version, &m.TOTPSecret, &m.LastStep, &hashes,
-			&m.Failures, &locked, &created, &confirmed)
+			&m.Failures, &locked, &m.TokensSpentThrough, &created, &confirmed)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -1005,8 +1005,8 @@ func (s *Store) changeMFA(ctx context.Context, query string, m *domain.MFA, args
 
 func (s *Store) UpdateMFA(ctx context.Context, m *domain.MFA) error {
 	return s.changeMFA(ctx, `UPDATE user_mfa SET last_step = ?, recovery_hashes = ?, failures = ?, locked_until = ?,
-		confirmed_at = ?, version = version + 1`, m,
-		m.LastStep, toJSON(m.RecoveryHashes), m.Failures, nullMs(m.LockedUntil), nullMs(m.ConfirmedAt))
+		tokens_spent_through = ?, confirmed_at = ?, version = version + 1`, m,
+		m.LastStep, toJSON(m.RecoveryHashes), m.Failures, nullMs(m.LockedUntil), m.TokensSpentThrough, nullMs(m.ConfirmedAt))
 }
 
 func (s *Store) DeleteMFA(ctx context.Context, m *domain.MFA) error {
