@@ -33,20 +33,38 @@ chabi_grpc="127.0.0.1:9090"
 witness_addr="127.0.0.1:8090"
 grpc_proxy="127.0.0.1:8091" # the witness's counting forwarder in front of Chabi's gRPC port
 
+# Each part runs in its own process group (spawn below), so stopping it stops everything it
+# started: next-server under npm, the server under go run, mvnw or dotnet run. The pids file
+# holds this boot's ID, then "name pid start-time" per part; a group is signalled only while
+# its leader is the process that was started (same start time), or, once the leader has
+# gone, only in the same boot (the kernel does not reuse a PID still in use as a group ID).
+boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || echo unknown; }
+started_at() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+group_alive() { [ -n "$(ps -A -o pgid= 2>/dev/null | awk -v g="$1" '$1 == g' | head -1)" ]; }
+ours() { # pid start-time: the group is still the one this script started
+  local now; now="$(started_at "$1")"
+  if [ -n "$now" ]; then [ "$now" = "$2" ]; else group_alive "$1"; fi
+}
 stop_all() {
   [ -f "$state/pids" ] || { echo "nothing to stop"; return 0; }
-  local name pid
-  while read -r name pid; do
-    [ -n "${pid:-}" ] || continue
-    pkill -P "$pid" 2>/dev/null || true
-    kill "$pid" 2>/dev/null || true
-  done < "$state/pids"
-  sleep 1
-  while read -r name pid; do
-    [ -n "${pid:-}" ] || continue
-    pkill -9 -P "$pid" 2>/dev/null || true
-    kill -9 "$pid" 2>/dev/null || true
-  done < "$state/pids"
+  local first name pid started groups=() g i
+  first="$(head -1 "$state/pids")"
+  if [ "$first" = "boot $(boot_id)" ]; then
+    while read -r name pid started; do
+      [ "$name" != boot ] && [ -n "${pid:-}" ] || continue
+      ours "$pid" "$started" && groups+=("$pid")
+    done < "$state/pids"
+  else
+    echo "the pids file is from another boot: nothing signalled" >&2
+  fi
+  for g in ${groups[@]+"${groups[@]}"}; do kill -TERM -- "-$g" 2>/dev/null || true; done
+  for i in $(seq 1 50); do
+    local left=0
+    for g in ${groups[@]+"${groups[@]}"}; do group_alive "$g" && left=1; done
+    [ $left = 0 ] && break
+    sleep 0.2
+  done
+  for g in ${groups[@]+"${groups[@]}"}; do group_alive "$g" && kill -KILL -- "-$g" 2>/dev/null || true; done
   rm -f "$state/pids"
   echo "stopped"
 }
@@ -91,12 +109,25 @@ PY
 fi
 
 if [ -f "$state/pids" ]; then echo "error: $state/pids exists: run '$0 stop' first" >&2; exit 1; fi
+# A port that already answers would make wait_for succeed against an old server.
+port_of() { python3 -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).port or 80)' "$1"; }
+ports=(8080 9090 8090 8091)
+[ "$stack" = chabi-only ] || ports+=("$(port_of "$api_health")" "$(port_of "$health")")
+for p in "${ports[@]}"; do
+  if (exec 3<> "/dev/tcp/127.0.0.1/$p") 2> /dev/null; then
+    echo "error: something already listens on 127.0.0.1:$p (an earlier run still going?)" >&2; exit 1
+  fi
+done
 mkdir -p "$state"; chmod 700 "$state"
 rm -rf "$state/keys"
 : > "$state/pids"; chmod 600 "$state/pids"
-
+echo "boot $(boot_id)" > "$state/pids"
 fail() { echo "error: $*" >&2; stop_all >&2; exit 1; }
-remember() { echo "$1 $2" >> "$state/pids"; }
+remember() { echo "$1 $2 $(started_at "$2")" >> "$state/pids"; }
+# spawn CMD...: runs CMD in the background as the leader of a new session and process group
+# (its PID is the group ID), so stop_all can signal everything it starts.
+spawn() { python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" & }
+pids_line() { awk '$1 != "boot" {printf "%s %s ", $1, $2}' "$state/pids"; }
 wait_for() { # url seconds label
   local i
   for i in $(seq 1 "$2"); do curl -fs -o /dev/null "$1" && return 0; sleep 1; done
@@ -110,11 +141,11 @@ bin="$root/src/bin/chabi"
 admin_key="${CHABI_ADMIN_KEY:-$(openssl rand -hex 32)}"
 mfa_key="$(openssl rand -hex 32)"
 
-env CHABI_DB_DRIVER=memory CHABI_HTTP_ADDR="$chabi_http" CHABI_ISSUER="http://$chabi_http" \
+spawn env CHABI_DB_DRIVER=memory CHABI_HTTP_ADDR="$chabi_http" CHABI_ISSUER="http://$chabi_http" \
     CHABI_KEYS_DIR="$state/keys" CHABI_ADMIN_KEY="$admin_key" CHABI_MFA_KEY="$mfa_key" \
     CHABI_GRPC_ADDR="$chabi_grpc" CHABI_TRUST_PROXY_HEADERS=true \
     CHABI_RATE_LIMIT_PER_MINUTE=100000 CHABI_RATE_LIMIT_BURST=10000 \
-    "$bin" serve > /dev/null 2>&1 &
+    "$bin" serve > /dev/null 2>&1
 remember chabi $!
 wait_for "http://$chabi_http/readyz" 60 Chabi
 
@@ -122,14 +153,14 @@ env CHABI_URL="http://$chabi_http" CHABI_ADMIN_KEY="$admin_key" "$root/examples/
   || fail "examples/setup.sh failed"
 
 if [ "$stack" = chabi-only ]; then
-  echo "PIDS $(tr '\n' ' ' < "$state/pids")"
+  echo "PIDS $(pids_line)"
   exit 0
 fi
 
 (cd "$stackdir/$(dirname "$configure")" && "./$(basename "$configure")" > /dev/null) || fail "$stack/configure.sh failed"
 
-python3 "$here/witness.py" --listen "$witness_addr" --upstream "http://$chabi_http" --mode "$transport" \
-  --grpc-listen "$grpc_proxy" --grpc-upstream "$chabi_grpc" &
+spawn python3 "$here/witness.py" --listen "$witness_addr" --upstream "http://$chabi_http" --mode "$transport" \
+  --grpc-listen "$grpc_proxy" --grpc-upstream "$chabi_grpc"
 remember witness $!
 wait_for_witness() { local i; for i in $(seq 1 20); do curl -fs "http://$witness_addr/_witness" > /dev/null && return 0; sleep 0.5; done; return 1; }
 wait_for_witness || fail "the witness did not start"
@@ -139,14 +170,14 @@ pkce_id="$(sed -n 's/^CHABI_PKCE_CLIENT_ID=//p' "$root/examples/.env")"
 backend_env=(CHABI_URL="http://$witness_addr" CHABI_ISSUER="http://$chabi_http" CHABI_TRANSPORT="$transport"
              CHABI_GRPC_TARGET="$grpc_proxy" API_AUDIENCES="$client_id,$pkce_id" TRUST_PROXY_HEADERS=false)
 
-(cd "$stackdir" && exec env "${backend_env[@]}" bash -c "$start_api") > "$state/api.log" 2>&1 &
-remember api $!
+(cd "$stackdir" && spawn env "${backend_env[@]}" bash -c "$start_api" > "$state/api.log" 2>&1; echo $! > "$state/last")
+remember api "$(cat "$state/last")"
 if [ -n "$start_web" ]; then
-  (cd "$stackdir" && exec env "${backend_env[@]}" bash -c "$start_web") > "$state/web.log" 2>&1 &
-  remember web $!
+  (cd "$stackdir" && spawn env "${backend_env[@]}" bash -c "$start_web" > "$state/web.log" 2>&1; echo $! > "$state/last")
+  remember web "$(cat "$state/last")"
 fi
 wait_for "$api_health" 180 "$stack api"
 [ "$health" = "$api_health" ] || wait_for "$health" 180 "$stack web"
 
-echo "PIDS $(tr '\n' ' ' < "$state/pids")"
+echo "PIDS $(pids_line)"
 echo "READY $stack $transport $health"
