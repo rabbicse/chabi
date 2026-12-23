@@ -199,7 +199,7 @@ public static class Guards
     /// <summary>
     /// Before everything that reads a path: the raw request target decides, not the decoded
     /// Request.Path. The raw path (without its query) must equal Request.Path.Value and be
-    /// canonical: no '%' (except in the {id} of /bff/sessions and /bff/notes), ';', empty or '.'/'..'
+    /// canonical: no '%', ';', empty or '.'/'..'
     /// segments, no trailing slash, and a /bff or /api prefix in lower case. Anything else is
     /// refused with 404 before routing or sign-in, whatever Origin it carries. An empty RawTarget falls back to Request.Path.Value, and a
     /// non-origin-form target (absolute-form, '*') for an API path is 400. Fails closed.
@@ -226,10 +226,6 @@ public static class Guards
             var end = raw.IndexOfAny(['?', '#']);
             var path = end < 0 ? raw : raw[..end];
             var segments = path.Split('/');
-            // The one place a percent escape is legitimate: the {id} of /bff/sessions/{id} and
-            // /bff/notes/{id}; the handler validates it (and answers 404 for a bad one).
-            var idTail = segments.Length == 4 && segments[1] == "bff" && segments[2] is "sessions" or "notes";
-            var routePart = idTail ? string.Join('/', segments[..3]) : path;
             // API-bound: the first segment cut at ';' and case-folded is api or bff. It must be
             // spelled exactly: no escapes, ';', empty or dot segments, trailing slash, upper case.
             var first = segments.Length > 1 ? segments[1] : "";
@@ -237,8 +233,10 @@ public static class Guards
             var apiBound = cut.Equals("api", StringComparison.OrdinalIgnoreCase) || cut.Equals("bff", StringComparison.OrdinalIgnoreCase)
                 || Uri.UnescapeDataString(first).Equals("api", StringComparison.OrdinalIgnoreCase)
                 || Uri.UnescapeDataString(first).Equals("bff", StringComparison.OrdinalIgnoreCase);
-            var canonical = (idTail ? path.StartsWith(routePart + "/", StringComparison.Ordinal) : string.Equals(path, decodedPath, StringComparison.Ordinal))
-                && !routePart.Contains('%') && !path.Contains(';') && !path.Contains("//")
+            // Kestrel decodes escapes and removes dot segments before Request.Path, so any '%' is
+            // refused: an {id} with an escape is not a valid id either (404, like a bad id).
+            var canonical = string.Equals(path, decodedPath, StringComparison.Ordinal)
+                && !path.Contains('%') && !path.Contains(';') && !path.Contains("//")
                 && !segments.Any(x => x is "." or "..")
                 && !(path.Length > 1 && path.EndsWith('/'))
                 && (!apiBound || first is "bff" or "api");
