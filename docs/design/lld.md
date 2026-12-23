@@ -291,7 +291,9 @@ flowchart TB
   `tokens_spent_through` to the token's number, and refuses (`invalid_mfa_token`) a token
   whose number is not above it. Because it is the same versioned update, of two requests
   with one token and two right codes only one succeeds. A wrong code changes nothing but
-  the count. Older tokens of the user are spent with it: there is one mark, not a list. A
+  the count. The user's other tokens with a number up to the mark are spent with it (with
+  clocks that differ between instances, that can include one issued a moment later): there
+  is one mark, not a list. A
   token without a number, from an earlier version, is refused.
 - **App codes** use HMAC-SHA-1, six digits and 30-second steps, because authenticator apps
   reliably support only these. SHA-1's known collision attacks do not affect HMAC. Chabi
