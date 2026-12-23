@@ -20,7 +20,9 @@ breaking changes; they are marked **Breaking**.
   (FastAPI, 3003), `vite-go` (React + Vite, 3004), `angular-go` (Angular 22, 3005) and `go-htmx`
   (server-rendered pages with `html/template` and vendored htmx 2.0.11, 3006; pages work with
   JavaScript off). The three `nextjs-*` stacks other than the original share one `web/` (only
-  `stack.json` and `.env.example` differ). Not production templates.
+  `stack.json` and `.env.example` differ; its `npm run start` runs Next.js behind a small Node
+  server that refuses non-canonical `/bff` spellings, which Next.js would otherwise resolve).
+  Not production templates.
   - **Transport switch.** Every stack except the original reaches Chabi over REST, GraphQL or
     gRPC, chosen by `CHABI_TRANSPORT` (`rest` by default; any other value stops the backend at
     start, and `GET /bff/info` reports it). The backend reads the same Chabi errors on all

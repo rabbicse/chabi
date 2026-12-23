@@ -249,6 +249,10 @@ code runs; nothing in the app (`proxy.ts`, `next.config.ts` rewrites, redirects 
 collapsed, no query, no fragment) and it sets no cookie. `verify.py` checks exactly that, and
 that a `POST` to the canonical path with the same foreign `Origin` (or `text/plain`) is still
 `403 forbidden_origin`. Every other spelling, and every other frontend, keeps the never-`3xx` rule.
+Next.js also resolves dot segments and percent-encoded dots (`/bff/./signin`, `/bff/%2e/notes`)
+before `proxy.ts` or a rewrite sees the path, so the shared web of stacks 2 to 4 runs Next.js
+behind a small Node server (`web/server.mjs`, `npm run start`) that reads the raw request
+target and answers `404` for any non-canonical `/bff` spelling, repeated slashes included.
 
 ### 4.2 Refresh, single-flight
 
