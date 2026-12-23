@@ -945,7 +945,7 @@ func (s *Store) CreateMFA(_ context.Context, m *domain.MFA) error {
 		return domain.ErrConflict
 	}
 	c := cloneMFA(m)
-	c.Version = 1
+	c.Version, c.TokensSpentThrough = 1, 0
 	s.mfa[m.UserID] = c
 	return nil
 }
@@ -978,7 +978,7 @@ func (s *Store) UpdateMFA(_ context.Context, m *domain.MFA) error {
 	}
 	c := cloneMFA(m)
 	cur.LastStep, cur.RecoveryHashes, cur.ConfirmedAt = c.LastStep, c.RecoveryHashes, c.ConfirmedAt
-	cur.Failures, cur.LockedUntil = c.Failures, c.LockedUntil
+	cur.Failures, cur.LockedUntil, cur.TokensSpentThrough = c.Failures, c.LockedUntil, c.TokensSpentThrough
 	cur.Version++
 	return nil
 }
