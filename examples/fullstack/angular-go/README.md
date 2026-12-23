@@ -84,6 +84,21 @@ status and error code whichever is in use.
 - The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
   transport.
 
+## Files that matter
+
+| What | Where |
+|---|---|
+| Browser API, session cookie | `api/bff.go`, `api/session.go`, `api/refresh.go` |
+| Token check and notes API | `api/resource.go`, `api/notes.go` |
+| The three Chabi clients | `api/chabi/` (`rest.go`, `graphql.go`, `grpc.go`, `select.go`) |
+| Serving `web/dist` | `api/static.go` |
+| Angular app | `web/src/app/` (`routes.ts`, `app.service.ts`, `api.ts`, `pages/`) |
+
+## Versions pinned
+
+Go 1.27, grpc-go 1.85.0, protobuf-go 1.36.12 (`api/go.mod`); Angular 22.3.4, Angular CLI
+22.3.2, RxJS 7.8.2, TypeScript 6.0.3 (`web/package.json`).
+
 ## Build and run
 
 ```sh
@@ -97,6 +112,17 @@ go run .
 ```
 
 Then open `http://localhost:3005`.
+
+## Tests
+
+```sh
+cd examples/fullstack/angular-go/api && go test -race ./...    # fake transports, no Chabi needed
+cd ../web && npm run typecheck
+```
+
+`live_test.go` calls a real Chabi on all three transports when `CHABI_EXAMPLE_LIVE_URL`,
+`CHABI_CLIENT_ID` and `CHABI_CLIENT_SECRET` (and `CHABI_EXAMPLE_LIVE_GRPC_TARGET`) are set; with
+`CHABI_EXAMPLE_REQUIRE_LIVE=1` a missing Chabi is a failure, not a skip.
 
 For front-end work, run the backend and then `npm start`, and open
 `http://localhost:4200`. The backend checks the `Origin` header of every write request

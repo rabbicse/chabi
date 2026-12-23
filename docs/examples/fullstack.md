@@ -33,17 +33,17 @@ backend and holds no secret. The shared Next.js web is the same in `nextjs-java`
 
 | # | Folder | Front end | Backend | Browser origin | Chabi transports |
 |---|---|---|---|---|---|
-| 1 | [`nextjs-go`](../../examples/fullstack) (today's `api/` and `web/`) | Next.js | Go | `localhost:3000` | REST only today |
+| 1 | [`nextjs-go`](../../examples/fullstack) (today's `api/` and `web/`) | Next.js | Go | `localhost:3000` | REST |
 | 2 | [`nextjs-java`](../../examples/fullstack/nextjs-java) | Next.js | Java 21, Spring Boot | `localhost:3001` | REST, GraphQL, gRPC |
 | 3 | [`nextjs-dotnet`](../../examples/fullstack/nextjs-dotnet) | Next.js | .NET 10, ASP.NET Core | `localhost:3002` | REST, GraphQL, gRPC |
 | 4 | [`nextjs-python`](../../examples/fullstack/nextjs-python) | Next.js | Python 3.12, FastAPI | `localhost:3003` | REST, GraphQL, gRPC |
 | 5 | [`vite-go`](../../examples/fullstack/vite-go) | React + Vite single-page app | Go | `localhost:3004` | REST, GraphQL, gRPC |
 | 6 | [`angular-go`](../../examples/fullstack/angular-go) | Angular | Go | `localhost:3005` | REST, GraphQL, gRPC |
-| 7 | [`go-htmx`](../../examples/fullstack/go-htmx) | Server-rendered templates + htmx | Go | `localhost:3006` | REST |
+| 7 | [`go-htmx`](../../examples/fullstack/go-htmx) | Server-rendered templates + htmx | Go | `localhost:3006` | REST, GraphQL, gRPC |
 
 Stack 1 is the original example. It has not moved to the contract layout yet and keeps its
 extra screens (security keys, Google and GitHub sign-in, passkeys, all new and not
-independently reviewed), which are REST only. Stacks 2 to 7 are password sign-in, with an
+independently reviewed), which are REST only. Stack 1's Chabi calls are REST only too. Stacks 2 to 7 are password sign-in, with an
 authenticator app (TOTP) or recovery code when the user turned that on. Ports and settings are in [section 2 of the
 contract](../../examples/fullstack/CONTRACT.md); each stack folder has a README; see it for
 run steps and settings where given.

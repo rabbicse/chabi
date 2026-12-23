@@ -7,16 +7,34 @@ Stack 3 of the full-stack examples; the rules every stack follows are in
 browser --> Next.js (localhost:3002) --/bff/* rewrite--> .NET backend (127.0.0.1:9022) --> Chabi
 ```
 
-`web/` is the contract Next.js web, a copy of `nextjs-java/web` (only `stack.json` differs;
-`contract/check-copies.sh` checks it). See `../nextjs-java/README.md` for how it works.
-`BFF_URL` (default in `web/stack.json`) is read by `next build`.
+`web/` is the contract Next.js web, a copy of `nextjs-java/web`; only `stack.json` and
+`.env.example` differ (`contract/check-copies.sh` checks it). See `../nextjs-java/README.md`
+for how it works. `configure.sh` writes `api/.env` and `web/.env`.
+
+## Run
 
 ```sh
 examples/setup.sh                      # needs a running Chabi
 examples/fullstack/nextjs-dotnet/configure.sh
-cd examples/fullstack/nextjs-dotnet/web && npm ci && npm run build
-PORT=3002 npm run start                # and, in api/, dotnet run -c Release
+cd examples/fullstack/nextjs-dotnet/api && dotnet run -c Release
+cd ../web && npm ci && npm run build && PORT=3002 npm run start
 ```
+
+## Settings
+
+The backend settings are in section 2.2 of the contract and are written to `api/.env` by
+`configure.sh` (see `api/.env.example`). The ones you will change:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CHABI_TRANSPORT` | `rest` | `rest`, `graphql` or `grpc` |
+| `CHABI_URL` | `http://localhost:8080` | Chabi's HTTP address (REST, GraphQL, signing keys) |
+| `CHABI_GRPC_TARGET` | `127.0.0.1:9090` | Chabi's gRPC address; plaintext, so loopback or a private network only |
+| `APP_ORIGIN` | `http://localhost:3002` | The browser origin, checked on every write |
+| `LISTEN_ADDR` | `127.0.0.1:9022` | Where the backend listens |
+
+The Next.js web holds no secret; `BFF_URL` (default in `web/stack.json`, read by `next build`)
+says where `/bff/*` goes.
 
 ## The backend
 
@@ -39,6 +57,22 @@ backend-for-frontend (`/bff/*`) and a notes resource server (`/api/*`) in `api/`
 Errors reach the browser with the same codes on all three transports (`invalid_credentials`,
 `mfa_required` with its token, `refresh_token_reused`, `rate_limited` with
 `retry_after_seconds`).
+
+## Files that matter
+
+| What | Where |
+|---|---|
+| Browser API and session | `api/Bff.cs`, `api/SessionCookies.cs`, `api/Sealer.cs`, `api/Refresher.cs` |
+| Token check and notes API | `api/AccessTokens.cs`, `api/Resource.cs`, `api/Notes.cs` |
+| The three Chabi clients | `api/Chabi/` (GraphQL documents in `api/Chabi/Graphql/`) |
+| Settings | `api/Config.cs` |
+| What differs from the other Next.js webs | `web/stack.json`, `web/.env.example` |
+
+## Versions pinned
+
+.NET 10 (`net10.0`), Microsoft.AspNetCore.Authentication.JwtBearer 10.0.16, Grpc.Net.Client
+2.85.0, Google.Protobuf 3.37.1, Grpc.Tools 2.86.0, Next.js 16.5.0, React 19.3.1
+(`api/ChabiFullstack.csproj`, `web/package.json`).
 
 ## Tests
 

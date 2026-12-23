@@ -12,7 +12,7 @@ the choices are explained in [docs/examples/fullstack.md](../../docs/examples/fu
 | [`nextjs-python`](nextjs-python) | Next.js | Python, FastAPI | 3003 | REST, GraphQL, gRPC |
 | [`vite-go`](vite-go) | React + Vite | Go | 3004 | REST, GraphQL, gRPC |
 | [`angular-go`](angular-go) | Angular | Go | 3005 | REST, GraphQL, gRPC |
-| [`go-htmx`](go-htmx) | Go templates + htmx | Go | 3006 | REST |
+| [`go-htmx`](go-htmx) | Go templates + htmx | Go | 3006 | REST, GraphQL, gRPC |
 
 The first stack's walkthrough follows.
 

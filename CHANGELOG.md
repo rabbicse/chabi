@@ -10,37 +10,32 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
-- **Docs: full-stack examples page** (`docs/examples/fullstack.md`). Why a backend for frontend, the seven
-  stacks side by side, REST, GraphQL and gRPC compared, the operation mapping, security notes,
-  troubleshooting and how to run the shared checks. A README for `nextjs-python`.
-- **Full-stack example: Angular + Go** (`examples/fullstack/angular-go`). An Angular 22 front end
-  (standalone components, signals, functional route guards) on the same Go backend-for-frontend
-  as the Vite + Go stack, on port 3005. It follows the full-stack contract: sealed httpOnly
-  cookie, no token in the browser, password sign-in with an authenticator app or recovery code.
-  `CHABI_TRANSPORT` selects REST, GraphQL or gRPC (the gRPC channel is plaintext, for loopback or
-  private networks only; anything else needs a TLS-terminating proxy). Not a production template.
-- **Full-stack matrix, .NET backend over GraphQL and gRPC** (`examples/fullstack/nextjs-dotnet`).
-  `CHABI_TRANSPORT=graphql` or `grpc` makes the ASP.NET Core backend call Chabi over GraphQL
-  or gRPC instead of REST; the browser sees the same error codes either way. The gRPC channel
-  is plaintext HTTP/2 (Chabi's listener has no TLS), so use it only on loopback or a private
-  network.
-- **Full-stack example: Go + HTMX (`examples/fullstack/go-htmx`).** One Go program renders
-  server-side pages with `html/template` (every value escaped), keeps the session in the sealed
-  httpOnly cookie of the other stacks, and also serves the same `/bff` and `/api` routes, so the
-  shared contract checks apply to it. Pages work with JavaScript off (forms post to the program,
-  which answers `303`, except the two one-time-secret pages); the vendored htmx 2.0.11 only avoids full page loads. Page forms check
-  the `Origin` header and the form content type like `/bff` does. `CHABI_TRANSPORT` selects REST, GraphQL or gRPC (gRPC is plaintext, for loopback or private networks only).
-- **Java full-stack backend over GraphQL and gRPC** (`examples/fullstack/nextjs-java`):
-  `CHABI_TRANSPORT` now selects REST, GraphQL or gRPC, with the same error codes in the
-  browser on each. gRPC is plaintext, for loopback or private networks only.
-- **Full-stack example: Next.js + Python** (`examples/fullstack/nextjs-python`). The same contract
-  Next.js web in front of the Python (FastAPI) backend, which reaches Chabi over REST, GraphQL or gRPC.
-- **Full-stack example: Next.js + .NET** (`examples/fullstack/nextjs-dotnet`). The same contract
-  Next.js web in front of the .NET backend, which reaches Chabi over REST, GraphQL or gRPC.
-- **Full-stack example: Next.js + Java** (`examples/fullstack/nextjs-java`). A contract Next.js web
-  (`web/`, the same on the .NET and Python stacks later) in front of the Java backend: it sends
-  `/bff/*` to the backend with the browser's `Origin` kept, holds no secret and never opens the
-  session cookie. REST only until the Java GraphQL and gRPC transports land.
+- **Full-stack examples matrix: seven stacks** (`examples/fullstack`, overview in
+  `docs/examples/fullstack.md`). The same notes app, signed in with Chabi, with no token in the
+  browser's JavaScript, built seven ways and following `examples/fullstack/CONTRACT.md` (sealed httpOnly session
+  cookie, password sign-in with an authenticator app or recovery code; the original keeps its own layout and extra screens):
+  `nextjs-go` (the original, port 3000), `nextjs-java` (Spring Boot, 3001), `nextjs-dotnet`
+  (ASP.NET Core, 3002), `nextjs-python` (FastAPI, 3003), `vite-go` (React + Vite, 3004),
+  `angular-go` (Angular 22, 3005) and `go-htmx` (server-rendered pages with `html/template` and
+  vendored htmx 2.0.11, 3006; pages work with JavaScript off). The three Next.js stacks share one
+  `web/` (only `stack.json` and `.env.example` differ). Not production templates.
+  - **Transport switch.** Every stack except the original reaches Chabi over REST, GraphQL or
+    gRPC, chosen by `CHABI_TRANSPORT` (`rest` by default; any other value stops the backend at
+    start, and `GET /bff/info` reports it). The browser gets the same status and error code
+    (including `mfa_required` with its token, `rate_limited` with `retry_after_seconds` and
+    `refresh_token_reused`) on all three. The gRPC channel is plaintext, for loopback or a
+    private network only. `nextjs-go` stays on REST.
+  - **Shared checks and browser suite.** `examples/fullstack/contract` holds `stacks.json`,
+    `run-stack.sh`, `verify.py` (the same HTTP checks against every stack, with a witness that
+    shows which transport Chabi was reached on) and `grid.sh` (every stack on every transport).
+    One Playwright suite (`e2e/contract.spec.ts`) drives each stack's browser flows.
+    `check-copies.sh` fails when copied code drifts apart.
+  - **CI.** A job per stack (planned from `stacks.json`) builds it, runs its tests and live tests
+    on every transport it supports, and runs the browser suite on one transport per push or on
+    all of them with the `grid` input `full`.
+  - **Docs.** A full-stack examples page (why a backend for frontend, the stacks side by side,
+    the three transports compared, the operation mapping, security notes, troubleshooting) and a
+    README per stack.
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
   a passkey (a discoverable WebAuthn credential) can sign in with it and type no password,
   over REST, GraphQL and gRPC. Set `CHABI_PASSKEYS=true` and give the application
@@ -78,13 +73,6 @@ breaking changes; they are marked **Breaking**.
   - **Known trade-off:** a passkey registration that is confirmed at the same moment as the
     end of a password reset can leave one passkey behind.
 
-- **The Vite + Go full-stack example reaches Chabi over REST, GraphQL or gRPC**
-  (`examples/fullstack/vite-go`), chosen by `CHABI_TRANSPORT`; any other value stops the
-  backend at start, and `GET /bff/info` reports the transport in use. The browser gets the
-  same status and error code (including `mfa_required` with its token, `rate_limited` with
-  `retry_after_seconds` and `refresh_token_reused`) from all three. The gRPC channel is
-  plaintext, for loopback or a private network only. `api/live_test.go` runs the three
-  clients against a real Chabi.
 - **Passkey sign-in and account settings in the full-stack example** (`examples/fullstack`,
   enabled with `PASSKEY_SIGN_IN=true`). New, not independently reviewed.
 - **A ["Why Chabi?"](docs/why-chabi.md) page** for people comparing identity servers: who

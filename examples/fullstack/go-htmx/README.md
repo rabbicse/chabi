@@ -76,6 +76,21 @@ status and error code whichever is in use.
 - The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
   transport.
 
+## Files that matter
+
+| What | Where |
+|---|---|
+| Pages and forms | `pages.go`, `templates/`, `static/` |
+| Browser API (called in process by the pages) | `bff.go`, `session.go`, `refresh.go` |
+| Token check and notes API | `resource.go`, `notes.go` |
+| The three Chabi clients | `chabi/` (`rest.go`, `graphql.go`, `grpc.go`, `select.go`) |
+| Settings | `config.go`, `.env.example` |
+
+## Versions pinned
+
+Go 1.27, grpc-go 1.85.0, protobuf-go 1.36.12 (`go.mod`); htmx 2.0.11 (vendored, see below).
+No Node.js and no `node_modules`.
+
 ## Run it
 
 ```sh
@@ -87,6 +102,13 @@ go test -race ./...
 
 `APP_ORIGIN` must be exactly the origin the browser uses (scheme, host and port): the
 program compares it byte for byte with the `Origin` header of every form post.
+
+## Tests
+
+`go test -race ./...` runs the page, `/bff` and `/api` tests against fake transports, with no
+Chabi. `live_test.go` calls a real Chabi on all three transports when `CHABI_EXAMPLE_LIVE_URL`,
+`CHABI_CLIENT_ID` and `CHABI_CLIENT_SECRET` (and `CHABI_EXAMPLE_LIVE_GRPC_TARGET`) are set; with
+`CHABI_EXAMPLE_REQUIRE_LIVE=1` a missing Chabi is a failure, not a skip.
 
 ## Vendored htmx
 
