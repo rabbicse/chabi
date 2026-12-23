@@ -286,6 +286,12 @@ func TestSignInErrorsAndMFA(t *testing.T) {
 	if w.Code != 303 || location(w) != "/dashboard" || setCookies(w)[h.app.cookies.name] == nil {
 		t.Errorf("right code: %d %q %v", w.Code, location(w), w.Header())
 	}
+	// Without an MFA cookie (expired, or the page opened directly) the user goes
+	// back to the page with the password form, not round to the code form.
+	w = h.form("/signin/mfa", url.Values{"code": {"123456"}})
+	if w.Code != 303 || location(w) != "/signin?error=invalid_mfa_token" {
+		t.Errorf("no MFA cookie: %d %q", w.Code, location(w))
+	}
 }
 
 func TestPageSignUp(t *testing.T) {
@@ -505,6 +511,16 @@ func TestEndedSessionsGoToSignIn(t *testing.T) {
 	c = setCookies(w)[h.app.cookies.name]
 	if w.Code != 303 || location(w) != "/signin?notice=session_ended" || c == nil || c.MaxAge >= 0 {
 		t.Errorf("reused refresh token: %d %q %v", w.Code, location(w), w.Header())
+	}
+	// unauthenticated from Chabi ends the session too (CONTRACT.md 3.4).
+	h = newHarness(t, nil)
+	h.fake.me = func(string) (chabi.Profile, error) {
+		return chabi.Profile{}, chabi.FromChabi("unauthenticated", "x", nil)
+	}
+	w = h.do("GET", "/dashboard", "", h.sessionCookie(h.freshSession()))
+	c = setCookies(w)[h.app.cookies.name]
+	if w.Code != 303 || location(w) != "/signin?notice=session_ended" || c == nil || c.MaxAge >= 0 {
+		t.Errorf("unauthenticated: %d %q %v", w.Code, location(w), w.Header())
 	}
 	// Chabi being down is not the end of the session: the cookie stays.
 	h = newHarness(t, nil)

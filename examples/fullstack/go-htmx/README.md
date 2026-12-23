@@ -46,6 +46,14 @@ browser ──same origin──▶ Go program (127.0.0.1:3006)
   `application/x-www-form-urlencoded` on a page route; otherwise `403`, before any cookie is
   opened. Only the exact spelling of a path is a route (a trailing slash, percent-encoding,
   dot segments or another case are `404`).
+- **Two settings that differ from the other stacks on purpose (CONTRACT.md 4.5).** HTML pages
+  send `Referrer-Policy: same-origin`, not `no-referrer`: under `no-referrer` a browser sends
+  `Origin: null` on a plain form post, so every form would be refused with JavaScript off.
+  htmx runs with `historyCacheSize: 0`, and the sections that show a secret carry
+  `hx-history="false"`, so no page (the authenticator secret and recovery codes included) is
+  copied into `sessionStorage`. htmx 2.0.11 still writes one key there,
+  `htmx-current-path-for-history`, holding the current path and its query (fixed codes only,
+  such as `?notice=signed_out`). Do not change either back to the shared default.
 
 ## Ports and settings
 

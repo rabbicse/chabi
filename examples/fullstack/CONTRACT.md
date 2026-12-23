@@ -365,7 +365,7 @@ stylesheet and turns off critical-CSS inlining. htmx is configured with
 `historyCacheSize: 0` stops htmx 2.0.11 from writing page snapshots to `sessionStorage` (pages can hold user data); Back
 then fetches the page again from the server, and `historyEnabled` stays on.
 One exception: htmx 2.0.11 always stores the current page path (with its query string, if the page has one) under the `sessionStorage` key `htmx-current-path-for-history`
-(no user data). The go-htmx browser test allows exactly that key, and checks that the stored value is a plain path with no query string or fragment; any other key or value fails.
+(no user data: go-htmx puts only fixed codes such as `?notice=signed_out` in a query). The go-htmx browser test allows exactly that key, and checks on the dashboard that the stored value is a plain path with no query string or fragment; any other key or value fails.
 
 ### 4.6 Secrets and logs
 

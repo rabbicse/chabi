@@ -133,7 +133,7 @@ func errorKey(res bffResult) string {
 
 // endsSession is the codes that mean the signed-in session is over.
 func endsSession(code string) bool {
-	return code == "missing_session" || code == "invalid_token" || code == "token_expired" ||
+	return code == "missing_session" || code == "invalid_token" || code == "unauthenticated" || code == "token_expired" ||
 		strings.HasPrefix(code, "invalid_refresh") || strings.HasSuffix(code, "_reused")
 }
 
@@ -612,6 +612,12 @@ func (a *app) mfaPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := p.call("POST", "/bff/signin/mfa", map[string]string{"code": f.Get("code")})
+	if !res.ok() && res.Code == "invalid_mfa_token" {
+		// The two-step sign-in is over (expired, or never begun): start again
+		// on the page that has the password form.
+		redirect(w, "/signin", url.Values{"error": {"invalid_mfa_token"}})
+		return
+	}
 	if !res.ok() {
 		redirect(w, "/signin/mfa", url.Values{"error": {errorKey(res)}})
 		return
