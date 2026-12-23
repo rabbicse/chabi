@@ -68,6 +68,7 @@ public sealed class TransportParityTests : IAsyncLifetime
         public string? UserAgent { get; set; }
         public int ExpiredDeadlines { get; set; }
         public DateTime? Deadline { get; set; }
+        public long ExpiresIn { get; set; } = 300;
     }
 
     private sealed class FakeAuth(Calls calls) : AuthService.AuthServiceBase
@@ -78,7 +79,7 @@ public sealed class TransportParityTests : IAsyncLifetime
             if (calls.Fail("Login", request) is { } e) throw e;
             return Task.FromResult(new LoginResponse
             {
-                Tokens = new Wire.Tokens { AccessToken = "at", ExpiresIn = 300, RefreshToken = "rt", RefreshExpiresIn = 86400, SessionId = "sid" },
+                Tokens = new Wire.Tokens { AccessToken = "at", ExpiresIn = calls.ExpiresIn, RefreshToken = "rt", RefreshExpiresIn = 86400, SessionId = "sid" },
             });
         }
 
@@ -294,6 +295,22 @@ public sealed class TransportParityTests : IAsyncLifetime
         calls.Fail = (_, _) => status.ToRpcException();
         var e = await Assert.ThrowsAsync<ChabiError>(() => grpc.LoginAsync("a", "b", Meta, default));
         Assert.Equal("upstream_error", e.PublicCode);
+    }
+
+    // ---- an access token without a lifetime ----
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public async Task TokensWithoutAPositiveLifetimeAreUpstreamErrorOnGraphqlAndGrpc(long expiresIn)
+    {
+        var (client, fake) = MakeGraphql();
+        fake.Answer = _ => "{\"data\":{\"login\":{\"tokens\":{\"accessToken\":\"at\",\"expiresIn\":" + expiresIn + ",\"refreshToken\":\"rt\",\"refreshExpiresIn\":86400,\"sessionId\":\"sid\"}}}}";
+        var g = await Assert.ThrowsAsync<ChabiError>(() => client.LoginAsync("a", "b", Meta, default));
+        Assert.Equal("upstream_error", g.PublicCode);
+        calls.ExpiresIn = expiresIn;
+        var r = await Assert.ThrowsAsync<ChabiError>(() => grpc.LoginAsync("a", "b", Meta, default));
+        Assert.Equal("upstream_error", r.PublicCode);
     }
 
     // ---- what goes on the wire ----

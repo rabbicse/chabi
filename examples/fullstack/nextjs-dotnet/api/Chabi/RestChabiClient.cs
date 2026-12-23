@@ -101,7 +101,7 @@ public sealed class RestChabiClient(HttpClient http, ChabiCredentials credential
     /// <summary>Tokens from a <c>data</c> object (§10.2).</summary>
     public static Tokens ReadTokens(JsonElement d) => Read(() => new Tokens(
         Str(d, "access_token"),
-        d.GetProperty("expires_in").GetInt64(),
+        Lifetime(d.GetProperty("expires_in").GetInt64()),
         Str(d, "refresh_token"),
         d.TryGetProperty("refresh_expires_in", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt64() : 0,
         OptStr(d, "session_id")));
@@ -225,6 +225,9 @@ public sealed class RestChabiClient(HttpClient http, ChabiCredentials credential
         var safe = new string(value.Where(ch => ch is >= ' ' and <= '~').ToArray());
         return safe.Length > MaxUserAgentBytes ? safe[..MaxUserAgentBytes] : safe;
     }
+
+    /// <summary>An access token's lifetime in seconds; one that is not positive is a bad answer.</summary>
+    internal static long Lifetime(long seconds) => seconds > 0 ? seconds : throw new FormatException("expires_in");
 
     private static T Read<T>(Func<T> read)
     {

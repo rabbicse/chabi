@@ -124,8 +124,9 @@ public sealed class GrpcChabiClient : IChabiClient, IDisposable
         return r.RecoveryCodes.ToList();
     }
 
-    private static Tokens ReadTokens(global::Chabi.V1.Tokens? t) => t is null || t.AccessToken.Length == 0
-        ? throw ChabiError.BadAnswer("the answer has no tokens")
+    // proto3 sends a missing expires_in as 0: a lifetime that is not positive is a bad answer.
+    private static Tokens ReadTokens(global::Chabi.V1.Tokens? t) => t is null || t.AccessToken.Length == 0 || t.ExpiresIn <= 0
+        ? throw ChabiError.BadAnswer("the answer has no tokens or no lifetime")
         : new Tokens(t.AccessToken, t.ExpiresIn, t.RefreshToken, t.RefreshExpiresIn, t.SessionId);
 
     private string App() =>

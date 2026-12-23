@@ -103,7 +103,7 @@ public sealed class GraphqlChabiClient(HttpClient http, ChabiCredentials credent
 
     private static Tokens ReadTokens(JsonElement d) => Read(() => new Tokens(
         Str(d, "accessToken"),
-        d.GetProperty("expiresIn").GetInt64(),
+        RestChabiClient.Lifetime(d.GetProperty("expiresIn").GetInt64()),
         Str(d, "refreshToken"),
         d.TryGetProperty("refreshExpiresIn", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt64() : 0,
         OptStr(d, "sessionId")));
