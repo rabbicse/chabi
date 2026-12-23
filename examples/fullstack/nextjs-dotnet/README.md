@@ -16,8 +16,10 @@ for how it works. `configure.sh` writes `api/.env` and `web/.env`.
 ```sh
 examples/setup.sh                      # needs a running Chabi
 examples/fullstack/nextjs-dotnet/configure.sh
+# terminal 1: the backend
 cd examples/fullstack/nextjs-dotnet/api && dotnet run -c Release
-cd ../web && npm ci && npm run build && PORT=3002 npm run start
+# terminal 2: the web
+cd examples/fullstack/nextjs-dotnet/web && npm ci && npm run build && PORT=3002 npm run start
 ```
 
 ## Settings

@@ -12,13 +12,15 @@ breaking changes; they are marked **Breaking**.
 
 - **Full-stack examples matrix: seven stacks** (`examples/fullstack`, overview in
   `docs/examples/fullstack.md`). The same notes app, signed in with Chabi, with no token in the
-  browser's JavaScript, built seven ways and following `examples/fullstack/CONTRACT.md` (sealed httpOnly session
-  cookie, password sign-in with an authenticator app or recovery code; the original keeps its own layout and extra screens):
-  `nextjs-go` (the original, port 3000), `nextjs-java` (Spring Boot, 3001), `nextjs-dotnet`
-  (ASP.NET Core, 3002), `nextjs-python` (FastAPI, 3003), `vite-go` (React + Vite, 3004),
-  `angular-go` (Angular 22, 3005) and `go-htmx` (server-rendered pages with `html/template` and
-  vendored htmx 2.0.11, 3006; pages work with JavaScript off). The three Next.js stacks share one
-  `web/` (only `stack.json` and `.env.example` differ). Not production templates.
+  browser's JavaScript, built seven ways: the original Next.js + Go example (`nextjs-go`, port
+  3000, which stays at its current path `examples/fullstack` with its extra screens and joins the
+  contract layout later), and six stacks that follow `examples/fullstack/CONTRACT.md` (sealed
+  httpOnly session cookie, password sign-in with an authenticator app or recovery code):
+  `nextjs-java` (Spring Boot, 3001), `nextjs-dotnet` (ASP.NET Core, 3002), `nextjs-python`
+  (FastAPI, 3003), `vite-go` (React + Vite, 3004), `angular-go` (Angular 22, 3005) and `go-htmx`
+  (server-rendered pages with `html/template` and vendored htmx 2.0.11, 3006; pages work with
+  JavaScript off). The three `nextjs-*` stacks other than the original share one `web/` (only
+  `stack.json` and `.env.example` differ). Not production templates.
   - **Transport switch.** Every stack except the original reaches Chabi over REST, GraphQL or
     gRPC, chosen by `CHABI_TRANSPORT` (`rest` by default; any other value stops the backend at
     start, and `GET /bff/info` reports it). The browser gets the same status and error code
@@ -27,7 +29,7 @@ breaking changes; they are marked **Breaking**.
     private network only. `nextjs-go` stays on REST.
   - **Shared checks and browser suite.** `examples/fullstack/contract` holds `stacks.json`,
     `run-stack.sh`, `verify.py` (the same HTTP checks against every stack, with a witness that
-    shows which transport Chabi was reached on) and `grid.sh` (every stack on every transport).
+    shows which transport Chabi was reached on) and `grid.sh` (every stack on each transport `stacks.json` lists for it; the original is REST only, and a stack whose folder is missing is reported as not run).
     One Playwright suite (`e2e/contract.spec.ts`) drives each stack's browser flows.
     `check-copies.sh` fails when copied code drifts apart.
   - **CI.** A job per stack (planned from `stacks.json`) builds it, runs its tests and live tests

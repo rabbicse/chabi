@@ -2,7 +2,7 @@
 # The whole grid: every stack on every transport, each with the shared checks (verify.py) and
 # the shared browser suite (e2e/contract.spec.ts), then a summary table.
 #
-#   grid.sh                      all seven stacks, three transports each (21 runs)
+#   grid.sh                      all seven stacks, each on the transports stacks.json lists for it
 #   grid.sh vite-go go-htmx      only these stacks
 #   TRANSPORTS="rest grpc" grid.sh vite-go
 #
@@ -18,10 +18,12 @@ if [ $# -gt 0 ]; then stacks=("$@"); else
   mapfile -t stacks < <(python3 -c 'import json,sys; [print(s["name"]) for s in json.load(open(sys.argv[1]))]' "$here/stacks.json")
 fi
 
-results=() failed=0
+results=() failed=0 notrun=0
 field() { python3 -c 'import json,sys
 for s in json.load(open(sys.argv[1])):
-    if s["name"] == sys.argv[2]: print(s[sys.argv[3]])' "$here/stacks.json" "$1" "$2"; }
+    if s["name"] == sys.argv[2]:
+        v = s.get(sys.argv[3], ["rest", "graphql", "grpc"] if sys.argv[3] == "transports" else "")
+        print(" ".join(v) if isinstance(v, list) else v)' "$here/stacks.json" "$1" "$2"; }
 
 for stack in "${stacks[@]}"; do
   origin="$(field "$stack" origin)"
@@ -30,6 +32,17 @@ for stack in "${stacks[@]}"; do
   for t in $transports; do
     v="skip" b="skip"
     echo "=== $stack / $t"
+    if ! case " $(field "$stack" transports) " in *" $t "*) true ;; *) false ;; esac; then
+      echo "=== $stack / $t: not supported (n/a)"
+      results+=("$(printf '%-15s %-8s %-8s %-8s' "$stack" "$t" n/a n/a)")
+      continue
+    fi
+    if [ ! -d "$root/examples/fullstack/$stack" ]; then
+      echo "=== $stack / $t: NOT RUN, folder missing" >&2
+      results+=("$(printf '%-15s %-8s %-8s %-8s' "$stack" "$t" "NOT RUN" "folder missing")")
+      notrun=$((notrun + 1))
+      continue
+    fi
     if "$here/run-stack.sh" "$stack" "$t"; then
       slow=(); [ "${GRID_SKIP_SLOW:-0}" = 1 ] && slow=(--skip-slow)
       if python3 -I "$here/verify.py" --base "$base" --stack "$stack" --transport "$t" --origin "$origin" \
@@ -54,4 +67,5 @@ done
 echo
 printf '%-15s %-8s %-8s %-8s\n' stack transport verify browser
 printf '%s\n' "${results[@]}"
+[ "$notrun" -eq 0 ] || echo "WARNING: $notrun run(s) NOT RUN because the stack folder is missing; they are not passes"
 exit "$failed"

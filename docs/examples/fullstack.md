@@ -25,7 +25,7 @@ JSON. The page never sees a token, and the client secret never leaves the server
                                          permissions on every request
 ```
 
-In the four Next.js stacks the browser talks to Next.js, which rewrites `/bff/*` to the
+In the four Next.js stacks (the original has its own `web/`; the other three share one) the browser talks to Next.js, which rewrites `/bff/*` to the
 backend and holds no secret. The shared Next.js web is the same in `nextjs-java`, `nextjs-dotnet` and `nextjs-python`
 (only `stack.json` and `.env.example` differ), and each stack's `configure.sh` writes `web/.env`. In the other three the backend itself serves the page.
 
@@ -43,7 +43,7 @@ backend and holds no secret. The shared Next.js web is the same in `nextjs-java`
 
 Stack 1 is the original example. It has not moved to the contract layout yet and keeps its
 extra screens (security keys, Google and GitHub sign-in, passkeys, all new and not
-independently reviewed), which are REST only. Stack 1's Chabi calls are REST only too. Stacks 2 to 7 are password sign-in, with an
+independently reviewed), which are REST only. Stacks 2 to 7 are password sign-in, with an
 authenticator app (TOTP) or recovery code when the user turned that on. Ports and settings are in [section 2 of the
 contract](../../examples/fullstack/CONTRACT.md); each stack folder has a README; see it for
 run steps and settings where given.
