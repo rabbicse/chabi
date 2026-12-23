@@ -675,9 +675,10 @@ jobs:
           grid = os.environ["GRID"]
           if grid not in ("sample", "full"):
               sys.exit(f"grid must be sample or full, not {grid!r}")
-          # The preferred transport of each example (design spec section 10). One
-          # that stacks.json does not list for the example falls back to the
-          # first it lists; the check below fails if a transport is then left out.
+          # The transport of each example's browser suite on a push (design spec
+          # section 10). stacks.json is the source of truth: if it does not list
+          # the transport here for an example (or the example is not here), the
+          # plan fails, so the rotation never changes without this table changing.
           prefer = {"nextjs-java": "grpc", "nextjs-dotnet": "graphql", "nextjs-python": "grpc",
                     "vite-go": "graphql", "angular-go": "rest", "go-htmx": "grpc"}
           covered = {"rest"}  # nextjs-go on REST, in the fullstack job
@@ -692,8 +693,8 @@ jobs:
               else:
                   t = prefer.get(name)
                   if t not in transports:
-                      print(f"::notice::{name}: stacks.json does not list {t}; using {transports[0]}")
-                      t = transports[0]
+                      sys.exit(f"{name}: its rotation transport is {t}, but stacks.json lists only {transports}; "
+                               "change the table in fullstack-plan or stacks.json")
                   browser = [t]
               covered.update(browser)
               api = s["start"]["api"]
@@ -720,11 +721,13 @@ jobs:
     # (e2e/contract.spec.ts). A live test or browser test that skips fails.
     # run-stack.sh discards Chabi's log (its log mailer prints live tokens);
     # the admin key is random and masked, and so is every secret in
-    # examples/.env.
-    name: fullstack-${{ matrix.stack }} (${{ matrix.browser }})
+    # examples/.env and the example's own .env files (session secrets), as soon
+    # as run-stack.sh, which writes them, returns. The check name has no
+    # transport in it, so it stays the same when the rotation changes.
+    name: fullstack-${{ matrix.stack }}
     needs: fullstack-plan
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.grid == 'full' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.fullstack-plan.outputs.matrix) }}
@@ -801,9 +804,7 @@ jobs:
           set -euo pipefail
           trap 'examples/fullstack/contract/run-stack.sh stop' EXIT
           examples/fullstack/contract/run-stack.sh chabi-only
-          while IFS='=' read -r k v; do
-            case "$k" in *SECRET*|*KEY*) [ -z "$v" ] || echo "::add-mask::$v" ;; esac
-          done < examples/.env
+          .github/scripts/mask-env.sh examples/.env
           set -a; . examples/.env; set +a
           export CHABI_EXAMPLE_REQUIRE_LIVE=1 CHABI_GRPC_TARGET=127.0.0.1:9090
           log="$RUNNER_TEMP/live.log"
@@ -822,12 +823,21 @@ jobs:
               (cd "$API_DIR" && ./mvnw -B verify)
               python3 -I - "$API_DIR/target/failsafe-reports/TEST-com.example.chabi.fullstack.chabi.LiveIT.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
-          r = ET.parse(sys.argv[1]).getroot()
-          n = {k: int(r.get(k, "0")) for k in ("tests", "skipped", "failures", "errors")}
-          print("LiveIT:", n)
-          # signUpSignInRefreshAndOut runs once per transport.
-          if n["tests"] < 3 or n["skipped"] or n["failures"] or n["errors"]:
-              sys.exit("LiveIT did not run and pass on all three transports")
+          # Each test by name. Failsafe names a parameterized case by its index:
+          # [1] rest, [2] graphql, [3] grpc (the @ValueSource order in LiveIT.java).
+          required = [f"signUpSignInRefreshAndOut(String)[{i}]" for i in (1, 2, 3)]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error", "rerunFailure", "flakyFailure")]
+              if bad:
+                  other.append(f"{c.get('name')}: {bad}")
+              else:
+                  passed.add(c.get("name"))
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + "LiveIT." + n)
+          if missing or other:
+              sys.exit(f"LiveIT: not passed: {missing}; skipped or failed: {other}")
           PY
               ;;
             dotnet)
@@ -837,14 +847,25 @@ jobs:
           import sys, xml.etree.ElementTree as ET
           ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
           root = ET.parse(sys.argv[1]).getroot()
-          outcomes = [r.get("outcome") for r in root.iterfind(".//t:UnitTestResult", ns)]
-          print("LiveTests:", len(outcomes), "results:", sorted(set(outcomes)))
-          # Two theories on three transports, and the fact that a live Chabi is required.
-          if len(outcomes) < 7 or any(o != "Passed" for o in outcomes):
-              sys.exit("LiveTests did not all run and pass")
+          # Each test by name: two theories on every transport, and the fact that
+          # a live Chabi is required. Any result that is not Passed fails.
+          c = "ChabiFullstack.Tests.LiveTests."
+          required = [f'{c}{m}(transport: "{t}")' for m in ("SignUpSignInProfileSessionsRefreshAndReuse",
+                      "TwoStepSignInSendsAnMfaTokenAndTotpTurnsOn") for t in ("rest", "graphql", "grpc")]
+          required.append(c + "LiveChabiIsRequiredWhenAskedFor")
+          results = [(r.get("testName"), r.get("outcome")) for r in root.iterfind(".//t:UnitTestResult", ns)]
+          passed = {n for n, o in results if o == "Passed"}
+          other = [f"{n}: {o}" for n, o in results if o != "Passed"]
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"LiveTests: not passed: {missing}; not Passed: {other}")
           PY
               ;;
-            python) echo "$STACK has no live tests: its clients are checked by verify.py and the browser suite below" ;;
+            python)
+              # A missing live test fails: the Python backend's live tests are still to come.
+              echo "::error::$STACK has no live tests yet"; exit 1 ;;
             *) echo "::error::no live test command for backend language $BACKEND_LANG"; exit 1 ;;
           esac
       - name: Install the browser tests' packages and Chromium
@@ -859,10 +880,13 @@ jobs:
           failed=0
           for t in $BROWSER; do
             echo "::group::$STACK on $t"
-            if examples/fullstack/contract/run-stack.sh "$STACK" "$t"; then
-              while IFS='=' read -r k v; do
-                case "$k" in *SECRET*|*KEY*) [ -z "$v" ] || echo "::add-mask::$v" ;; esac
-              done < examples/.env
+            started=0
+            examples/fullstack/contract/run-stack.sh "$STACK" "$t" && started=1
+            # Mask what run-stack.sh and the example's configure.sh just wrote
+            # (client secrets, session secrets), whether or not it started.
+            mapfile -t envs < <(find "examples/fullstack/$STACK" -name .env -not -path '*/node_modules/*')
+            .github/scripts/mask-env.sh examples/.env ${envs[@]+"${envs[@]}"}
+            if [ "$started" = 1 ]; then
               python3 -I examples/fullstack/contract/verify.py --base "$BASE" --stack "$STACK" --transport "$t" \
                 --origin "$ORIGIN" --witness http://127.0.0.1:8090 || { echo "::error::verify.py failed for $STACK on $t"; failed=1; }
               out="$RUNNER_TEMP/browser-$t.txt"
