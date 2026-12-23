@@ -104,6 +104,26 @@ class AccountServiceStub:
                 request_serializer=chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialResponse.FromString,
                 _registered_method=True)
+        self.ListMyPasskeys = channel.unary_unary(
+                '/chabi.v1.AccountService/ListMyPasskeys',
+                request_serializer=chabi_dot_v1_dot_account__pb2.ListMyPasskeysRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.ListMyPasskeysResponse.FromString,
+                _registered_method=True)
+        self.BeginPasskeyRegistration = channel.unary_unary(
+                '/chabi.v1.AccountService/BeginPasskeyRegistration',
+                request_serializer=chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationResponse.FromString,
+                _registered_method=True)
+        self.ConfirmPasskeyRegistration = channel.unary_unary(
+                '/chabi.v1.AccountService/ConfirmPasskeyRegistration',
+                request_serializer=chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationResponse.FromString,
+                _registered_method=True)
+        self.RemovePasskey = channel.unary_unary(
+                '/chabi.v1.AccountService/RemovePasskey',
+                request_serializer=chabi_dot_v1_dot_account__pb2.RemovePasskeyRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.RemovePasskeyResponse.FromString,
+                _registered_method=True)
         self.ListMyExternalIdentities = channel.unary_unary(
                 '/chabi.v1.AccountService/ListMyExternalIdentities',
                 request_serializer=chabi_dot_v1_dot_account__pb2.ListMyExternalIdentitiesRequest.SerializeToString,
@@ -271,6 +291,47 @@ class AccountServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ListMyPasskeys(self, request, context):
+        """Passkeys, for signing in without a password. New, not independently
+        reviewed; NOT_FOUND unless CHABI_PASSKEYS is set. A passkey satisfies MFA.
+
+        ListMyPasskeys lists the caller's passkeys. New, not independently
+        reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def BeginPasskeyRegistration(self, request, context):
+        """BeginPasskeyRegistration starts adding a passkey. It needs the password
+        (a caller with none needs a sign-in in the last 5 minutes instead), and
+        one MFA code if the caller has MFA, which is used up. Finish with
+        ConfirmPasskeyRegistration within 5 minutes. New, not independently
+        reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ConfirmPasskeyRegistration(self, request, context):
+        """ConfirmPasskeyRegistration finishes adding a passkey with the browser's
+        answer to the options from BeginPasskeyRegistration. New, not
+        independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RemovePasskey(self, request, context):
+        """RemovePasskey removes one of the caller's passkeys. It needs the
+        password (a caller with none needs a sign-in in the last 5 minutes
+        instead). New, not independently reviewed; NOT_FOUND unless
+        CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ListMyExternalIdentities(self, request, context):
         """Provider accounts (Google, GitHub) linked to the caller (new, not
         independently reviewed). While the server has no CHABI_SOCIAL_KEY, these
@@ -420,6 +481,26 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.RemoveWebAuthnCredential,
                     request_deserializer=chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialResponse.SerializeToString,
+            ),
+            'ListMyPasskeys': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListMyPasskeys,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.ListMyPasskeysRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.ListMyPasskeysResponse.SerializeToString,
+            ),
+            'BeginPasskeyRegistration': grpc.unary_unary_rpc_method_handler(
+                    servicer.BeginPasskeyRegistration,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationResponse.SerializeToString,
+            ),
+            'ConfirmPasskeyRegistration': grpc.unary_unary_rpc_method_handler(
+                    servicer.ConfirmPasskeyRegistration,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationResponse.SerializeToString,
+            ),
+            'RemovePasskey': grpc.unary_unary_rpc_method_handler(
+                    servicer.RemovePasskey,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.RemovePasskeyRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.RemovePasskeyResponse.SerializeToString,
             ),
             'ListMyExternalIdentities': grpc.unary_unary_rpc_method_handler(
                     servicer.ListMyExternalIdentities,
@@ -806,6 +887,114 @@ class AccountService:
             '/chabi.v1.AccountService/RemoveWebAuthnCredential',
             chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialRequest.SerializeToString,
             chabi_dot_v1_dot_account__pb2.RemoveWebAuthnCredentialResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListMyPasskeys(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/ListMyPasskeys',
+            chabi_dot_v1_dot_account__pb2.ListMyPasskeysRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.ListMyPasskeysResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def BeginPasskeyRegistration(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/BeginPasskeyRegistration',
+            chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.BeginPasskeyRegistrationResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ConfirmPasskeyRegistration(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/ConfirmPasskeyRegistration',
+            chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.ConfirmPasskeyRegistrationResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RemovePasskey(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/RemovePasskey',
+            chabi_dot_v1_dot_account__pb2.RemovePasskeyRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.RemovePasskeyResponse.FromString,
             options,
             channel_credentials,
             insecure,
