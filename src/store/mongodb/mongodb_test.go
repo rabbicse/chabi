@@ -1019,12 +1019,78 @@ func TestMongoSurvivesFailover(t *testing.T) {
 	time.Sleep(time.Second)
 	close(stop)
 	wg.Wait()
+	// The next test in the package must not start in the middle of an election.
+	waitForSettledReplicaSet(t, st.client)
 	if n := count(t, st.sessions, bson.D{eq("revoked_at", nil)}); n != 0 {
 		t.Errorf("%d sessions are not revoked", n)
 	}
 	if n := count(t, st.sessions, bson.D{}); n != rounds.Load() && !t.Failed() {
 		t.Errorf("%d sessions after %d rounds", n, rounds.Load())
 	}
+}
+
+// waitForSettledReplicaSet returns once the set has had one primary, with every
+// member healthy, for settleFor in a row and accepts a majority write. A test
+// that forces elections calls it before returning, so that a late election
+// cannot land in the next test. settleFor is longer than the default election
+// timeout (10 s), so a member that missed heartbeats has had time to call its
+// election. It does not retry anything the store does.
+func waitForSettledReplicaSet(t *testing.T, client *mongo.Client) {
+	t.Helper()
+	const settleFor = 12 * time.Second
+	start, terms := time.Now(), 0
+	admin := client.Database("admin")
+	var stableSince time.Time
+	var stableTerm bson.ObjectID
+	last := "no answer yet"
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		var hello struct {
+			Primary bool          `bson:"isWritablePrimary"`
+			Term    bson.ObjectID `bson:"electionId"`
+		}
+		var status struct {
+			Members []struct {
+				Name  string `bson:"name"`
+				State string `bson:"stateStr"`
+				OK    int    `bson:"health"`
+			} `bson:"members"`
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := admin.RunCommand(ctx, bson.D{eq("hello", 1)}).Decode(&hello)
+		if err == nil {
+			err = admin.RunCommand(ctx, bson.D{eq("replSetGetStatus", 1)}).Decode(&status)
+		}
+		if err == nil && hello.Primary {
+			_, err = client.Database("chabi_test_settle").Collection("x").InsertOne(ctx, bson.D{eq("_id", time.Now().UnixNano())})
+		}
+		cancel()
+		primaries, healthy := 0, err == nil && hello.Primary
+		for _, m := range status.Members {
+			if m.State == "PRIMARY" {
+				primaries++
+			} else if m.State != "SECONDARY" {
+				healthy = false
+			}
+			if m.OK != 1 {
+				healthy = false
+			}
+		}
+		if !healthy || primaries != 1 {
+			last = fmt.Sprintf("primary=%v primaries=%d members=%+v err=%v", hello.Primary, primaries, status.Members, err)
+			stableSince = time.Time{}
+			continue
+		}
+		if stableSince.IsZero() || hello.Term != stableTerm {
+			stableSince, stableTerm = time.Now(), hello.Term
+			terms++
+		}
+		if time.Since(stableSince) >= settleFor {
+			client.Database("chabi_test_settle").Drop(t.Context())
+			t.Logf("replica set settled after %s, %d election terms seen", time.Since(start).Round(time.Second), terms)
+			return
+		}
+	}
+	t.Fatalf("the replica set did not settle: %s", last)
 }
 
 // TestMongoSafetySettingsCannotBeChanged checks the commands that are sent when
