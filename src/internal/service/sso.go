@@ -400,7 +400,8 @@ func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, ten
 	token := security.NewToken(ssoTokenPrefix)
 	x := &domain.SSOSession{TenantID: u.TenantID, UserID: u.ID, ApplicationID: signIn.ID,
 		TokenHash: security.HashToken(token), SecurityStamp: ssoStamp(u, m.mfaID),
-		AuthTime: now, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.opt.SSOTTL)}
+		AuthTime: now, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.opt.SSOTTL),
+		AuthMethods: m.authMethods}
 	if old != nil && old.UserID == u.ID {
 		x.ID, x.CreatedAt = old.ID, old.CreatedAt
 		err := s.store.RenewSSOSession(ctx, x, old.TokenHash)
@@ -457,7 +458,8 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 	now := s.now()
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: target.ID,
 		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: x.AuthTime,
-		ExpiresAt: now.Add(time.Duration(target.RefreshTokenTTL) * time.Second), SSOSessionID: x.ID}
+		ExpiresAt: now.Add(time.Duration(target.RefreshTokenTTL) * time.Second), SSOSessionID: x.ID,
+		AuthMethods: x.AuthMethods}
 	if err := s.store.CreateSession(ctx, sess); err != nil {
 		return nil, err
 	}

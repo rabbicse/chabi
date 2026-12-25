@@ -121,6 +121,9 @@ type Meta struct {
 	// pendingFactor is the first step of a sign-in with loginPending: only
 	// after the password does recording it clear the count of wrong passwords.
 	pendingFactor firstFactor
+	// authMethods is how the sign-in was done so far (domain.AuthPassword,
+	// domain.AuthTOTP and so on). The session it opens stores it.
+	authMethods []string
 }
 
 type Service struct {

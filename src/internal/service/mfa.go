@@ -205,22 +205,26 @@ func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, 
 		return nil, m, errSSOFirstStep
 	}
 	m.ActorType, m.ActorID = "user", u.ID
-	if err := s.useMFACodeFor(ctx, rec, code, ch.Number, m, s.store.UpdateMFA); err != nil {
+	kind, err := s.useMFACodeFor(ctx, rec, code, ch.Number, m, s.store.UpdateMFA)
+	if err != nil {
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, rec, m, first)
+	return s.secondStepDone(ctx, u, rec, m, first, kind)
 }
 
 // secondStepDone finishes a sign-in whose second step, with a code or a
 // security key, has just succeeded on the MFA record rec: it records the
 // sign-in time and, if the first step was the password, clears the count of
 // wrong passwords. It notes rec in m, so that remember_device can remember
-// the device whichever way the step was done.
-func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domain.MFA, m Meta, first firstFactor) (*domain.User, Meta, error) {
+// the device whichever way the step was done, and notes the two steps
+// (second is domain.AuthTOTP, domain.AuthRecovery or domain.AuthWebAuthn)
+// for the session.
+func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domain.MFA, m Meta, first firstFactor, second string) (*domain.User, Meta, error) {
 	if err := s.recordSignIn(ctx, u, first, s.now()); err != nil {
 		return nil, m, err
 	}
 	m.mfaID = rec.ID
+	m.authMethods = []string{first.authMethod(), second}
 	return u, m, nil
 }
 
@@ -431,7 +435,8 @@ func (s *Service) changeMFA(ctx context.Context, rec *domain.MFA, apply func(*do
 // requests sent at the same moment all be checked before any was counted.
 func (s *Service) useMFACode(ctx context.Context, rec *domain.MFA, code string, m Meta,
 	save func(context.Context, *domain.MFA) error) error {
-	return s.useMFACodeFor(ctx, rec, code, noMFAToken, m, save)
+	_, err := s.useMFACodeFor(ctx, rec, code, noMFAToken, m, save)
+	return err
 }
 
 // noMFAToken is useMFACodeFor's token for a code with no mfa_token. It is not
@@ -443,21 +448,22 @@ const noMFAToken int64 = -1
 // Number is token, or noMFAToken for none. The write that uses up the code
 // also spends the token, and refuses with invalid_mfa_token if it is already
 // spent, so of several requests with one token and different right codes only
-// one succeeds. A wrong code spends nothing.
+// one succeeds. A wrong code spends nothing. kind says which code matched:
+// domain.AuthTOTP or domain.AuthRecovery ("" with an error).
 func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code string, token int64, m Meta,
-	save func(context.Context, *domain.MFA) error) error {
+	save func(context.Context, *domain.MFA) error) (kind string, err error) {
 	if s.vault == nil {
-		return domain.ErrMFAUnavailable
+		return "", domain.ErrMFAUnavailable
 	}
 	// Check the key first, so a wrong one does not use up the user's guesses.
 	secret, err := s.vault.Open(sealTOTP, mfaOwner(rec), rec.TOTPSecret)
 	if err != nil {
-		return errors.New("mfa: the stored secret cannot be decrypted; check CHABI_MFA_KEY")
+		return "", errors.New("mfa: the stored secret cannot be decrypted; check CHABI_MFA_KEY")
 	}
 
 	locked, err := s.countMFAGuess(ctx, rec)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	recovery := false
@@ -483,10 +489,14 @@ func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code strin
 	if errors.Is(err, domain.ErrInvalidMFACode) {
 		s.mfaGuessFailed(ctx, rec, locked, m)
 	}
-	if err == nil && recovery {
-		s.audit(ctx, rec.TenantID, "user.mfa.recovery_code_used", m, rec.UserID, nil)
+	if err != nil {
+		return "", err
 	}
-	return err
+	if recovery {
+		s.audit(ctx, rec.TenantID, "user.mfa.recovery_code_used", m, rec.UserID, nil)
+		return domain.AuthRecovery, nil
+	}
+	return domain.AuthTOTP, nil
 }
 
 // countMFAGuess counts a guess at the second step (a code or a key) on the

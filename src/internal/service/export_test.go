@@ -21,6 +21,9 @@ var (
 	ErrPreconditionFailed = errPreconditionFailed
 )
 
+// AMROf exposes amrOf to the tests in package service_test.
+var AMROf = amrOf
+
 // FirstFactorClearsPasswordCount exposes clearsPasswordCount of the named
 // first factor ("password", "opaque", "external" or "passkey").
 func FirstFactorClearsPasswordCount(name string) bool {

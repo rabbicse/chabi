@@ -246,6 +246,8 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "mfa_required", "flow": "legacy"})
 		return "", domain.E(domain.KindUnauthenticated, "invalid_login_token", "invalid login token")
 	}
+	// LegacyVerify checked a proof made from the password, and nothing else.
+	m.authMethods = []string{domain.AuthPassword}
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return "", err

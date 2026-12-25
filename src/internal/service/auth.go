@@ -68,6 +68,10 @@ type Introspection struct {
 	Issuer      string   `json:"iss,omitempty"`
 	ExpiresAt   int64    `json:"exp,omitempty"`
 	IssuedAt    int64    `json:"iat,omitempty"`
+	// AMR and AuthTime are how and when the user signed in, read from the
+	// stored session (not the token). A client-credentials token has neither.
+	AMR      []string `json:"amr,omitempty"`
+	AuthTime int64    `json:"auth_time,omitempty"`
 }
 
 // AuthenticateClient identifies the calling application. Confidential
@@ -404,6 +408,7 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := s.recordSignIn(ctx, u, f, now); err != nil {
 			return nil, m, err
 		}
+		m.authMethods = []string{f.authMethod()}
 		return u, m, nil
 	}
 	mfa, err := s.activeMFA(ctx, u.TenantID, u.ID)
@@ -429,11 +434,15 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		// is recorded, with the sign-in, by openOnDevice, which needs the
 		// first factor to know whether to clear the wrong-password count.
 		m.skippedOn, m.loginPending, m.pendingFactor = device, true, f
+		// The skip satisfies the second step, but no second factor was
+		// checked in this sign-in.
+		m.authMethods = []string{f.authMethod(), domain.AuthRemembered}
 		return u, m, nil
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
 	}
+	m.authMethods = []string{f.authMethod()}
 	return u, m, nil
 }
 
@@ -520,11 +529,14 @@ func (s *Service) openSession(ctx context.Context, app *domain.Application, u *d
 	now := s.now()
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: app.ID,
 		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: now,
-		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second), DeviceID: m.deviceID}
+		ExpiresAt: now.Add(time.Duration(app.RefreshTokenTTL) * time.Second), DeviceID: m.deviceID,
+		AuthMethods: m.authMethods}
 	return sess, s.store.CreateSession(ctx, sess)
 }
 
-// issueTokens mints an access token plus a fresh refresh token for the session.
+// issueTokens mints an access token plus a fresh refresh token for the
+// session. Its auth_time and amr come from the session as stored, so they are
+// those of the sign-in however often the session is refreshed.
 func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *domain.User, sess *domain.Session) (*Tokens, error) {
 	now := s.now()
 	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
@@ -536,6 +548,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TenantID: u.TenantID, ClientID: app.ClientID,
 		Email: u.Email, Roles: roles, Permissions: perms, TokenUse: jwt.UseAccess,
+		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods),
 	})
 	if err != nil {
 		return nil, err
@@ -688,38 +701,39 @@ func (s *Service) verifyJWT(token string) (*jwt.Claims, error) {
 }
 
 // liveUser checks everything a signature cannot: that the session, user and
-// tenant behind the claims are all still in good standing.
-func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, bool, error) {
+// tenant behind the claims are all still in good standing. It returns the
+// user and the session as stored.
+func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, *domain.Session, bool, error) {
 	if c.SessionID == "" || c.TenantID == "" {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	sess, err := s.store.GetSession(ctx, c.SessionID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if !sess.Active(s.now()) || sess.UserID != c.Subject || sess.TenantID != c.TenantID {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
-		return nil, false, nil
+		return nil, nil, false, nil
 	} else if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	u, err := s.store.GetUser(ctx, c.TenantID, c.Subject)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if u.Status != domain.StatusActive {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	ok, err := tenantActive(ctx, s.store, c.TenantID)
-	return u, ok, err
+	return u, sess, ok, err
 }
 
 // Authenticate resolves an access token into a Principal for Chabi's own
@@ -730,7 +744,7 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (*Princi
 	if err != nil {
 		return nil, domain.ErrInvalidToken
 	}
-	u, ok, err := s.liveUser(ctx, c)
+	u, _, ok, err := s.liveUser(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -768,7 +782,7 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		}
 		return out, nil
 	}
-	u, ok, err := s.liveUser(ctx, c)
+	u, sess, ok, err := s.liveUser(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -776,6 +790,7 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		return inactive, nil
 	}
 	out.Email = u.Email
+	out.AMR, out.AuthTime = amrOf(sess.AuthMethods), authTimeOf(sess).Unix()
 	if out.Roles, out.Permissions, err = s.rolesOf(ctx, u.TenantID, u.ID); err != nil {
 		return nil, err
 	}

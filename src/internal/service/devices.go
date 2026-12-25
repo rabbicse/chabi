@@ -112,7 +112,10 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 		if err := s.mfaAfterAll(ctx, app, u, m.pendingFactor); err != nil {
 			return m, nil, err
 		}
-		m.skippedOn = "" // MFA was turned off meanwhile: nothing is skipped
+		// MFA was turned off meanwhile: nothing is skipped, and the session
+		// must not record a skip.
+		m.skippedOn = ""
+		m.authMethods = []string{m.pendingFactor.authMethod()}
 	}
 	if d == nil {
 		if d, grant.Token, err = s.newDevice(ctx, app, u, m); err != nil {
