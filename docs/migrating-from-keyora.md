@@ -82,7 +82,8 @@ cd /path/to/data && for f in keyora.db*; do mv "$f" "chabi${f#keyora}"; done
 
 ### 3. Binary, image and Compose
 
-Install the `chabi` binary or pull `ghcr.io/rabbicse/chabi`. The command-line
+Install the `chabi` binary or use the `ghcr.io/rabbicse/chabi` image (if the registry
+answers *denied*, build it from the source as [getting started](getting-started.md) shows). The command-line
 interface is unchanged apart from its name: `chabi serve`, `chabi migrate`,
 `chabi keygen`, `chabi healthcheck`.
 
