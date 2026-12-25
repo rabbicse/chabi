@@ -20,6 +20,18 @@ func policyOf(t *domain.Tenant) policy {
 	return policy{t.MFARequired, t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds}
 }
 
+// TenantPolicy, SessionAuthMethods and SSOSessionAuthMethods run single
+// subtests for tests of a migration.
+func TenantPolicy(t *testing.T, st store.Store) { testTenantPolicy(t, fixture{t: t, st: st}) }
+
+func SessionAuthMethods(t *testing.T, st store.Store) {
+	testSessionAuthMethods(t, fixture{t: t, st: st})
+}
+
+func SSOSessionAuthMethods(t *testing.T, st store.Store) {
+	testSSOSessionAuthMethods(t, fixture{t: t, st: st})
+}
+
 // testTenantPolicy checks that a tenant's policy fields are written by
 // CreateTenant and UpdateTenant and read back by every tenant read, that an
 // empty mfa_required reads as off, and that the policy and the shared
@@ -91,18 +103,35 @@ func testTenantPolicy(t *testing.T, f fixture) {
 	gamma := &domain.Tenant{ID: security.NewID(), Slug: "gamma", Name: "Gamma", Status: domain.StatusActive,
 		CreatedAt: ts(0), UpdatedAt: ts(0), MFARequired: "", PasswordMinLength: 14, MaxFailedLogins: 4, LockoutSeconds: 900}
 	must(t, f.st.CreateTenant(ctx, gamma))
-	read, err := f.st.GetTenant(ctx, gamma.ID)
-	must(t, err)
-	if p := policyOf(read); p != (policy{domain.MFARequiredOff, 14, 4, 900}) {
-		t.Fatalf("a tenant created with a policy reads back %+v", p)
+	readBoth := func(id string) []*domain.Tenant {
+		t.Helper()
+		one, err := f.st.GetTenant(ctx, id)
+		must(t, err)
+		out := []*domain.Tenant{one}
+		all, _, err := f.st.ListTenants(ctx, store.Page{Limit: 10})
+		must(t, err)
+		for _, x := range all {
+			if x.ID == id {
+				out = append(out, x)
+			}
+		}
+		if len(out) != 2 {
+			t.Fatalf("ListTenants did not return tenant %s", id)
+		}
+		return out
+	}
+	for _, read := range readBoth(gamma.ID) {
+		if p := policyOf(read); p != (policy{domain.MFARequiredOff, 14, 4, 900}) {
+			t.Fatalf("a tenant created with a policy reads back %+v", p)
+		}
 	}
 	delta := &domain.Tenant{ID: security.NewID(), Slug: "delta", Name: "Delta", Status: domain.StatusActive,
 		CreatedAt: ts(0), UpdatedAt: ts(0), MFARequired: domain.MFARequiredAll}
 	must(t, f.st.CreateTenant(ctx, delta))
-	read, err = f.st.GetTenant(ctx, delta.ID)
-	must(t, err)
-	if read.MFARequired != domain.MFARequiredAll {
-		t.Fatalf("a tenant created with mfa_required all reads back %q", read.MFARequired)
+	for _, read := range readBoth(delta.ID) {
+		if read.MFARequired != domain.MFARequiredAll {
+			t.Fatalf("a tenant created with mfa_required all reads back %q", read.MFARequired)
+		}
 	}
 }
 
