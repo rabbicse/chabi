@@ -215,7 +215,11 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validatePassword(password, email); err != nil {
+	p, err := s.tenantPolicy(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validatePassword(password, email, p.PasswordMinLength); err != nil {
 		return nil, err
 	}
 	email, name, err := newUserFields(email, rawName)
@@ -476,7 +480,7 @@ func (s *Service) checkLock(ctx context.Context, u *domain.User, clientID string
 }
 
 // countFailedLogin counts a wrong password towards a lock, locks the user at
-// MaxFailedLogins, and returns ErrInvalidCredentials.
+// the tenant's threshold, and returns ErrInvalidCredentials.
 func (s *Service) countFailedLogin(ctx context.Context, u *domain.User, clientID string, m Meta) error {
 	if err := s.countAttempt(ctx, u, m, map[string]string{"reason": "bad_password", "client_id": clientID}); err != nil {
 		return err
@@ -485,8 +489,10 @@ func (s *Service) countFailedLogin(ctx context.Context, u *domain.User, clientID
 }
 
 // countAttempt counts an attempt to prove the password towards a lock, and
-// locks the user at MaxFailedLogins. If failed is not nil, the attempt is
-// audited as user.login.failed with that metadata.
+// locks the user at the tenant's threshold, for the tenant's lockout. If
+// failed is not nil, the attempt is audited as user.login.failed with that
+// metadata. The attempt is counted before the tenant is read, so a read that
+// fails gives no free guesses.
 func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, failed map[string]string) error {
 	now := s.now()
 	n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
@@ -496,8 +502,12 @@ func (s *Service) countAttempt(ctx context.Context, u *domain.User, m Meta, fail
 	if failed != nil {
 		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, failed)
 	}
-	if n >= s.opt.MaxFailedLogins {
-		if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
+	p, err := s.tenantPolicy(ctx, u.TenantID)
+	if err != nil {
+		return err
+	}
+	if n >= p.MaxFailedLogins {
+		if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(p.Lockout)); err != nil {
 			return err
 		}
 		s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
@@ -907,12 +917,25 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 
 // ResetPassword sets a new password from a reset token and signs the user out everywhere.
 func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, m Meta) error {
-	// Validate before consuming so a rejected password does not burn the token.
-	if err := s.validatePassword(newPassword, ""); err != nil {
+	// Validate before consuming so a rejected password does not burn the
+	// token. The token names the tenant whose minimum applies.
+	now := s.now()
+	hash := security.HashToken(token)
+	pending, err := s.store.GetVerificationToken(ctx, hash, domain.PurposePasswordReset, now)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrInvalidVerification
+	}
+	if err != nil {
 		return err
 	}
-	now := s.now()
-	t, err := s.store.ConsumeVerificationToken(ctx, security.HashToken(token), domain.PurposePasswordReset, now)
+	p, err := s.tenantPolicy(ctx, pending.TenantID)
+	if err != nil {
+		return err
+	}
+	if err := s.validatePassword(newPassword, "", p.PasswordMinLength); err != nil {
+		return err
+	}
+	t, err := s.store.ConsumeVerificationToken(ctx, hash, domain.PurposePasswordReset, now)
 	if errors.Is(err, domain.ErrNotFound) {
 		return domain.ErrInvalidVerification
 	}
@@ -956,7 +979,11 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 }
 
 func (s *Service) setPassword(ctx context.Context, u *domain.User, password string, markVerified bool) error {
-	if err := s.validatePassword(password, u.Email); err != nil {
+	p, err := s.tenantPolicy(ctx, u.TenantID)
+	if err != nil {
+		return err
+	}
+	if err := s.validatePassword(password, u.Email, p.PasswordMinLength); err != nil {
 		return err
 	}
 	hash, err := s.hasher.Hash(password)
@@ -964,7 +991,7 @@ func (s *Service) setPassword(ctx context.Context, u *domain.User, password stri
 		return err
 	}
 	return s.passwordCAS(ctx, u, func(u *domain.User, read time.Time) error {
-		if err := s.validatePassword(password, u.Email); err != nil {
+		if err := s.validatePassword(password, u.Email, p.PasswordMinLength); err != nil {
 			return err
 		}
 		u.PasswordHash, u.UpdatedAt = hash, s.touch(read)

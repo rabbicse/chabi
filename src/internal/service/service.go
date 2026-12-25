@@ -317,10 +317,13 @@ func normalizeEmail(raw string) (string, error) {
 	return email, nil
 }
 
-func (s *Service) validatePassword(password, email string) error {
+// validatePassword checks a new password. minLength is the tenant's
+// effective minimum (tenantPolicy); the other checks are the same for every
+// tenant.
+func (s *Service) validatePassword(password, email string, minLength int) error {
 	switch {
-	case len([]rune(password)) < s.opt.PasswordMinLength:
-		return domain.Invalid("password", "must be at least "+itoa(s.opt.PasswordMinLength)+" characters")
+	case len([]rune(password)) < minLength:
+		return domain.Invalid("password", "must be at least "+itoa(minLength)+" characters")
 	case len(password) > security.MaxPasswordBytes:
 		return domain.Invalid("password", "must be at most "+itoa(security.MaxPasswordBytes)+" bytes")
 	case email != "" && strings.EqualFold(password, email):

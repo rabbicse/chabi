@@ -490,11 +490,15 @@ func (s *Service) useMFACodeFor(ctx context.Context, rec *domain.MFA, code strin
 }
 
 // countMFAGuess counts a guess at the second step (a code or a key) on the
-// MFA record, before it is checked, and locks the record at every
-// MaxFailedLogins-th guess in a row. It refuses with account_locked while the
-// record is locked, without counting. locked reports whether this guess
-// locked it.
+// MFA record, before it is checked, and locks the record at every nth guess
+// in a row, n being the tenant's threshold. It refuses with account_locked
+// while the record is locked, without counting. locked reports whether this
+// guess locked it.
 func (s *Service) countMFAGuess(ctx context.Context, rec *domain.MFA) (locked bool, err error) {
+	p, err := s.tenantPolicy(ctx, rec.TenantID)
+	if err != nil {
+		return false, err
+	}
 	err = s.changeMFA(ctx, rec, func(cur *domain.MFA) error {
 		now := s.now()
 		if cur.LockedUntil != nil && now.Before(*cur.LockedUntil) {
@@ -502,8 +506,8 @@ func (s *Service) countMFAGuess(ctx context.Context, rec *domain.MFA) (locked bo
 		}
 		cur.Failures++
 		cur.LockedUntil, locked = nil, false
-		if cur.Failures%s.opt.MaxFailedLogins == 0 {
-			until := now.Add(s.mfaLock(cur.Failures / s.opt.MaxFailedLogins))
+		if cur.Failures%p.MaxFailedLogins == 0 {
+			until := now.Add(s.mfaLock(p, cur.Failures/p.MaxFailedLogins))
 			cur.LockedUntil, locked = &until, true
 		}
 		return nil
@@ -535,12 +539,13 @@ func (s *Service) mfaGuessFailed(ctx context.Context, rec *domain.MFA, locked bo
 	}
 }
 
-// mfaLock returns how long the nth lock in a row lasts. Each is twice as long
-// as the one before, up to a day, or LockoutDuration if that is longer. This
-// limits how many codes someone who knows the password can try over time.
-func (s *Service) mfaLock(n int) time.Duration {
-	limit := max(maxMFALock, s.opt.LockoutDuration)
-	d := s.opt.LockoutDuration
+// mfaLock returns how long the nth lock in a row lasts under p. The first
+// lasts p's lockout and each is twice as long as the one before, up to a
+// day, or p's lockout if that is longer. This limits how many codes someone
+// who knows the password can try over time.
+func (s *Service) mfaLock(p policy, n int) time.Duration {
+	limit := max(maxMFALock, p.Lockout)
+	d := p.Lockout
 	for ; n > 1 && d < limit; n-- {
 		d *= 2
 	}

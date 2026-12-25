@@ -1,9 +1,14 @@
 package service_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -277,5 +282,328 @@ func TestTenantMFARuleNeedsTheKey(t *testing.T) {
 		if _, err := wk.Svc.UpdateTenantPolicy(ctx, wk.tenant.ID, service.TenantPolicyInput{MFARequired: ptr(v)}, meta); err != nil {
 			t.Fatalf("%s with the key: %v", v, err)
 		}
+	}
+}
+
+// TestTenantPolicyLockoutRoundsUp pins the ceil rule for a server lockout
+// that is not a whole number of seconds: the lowest lockout a tenant can
+// store is the server's rounded up, the effective value is shown rounded up,
+// and the lock that is enforced is the server's own 900.5 seconds.
+func TestTenantPolicyLockoutRoundsUp(t *testing.T) {
+	w := newWorld(t, func(o *service.Options) { policyServer(o); o.LockoutDuration = 900500 * time.Millisecond })
+	p, err := w.Svc.GetTenantPolicy(ctx, w.tenant.ID)
+	must(t, err)
+	if p.Limits.LockoutSeconds != (service.PolicyRange{Min: 901, Max: 86400}) {
+		t.Fatalf("lockout limits %+v, want 901-86400", p.Limits.LockoutSeconds)
+	}
+	if p.Effective.LockoutSeconds != 901 {
+		t.Fatalf("effective lockout %d seconds, want 901", p.Effective.LockoutSeconds)
+	}
+	_, err = w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{LockoutSeconds: ptr(900)}, meta)
+	wantField(t, err, "lockout_seconds")
+
+	// The lock itself lasts exactly the server's duration.
+	u := w.register("ada@example.com")
+	for range 5 {
+		_, _, err := w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+	}
+	wantLockedFor(t, storedLock(w, u)(), w.Clock.Now(), 900500*time.Millisecond)
+
+	p, err = w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{LockoutSeconds: ptr(901)}, meta)
+	must(t, err)
+	if p.Effective.LockoutSeconds != 901 {
+		t.Fatalf("effective lockout %d seconds after storing 901, want 901", p.Effective.LockoutSeconds)
+	}
+}
+
+// passwordOf returns a password of n characters that passes every fixed check.
+func passwordOf(n int) string { return "tulip-river-meadow-stone"[:n] }
+
+// wantMinimum fails unless err refuses the password as shorter than n.
+func wantMinimum(t *testing.T, err error, n int) {
+	t.Helper()
+	var de *domain.Error
+	want := "must be at least " + strconv.Itoa(n) + " characters"
+	if !errors.As(err, &de) || de.Code != "validation_failed" || de.Details["password"] != want {
+		t.Fatalf("got %v, want validation_failed on password: %q", err, want)
+	}
+}
+
+// plainTenant is a second tenant on w's server, with no policy.
+func plainTenant(w *world) *world {
+	p := &world{Env: w.Env, t: w.t}
+	p.tenant, p.app, p.secret = p.newTenant("plain")
+	return p
+}
+
+// TestTenantPasswordMinimumOnEveryPath pins R9: a tenant's minimum applies
+// wherever a password is set, and a tenant with no policy keeps the
+// server's.
+func TestTenantPasswordMinimumOnEveryPath(t *testing.T) {
+	w := newWorld(t, policyServer)
+	_, err := w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{PasswordMinLength: ptr(12)}, meta)
+	must(t, err)
+	for _, c := range []struct {
+		w   *world
+		min int
+	}{{w, 12}, {plainTenant(w), 8}} {
+		n := 0
+		email := func() string { n++; return "user" + strconv.Itoa(n) + "@example.com" }
+		changer := c.w.register(email())
+		p := c.w.principal(c.w.login(changer.Email))
+		current := password
+		resetter := c.w.register(email())
+		paths := []struct {
+			name string
+			set  func(string) error
+		}{
+			{"Register", func(pw string) error {
+				_, err := c.w.Svc.Register(ctx, c.w.app, service.RegisterInput{Email: email(), Password: pw}, meta)
+				return err
+			}},
+			{"AdminCreateUser", func(pw string) error {
+				_, err := c.w.Svc.AdminCreateUser(ctx, c.w.tenant.ID, service.UserInput{Email: ptr(email()), Password: ptr(pw)}, meta)
+				return err
+			}},
+			{"ChangePassword", func(pw string) error {
+				err := c.w.Svc.ChangePassword(ctx, p, current, pw, meta)
+				if err == nil {
+					current = pw
+				}
+				return err
+			}},
+			{"ResetPassword", func(pw string) error {
+				must(t, c.w.Svc.ForgotPassword(ctx, c.w.app, resetter.Email, meta))
+				return c.w.Svc.ResetPassword(ctx, c.w.lastToken("chp_"), pw, meta)
+			}},
+		}
+		for _, path := range paths {
+			if err := path.set(passwordOf(c.min - 1)); err == nil {
+				t.Fatalf("%s %s: a password of %d characters was accepted", c.w.tenant.Slug, path.name, c.min-1)
+			} else {
+				wantMinimum(t, err, c.min)
+			}
+			if err := path.set(passwordOf(c.min)); err != nil {
+				t.Fatalf("%s %s: a password of %d characters: %v", c.w.tenant.Slug, path.name, c.min, err)
+			}
+		}
+	}
+}
+
+// TestResetWithShortPasswordKeepsToken pins R9: a reset refused for the
+// tenant's minimum does not use up the token.
+func TestResetWithShortPasswordKeepsToken(t *testing.T) {
+	w := newWorld(t, policyServer)
+	_, err := w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{PasswordMinLength: ptr(12)}, meta)
+	must(t, err)
+	u := w.register("ada@example.com")
+	must(t, w.Svc.ForgotPassword(ctx, w.app, u.Email, meta))
+	token := w.lastToken("chp_")
+	wantMinimum(t, w.Svc.ResetPassword(ctx, token, passwordOf(11), meta), 12)
+	must(t, w.Svc.ResetPassword(ctx, token, passwordOf(12), meta))
+	_, _, err = w.Svc.Login(ctx, w.app, u.Email, passwordOf(12), meta)
+	must(t, err)
+	// The token is spent now, and an unknown one was never valid.
+	wantErr(t, w.Svc.ResetPassword(ctx, token, passwordOf(12), meta), domain.ErrInvalidVerification)
+	wantErr(t, w.Svc.ResetPassword(ctx, "chp_unknown", passwordOf(12), meta), domain.ErrInvalidVerification)
+}
+
+// lockCase is one tenant on a server with a threshold of 5 and a lockout of
+// 15 minutes, and what the tenant enforces.
+type lockCase struct {
+	w         *world
+	threshold int
+	lockout   time.Duration
+}
+
+// lockCases gives w's tenant a threshold of 3 and 1800 seconds, and adds a
+// second tenant with no policy, which follows the server.
+func lockCases(t *testing.T, w *world) []lockCase {
+	t.Helper()
+	_, err := w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{MaxFailedLogins: ptr(3), LockoutSeconds: ptr(1800)}, meta)
+	must(t, err)
+	return []lockCase{{w, 3, 30 * time.Minute}, {plainTenant(w), 5, 15 * time.Minute}}
+}
+
+func storedLock(w *world, u *domain.User) func() *time.Time {
+	return func() *time.Time {
+		w.t.Helper()
+		stored, err := w.Store.GetUser(ctx, u.TenantID, u.ID)
+		must(w.t, err)
+		return stored.LockedUntil
+	}
+}
+
+// lockAfter makes n wrong attempts and fails if any but the last one locks.
+func lockAfter(t *testing.T, w *world, n int, attempt func(), lockedUntil func() *time.Time) {
+	t.Helper()
+	for i := 1; i <= n; i++ {
+		if until := lockedUntil(); until != nil && w.Clock.Now().Before(*until) {
+			t.Fatalf("%s: locked after %d wrong attempts, want %d", w.tenant.Slug, i-1, n)
+		}
+		attempt()
+	}
+}
+
+func wantLockedFor(t *testing.T, until *time.Time, now time.Time, d time.Duration) {
+	t.Helper()
+	if until == nil || until.Sub(now) != d {
+		t.Fatalf("locked until %v, want %v from %v", until, d, now)
+	}
+}
+
+// wantRetryAfter fails unless err is account_locked with a retry time
+// within a second of d.
+func wantRetryAfter(t *testing.T, err error, d time.Duration) {
+	t.Helper()
+	wantErr(t, err, domain.ErrAccountLocked)
+	var de *domain.Error
+	errors.As(err, &de)
+	s := int(d.Seconds())
+	if got := de.Details["retry_after_seconds"]; got != strconv.Itoa(s) && got != strconv.Itoa(s+1) {
+		t.Fatalf("retry_after_seconds %q, want about %d", got, s)
+	}
+}
+
+// TestTenantLockoutOnEveryPath pins R10: the tenant's threshold and lockout
+// apply to every way of proving a password or a second factor, and a tenant
+// with no policy keeps the server's.
+func TestTenantLockoutOnEveryPath(t *testing.T) {
+	t.Run("password", func(t *testing.T) {
+		for _, c := range lockCases(t, newWorld(t, policyServer)) {
+			u := c.w.register("ada@example.com")
+			lockAfter(t, c.w, c.threshold, func() {
+				_, _, err := c.w.Svc.Login(ctx, c.w.app, u.Email, "wrong password!", meta)
+				wantErr(t, err, domain.ErrInvalidCredentials)
+			}, storedLock(c.w, u))
+			wantLockedFor(t, storedLock(c.w, u)(), c.w.Clock.Now(), c.lockout)
+			_, _, err := c.w.Svc.Login(ctx, c.w.app, u.Email, password, meta)
+			wantRetryAfter(t, err, c.lockout)
+		}
+	})
+	t.Run("opaque", func(t *testing.T) {
+		ow := newOPAQUEWorld(t, policyServer)
+		for _, c := range lockCases(t, ow.world) {
+			u := c.w.register("ada@example.com")
+			ow.registerOPAQUE(u)
+			// Each start gives out a ke2 and counts as an attempt.
+			lockAfter(t, c.w, c.threshold, func() {
+				_, err := c.w.Svc.OPAQUELoginStart(ctx, c.w.app, u.Email, ke1, meta)
+				must(t, err)
+			}, storedLock(c.w, u))
+			wantLockedFor(t, storedLock(c.w, u)(), c.w.Clock.Now(), c.lockout)
+			_, err := c.w.Svc.OPAQUELoginStart(ctx, c.w.app, u.Email, ke1, meta)
+			wantRetryAfter(t, err, c.lockout)
+		}
+	})
+	t.Run("mfa_code", func(t *testing.T) {
+		for _, c := range lockCases(t, newWorld(t, policyServer)) {
+			mw := &mfaWorld{world: c.w}
+			mw.user = mw.register("ada@example.com")
+			mw.p = mw.principal(mw.login(mw.user.Email))
+			mw.enrol()
+			rec := func() *time.Time { return mw.record().LockedUntil }
+			// Each lock in a row is twice as long as the one before.
+			for round := 1; round <= 2; round++ {
+				token := mw.challenge()
+				guess := func(code string) error {
+					_, _, err := mw.Svc.LoginMFA(ctx, mw.app, token, code, meta)
+					return err
+				}
+				lockAfter(t, c.w, c.threshold, func() { wantErr(t, guess(mw.wrongCode()), domain.ErrInvalidMFACode) }, rec)
+				d := time.Duration(round) * c.lockout
+				wantLockedFor(t, rec(), mw.Clock.Now(), d)
+				wantRetryAfter(t, guess(mw.code()), d)
+				mw.Clock.Advance(d)
+			}
+		}
+	})
+	t.Run("legacy", func(t *testing.T) {
+		for _, c := range lockCases(t, newWorld(t, policyServer)) {
+			app, _, err := c.w.Svc.CreateApplication(ctx, c.w.tenant.ID, service.ApplicationInput{Name: ptr("legacy"),
+				RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
+			must(t, err)
+			u, err := c.w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+				base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")), meta)
+			must(t, err)
+			lockAfter(t, c.w, c.threshold, func() {
+				id, _, _, err := c.w.Svc.LegacyChallenge(ctx, app, "ada")
+				must(t, err)
+				_, err = c.w.Svc.LegacyVerify(ctx, app, "ada", id, make([]byte, 32), meta)
+				wantErr(t, err, domain.ErrInvalidCredentials)
+			}, storedLock(c.w, u))
+			wantLockedFor(t, storedLock(c.w, u)(), c.w.Clock.Now(), c.lockout)
+			_, _, err = c.w.Svc.Login(ctx, c.w.app, u.Email, password, meta)
+			wantRetryAfter(t, err, c.lockout)
+		}
+	})
+}
+
+// TestTighterLockoutKeepsRunningLock pins R10: a stricter policy does not
+// rewrite a running lock, and failures already counted count towards the
+// new threshold.
+func TestTighterLockoutKeepsRunningLock(t *testing.T) {
+	w := newWorld(t, policyServer)
+	wrong := func(u *domain.User) {
+		t.Helper()
+		_, _, err := w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+	}
+	ada := w.register("ada@example.com")
+	for range 5 {
+		wrong(ada)
+	}
+	before := storedLock(w, ada)()
+	wantLockedFor(t, before, w.Clock.Now(), 15*time.Minute)
+	bob := w.register("bob@example.com")
+	for range 4 {
+		wrong(bob)
+	}
+	if got, _ := w.Store.GetUser(ctx, w.tenant.ID, bob.ID); got.FailedLogins != 4 || got.LockedUntil != nil {
+		t.Fatalf("bob after 4 wrong passwords: %d failures, locked until %v", got.FailedLogins, got.LockedUntil)
+	}
+
+	_, err := w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{MaxFailedLogins: ptr(3), LockoutSeconds: ptr(1800)}, meta)
+	must(t, err)
+	if after := storedLock(w, ada)(); after == nil || !after.Equal(*before) {
+		t.Fatalf("the running lock changed from %v to %v", before, after)
+	}
+	_, _, err = w.Svc.Login(ctx, w.app, ada.Email, password, meta)
+	wantRetryAfter(t, err, 15*time.Minute)
+
+	wrong(bob)
+	wantLockedFor(t, storedLock(w, bob)(), w.Clock.Now(), 30*time.Minute)
+
+	w.Clock.Advance(15 * time.Minute)
+	w.login(ada.Email)
+}
+
+// TestOnlyPolicyReadsServerLimits pins R10: the server's limits are read only
+// through the tenant's effective policy, so no path can enforce them alone.
+func TestOnlyPolicyReadsServerLimits(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	must(t, err)
+	names := []string{"opt.PasswordMinLength", "opt.MaxFailedLogins", "opt.LockoutDuration"}
+	sawPolicy := false
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		must(t, err)
+		for _, name := range names {
+			found := strings.Contains(string(b), name)
+			switch {
+			case f == "policy.go":
+				sawPolicy = sawPolicy || found
+			case f == "service.go":
+			case found:
+				t.Errorf("%s reads %s; only policy.go may", f, name)
+			}
+		}
+	}
+	if !sawPolicy {
+		t.Fatal("policy.go does not read the server's limits; is the test in the right directory?")
 	}
 }

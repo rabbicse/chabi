@@ -184,17 +184,8 @@ func (s *Service) LegacyVerify(ctx context.Context, app *domain.Application, use
 	mac := hmac.New(sha256.New, cred.Verifier)
 	mac.Write(ch.value)
 	if !hmac.Equal(mac.Sum(nil), proof) {
-		n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
-		if err != nil {
+		if err := s.countAttempt(ctx, u, m, map[string]string{"reason": "bad_proof", "flow": "legacy"}); err != nil {
 			return "", err
-		}
-		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "bad_proof", "flow": "legacy"})
-		if n >= s.opt.MaxFailedLogins {
-			if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
-				return "", err
-			}
-			s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
-			s.forgetDevices(ctx, u.TenantID, u.ID, "locked", m)
 		}
 		return "", domain.ErrInvalidCredentials
 	}
