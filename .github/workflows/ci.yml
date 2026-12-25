@@ -212,6 +212,7 @@ jobs:
             TestPgBouncerConformance/TenantPolicy TestPgBouncerConformance/SessionAuthMethods TestPgBouncerConformance/SSOSessionAuthMethods \
             TestMySQLConformance/TenantPolicy TestMySQLConformance/SessionAuthMethods TestMySQLConformance/SSOSessionAuthMethods \
             TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
+            TestMongoConformance/TenantPolicy TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoOldSessionHasNoAuthMethods \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
