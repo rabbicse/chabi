@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
-	"github.com/rabbicse/chabi/src/internal/store/storetest"
 )
 
 // TestMySQLTenantPolicyMigrationResumes stops the migration after each of its
@@ -67,9 +71,47 @@ func TestMySQLTenantPolicyMigrationResumes(t *testing.T) {
 			if applied, err := st.Migrate(context.Background()); err != nil || len(applied) != 0 {
 				t.Fatalf("second run: applied %v, %v; want nothing", applied, err)
 			}
-			storetest.TenantPolicy(t, st)
-			storetest.SessionAuthMethods(t, st)
-			storetest.SSOSessionAuthMethods(t, st)
+			roundTripPolicy(t, st, fmt.Sprintf("resume%d", done))
 		})
+	}
+}
+
+// roundTripPolicy writes a tenant with a policy, a session and a shared
+// sign-in with methods, and reads them back. Names carry tag, since the
+// database is shared between subtests.
+func roundTripPolicy(t *testing.T, st store.Store, tag string) {
+	t.Helper()
+	ctx := context.Background()
+	at := time.UnixMilli(1_700_000_000_000)
+	tn := &domain.Tenant{ID: security.NewID(), Slug: tag, Name: tag, Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at,
+		MFARequired: domain.MFARequiredAdmins, PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 600}
+	u := &domain.User{ID: security.NewID(), TenantID: tn.ID, Email: tag + "@x.test", Name: "N", PasswordHash: "h",
+		Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}
+	a := &domain.Application{ID: security.NewID(), TenantID: tn.ID, Name: tag, Type: domain.AppConfidential,
+		ClientID: "app_" + security.NewID(), ClientSecretHash: "x", RedirectURIs: []string{"https://a.test/cb"},
+		AllowedOrigins: []string{"https://a.test"}, AccessTokenTTL: 900, RefreshTokenTTL: 3600,
+		Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}
+	methods := []string{domain.AuthPassword, domain.AuthTOTP}
+	s := &domain.Session{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID, ApplicationID: a.ID, IP: "1.2.3.4",
+		UserAgent: "ua", CreatedAt: at, LastUsedAt: at, ExpiresAt: at.Add(time.Hour), AuthMethods: methods}
+	x := &domain.SSOSession{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID, ApplicationID: a.ID, TokenHash: "h-" + tag,
+		SecurityStamp: "s", AuthTime: at, CreatedAt: at, LastUsedAt: at, ExpiresAt: at.Add(time.Hour), AuthMethods: methods}
+	for _, err := range []error{st.CreateTenant(ctx, tn), st.CreateUser(ctx, u), st.CreateApplication(ctx, a),
+		st.CreateSession(ctx, s), st.CreateSSOSession(ctx, x)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	gt, err := st.GetTenant(ctx, tn.ID)
+	if err != nil || gt.MFARequired != domain.MFARequiredAdmins || gt.PasswordMinLength != 12 || gt.MaxFailedLogins != 3 || gt.LockoutSeconds != 600 {
+		t.Fatalf("tenant = %+v, %v", gt, err)
+	}
+	gs, err := st.GetSession(ctx, s.ID)
+	if err != nil || !slices.Equal(gs.AuthMethods, methods) {
+		t.Fatalf("session = %+v, %v", gs, err)
+	}
+	gx, err := st.GetSSOSession(ctx, tn.ID, x.ID)
+	if err != nil || !slices.Equal(gx.AuthMethods, methods) {
+		t.Fatalf("sso session = %+v, %v", gx, err)
 	}
 }

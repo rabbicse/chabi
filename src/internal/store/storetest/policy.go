@@ -20,18 +20,6 @@ func policyOf(t *domain.Tenant) policy {
 	return policy{t.MFARequired, t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds}
 }
 
-// TenantPolicy, SessionAuthMethods and SSOSessionAuthMethods run single
-// subtests for tests of a migration.
-func TenantPolicy(t *testing.T, st store.Store) { testTenantPolicy(t, fixture{t: t, st: st}) }
-
-func SessionAuthMethods(t *testing.T, st store.Store) {
-	testSessionAuthMethods(t, fixture{t: t, st: st})
-}
-
-func SSOSessionAuthMethods(t *testing.T, st store.Store) {
-	testSSOSessionAuthMethods(t, fixture{t: t, st: st})
-}
-
 // testTenantPolicy checks that a tenant's policy fields are written by
 // CreateTenant and UpdateTenant and read back by every tenant read, that an
 // empty mfa_required reads as off, and that the policy and the shared
