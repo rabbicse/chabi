@@ -47,6 +47,13 @@ docker run -d --name chabi -p 8080:8080 -p 9090:9090 \
   -e CHABI_ADMIN_KEY -v chabi-data:/data ghcr.io/rabbicse/chabi:latest
 ```
 
+If `docker run` says *denied* or *unauthorized*, build the image from the source first
+(a minute or two), then run the command again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
 Images are published for each release. Check the
 [release notes](https://github.com/rabbicse/chabi/releases) for what a tag contains:
 features in this README that are newer than the latest release need option A or C.
