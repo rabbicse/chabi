@@ -26,6 +26,9 @@ type Tokens struct {
 	IDToken string `json:"id_token,omitempty"`
 	// Device is set by a sign-in: the device its session is on.
 	Device *DeviceGrant `json:"device,omitempty"`
+	// RecoveryCodes is set only by a sign-in that finished enrolment: the
+	// new recovery codes, shown this once.
+	RecoveryCodes []string `json:"recovery_codes,omitempty"`
 }
 
 // Principal is an authenticated caller of Chabi's own API.
@@ -285,7 +288,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
-	tokens.Device = device
+	tokens.Device, tokens.RecoveryCodes = device, m.recoveryCodes
 	md := map[string]string{"session_id": sess.ID, "client_id": app.ClientID}
 	if m.method != "" {
 		md["method"] = m.method

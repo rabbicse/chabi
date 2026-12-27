@@ -53,9 +53,9 @@ type SSOAuthorization struct {
 
 var (
 	errSSOSignIn = domain.E(domain.KindInvalid, "invalid_request",
-		"single sign-on accepts email and password, or mfa_token and mfa_code")
+		"single sign-on accepts email and password, or mfa_code with an mfa_token or an enrollment_token")
 	errSSOFirstStep = domain.E(domain.KindInvalid, "invalid_request",
-		"single sign-on accepts only an mfa_token from an email and password sign-in")
+		"single sign-on accepts only an mfa_token or enrollment_token from an email and password sign-in")
 )
 
 // SSOAuthorize answers an authorization request for another application
@@ -267,7 +267,7 @@ func maxAgeMet(maxAge int64, authTime, now time.Time) bool {
 
 // any reports whether in has any field of a sign-in.
 func (in SignInInput) any() bool {
-	return in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" ||
+	return in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" || in.EnrollmentToken != "" ||
 		in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external() || in.passkey()
 }
 
@@ -371,11 +371,13 @@ func ssoStamp(u *domain.User, mfaID string) string {
 func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, tenant *domain.Tenant, target *domain.Application,
 	req AuthorizeRequest, in SSOInput, m Meta) (*SSOAuthorization, error) {
 	si := in.SignIn
-	mfaStep := si.MFAToken != "" || si.MFACode != ""
+	// The second step comes with an mfa_token or an enrollment_token, never
+	// both.
+	mfaStep := si.MFAToken != "" || si.MFACode != "" || si.EnrollmentToken != ""
 	switch {
 	case si.OPAQUELoginID != "" || len(si.KE3) > 0 || si.webAuthn() || si.external() || si.passkey():
 		return nil, errSSOSignIn
-	case mfaStep && (si.MFAToken == "" || si.MFACode == "" || si.Email != "" || si.Password != ""):
+	case mfaStep && ((si.MFAToken == "") == (si.EnrollmentToken == "") || si.MFACode == "" || si.Email != "" || si.Password != ""):
 		return nil, errSSOSignIn
 	case !mfaStep && (si.Email == "" || si.Password == ""):
 		return nil, errSSOSignIn
@@ -385,11 +387,19 @@ func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, ten
 		return nil, err
 	}
 	var u *domain.User
-	if mfaStep {
-		// Only an mfa_token from email and password: not one from a social or
-		// OPAQUE sign-in at the sign-in app.
+	switch {
+	// Only a token from email and password: not one from a social or OPAQUE
+	// sign-in at the sign-in app.
+	case si.EnrollmentToken != "":
+		u, m, err = s.completeEnrollment(ctx, signIn, si.EnrollmentToken, si.MFACode, m, true)
+		if err == nil && old != nil && old.UserID == u.ID {
+			// Turning MFA on has just ended the user's shared sign-ins,
+			// this one with them: a new one starts.
+			old = nil
+		}
+	case mfaStep:
 		u, m, err = s.completeMFAStep(ctx, signIn, si.MFAToken, si.MFACode, m, true)
-	} else {
+	default:
 		u, m, err = s.verifyCredentials(ctx, signIn, si.Email, si.Password, m)
 	}
 	if err != nil {
@@ -500,7 +510,7 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 	s.auditSSO(ctx, x, event, m, map[string]string{"session_id": sess.ID, "client_id": target.ClientID})
 	return &SSOAuthorization{
 		Authorization: Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: redirect,
-			ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer},
+			ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer, RecoveryCodes: m.recoveryCodes},
 		SSOToken: token, AuthTime: x.AuthTime, ExpiresAt: x.ExpiresAt,
 	}, nil
 }

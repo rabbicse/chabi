@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -59,8 +60,9 @@ func (s *Service) requireEnrollment(app *domain.Application, u *domain.User, f f
 // and its content. It uses nothing up. Every reason to refuse the token is
 // ErrInvalidEnrollmentToken: a bad seal or another application, expired,
 // another tenant, a user who is gone or not active, a password changed
-// since, or a user who has a confirmed MFA record (which also makes the token
-// single use: confirming is a compare-and-swap on the record). A token is not
+// since, or a user who has a confirmed MFA record. That makes the token
+// single use, since completeEnrollment confirms the record with a
+// compare-and-swap, so that of two confirmations only one wins. A token is not
 // refused because the tenant's rule was turned off meanwhile.
 func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *enrollmentChallenge, error) {
 	if s.vault == nil {
@@ -74,6 +76,8 @@ func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Applicati
 	if err := json.Unmarshal(raw, &ch); err != nil {
 		return nil, nil, domain.ErrInvalidEnrollmentToken
 	}
+	// The seal binds the application, and so its tenant, already; this
+	// checks that the content agrees.
 	if ch.TenantID != app.TenantID || s.now().UnixMilli() >= ch.Expires {
 		return nil, nil, domain.ErrInvalidEnrollmentToken
 	}
@@ -100,7 +104,7 @@ func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Applicati
 // BeginMFAEnrollment starts setting up an authenticator app for the user an
 // enrollment_token names, as BeginTOTP does for a signed-in user. Calling it
 // again replaces the unconfirmed secret. It opens no session.
-func (s *Service) BeginMFAEnrollment(ctx context.Context, app *domain.Application, enrollmentToken string, m Meta) (*TOTPSetup, error) {
+func (s *Service) BeginMFAEnrollment(ctx context.Context, app *domain.Application, enrollmentToken string) (*TOTPSetup, error) {
 	u, _, err := s.openEnrollmentToken(ctx, app, enrollmentToken)
 	if err != nil {
 		return nil, err
@@ -111,4 +115,72 @@ func (s *Service) BeginMFAEnrollment(ctx context.Context, app *domain.Applicatio
 		return nil, domain.ErrInvalidEnrollmentToken
 	}
 	return setup, err
+}
+
+// completeEnrollment finishes enrolment at sign-in: it checks the
+// enrollment_token and the first code of the authenticator app that
+// BeginMFAEnrollment set up, turns MFA on as ConfirmTOTP does, and finishes
+// the second step with method totp. m then carries the recovery codes, for
+// the sign-in's answer. With passwordOnly, as single sign-on asks, a token
+// whose first step was not the password is refused with errSSOFirstStep
+// before the code is looked at.
+//
+// Wrong codes are not counted, as in ConfirmTOTP: whoever holds the token can
+// read the secret anyway. Confirming is a compare-and-swap on the record, so
+// of several requests with one token only one succeeds; the others get
+// mfa_busy, or invalid_enrollment_token once MFA is on.
+func (s *Service) completeEnrollment(ctx context.Context, app *domain.Application, token, code string, m Meta, passwordOnly bool) (*domain.User, Meta, error) {
+	u, ch, err := s.openEnrollmentToken(ctx, app, token)
+	if err != nil {
+		return nil, m, err
+	}
+	first := ch.firstFactor()
+	if passwordOnly && first != passwordFactor {
+		return nil, m, errSSOFirstStep
+	}
+	now := s.now()
+	rec, err := s.store.GetMFA(ctx, u.TenantID, u.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, m, domain.ErrMFANotStarted
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	if rec.ConfirmedAt != nil {
+		return nil, m, domain.ErrInvalidEnrollmentToken
+	}
+	if !now.Before(rec.CreatedAt.Add(totpSetupTTL)) {
+		return nil, m, domain.ErrMFANotStarted
+	}
+	secret, err := s.vault.Open(sealTOTP, mfaOwner(rec), rec.TOTPSecret)
+	if err != nil {
+		return nil, m, fmt.Errorf("mfa: the new secret cannot be decrypted; check that every instance has the same CHABI_MFA_KEY: %w", err)
+	}
+	step, ok := security.MatchTOTP(secret, code, now)
+	if !ok {
+		return nil, m, domain.ErrInvalidMFACode
+	}
+	codes, hashes := s.newRecoveryCodes(rec)
+	rec.ConfirmedAt, rec.LastStep, rec.RecoveryHashes = &now, step, hashes
+	if err := s.store.UpdateMFA(ctx, rec); err != nil {
+		return nil, m, busy(err)
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	s.audit(ctx, u.TenantID, "user.mfa.enabled", m, u.ID, nil)
+	// MFA is on now. The sessions and shared sign-ins the user had were
+	// opened without it; this sign-in's are opened after this. As in
+	// ConfirmTOTP, a failure here is logged and does not stop the sign-in;
+	// a shared sign-in left over is refused by its security stamp.
+	bg := context.WithoutCancel(ctx)
+	_ = s.endUserSSO(bg, u.TenantID, u.ID, "mfa_enabled", m) // logged and audited
+	if _, err := s.store.RevokeUserSessions(bg, u.TenantID, u.ID, "", now); err != nil {
+		s.log.Error("other sessions not ended after MFA was turned on", "user_id", u.ID, "error", err)
+	}
+	s.notifyMFA(ctx, u, "turned on")
+	u, m, err = s.secondStepDone(ctx, u, rec, m, first, domain.AuthTOTP)
+	if err != nil {
+		return nil, m, err
+	}
+	m.recoveryCodes = codes
+	return u, m, nil
 }

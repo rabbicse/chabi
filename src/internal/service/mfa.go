@@ -255,12 +255,14 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 
 // LoginSecondStep is the second step of Login: an mfa_token with either a
 // code (LoginMFA) or a security key's answer to a challenge from
-// BeginWebAuthnLogin. It refuses input that mixes them or carries a first
-// step's fields. Input without WebAuthn or first-step fields goes to LoginMFA
-// unchanged, so a missing mfa_token stays invalid_mfa_token. While WebAuthn
-// (or social sign-in) is off, input with any WebAuthn (or external) field is
-// not found, as if the fields did not exist. A passkey field is always refused:
-// a passkey is a first step.
+// BeginWebAuthnLogin, or an enrollment_token with the first code of the
+// authenticator app set up with it (completeEnrollment). It refuses input
+// that mixes them or carries a first step's fields. Input without WebAuthn,
+// enrollment or first-step fields goes to LoginMFA unchanged, so a missing
+// mfa_token stays invalid_mfa_token. While WebAuthn (or social sign-in) is
+// off, input with any WebAuthn (or external) field is not found, as if the
+// fields did not exist. A passkey field is always refused: a passkey is a
+// first step.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
 	// A passkey sign-in finishes at its own route, never here.
 	if in.passkey() {
@@ -292,6 +294,16 @@ func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, 
 	if in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 {
 		return nil, nil, errMixedSecondStep
 	}
+	if in.EnrollmentToken != "" {
+		if in.MFAToken != "" {
+			return nil, nil, errMixedSecondStep
+		}
+		u, m, err := s.completeEnrollment(ctx, app, in.EnrollmentToken, in.MFACode, m, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.signIn(ctx, app, u, m)
+	}
 	return s.LoginMFA(ctx, app, in.MFAToken, in.MFACode, m)
 }
 
@@ -300,6 +312,10 @@ func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, 
 type SignInInput struct {
 	Email, Password   string
 	MFAToken, MFACode string
+	// EnrollmentToken finishes enrolment at sign-in in place of MFAToken,
+	// with MFACode the first code of the authenticator app that
+	// BeginMFAEnrollment set up.
+	EnrollmentToken string
 	// OPAQUELoginID and KE3 finish an OPAQUE sign-in in place of the email
 	// and password.
 	OPAQUELoginID string
@@ -332,7 +348,7 @@ var (
 	errMixedOPAQUE = domain.E(domain.KindInvalid, "invalid_input",
 		"send opaque_login_id and ke3 together, without email, password, mfa_token or mfa_code")
 	errMixedSteps = domain.E(domain.KindInvalid, "invalid_request",
-		"send either email and password, or mfa_token and mfa_code, but not both")
+		"send either email and password, or mfa_token (or enrollment_token) and mfa_code, but not both")
 	errMixedWebAuthn = domain.E(domain.KindInvalid, "invalid_request",
 		"send mfa_token, webauthn_challenge_id and webauthn_credential together, without mfa_code, email, password or OPAQUE fields")
 	errMixedExternal = domain.E(domain.KindInvalid, "invalid_request",
@@ -352,7 +368,7 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 		return domain.ErrNotFound
 	}
 	if in.MFAToken == "" || in.WebAuthnChallengeID == "" || len(in.WebAuthnCredential) == 0 || in.MFACode != "" ||
-		in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.passkey() {
+		in.EnrollmentToken != "" || in.Email != "" || in.Password != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.passkey() {
 		return errMixedWebAuthn
 	}
 	return nil
@@ -360,7 +376,8 @@ func (s *Service) checkWebAuthnInput(in SignInInput) error {
 
 // AuthorizeUser runs the step of the authorization request that in is for:
 // AuthorizeWithPassword, AuthorizeWithOPAQUE, AuthorizeWithMFA,
-// AuthorizeWithWebAuthn, AuthorizeWithExternal or AuthorizeWithPasskey. It
+// AuthorizeWithWebAuthn, AuthorizeWithExternal or AuthorizeWithPasskey, or
+// the second step with an enrollment_token (completeEnrollment). It
 // refuses input that mixes them. While OPAQUE, WebAuthn, passkeys or social
 // sign-in is off, input with any of its fields is not found, as if the fields
 // did not exist.
@@ -370,7 +387,8 @@ func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in Si
 			return nil, domain.ErrNotFound
 		}
 		if in.PasskeyChallengeID == "" || len(in.PasskeyCredential) == 0 || in.Email != "" || in.Password != "" ||
-			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.external() {
+			in.MFAToken != "" || in.MFACode != "" || in.EnrollmentToken != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 ||
+			in.webAuthn() || in.external() {
 			return nil, errMixedPasskey
 		}
 		return s.AuthorizeWithPasskey(ctx, req, in.PasskeyChallengeID, in.PasskeyCredential, origin, m)
@@ -380,7 +398,8 @@ func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in Si
 			return nil, domain.ErrNotFound
 		}
 		if in.ExternalState == "" || in.ExternalCode == "" || in.Email != "" || in.Password != "" ||
-			in.MFAToken != "" || in.MFACode != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 || in.webAuthn() || in.passkey() {
+			in.MFAToken != "" || in.MFACode != "" || in.EnrollmentToken != "" || in.OPAQUELoginID != "" || len(in.KE3) > 0 ||
+			in.webAuthn() || in.passkey() {
 			return nil, errMixedExternal
 		}
 		return s.AuthorizeWithExternal(ctx, req, in.ExternalState, in.ExternalCode, origin, m)
@@ -395,10 +414,19 @@ func (s *Service) AuthorizeUser(ctx context.Context, req AuthorizeRequest, in Si
 		if s.opaque == nil {
 			return nil, domain.ErrNotFound
 		}
-		if in.OPAQUELoginID == "" || len(in.KE3) == 0 || in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" {
+		if in.OPAQUELoginID == "" || len(in.KE3) == 0 || in.Email != "" || in.Password != "" || in.MFAToken != "" || in.MFACode != "" ||
+			in.EnrollmentToken != "" {
 			return nil, errMixedOPAQUE
 		}
 		return s.AuthorizeWithOPAQUE(ctx, req, in.OPAQUELoginID, in.KE3, origin, m)
+	}
+	if in.EnrollmentToken != "" {
+		if in.MFAToken != "" || in.Email != "" || in.Password != "" {
+			return nil, errMixedSteps
+		}
+		return s.authorize(ctx, req, origin, func(app *domain.Application) (*domain.User, Meta, error) {
+			return s.completeEnrollment(ctx, app, in.EnrollmentToken, in.MFACode, m, false)
+		})
 	}
 	if in.MFAToken == "" && in.MFACode == "" {
 		return s.AuthorizeWithPassword(ctx, req, in.Email, in.Password, origin, m)
@@ -881,7 +909,7 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 		return nil, err
 	}
 	return &Authorization{Code: code, State: req.State, RedirectURI: req.RedirectURI, RedirectTo: target,
-		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer, Device: device}, nil
+		ExpiresIn: int64(AuthorizationCodeTTL.Seconds()), Issuer: s.opt.Issuer, Device: device, RecoveryCodes: m.recoveryCodes}, nil
 }
 
 // defaultResponseType sets response_type to code when the request has none.

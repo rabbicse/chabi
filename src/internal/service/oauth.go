@@ -155,6 +155,9 @@ type Authorization struct {
 	Issuer    string `json:"iss"`
 	// Device is the device the code's session is on.
 	Device *DeviceGrant `json:"device,omitempty"`
+	// RecoveryCodes is set only by a sign-in that finished enrolment: the
+	// new recovery codes, shown this once.
+	RecoveryCodes []string `json:"recovery_codes,omitempty"`
 }
 
 // RedirectURL appends params, the request's state and the issuer (RFC 9207,

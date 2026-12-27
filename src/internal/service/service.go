@@ -124,6 +124,9 @@ type Meta struct {
 	// authMethods is how the sign-in was done so far (domain.AuthPassword,
 	// domain.AuthTOTP and so on). The session it opens stores it.
 	authMethods []string
+	// recoveryCodes are the codes of an enrolment this sign-in finished, to
+	// be returned with its answer. They must never be logged or audited.
+	recoveryCodes []string
 }
 
 type Service struct {

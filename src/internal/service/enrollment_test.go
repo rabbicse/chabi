@@ -7,14 +7,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/social/socialtest"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -354,8 +358,8 @@ func TestTenantMFARuleAdminsOnly(t *testing.T) {
 	enrollmentFrom(t, tok == nil && u == nil, err)
 }
 
-// enrolWorld is a WebAuthn world under mfa_required "all": its user (ada)
-// has MFA, and bob has none.
+// newEnrolWorld returns a WebAuthn world under mfa_required "all": its
+// user (ada) has MFA, and bob has none.
 func newEnrolWorld(t *testing.T) (*webauthnWorld, *domain.User) {
 	t.Helper()
 	w := newWebAuthnWorldWith(t, memory.New(), func(o *service.Options) { withWebAuthn(o); policyServer(o) })
@@ -374,7 +378,7 @@ func (w *world) enrollment(u *domain.User) string {
 // beginEnrollment starts enrolment at app with token, and returns only the
 // error.
 func (w *world) beginEnrollment(app *domain.Application, token string) error {
-	_, err := w.Svc.BeginMFAEnrollment(ctx, app, token, meta)
+	_, err := w.Svc.BeginMFAEnrollment(ctx, app, token)
 	return err
 }
 
@@ -397,7 +401,7 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 	begin := w.beginEnrollment
 	token := w.enrollment(bob)
 
-	setup, err := w.Svc.BeginMFAEnrollment(ctx, w.app, token, meta)
+	setup, err := w.Svc.BeginMFAEnrollment(ctx, w.app, token)
 	must(t, err)
 	if setup.Secret == "" || !strings.HasPrefix(setup.URI, "otpauth://totp/") || setup.ExpiresIn != 600 {
 		t.Fatalf("setup %+v", setup)
@@ -406,7 +410,7 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 	if first == nil || first.ConfirmedAt != nil {
 		t.Fatalf("want an unconfirmed MFA record, got %+v", first)
 	}
-	again, err := w.Svc.BeginMFAEnrollment(ctx, w.app, token, meta)
+	again, err := w.Svc.BeginMFAEnrollment(ctx, w.app, token)
 	must(t, err)
 	if again.Secret == setup.Secret {
 		t.Fatal("starting again kept the secret")
@@ -443,6 +447,19 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 			t.Errorf("%s: got %v, want invalid_enrollment_token", name, bad)
 		}
 	}
+	// A token sealed for this application but naming a user of another
+	// tenant, which only a mistake could make, is refused by the tenant
+	// check, which the seal alone does not make.
+	stranger, err := w.Svc.Register(ctx, foreignApp, service.RegisterInput{Email: "eve@example.com", Password: password}, meta)
+	must(t, err)
+	if stranger.TenantID == w.tenant.ID {
+		t.Fatal("the stranger is in this tenant")
+	}
+	crossed := service.EnrollmentTokenFor(w.Svc, w.app, stranger)
+	wantErr(t, begin(w.app, crossed), domain.ErrInvalidEnrollmentToken)
+	_, _, err = w.Svc.LoginSecondStep(ctx, w.app, enrolIn(crossed, "123456"), meta)
+	wantErr(t, err, domain.ErrInvalidEnrollmentToken)
+
 	// The other way round: an enrollment_token is not an mfa_token.
 	_, _, err = w.Svc.LoginMFA(ctx, w.app, token, w.code(), meta)
 	wantErr(t, err, domain.ErrInvalidMFAToken)
@@ -502,6 +519,469 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 			after := w.mfaRecordOf(bob)
 			if (before == nil) != (after == nil) || (before != nil && (before.ID != after.ID || before.TOTPSecret != after.TOTPSecret)) {
 				t.Fatal("a refused token changed the MFA record")
+			}
+		})
+	}
+}
+
+// enrolSetup starts enrolment at app with token and returns the new secret.
+func (w *world) enrolSetup(app *domain.Application, token string) []byte {
+	w.t.Helper()
+	setup, err := w.Svc.BeginMFAEnrollment(ctx, app, token)
+	must(w.t, err)
+	return setupSecret(w.t, setup)
+}
+
+// codeOf is the code of secret now.
+func (w *world) codeOf(secret []byte) string {
+	return security.TOTPCode(secret, security.TOTPStep(w.Clock.Now()))
+}
+
+// wrongCodeOf is a code that secret does not make now.
+func (w *world) wrongCodeOf(secret []byte) string {
+	for _, c := range []string{"000000", "111111", "222222", "333333"} {
+		if _, ok := security.MatchTOTP(secret, c, w.Clock.Now()); !ok {
+			return c
+		}
+	}
+	w.t.Fatal("no wrong code found")
+	return ""
+}
+
+func enrolIn(token, code string) service.SignInInput {
+	return service.SignInInput{EnrollmentToken: token, MFACode: code}
+}
+
+// newEnrolSSOWorld is a single sign-on world on base (memory if nil) with
+// the server's policy limits and mods; ada (w.user) has no MFA yet.
+func newEnrolSSOWorld(t *testing.T, base store.Store, mods ...func(*service.Options)) *ssoWorld {
+	t.Helper()
+	if base == nil {
+		base = memory.New()
+	}
+	w := newSSOWorldOn(t, base, func(o *service.Options) {
+		for _, m := range mods {
+			m(o)
+		}
+		policyServer(o)
+	})
+	w.allowRedirects(w.app)
+	return w
+}
+
+// TestEnrollmentAtSignIn: the first code with an enrollment_token turns MFA
+// on, as ConfirmTOTP does, and finishes the sign-in, whose answer carries the
+// recovery codes. Once per entry: the direct second step, the authorization
+// request and single sign-on.
+func TestEnrollmentAtSignIn(t *testing.T) {
+	type outcome struct {
+		tok      *service.Tokens
+		app      *domain.Application
+		codes    []string
+		signedAt time.Time
+		idToken  bool
+	}
+	entries := map[string]func(w *ssoWorld, oldSSO string) outcome{
+		"direct": func(w *ssoWorld, _ string) outcome {
+			tok, got, err := w.Svc.Login(ctx, w.app, w.user.Email, password, meta)
+			token := enrollmentFrom(w.t, tok == nil && got == nil, err)
+			secret := w.enrolSetup(w.app, token)
+			at := w.Clock.Now()
+			tok, got, err = w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, w.codeOf(secret)), meta)
+			must(w.t, err)
+			if got.ID != w.user.ID {
+				w.t.Fatal("another user signed in")
+			}
+			return outcome{tok: tok, app: w.app, codes: tok.RecoveryCodes, signedAt: at}
+		},
+		"authorize": func(w *ssoWorld, _ string) outcome {
+			req, verifier := authRequest(w.app)
+			res, err := w.Svc.AuthorizeUser(ctx, req, service.SignInInput{Email: w.user.Email, Password: password}, appOrigin, meta)
+			token := enrollmentFrom(w.t, res == nil, err)
+			secret := w.enrolSetup(w.app, token)
+			at := w.Clock.Now()
+			res, err = w.Svc.AuthorizeUser(ctx, req, enrolIn(token, w.codeOf(secret)), appOrigin, meta)
+			must(w.t, err)
+			w.Clock.Advance(10 * time.Second)
+			tok, _, err := w.Svc.ExchangeCode(ctx, w.app, res.Code, req.RedirectURI, verifier, meta)
+			must(w.t, err)
+			return outcome{tok: tok, app: w.app, codes: res.RecoveryCodes, signedAt: at, idToken: true}
+		},
+		"sso": func(w *ssoWorld, oldSSO string) outcome {
+			a, err := w.sso(w.req(), again(w.user, oldSSO))
+			token := enrollmentFrom(w.t, a == nil, err)
+			secret := w.enrolSetup(w.signIn, token)
+			at := w.Clock.Now()
+			a, err = w.sso(w.req(), service.SSOInput{SSOToken: oldSSO, SignIn: enrolIn(token, w.codeOf(secret))})
+			must(w.t, err)
+			x := w.shared(a.SSOToken)
+			if !slices.Equal(x.AuthMethods, []string{domain.AuthPassword, domain.AuthTOTP}) || x.EndedAt != nil {
+				w.t.Fatalf("the shared sign-in stores %q, ended %v", x.AuthMethods, x.EndedAt)
+			}
+			w.Clock.Advance(10 * time.Second)
+			return outcome{tok: w.redeem(a.Code), app: w.target, codes: a.RecoveryCodes, signedAt: at, idToken: true}
+		},
+	}
+	for name, finish := range entries {
+		t.Run(name, func(t *testing.T) {
+			w := newEnrolSSOWorld(t, nil)
+			ada := w.user
+			// Before the rule: an ordinary session, and a shared sign-in with
+			// a session opened from it.
+			earlier := w.login(ada.Email)
+			prior := w.start(ada)
+			priorTok := w.redeem(prior.Code)
+			priorSSO := w.shared(prior.SSOToken)
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			w.Clock.Advance(time.Minute)
+
+			out := finish(w, prior.SSOToken)
+			if len(out.codes) != 10 {
+				t.Fatalf("%d recovery codes in the answer, want 10", len(out.codes))
+			}
+			wantAMR(t, w.world, out.app, out.tok, []string{domain.AuthPassword, domain.AuthTOTP},
+				[]string{"pwd", "otp", "mfa"}, out.signedAt, out.idToken)
+			if rec := w.mfaRecordOf(ada); rec == nil || rec.ConfirmedAt == nil {
+				t.Fatal("MFA was not turned on")
+			}
+			if n := w.events("user.mfa.enabled"); n != 1 {
+				t.Fatalf("user.mfa.enabled audited %d times, want 1", n)
+			}
+			if n := w.mails(ada.Email, "Two-step sign-in was turned on"); n != 1 {
+				t.Fatalf("%d emails about MFA, want 1", n)
+			}
+			// The sessions from before, opened with a password alone, ended.
+			for what, id := range map[string]string{"ordinary": earlier.SessionID, "from the shared sign-in": priorTok.SessionID} {
+				if w.session(id).RevokedAt == nil {
+					t.Fatalf("the %s session from before was not ended", what)
+				}
+			}
+			if got, err := w.Store.GetSSOSession(ctx, w.tenant.ID, priorSSO.ID); err != nil || got.EndedAt == nil {
+				t.Fatalf("the shared sign-in from before was not ended (%v)", err)
+			}
+			if w.session(out.tok.SessionID).RevokedAt != nil {
+				t.Fatal("the new session was ended")
+			}
+			// Neither the token nor the codes are audited.
+			evs, _, err := w.Store.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{}, store.Page{Limit: 500})
+			must(t, err)
+			raw, err := json.Marshal(evs)
+			must(t, err)
+			for _, c := range out.codes {
+				if strings.Contains(string(raw), c) {
+					t.Fatal("the audit trail holds a recovery code")
+				}
+			}
+
+			// From now on the user has MFA, and the codes are theirs.
+			w.Clock.Advance(time.Minute)
+			tok, got, err := w.Svc.Login(ctx, w.app, ada.Email, password, meta)
+			mfaToken := challengeFrom(t, tok == nil && got == nil, err)
+			_, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, out.codes[3], meta)
+			must(t, err)
+		})
+	}
+}
+
+// TestEnrollmentNeedsTheCode pins R6 and Review Focus 2: enrolment at sign-in
+// opens nothing (no session, refresh token, shared sign-in or authorization
+// code) and turns nothing on before a right code comes with the token, at
+// each entry; a wrong code spends nothing; mixed tokens are invalid_request
+// and an mfa_token is not an enrollment_token.
+func TestEnrollmentNeedsTheCode(t *testing.T) {
+	type entry struct {
+		app    func(w *ssoWorld) *domain.Application
+		finish func(w *ssoWorld, in service.SignInInput) error
+	}
+	entries := map[string]entry{
+		"direct": {func(w *ssoWorld) *domain.Application { return w.app }, func(w *ssoWorld, in service.SignInInput) error {
+			_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
+			return err
+		}},
+		"authorize": {func(w *ssoWorld) *domain.Application { return w.app }, func(w *ssoWorld, in service.SignInInput) error {
+			req, _ := authRequest(w.app)
+			_, err := w.Svc.AuthorizeUser(ctx, req, in, appOrigin, meta)
+			return err
+		}},
+		"sso": {func(w *ssoWorld) *domain.Application { return w.signIn }, func(w *ssoWorld, in service.SignInInput) error {
+			_, err := w.sso(w.req(), service.SSOInput{SignIn: in})
+			return err
+		}},
+	}
+	for name, e := range entries {
+		t.Run(name, func(t *testing.T) {
+			opened := &openedStore{Store: memory.New()}
+			w := newEnrolSSOWorld(t, opened, withWebAuthn)
+			carol := w.register("carol@example.com")
+			carolSecret := w.enrolMFA(carol)
+			bob := w.register("bob@example.com")
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			app := e.app(w)
+			enrollment := func() string {
+				t.Helper()
+				tok, got, err := w.Svc.Login(ctx, app, bob.Email, password, meta)
+				return enrollmentFrom(t, tok == nil && got == nil, err)
+			}
+			mfaToken := func() string {
+				t.Helper()
+				tok, got, err := w.Svc.Login(ctx, app, carol.Email, password, meta)
+				return challengeFrom(t, tok == nil && got == nil, err)
+			}
+			refused := func(what string, in service.SignInInput, code string) {
+				t.Helper()
+				opened.take()
+				err := e.finish(w, in)
+				if err == nil {
+					t.Fatalf("%s: accepted", what)
+				}
+				if code != "" {
+					var de *domain.Error
+					if !errors.As(err, &de) || de.Code != code {
+						t.Fatalf("%s: got %v, want %s", what, err, code)
+					}
+				}
+				if got := opened.take(); len(got) != 0 {
+					t.Fatalf("%s: stored %v", what, got)
+				}
+				if rec := w.mfaRecordOf(bob); rec != nil && rec.ConfirmedAt != nil {
+					t.Fatalf("%s: MFA was turned on", what)
+				}
+				if n := w.sessionsOf(bob.ID); n != 0 {
+					t.Fatalf("%s: %d sessions", what, n)
+				}
+			}
+
+			token := enrollment()
+			refused("no BeginMFAEnrollment", enrolIn(token, "123456"), "mfa_not_started")
+			secret := w.enrolSetup(app, token)
+			refused("the token alone", service.SignInInput{EnrollmentToken: token}, "")
+			refused("with an mfa_token", service.SignInInput{EnrollmentToken: token, MFAToken: mfaToken(),
+				MFACode: w.codeOf(secret)}, "invalid_request")
+			refused("with a security key's answer", service.SignInInput{EnrollmentToken: token,
+				WebAuthnChallengeID: "x", WebAuthnCredential: []byte("x")}, "invalid_request")
+			refused("with an mfa_token and a security key's answer", service.SignInInput{EnrollmentToken: token,
+				MFAToken: mfaToken(), WebAuthnChallengeID: "x", WebAuthnCredential: []byte("x")}, "invalid_request")
+			refused("with a password", service.SignInInput{EnrollmentToken: token, MFACode: w.codeOf(secret),
+				Email: bob.Email, Password: password}, "invalid_request")
+			refused("an mfa_token as the enrollment_token", enrolIn(mfaToken(), w.codeOf(carolSecret)), "invalid_enrollment_token")
+
+			// A setup older than ten minutes, with a token that is not.
+			w.Clock.Advance(6 * time.Minute)
+			late := enrollment()
+			w.Clock.Advance(4 * time.Minute)
+			refused("an old setup", enrolIn(late, w.codeOf(secret)), "mfa_not_started")
+
+			// A wrong code is refused and spends nothing.
+			secret = w.enrolSetup(app, late)
+			refused("a wrong code", enrolIn(late, w.wrongCodeOf(secret)), "invalid_mfa_code")
+			opened.take()
+			must(t, e.finish(w, enrolIn(late, w.codeOf(secret))))
+			if len(opened.take()) == 0 || w.sessionsOf(bob.ID) != 1 {
+				t.Fatal("the right code opened nothing")
+			}
+			if n := w.events("user.mfa.failed"); n != 0 {
+				t.Fatalf("%d wrong codes counted at enrolment", n)
+			}
+		})
+	}
+}
+
+// confirmGate, once armed with n, holds every write that confirms an MFA
+// record until n of them have arrived, so that n requests that all checked
+// the same unconfirmed record write at once.
+type confirmGate struct {
+	store.Store
+	mu      sync.Mutex
+	n       int
+	arrived int
+	open    chan struct{}
+}
+
+func (g *confirmGate) arm(n int) {
+	g.mu.Lock()
+	g.n, g.arrived, g.open = n, 0, make(chan struct{})
+	g.mu.Unlock()
+}
+
+func (g *confirmGate) UpdateMFA(c context.Context, m *domain.MFA) error {
+	g.mu.Lock()
+	open := g.open
+	if open != nil && m.ConfirmedAt != nil {
+		g.arrived++
+		if g.arrived == g.n {
+			close(open)
+			g.open = nil
+		}
+	}
+	g.mu.Unlock()
+	if open != nil && m.ConfirmedAt != nil {
+		select {
+		case <-open:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return g.Store.UpdateMFA(c, m)
+}
+
+// TestEnrollmentTokenRace pins R5: of several requests that finish enrolment
+// with the same token and the same right code at once, exactly one turns MFA
+// on and opens a session; and no enrollment_token works once MFA is on.
+func TestEnrollmentTokenRace(t *testing.T) {
+	gate := &confirmGate{Store: memory.New()}
+	w := newWorldOn(t, gate, policyServer)
+	bob := w.register("bob@example.com")
+	w.setPolicy(w.tenant.ID, mfaRule("all"))
+	token := w.enrollment(bob)
+	secret := w.enrolSetup(w.app, token)
+	second := w.enrollment(bob)
+
+	const n = 8
+	gate.arm(n)
+	code := w.codeOf(secret)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			_, _, errs[i] = w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, code), meta)
+		})
+	}
+	wg.Wait()
+	won := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case errors.Is(err, domain.ErrMFABusy), errors.Is(err, domain.ErrInvalidEnrollmentToken):
+		default:
+			t.Fatalf("got %v, want mfa_busy or invalid_enrollment_token", err)
+		}
+	}
+	if won != 1 || w.sessionsOf(bob.ID) != 1 || w.events("user.mfa.enabled") != 1 {
+		t.Fatalf("%d succeeded, %d sessions, %d audited; want one of each", won, w.sessionsOf(bob.ID), w.events("user.mfa.enabled"))
+	}
+	// Neither token works any more, for either call.
+	for _, tok := range []string{token, second} {
+		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, enrolIn(tok, w.codeOf(secret)), meta)
+		wantErr(t, err, domain.ErrInvalidEnrollmentToken)
+		wantErr(t, w.beginEnrollment(w.app, tok), domain.ErrInvalidEnrollmentToken)
+	}
+}
+
+// failSessionStore, once armed, fails the next CreateSession.
+type failSessionStore struct {
+	store.Store
+	armed atomic.Bool
+}
+
+func (s *failSessionStore) CreateSession(c context.Context, x *domain.Session) error {
+	if s.armed.CompareAndSwap(true, false) {
+		return errors.New("store unavailable")
+	}
+	return s.Store.CreateSession(c, x)
+}
+
+// TestEnrollmentThenSessionFails pins Review Focus 1: when the session cannot
+// be opened after the code turned MFA on, MFA stays on and the recovery codes
+// were never shown, so the user signs in with the next code and replaces them.
+func TestEnrollmentThenSessionFails(t *testing.T) {
+	st := &failSessionStore{Store: memory.New()}
+	w := newWorldOn(t, st, policyServer)
+	bob := w.register("bob@example.com")
+	w.setPolicy(w.tenant.ID, mfaRule("all"))
+	token := w.enrollment(bob)
+	secret := w.enrolSetup(w.app, token)
+	st.armed.Store(true)
+	tok, got, err := w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, w.codeOf(secret)), meta)
+	if err == nil || tok != nil || got != nil {
+		t.Fatalf("got %v, %v, %v; want the store's error", tok, got, err)
+	}
+	if rec := w.mfaRecordOf(bob); rec == nil || rec.ConfirmedAt == nil {
+		t.Fatal("MFA is not on")
+	}
+	if w.sessionsOf(bob.ID) != 0 {
+		t.Fatal("a session was opened")
+	}
+	tok, got, err = w.Svc.Login(ctx, w.app, bob.Email, password, meta)
+	mfaToken := challengeFrom(t, tok == nil && got == nil, err)
+	// The code that turned MFA on is used up; the next one signs in.
+	_, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
+	wantErr(t, err, domain.ErrInvalidMFACode)
+	w.Clock.Advance(30 * time.Second)
+	tok, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
+	must(t, err)
+	w.Clock.Advance(30 * time.Second)
+	codes, err := w.Svc.RegenerateRecoveryCodes(ctx, w.principal(tok), password, w.codeOf(secret), meta)
+	must(t, err)
+	if len(codes) != 10 {
+		t.Fatalf("%d new recovery codes", len(codes))
+	}
+}
+
+// TestSSORefusesNonPasswordEnrollment pins R6 for single sign-on: an
+// enrollment_token from a social or OPAQUE first step at the sign-in app is
+// refused as an mfa_token of that kind is, before the code is looked at, and
+// still finishes at the direct second step.
+func TestSSORefusesNonPasswordEnrollment(t *testing.T) {
+	cases := map[string]struct {
+		opts  func(*service.Options, *socialtest.Fake)
+		token func(w *ssoWorld, fake *socialtest.Fake) string
+	}{
+		"social": {
+			func(o *service.Options, fake *socialtest.Fake) {
+				o.SocialKey, o.Social = socialKey, fake.Client(5*time.Second)
+			},
+			func(w *ssoWorld, fake *socialtest.Fake) string {
+				app, err := w.Store.GetApplication(ctx, w.tenant.ID, w.signIn.ID)
+				must(w.t, err)
+				app.RedirectURIs = append(app.RedirectURIs, socialCallback)
+				must(w.t, w.Store.UpdateApplication(ctx, app, app.UpdatedAt))
+				w.configure(w.tenant.ID, "google", false)
+				w.link(w.user.ID, "google", googleAda.Sub)
+				st, err := w.Svc.StartExternalLogin(ctx, app, "google", socialCallback, meta)
+				must(w.t, err)
+				code, state := fake.ConsentGoogle(st.AuthorizationURL, googleAda)
+				tok, u, err := w.Svc.FinishExternalLogin(ctx, app, "google", state, code, meta)
+				return enrollmentFrom(w.t, tok == nil && u == nil, err)
+			},
+		},
+		"OPAQUE": {
+			func(o *service.Options, _ *socialtest.Fake) { withMFAAndOPAQUE(o) },
+			func(w *ssoWorld, _ *socialtest.Fake) string {
+				now := w.Clock.Now()
+				rec := &domain.OPAQUERecord{ID: security.NewID(), TenantID: w.tenant.ID, UserID: w.user.ID, Suite: pake.Suite,
+					Record: security.RandomBytes(32), CreatedAt: now}
+				must(w.t, w.Store.SetOPAQUERecord(ctx, rec, now, time.Time{}))
+				st, err := w.Svc.OPAQUELoginStart(ctx, w.signIn, w.user.Email, ke1, meta)
+				must(w.t, err)
+				tok, u, err := w.Svc.OPAQUELoginFinish(ctx, w.signIn, st.LoginID, proof(rec.Record, ke1), meta)
+				return enrollmentFrom(w.t, tok == nil && u == nil, err)
+			},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := socialtest.New(t)
+			w := newEnrolSSOWorld(t, nil, func(o *service.Options) { c.opts(o, fake) })
+			fake.Now = w.Clock.Now
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			token := c.token(w, fake)
+			secret := w.enrolSetup(w.signIn, token)
+			code := w.codeOf(secret)
+			_, err := w.sso(w.req(), service.SSOInput{SignIn: enrolIn(token, code)})
+			if err == nil || err.Error() != service.ErrSSOFirstStep.Error() {
+				t.Fatalf("got %v, want %v", err, service.ErrSSOFirstStep)
+			}
+			if n, _ := w.st.counts(); n != 0 || w.sessionsOf(w.user.ID) != 0 {
+				t.Fatal("a refused first step started a shared sign-in or opened a session")
+			}
+			if rec := w.mfaRecordOf(w.user); rec == nil || rec.ConfirmedAt != nil {
+				t.Fatal("the refused step turned MFA on, or removed the setup")
+			}
+			// The token and code were not used up: the direct second step takes them.
+			tok, _, err := w.Svc.LoginSecondStep(ctx, w.signIn, enrolIn(token, code), meta)
+			must(t, err)
+			if len(tok.RecoveryCodes) != 10 {
+				t.Fatal("no recovery codes")
 			}
 		})
 	}

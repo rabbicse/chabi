@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
@@ -30,4 +31,19 @@ func FirstFactorClearsPasswordCount(name string) bool {
 	f := map[string]firstFactor{"password": passwordFactor, "opaque": opaqueFactor,
 		"external": externalFactor, "passkey": passkeyFactor}[name]
 	return f.clearsPasswordCount()
+}
+
+// ErrSSOFirstStep is the answer of single sign-on to a token whose first
+// step was not the password.
+var ErrSSOFirstStep = errSSOFirstStep
+
+// EnrollmentTokenFor returns an enrollment_token for u sealed for app, as a
+// password first step would. Unlike a real one, u need not be in app's
+// tenant, so that the tenant check is reached.
+func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) string {
+	var de *domain.Error
+	if err := s.requireEnrollment(app, u, passwordFactor); errors.As(err, &de) {
+		return de.Details["enrollment_token"]
+	}
+	return ""
 }
