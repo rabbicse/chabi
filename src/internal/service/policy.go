@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -66,6 +67,28 @@ func (s *Service) tenantPolicy(ctx context.Context, tenantID string) (policy, er
 		return policy{}, err
 	}
 	return s.effectivePolicy(t), nil
+}
+
+// mfaRuleCovers reports whether u's tenant requires u to sign in with a
+// second factor. The tenant is read from the main database. Under "admins"
+// it reads u's roles; an error reading either is returned, never taken as
+// "not covered".
+func (s *Service) mfaRuleCovers(ctx context.Context, u *domain.User) (bool, error) {
+	p, err := s.tenantPolicy(ctx, u.TenantID)
+	if err != nil {
+		return false, err
+	}
+	switch p.MFARequired {
+	case domain.MFARequiredOff:
+		return false, nil
+	case domain.MFARequiredAdmins:
+		_, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(perms, domain.PermissionAdmin), nil
+	}
+	return true, nil
 }
 
 // PolicyValues are a tenant's policy values: as stored (0 means "follow the

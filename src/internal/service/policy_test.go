@@ -283,6 +283,21 @@ func TestTenantMFARuleNeedsTheKey(t *testing.T) {
 			t.Fatalf("%s with the key: %v", v, err)
 		}
 	}
+
+	// R14, second half: the rule is stored, then the server runs without
+	// the key. A covered user cannot sign in, and nothing is opened.
+	st := &openedStore{Store: memory.New()}
+	ws := newWorldOn(t, st, policyServer)
+	u := ws.register("ada@example.com")
+	ws.setPolicy(ws.tenant.ID, mfaRule("all"))
+	ws.Env = testutil.NewEnv(t, st, func(o *service.Options) { policyServer(o); o.MFAKey = "" })
+	q := ws.quietFrom(st, u.Email)
+	tok, got, err := ws.Svc.Login(ctx, ws.app, u.Email, password, meta)
+	wantErr(t, err, domain.ErrMFAUnavailable)
+	if tok != nil || got != nil {
+		t.Fatal("a sign-in without the key returned tokens or the user")
+	}
+	q.check(t)
 }
 
 // TestTenantPolicyLockoutRoundsUp pins the ceil rule for a server lockout

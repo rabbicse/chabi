@@ -35,8 +35,11 @@ const (
 
 	sealTOTP      = "totp secret"
 	sealChallenge = "mfa token"
-	macRecovery   = "recovery code"
-	macPassword   = "password"
+	// sealEnrollment is the enrollment_token's own label, so that it can
+	// never be opened as an mfa_token, nor an mfa_token as one.
+	sealEnrollment = "mfa enrollment token"
+	macRecovery    = "recovery code"
+	macPassword    = "password"
 )
 
 // MFAStatus is what users can see about their own MFA.
@@ -87,11 +90,15 @@ type mfaChallenge struct {
 	OPAQUE bool `json:"o,omitempty"`
 }
 
-func (ch *mfaChallenge) firstFactor() firstFactor {
+func (ch *mfaChallenge) firstFactor() firstFactor { return sealedFactor(ch.External, ch.OPAQUE) }
+
+// sealedFactor is the first step a sealed token marks: a social provider
+// (external), OPAQUE, or else the password.
+func sealedFactor(external, opaque bool) firstFactor {
 	switch {
-	case ch.External:
+	case external:
 		return externalFactor
-	case ch.OPAQUE:
+	case opaque:
 		return opaqueFactor
 	}
 	return passwordFactor
@@ -650,6 +657,13 @@ func (s *Service) BeginTOTP(ctx context.Context, p *Principal, password string, 
 	if err != nil {
 		return nil, err
 	}
+	return s.startTOTP(ctx, u)
+}
+
+// startTOTP creates a new, unconfirmed secret for u, replacing an earlier
+// unconfirmed one. It refuses with ErrMFAAlreadyEnabled if u has MFA. The
+// caller has checked that s.vault is set and that the caller may act for u.
+func (s *Service) startTOTP(ctx context.Context, u *domain.User) (*TOTPSetup, error) {
 	tenant, err := s.store.GetTenant(ctx, u.TenantID)
 	if err != nil {
 		return nil, err

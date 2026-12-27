@@ -388,10 +388,25 @@ func (s *Service) recordSignIn(ctx context.Context, u *domain.User, f firstFacto
 	return nil
 }
 
+// firstFactorPassed clears the count of wrong passwords after a first step f
+// that resets it, when a second step is still to come. The last sign-in time
+// stays as it is.
+func (s *Service) firstFactorPassed(ctx context.Context, u *domain.User, f firstFactor) error {
+	if !f.clearsPasswordCount() {
+		return nil
+	}
+	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
+		return err
+	}
+	u.LockedUntil = nil
+	return nil
+}
+
 // afterFirstFactor finishes the first step of a sign-in once the user has
 // proved it with f: it applies the status, verification and MFA rules and,
 // after the password, clears the count of wrong passwords. For a user with
-// MFA, it returns ErrMFARequired instead of the user.
+// MFA, it returns ErrMFARequired instead of the user; for a user without MFA
+// whom the tenant's rule covers, ErrMFAEnrollmentRequired.
 func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application, u *domain.User, m Meta, f firstFactor) (*domain.User, Meta, error) {
 	now := s.now()
 	// Status is only revealed to callers who proved knowledge of the password.
@@ -420,11 +435,8 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		// passwords. Wrong codes have their own count, which a password
 		// cannot reset. They have not signed in yet, so the last sign-in
 		// time stays the same.
-		if f.clearsPasswordCount() {
-			if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {
-				return nil, m, err
-			}
-			u.LockedUntil = nil
+		if err := s.firstFactorPassed(ctx, u, f); err != nil {
+			return nil, m, err
 		}
 		device := s.trustedDevice(ctx, app, u, mfa, m)
 		if device == "" {
@@ -438,6 +450,19 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		// checked in this sign-in.
 		m.authMethods = []string{f.authMethod(), domain.AuthRemembered}
 		return u, m, nil
+	}
+	// No MFA, but the tenant requires it: the user enrols before anything
+	// opens. As above, the first step resets the count of wrong passwords
+	// but is not a sign-in.
+	covered, err := s.mfaRuleCovers(ctx, u)
+	if err != nil {
+		return nil, m, err
+	}
+	if covered {
+		if err := s.firstFactorPassed(ctx, u, f); err != nil {
+			return nil, m, err
+		}
+		return nil, m, s.requireEnrollment(app, u, f)
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
