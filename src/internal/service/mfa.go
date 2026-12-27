@@ -358,7 +358,7 @@ var (
 	// errMixedSecondStep is LoginSecondStep's: its callers have no first-step
 	// fields to send.
 	errMixedSecondStep = domain.E(domain.KindInvalid, "invalid_request",
-		"send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential")
+		"send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else")
 )
 
 // checkWebAuthnInput refuses WebAuthn fields while WebAuthn is off, and input
