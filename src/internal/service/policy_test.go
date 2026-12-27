@@ -835,11 +835,30 @@ func TestTenantMFARuleEndsOldSessions(t *testing.T) {
 		w.wantChecks(a, false)
 		w.wantLive(b, false)
 		w.setPolicy(w.tenant.ID, mfaRule("off"))
-		// Nothing was revoked: the refused sessions work again. a's refresh
-		// token and code were spent by the refused requests.
+		// Nothing was revoked and the refused refresh token was not spent:
+		// the same token refreshes now. (a's code was spent, as any code is.)
 		w.wantNotRevoked(a)
 		w.wantLive(a, true)
+		w.wantRefresh(a, true)
+		w.wantLive(a, true)
+		w.wantNotRevoked(a)
 		w.wantChecks(b, true)
+	})
+
+	// Refusing a refresh before the token is spent must not hide a reused
+	// token: under the rule, a token used before still revokes its session.
+	t.Run("reuse_under_rule", func(t *testing.T) {
+		w, _ := newPolicyWorld(t)
+		u := w.register("ada@example.com")
+		s := w.openOld(u.Email)
+		used := s.tok.RefreshToken
+		w.wantRefresh(s, true)
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		_, err := w.Svc.Refresh(ctx, w.app, used, meta)
+		wantErr(t, err, domain.ErrRefreshTokenReused)
+		if w.session(s.tok.SessionID).RevokedAt == nil {
+			t.Fatal("a reused refresh token did not revoke its session")
+		}
 	})
 
 	t.Run("read_fails", func(t *testing.T) {

@@ -617,7 +617,15 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 		return nil, domain.ErrInvalidRefreshToken
 	}
 	now := s.now()
-	t, reused, err := s.store.ConsumeRefreshToken(ctx, security.HashToken(refreshToken), now)
+	hash := security.HashToken(refreshToken)
+	// A session that no longer meets the tenant's MFA rule is refused before
+	// its refresh token is spent, so that turning the rule off brings the
+	// session back with the same token. The check after consuming stays, for
+	// a rule changed in between.
+	if s.refreshPolicyUnmet(ctx, app, hash, now) {
+		return nil, domain.ErrInvalidRefreshToken
+	}
+	t, reused, err := s.store.ConsumeRefreshToken(ctx, hash, now)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, domain.ErrInvalidRefreshToken
 	}
@@ -677,6 +685,23 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	}
 	s.audit(ctx, sess.TenantID, "token.refreshed", m, sess.UserID, map[string]string{"session_id": sess.ID})
 	return tokens, nil
+}
+
+// refreshPolicyUnmet reports whether hash is an unused, unexpired refresh
+// token of a live session of app that the tenant's MFA rule refuses. It only
+// reads. Anything else, a read error included, is false, and Refresh goes on
+// exactly as it would without it: a token already used still reaches reuse
+// detection, which revokes its session.
+func (s *Service) refreshPolicyUnmet(ctx context.Context, app *domain.Application, hash string, now time.Time) bool {
+	t, err := s.store.GetRefreshTokenByHash(ctx, hash)
+	if err != nil || t.UsedAt != nil || !now.Before(t.ExpiresAt) {
+		return false
+	}
+	sess, err := s.store.GetSession(ctx, t.SessionID)
+	if err != nil || sess.ApplicationID != app.ID || !sess.Active(now) {
+		return false
+	}
+	return errors.Is(s.checkSessionPolicy(ctx, sess), errPolicyUnmet)
 }
 
 // Logout revokes the session a refresh token belongs to. It always succeeds,

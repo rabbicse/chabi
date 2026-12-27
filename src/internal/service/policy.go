@@ -117,9 +117,12 @@ func meetsMFARule(method string) bool {
 // method that satisfies the MFA rule and the rule now covers its user (read
 // from the main database, with the user's roles as they are now). A session
 // with an empty method list, from before sessions recorded them, does not
-// satisfy it. Nothing is revoked, so turning the rule off brings the session
-// back. Every check of a session calls it next to checkSSOLink: code
-// exchange, refresh, Authenticate and Introspect. Any other error is
+// satisfy it. Every check of a session calls it next to checkSSOLink: code
+// exchange, refresh, Authenticate and Introspect. Refresh also calls it
+// before the refresh token is spent (refreshPolicyUnmet). Nothing is
+// revoked and a refused refresh token is not spent, so turning the rule off
+// brings the session back with the same tokens; a refused authorization
+// code is spent, as any code is once presented. Any other error is
 // returned, never taken as "allowed".
 func (s *Service) checkSessionPolicy(ctx context.Context, sess *domain.Session) error {
 	if slices.ContainsFunc(sess.AuthMethods, meetsMFARule) {
