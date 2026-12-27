@@ -83,6 +83,7 @@ func (a *api) Introspect(ctx context.Context, req *chabipb.IntrospectRequest) (*
 		Active: res.Active, Subject: res.Subject, TenantId: res.TenantID, ClientId: res.ClientID,
 		SessionId: res.SessionID, Email: res.Email, Roles: res.Roles, Permissions: res.Permissions,
 		Issuer: res.Issuer, ExpiresAt: unixTimestamp(res.ExpiresAt), IssuedAt: unixTimestamp(res.IssuedAt),
+		Amr: res.AMR, AuthTime: unixTimestamp(res.AuthTime),
 	}, nil
 }
 

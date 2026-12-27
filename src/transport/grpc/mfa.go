@@ -7,8 +7,9 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// Multi-factor authentication: the second step of Login, and what a signed-in
-// user or an administrator can change. Authorize handles its own second step.
+// Multi-factor authentication: the second step of Login, enrolment at
+// sign-in, and what a signed-in user or an administrator can change.
+// Authorize handles its own second step.
 
 func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chabipb.LoginMFAResponse, error) {
 	cred, err := a.credential(req.GetWebauthnChallengeId(), req.GetWebauthnCredentialJson())
@@ -20,11 +21,28 @@ func (a *api) LoginMFA(ctx context.Context, req *chabipb.LoginMFARequest) (*chab
 		return nil, err
 	}
 	tokens, u, err := a.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
-		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred}, signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
+		EnrollmentToken: req.GetEnrollmentToken(), WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred},
+		signInMeta(ctx, req.GetDeviceToken(), req.GetRememberDevice()))
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device)}, nil
+	return &chabipb.LoginMFAResponse{Tokens: tokensMsg(tokens), User: userMsg(u), Device: deviceGrantMsg(tokens.Device),
+		RecoveryCodes: tokens.RecoveryCodes}, nil
+}
+
+// BeginMFAEnrollment starts enrolment at sign-in: the enrollment_token of an
+// mfa_enrollment_required error, with the credentials of the application that
+// got it, sets up an authenticator app for the user. It opens no session.
+func (a *api) BeginMFAEnrollment(ctx context.Context, req *chabipb.BeginMFAEnrollmentRequest) (*chabipb.BeginMFAEnrollmentResponse, error) {
+	app, err := a.client(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.svc.BeginMFAEnrollment(ctx, app, req.GetEnrollmentToken())
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.BeginMFAEnrollmentResponse{Secret: s.Secret, OtpauthUri: s.URI, ExpiresIn: s.ExpiresIn}, nil
 }
 
 func (a *api) GetMyMFA(ctx context.Context, _ *chabipb.GetMyMFARequest) (*chabipb.GetMyMFAResponse, error) {

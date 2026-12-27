@@ -35,6 +35,17 @@ type AuthServiceClient interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
+	// If the tenant's policy requires MFA of the user (mfa_required, see
+	// TenantService.GetTenantPolicy) and the user has not set it up, the right
+	// password opens no session either. The call fails with UNAUTHENTICATED,
+	// reason "mfa_enrollment_required", and the error metadata holds
+	// "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+	// authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+	// the app's first code. Until then, whoever knows the password can set up
+	// the authenticator (trust on first use); the user is told by email once it
+	// is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+	// "mfa_unavailable").
+	//
 	// If the application tracks devices (track_devices), every session is on a
 	// device, named in the response's device. Keep its token and send it as
 	// device_token on later sign-ins from that device. Otherwise device is
@@ -51,7 +62,37 @@ type AuthServiceClient interface {
 	// moment later).
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
+	//
+	// Enrolment at sign-in: after "mfa_enrollment_required" and
+	// BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+	// first mfa_code of the authenticator app it set up. A right code turns MFA
+	// on, ends the user's other sessions and shared sign-ins, signs the user
+	// in, and the response carries ten recovery_codes as well, shown only this
+	// once. A wrong code fails with "invalid_mfa_code" and is not counted
+	// towards a lock (the rate limit applies). The token works once:
+	// afterwards, and when it is expired, another application's, or the
+	// password changed, it fails with "invalid_enrollment_token". Sending both
+	// tokens, or enrollment_token with a security key field, fails with
+	// INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+	// mfa_token fails with "invalid_mfa_token", and so does a call with
+	// neither.
 	LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error)
+	// BeginMFAEnrollment sets up an authenticator app while signing in, for a
+	// user whose tenant requires MFA (mfa_required) and who has not set it up.
+	// Send the enrollment_token from the "mfa_enrollment_required" error of
+	// Login, OAuthService.Authorize or SSOService.Authorize (and the social
+	// sign-in), with the credentials of the application that got it. No user
+	// token is needed, and no session is opened. Show otpauth_uri as a QR code,
+	// then send the app's first code with the same enrollment_token to
+	// LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+	// application, within expires_in seconds. Calling this again replaces the
+	// secret that is waiting. A token that is unknown, expired, another
+	// application's, for a user whose password changed or who is no longer
+	// active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+	// "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+	// "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+	// POST /api/v1/auth/login/mfa/enroll.
+	BeginMFAEnrollment(ctx context.Context, in *BeginMFAEnrollmentRequest, opts ...grpc.CallOption) (*BeginMFAEnrollmentResponse, error)
 	// BeginWebAuthnLogin starts the second step of a sign-in with a security
 	// key (new, not independently reviewed). Use the mfa_token from Login and
 	// the same application's credentials. It returns a challenge and the
@@ -154,6 +195,15 @@ func (c *authServiceClient) Login(ctx context.Context, in *LoginRequest, opts ..
 func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error) {
 	out := new(LoginMFAResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/LoginMFA", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) BeginMFAEnrollment(ctx context.Context, in *BeginMFAEnrollmentRequest, opts ...grpc.CallOption) (*BeginMFAEnrollmentResponse, error) {
+	out := new(BeginMFAEnrollmentResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginMFAEnrollment", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +339,17 @@ type AuthServiceServer interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
+	// If the tenant's policy requires MFA of the user (mfa_required, see
+	// TenantService.GetTenantPolicy) and the user has not set it up, the right
+	// password opens no session either. The call fails with UNAUTHENTICATED,
+	// reason "mfa_enrollment_required", and the error metadata holds
+	// "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+	// authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+	// the app's first code. Until then, whoever knows the password can set up
+	// the authenticator (trust on first use); the user is told by email once it
+	// is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+	// "mfa_unavailable").
+	//
 	// If the application tracks devices (track_devices), every session is on a
 	// device, named in the response's device. Keep its token and send it as
 	// device_token on later sign-ins from that device. Otherwise device is
@@ -305,7 +366,37 @@ type AuthServiceServer interface {
 	// moment later).
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
+	//
+	// Enrolment at sign-in: after "mfa_enrollment_required" and
+	// BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+	// first mfa_code of the authenticator app it set up. A right code turns MFA
+	// on, ends the user's other sessions and shared sign-ins, signs the user
+	// in, and the response carries ten recovery_codes as well, shown only this
+	// once. A wrong code fails with "invalid_mfa_code" and is not counted
+	// towards a lock (the rate limit applies). The token works once:
+	// afterwards, and when it is expired, another application's, or the
+	// password changed, it fails with "invalid_enrollment_token". Sending both
+	// tokens, or enrollment_token with a security key field, fails with
+	// INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+	// mfa_token fails with "invalid_mfa_token", and so does a call with
+	// neither.
 	LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error)
+	// BeginMFAEnrollment sets up an authenticator app while signing in, for a
+	// user whose tenant requires MFA (mfa_required) and who has not set it up.
+	// Send the enrollment_token from the "mfa_enrollment_required" error of
+	// Login, OAuthService.Authorize or SSOService.Authorize (and the social
+	// sign-in), with the credentials of the application that got it. No user
+	// token is needed, and no session is opened. Show otpauth_uri as a QR code,
+	// then send the app's first code with the same enrollment_token to
+	// LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+	// application, within expires_in seconds. Calling this again replaces the
+	// secret that is waiting. A token that is unknown, expired, another
+	// application's, for a user whose password changed or who is no longer
+	// active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+	// "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+	// "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+	// POST /api/v1/auth/login/mfa/enroll.
+	BeginMFAEnrollment(context.Context, *BeginMFAEnrollmentRequest) (*BeginMFAEnrollmentResponse, error)
 	// BeginWebAuthnLogin starts the second step of a sign-in with a security
 	// key (new, not independently reviewed). Use the mfa_token from Login and
 	// the same application's credentials. It returns a challenge and the
@@ -391,6 +482,9 @@ func (UnimplementedAuthServiceServer) Login(context.Context, *LoginRequest) (*Lo
 }
 func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LoginMFA not implemented")
+}
+func (UnimplementedAuthServiceServer) BeginMFAEnrollment(context.Context, *BeginMFAEnrollmentRequest) (*BeginMFAEnrollmentResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginMFAEnrollment not implemented")
 }
 func (UnimplementedAuthServiceServer) BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnLogin not implemented")
@@ -490,6 +584,24 @@ func _AuthService_LoginMFA_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).LoginMFA(ctx, req.(*LoginMFARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_BeginMFAEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginMFAEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).BeginMFAEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/BeginMFAEnrollment",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).BeginMFAEnrollment(ctx, req.(*BeginMFAEnrollmentRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -728,6 +840,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "LoginMFA",
 			Handler:    _AuthService_LoginMFA_Handler,
+		},
+		{
+			MethodName: "BeginMFAEnrollment",
+			Handler:    _AuthService_BeginMFAEnrollment_Handler,
 		},
 		{
 			MethodName: "BeginWebAuthnLogin",
