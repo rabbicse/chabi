@@ -206,8 +206,9 @@ returns `secret`, `otpauth_uri` and `expires_in`. Then send the app's first code
 `AuthorizeRequest.enrollment_token` or `SSOAuthorizeRequest.enrollment_token`, each with
 `mfa_code`. The answer (`LoginMFAResponse`, `AuthorizeResponse`, `SSOAuthorizeResponse`)
 then carries `recovery_codes`, shown only this once. The reasons are those of REST:
-`invalid_enrollment_token`, `invalid_mfa_code`, `mfa_not_started`, `mfa_busy`,
-`mfa_unavailable`, and `invalid_request` for a mix of tokens. `AccountService.DisableMFA`
+`invalid_enrollment_token`, `invalid_mfa_code`, `invalid_mfa_token` (an
+`enrollment_token` sent as `mfa_token`), `mfa_not_started`, `mfa_busy`, `mfa_unavailable`,
+and `invalid_request` for a mix of tokens. `AccountService.DisableMFA`
 fails with `PERMISSION_DENIED`, reason `mfa_required_by_policy`, while the rule covers the
 user.
 
@@ -354,8 +355,9 @@ also a tenant administrator.
 | `UpdateTenantPolicy` | `PATCH /api/v1/tenants/{tenant_id}/policy` |
 
 `Tenant` has the four stored policy values (`mfa_required`, `password_min_length`,
-`max_failed_logins`, `lockout_seconds`, fields 10 to 13). Both policy RPCs return a
-`TenantPolicy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
+`max_failed_logins`, `lockout_seconds`, fields 10 to 13). The policy RPCs return
+`GetTenantPolicyResponse` and `UpdateTenantPolicyResponse`, each with a `TenantPolicy` in
+`policy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
 (`TenantPolicyLimits`, one `PolicyRange` for each number) and the tenant's `etag`. In
 `UpdateTenantPolicyRequest` every field is `optional`: only those set change, 0 follows the
 server, and `if_match` takes the tenant's `etag`.

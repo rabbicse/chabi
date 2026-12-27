@@ -517,6 +517,11 @@ off](#if-a-user-loses-their-codes). The user is told by email. Turning on
 
 **Nothing is revoked by the change itself;** the checks refuse the sessions. Turning the
 rule off again brings back sessions that have not expired, with the same refresh tokens.
+A shared sign-in ([single sign-on](configuration.md#single-sign-on-not-ready), not
+ready) opened without a second step is not used either: opening an application from it
+answers `login_required`, with no session and no code, and the sign-in that follows asks
+for the second step or for enrolment. It does not end, so turning the rule off brings it
+back too.
 **Access tokens that your applications verify themselves** stay valid until they expire,
 as with any revocation; use [introspection](#verifying-tokens-in-your-application) where
 that matters.
@@ -1545,8 +1550,9 @@ statement, for the client, of who signed in.
 | `profile` | `name` |
 
 Send a random `nonce` with the authorization request and check that the ID token
-carries the same value. `GET /api/v1/oauth/userinfo` returns the same claims for an
-access token, and `GET /.well-known/openid-configuration` describes the provider.
+carries the same value. `GET /api/v1/oauth/userinfo` returns `sub` and the same `email`
+and `profile` claims (`email`, `email_verified`, `name`) for an access token, and
+`GET /.well-known/openid-configuration` describes the provider.
 
 `at_hash` ties the ID token to the access token that came with it. To check it, hash the
 access token with the hash from the **ID token's** algorithm (SHA-256 for RS256). Then

@@ -450,8 +450,10 @@ mutation {
 `authorize` and `ssoAuthorize` take `enrollmentToken` and `mfaCode` in their input, and
 their results carry `recoveryCodes` the same way. `loginMfa`'s `mfaToken` is now optional
 (`String`, not `String!`); a call with neither token fails with `invalid_mfa_token`. The
-errors are the same as on REST: `invalid_enrollment_token`, `mfa_required_by_policy`,
-`mfa_unavailable`, and `invalid_request` for a mix.
+errors are the same as on REST: `invalid_enrollment_token`, `invalid_mfa_code`,
+`invalid_mfa_token` (an `enrollmentToken` sent as `mfaToken`), `mfa_not_started`,
+`mfa_busy`, `mfa_unavailable`, and `invalid_request` for a mix of tokens. `disableMfa`
+fails with `mfa_required_by_policy` while the rule covers the user.
 
 ### Security keys (WebAuthn)
 

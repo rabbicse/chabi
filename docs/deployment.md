@@ -472,6 +472,12 @@ on, those users can sign in with only a password. Update **every** instance befo
 set `CHABI_MFA_KEY`, and do not go back to an older version while anyone uses MFA. This
 includes rolling updates.
 
+**Versions without tenant policy ignore it.** An older version runs against the new schema
+but does not enforce a tenant's rules: users an `mfa_required` rule covers can sign in with
+only a password, and only the server's own password and lockout limits apply. Update
+**every** instance before you turn a rule on, and turn the rules off before you go back to
+an older version.
+
 ## Backup and restore
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
