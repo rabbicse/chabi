@@ -185,7 +185,16 @@ authorization code flow with mandatory PKCE, an audit trail, and tenant isolatio
 
 ## Get started in 5 minutes
 
-You need Docker and one of Node.js, Go, Java, .NET, Python or Ruby. On macOS or Linux:
+You need Docker and one of Node.js, Go, Java, .NET, Python or Ruby.
+
+If `docker run` says *denied* or *unauthorized*, build the image from the source first
+(a minute or two), then run the command again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
+On macOS or Linux:
 
 ```sh
 # 1. Start Chabi with a random admin key (the admin key stays on your machine or server)
