@@ -642,14 +642,16 @@ func TestOnlyPolicyReadsServerLimits(t *testing.T) {
 }
 
 // policyStore can choose the methods that every new session records, as a
-// session opened another way or before sessions recorded them would, and
-// can fail every read of a tenant or of a user's roles.
+// session opened another way or before sessions recorded them would. It can
+// fail every read of a tenant, or the next read of a user's roles.
 type policyStore struct {
 	store.Store
 	methods    []string
 	override   bool
 	failTenant atomic.Bool
-	failRoles  atomic.Bool
+	// failRoles fails only the next ListUserRoles, then clears itself, so
+	// that only the MFA rule's read of the roles fails, not a later one.
+	failRoles atomic.Bool
 }
 
 func (s *policyStore) CreateSession(c context.Context, x *domain.Session) error {
@@ -667,7 +669,7 @@ func (s *policyStore) GetTenant(c context.Context, id string) (*domain.Tenant, e
 }
 
 func (s *policyStore) ListUserRoles(c context.Context, tenantID, userID string) ([]*domain.Role, error) {
-	if s.failRoles.Load() {
+	if s.failRoles.CompareAndSwap(true, false) {
 		return nil, errors.New("store unavailable")
 	}
 	return s.Store.ListUserRoles(c, tenantID, userID)
@@ -734,7 +736,8 @@ func (w *world) wantLive(s *oldSession, live bool) {
 	}
 }
 
-// wantRefresh refreshes once; a refusal spends the refresh token.
+// wantRefresh refreshes once. A refusal under the rule does not spend the
+// refresh token, so it refreshes again once the rule is off.
 func (w *world) wantRefresh(s *oldSession, live bool) {
 	w.t.Helper()
 	tok, err := w.Svc.Refresh(ctx, w.app, s.tok.RefreshToken, meta)
@@ -874,16 +877,23 @@ func TestTenantMFARuleEndsOldSessions(t *testing.T) {
 			w.makeAdmin(u)
 			s := w.openOld(u.Email)
 			w.setPolicy(w.tenant.ID, mfaRule(c.rule))
-			c.fail(st).Store(true)
+			// Armed before each check. Under admins only the next roles
+			// read fails, the rule's own: a check that took that failure as
+			// "not an administrator" would let the session through.
+			fail := c.fail(st)
+			fail.Store(true)
 			if p, err := w.Svc.Authenticate(ctx, s.tok.AccessToken); err == nil || p != nil {
 				t.Fatalf("%s: Authenticate gave a principal %v, error %v", c.rule, p != nil, err)
 			}
+			fail.Store(true)
 			if in, err := w.Svc.Introspect(ctx, w.app, s.tok.AccessToken); err == nil && in.Active {
 				t.Fatalf("%s: Introspect said active", c.rule)
 			}
+			fail.Store(true)
 			if tok, err := w.Svc.Refresh(ctx, w.app, s.tok.RefreshToken, meta); err == nil || tok != nil {
 				t.Fatalf("%s: Refresh gave tokens %v, error %v", c.rule, tok != nil, err)
 			}
+			fail.Store(true)
 			if tok, _, err := w.Svc.ExchangeCode(ctx, w.app, s.code, s.req.RedirectURI, s.verifier, meta); err == nil || tok != nil {
 				t.Fatalf("%s: ExchangeCode gave tokens %v, error %v", c.rule, tok != nil, err)
 			}

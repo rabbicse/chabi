@@ -301,8 +301,8 @@ func mfaRequiredOrOff(v string) string {
 	return v
 }
 
-// joinMethods and splitMethods store a session's sign-in methods as one
-// string, joined with single spaces.
+// joinMethods stores a session's sign-in methods as one string, joined with
+// single spaces; scans read them back with strings.Fields.
 func joinMethods(m []string) string { return strings.Join(m, " ") }
 
 const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days, mfa_required, password_min_length, max_failed_logins, lockout_seconds"
