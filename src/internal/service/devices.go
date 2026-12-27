@@ -112,8 +112,8 @@ func (s *Service) useDevice(ctx context.Context, app *domain.Application, u *dom
 		if err := s.mfaAfterAll(ctx, app, u, m.pendingFactor); err != nil {
 			return m, nil, err
 		}
-		// MFA was turned off meanwhile: nothing is skipped, and the session
-		// must not record a skip.
+		// MFA was turned off meanwhile, and no rule asks for it: nothing is
+		// skipped, and the session must not record a skip.
 		m.skippedOn = ""
 		m.authMethods = []string{m.pendingFactor.authMethod()}
 	}
@@ -176,14 +176,22 @@ func (s *Service) deviceGone(ctx context.Context, u *domain.User, id string) boo
 }
 
 // mfaAfterAll is the answer to a sign-in that may no longer skip the MFA
-// step: the MFA challenge, as if the device had never been remembered. It is
-// nil if the user has turned MFA off meanwhile.
+// step: the MFA challenge, as if the device had never been remembered. If
+// the user's MFA was turned off meanwhile, it is the request to enrol when
+// the tenant's MFA rule covers the user, and nil otherwise.
 func (s *Service) mfaAfterAll(ctx context.Context, app *domain.Application, u *domain.User, f firstFactor) error {
 	rec, err := s.activeMFA(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return err
 	}
 	if rec == nil {
+		covered, err := s.mfaRuleCovers(ctx, u)
+		if err != nil {
+			return err
+		}
+		if covered {
+			return s.requireEnrollment(app, u, f)
+		}
 		return nil
 	}
 	return s.requireMFA(ctx, app, u, rec, f)

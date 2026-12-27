@@ -1018,3 +1018,78 @@ func TestTenantPolicyIgnoresTheCache(t *testing.T) {
 		wantLockedFor(t, storedLock(w, carol)(), w.Clock.Now(), 15*time.Minute)
 	})
 }
+
+// TestTenantMFARuleRefusesSharedSignInWithoutIt: a shared sign-in opened
+// without a second factor is not used once the rule covers its user. The
+// answer is login_required, so that the application starts a sign-in, which
+// then asks for enrolment; no session and no code are made, and the shared
+// sign-in is not ended, so turning the rule off brings it back.
+func TestTenantMFARuleRefusesSharedSignInWithoutIt(t *testing.T) {
+	// tries opens the target app from the shared sign-in and reports what it
+	// left behind.
+	tries := func(w *ssoWorld, token string) (a *service.SSOAuthorization, sessions int, coded bool, err error) {
+		w.t.Helper()
+		before := w.sessionsOf(w.user.ID)
+		w.st.at(beforeCode, func() { coded = true })
+		a, err = w.use(token)
+		w.st.at(beforeCode, nil)
+		return a, w.sessionsOf(w.user.ID) - before, coded, err
+	}
+
+	t.Run("password", func(t *testing.T) {
+		w := newEnrolSSOWorld(t, nil)
+		a := w.start(w.user)
+		x := w.shared(a.SSOToken)
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		w.Clock.Advance(time.Minute)
+
+		b, sessions, coded, err := tries(w, a.SSOToken)
+		wantSSOCode(t, err, "login_required")
+		if b != nil || sessions != 0 || coded {
+			t.Fatalf("a refused shared sign-in answered %v, made %d sessions, a code %v", b != nil, sessions, coded)
+		}
+		if w.ended(x) {
+			t.Fatal("the shared sign-in was ended")
+		}
+		// A sign-in, with the same browser's token, asks for enrolment.
+		b, err = w.sso(w.req(), again(w.user, a.SSOToken))
+		enrollmentFrom(t, b == nil, err)
+
+		// Turning the rule off brings the shared sign-in back.
+		w.setPolicy(w.tenant.ID, mfaRule("off"))
+		b, err = w.use(a.SSOToken)
+		must(t, err)
+		w.redeem(b.Code)
+	})
+
+	t.Run("admins_plain_user", func(t *testing.T) {
+		w := newEnrolSSOWorld(t, nil)
+		a := w.start(w.user)
+		w.setPolicy(w.tenant.ID, mfaRule("admins"))
+		b, err := w.use(a.SSOToken)
+		must(t, err)
+		w.redeem(b.Code)
+	})
+
+	t.Run("admins_admin", func(t *testing.T) {
+		w := newEnrolSSOWorld(t, nil)
+		a := w.start(w.user)
+		w.makeAdmin(w.user)
+		w.setPolicy(w.tenant.ID, mfaRule("admins"))
+		b, sessions, coded, err := tries(w, a.SSOToken)
+		wantSSOCode(t, err, "login_required")
+		if b != nil || sessions != 0 || coded {
+			t.Fatalf("a refused shared sign-in answered %v, made %d sessions, a code %v", b != nil, sessions, coded)
+		}
+	})
+
+	t.Run("totp", func(t *testing.T) {
+		w := newEnrolSSOWorld(t, nil)
+		secret := w.enrolMFA(w.user)
+		a := w.signInWithMFA(w.req(), "", secret)
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		b, err := w.use(a.SSOToken)
+		must(t, err)
+		w.redeem(b.Code)
+	})
+}

@@ -282,6 +282,18 @@ func (s *Service) ssoUse(ctx context.Context, signIn, target *domain.Application
 	if req.MaxAge != nil && !maxAgeMet(*req.MaxAge, x.AuthTime, now) {
 		return nil, domain.ErrLoginRequired
 	}
+	// A shared sign-in opened without a second factor is not used once the
+	// tenant's MFA rule covers its user: the user signs in again, and that
+	// sign-in asks for the second step or for enrolment. Nothing is opened
+	// and the shared sign-in does not end, so turning the rule off brings
+	// it back, as it brings back the sessions opened from it.
+	err = s.checkSessionPolicy(ctx, &domain.Session{TenantID: x.TenantID, UserID: x.UserID, AuthMethods: x.AuthMethods})
+	if errors.Is(err, errPolicyUnmet) {
+		return nil, domain.ErrLoginRequired
+	}
+	if err != nil {
+		return nil, err
+	}
 	err = s.store.TouchSSOSession(ctx, x.TenantID, x.ID, x.TokenHash, now)
 	if errors.Is(err, domain.ErrConflict) {
 		return nil, domain.ErrLoginRequired // ended or renewed meanwhile
