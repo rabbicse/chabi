@@ -287,6 +287,11 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	} else if err != nil {
 		return nil, "", err
 	}
+	if err := s.checkSessionPolicy(ctx, sess); errors.Is(err, errPolicyUnmet) {
+		return nil, "", domain.ErrInvalidGrant
+	} else if err != nil {
+		return nil, "", err
+	}
 	u, err := s.store.GetUser(ctx, ac.TenantID, ac.UserID)
 	if errors.Is(err, domain.ErrNotFound) || (err == nil && u.Status != domain.StatusActive) {
 		return nil, "", domain.ErrInvalidGrant

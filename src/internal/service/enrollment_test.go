@@ -731,14 +731,9 @@ func TestEnrollmentNeedsTheCode(t *testing.T) {
 				t.Helper()
 				opened.take()
 				err := e.finish(w, in)
-				if err == nil {
-					t.Fatalf("%s: accepted", what)
-				}
-				if code != "" {
-					var de *domain.Error
-					if !errors.As(err, &de) || de.Code != code {
-						t.Fatalf("%s: got %v, want %s", what, err, code)
-					}
+				var de *domain.Error
+				if !errors.As(err, &de) || de.Code != code {
+					t.Fatalf("%s: got %v, want %s", what, err, code)
 				}
 				if got := opened.take(); len(got) != 0 {
 					t.Fatalf("%s: stored %v", what, got)
@@ -754,7 +749,11 @@ func TestEnrollmentNeedsTheCode(t *testing.T) {
 			token := enrollment()
 			refused("no BeginMFAEnrollment", enrolIn(token, "123456"), "mfa_not_started")
 			secret := w.enrolSetup(app, token)
-			refused("the token alone", service.SignInInput{EnrollmentToken: token}, "")
+			alone := "invalid_mfa_code" // no code is a wrong code
+			if name == "sso" {
+				alone = "invalid_request" // single sign-on wants the code with the token
+			}
+			refused("the token alone", service.SignInInput{EnrollmentToken: token}, alone)
 			refused("with an mfa_token", service.SignInInput{EnrollmentToken: token, MFAToken: mfaToken(),
 				MFACode: w.codeOf(secret)}, "invalid_request")
 			refused("with a security key's answer", service.SignInInput{EnrollmentToken: token,
@@ -883,37 +882,67 @@ func (s *failSessionStore) CreateSession(c context.Context, x *domain.Session) e
 // TestEnrollmentThenSessionFails pins Review Focus 1: when the session cannot
 // be opened after the code turned MFA on, MFA stays on and the recovery codes
 // were never shown, so the user signs in with the next code and replaces them.
+// Once per entry: the direct second step, the authorization request and
+// single sign-on.
 func TestEnrollmentThenSessionFails(t *testing.T) {
-	st := &failSessionStore{Store: memory.New()}
-	w := newWorldOn(t, st, policyServer)
-	bob := w.register("bob@example.com")
-	w.setPolicy(w.tenant.ID, mfaRule("all"))
-	token := w.enrollment(bob)
-	secret := w.enrolSetup(w.app, token)
-	st.armed.Store(true)
-	tok, got, err := w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, w.codeOf(secret)), meta)
-	if err == nil || tok != nil || got != nil {
-		t.Fatalf("got %v, %v, %v; want the store's error", tok, got, err)
+	type entry struct {
+		app    func(w *ssoWorld) *domain.Application
+		finish func(w *ssoWorld, in service.SignInInput) (answered bool, err error)
 	}
-	if rec := w.mfaRecordOf(bob); rec == nil || rec.ConfirmedAt == nil {
-		t.Fatal("MFA is not on")
+	entries := map[string]entry{
+		"direct": {func(w *ssoWorld) *domain.Application { return w.app }, func(w *ssoWorld, in service.SignInInput) (bool, error) {
+			tok, got, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)
+			return tok != nil || got != nil, err
+		}},
+		"authorize": {func(w *ssoWorld) *domain.Application { return w.app }, func(w *ssoWorld, in service.SignInInput) (bool, error) {
+			req, _ := authRequest(w.app)
+			res, err := w.Svc.AuthorizeUser(ctx, req, in, appOrigin, meta)
+			return res != nil, err
+		}},
+		"sso": {func(w *ssoWorld) *domain.Application { return w.signIn }, func(w *ssoWorld, in service.SignInInput) (bool, error) {
+			a, err := w.sso(w.req(), service.SSOInput{SignIn: in})
+			return a != nil, err
+		}},
 	}
-	if w.sessionsOf(bob.ID) != 0 {
-		t.Fatal("a session was opened")
-	}
-	tok, got, err = w.Svc.Login(ctx, w.app, bob.Email, password, meta)
-	mfaToken := challengeFrom(t, tok == nil && got == nil, err)
-	// The code that turned MFA on is used up; the next one signs in.
-	_, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
-	wantErr(t, err, domain.ErrInvalidMFACode)
-	w.Clock.Advance(30 * time.Second)
-	tok, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
-	must(t, err)
-	w.Clock.Advance(30 * time.Second)
-	codes, err := w.Svc.RegenerateRecoveryCodes(ctx, w.principal(tok), password, w.codeOf(secret), meta)
-	must(t, err)
-	if len(codes) != 10 {
-		t.Fatalf("%d new recovery codes", len(codes))
+	for name, e := range entries {
+		t.Run(name, func(t *testing.T) {
+			st := &failSessionStore{Store: memory.New()}
+			w := newEnrolSSOWorld(t, st)
+			bob := w.register("bob@example.com")
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			app := e.app(w)
+			tok, got, err := w.Svc.Login(ctx, app, bob.Email, password, meta)
+			token := enrollmentFrom(t, tok == nil && got == nil, err)
+			secret := w.enrolSetup(app, token)
+			st.armed.Store(true)
+			answered, err := e.finish(w, enrolIn(token, w.codeOf(secret)))
+			if err == nil || answered {
+				t.Fatalf("answered %v, %v; want only the store's error", answered, err)
+			}
+			if st.armed.Load() {
+				t.Fatal("no session was attempted")
+			}
+			if rec := w.mfaRecordOf(bob); rec == nil || rec.ConfirmedAt == nil {
+				t.Fatal("MFA is not on")
+			}
+			if w.sessionsOf(bob.ID) != 0 {
+				t.Fatal("a session was opened")
+			}
+			tok, got, err = w.Svc.Login(ctx, w.app, bob.Email, password, meta)
+			mfaToken := challengeFrom(t, tok == nil && got == nil, err)
+			// The code that turned MFA on is used up; the next one signs in.
+			_, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
+			wantErr(t, err, domain.ErrInvalidMFACode)
+			w.Clock.Advance(30 * time.Second)
+			tok, _, err = w.Svc.LoginMFA(ctx, w.app, mfaToken, w.codeOf(secret), meta)
+			must(t, err)
+			w.Clock.Advance(30 * time.Second)
+			codes, err := w.Svc.RegenerateRecoveryCodes(ctx, w.principal(tok), password, w.codeOf(secret), meta)
+			must(t, err)
+			if len(codes) != 10 {
+				t.Fatalf("%d new recovery codes", len(codes))
+			}
+		})
 	}
 }
 

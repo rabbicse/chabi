@@ -1,14 +1,17 @@
 package service_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -553,6 +556,21 @@ func TestTenantLockoutOnEveryPath(t *testing.T) {
 			wantRetryAfter(t, err, c.lockout)
 		}
 	})
+	// A wrong password is counted before the tenant's policy is read, so a
+	// policy that cannot be read does not let the attempt go uncounted.
+	t.Run("read_fails", func(t *testing.T) {
+		w, st := newPolicyWorld(t)
+		u := w.register("ada@example.com")
+		st.failTenant.Store(true)
+		_, _, err := w.Svc.Login(ctx, w.app, u.Email, "wrong password!", meta)
+		if err == nil {
+			t.Fatal("a wrong password was accepted")
+		}
+		st.failTenant.Store(false)
+		if n := w.failedLogins(u); n != 1 {
+			t.Fatalf("%d wrong passwords counted, want 1", n)
+		}
+	})
 }
 
 // TestTighterLockoutKeepsRunningLock pins R10: a stricter policy does not
@@ -621,4 +639,363 @@ func TestOnlyPolicyReadsServerLimits(t *testing.T) {
 	if !sawPolicy {
 		t.Fatal("policy.go does not read the server's limits; is the test in the right directory?")
 	}
+}
+
+// policyStore can choose the methods that every new session records, as a
+// session opened another way or before sessions recorded them would, and
+// can fail every read of a tenant or of a user's roles.
+type policyStore struct {
+	store.Store
+	methods    []string
+	override   bool
+	failTenant atomic.Bool
+	failRoles  atomic.Bool
+}
+
+func (s *policyStore) CreateSession(c context.Context, x *domain.Session) error {
+	if s.override {
+		x.AuthMethods = slices.Clone(s.methods)
+	}
+	return s.Store.CreateSession(c, x)
+}
+
+func (s *policyStore) GetTenant(c context.Context, id string) (*domain.Tenant, error) {
+	if s.failTenant.Load() {
+		return nil, errors.New("store unavailable")
+	}
+	return s.Store.GetTenant(c, id)
+}
+
+func (s *policyStore) ListUserRoles(c context.Context, tenantID, userID string) ([]*domain.Role, error) {
+	if s.failRoles.Load() {
+		return nil, errors.New("store unavailable")
+	}
+	return s.Store.ListUserRoles(c, tenantID, userID)
+}
+
+// newPolicyWorld is a world on a policyStore with the server's default
+// limits. Applications are looked up in the store underneath, so that only
+// the service's own reads fail.
+func newPolicyWorld(t *testing.T) (*world, *policyStore) {
+	t.Helper()
+	st := &policyStore{Store: memory.New()}
+	w := newWorldOn(t, st, func(o *service.Options) { policyServer(o); o.Lookup = st.Store })
+	w.allowRedirects(w.app)
+	return w, st
+}
+
+// makeAdmin gives u the tenant's administrator role.
+func (w *world) makeAdmin(u *domain.User) {
+	w.t.Helper()
+	roles, _, err := w.Svc.ListRoles(ctx, u.TenantID, service.PageRequest{Limit: 10})
+	must(w.t, err)
+	for _, r := range roles {
+		if r.Name == domain.RoleAdmin {
+			must(w.t, w.Svc.AssignRole(ctx, u.TenantID, u.ID, r.ID, meta))
+			return
+		}
+	}
+	w.t.Fatal("no administrator role")
+}
+
+// oldSession is what an application holds for a sign-in: the tokens of a
+// direct sign-in and, from a second sign-in through the authorization
+// request, a code it has not redeemed yet.
+type oldSession struct {
+	tok      *service.Tokens
+	req      service.AuthorizeRequest
+	code     string
+	verifier string
+}
+
+// openOld signs the user with email in twice with the password, as above.
+func (w *world) openOld(email string) *oldSession {
+	w.t.Helper()
+	req, verifier := authRequest(w.app)
+	res, err := w.Svc.AuthorizeUser(ctx, req, service.SignInInput{Email: email, Password: password}, appOrigin, meta)
+	must(w.t, err)
+	return &oldSession{tok: w.login(email), req: req, code: res.Code, verifier: verifier}
+}
+
+// wantLive checks the access token with Authenticate and Introspect, which
+// write nothing.
+func (w *world) wantLive(s *oldSession, live bool) {
+	w.t.Helper()
+	p, err := w.Svc.Authenticate(ctx, s.tok.AccessToken)
+	if live {
+		must(w.t, err)
+	} else if !errors.Is(err, domain.ErrInvalidToken) || p != nil {
+		w.t.Fatalf("Authenticate: principal %v, error %v; want invalid_token", p != nil, err)
+	}
+	in, err := w.Svc.Introspect(ctx, w.app, s.tok.AccessToken)
+	must(w.t, err)
+	if in.Active != live {
+		w.t.Fatalf("Introspect: active %v, want %v", in.Active, live)
+	}
+}
+
+// wantRefresh refreshes once; a refusal spends the refresh token.
+func (w *world) wantRefresh(s *oldSession, live bool) {
+	w.t.Helper()
+	tok, err := w.Svc.Refresh(ctx, w.app, s.tok.RefreshToken, meta)
+	if !live {
+		if !errors.Is(err, domain.ErrInvalidRefreshToken) || tok != nil {
+			w.t.Fatalf("Refresh: tokens %v, error %v; want invalid_refresh_token", tok != nil, err)
+		}
+		return
+	}
+	must(w.t, err)
+	s.tok = tok
+}
+
+// wantExchange redeems the code, which is spent either way.
+func (w *world) wantExchange(s *oldSession, live bool) {
+	w.t.Helper()
+	tok, _, err := w.Svc.ExchangeCode(ctx, w.app, s.code, s.req.RedirectURI, s.verifier, meta)
+	if live {
+		must(w.t, err)
+	} else if !errors.Is(err, domain.ErrInvalidGrant) || tok != nil {
+		w.t.Fatalf("ExchangeCode: tokens %v, error %v; want invalid_grant", tok != nil, err)
+	}
+}
+
+// wantChecks runs every check of a session: Authenticate, Introspect,
+// refresh and code exchange.
+func (w *world) wantChecks(s *oldSession, live bool) {
+	w.t.Helper()
+	w.wantLive(s, live)
+	w.wantRefresh(s, live)
+	w.wantExchange(s, live)
+}
+
+// wantNotRevoked fails if the session behind s was revoked.
+func (w *world) wantNotRevoked(s *oldSession) {
+	w.t.Helper()
+	if w.session(s.tok.SessionID).RevokedAt != nil {
+		w.t.Fatal("the session was revoked")
+	}
+}
+
+// TestTenantMFARuleEndsOldSessions pins R4 and Review Focus 3: once the rule
+// covers its user, a session opened without a second factor stops at every
+// check (code exchange, refresh, Authenticate, Introspect), without being
+// revoked; a session opened with one keeps working.
+func TestTenantMFARuleEndsOldSessions(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		methods []string // nil: as a password sign-in records them
+		live    bool
+	}{
+		{"password", nil, false},
+		{"no_methods", []string{}, false},
+		{"social", []string{domain.AuthExternal}, false},
+		{"totp", []string{domain.AuthPassword, domain.AuthTOTP}, true},
+		{"recovery", []string{domain.AuthPassword, domain.AuthRecovery}, true},
+		{"webauthn", []string{domain.AuthPassword, domain.AuthWebAuthn}, true},
+		{"passkey", []string{domain.AuthPasskey}, true},
+		{"remembered", []string{domain.AuthPassword, domain.AuthRemembered}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, st := newPolicyWorld(t)
+			u := w.register("ada@example.com")
+			st.methods, st.override = c.methods, c.methods != nil
+			s := w.openOld(u.Email)
+			st.override = false
+			want := c.methods
+			if want == nil {
+				want = []string{domain.AuthPassword}
+			}
+			if got := w.session(s.tok.SessionID).AuthMethods; !slices.Equal(got, want) {
+				t.Fatalf("the session stores %q, want %q", got, want)
+			}
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			w.wantChecks(s, c.live)
+			w.wantNotRevoked(s)
+		})
+	}
+
+	t.Run("made_admin_later", func(t *testing.T) {
+		w, _ := newPolicyWorld(t)
+		ada, bob := w.register("ada@example.com"), w.register("bob@example.com")
+		adaS, bobS := w.openOld(ada.Email), w.openOld(bob.Email)
+		w.setPolicy(w.tenant.ID, mfaRule("admins"))
+		w.wantLive(adaS, true)
+		w.wantLive(bobS, true)
+		w.makeAdmin(ada)
+		w.wantChecks(adaS, false)
+		w.wantNotRevoked(adaS)
+		w.wantChecks(bobS, true)
+	})
+
+	t.Run("rule_off_again", func(t *testing.T) {
+		w, _ := newPolicyWorld(t)
+		u := w.register("ada@example.com")
+		a, b := w.openOld(u.Email), w.openOld(u.Email)
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		w.wantChecks(a, false)
+		w.wantLive(b, false)
+		w.setPolicy(w.tenant.ID, mfaRule("off"))
+		// Nothing was revoked: the refused sessions work again. a's refresh
+		// token and code were spent by the refused requests.
+		w.wantNotRevoked(a)
+		w.wantLive(a, true)
+		w.wantChecks(b, true)
+	})
+
+	t.Run("read_fails", func(t *testing.T) {
+		for _, c := range []struct {
+			rule string
+			fail func(*policyStore) *atomic.Bool
+		}{
+			{"all", func(st *policyStore) *atomic.Bool { return &st.failTenant }},
+			{"admins", func(st *policyStore) *atomic.Bool { return &st.failRoles }},
+		} {
+			w, st := newPolicyWorld(t)
+			u := w.register("ada@example.com")
+			w.makeAdmin(u)
+			s := w.openOld(u.Email)
+			w.setPolicy(w.tenant.ID, mfaRule(c.rule))
+			c.fail(st).Store(true)
+			if p, err := w.Svc.Authenticate(ctx, s.tok.AccessToken); err == nil || p != nil {
+				t.Fatalf("%s: Authenticate gave a principal %v, error %v", c.rule, p != nil, err)
+			}
+			if in, err := w.Svc.Introspect(ctx, w.app, s.tok.AccessToken); err == nil && in.Active {
+				t.Fatalf("%s: Introspect said active", c.rule)
+			}
+			if tok, err := w.Svc.Refresh(ctx, w.app, s.tok.RefreshToken, meta); err == nil || tok != nil {
+				t.Fatalf("%s: Refresh gave tokens %v, error %v", c.rule, tok != nil, err)
+			}
+			if tok, _, err := w.Svc.ExchangeCode(ctx, w.app, s.code, s.req.RedirectURI, s.verifier, meta); err == nil || tok != nil {
+				t.Fatalf("%s: ExchangeCode gave tokens %v, error %v", c.rule, tok != nil, err)
+			}
+		}
+	})
+}
+
+// newRuleMFAWorld is an MFA world under rule for ada, who has MFA (and the
+// administrator role if admin) and a session opened with a code.
+func newRuleMFAWorld(t *testing.T, rule string, admin bool) *mfaWorld {
+	t.Helper()
+	w := &mfaWorld{world: newWorld(t, policyServer)}
+	w.user = w.register("ada@example.com")
+	w.p = w.principal(w.login(w.user.Email))
+	w.enrol()
+	if admin {
+		w.makeAdmin(w.user)
+	}
+	w.setPolicy(w.tenant.ID, mfaRule(rule))
+	w.p = w.principal(w.login2FA(t))
+	w.Clock.Advance(time.Minute) // past the code just used
+	return w
+}
+
+// TestTenantMFARuleBlocksDisable pins R7: a user the rule covers cannot turn
+// MFA off, and nothing they send is checked or counted; a user it does not
+// cover can.
+func TestTenantMFARuleBlocksDisable(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		rule    string
+		admin   bool
+		covered bool
+	}{
+		{"all", "all", false, true},
+		{"admins_admin", "admins", true, true},
+		{"off", "off", false, false},
+		{"admins_plain_user", "admins", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newRuleMFAWorld(t, c.rule, c.admin)
+			if !c.covered {
+				must(t, w.Svc.DisableMFA(ctx, w.p, password, w.code(), meta))
+				if w.mfaRecordOf(w.user) != nil {
+					t.Fatal("MFA is still on")
+				}
+				return
+			}
+			wantErr(t, w.Svc.DisableMFA(ctx, w.p, "wrong password!", w.wrongCode(), meta), domain.ErrMFARequiredByPolicy)
+			wantErr(t, w.Svc.DisableMFA(ctx, w.p, password, w.code(), meta), domain.ErrMFARequiredByPolicy)
+			if rec := w.mfaRecordOf(w.user); rec == nil || rec.ConfirmedAt == nil || rec.Failures != 0 {
+				t.Fatalf("MFA record after refusals: %+v", rec)
+			}
+			if n := w.failedLogins(w.user); n != 0 {
+				t.Fatalf("%d wrong passwords counted", n)
+			}
+			if n := w.events("user.mfa.disabled"); n != 0 {
+				t.Fatal("MFA was turned off")
+			}
+			// The code was not used either: it still works.
+			_, err := w.Svc.RegenerateRecoveryCodes(ctx, w.p, password, w.code(), meta)
+			must(t, err)
+		})
+	}
+}
+
+// TestAdminMFAResetUnderRule pins Review Focus 5: an administrator can still
+// reset a covered user's MFA; the user's session opened with a code keeps
+// working, and the next sign-in asks for enrolment.
+func TestAdminMFAResetUnderRule(t *testing.T) {
+	w := newRuleMFAWorld(t, "all", false)
+	tok := w.login2FA(t)
+	must(t, w.Svc.ResetUserMFA(ctx, w.tenant.ID, w.user.ID, meta))
+	if w.mfaRecordOf(w.user) != nil {
+		t.Fatal("MFA is still on")
+	}
+	s := &oldSession{tok: tok}
+	w.wantLive(s, true)
+	w.wantRefresh(s, true)
+	w.wantLive(s, true)
+	w.enrollment(w.user)
+}
+
+// ruleOffLookup is a shared cache that is out of date: every tenant it
+// returns has no policy.
+type ruleOffLookup struct{ store.Store }
+
+func (l ruleOffLookup) GetTenant(c context.Context, id string) (*domain.Tenant, error) {
+	t, err := l.Store.GetTenant(c, id)
+	if err != nil {
+		return nil, err
+	}
+	cp := *t
+	cp.MFARequired, cp.PasswordMinLength, cp.MaxFailedLogins, cp.LockoutSeconds = domain.MFARequiredOff, 0, 0, 0
+	return &cp, nil
+}
+
+// TestTenantPolicyIgnoresTheCache pins R13: the policy is read from the main
+// database, so a cached tenant that still says "off" changes nothing: not at
+// the first step, not at a check of an old session, not for the lockout.
+func TestTenantPolicyIgnoresTheCache(t *testing.T) {
+	// newCachedWorld gives ada a session, then requires MFA of everyone and
+	// lowers the lockout threshold to 3, which the lookup never sees.
+	newCachedWorld := func(t *testing.T) (*world, *oldSession) {
+		t.Helper()
+		st := memory.New()
+		l := ruleOffLookup{st}
+		w := newWorldOn(t, st, func(o *service.Options) { policyServer(o); o.Lookup = l })
+		w.allowRedirects(w.app)
+		old := w.openOld(w.register("ada@example.com").Email)
+		w.setPolicy(w.tenant.ID, service.TenantPolicyInput{MFARequired: ptr("all"), MaxFailedLogins: ptr(3)})
+		if cached, err := l.GetTenant(ctx, w.tenant.ID); err != nil || cached.MFARequired != domain.MFARequiredOff {
+			t.Fatalf("the cache says %+v, %v", cached, err)
+		}
+		return w, old
+	}
+	t.Run("first_step", func(t *testing.T) {
+		w, _ := newCachedWorld(t)
+		w.enrollment(w.register("bob@example.com"))
+	})
+	t.Run("old_session", func(t *testing.T) {
+		w, old := newCachedWorld(t)
+		w.wantChecks(old, false)
+	})
+	t.Run("lockout", func(t *testing.T) {
+		w, _ := newCachedWorld(t)
+		carol := w.register("carol@example.com")
+		lockAfter(t, w, 3, func() {
+			_, _, err := w.Svc.Login(ctx, w.app, carol.Email, "wrong password!", meta)
+			wantErr(t, err, domain.ErrInvalidCredentials)
+		}, storedLock(w, carol))
+		wantLockedFor(t, storedLock(w, carol)(), w.Clock.Now(), 15*time.Minute)
+	})
 }

@@ -650,6 +650,11 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	} else if err != nil {
 		return nil, err
 	}
+	if err := s.checkSessionPolicy(ctx, sess); errors.Is(err, errPolicyUnmet) {
+		return nil, domain.ErrInvalidRefreshToken
+	} else if err != nil {
+		return nil, err
+	}
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, domain.ErrInvalidRefreshToken
@@ -746,6 +751,11 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, *d
 		return nil, nil, false, nil
 	}
 	if err := s.checkSSOLink(ctx, sess); errors.Is(err, errSSOEnded) {
+		return nil, nil, false, nil
+	} else if err != nil {
+		return nil, nil, false, err
+	}
+	if err := s.checkSessionPolicy(ctx, sess); errors.Is(err, errPolicyUnmet) {
 		return nil, nil, false, nil
 	} else if err != nil {
 		return nil, nil, false, err
@@ -998,6 +1008,10 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
+	// setPassword reads the tenant's policy a second time. That is on
+	// purpose: the read above checked the password before the token was
+	// spent; this one checks it, with the user's email, as the password is
+	// written, against the policy as it is now.
 	if err := s.setPassword(ctx, u, newPassword, true); err != nil {
 		return err
 	}

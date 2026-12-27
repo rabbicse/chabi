@@ -826,8 +826,15 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *Principal, pas
 
 // DisableMFA turns MFA off. It needs the password and a code. It ends the
 // user's shared sign-ins and the sessions opened from them, except the
-// caller's (see keepSession); sessions opened normally are kept.
+// caller's (see keepSession); sessions opened normally are kept. While the
+// tenant's MFA rule covers the user it is refused, before the password or
+// the code is checked or counted.
 func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code string, m Meta) error {
+	if covered, err := s.mfaRuleCoversUser(ctx, p.TenantID, p.UserID); err != nil {
+		return err
+	} else if covered {
+		return domain.ErrMFARequiredByPolicy
+	}
 	u, rec, err := s.confirmMFA(ctx, p, password, m)
 	if err != nil {
 		return err

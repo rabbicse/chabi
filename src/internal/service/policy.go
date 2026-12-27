@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -74,7 +75,13 @@ func (s *Service) tenantPolicy(ctx context.Context, tenantID string) (policy, er
 // it reads u's roles; an error reading either is returned, never taken as
 // "not covered".
 func (s *Service) mfaRuleCovers(ctx context.Context, u *domain.User) (bool, error) {
-	p, err := s.tenantPolicy(ctx, u.TenantID)
+	return s.mfaRuleCoversUser(ctx, u.TenantID, u.ID)
+}
+
+// mfaRuleCoversUser is mfaRuleCovers for a user known only by tenant and ID,
+// as a session or a principal names them.
+func (s *Service) mfaRuleCoversUser(ctx context.Context, tenantID, userID string) (bool, error) {
+	p, err := s.tenantPolicy(ctx, tenantID)
 	if err != nil {
 		return false, err
 	}
@@ -82,13 +89,53 @@ func (s *Service) mfaRuleCovers(ctx context.Context, u *domain.User) (bool, erro
 	case domain.MFARequiredOff:
 		return false, nil
 	case domain.MFARequiredAdmins:
-		_, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
+		_, perms, err := s.rolesOf(ctx, tenantID, userID)
 		if err != nil {
 			return false, err
 		}
 		return slices.Contains(perms, domain.PermissionAdmin), nil
 	}
 	return true, nil
+}
+
+// errPolicyUnmet means that a session was opened without a second factor and
+// its tenant's MFA rule now covers its user, so the session counts as ended.
+// Callers report it exactly as they report errSSOEnded.
+var errPolicyUnmet = errors.New("service: the session does not meet the tenant's MFA rule")
+
+// meetsMFARule reports whether a sign-in method satisfies the MFA rule:
+// a second factor, a passkey, or a device remembered after one.
+func meetsMFARule(method string) bool {
+	switch method {
+	case domain.AuthTOTP, domain.AuthRecovery, domain.AuthWebAuthn, domain.AuthPasskey, domain.AuthRemembered:
+		return true
+	}
+	return false
+}
+
+// checkSessionPolicy returns errPolicyUnmet if sess was opened without a
+// method that satisfies the MFA rule and the rule now covers its user (read
+// from the main database, with the user's roles as they are now). A session
+// with an empty method list, from before sessions recorded them, does not
+// satisfy it. Nothing is revoked, so turning the rule off brings the session
+// back. Every check of a session calls it next to checkSSOLink: code
+// exchange, refresh, Authenticate and Introspect. Any other error is
+// returned, never taken as "allowed".
+func (s *Service) checkSessionPolicy(ctx context.Context, sess *domain.Session) error {
+	if slices.ContainsFunc(sess.AuthMethods, meetsMFARule) {
+		return nil
+	}
+	covered, err := s.mfaRuleCoversUser(ctx, sess.TenantID, sess.UserID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return errPolicyUnmet // the tenant is gone, and the session with it
+	}
+	if err != nil {
+		return err
+	}
+	if covered {
+		return errPolicyUnmet
+	}
+	return nil
 }
 
 // PolicyValues are a tenant's policy values: as stored (0 means "follow the
