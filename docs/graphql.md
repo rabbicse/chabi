@@ -412,6 +412,47 @@ For `authorize`, send the same input again, with `mfaToken` and `mfaCode` in pla
 Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes` and `disableMfa`. Administrators use `resetUserMfa`.
 
+### Tenant policy and enrolment at sign-in
+
+The same as the [REST flow](authentication.md#tenant-policy). Root and the tenant's
+administrators read the policy with `tenantPolicy(tenantId)` and change it with
+`updateTenantPolicy(tenantId, input, ifMatch)`; `ifMatch` takes the tenant's `etag`.
+`Tenant` has the four stored values too (`mfaRequired`, `passwordMinLength`,
+`maxFailedLogins`, `lockoutSeconds`).
+
+```graphql
+mutation {
+  updateTenantPolicy(tenantId: "…", input: { mfaRequired: "all", passwordMinLength: 12 }) {
+    mfaRequired passwordMinLength
+    effective { passwordMinLength maxFailedLogins lockoutSeconds }
+    limits { passwordMinLength { min max } }
+    etag
+  }
+}
+```
+
+When the tenant requires MFA of a user who has none, `login`, `authorize`, `ssoAuthorize`
+(single sign-on, not ready) and the social sign-in fail with `mfa_enrollment_required`, with `enrollment_token` and
+`expires_in` in `extensions.details`. Set up the authenticator app, then send its first
+code with the same token:
+
+```graphql
+mutation { beginMfaEnrollment(enrollmentToken: "…") { secret otpauthUri expiresIn } }
+
+mutation {
+  loginMfa(enrollmentToken: "…", mfaCode: "123456") {
+    tokens { accessToken refreshToken }
+    recoveryCodes
+  }
+}
+```
+
+`authorize` and `ssoAuthorize` take `enrollmentToken` and `mfaCode` in their input, and
+their results carry `recoveryCodes` the same way. `loginMfa`'s `mfaToken` is now optional
+(`String`, not `String!`); a call with neither token fails with `invalid_mfa_token`. The
+errors are the same as on REST: `invalid_enrollment_token`, `mfa_required_by_policy`,
+`mfa_unavailable`, and `invalid_request` for a mix.
+
 ### Security keys (WebAuthn)
 
 **New, not independently reviewed.** The same as the [REST flow](authentication.md#security-keys-webauthn):
@@ -727,8 +768,9 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Content type.** A wrong `Content-Type` is `415` here and `400` for REST, and here
   the header may not be omitted.
 - **Token introspection.** `introspectToken` returns `subject`, `tenantId`,
-  `sessionId`, `issuer`, `expiresAt` and `issuedAt` (as `Time`) where REST returns
-  `sub`, `tid`, `sid`, `iss`, `exp` and `iat` (as Unix seconds).
+  `sessionId`, `issuer`, `expiresAt`, `issuedAt` and `authTime` (as `Time`) where REST
+  returns `sub`, `tid`, `sid`, `iss`, `exp`, `iat` and `auth_time` (as Unix seconds).
+  `amr` is the same list in both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts
   them in `meta.pagination`.
 - **Conditional requests.** Tags and conditions are fields and arguments, not headers;
