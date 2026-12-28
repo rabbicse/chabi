@@ -290,14 +290,15 @@ func TestWriteErrorKeepsTheRestToItself(t *testing.T) {
 		status        int
 		code, message string
 	}{
-		"an answer of Chabi": {apiError(409, CodeEmailTaken, "the email is taken", details), 409, "email_taken", "the email is taken"},
-		"a 401 of Chabi":     {mfaRequired(details), 401, "mfa_required", "multi-factor authentication is required"},
-		"a wrapped error":    {fmt.Errorf("WRAPPER-MARKER: %w", tokenRefused(CodeInvalidToken, "REASON-MARKER")), 401, "invalid_token", notAccepted},
-		"no status":          {unavailable(CodeUnavailable, "no answer", context.DeadlineExceeded), 502, "unavailable", "no answer"},
-		"a signed-out error": {signedOut(mfaRequired(details)), 502, "signed_out", "the session has ended; sign in again"},
-		"another error":      {errors.New("OTHER-MARKER"), 500, "internal_error", internal},
-		"no error":           {nil, 500, "internal_error", internal},
-		"a nil *Error":       {(*Error)(nil), 500, "internal_error", internal},
+		"an answer of Chabi":         {apiError(409, CodeEmailTaken, "the email is taken", details), 409, "email_taken", "the email is taken"},
+		"a 401 of Chabi":             {mfaRequired(details), 401, "mfa_required", "multi-factor authentication is required"},
+		"a wrapped error":            {fmt.Errorf("WRAPPER-MARKER: %w", tokenRefused(CodeInvalidToken, "REASON-MARKER")), 401, "invalid_token", notAccepted},
+		"no status":                  {unavailable(CodeUnavailable, "no answer", context.DeadlineExceeded), 502, "unavailable", "no answer"},
+		"a signed-out error":         {signedOut(mfaRequired(details)), 401, "signed_out", "the session has ended; sign in again"},
+		"a wrapped signed-out error": {fmt.Errorf("WRAPPER-MARKER: %w", signedOut(nil)), 401, "signed_out", "the session has ended; sign in again"},
+		"another error":              {errors.New("OTHER-MARKER"), 500, "internal_error", internal},
+		"no error":                   {nil, 500, "internal_error", internal},
+		"a nil *Error":               {(*Error)(nil), 500, "internal_error", internal},
 		// net/http panics for the first two, and the third would say that all is well.
 		"a status that is none": {&Error{Status: 42, Code: "x", Message: "m"}, 502, "x", "m"},
 		"a negative status":     {&Error{Status: -1, Code: "x", Message: "m"}, 502, "x", "m"},

@@ -139,9 +139,10 @@ func (v *Verifier) refuse(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // WriteError answers a request with an error: the JSON {"error":{"code","message"}} and
-// the error's status. An error that has no status, or none that stands for an error,
-// becomes a 502. One that is not an [*Error] becomes a 500 with the code CodeInternalError,
-// and its text is not written. A 401 also has the header WWW-Authenticate with the code.
+// the error's status. An ErrSignedOut is a 401, because the user has to sign in again. Any
+// other error that has no status, or none that stands for an error, becomes a 502. One that
+// is not an [*Error] becomes a 500 with the code CodeInternalError, and its text is not
+// written. A 401 also has the header WWW-Authenticate with the code.
 //
 // Error.Reason and Error.Details are never written. The message is, and for an answer from
 // Chabi that is Chabi's text.
@@ -151,7 +152,9 @@ func WriteError(w http.ResponseWriter, err error) {
 		e = &Error{Code: CodeInternalError, Status: http.StatusInternalServerError, Message: "an internal error"}
 	}
 	status := e.Status
-	if status < 400 || status > 599 {
+	if e.kind == kindSignedOut {
+		status = http.StatusUnauthorized
+	} else if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
 	if status == http.StatusUnauthorized {
