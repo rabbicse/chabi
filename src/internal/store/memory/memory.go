@@ -4,6 +4,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -116,6 +117,17 @@ func cloneRole(r *domain.Role) *domain.Role {
 func cloneSession(x *domain.Session) *domain.Session {
 	c := *x
 	c.RevokedAt = timePtr(x.RevokedAt)
+	c.AuthMethods = slices.Clone(x.AuthMethods)
+	return &c
+}
+
+// storedTenant is the copy of t that the store keeps: an empty mfa_required
+// is written as off.
+func storedTenant(t *domain.Tenant) *domain.Tenant {
+	c := *t
+	if c.MFARequired == "" {
+		c.MFARequired = domain.MFARequiredOff
+	}
 	return &c
 }
 
@@ -158,8 +170,7 @@ func (s *Store) CreateTenant(_ context.Context, t *domain.Tenant) error {
 			return domain.ErrConflict
 		}
 	}
-	c := *t
-	s.tenants[t.ID] = &c
+	s.tenants[t.ID] = storedTenant(t)
 	return nil
 }
 
@@ -201,9 +212,9 @@ func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant, expect time.Ti
 			return domain.ErrConflict
 		}
 	}
-	c := *t
+	c := storedTenant(t)
 	c.SSOApplicationID = cur.SSOApplicationID
-	s.tenants[t.ID] = &c
+	s.tenants[t.ID] = c
 	return nil
 }
 

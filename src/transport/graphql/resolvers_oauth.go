@@ -20,6 +20,7 @@ type authorizeInput struct {
 	CodeChallenge, CodeChallengeMethod string
 	Email, Password                    *string
 	MfaToken, MfaCode                  *string
+	EnrollmentToken                    *string
 	WebauthnChallengeID                *string
 	WebauthnCredential                 *string
 	PasskeyChallengeID                 *string
@@ -57,7 +58,7 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 		Prompt: deref(in.Prompt), MaxAge: maxAge,
 		CodeChallenge: in.CodeChallenge, CodeChallengeMethod: in.CodeChallengeMethod,
 	}, service.SignInInput{Email: deref(in.Email), Password: deref(in.Password),
-		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode),
+		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode), EnrollmentToken: deref(in.EnrollmentToken),
 		ExternalState: deref(in.ExternalState), ExternalCode: deref(in.ExternalCode),
 		WebAuthnChallengeID: deref(in.WebauthnChallengeID), WebAuthnCredential: cred,
 		PasskeyChallengeID: deref(in.PasskeyChallengeID), PasskeyCredential: passkey}, c.origin, signInMeta(c.meta, in.DeviceToken, in.RememberDevice))
@@ -65,7 +66,7 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 		return nil, err
 	}
 	return &authorization{Code: res.Code, State: optional(res.State), RedirectURI: res.RedirectURI, RedirectTo: res.RedirectTo,
-		ExpiresIn: i32(res.ExpiresIn), Iss: res.Issuer, Device: newDeviceGrant(res.Device)}, nil
+		ExpiresIn: i32(res.ExpiresIn), Iss: res.Issuer, Device: newDeviceGrant(res.Device), RecoveryCodes: optionalList(res.RecoveryCodes)}, nil
 }
 
 // The values of the GrantType enum.

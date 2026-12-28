@@ -8,6 +8,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 const (
@@ -22,7 +23,7 @@ func withMFA(s *setup) {
 }
 
 func totp(h *harness, secret []byte) string {
-	return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now()))
+	return testutil.TOTP(h.env.Clock, secret)
 }
 
 // enrol turns MFA on and moves to the next code. It returns the secret and

@@ -78,8 +78,12 @@ without downtime, see [Changing the signing algorithm](deployment.md#changing-th
 |---|---|---|
 | `CHABI_MFA_KEY` | *(unset)* | Encrypts authenticator app secrets and `mfa_token`s, and is used to hash recovery codes. At least 32 random characters; generate one with `openssl rand -base64 32`. Every instance needs the same value. Without it, nobody can turn MFA on, **and users who already have it cannot sign in**. It [cannot be changed](deployment.md#the-mfa-key) while anyone uses MFA. |
 
-`CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` also limit wrong MFA codes, but
-those are [counted separately](authentication.md#wrong-codes).
+`CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` (or a tenant's stricter
+[policy](authentication.md#tenant-policy)) also limit wrong MFA codes, but those are
+[counted separately](authentication.md#wrong-codes).
+
+A tenant can require MFA only while `CHABI_MFA_KEY` is set. If you remove the key from a
+server where a tenant requires MFA, the users that rule covers cannot sign in.
 
 ## OPAQUE sign-in (experimental)
 
@@ -135,6 +139,12 @@ outlast it.
 | `CHABI_RATE_LIMIT_BURST` | `20` | |
 | `CHABI_TRUST_PROXY_HEADERS` | `false` | Take the client IP from the right-most `X-Forwarded-For` entry. Enable only behind your own proxy. |
 | `CHABI_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated extra origins. Application origins are allowed automatically. |
+
+`CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` are
+also the floor of every tenant's [policy](authentication.md#tenant-policy). A tenant can ask
+for a longer minimum, fewer failures or a longer lockout, never for less. If you make one of
+these stricter later, tenants that stored a weaker value get yours, and their stored value is
+left as it is.
 
 ## Email
 

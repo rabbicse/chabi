@@ -21,13 +21,63 @@ type tenant struct {
 	Slug, Name, Status   string
 	MfaRememberDays      int32
 	SsoApplicationID     *graphql.ID
+	MfaRequired          string
+	PasswordMinLength    int32
+	MaxFailedLogins      int32
+	LockoutSeconds       int32
 	CreatedAt, UpdatedAt graphql.Time
 	Etag                 string
 }
 
 func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
-		MfaRememberDays: i32(int64(t.MFARememberDays)), SsoApplicationID: optional(graphql.ID(t.SSOApplicationID)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
+		MfaRememberDays: i32(int64(t.MFARememberDays)), SsoApplicationID: optional(graphql.ID(t.SSOApplicationID)),
+		MfaRequired: t.MFARequired, PasswordMinLength: i32(int64(t.PasswordMinLength)), MaxFailedLogins: i32(int64(t.MaxFailedLogins)),
+		LockoutSeconds: i32(int64(t.LockoutSeconds)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
+}
+
+// tenantPolicyValues is one set of a tenant's policy values.
+type tenantPolicyValues struct {
+	MfaRequired       string
+	PasswordMinLength int32
+	MaxFailedLogins   int32
+	LockoutSeconds    int32
+}
+
+func newTenantPolicyValues(v service.PolicyValues) tenantPolicyValues {
+	return tenantPolicyValues{MfaRequired: v.MFARequired, PasswordMinLength: i32(int64(v.PasswordMinLength)),
+		MaxFailedLogins: i32(int64(v.MaxFailedLogins)), LockoutSeconds: i32(int64(v.LockoutSeconds))}
+}
+
+type policyRange struct{ Min, Max int32 }
+
+func newPolicyRange(r service.PolicyRange) *policyRange {
+	return &policyRange{Min: i32(int64(r.Min)), Max: i32(int64(r.Max))}
+}
+
+type tenantPolicyLimits struct {
+	PasswordMinLength, MaxFailedLogins, LockoutSeconds *policyRange
+}
+
+// tenantPolicy is the stored values, the effective values and the limits.
+// Its etag is the tenant's.
+type tenantPolicy struct {
+	MfaRequired       string
+	PasswordMinLength int32
+	MaxFailedLogins   int32
+	LockoutSeconds    int32
+	Effective         *tenantPolicyValues
+	Limits            *tenantPolicyLimits
+	Etag              string
+}
+
+func newTenantPolicy(p *service.TenantPolicy) *tenantPolicy {
+	stored, effective := newTenantPolicyValues(p.PolicyValues), newTenantPolicyValues(p.Effective)
+	return &tenantPolicy{MfaRequired: stored.MfaRequired, PasswordMinLength: stored.PasswordMinLength,
+		MaxFailedLogins: stored.MaxFailedLogins, LockoutSeconds: stored.LockoutSeconds, Effective: &effective,
+		Limits: &tenantPolicyLimits{PasswordMinLength: newPolicyRange(p.Limits.PasswordMinLength),
+			MaxFailedLogins: newPolicyRange(p.Limits.MaxFailedLogins), LockoutSeconds: newPolicyRange(p.Limits.LockoutSeconds)},
+		Etag: p.ETag}
 }
 
 type application struct {
@@ -184,9 +234,14 @@ func newTokens(t *service.Tokens, scope string) *tokens {
 }
 
 type loginResult struct {
-	Tokens *tokens
-	User   *user
-	Device *deviceGrant
+	Tokens        *tokens
+	User          *user
+	Device        *deviceGrant
+	RecoveryCodes *[]string
+}
+
+func newLoginResult(t *service.Tokens, u *domain.User) *loginResult {
+	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device), RecoveryCodes: optionalList(t.RecoveryCodes)}
 }
 
 type deviceGrant struct {
@@ -284,6 +339,10 @@ type totpSetup struct {
 	ExpiresIn          int32
 }
 
+func newTotpSetup(s *service.TOTPSetup) *totpSetup {
+	return &totpSetup{Secret: s.Secret, OtpauthURI: s.URI, ExpiresIn: i32(s.ExpiresIn)}
+}
+
 type tokenIntrospection struct {
 	Active              bool
 	Subject, TenantID   *graphql.ID
@@ -296,6 +355,8 @@ type tokenIntrospection struct {
 	Audience            []string
 	NotBefore           *graphql.Time
 	TokenID, TokenType  *string
+	Amr                 *[]string
+	AuthTime            *graphql.Time
 }
 
 func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
@@ -304,7 +365,8 @@ func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
 		Roles: in.Roles, Permissions: in.Permissions, Issuer: optional(in.Issuer),
 		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt),
 		Audience: orEmpty(in.Audience), NotBefore: unixTime(in.NotBefore),
-		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType)}
+		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType),
+		Amr: optionalList(in.AMR), AuthTime: unixTime(in.AuthTime)}
 }
 
 type userInfo struct {
@@ -315,25 +377,27 @@ type userInfo struct {
 }
 
 type authorization struct {
-	Code        string
-	State       *string
-	RedirectURI string
-	RedirectTo  string
-	ExpiresIn   int32
-	Iss         string
-	Device      *deviceGrant
+	Code          string
+	State         *string
+	RedirectURI   string
+	RedirectTo    string
+	ExpiresIn     int32
+	Iss           string
+	Device        *deviceGrant
+	RecoveryCodes *[]string
 }
 
 type ssoAuthorization struct {
-	Code         string
-	State        *string
-	RedirectURI  string
-	RedirectTo   string
-	ExpiresIn    int32
-	Iss          string
-	SsoToken     *string
-	AuthTime     graphql.Time
-	SsoExpiresAt graphql.Time
+	Code          string
+	State         *string
+	RedirectURI   string
+	RedirectTo    string
+	ExpiresIn     int32
+	Iss           string
+	SsoToken      *string
+	AuthTime      graphql.Time
+	SsoExpiresAt  graphql.Time
+	RecoveryCodes *[]string
 }
 
 // connection is one page of a list.
@@ -394,6 +458,15 @@ func optional[T comparable](v T) *T {
 		return nil
 	}
 	return &v
+}
+
+// optionalList maps an empty list, which the service uses for "absent", to
+// null.
+func optionalList(l []string) *[]string {
+	if len(l) == 0 {
+		return nil
+	}
+	return &l
 }
 
 // i32 converts to GraphQL's 32-bit Int, saturating instead of wrapping.

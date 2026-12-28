@@ -53,7 +53,7 @@ Credentials travel in HTTP headers, exactly as for REST.
 |---|---|
 | Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`, `myExternalIdentities`, `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `beginMfaEnrollment`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
 | `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
@@ -235,7 +235,7 @@ queries.
 
 The fields that take credentials are rate limited per client address, with the budget
 set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
-`login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
+`login`, `loginMfa`, `beginMfaEnrollment`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
 `authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
@@ -411,6 +411,49 @@ For `authorize`, send the same input again, with `mfaToken` and `mfaCode` in pla
 
 Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes` and `disableMfa`. Administrators use `resetUserMfa`.
+
+### Tenant policy and enrolment at sign-in
+
+The same as the [REST flow](authentication.md#tenant-policy). Root and the tenant's
+administrators read the policy with `tenantPolicy(tenantId)` and change it with
+`updateTenantPolicy(tenantId, input, ifMatch)`; `ifMatch` takes the tenant's `etag`.
+`Tenant` has the four stored values too (`mfaRequired`, `passwordMinLength`,
+`maxFailedLogins`, `lockoutSeconds`).
+
+```graphql
+mutation {
+  updateTenantPolicy(tenantId: "…", input: { mfaRequired: "all", passwordMinLength: 12 }) {
+    mfaRequired passwordMinLength
+    effective { passwordMinLength maxFailedLogins lockoutSeconds }
+    limits { passwordMinLength { min max } }
+    etag
+  }
+}
+```
+
+When the tenant requires MFA of a user who has none, `login`, `authorize`, `ssoAuthorize`
+(single sign-on, not ready) and the social sign-in fail with `mfa_enrollment_required`, with `enrollment_token` and
+`expires_in` in `extensions.details`. Set up the authenticator app, then send its first
+code with the same token:
+
+```graphql
+mutation { beginMfaEnrollment(enrollmentToken: "…") { secret otpauthUri expiresIn } }
+
+mutation {
+  loginMfa(enrollmentToken: "…", mfaCode: "123456") {
+    tokens { accessToken refreshToken }
+    recoveryCodes
+  }
+}
+```
+
+`authorize` and `ssoAuthorize` take `enrollmentToken` and `mfaCode` in their input, and
+their results carry `recoveryCodes` the same way. `loginMfa`'s `mfaToken` is now optional
+(`String`, not `String!`); a call with neither token fails with `invalid_mfa_token`. The
+errors are the same as on REST: `invalid_enrollment_token`, `invalid_mfa_code`,
+`invalid_mfa_token` (an `enrollmentToken` sent as `mfaToken`), `mfa_not_started`,
+`mfa_busy`, `mfa_unavailable`, and `invalid_request` for a mix of tokens. `disableMfa`
+fails with `mfa_required_by_policy` while the rule covers the user.
 
 ### Security keys (WebAuthn)
 
@@ -734,13 +777,14 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Content type.** A wrong `Content-Type` is `415` here and `400` for REST, and here
   the header may not be omitted.
 - **Token introspection.** `introspectToken` returns `subject`, `tenantId`,
-  `sessionId`, `issuer`, `expiresAt`, `issuedAt`, `audience`, `notBefore`, `tokenId` and
-  `tokenType` (times as `Time`) where REST returns `sub`, `tid`, `sid`, `iss`, `exp`,
-  `iat`, `aud`, `nbf`, `jti` and `token_type` (times as Unix seconds). `audience` is an
-  empty list, and the other three are null, when the token is not active. REST serves
-  this check on two routes, `POST /api/v1/auth/introspect` and
-  `POST /api/v1/oauth/introspect` (a form in, no envelope); `introspectToken` is the one
-  field for both.
+  `sessionId`, `issuer`, `expiresAt`, `issuedAt`, `audience`, `notBefore`, `tokenId`,
+  `tokenType` and `authTime` (times as `Time`) where REST returns `sub`, `tid`, `sid`,
+  `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`, `token_type` and `auth_time` (times as Unix
+  seconds). `amr` has the same name and the same values in both. When the token is not
+  active, `audience` is an empty list, and `notBefore`, `tokenId`, `tokenType`, `amr` and
+  `authTime` are null. REST serves this check on two routes,
+  `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` (a form in, no
+  envelope); `introspectToken` is the one field for both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts
   them in `meta.pagination`.
 - **Conditional requests.** Tags and conditions are fields and arguments, not headers;

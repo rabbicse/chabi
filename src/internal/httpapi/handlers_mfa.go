@@ -18,12 +18,16 @@ type mfaRequest struct {
 }
 
 // loginMFA is the second step of login: an mfa_token with a code, or with a
-// security key's answer to a challenge from beginKeyLogin.
+// security key's answer to a challenge from beginKeyLogin; or an
+// enrollment_token with the first code of the authenticator app that
+// beginMFAEnrollment set up, which turns MFA on and answers with the
+// recovery codes too.
 func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		clientFields
-		MFAToken string `json:"mfa_token"`
-		MFACode  string `json:"mfa_code"`
+		MFAToken        string `json:"mfa_token"`
+		MFACode         string `json:"mfa_code"`
+		EnrollmentToken string `json:"enrollment_token"`
 		keyFields
 		deviceFields
 	}
@@ -39,11 +43,37 @@ func (a *API) loginMFA(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	tokens, u, err := a.svc.LoginSecondStep(r.Context(), app, service.SignInInput{MFAToken: req.MFAToken, MFACode: req.MFACode,
-		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred}, signInMeta(r, req.deviceFields))
+		EnrollmentToken: req.EnrollmentToken, WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred},
+		signInMeta(r, req.deviceFields))
 	if err != nil {
 		return err
 	}
 	respond(w, r, http.StatusOK, loginResponse{Tokens: tokens, User: u})
+	return nil
+}
+
+// beginMFAEnrollment starts enrolment at sign-in: the enrollment_token of a
+// 401 mfa_enrollment_required answer, with the credentials of the application
+// that got it, sets up an authenticator app for the user. The first code goes
+// back with the same token to loginMFA, authorize or ssoAuthorize. It opens no
+// session.
+func (a *API) beginMFAEnrollment(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		clientFields
+		EnrollmentToken string `json:"enrollment_token"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		return err
+	}
+	app, err := a.client(r, req.ClientID, req.ClientSecret, false)
+	if err != nil {
+		return err
+	}
+	setup, err := a.svc.BeginMFAEnrollment(r.Context(), app, req.EnrollmentToken)
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, setup)
 	return nil
 }
 
