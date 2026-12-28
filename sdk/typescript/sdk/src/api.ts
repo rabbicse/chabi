@@ -1,0 +1,346 @@
+/**
+ * The operations both clients share: what each one sends to Chabi, and how each answer
+ * becomes a result. Not exported from any entry.
+ *
+ * Chabi refuses a JSON body with a member it does not know (docs/api.md, "Requests"),
+ * so every body here is built member by member and nothing an application passes in is
+ * sent on as it is.
+ *
+ * New, not independently reviewed, not published yet.
+ */
+import { ChabiUnavailableError } from "./errors.js";
+import type { Http } from "./http.js";
+import { randomToken, sameString } from "./pkce.js";
+import type { Pkce } from "./pkce.js";
+import type { Authorization, Introspection, Profile, Tokens, User } from "./types.js";
+
+/**
+ * How a client says which application it is: it gets the body of a call and returns the
+ * body to send, and the `Authorization` header when it has one.
+ */
+export type Identify = (body: Record<string, unknown>) => { body: Record<string, unknown>; authorization?: string };
+
+/** What one call may add to the request. */
+export interface CallExtra {
+  headers?: Record<string, string>;
+}
+
+export type Credentials = { email: string; password: string } | { mfaToken: string; mfaCode: string };
+
+export interface DeviceOptions {
+  /** `device.token` of an earlier sign-in on this device. */
+  deviceToken?: string;
+  /** At the MFA step: let this device skip the step for as long as the tenant allows. */
+  rememberDevice?: boolean;
+}
+
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+// ---- answers ----
+
+/**
+ * The error for an answer that is not the documented shape. It names the member, which
+ * is a name from this file. It never holds the answer or a value from it: an answer of
+ * the wrong shape can still hold a token.
+ */
+function invalid(member: string): ChabiUnavailableError {
+  return new ChabiUnavailableError("invalid_response", `the answer is not the documented shape: ${member} is missing or of the wrong type`);
+}
+
+function objectOf(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid(what);
+  return value as Record<string, unknown>;
+}
+
+/** A member that has to be there: a string that is not empty. */
+function text(raw: Record<string, unknown>, name: string): string {
+  const value = raw[name];
+  if (typeof value !== "string" || value === "") throw invalid(name);
+  return value;
+}
+
+/** A member that may be absent (or null, or empty), and is a string when it is there. */
+function optionalText(raw: Record<string, unknown>, name: string): string | undefined {
+  const value = raw[name];
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") throw invalid(name);
+  return value;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function optionalCount(raw: Record<string, unknown>, name: string): number | undefined {
+  const value = raw[name];
+  if (value === undefined || value === null) return undefined;
+  if (!isCount(value)) throw invalid(name);
+  return value;
+}
+
+/** A list of strings; absent or null is the empty list. */
+function texts(raw: Record<string, unknown>, name: string): string[] {
+  const value = raw[name];
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw invalid(name);
+  return [...(value as string[])];
+}
+
+function deviceOf(raw: Record<string, unknown>): { id: string; token?: string } | undefined {
+  if (raw["device"] === undefined || raw["device"] === null) return undefined;
+  const from = objectOf(raw["device"], "device");
+  const device: { id: string; token?: string } = { id: text(from, "id") };
+  const token = optionalText(from, "token");
+  if (token !== undefined) device.token = token;
+  return device;
+}
+
+export function toUser(answer: unknown): User {
+  const raw = objectOf(answer, "the user");
+  return {
+    id: text(raw, "id"),
+    email: text(raw, "email"),
+    name: optionalText(raw, "name") ?? "",
+    emailVerified: raw["email_verified"] === true,
+    raw,
+  };
+}
+
+export function toProfile(answer: unknown): Profile {
+  const user = toUser(answer);
+  return { ...user, roles: texts(user.raw, "roles"), permissions: texts(user.raw, "permissions") };
+}
+
+/** `now` is the client's clock, in milliseconds, when the answer arrived. */
+export function toTokens(answer: unknown, now: number): Tokens {
+  const raw = objectOf(answer, "the tokens");
+  const accessToken = text(raw, "access_token");
+  const expiresIn = raw["expires_in"];
+  if (!isCount(expiresIn)) throw invalid("expires_in");
+  // Every caller uses the access token as a bearer token, so one of another kind is not accepted as one.
+  const tokenType = optionalText(raw, "token_type");
+  if (tokenType !== undefined && tokenType.toLowerCase() !== "bearer") throw invalid("token_type");
+
+  const tokens: Tokens = { accessToken, tokenType: "Bearer", expiresIn, expiresAt: now + expiresIn * 1000, raw };
+  const refreshToken = optionalText(raw, "refresh_token");
+  if (refreshToken !== undefined) tokens.refreshToken = refreshToken;
+  const refreshExpiresIn = optionalCount(raw, "refresh_expires_in");
+  if (refreshExpiresIn !== undefined) tokens.refreshExpiresIn = refreshExpiresIn;
+  const sessionId = optionalText(raw, "session_id");
+  if (sessionId !== undefined) tokens.sessionId = sessionId;
+  const scope = optionalText(raw, "scope");
+  if (scope !== undefined) tokens.scope = scope;
+  const idToken = optionalText(raw, "id_token");
+  if (idToken !== undefined) tokens.idToken = idToken;
+  const device = deviceOf(raw);
+  if (device !== undefined) tokens.device = device;
+  if (raw["user"] !== undefined && raw["user"] !== null) tokens.user = toUser(raw["user"]);
+  return tokens;
+}
+
+export function toAuthorization(answer: unknown): Authorization {
+  const raw = objectOf(answer, "the authorization");
+  const authorization: Authorization = {
+    code: text(raw, "code"),
+    state: text(raw, "state"),
+    redirectUri: optionalText(raw, "redirect_uri") ?? "",
+    redirectTo: optionalText(raw, "redirect_to") ?? "",
+    expiresIn: optionalCount(raw, "expires_in") ?? 0,
+    iss: text(raw, "iss"),
+    raw,
+  };
+  const device = deviceOf(raw);
+  if (device !== undefined) authorization.device = device;
+  return authorization;
+}
+
+export function toIntrospection(answer: unknown): Introspection {
+  const raw = objectOf(answer, "the introspection");
+  if (typeof raw["active"] !== "boolean") throw invalid("active");
+  const result: Introspection = { active: raw["active"], roles: texts(raw, "roles"), permissions: texts(raw, "permissions"), raw };
+  const sub = optionalText(raw, "sub");
+  if (sub !== undefined) result.sub = sub;
+  const tid = optionalText(raw, "tid");
+  if (tid !== undefined) result.tid = tid;
+  const clientId = optionalText(raw, "client_id");
+  if (clientId !== undefined) result.clientId = clientId;
+  const sid = optionalText(raw, "sid");
+  if (sid !== undefined) result.sid = sid;
+  const email = optionalText(raw, "email");
+  if (email !== undefined) result.email = email;
+  const iss = optionalText(raw, "iss");
+  if (iss !== undefined) result.iss = iss;
+  const exp = optionalCount(raw, "exp");
+  if (exp !== undefined) result.exp = exp;
+  const iat = optionalCount(raw, "iat");
+  if (iat !== undefined) result.iat = iat;
+  return result;
+}
+
+// ---- what the application passed in ----
+// These errors name the argument and never its value.
+
+function need(value: unknown, name: string): string {
+  if (typeof value !== "string" || value === "") throw new TypeError(`${name} must be a string that is not empty`);
+  return value;
+}
+
+/** Sets `body[member]` when the application gave the option. */
+function putText(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
+  if (value === undefined) return;
+  if (typeof value !== "string") throw new TypeError(`${name} must be a string`);
+  body[member] = value;
+}
+
+function putFlag(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
+  if (value === undefined) return;
+  if (typeof value !== "boolean") throw new TypeError(`${name} must be true or false`);
+  body[member] = value;
+}
+
+function input(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null) throw new TypeError("the call takes an object");
+  return value as Record<string, unknown>;
+}
+
+const AUTHORIZE = "/api/v1/oauth/authorize";
+
+export class AuthApi {
+  readonly #http: Http;
+  readonly #identify: Identify;
+  readonly #issuer: string;
+  readonly #clientId: string;
+
+  /**
+   * `clientId` is what the authorization request names: that request identifies the
+   * application by `client_id` in its body for every kind of application, and takes no
+   * secret (src/internal/httpapi/handlers_oauth.go, authorize).
+   */
+  constructor(http: Http, identify: Identify, issuer: string, clientId: string) {
+    this.#http = http;
+    this.#identify = identify;
+    this.#issuer = issuer;
+    this.#clientId = clientId;
+  }
+
+  /** A JSON call that carries the application's identification. */
+  #post<T>(path: string, body: Record<string, unknown>, extra: CallExtra | undefined): Promise<T> {
+    const identified = this.#identify(body);
+    return this.#http.call<T>("POST", path, { body: identified.body, authorization: identified.authorization, headers: extra?.headers });
+  }
+
+  async register(given: { email: string; password: string; name?: string }, extra?: CallExtra): Promise<User> {
+    const from = input(given);
+    const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
+    putText(body, "name", from["name"], "name");
+    return toUser(await this.#post("/api/v1/auth/register", body, extra));
+  }
+
+  async login(given: { email: string; password: string; deviceToken?: string }, extra?: CallExtra): Promise<Tokens> {
+    const from = input(given);
+    const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
+    putText(body, "device_token", from["deviceToken"], "deviceToken");
+    return toTokens(await this.#post("/api/v1/auth/login", body, extra), Date.now());
+  }
+
+  async loginMfa(given: { mfaToken: string; mfaCode: string } & DeviceOptions, extra?: CallExtra): Promise<Tokens> {
+    const from = input(given);
+    const body: Record<string, unknown> = { mfa_token: need(from["mfaToken"], "mfaToken"), mfa_code: need(from["mfaCode"], "mfaCode") };
+    putText(body, "device_token", from["deviceToken"], "deviceToken");
+    putFlag(body, "remember_device", from["rememberDevice"], "rememberDevice");
+    return toTokens(await this.#post("/api/v1/auth/login/mfa", body, extra), Date.now());
+  }
+
+  async refresh(refreshToken: string, extra?: CallExtra): Promise<Tokens> {
+    const body = { refresh_token: need(refreshToken, "refreshToken") };
+    return toTokens(await this.#post("/api/v1/auth/refresh", body, extra), Date.now());
+  }
+
+  async logout(refreshToken: string, extra?: CallExtra): Promise<void> {
+    await this.#post("/api/v1/auth/logout", { refresh_token: need(refreshToken, "refreshToken") }, extra);
+  }
+
+  async profile(accessToken: string, extra?: CallExtra): Promise<Profile> {
+    return toProfile(await this.#http.call("GET", "/api/v1/users/me", { bearer: need(accessToken, "accessToken"), headers: extra?.headers }));
+  }
+
+  /**
+   * Asks for an authorization code. The `state` is made here, and the answer is refused
+   * (`invalid_response`) unless it repeats that `state` and names this client's issuer:
+   * an answer that fails either is not the answer to this request, and its code must not
+   * be exchanged.
+   */
+  async authorize(
+    given: Credentials & DeviceOptions & { redirectUri: string; pkce: Pkce; scope?: string; nonce?: string },
+    extra?: CallExtra,
+  ): Promise<Authorization> {
+    const from = input(given);
+    const pkce = input(from["pkce"]);
+    if (pkce["method"] !== "S256") throw new TypeError("pkce.method must be S256");
+    const state = randomToken(16);
+    const body: Record<string, unknown> = {
+      client_id: this.#clientId,
+      redirect_uri: need(from["redirectUri"], "redirectUri"),
+      response_type: "code",
+      state,
+      code_challenge: need(pkce["challenge"], "pkce.challenge"),
+      code_challenge_method: "S256",
+    };
+    putText(body, "scope", from["scope"], "scope");
+    putText(body, "nonce", from["nonce"], "nonce");
+    putText(body, "device_token", from["deviceToken"], "deviceToken");
+    putFlag(body, "remember_device", from["rememberDevice"], "rememberDevice");
+    // Chabi refuses a request that mixes the two steps, so the second step goes without the password.
+    if (from["mfaToken"] !== undefined || from["mfaCode"] !== undefined) {
+      body["mfa_token"] = need(from["mfaToken"], "mfaToken");
+      body["mfa_code"] = need(from["mfaCode"], "mfaCode");
+    } else {
+      body["email"] = need(from["email"], "email");
+      body["password"] = need(from["password"], "password");
+    }
+
+    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, headers: extra?.headers }));
+    if (!sameString(answer.state, state)) {
+      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the state of the answer is not the state of the request`);
+    }
+    if (!sameString(answer.iss, this.#issuer)) {
+      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the answer is from another issuer`);
+    }
+    return answer;
+  }
+
+  async exchangeCode(given: { code: string; redirectUri: string; verifier: string }, extra?: CallExtra): Promise<Tokens> {
+    const from = input(given);
+    const identified = this.#identify({
+      grant_type: "authorization_code",
+      code: need(from["code"], "code"),
+      redirect_uri: need(from["redirectUri"], "redirectUri"),
+      code_verifier: need(from["verifier"], "verifier"),
+    });
+    const form: Record<string, string> = {};
+    for (const [name, value] of Object.entries(identified.body)) form[name] = String(value);
+    const answer = await this.#http.call("POST", "/api/v1/oauth/token", { form, authorization: identified.authorization, headers: extra?.headers });
+    return toTokens(answer, Date.now());
+  }
+
+  /**
+   * Any other route. With `bearer` the call is the user's; without it, it carries the
+   * application's identification, unless `identify` is false.
+   */
+  async request<T>(
+    method: Method,
+    path: string,
+    options: { body?: unknown; bearer?: string; identify?: boolean } = {},
+    extra?: CallExtra,
+  ): Promise<T> {
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new TypeError("the method must be GET, POST, PUT, PATCH or DELETE");
+    const { body, bearer } = input(options) as { body?: unknown; bearer?: string };
+    if (bearer !== undefined) {
+      return this.#http.call<T>(method, path, { body, bearer: need(bearer, "bearer"), headers: extra?.headers });
+    }
+    if (options.identify === false) return this.#http.call<T>(method, path, { body, headers: extra?.headers });
+    const plain = typeof body === "object" && body !== null && !Array.isArray(body);
+    const identified = this.#identify(plain ? { ...(body as Record<string, unknown>) } : {});
+    return this.#http.call<T>(method, path, { body: plain ? identified.body : body, authorization: identified.authorization, headers: extra?.headers });
+  }
+}

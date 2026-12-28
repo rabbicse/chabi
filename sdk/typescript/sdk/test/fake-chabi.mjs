@@ -13,6 +13,26 @@ export function publishedKid(kid, alg) {
   return alg === "RS256" ? kid : `${kid}-${alg.toLowerCase()}`;
 }
 
+/**
+ * The members each JSON route reads. Chabi refuses a body with any other member
+ * (`400 invalid_json`; src/internal/httpapi/respond.go, decode), and so does the fake.
+ */
+const CLIENT = ["client_id", "client_secret"];
+const DEVICE = ["device_token", "remember_device"];
+const KNOWN_MEMBERS = {
+  "/api/v1/auth/register": [...CLIENT, "email", "password", "name"],
+  "/api/v1/auth/login": [...CLIENT, "email", "password", "device_token"],
+  "/api/v1/auth/login/mfa": [...CLIENT, "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential", ...DEVICE],
+  "/api/v1/auth/refresh": [...CLIENT, "refresh_token"],
+  "/api/v1/auth/logout": [...CLIENT, "refresh_token"],
+  "/api/v1/auth/introspect": [...CLIENT, "token"],
+  "/api/v1/oauth/authorize": [
+    "client_id", "redirect_uri", "response_type", "state", "scope", "nonce", "prompt", "max_age", "code_challenge", "code_challenge_method",
+    "email", "password", "mfa_token", "mfa_code", "opaque_login_id", "ke3", "external_state", "external_code",
+    "webauthn_challenge_id", "webauthn_credential", "passkey_challenge_id", "passkey_credential", ...DEVICE,
+  ],
+};
+
 const DEFAULT_CODES = {
   400: "invalid_input",
   401: "unauthenticated",
@@ -27,10 +47,11 @@ const DEFAULT_CODES = {
 
 /**
  * startFakeChabi(options?) -> { url, issuer, keys, requests, clientId, clientSecret, user, mfaUser,
- *   jwks: { fetches, rotate(), fail(on), stall(on) }, failNext(route, status, extra?), delay(route, ms),
- *   signAccessToken(claims?, options?), signIdToken(claims?, options?), close() }
+ *   jwks: { fetches, rotate(), fail(on), stall(on) }, failNext(route, status, extra?), alterNext(route, change),
+ *   delay(route, ms), signAccessToken(claims?, options?), signIdToken(claims?, options?), close() }
  *
- * options: { issuer, clientId, clientSecret, accessTtlSeconds }.
+ * options: { issuer, clientId, clientSecret, accessTtlSeconds, trackDevices }. With `trackDevices`
+ * a sign-in and an authorization answer with `device`, as an application that tracks devices gets.
  * A route is a path, e.g. "/api/v1/auth/login".
  */
 export async function startFakeChabi(options = {}) {
@@ -42,6 +63,8 @@ export async function startFakeChabi(options = {}) {
   const keys = [{ kid: "key-1", privateKey: first.privateKey, publicJwk: first.publicJwk }];
   const requests = [];
   const failures = new Map(); // route -> [{ status, code, message, headers }]
+  const changes = new Map(); // route -> [change(data) -> data]
+  const devices = new Map(); // device token -> device id
   const delays = new Map(); // route -> ms
   const sockets = new Set();
 
@@ -92,6 +115,16 @@ export async function startFakeChabi(options = {}) {
   }
 
   const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, email_verified: true, status: "active" });
+
+  /** The `device` of a sign-in: a known `device_token` names its device; otherwise a new device, whose token is shown this once. */
+  function deviceGrant(deviceToken) {
+    if (!options.trackDevices) return {};
+    const known = devices.get(deviceToken);
+    if (known !== undefined) return { device: { id: known } };
+    const device = { id: randomUUID(), token: `dev_${randomBytes(18).toString("base64url")}` };
+    devices.set(device.token, device.id);
+    return { device };
+  }
 
   async function issueTokens(u, sessionId) {
     if (sessionId === undefined) {
@@ -193,12 +226,12 @@ export async function startFakeChabi(options = {}) {
     "POST /api/v1/auth/login": async (req, body) => {
       client(req, body);
       const u = signIn({ email: body.email, password: body.password });
-      return { status: 200, data: { ...(await issueTokens(u)), user: publicUser(u) } };
+      return { status: 200, data: { ...(await issueTokens(u)), ...deviceGrant(body.device_token), user: publicUser(u) } };
     },
     "POST /api/v1/auth/login/mfa": async (req, body) => {
       client(req, body);
       const u = signIn({ mfa_token: body.mfa_token ?? "", mfa_code: body.mfa_code ?? "" });
-      return { status: 200, data: { ...(await issueTokens(u)), user: publicUser(u) } };
+      return { status: 200, data: { ...(await issueTokens(u)), ...deviceGrant(body.device_token), user: publicUser(u) } };
     },
     "POST /api/v1/auth/refresh": async (req, body) => {
       client(req, body);
@@ -236,6 +269,11 @@ export async function startFakeChabi(options = {}) {
       if (typeof body.redirect_uri !== "string" || body.redirect_uri === "") {
         throw new Fail(400, "invalid_redirect_uri", "redirect_uri is not registered for this application");
       }
+      // The second step takes the place of the first: a request with both is refused (src/internal/service/mfa.go, errMixedSteps).
+      const secondStep = Boolean(body.mfa_token) || Boolean(body.mfa_code);
+      if (secondStep && (!body.mfa_token || Boolean(body.email) || Boolean(body.password))) {
+        throw new Fail(400, "invalid_request", "send mfa_token and mfa_code in place of email and password");
+      }
       const u = signIn(body);
       const code = `code_${randomBytes(18).toString("base64url")}`;
       codes.set(code, { user: u, redirectUri: body.redirect_uri, challenge: body.code_challenge, scope: body.scope ?? "", nonce: body.nonce });
@@ -245,7 +283,8 @@ export async function startFakeChabi(options = {}) {
       to.searchParams.set("iss", issuer);
       return {
         status: 200,
-        data: { code, state: body.state, redirect_uri: body.redirect_uri, redirect_to: to.toString(), expires_in: 60, iss: issuer },
+        // The device is named here and not in the token answer (src/internal/service/mfa.go, authorization).
+        data: { code, state: body.state, redirect_uri: body.redirect_uri, redirect_to: to.toString(), expires_in: 60, iss: issuer, ...deviceGrant(body.device_token) },
       };
     },
     "POST /api/v1/oauth/token": async (req, body) => {
@@ -356,10 +395,13 @@ export async function startFakeChabi(options = {}) {
 
       const handler = routes[`${req.method} ${path}`];
       if (handler === undefined) return envelopeError(404, "not_found", "no such route");
+      const unknown = Object.keys(body).find((member) => KNOWN_MEMBERS[path] !== undefined && !KNOWN_MEMBERS[path].includes(member));
+      if (unknown !== undefined) return envelopeError(400, "invalid_json", `request body must be a valid JSON object: unknown field "${unknown}"`);
       const answer = await handler(req, body);
-      if (answer.plain !== undefined) return send(answer.status, answer.plain, { "Cache-Control": "no-store" });
+      const change = answer.status < 300 ? changes.get(path)?.shift() : undefined;
+      if (answer.plain !== undefined) return send(answer.status, change ? change(answer.plain) : answer.plain, { "Cache-Control": "no-store" });
       if (answer.data === undefined) return send(answer.status);
-      return send(answer.status, { data: answer.data, meta: { request_id: requestId } });
+      return send(answer.status, { data: change ? change(answer.data) : answer.data, meta: { request_id: requestId } });
     } catch (e) {
       if (e instanceof Fail) return envelopeError(e.status, e.code, e.message, e.details);
       return envelopeError(500, "internal_error", "the fake failed");
@@ -412,6 +454,16 @@ export async function startFakeChabi(options = {}) {
       const list = failures.get(route) ?? [];
       list.push({ status, code: extra.code ?? DEFAULT_CODES[status] ?? "internal_error", message: extra.message ?? "the fake was told to fail", details: extra.details, headers: extra.headers });
       failures.set(route, list);
+    },
+    /**
+     * The next call to the route that succeeds is answered with `change(data)` in place of
+     * its data (for the token endpoint, of its whole answer). The call still happens: a code
+     * is still issued, a refresh token still spent.
+     */
+    alterNext(route, change) {
+      const list = changes.get(route) ?? [];
+      list.push(change);
+      changes.set(route, list);
     },
     /** Every call to the route waits `ms` before it is answered; 0 stops that. */
     delay(route, ms) {
