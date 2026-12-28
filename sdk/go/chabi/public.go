@@ -10,7 +10,7 @@ import (
 // it is by its client ID alone, and signs a user in with the authorization code flow and
 // PKCE (the S256 method of RFC 7636) or with Login.
 //
-// It can be used by several goroutines at once. It keeps no tokens.
+// It can be used by several goroutines at once. It keeps no tokens: Session does.
 type PublicClient struct{ *authAPI }
 
 // NewPublicClient makes a client. It calls nothing yet.
@@ -56,4 +56,13 @@ func (c *PublicClient) SignInWithPKCE(ctx context.Context, r AuthorizeRequest) (
 		tokens.Device = authorization.Device
 	}
 	return tokens, nil
+}
+
+// Session makes a session that refreshes and signs out with this client. Its clock is the
+// client's when SessionConfig.Now is not set.
+func (c *PublicClient) Session(config SessionConfig) (*Session, error) {
+	if config.Now == nil {
+		config.Now = c.now
+	}
+	return NewSession(c, config)
 }

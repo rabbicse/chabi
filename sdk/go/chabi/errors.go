@@ -201,3 +201,22 @@ func (e *Error) LogValue() slog.Value {
 		{"code", e.Code}, {"status", e.Status}, {"message", e.Message}, {"request_id", e.RequestID}, {"retry_after", e.RetryAfter},
 	})
 }
+
+// endsSession gives the answer of Chabi in the error of a refresh when it says that the
+// refresh token is worth nothing from now on, and nil for every other error. It decides for
+// a Session and for a RefreshGate.
+//
+// A disabled account is among them because Chabi has used the token up before it looks at
+// the account (src/internal/service/auth.go, Refresh): to send it again would look like
+// theft. A wrong client secret (invalid_client) is not: it says nothing about the user.
+func endsSession(err error) *Error {
+	var answer *Error
+	if !errors.As(err, &answer) || answer.kind != kindAPI {
+		return nil
+	}
+	switch answer.Code {
+	case CodeInvalidRefreshToken, CodeRefreshTokenReused, CodeInvalidGrant, CodeAccountDisabled:
+		return answer
+	}
+	return nil
+}
