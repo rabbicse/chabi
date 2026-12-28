@@ -194,9 +194,11 @@ export async function startFakeChabi(options = {}) {
     let secret = body.client_secret;
     const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? "");
     if (basic) {
-      const [u, ...p] = Buffer.from(basic[1], "base64").toString().split(":");
-      id = decodeURIComponent(u);
-      secret = decodeURIComponent(p.join(":"));
+      // Split at the first colon and used as it is, with no percent-decoding (net/http, Request.BasicAuth).
+      const text = Buffer.from(basic[1], "base64").toString("utf8");
+      const colon = text.indexOf(":");
+      id = text.slice(0, colon);
+      secret = text.slice(colon + 1);
     }
     const bad = () => new Fail(401, "invalid_client", "client authentication failed");
     if (id !== clientId) throw bad();
@@ -252,7 +254,8 @@ export async function startFakeChabi(options = {}) {
     "POST /api/v1/auth/introspect": async (req, body) => {
       client(req, body, true);
       const c = await claimsOf(body.token ?? "");
-      if (c === undefined) return { status: 200, data: { active: false } };
+      // Every application of the token's tenant gets an answer (src/internal/service/auth.go, Introspect).
+      if (c === undefined || c.tid !== "tenant-1") return { status: 200, data: { active: false } };
       return {
         status: 200,
         data: { active: true, sub: c.sub, tid: c.tid, client_id: c.client_id, sid: c.sid, email: c.email, roles: c.roles, permissions: c.permissions, iss: c.iss, exp: c.exp, iat: c.iat },
@@ -267,7 +270,8 @@ export async function startFakeChabi(options = {}) {
       return { status: 200, data: { ...publicUser(u), roles: u.roles, permissions: u.permissions } };
     },
     "POST /api/v1/oauth/authorize": (req, body) => {
-      client(req, body);
+      // The client ID in the body is all this route reads about the application (handlers_oauth.go, authorize).
+      if (body.client_id !== clientId) throw new Fail(401, "invalid_client", "client authentication failed");
       if (body.response_type !== "code" || body.code_challenge_method !== "S256" || !body.code_challenge) {
         throw new Fail(400, "invalid_request", "response_type must be code and code_challenge_method S256");
       }

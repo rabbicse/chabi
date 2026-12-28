@@ -9,6 +9,8 @@
  * New, not independently reviewed, not published yet.
  */
 import { ChabiUnavailableError } from "./errors.js";
+import type { ClientOptions } from "./client.js";
+import { createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
@@ -35,6 +37,30 @@ export interface DeviceOptions {
 }
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+// ---- what both constructors do ----
+
+/** Checks the options both clients take. */
+export function connect(options: ClientOptions): { http: Http; issuer: string; clientId: string } {
+  const { baseUrl, clientId } = options;
+  if (typeof clientId !== "string" || clientId === "") throw new TypeError("clientId must be a string that is not empty");
+  if (typeof baseUrl !== "string") throw new TypeError("baseUrl must be a string");
+  if (options.issuer !== undefined && (typeof options.issuer !== "string" || options.issuer === "")) {
+    throw new TypeError("issuer must be a string that is not empty");
+  }
+  const http = createHttp({ baseUrl, fetch: options.fetch, timeoutMs: options.timeoutMs, allowInsecureHttp: options.allowInsecureHttp });
+  return { http, issuer: options.issuer ?? baseUrl.replace(/\/+$/, ""), clientId };
+}
+
+/**
+ * Whether Chabi would read a client secret from this body. Go matches the members of a
+ * JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
+ * s); toUpperCase folds at least as much for these names.
+ */
+export function namesClientSecret(body: unknown): boolean {
+  if (typeof body !== "object" || body === null) return false;
+  return Object.keys(body).some((name) => ["CLIENT_SECRET", "CLIENTSECRET"].includes(name.toUpperCase()));
+}
 
 // ---- answers ----
 
@@ -214,8 +240,8 @@ export class AuthApi {
 
   /**
    * `clientId` is what the authorization request names: that request identifies the
-   * application by `client_id` in its body for every kind of application, and takes no
-   * secret (src/internal/httpapi/handlers_oauth.go, authorize).
+   * application by `client_id` in its body for every kind of application, and does not
+   * read an `Authorization` header (src/internal/httpapi/handlers_oauth.go, authorize).
    *
    * `checkBody` gets the body of every `request`, read back from the very text that is
    * about to be sent, and throws to refuse it.
@@ -305,7 +331,8 @@ export class AuthApi {
       body["password"] = need(from["password"], "password");
     }
 
-    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, headers: extra?.headers }));
+    const { authorization } = this.#identify({});
+    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, authorization, headers: extra?.headers }));
     if (!sameString(answer.state, state)) {
       throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the state of the answer is not the state of the request`);
     }
@@ -317,12 +344,25 @@ export class AuthApi {
 
   async exchangeCode(given: { code: string; redirectUri: string; verifier: string }, extra?: CallExtra): Promise<Tokens> {
     const from = input(given);
-    const identified = this.#identify({
+    const body = {
       grant_type: "authorization_code",
       code: need(from["code"], "code"),
       redirect_uri: need(from["redirectUri"], "redirectUri"),
       code_verifier: need(from["verifier"], "verifier"),
-    });
+    };
+    return this.#token(body, extra);
+  }
+
+  clientCredentials(extra?: CallExtra): Promise<Tokens> {
+    return this.#token({ grant_type: "client_credentials" }, extra);
+  }
+
+  async introspect(token: string, extra?: CallExtra): Promise<Introspection> {
+    return toIntrospection(await this.#post("/api/v1/auth/introspect", { token: need(token, "token") }, extra));
+  }
+
+  async #token(body: Record<string, string>, extra: CallExtra | undefined): Promise<Tokens> {
+    const identified = this.#identify(body);
     const form: Record<string, string> = {};
     for (const [name, value] of Object.entries(identified.body)) form[name] = String(value);
     const answer = await this.#http.call("POST", "/api/v1/oauth/token", { form, authorization: identified.authorization, headers: extra?.headers });

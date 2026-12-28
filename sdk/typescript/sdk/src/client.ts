@@ -6,9 +6,8 @@
  *
  * New, not independently reviewed, not published yet.
  */
-import { AuthApi } from "./api.js";
+import { AuthApi, connect, namesClientSecret } from "./api.js";
 import type { Credentials, DeviceOptions, Method } from "./api.js";
-import { createHttp } from "./http.js";
 import { createPkce } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
 import { Session } from "./session.js";
@@ -37,16 +36,9 @@ export interface ClientOptions {
 
 const NO_SECRET = "client secrets belong on a server, never in code that runs on a user's device";
 
-/**
- * Refuses a body that Chabi would read a client secret from. Go matches the members of a
- * JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
- * s); toUpperCase folds at least as much for these names.
- */
+/** Refuses a body that Chabi would read a client secret from. */
 function refuseSecret(body: unknown): void {
-  if (typeof body !== "object" || body === null) return;
-  if (Object.keys(body).some((name) => ["CLIENT_SECRET", "CLIENTSECRET"].includes(name.toUpperCase()))) {
-    throw new TypeError(`the public client does not send a client secret: ${NO_SECRET}`);
-  }
+  if (namesClientSecret(body)) throw new TypeError(`the public client does not send a client secret: ${NO_SECRET}`);
 }
 
 export class PublicClient {
@@ -65,22 +57,10 @@ export class PublicClient {
     for (const name of ["clientSecret", "client_secret", "authorization"]) {
       if (Object.hasOwn(options, name)) throw new TypeError(`the public client does not take ${name}: ${NO_SECRET}`);
     }
-    const clientId = options.clientId;
-    if (typeof clientId !== "string" || clientId === "") throw new TypeError("clientId must be a string that is not empty");
-    if (typeof options.baseUrl !== "string") throw new TypeError("baseUrl must be a string");
-    if (options.issuer !== undefined && (typeof options.issuer !== "string" || options.issuer === "")) {
-      throw new TypeError("issuer must be a string that is not empty");
-    }
-    const http = createHttp({
-      baseUrl: options.baseUrl,
-      fetch: options.fetch,
-      timeoutMs: options.timeoutMs,
-      allowInsecureHttp: options.allowInsecureHttp,
-    });
+    const { http, issuer, clientId } = connect(options);
     this.origin = http.origin;
     this.#fetch = options.fetch;
     this.#allowInsecureHttp = options.allowInsecureHttp === true;
-    const issuer = options.issuer ?? options.baseUrl.replace(/\/+$/, "");
     // The whole identification of a public application: its client ID, in the body. No header, no secret.
     this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId, refuseSecret);
   }
