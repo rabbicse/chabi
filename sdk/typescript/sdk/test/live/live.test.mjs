@@ -8,7 +8,9 @@
 // No assertion here compares tokens or secrets as values: its message would print them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { ChabiApiError, MfaRequiredError, SignedOutError, TokenError } from "../../dist/index.js";
 import { PublicClient, createPkce, memoryStore } from "../../dist/client.js";
 import { ConfidentialClient, RefreshGate } from "../../dist/server.js";
@@ -170,6 +172,58 @@ test("live: client credentials", async () => {
   const claims = await verifierFor(env.CHABI_CLIENT_ID).verify(tokens.accessToken);
   assert.equal(claims.sub, env.CHABI_CLIENT_ID);
   assert.equal(claims.sid, undefined);
+});
+
+/**
+ * Starts contract/server.mjs on a free port and returns `get(path, token)`, which gives the
+ * status and the error code of the answer. It is stopped when the test ends.
+ */
+async function contractApp(t, settings = {}) {
+  const { CHABI_URL, CHABI_ISSUER, CHABI_CLIENT_ID, CHABI_CLIENT_SECRET } = env;
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../../contract/server.mjs", import.meta.url))], {
+    env: { ...process.env, CHABI_URL, CHABI_ISSUER, CHABI_CLIENT_ID, CHABI_CLIENT_SECRET, ...settings, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  t.after(() => {
+    child.kill();
+    return closed;
+  });
+  const url = await new Promise((resolve, reject) => {
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      const started = /on (http:\/\/127\.0\.0\.1:\d+) /.exec(output);
+      if (started) resolve(started[1]);
+    });
+    child.once("error", reject);
+    child.once("close", (code) => reject(new Error(`the contract application ended with code ${code} before it listened`)));
+  });
+  return async (path, token) => {
+    const response = await fetch(url + path, { headers: { Authorization: `Bearer ${token}` } });
+    return [response.status, (await response.json()).error?.code];
+  };
+}
+
+test("live: the contract application refuses a token of another application", async (t) => {
+  const get = await contractApp(t);
+  const own = (await signedUp()).tokens.accessToken;
+  const foreign = (await signedUp(otherApp)).tokens.accessToken;
+  // Chabi itself says that the token is active, so only the check of the client can refuse it.
+  assert.equal((await app.introspect(foreign)).active, true);
+  for (const path of ["/me", "/me/live"]) {
+    assert.deepEqual(await get(path, own), [200, undefined], path);
+    assert.deepEqual(await get(path, foreign), [401, "invalid_token"], path);
+  }
+});
+
+test("live: the contract application accepts the configured algorithm only", async (t) => {
+  const { accessToken } = (await signedUp()).tokens;
+  const { alg } = JSON.parse(Buffer.from(accessToken.split(".")[0], "base64url").toString());
+  const right = await contractApp(t, { CHABI_ACCESS_TOKEN_ALG: alg });
+  assert.deepEqual(await right("/me", accessToken), [200, undefined]);
+  const wrong = await contractApp(t, { CHABI_ACCESS_TOKEN_ALG: alg === "RS256" ? "RS384" : "RS256" });
+  assert.deepEqual(await wrong("/me", accessToken), [401, "invalid_token"]);
 });
 
 /** A public client and the tokens of a user of its own, who signed in with PKCE. */

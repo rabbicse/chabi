@@ -23,6 +23,8 @@ const REQUIRED = [
   "live: refresh rotates and reuse ends the session",
   "live: introspection sees a sign-out that offline verification cannot",
   "live: client credentials",
+  "live: the contract application refuses a token of another application",
+  "live: the contract application accepts the configured algorithm only",
   "live: PKCE sign-in as a public application",
   "live: twenty concurrent callers cause one refresh and the session survives",
   "live: the MFA step with a recovery code",

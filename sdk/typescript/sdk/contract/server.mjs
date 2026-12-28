@@ -20,10 +20,12 @@ if (!clientId || !clientSecret) {
 const baseUrl = (process.env.CHABI_URL || "http://localhost:8080").replace(/\/+$/, "");
 const issuer = process.env.CHABI_ISSUER || baseUrl;
 const port = Number(process.env.PORT || 9031);
+// The one algorithm to accept, as in every example: Chabi's own setting, and its default. Without it the SDK takes RS256, RS384 and RS512.
+const algorithm = process.env.CHABI_ACCESS_TOKEN_ALG || "RS512";
 
 // One of each for the whole process: the verifier caches Chabi's keys.
 const chabi = new ConfidentialClient({ baseUrl, issuer, clientId, clientSecret });
-const verifier = createVerifier({ issuer, audience: clientId, jwksUrl: `${baseUrl}/.well-known/jwks.json` });
+const verifier = createVerifier({ issuer, audience: clientId, algorithms: [algorithm], jwksUrl: `${baseUrl}/.well-known/jwks.json` });
 
 const notes = [{ text: "Welcome to Chabi", author: "system" }];
 
@@ -146,4 +148,4 @@ const server = createServer(async (request, response) => {
   response.end(body === undefined ? undefined : JSON.stringify(body));
 });
 
-server.listen(port, "127.0.0.1", () => console.log(`notes API on http://127.0.0.1:${port} (Chabi at ${baseUrl})`));
+server.listen(port, "127.0.0.1", () => console.log(`notes API on http://127.0.0.1:${server.address().port} (Chabi at ${baseUrl})`));
