@@ -204,6 +204,36 @@ func TestJWKS(t *testing.T) {
 	}
 }
 
+// The amr claim survives Sign and Verify, and is left out of the token when
+// there is nothing in it.
+func TestAMRRoundTrips(t *testing.T) {
+	c := valid()
+	c.AMR, c.AuthTime = []string{"pwd", "otp", "mfa"}, now.Add(-time.Minute).Unix()
+	got, err := Verify(sign(t, c), keys, check())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.AMR, " ") != "pwd otp mfa" || got.AuthTime != c.AuthTime {
+		t.Fatalf("amr %v, auth_time %d: not preserved", got.AMR, got.AuthTime)
+	}
+	for _, empty := range [][]string{nil, {}} {
+		c := valid()
+		c.AMR = empty
+		parts := strings.Split(sign(t, c), ".")
+		payload, err := b64.DecodeString(parts[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(payload, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := raw["amr"]; ok {
+			t.Fatalf("an empty amr (%#v) is in the token: %s", empty, payload)
+		}
+	}
+}
+
 func TestSignerRequiresKey(t *testing.T) {
 	if _, err := (Signer{}).Sign(valid()); err == nil {
 		t.Fatal("signed without a key")

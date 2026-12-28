@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -640,9 +641,15 @@ func TestOPAQUEGRPCAuthorize(t *testing.T) {
 		"the pair, email and password": func(r *chabipb.AuthorizeRequest) { pair(r); r.Email, r.Password = "ada@example.com", password },
 		"the pair and an email":        func(r *chabipb.AuthorizeRequest) { pair(r); r.Email = "ada@example.com" },
 		"the pair and an MFA code":     func(r *chabipb.AuthorizeRequest) { pair(r); r.MfaToken, r.MfaCode = "x", "000000" },
-		"only a login ID":              func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId = loginID },
-		"only a ke3":                   func(r *chabipb.AuthorizeRequest) { r.Ke3 = ke3 },
-		"a login ID and a password":    func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId, r.Password = loginID, password },
+		"the pair, an enrollment token and a code": func(r *chabipb.AuthorizeRequest) {
+			pair(r)
+			r.EnrollmentToken, r.MfaCode = "x", "000000"
+		},
+		"the pair and an enrollment token": func(r *chabipb.AuthorizeRequest) { pair(r); r.EnrollmentToken = "x" },
+
+		"only a login ID":           func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId = loginID },
+		"only a ke3":                func(r *chabipb.AuthorizeRequest) { r.Ke3 = ke3 },
+		"a login ID and a password": func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId, r.Password = loginID, password },
 		"a ke3, email and password": func(r *chabipb.AuthorizeRequest) {
 			r.Ke3, r.Email, r.Password = ke3, "ada@example.com", password
 		},
@@ -761,6 +768,97 @@ func TestOPAQUEGRPCMFAAfterTheProof(t *testing.T) {
 	}
 	az = must(h.opaqueAuthorize(spa, func(r *chabipb.AuthorizeRequest) { r.MfaToken, r.MfaCode = token, totp(h, secret) }))(t)
 	h.redeemed(spa, az, "ada@example.com")
+}
+
+// A tenant's MFA rule applies after the proof as it does over REST: a session
+// opened with the proof alone stops, the next proof opens nothing and asks for
+// enrolment, and the session enrolment opens says pwd, otp and mfa.
+func TestOPAQUEGRPCUnderTheMFARule(t *testing.T) {
+	const restFinish, restAuthorize = "/api/v1/auth/opaque/login/finish", "/api/v1/oauth/authorize"
+	h := newHarness(t, withOPAQUE(true))
+	rest := h.rest()
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	h.opaqueSignUp(c, "ada@example.com")
+	h.opaqueSignUp(c, "bob@example.com")
+	me := func(access string) error {
+		_, err := h.account.GetMe(h.bearer(access), &chabipb.GetMeRequest{})
+		return err
+	}
+	before := h.opaqueSignIn(c, "ada@example.com").GetAccessToken()
+	h.signedInWith(c, before, []string{"pwd"}, h.env.Clock.Now())
+	if err := me(before); err != nil {
+		t.Fatal(err)
+	}
+	must(h.tenants.UpdateTenantPolicy(h.root(), &chabipb.UpdateTenantPolicyRequest{TenantId: tid, MfaRequired: strp("all")}))(t)
+	expect(t, me(before), codes.Unauthenticated, "invalid_token")
+
+	// The direct sign-in. The proof opens nothing, over gRPC or REST.
+	restID, restKE3 := h.opaqueStart(h.basic(c), "ada@example.com")
+	answer := rest.do("POST", restFinish, basicAuthOf(c), map[string]any{"login_id": restID, "ke3": pake.EncodeText(restKE3)})
+	loginID, ke3 := h.opaqueStart(h.basic(c), "ada@example.com")
+	r, err := h.opaqueFinish(c, loginID, ke3)
+	token := enrollmentToken(t, err, answer)
+	if r != nil {
+		t.Fatalf("an answer next to mfa_enrollment_required: %v", r)
+	}
+	_, err = h.opaqueFinish(c, loginID, ke3) // the proof worked once
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	secret := enrollmentSecret(t, must(h.auth.BeginMFAEnrollment(h.basic(c), &chabipb.BeginMFAEnrollmentRequest{EnrollmentToken: token}))(t))
+	_, err = h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{EnrollmentToken: token, MfaCode: h.wrongCode(secret)})
+	expect(t, err, codes.Unauthenticated, "invalid_mfa_code")
+	done := must(h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{EnrollmentToken: token, MfaCode: totp(h, secret)}))(t)
+	if len(done.GetRecoveryCodes()) != 10 {
+		t.Fatalf("got %d recovery codes, want ten", len(done.GetRecoveryCodes()))
+	}
+	h.signedInWith(c, done.GetTokens().GetAccessToken(), signedInWithTOTP, h.env.Clock.Now())
+	// From now on the proof is followed by an ordinary second step.
+	loginID, ke3 = h.opaqueStart(h.basic(c), "ada@example.com")
+	_, err = h.opaqueFinish(c, loginID, ke3)
+	challenge(t, err)
+
+	// The authorization request.
+	restIn := func(extra map[string]any) map[string]any {
+		in := map[string]any{"client_id": spa, "redirect_uri": redirectURI, "response_type": "code",
+			"code_challenge": challengeFor(verifier), "code_challenge_method": "S256"}
+		maps.Copy(in, extra)
+		return in
+	}
+	restID, restKE3 = h.opaqueStartPublic(spa, "bob@example.com")
+	answer = rest.do("POST", restAuthorize, "", restIn(map[string]any{"opaque_login_id": restID, "ke3": pake.EncodeText(restKE3)}))
+	loginID, ke3 = h.opaqueStartPublic(spa, "bob@example.com")
+	az, err := h.opaqueAuthorize(spa, opaquePair(loginID, ke3))
+	token = enrollmentToken(t, err, answer)
+	if az != nil {
+		t.Fatalf("an answer next to mfa_enrollment_required: %v", az)
+	}
+	secret = enrollmentSecret(t, must(h.auth.BeginMFAEnrollment(h.ctx("origin", rpOrigin),
+		&chabipb.BeginMFAEnrollmentRequest{ClientId: spa, EnrollmentToken: token}))(t))
+
+	// A new proof next to the enrollment_token is refused, whatever else is
+	// right, and uses up neither.
+	loginID, ke3 = h.opaqueStartPublic(spa, "bob@example.com")
+	code := totp(h, secret)
+	for _, opaque := range []struct {
+		id    string
+		proof []byte
+	}{{loginID, ke3}, {loginID, nil}, {"", ke3}} {
+		for _, mfaCode := range []string{code, ""} {
+			_, err := h.opaqueAuthorize(spa, func(r *chabipb.AuthorizeRequest) {
+				r.OpaqueLoginId, r.Ke3, r.EnrollmentToken, r.MfaCode = opaque.id, opaque.proof, token, mfaCode
+			})
+			sameAsREST(t, err, codes.InvalidArgument, "invalid_input", rest.do("POST", restAuthorize, "", restIn(map[string]any{
+				"opaque_login_id": opaque.id, "ke3": pake.EncodeText(opaque.proof), "enrollment_token": token, "mfa_code": mfaCode})))
+		}
+	}
+	az = must(h.opaqueAuthorize(spa, func(r *chabipb.AuthorizeRequest) { r.EnrollmentToken, r.MfaCode = token, code }))(t)
+	if len(az.GetRecoveryCodes()) != 10 {
+		t.Fatalf("got %d recovery codes, want ten", len(az.GetRecoveryCodes()))
+	}
+	tok := must(h.oauth.Token(h.ctx(), exchange(spa, az.GetCode())))(t)
+	h.signedInWith(c, tok.GetTokens().GetAccessToken(), signedInWithTOTP, h.env.Clock.Now())
+	_, err = h.opaqueAuthorize(spa, opaquePair(loginID, ke3))
+	challenge(t, err)
 }
 
 // No protocol message, record, ID or reset token reaches the transport's log or

@@ -46,14 +46,15 @@ func (r *resolver) Login(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
+	return newLoginResult(t, u), nil
 }
 
 // LoginMfa is the second step of Login: a code, or a security key's answer
-// to a challenge from BeginWebauthnLogin.
+// to a challenge from BeginWebauthnLogin; or an enrollmentToken with the
+// first code of the authenticator app BeginMfaEnrollment set up.
 func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	clientArgs
-	MfaToken                                         string
+	MfaToken, EnrollmentToken                        *string
 	MfaCode, WebauthnChallengeID, WebauthnCredential *string
 	DeviceToken                                      *string
 	RememberDevice                                   *bool
@@ -70,12 +71,36 @@ func (r *resolver) LoginMfa(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	t, u, err := r.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: args.MfaToken, MFACode: deref(args.MfaCode),
-		WebAuthnChallengeID: deref(args.WebauthnChallengeID), WebAuthnCredential: cred}, signInMeta(c.meta, args.DeviceToken, args.RememberDevice))
+	t, u, err := r.svc.LoginSecondStep(ctx, app, service.SignInInput{MFAToken: deref(args.MfaToken), MFACode: deref(args.MfaCode),
+		EnrollmentToken: deref(args.EnrollmentToken), WebAuthnChallengeID: deref(args.WebauthnChallengeID), WebAuthnCredential: cred},
+		signInMeta(c.meta, args.DeviceToken, args.RememberDevice))
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
+	return newLoginResult(t, u), nil
+}
+
+// BeginMfaEnrollment starts enrolment at sign-in: the enrollmentToken of an
+// mfa_enrollment_required error, with the credentials of the application
+// that got it, sets up an authenticator app for the user. It opens no
+// session.
+func (r *resolver) BeginMfaEnrollment(ctx context.Context, args struct {
+	clientArgs
+	EnrollmentToken string
+}) (*totpSetup, error) {
+	c, err := r.throttled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	app, err := r.client(ctx, c, args.clientArgs, false)
+	if err != nil {
+		return nil, err
+	}
+	s, err := r.svc.BeginMFAEnrollment(ctx, app, args.EnrollmentToken)
+	if err != nil {
+		return nil, err
+	}
+	return newTotpSetup(s), nil
 }
 
 func (r *resolver) Refresh(ctx context.Context, args struct {

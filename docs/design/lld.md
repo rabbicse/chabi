@@ -177,8 +177,9 @@ client only sees `internal_error`.
 ### 5.1 Checking a password
 
 Both sign-in flows use `verifyCredentials`. Only the legacy login has its own checks, and
-it refuses users who have MFA. Password and MFA changes use `confirmPassword`, which
-shares the failure count and lock.
+it refuses users who have MFA or whom the tenant's rule covers. Password and MFA changes
+use `confirmPassword`, which shares the failure count and lock. The limit and the lock's
+length are the tenant's effective values ([tenant policy](#tenant-policy)).
 
 ```mermaid
 flowchart TB
@@ -191,7 +192,7 @@ flowchart TB
     E -->|no| H{"Password correct?"}:::ask
     H -->|no| I["Add 1 to failed_logins (atomic)"]:::part
     I --> J{"Limit reached?"}:::ask
-    J -->|yes| K["Lock until now + LockoutDuration"]:::part --> D
+    J -->|yes| K["Lock until now + the lockout"]:::part --> D
     J -->|no| D
     H -->|yes| L{"Account active?"}:::ask
     L -->|no| M["account_disabled"]:::secret
@@ -200,7 +201,9 @@ flowchart TB
     N -->|yes| P["Update the hash if it uses<br/>too few iterations"]:::part
     P --> T{"MFA turned on?"}:::ask
     T -->|yes| V["Reset the failure count"]:::part --> W["mfa_required,<br/>with an mfa_token"]:::secret
-    T -->|no| Q["Reset the failure count,<br/>record the sign-in time"]:::part
+    T -->|no| U{"Does the tenant's<br/>MFA rule cover the user?"}:::ask
+    U -->|yes| V2["Reset the failure count"]:::part --> W2["mfa_enrollment_required,<br/>with an enrollment_token"]:::secret
+    U -->|no| Q["Reset the failure count,<br/>record the sign-in time"]:::part
     Q --> S["Continue signing in"]:::data
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
@@ -210,7 +213,7 @@ flowchart TB
 ```
 
 Only someone who knows the correct password can see `account_disabled`,
-`email_not_verified` or `mfa_required`. The attempt that triggers a lock still returns
+`email_not_verified`, `mfa_required` or `mfa_enrollment_required`. The attempt that triggers a lock still returns
 `invalid_credentials`, and later attempts return `account_locked`. A locked account also
 answers faster, because its password is not checked. Failed attempts from before a lock
 do not carry over once it expires.
@@ -305,6 +308,65 @@ Chabi logs the error and still returns the recovery codes, because they cannot b
 again. `RegenerateRecoveryCodes` and `DisableMFA` check a code in the same way as signing
 in, and make their change in the same update that uses it up.
 
+#### Tenant policy
+
+A tenant's policy (`mfa_required`, `password_min_length`, `max_failed_logins`,
+`lockout_seconds`) is resolved by one function, `effectivePolicy`, from the tenant record
+and the server's settings: the stricter of the two for each number (a stored 0 follows the
+server), and an `mfa_required` value it does not know counts as `all`. Every enforcement
+point calls it, and nothing else reads `CHABI_PASSWORD_MIN_LENGTH`,
+`CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`. The tenant is read with
+`store.GetTenant` from the main database, never the cached lookup, so a change applies at
+once. `admins` reads the user's roles at each check, and an error reading the tenant or the
+roles is returned, never taken as "not covered".
+
+**At sign-in,** in this order:
+
+1. Rate limit and application check.
+2. Unknown user (a dummy hash, `invalid_credentials`).
+3. The lock (an end time already stored on the user).
+4. A wrong first factor counts towards the lock, with the tenant's effective limit and
+   length.
+5. After a right first factor: account status, then email verification, then
+   1. a passkey meets the rule, recorded as `passkey`;
+   2. a user with MFA gets `mfa_required`, or skips it on a remembered device;
+   3. a user with no MFA whom the rule covers (`all`, or `admins` and the user holds
+      `chabi:admin`): the failure count is cleared as before `mfa_required`, the sign-in
+      time is not recorded, and the answer is `mfa_enrollment_required` with an
+      `enrollment_token`;
+   4. otherwise the user is signed in.
+6. The second step: an `mfa_token` works as before. An `enrollment_token` with the first
+   code confirms the waiting TOTP record (a compare-and-swap on the MFA record, so of two
+   confirmations one wins), ends the user's other sessions and shared sign-ins as
+   `ConfirmTOTP` does, sends the "turned on" email, and continues as a finished second step
+   with method `totp`. Wrong codes here are not counted towards the MFA lock.
+7. The session is opened with its `auth_methods`, and tokens are minted with `amr` and
+   `auth_time`.
+
+**The `enrollment_token`** is sealed with the MFA key under its own label
+(`mfa enrollment token`) and the application ID, as the `mfa_token` is under its label, so
+neither opens as the other. It contains the tenant and user IDs, a MAC of the password
+hash, its expiry (10 minutes, the TOTP setup time) and which first step it followed
+(password, OPAQUE or social). It is not stored. It is refused once the user has a confirmed
+MFA record, which makes it single use; it is not refused when the rule was turned off
+meanwhile. Single sign-on accepts it only after a password. Without the MFA key, a covered
+user gets `mfa_unavailable` and nothing opens.
+
+**On every check of a session** (code exchange, refresh, `Authenticate` and `Introspect`),
+`checkSessionPolicy` runs next to the shared sign-in check: if the rule covers the user
+(as they are now) and the session's `auth_methods` has none of `totp`, `recovery`,
+`webauthn`, `passkey` or `remembered`, the session counts as ended (`invalid_grant`,
+`invalid_refresh_token`, `invalid_token`, `active: false`). An empty list, from a session
+saved before this was recorded, does not meet the rule. Refresh checks before it spends
+the refresh token, and again after, so a refused token is not spent and turning the rule
+off brings the session back. Nothing is revoked.
+
+**On password and MFA changes.** Registration, an administrator's create, a password change
+and a reset use the tenant's effective minimum. A reset looks its token up without
+consuming it, checks the password against that tenant's minimum, and only then consumes
+it. While the rule covers a user, `DisableMFA` answers `mfa_required_by_policy`.
+`ResetUserMFA` (an administrator's) is still allowed.
+
 ### 5.4 Refreshing tokens
 
 ```mermaid
@@ -341,6 +403,9 @@ this code, remember:
   it is still used up. When the right app sends it later, Chabi sees it as reused and
   revokes the session.
 - **Each refresh extends the session,** so a session has no maximum age.
+- **A session that no longer meets its tenant's MFA rule** is refused before the token is
+  marked as used, and checked again after, for a rule changed in between. See
+  [tenant policy](#tenant-policy).
 
 ### 5.5 Lifecycles
 
@@ -751,9 +816,29 @@ sequenceDiagram
 | `email` | Users only | With the `email` scope | Email address |
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
 | `name` | – | With the `profile` scope | Display name, if set |
-| `nonce`, `auth_time` | – | ✓ (`nonce` only if sent) | The request's nonce, and when the user signed in |
+| `nonce` | – | If sent | The request's nonce |
+| `auth_time` | Users only | ✓ | When the user signed in: the session's, or its shared sign-in's, auth time. A refresh does not change it |
+| `amr` | Users only, if any | If any | How the user signed in, mapped from the session's `auth_methods` when the token is minted (below) |
 | `at_hash` | – | ✓ | Left half of the access token's hash, using the ID token's algorithm |
 | `token_use` | `access` | `id` | Which kind of token it is |
+
+A session stores Chabi's own names for how it was opened (`auth_methods`), written once.
+`amrOf` maps them when a token is minted, so the mapping can change without a migration.
+Chabi puts these values in `amr`, in this order and without repeats:
+
+| Stored method | Meets the tenant's MFA rule | Adds to `amr` |
+|---|:-:|---|
+| `password` (checked by Chabi), `opaque` | – | `pwd` |
+| `external` (Google or GitHub) | – | nothing |
+| `totp` | ✓ | `otp`, `mfa` |
+| `recovery` | ✓ | `mfa` |
+| `webauthn` (security key) | ✓ | `user`, `mfa` |
+| `passkey` | ✓ | `user`, `mfa` |
+| `remembered` (MFA step skipped on a remembered device) | ✓ | nothing |
+
+An unknown name adds nothing. A session whose list maps to nothing, or that has no list,
+gives no `amr` claim. Introspection reads both values from the session.
+`claims_supported` in the discovery document lists `amr`.
 
 ### Verifying tokens
 
@@ -1360,6 +1445,20 @@ erDiagram
 
 Primary keys and unique rules have indexes too.
 
+**Tenant policy** adds six columns, each with a default, so a server on the previous
+version keeps working against the new schema (migration `0014_tenant_policy` on
+PostgreSQL and SQLite, `0011_tenant_policy` on MySQL, one `ALTER TABLE` per column):
+`tenants.mfa_required` (`off`), `tenants.password_min_length`,
+`tenants.max_failed_logins` and `tenants.lockout_seconds` (0 follows the server), and
+`sessions.auth_methods` and `sso_sessions.auth_methods` (the methods, separated by spaces;
+empty for sessions saved before it). Stores read an empty `mfa_required` as `off`. On
+MongoDB the same fields are on the tenant, session and shared sign-in documents, with no
+index; documents written before them read as `off`, 0 and an empty list. A session opened
+from a shared sign-in copies its list, and renewing a shared sign-in replaces it with
+`auth_time`. The cached tenant record is kind `tenant:4`. An instance on the previous
+version ignores the columns and does not enforce the policy, so a tenant should turn a rule
+on only after every instance runs this version.
+
 ### Atomic operations
 
 The database decides these in a single update, so two instances can never both win. This
@@ -1653,6 +1752,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Password length | 8 characters to 256 bytes (the minimum can be raised) |
 | Account lock | 15 min after 5 wrong passwords |
 | MFA lock | 15 min after 5 wrong codes, doubling after every 5 more, up to 24 h |
+| Tenant policy | Each tenant can be stricter: a minimum password of up to 128 characters, a lock after as few as 3 wrong passwords or codes, and a first lock of up to 24 h (or the server's value, where that is already stricter) |
+| `enrollment_token` lifetime | 10 min (fixed) |
 | `mfa_token` lifetime, and time to finish MFA setup | 5 min and 10 min (fixed) |
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
 | Security keys: challenge lifetime, and the `timeout` in the options | 5 min and 300,000 ms (fixed) |
@@ -1688,7 +1789,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
-| Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
+| Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
 needs the right password first, so it can mean that someone else knows it.

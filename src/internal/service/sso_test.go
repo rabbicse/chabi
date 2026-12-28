@@ -12,6 +12,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // Shared sign-in through the sign-in app (SSOAuthorize) and shared logout
@@ -756,7 +757,7 @@ func TestSSOWithMFA(t *testing.T) {
 }
 
 func totp(secret []byte, w *ssoWorld) string {
-	return security.TOTPCode(secret, security.TOTPStep(w.Clock.Now()))
+	return testutil.TOTP(w.Clock, secret)
 }
 
 // enrolMFA turns MFA on for u and returns the secret.

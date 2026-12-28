@@ -30,7 +30,8 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 	}
 
 	tn := &domain.Tenant{ID: security.NewID(), Slug: "acme", Name: "Acme", Status: domain.StatusActive,
-		CreatedAt: at, UpdatedAt: at, MFARememberDays: 0}
+		CreatedAt: at, UpdatedAt: at, MFARememberDays: 0,
+		MFARequired: "admins", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}
 	must(t, f.st.CreateTenant(ctx, tn))
 	got, err := f.st.GetTenant(ctx, tn.ID)
 	must(t, err)

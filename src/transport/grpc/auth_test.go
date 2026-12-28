@@ -76,6 +76,9 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 		in.GetNotBefore() == nil || in.GetNotBefore().GetSeconds() != in.GetIssuedAt().GetSeconds() {
 		t.Fatalf("introspection, added fields: %v", in)
 	}
+	if strings.Join(in.GetAmr(), ",") != "pwd" || in.GetAuthTime() == nil || in.GetAuthTime().GetSeconds() != in.GetIssuedAt().GetSeconds() {
+		t.Fatalf("introspection, how the user signed in: %v", in)
+	}
 
 	rotated := must(h.auth.Refresh(h.basic(c), &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()}))(t).GetTokens()
 	if rotated.GetRefreshToken() == tok.GetRefreshToken() || rotated.GetSessionId() != tok.GetSessionId() {

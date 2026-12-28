@@ -14,7 +14,7 @@ import (
 const (
 	rpID           = "example.com"
 	rpOrigin       = "https://app.example.com"
-	secondStepFail = "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential"
+	secondStepFail = "send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else"
 )
 
 const (

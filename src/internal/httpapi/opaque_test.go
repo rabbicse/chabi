@@ -20,7 +20,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
-	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -333,7 +332,7 @@ func TestOPAQUEMFAAfterTheProof(t *testing.T) {
 	if err != nil || len(secret) == 0 {
 		t.Fatalf("no usable TOTP secret: %s", setup.Raw)
 	}
-	code := func() string { return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now())) }
+	code := func() string { return testutil.TOTP(h.env.Clock, secret) }
 	h.expect(h.do("POST", mfaPath+"/totp/confirm", access, M{"mfa_code": code()}), 200, "")
 	h.env.Clock.Advance(time.Minute)
 
@@ -413,6 +412,8 @@ func TestAuthorizeWithOPAQUE(t *testing.T) {
 		body("opaque_login_id", loginID, "ke3", ke3, "email", "ada@example.com", "password", password),
 		body("opaque_login_id", loginID, "ke3", ke3, "email", "ada@example.com"),
 		body("opaque_login_id", loginID, "ke3", ke3, "mfa_token", "x", "mfa_code", "000000"),
+		body("opaque_login_id", loginID, "ke3", ke3, "enrollment_token", "x", "mfa_code", "000000"),
+		body("opaque_login_id", loginID, "ke3", ke3, "enrollment_token", "x"),
 		body("opaque_login_id", loginID),
 		body("ke3", ke3),
 		body("opaque_login_id", loginID, "password", password),

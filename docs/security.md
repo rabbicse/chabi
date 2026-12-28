@@ -31,7 +31,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
 | **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
-| **Optional second step: a TOTP or recovery code.** There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
+| **A second step: a TOTP or recovery code,** chosen by the user or required by the tenant. There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
 | **Rate limit and lockout on every sign-in path, and on password and MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
 | **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
 | **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
@@ -39,11 +39,14 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 
 What Chabi does **not** give you yet, so you can plan around it:
 
-- **MFA is each user's choice, and a passkey sign-in skips the code.** Users can add
+- **MFA is each user's choice unless the tenant requires it, and a passkey sign-in skips
+  the code.** A tenant can require MFA of all its users or of its administrators
+  ([tenant policy](authentication.md#tenant-policy)); the first set-up is trust on first
+  use (see [the limits](#multi-factor-authentication)). Users can add
   [security keys](#security-keys-webauthn) as a second factor, and, when `CHABI_PASSKEYS` is
   on, [sign in with a passkey](#passkey-sign-in) (both new, not independently reviewed),
-  which counts as MFA. A passkey is never the only way in. Tenants cannot require MFA yet
-  ([roadmap](roadmap.md)). Authenticator app codes can be phished. See
+  which counts as MFA. A passkey is never the only way in. A tenant cannot require security
+  keys, and authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
@@ -117,6 +120,9 @@ which push people toward predictable patterns:
 - The email address, its part before the `@`, and a single repeated character are
   refused.
 - No forced periodic rotation, no hints, no knowledge-based questions.
+- A tenant can ask for a longer minimum, up to 128 characters (or the server's, if that
+  is longer), in its [policy](authentication.md#tenant-policy), never a shorter one. The
+  checks above stay the same for every tenant.
 
 ### Why PBKDF2 and not Argon2 or bcrypt
 
@@ -135,9 +141,9 @@ an authenticator app code (TOTP), a recovery code or a
 
 - **It cannot be skipped,** except on a [remembered device](#known-devices) when the tenant
   allows it (below). Direct sign-in and the authorization code flow use the same
-  checks. Legacy sign-in has no second step, so it refuses users who have MFA. If the
-  database fails, the key is missing, or a secret cannot be decrypted, sign-in fails. It
-  never falls back to only the password.
+  checks. Legacy sign-in has no second step, so it refuses users who have MFA, and users
+  whom the tenant requires to have it. If the database fails, the key is missing, or a
+  secret cannot be decrypted, sign-in fails. It never falls back to only the password.
 - **Each code works once, across all instances.** Using a code and saving that it was
   used happen in one update, which succeeds only if the record has not changed.
 - **Guesses are counted before they are checked,** and all instances share the count.
@@ -152,6 +158,15 @@ an authenticator app code (TOTP), a recovery code or a
   with one token and different right codes, exactly one succeeds. A wrong code spends
   nothing. This holds once every instance runs a version with single-use tokens: during a
   rolling upgrade, instances on an earlier version still accept a token more than once.
+- **A tenant can require it** (`mfa_required`, `all` or `admins`). A covered user without
+  MFA gets an `enrollment_token` instead of a session, and no session or token exists until
+  the first code of the new authenticator is right. The token is sealed under its own label,
+  so it cannot be used as an `mfa_token` or the reverse, and it stops working once MFA is
+  on. A covered user's sessions opened without a second step stop at their next check by
+  Chabi, a covered user cannot turn MFA off, and the rule is read from the main database,
+  never the cache.
+  Access tokens and introspection say how the user signed in (`amr`, `auth_time`). See
+  [tenant policy](authentication.md#tenant-policy).
 - **A stolen user token is not enough to change MFA,** for a user with a password.
   Turning it on needs the password. Turning it off or replacing the recovery codes needs
   the password and a code. A user with an OPAQUE record has no password to give, so a
@@ -164,8 +179,21 @@ It also has limits:
 - **TOTP can be phished.** A fake sign-in page can pass on a password and code while the
   code still works. A [security key](#security-keys-webauthn) is checked against the origin,
   but a user can still choose a code, so this stays until tenants can require keys.
-- **Tenants cannot require MFA,** and tokens do not say how the user signed in (there is
-  no `amr` claim). Your APIs cannot tell whether a session used MFA.
+- **The first set-up under a tenant's rule is trust on first use.** Until a user the rule
+  covers has set MFA up, whoever knows their password (or controls their Google or GitHub
+  account) can set up their own authenticator at sign-in. The same holds after an
+  administrator turns the user's MFA off. The user is told by email, and
+  `CHABI_REQUIRE_EMAIL_VERIFICATION` at least makes sure the address was verified first.
+- **A tenant's rule does not reach access tokens that applications verify themselves.**
+  Turning it on stops sessions at their next check by Chabi; an access token already issued
+  passes offline checks until it expires. Check `amr` in your API, or use introspection.
+- **A passkey counts as a second factor on the authenticator's own word.** Chabi does not
+  check attestation, so a passkey meets the tenant's rule and gets `user` and `mfa` in `amr`
+  because the authenticator says it verified the user.
+- **A tenant's password minimum does not reach OPAQUE passwords.** The server never sees
+  them (OPAQUE is experimental, off by default and not independently reviewed).
+- **A tenant administrator can turn the rule off,** so a stolen administrator token can
+  too. The change is audited as `tenant.policy.updated`.
 - **MFA applies when signing in.** Refreshing a session, and changing or resetting the
   password, do not need a code. A password reset does not turn MFA off.
 - **Administrators can turn MFA off without a code,** including their own, so a stolen
@@ -871,8 +899,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.
 - [ ] To offer MFA, set `CHABI_MFA_KEY` from a secret manager and back it up apart from
-      the database. Every instance needs the same value. Ask administrators to turn MFA
-      on, because Chabi cannot require it. Keep every server's clock accurate.
+      the database. Every instance needs the same value. To require MFA, set the tenant's
+      [policy](authentication.md#tenant-policy) (`mfa_required`), after every instance runs
+      a version that has it. Keep every server's clock accurate.
 - [ ] Leave `CHABI_OPAQUE_KEY` unset unless you accept an experimental sign-in that has
       not been independently reviewed. If you set it, use a secret manager, give every
       instance the same value and back it up apart from the database.

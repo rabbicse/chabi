@@ -226,7 +226,13 @@ type opaqueWorld struct {
 
 func newOPAQUEWorld(t *testing.T, mods ...func(*service.Options)) *opaqueWorld {
 	t.Helper()
-	p, st := &stubPake{}, &countingStore{Store: memory.New()}
+	return newOPAQUEWorldOn(t, memory.New(), mods...)
+}
+
+// newOPAQUEWorldOn is newOPAQUEWorld on base.
+func newOPAQUEWorldOn(t *testing.T, base store.Store, mods ...func(*service.Options)) *opaqueWorld {
+	t.Helper()
+	p, st := &stubPake{}, &countingStore{Store: base}
 	env := testutil.NewEnv(t, st, func(o *service.Options) {
 		for _, mod := range mods {
 			mod(o)

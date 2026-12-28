@@ -52,6 +52,7 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		Password            string `json:"password"`
 		MFAToken            string `json:"mfa_token"`
 		MFACode             string `json:"mfa_code"`
+		EnrollmentToken     string `json:"enrollment_token"`
 		OPAQUELoginID       string `json:"opaque_login_id"`
 		KE3                 string `json:"ke3"`
 		ExternalState       string `json:"external_state"`
@@ -86,7 +87,8 @@ func (a *API) authorize(w http.ResponseWriter, r *http.Request) error {
 		State: req.State, Scope: req.Scope, Nonce: req.Nonce, Prompt: req.Prompt, MaxAge: req.MaxAge,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SignInInput{Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
-		OPAQUELoginID: req.OPAQUELoginID, KE3: ke3, ExternalState: req.ExternalState, ExternalCode: req.ExternalCode,
+		EnrollmentToken: req.EnrollmentToken, OPAQUELoginID: req.OPAQUELoginID, KE3: ke3,
+		ExternalState: req.ExternalState, ExternalCode: req.ExternalCode,
 		WebAuthnChallengeID: req.WebAuthnChallengeID, WebAuthnCredential: cred,
 		PasskeyChallengeID: req.PasskeyChallengeID, PasskeyCredential: passkey},
 		r.Header.Get("Origin"), signInMeta(r, req.deviceFields))
@@ -137,7 +139,7 @@ func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 		"subject_types_supported":                        []string{"public"},
 		"id_token_signing_alg_values_supported":          []string{string(a.svc.IDTokenAlg())},
 		"scopes_supported":                               []string{"openid", "email", "profile"},
-		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "sid", "email", "email_verified", "name"},
+		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "amr", "nonce", "at_hash", "sid", "email", "email_verified", "name"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
 		"revocation_endpoint":                            iss + "/api/v1/oauth/revoke",

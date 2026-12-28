@@ -78,8 +78,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 43 {
-		t.Fatalf("the management API has %d RPCs, want 43", len(management))
+	if len(management) != 45 {
+		t.Fatalf("the management API has %d RPCs, want 45", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -310,14 +310,60 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	if list := must(h.roles.ListRoles(h.root(), &chabipb.ListRolesRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
 		t.Fatalf("tenant B's roles changed: %v", list)
 	}
+
+	// Tenant A's policy (R11): tenant B's administrator, a plain user of A
+	// and an anonymous caller can neither read nor change it, and their
+	// attempts change nothing. A's administrator and root can do both; A's
+	// administrator still cannot change the tenant itself.
+	adminB, tokB := h.user(clientB, "admin-b@example.com")
+	h.makeAdmin(tidB, adminB)
+	accessB := h.bearer(tokB.GetAccessToken())
+	must(h.tenants.GetTenantPolicy(accessB, &chabipb.GetTenantPolicyRequest{TenantId: tidB}))(t) // sanity: B's admin works in B
+	_, plainTok := h.user(clientA, "plain@example.com")
+	thirty := int32(30)
+	for _, c := range []struct {
+		who    string
+		ctx    context.Context
+		code   codes.Code
+		reason string
+	}{
+		{"tenant B's administrator", accessB, codes.PermissionDenied, "forbidden"},
+		{"a plain user of tenant A", h.bearer(plainTok.GetAccessToken()), codes.PermissionDenied, "forbidden"},
+		{"an anonymous caller", h.ctx(), codes.Unauthenticated, "unauthenticated"},
+	} {
+		t.Run("policy by "+c.who, func(t *testing.T) {
+			_, err := h.tenants.GetTenantPolicy(c.ctx, &chabipb.GetTenantPolicyRequest{TenantId: tidA})
+			expect(t, err, c.code, c.reason)
+			_, err = h.tenants.UpdateTenantPolicy(c.ctx, &chabipb.UpdateTenantPolicyRequest{TenantId: tidA, PasswordMinLength: &thirty})
+			expect(t, err, c.code, c.reason)
+		})
+	}
+	_, err = h.tenants.GetTenantPolicy(admin, &chabipb.GetTenantPolicyRequest{TenantId: tidB})
+	expect(t, err, codes.PermissionDenied, "forbidden")
+	_, err = h.tenants.UpdateTenantPolicy(admin, &chabipb.UpdateTenantPolicyRequest{TenantId: tidB, PasswordMinLength: &thirty})
+	expect(t, err, codes.PermissionDenied, "forbidden")
+	must(h.tenants.GetTenantPolicy(admin, &chabipb.GetTenantPolicyRequest{TenantId: tidA}))(t)
+	twenty, three := int32(20), int32(3)
+	must(h.tenants.UpdateTenantPolicy(admin, &chabipb.UpdateTenantPolicyRequest{TenantId: tidA, PasswordMinLength: &twenty}))(t)
+	must(h.tenants.UpdateTenantPolicy(h.root(), &chabipb.UpdateTenantPolicyRequest{TenantId: tidA, MaxFailedLogins: &three}))(t)
+	name := "Mine now"
+	_, err = h.tenants.UpdateTenant(admin, &chabipb.UpdateTenantRequest{TenantId: tidA, Name: &name})
+	expect(t, err, codes.PermissionDenied, "forbidden")
+	polA := must(h.tenants.GetTenantPolicy(h.root(), &chabipb.GetTenantPolicyRequest{TenantId: tidA}))(t).GetPolicy()
+	polB := must(h.tenants.GetTenantPolicy(h.root(), &chabipb.GetTenantPolicyRequest{TenantId: tidB}))(t).GetPolicy()
+	if policyValues(polA) != "off 20 3 0" || policyValues(polB) != "off 0 0 0" {
+		t.Fatalf("the policies are not what A's administrator and root set:\nA: %v\nB: %v", polA, polB)
+	}
 }
 
 // TestNoStoredSecretInTheAPI checks the API definition itself: no message
 // can carry a hash, and secrets and passwords only ever travel towards the
 // server, except for the two responses that hand out a new client secret and
-// the one that hands out a new authenticator app secret.
+// the two that hand out a new authenticator app secret. password_min_length
+// is a tenant's policy: a length, or its range.
 func TestNoStoredSecretInTheAPI(t *testing.T) {
 	secretResponses := map[protoreflect.Name]bool{"CreateApplicationResponse": true, "RotateApplicationSecretResponse": true}
+	policyMessages := map[protoreflect.Name]bool{"Tenant": true, "TenantPolicy": true, "TenantPolicyValues": true, "TenantPolicyLimits": true}
 	seen, totpSecrets := 0, 0
 	for _, f := range allFiles {
 		for i := 0; i < f.Messages().Len(); i++ {
@@ -328,8 +374,9 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 				switch {
 				case strings.Contains(field, "hash"):
 					t.Errorf("%s.%s: a hash must never be part of the API", msg.Name(), field)
-				case msg.Name() == "BeginTOTPResponse" && field == "secret":
+				case (msg.Name() == "BeginTOTPResponse" || msg.Name() == "BeginMFAEnrollmentResponse") && field == "secret":
 					totpSecrets++
+				case field == "password_min_length" && policyMessages[msg.Name()]:
 				case msg.Name() == "IdentityProvider" && field == "client_secret_set": // a bool: whether a secret is stored
 				case strings.Contains(field, "secret") && !isRequest && !secretResponses[msg.Name()]:
 					t.Errorf("%s.%s: only create and rotate may return a client secret", msg.Name(), field)
@@ -347,8 +394,8 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 	if seen != len(secretResponses) {
 		t.Fatalf("found client_secret in %d responses, want %d", seen, len(secretResponses))
 	}
-	if totpSecrets != 1 {
-		t.Fatal("BeginTOTPResponse has no secret field")
+	if totpSecrets != 2 {
+		t.Fatal("BeginTOTPResponse or BeginMFAEnrollmentResponse has no secret field")
 	}
 }
 
@@ -378,8 +425,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 27 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 27", len(credential))
+	if len(credential) != 28 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 28", len(credential))
 	}
 	services := len(credential)
 	if m := chabipb.File_chabi_v1_oauth_proto.Services().ByName("OAuthService").Methods().ByName("Revoke"); m == nil {

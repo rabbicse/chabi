@@ -121,6 +121,12 @@ type Meta struct {
 	// pendingFactor is the first step of a sign-in with loginPending: only
 	// after the password does recording it clear the count of wrong passwords.
 	pendingFactor firstFactor
+	// authMethods is how the sign-in was done so far (domain.AuthPassword,
+	// domain.AuthTOTP and so on). The session it opens stores it.
+	authMethods []string
+	// recoveryCodes are the codes of an enrolment this sign-in finished, to
+	// be returned with its answer. They must never be logged or audited.
+	recoveryCodes []string
 }
 
 type Service struct {
@@ -317,10 +323,13 @@ func normalizeEmail(raw string) (string, error) {
 	return email, nil
 }
 
-func (s *Service) validatePassword(password, email string) error {
+// validatePassword checks a new password. minLength is the tenant's
+// effective minimum (tenantPolicy); the other checks are the same for every
+// tenant.
+func (s *Service) validatePassword(password, email string, minLength int) error {
 	switch {
-	case len([]rune(password)) < s.opt.PasswordMinLength:
-		return domain.Invalid("password", "must be at least "+itoa(s.opt.PasswordMinLength)+" characters")
+	case len([]rune(password)) < minLength:
+		return domain.Invalid("password", "must be at least "+itoa(minLength)+" characters")
 	case len(password) > security.MaxPasswordBytes:
 		return domain.Invalid("password", "must be at most "+itoa(security.MaxPasswordBytes)+" bytes")
 	case email != "" && strings.EqualFold(password, email):

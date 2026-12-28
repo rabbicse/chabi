@@ -352,11 +352,11 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 
 // externalRefused audits a refusal of the rules that follow the first factor
 // (a lock, a disabled user, an email not verified) with its code as the
-// reason. Asking for the second step is not a refusal, nor is an internal
-// error.
+// reason. Asking for the second step, or for enrolment, is not a refusal,
+// nor is an internal error.
 func (s *Service) externalRefused(ctx context.Context, app *domain.Application, m Meta, userID string, err error) {
 	var de *domain.Error
-	if errors.As(err, &de) && !errors.Is(err, domain.ErrMFARequired) {
+	if errors.As(err, &de) && !errors.Is(err, domain.ErrMFARequired) && !errors.Is(err, domain.ErrMFAEnrollmentRequired) {
 		s.externalFailed(ctx, app, m, userID, de.Code)
 	}
 }

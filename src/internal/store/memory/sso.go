@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -11,6 +12,7 @@ import (
 func cloneSSO(x *domain.SSOSession) *domain.SSOSession {
 	c := *x
 	c.EndedAt = timePtr(x.EndedAt)
+	c.AuthMethods = slices.Clone(x.AuthMethods)
 	return &c
 }
 
@@ -85,6 +87,7 @@ func (s *Store) RenewSSOSession(_ context.Context, x *domain.SSOSession, oldToke
 	delete(s.ssoByHash, cur.TokenHash)
 	cur.TokenHash, cur.SecurityStamp, cur.AuthTime = x.TokenHash, x.SecurityStamp, x.AuthTime
 	cur.LastUsedAt, cur.ExpiresAt = x.LastUsedAt, x.ExpiresAt
+	cur.AuthMethods = slices.Clone(x.AuthMethods)
 	s.ssoByHash[cur.TokenHash] = cur
 	return nil
 }

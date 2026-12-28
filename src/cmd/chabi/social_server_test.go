@@ -12,6 +12,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/server"
 	"github.com/rabbicse/chabi/src/internal/social/socialtest"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // TestServerSocial signs up, signs in, links and unlinks through the real
@@ -92,7 +93,7 @@ func TestServerSocial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	step := security.TOTPStep(time.Now())
+	step := testutil.TOTPStepNow(t, secret) // a step whose code is not also a later one's
 	var recovery struct {
 		Codes []string `json:"recovery_codes"`
 	}

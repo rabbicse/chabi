@@ -702,6 +702,8 @@ func TestOPAQUEGraphQLAuthorize(t *testing.T) {
 		{"opaqueLoginId": loginID, "ke3": ke3, "email": "ada@example.com", "password": password},
 		{"opaqueLoginId": loginID, "ke3": ke3, "email": "ada@example.com"},
 		{"opaqueLoginId": loginID, "ke3": ke3, "mfaToken": "x", "mfaCode": "000000"},
+		{"opaqueLoginId": loginID, "ke3": ke3, "enrollmentToken": "x", "mfaCode": "000000"},
+		{"opaqueLoginId": loginID, "ke3": ke3, "enrollmentToken": "x"},
 		{"opaqueLoginId": loginID},
 		{"ke3": ke3},
 		{"opaqueLoginId": loginID, "password": password},
@@ -799,6 +801,82 @@ func TestOPAQUEGraphQLMFAAfterTheProof(t *testing.T) {
 	loginID, ke3 = e.startPublic(spa, "ada@example.com")
 	token = e.challenge(e.authorize(spa, M{"opaqueLoginId": loginID, "ke3": ke3}))
 	e.redeem(spa, e.authorize(spa, M{"mfaToken": token, "mfaCode": totp(e.harness, secret)}), "ada@example.com")
+}
+
+// A tenant's MFA rule applies after the proof as it does over REST: a session
+// opened with the proof alone stops, the next proof opens nothing and asks for
+// enrolment, and the session enrolment opens says pwd, otp and mfa.
+func TestOPAQUEGraphQLUnderTheMFARule(t *testing.T) {
+	const restFinish, restAuthorize = "/api/v1/auth/opaque/login/finish", "/api/v1/oauth/authorize"
+	e := newOpaqueEnv(t, true, nil)
+	spa := e.publicApp(e.tenant)
+	e.signUp("ada@example.com")
+	e.signUp("bob@example.com")
+	const me = `{ me { user { id } } }`
+	before := e.signIn("ada@example.com")
+	e.signedInWith(e.client, before, []string{"pwd"}, e.env.Clock.Now())
+	e.ok(e.gql(before, me, nil))
+	e.ok(e.gql(adminKey, updatePolicyMutation, M{"t": e.tenant, "in": M{"mfaRequired": "all"}}))
+	e.fails(e.gql(before, me, nil), "invalid_token")
+
+	// The direct sign-in. The proof opens nothing, over GraphQL or REST.
+	restID, restKE3 := e.start(e.client, "ada@example.com")
+	rest := e.harness.rest("POST", restFinish, e.client, M{"login_id": restID, "ke3": restKE3})
+	loginID, ke3 := e.start(e.client, "ada@example.com")
+	token := e.enrollmentToken(e.finish(e.client, loginID, ke3), rest)
+	e.fails(e.finish(e.client, loginID, ke3), "invalid_credentials") // the proof worked once
+	secret := e.enrollmentSecret(e.ok(e.gql(e.client, enrollMutation, M{"e": token})))
+	e.fails(e.gql(e.client, secondStepMutation, M{"e": token, "c": e.wrongCode(secret)}), "invalid_mfa_code")
+	done := e.ok(e.gql(e.client, secondStepMutation, M{"e": token, "c": totp(e.harness, secret)}))
+	if len(stringList(done, "loginMfa.recoveryCodes")) != 10 {
+		t.Fatalf("want ten recovery codes: %s", done.Raw)
+	}
+	e.signedInWith(e.client, done.str("loginMfa.tokens.accessToken"), signedInWithTOTP, e.env.Clock.Now())
+	// From now on the proof is followed by an ordinary second step.
+	loginID, ke3 = e.start(e.client, "ada@example.com")
+	e.challenge(e.finish(e.client, loginID, ke3))
+
+	// The authorization request.
+	restID, restKE3 = e.startPublic(spa, "bob@example.com")
+	restIn := func(extra M) M {
+		in := M{"client_id": spa, "redirect_uri": redirectURI, "response_type": "code", "state": "xyz-state", "scope": "profile",
+			"code_challenge": challengeFor(verifier), "code_challenge_method": "S256"}
+		maps.Copy(in, extra)
+		return in
+	}
+	rest = e.harness.rest("POST", restAuthorize, "", restIn(M{"opaque_login_id": restID, "ke3": restKE3}))
+	loginID, ke3 = e.startPublic(spa, "bob@example.com")
+	token = e.enrollmentToken(e.authorize(spa, M{"opaqueLoginId": loginID, "ke3": ke3}), rest)
+	secret = e.enrollmentSecret(e.ok(e.gql("", enrollMutation, M{"e": token, "c": spa})))
+
+	// A new proof next to the enrollment_token is refused, whatever else is
+	// right, and uses up neither.
+	loginID, ke3 = e.startPublic(spa, "bob@example.com")
+	code := totp(e.harness, secret)
+	for _, in := range []struct{ gql, rest M }{
+		{M{"opaqueLoginId": loginID, "ke3": ke3}, M{"opaque_login_id": loginID, "ke3": ke3}},
+		{M{"opaqueLoginId": loginID}, M{"opaque_login_id": loginID}},
+		{M{"ke3": ke3}, M{"ke3": ke3}},
+	} {
+		for _, withCode := range []bool{true, false} {
+			in.gql["enrollmentToken"], in.rest["enrollment_token"] = token, token
+			if withCode {
+				in.gql["mfaCode"], in.rest["mfa_code"] = code, code
+			} else {
+				delete(in.gql, "mfaCode")
+				delete(in.rest, "mfa_code")
+			}
+			e.sameAsREST(e.authorize(spa, in.gql), "invalid_input", e.harness.rest("POST", restAuthorize, "", restIn(in.rest)))
+		}
+	}
+	az := e.ok(e.gql("", `mutation($in: AuthorizeInput!) { authorize(input: $in) { code recoveryCodes } }`,
+		M{"in": opaqueAuthorizeInput(spa, M{"enrollmentToken": token, "mfaCode": code})}))
+	if len(stringList(az, "authorize.recoveryCodes")) != 10 {
+		t.Fatalf("want ten recovery codes: %s", az.Raw)
+	}
+	tok := e.ok(e.gql("", tokenMutation, M{"in": exchange(spa, az.str("authorize.code"))}))
+	e.signedInWith(e.client, tok.str("token.accessToken"), signedInWithTOTP, e.env.Clock.Now())
+	e.challenge(e.authorize(spa, M{"opaqueLoginId": loginID, "ke3": ke3}))
 }
 
 // A sign-in started over one transport finishes over the other, once.

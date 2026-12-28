@@ -24,6 +24,9 @@ breaking changes; they are marked **Breaking**.
   - The authorization request takes an OPAQUE proof in both: `opaqueLoginId` and `ke3` in
     GraphQL's `authorize`, `opaque_login_id` (field 24) and `ke3` (field 25) in gRPC's
     `OAuthService.Authorize`.
+  - A tenant's MFA rule (see tenant policy below) applies after the proof in both, as over
+    REST: `mfa_enrollment_required` with an `enrollment_token`. An `enrollment_token` next to
+    the OPAQUE fields is `invalid_input`.
 - **Token revocation, and introspection without the envelope.** Two new REST routes for
   OAuth client and resource-server libraries: `POST /api/v1/oauth/revoke` uses the request
   and answer formats of RFC 7009, and `POST /api/v1/oauth/introspect` those of RFC 7662
@@ -54,6 +57,54 @@ breaking changes; they are marked **Breaking**.
     `introspection_endpoint` and `introspection_endpoint_auth_methods_supported`.
   - New audit event `token.revoked`, recorded when a revocation ends a session. Its actor
     is the application; the token is never recorded.
+- **Tenant policy.** A tenant administrator (or root) can require a second factor for all
+  users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
+  minimum password length (`password_min_length`) and a stricter lockout
+  (`max_failed_logins`, `lockout_seconds`) than the server's, over REST, GraphQL and gRPC.
+  A tenant can be stricter than `CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` and
+  `CHABI_LOCKOUT_DURATION`, never looser. A user who must have a second factor and has none
+  sets one up at their next sign-in (`mfa_enrollment_required`). **Turn a rule on only after
+  every instance runs this version.** Turning on `mfa_required` ends sessions that were
+  opened without a second factor, including every session opened before this version, at
+  their next check by Chabi, and a shared sign-in (single sign-on, not ready) opened without
+  one answers `login_required`; access tokens that applications verify themselves stay valid
+  until they expire. See [tenant policy](docs/authentication.md#tenant-policy).
+  - **For apps:** new REST routes `GET` and `PATCH /api/v1/tenants/{tenant_id}/policy` (the
+    `ETag` is the tenant's) and `POST /api/v1/auth/login/mfa/enroll`; a new
+    `enrollment_token` field on `POST /api/v1/auth/login/mfa`,
+    `POST /api/v1/oauth/authorize` and `POST /api/v1/sso/authorize` (single sign-on, not
+    ready), whose answers carry `recovery_codes` after a sign-in that set up MFA; the four
+    policy fields on the tenant representation. GraphQL has `tenantPolicy`,
+    `updateTenantPolicy`, `beginMfaEnrollment`, `enrollmentToken` on `loginMfa`,
+    `AuthorizeInput` and `SSOAuthorizeInput` (single sign-on, not ready), and
+    `recoveryCodes` on `LoginResult`, `Authorization` and `SSOAuthorization`; `loginMfa`'s
+    `mfaToken` is now optional (`String`). gRPC has `TenantService.GetTenantPolicy` and
+    `UpdateTenantPolicy`, `AuthService.BeginMFAEnrollment`, `enrollment_token` on
+    `LoginMFARequest`, `AuthorizeRequest` and `SSOAuthorizeRequest` (single sign-on, not
+    ready), `recovery_codes` on their responses, and `Tenant` fields 10 to 13. New error
+    codes: `mfa_enrollment_required`, `invalid_enrollment_token` and
+    `mfa_required_by_policy`. A change is audited as `tenant.policy.updated`.
+  - **Known limits:** the first set-up at sign-in is trust on first use: until a covered
+    user has set MFA up (and again after an administrator turns it off), whoever knows the
+    password can set up the authenticator; the user is told by email. Passwords for OPAQUE
+    sign-in (experimental) are not length-checked (the server never sees them). A passkey
+    counts as a second factor on the authenticator's own word. A tenant administrator can
+    turn the rule off.
+  - **Upgrading:** a new migration adds four columns to `tenants` and an `auth_methods`
+    column to `sessions` and `sso_sessions`, all with defaults (PostgreSQL and SQLite
+    `0014_tenant_policy`, MySQL `0011_tenant_policy`). MongoDB needs no step: documents
+    without the fields read as `off`, 0 and no methods. The cached tenant record has a new
+    version, so copies cached by the previous version are not used. An older version run
+    against the new schema does not enforce the rules: turn them off before going back.
+- **Tokens say how the user signed in.** Access tokens, ID tokens and introspection carry
+  `amr` and `auth_time` (REST, GraphQL and gRPC; `amr` is also in the discovery document's
+  `claims_supported`). Chabi puts these values in `amr`: `pwd` for a password (also with
+  OPAQUE, which is experimental), `otp` for an authenticator app code, `user` for a security
+  key or a passkey, and `mfa` when a second factor was checked in that sign-in or a passkey
+  stood in for both. A Google or GitHub sign-in and a remembered device add nothing, and
+  sessions opened before this version have no `amr`. A refresh keeps both values.
+  Client-credentials tokens carry neither. Chabi makes no claim of conformance for these
+  values. In Go, `jwt.Claims` has `AMR`.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
@@ -464,6 +515,12 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **A mixed second step has a new message.** The `invalid_request` answer to a second step
+  that mixes its fields now names `enrollment_token` too. The code is unchanged.
+- **A password reset checks its token before the new password.** The minimum length now
+  depends on the token's tenant, so a reset with an unknown or used token answers
+  `invalid_verification_token` even when the password is also too short. A password that is
+  too short still does not use the token up.
 - **Building Chabi now needs Go 1.27 or newer.** Before, the core module needed Go 1.24 and
   the other modules Go 1.26.
 

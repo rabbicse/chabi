@@ -184,7 +184,7 @@ func TestWebAuthn(t *testing.T) {
 	} {
 		_, err := h.auth.LoginMFA(h.basic(c), req)
 		expect(t, err, codes.InvalidArgument, "invalid_request")
-		if !strings.Contains(err.Error(), "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential") {
+		if !strings.Contains(err.Error(), "send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else") {
 			t.Errorf("%s: message %v", name, err)
 		}
 	}

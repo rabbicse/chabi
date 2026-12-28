@@ -308,6 +308,10 @@ func TestPlainIntrospection(t *testing.T) {
 		if !reflect.DeepEqual(m["aud"], []any{id}) {
 			t.Fatalf("aud must be an array holding the client ID: %s", raw)
 		}
+		// The user signed in with a password at the moment the token was issued.
+		if !reflect.DeepEqual(m["amr"], []any{"pwd"}) || m["auth_time"] != m["iat"] {
+			t.Fatalf("amr and auth_time must say how and when the user signed in: %s", raw)
+		}
 	}
 	check(h.form(plainIntroPath, url.Values{"token": {access}}, client))
 	check(h.form(plainIntroPath, url.Values{"token": {access}, "client_id": {id}, "client_secret": {secret}}, ""))
@@ -320,6 +324,84 @@ func TestPlainIntrospection(t *testing.T) {
 	body, _ := json.Marshal(M{"token": access})
 	status, hdr, raw = h.post(plainIntroPath, string(body), client, "Content-Type", "application/json")
 	wantOAuthError(t, status, hdr, raw, 400, "invalid_request")
+}
+
+// Nobody signed in for a client-credentials token: its answer has the token's
+// own members and no session, amr or auth_time.
+func TestPlainIntrospectionOfAClientCredentialsToken(t *testing.T) {
+	h, _, client, _, _ := revocationSetup(t)
+	id, _, _ := strings.Cut(client, ":")
+	_, _, raw := h.form(plainIntroPath, url.Values{"token": {clientCredentialsToken(t, h, client)}}, client)
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m["active"] != true || m["sub"] != id || m["token_type"] != "Bearer" ||
+		!reflect.DeepEqual(m["aud"], []any{id}) || m["jti"] == nil || m["nbf"] == nil {
+		t.Fatalf("introspection: %s", raw)
+	}
+	for _, member := range []string{"amr", "auth_time", "sid", "email"} {
+		if _, has := m[member]; has {
+			t.Errorf("a client-credentials token has %s: %s", member, raw)
+		}
+	}
+}
+
+// The tenant's MFA rule and token revocation together. A session the rule
+// stopped is inactive on both introspection routes, with nothing said about
+// how the user signed in. It is not revoked: it comes back when the rule is
+// turned off, unless its refresh or access token was revoked meanwhile.
+func TestRevocationUnderTheMFARule(t *testing.T) {
+	h := newMFAHarness(t, nil)
+	rule := func(v string) {
+		t.Helper()
+		h.expect(h.do("PATCH", "/api/v1/tenants/"+h.tenantID+"/policy", adminKey, M{"mfa_required": v}), 200, "")
+	}
+	introspect := func(token string) (plain, enveloped string) {
+		t.Helper()
+		status, _, raw := h.form(plainIntroPath, url.Values{"token": {token}}, h.client)
+		if status != 200 {
+			t.Fatalf("plain introspection: %d %s", status, raw)
+		}
+		env := h.expect(h.do("POST", "/api/v1/auth/introspect", h.client, M{"token": token}), 200, "")
+		return strings.TrimSpace(string(raw)), string(env.Body.Data)
+	}
+	type session struct{ name, access, refresh, revoke string }
+	var sessions []session
+	for _, name := range []string{"kept", "by_refresh_token", "by_access_token"} {
+		_, access, refresh := h.user(h.client, name+"@example.com")
+		s := session{name: name, access: access, refresh: refresh}
+		switch name {
+		case "by_refresh_token":
+			s.revoke = refresh
+		case "by_access_token":
+			s.revoke = access
+		}
+		sessions = append(sessions, s)
+		if plain, enveloped := introspect(access); !strings.Contains(plain, `"amr":["pwd"]`) || !strings.Contains(plain, `"token_type":"Bearer"`) || plain != enveloped {
+			t.Fatalf("%s before the rule:\nplain:     %s\nenveloped: %s", name, plain, enveloped)
+		}
+	}
+
+	rule("all")
+	for _, s := range sessions {
+		if plain, enveloped := introspect(s.access); plain != `{"active":false}` || enveloped != plain {
+			t.Errorf("%s under the rule:\nplain:     %s\nenveloped: %s", s.name, plain, enveloped)
+		}
+		if s.revoke != "" {
+			status, hdr, raw := h.form(revokePath, url.Values{"token": {s.revoke}}, h.client)
+			wantRevoked(t, status, hdr, raw)
+		}
+	}
+
+	rule("off")
+	for _, s := range sessions {
+		live := s.revoke == ""
+		if plain, _ := introspect(s.access); strings.Contains(plain, `"active":true`) != live {
+			t.Errorf("%s after the rule: %s, want active %v", s.name, plain, live)
+		}
+		status, _ := h.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.refresh}}, h.client)
+		if (status == 200) != live {
+			t.Errorf("%s after the rule: refresh answered %d, want live %v", s.name, status, live)
+		}
+	}
 }
 
 // The precedence this pins: when a request carries an HTTP Basic header, the
