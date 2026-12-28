@@ -5,7 +5,8 @@
  *
  * New, not independently reviewed, not published yet.
  */
-import { ChabiApiError, ChabiUnavailableError, SignedOutError } from "./errors.js";
+import { ChabiUnavailableError, SignedOutError, endsSession } from "./errors.js";
+import type { ChabiApiError } from "./errors.js";
 import { assertFunction, assertHeader, assertSecureUrl, discard, isRedirect } from "./http.js";
 import { memoryStore } from "./store.js";
 import type { TokenStore } from "./store.js";
@@ -59,9 +60,6 @@ interface Held {
   /** Whether the store has the refresh token too. */
   saved: boolean;
 }
-
-/** The answers to a refresh that end the session. Every other failure leaves it as it was. */
-const REFUSED: readonly string[] = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"];
 
 function isText(value: unknown): value is string {
   return typeof value === "string" && value !== "";
@@ -377,7 +375,7 @@ export class Session {
     try {
       fresh = usable(await this.#api.refresh(token));
     } catch (error) {
-      if (!(error instanceof ChabiApiError) || !REFUSED.includes(error.code)) {
+      if (!endsSession(error)) {
         this.#failure = { error };
         throw error;
       }

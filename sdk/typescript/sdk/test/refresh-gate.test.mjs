@@ -110,15 +110,16 @@ test("a refused token is null and a failed refresh is thrown and not remembered"
     assert.equal(sent(), count + 1);
   }));
 
-test("only an answer of Chabi from 400 to 499 but 429 is a refusal", async () => {
-  for (const status of [400, 401, 403, 499]) {
+test("only the three refresh codes are a refusal", async () => {
+  for (const code of ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"]) {
     const { gate, calls } = byHand();
     const result = gate.refresh("a token");
-    calls[0].reject(apiError(status));
-    assert.equal(await result, null, String(status));
+    calls[0].reject(apiError(401, code));
+    assert.equal(await result, null, code);
   }
-  const notChabi = Object.assign(new Error("another library's error"), { status: 401 });
-  for (const failure of [apiError(399), apiError(429), apiError(500), new ChabiUnavailableError("unavailable", "no answer"), notChabi]) {
+  const notChabi = Object.assign(new Error("another library's error"), { status: 401, code: "invalid_grant" });
+  const others = [apiError(401, "invalid_client"), apiError(400), apiError(401), apiError(403, "account_disabled"), apiError(429, "rate_limited")];
+  for (const failure of [...others, apiError(500), new ChabiUnavailableError("unavailable", "no answer"), notChabi]) {
     const { gate, calls } = byHand();
     const result = gate.refresh("a token");
     calls[0].reject(failure);
@@ -128,9 +129,24 @@ test("only an answer of Chabi from 400 to 499 but 429 is a refusal", async () =>
   }
 });
 
+test("a wrong client secret throws and signs nobody out", () =>
+  withGate(async ({ chabi, signIn, sent }) => {
+    const { refreshToken, sessionId } = await signIn();
+    const clientWith = (clientSecret) => new ConfidentialClient({ baseUrl: chabi.url, clientId: chabi.clientId, clientSecret });
+    let client = clientWith("not the client secret");
+    const gate = new RefreshGate({ refresh: (token) => client.refresh(token) });
+    const error = await rejection(gate.refresh(refreshToken, sessionId));
+    assert.ok(error instanceof ChabiApiError, String(error));
+    assert.deepEqual([error.status, error.code], [401, "invalid_client"]);
+    // Once the secret is put right, the same token goes on: the session was not ended or remembered as refused.
+    client = clientWith(chabi.clientSecret);
+    assert.equal((await gate.refresh(refreshToken, sessionId)).sessionId, sessionId);
+    assert.equal(sent(), 2);
+  }));
+
 test("a refresh function that throws is a failed refresh", async () => {
   const failure = new Error("thrown, not rejected");
-  const outcomes = [() => { throw failure; }, () => { throw apiError(401); }, () => Promise.resolve(tokensOf("new"))];
+  const outcomes = [() => { throw failure; }, () => { throw apiError(401, "invalid_grant"); }, () => Promise.resolve(tokensOf("new"))];
   const gate = new RefreshGate({ refresh: () => outcomes.shift()() });
   const result = gate.refresh("a token");
   assert.ok(result instanceof Promise);
@@ -157,7 +173,7 @@ test("forget drops a session's entries", async () => {
   // Named by the call only: a refusal, and an answer that does not name the session.
   const { gate, calls } = byHand();
   const all = [gate.refresh("token 1", "session"), gate.refresh("token 2", "session"), gate.refresh("token 3")];
-  calls[0].reject(apiError(401));
+  calls[0].reject(apiError(401, "invalid_grant"));
   calls[1].resolve(tokensOf("2"));
   calls[2].resolve(tokensOf("3"));
   await Promise.all(all);
@@ -243,7 +259,7 @@ test("the raw token is not kept", async () => {
 
   const outcomes = {
     accepted: async () => tokensOf("new", "session"),
-    refused: async () => Promise.reject(apiError(401)),
+    refused: async () => Promise.reject(apiError(401, "invalid_grant")),
     failed: async () => Promise.reject(new Error("failed")),
   };
   for (const [name, refresh] of Object.entries(outcomes)) {

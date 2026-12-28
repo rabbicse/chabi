@@ -9,7 +9,7 @@
  * New, not independently reviewed, not published yet.
  */
 import { createHash } from "node:crypto";
-import { ChabiApiError } from "./errors.js";
+import { endsSession } from "./errors.js";
 import { assertFunction } from "./http.js";
 import type { Tokens } from "./types.js";
 
@@ -42,11 +42,6 @@ interface Entry {
   readonly result: Promise<Tokens | null>;
 }
 
-/** Whether Chabi refused the refresh token, so that asking again is of no use. */
-function isRefusal(error: unknown): boolean {
-  return error instanceof ChabiApiError && error.status >= 400 && error.status < 500 && error.status !== 429;
-}
-
 /**
  * Shares one refresh among all the requests that come with the same refresh token: those
  * that come while it runs, and for `rememberSeconds` those that come after it.
@@ -77,10 +72,11 @@ export class RefreshGate {
   }
 
   /**
-   * The new tokens for this refresh token, or null when Chabi refused it (an answer from
-   * 400 to 499 but 429): the user has to sign in again. Any other failure is thrown, to
-   * all who waited for it, and not remembered: keep the session as it is, and the next
-   * call asks Chabi again.
+   * The new tokens for this refresh token, or null when Chabi refused the token (code
+   * `invalid_refresh_token`, `refresh_token_reused` or `invalid_grant`, as for a
+   * `Session`): the user has to sign in again. Any other failure is thrown, to all who
+   * waited for it, and not remembered: keep the session as it is, and the next call asks
+   * Chabi again. A wrong client secret (`invalid_client`) is one of these.
    *
    * Pass the `sessionId` that belongs to the token when it is known, for `forget`. All
    * callers of one refresh get the same object, so do not change it.
@@ -138,7 +134,7 @@ export class RefreshGate {
       if (entry.answeredId !== undefined && entry.forgotten.has(entry.answeredId)) this.#drop(key, entry);
       return tokens;
     } catch (error) {
-      if (isRefusal(error)) return null;
+      if (endsSession(error)) return null;
       this.#drop(key, entry);
       throw error;
     } finally {

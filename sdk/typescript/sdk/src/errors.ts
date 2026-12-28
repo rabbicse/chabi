@@ -102,6 +102,14 @@ export class ChabiApiError extends ChabiError {
   }
 }
 
+/** The answers to a refresh that end a session. Every other failure leaves it as it was. */
+const REFUSED_REFRESH: readonly string[] = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"];
+
+/** Whether the failure of a refresh is Chabi refusing the refresh token, so that the user has to sign in again. */
+export function endsSession(error: unknown): error is ChabiApiError {
+  return error instanceof ChabiApiError && REFUSED_REFRESH.includes(error.code);
+}
+
 /** The password was right and the user has MFA: finish with `mfaToken` and a code. */
 export class MfaRequiredError extends ChabiApiError {
   /** Readable as a property only: it is half of a sign-in. */
