@@ -110,6 +110,13 @@ func (a *API) userinfo(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// introspectionAuthMethods is what both metadata documents list for the
+// introspection endpoint. It never contains "none": that endpoint answers
+// only a confidential application.
+func introspectionAuthMethods() []string {
+	return []string{"client_secret_basic", "client_secret_post"}
+}
+
 // oidcDiscovery is the OpenID Provider configuration document. It lists only
 // what Chabi implements: the authorization code flow, ID tokens signed with
 // the configured algorithm, and the openid, email and profile scopes.
@@ -132,6 +139,10 @@ func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 		"claims_supported":                               []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "sid", "email", "email_verified", "name"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
+		"revocation_endpoint":                            iss + "/api/v1/oauth/revoke",
+		"revocation_endpoint_auth_methods_supported":     []string{"client_secret_basic", "client_secret_post", "none"},
+		"introspection_endpoint":                         iss + "/api/v1/oauth/introspect",
+		"introspection_endpoint_auth_methods_supported":  introspectionAuthMethods(),
 		"authorization_response_iss_parameter_supported": true,
 	})
 	return nil
@@ -151,6 +162,10 @@ func (a *API) oauthMetadata(w http.ResponseWriter, _ *http.Request) error {
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token", "client_credentials"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
+		"revocation_endpoint":                            iss + "/api/v1/oauth/revoke",
+		"revocation_endpoint_auth_methods_supported":     []string{"client_secret_basic", "client_secret_post", "none"},
+		"introspection_endpoint":                         iss + "/api/v1/oauth/introspect",
+		"introspection_endpoint_auth_methods_supported":  introspectionAuthMethods(),
 		"authorization_response_iss_parameter_supported": true,
 	})
 	return nil

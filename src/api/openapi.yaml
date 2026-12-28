@@ -199,6 +199,13 @@ paths:
                   grant_types_supported: { type: array, items: { type: string } }
                   code_challenge_methods_supported: { type: array, items: { type: string } }
                   token_endpoint_auth_methods_supported: { type: array, items: { type: string } }
+                  revocation_endpoint: { type: string }
+                  revocation_endpoint_auth_methods_supported: { type: array, items: { type: string } }
+                  introspection_endpoint: { type: string }
+                  introspection_endpoint_auth_methods_supported:
+                    type: array
+                    items: { type: string }
+                    description: Never contains `none`; introspection needs a confidential application.
                   authorization_response_iss_parameter_supported: { type: boolean }
   /.well-known/openid-configuration:
     get:
@@ -210,6 +217,9 @@ paths:
         with PKCE, signed ID tokens (RS256 by default) with `nonce` and `at_hash`, `prompt` and
         `max_age`, the `openid`, `email` and `profile` scopes, and the userinfo endpoint.
         `prompt=none` and `prompt=consent` always fail. It has not been through OpenID certification.
+        It also names the token revocation and introspection endpoints
+        (`revocation_endpoint`, `introspection_endpoint`) and the client authentication
+        methods each accepts.
       security: []
       responses:
         "200":
