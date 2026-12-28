@@ -1,0 +1,299 @@
+"""The urllib transport against the fake Chabi."""
+
+from __future__ import annotations
+
+import socket
+import traceback
+import unittest
+import urllib.error
+from unittest import mock
+
+from chabi import ChabiApiError, ChabiUnavailableError, _http
+from chabi._http import UrllibTransport, assert_secure_url, send
+from chabi._wire import MAX_BODY_BYTES, Request, build, read
+from tests.fake_chabi import FakeChabi
+
+MARKERS = ("PW-MARKER", "AT-MARKER", "RT-MARKER", "SECRET-MARKER", "MARKER")
+
+
+def shown(error: BaseException) -> str:
+    """Everything a log line or a traceback would print of the error."""
+    return str(error) + repr(error) + repr(error.args) + "".join(traceback.format_exception(error))
+
+
+def closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+    return port
+
+
+class HttpTest(unittest.TestCase):
+    def assert_no_marker(self, text: str) -> None:
+        for marker in MARKERS:
+            self.assertNotIn(marker, text)
+
+    def test_a_request_reaches_chabi_and_the_answer_is_read(self) -> None:
+        with FakeChabi() as fake:
+            fake.add_user("ada@example.com", "correct horse", name="Ada")
+            transport = UrllibTransport(fake.url)
+            self.assertEqual(transport.origin, fake.url)
+            body = {"client_id": fake.client_id, "email": "ada@example.com", "password": "correct horse"}
+            response = transport(build("POST", "/api/v1/auth/login", body=body))
+            self.assertEqual(response.status, 200)
+            self.assertTrue(response.headers["content-type"].startswith("application/json"))
+            self.assertIn("x-request-id", response.headers)
+            data = read(response)
+            self.assertEqual(data["token_type"], "Bearer")
+            self.assertEqual(data["user"]["email"], "ada@example.com")
+            self.assertTrue(data["refresh_token"])
+
+            sent = fake.requests[-1]
+            self.assertEqual((sent["method"], sent["path"]), ("POST", "/api/v1/auth/login"))
+            self.assertEqual(sent["headers"]["accept"], "application/json")
+            self.assertEqual(sent["headers"]["content-type"], "application/json")
+
+            # A bearer token and an answer that is an error with a body.
+            profile = read(transport(build("GET", "/api/v1/users/me", bearer=data["access_token"])))
+            self.assertEqual(profile["name"], "Ada")
+            self.assertEqual(fake.requests[-1]["headers"]["authorization"], "Bearer " + data["access_token"])
+            with self.assertRaises(ChabiApiError) as caught:
+                read(transport(build("GET", "/api/v1/users/me", bearer="nope")))
+            self.assertEqual((caught.exception.status, caught.exception.code), (401, "unauthenticated"))
+            self.assertTrue(caught.exception.request_id)
+
+            # 204, a form, the token endpoint's error shape, and an answer that is not JSON.
+            logout = {"client_id": fake.client_id, "refresh_token": data["refresh_token"]}
+            self.assertIsNone(read(transport(build("POST", "/api/v1/auth/logout", body=logout))))
+            form = {"grant_type": "refresh_token", "client_id": fake.client_id, "refresh_token": "x"}
+            with self.assertRaises(ChabiApiError) as caught:
+                read(transport(build("POST", "/api/v1/oauth/token", form=form)), plain=True)
+            self.assertEqual((caught.exception.status, caught.exception.code), (400, "invalid_grant"))
+            with self.assertRaises(ChabiUnavailableError) as garbage:
+                read(transport(build("GET", "/garbage")))
+            self.assertEqual(garbage.exception.code, "invalid_response")
+
+            # A base URL with a trailing slash or a path prefix.
+            self.assertEqual(UrllibTransport(fake.url + "/").origin, fake.url)
+            self.assertEqual(UrllibTransport(fake.url + "/")(build("GET", "/garbage")).body, b"not json")
+            self.assertEqual(UrllibTransport(fake.url + "/prefix/").origin, fake.url)
+            self.assertEqual(UrllibTransport("https://ID.example.com:443/x/").origin, "https://id.example.com")
+            self.assertEqual(UrllibTransport("http://[::1]:8080").origin, "http://[::1]:8080")
+
+            # No more than the limit and one byte is read of any answer.
+            fake.garbage = b"a" * (MAX_BODY_BYTES + 4096)
+            self.assertEqual(len(transport(build("GET", "/garbage")).body), MAX_BODY_BYTES + 1)
+
+    def test_no_answer_is_unavailable(self) -> None:
+        transport = UrllibTransport(f"http://127.0.0.1:{closed_port()}", timeout=2.0)
+        with self.assertRaises(ChabiUnavailableError) as caught:
+            transport(build("POST", "/api/v1/auth/login", body={"password": "PW-MARKER"}))
+        self.assertEqual(caught.exception.code, "unavailable")
+        cause = caught.exception.__cause__
+        self.assertIsInstance(cause, _http.TransportFailure)
+        assert isinstance(cause, _http.TransportFailure)
+        self.assertIn("ConnectionRefusedError", cause.name)
+        self.assertIsInstance(cause.errno, int)
+        self.assertIsNone(caught.exception.__context__)
+
+        with FakeChabi() as fake:
+            fake.delay("/api/v1/auth/login", 0.5)
+            slow = UrllibTransport(fake.url, timeout=0.05)
+            with self.assertRaises(ChabiUnavailableError) as caught:
+                slow(build("POST", "/api/v1/auth/login", body={"password": "PW-MARKER"}))
+            self.assertEqual(caught.exception.code, "unavailable")
+            cause = caught.exception.__cause__
+            assert isinstance(cause, _http.TransportFailure)
+            self.assertIn("TimeoutError", cause.name)
+            # Not sent again.
+            self.assertEqual(len(fake.requests), 1)
+
+    def test_a_redirect_is_an_error_not_followed(self) -> None:
+        with FakeChabi() as fake:
+            transport = UrllibTransport(fake.url)
+            cases = (
+                ("POST", "/redirect", {"password": "PW-MARKER"}),
+                ("POST", "/redirect?status=302", {"password": "PW-MARKER"}),
+                ("POST", "/redirect?status=303", {"password": "PW-MARKER"}),
+                ("POST", "/redirect?status=301", {"password": "PW-MARKER"}),
+                ("POST", "/redirect?status=308", {"password": "PW-MARKER"}),
+                ("GET", "/redirect", None),
+                ("GET", "/redirect?status=302", None),
+                ("GET", "/redirect?status=300", None),
+                ("GET", "/redirect?status=304", None),
+            )
+            for method, path, body in cases:
+                fake.requests.clear()
+                with self.assertRaises(ChabiUnavailableError) as caught:
+                    transport(build(method, path, body=body, bearer="AT-MARKER"))
+                e = caught.exception
+                self.assertEqual(e.code, "unavailable", path)
+                self.assertIn("unexpected redirect", str(e))
+                self.assertIn(f"{method} /redirect", str(e))
+                self.assertNotIn("/api/v1/auth/login", str(e))
+                self.assertNotIn("status=", str(e))
+                # Exactly one request: the one that was answered with the redirect.
+                self.assertEqual([r["path"] for r in fake.requests], [path])
+                self.assert_no_marker(shown(e))
+
+    def test_credentials_are_not_sent_over_plain_http(self) -> None:
+        with self.assertRaises(ValueError):
+            UrllibTransport("http://id.example.com")
+        refused = (
+            "http://id.example.com:8080/path",
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost@id.example.com",
+            "http://notlocalhost",
+            "http://10.0.0.5",
+            "ftp://localhost/x",
+            "file:///etc/hosts",
+            "//id.example.com",
+            "id.example.com",
+            "",
+            "http://",
+            "https://",
+        )
+        for url in refused:
+            with self.assertRaises(ValueError, msg=url):
+                UrllibTransport(url)
+            with self.assertRaises(ValueError, msg=url):
+                assert_secure_url(url, False, "base_url")
+        allowed = (
+            "http://localhost:8080",
+            "http://127.0.0.1:1",
+            "http://[::1]:1",
+            "http://app.localhost",
+            "http://LOCALHOST:8080",
+            "https://id.example.com",
+            "https://id.example.com:8443/chabi",
+        )
+        for url in allowed:
+            UrllibTransport(url)
+            assert_secure_url(url, False, "base_url")
+        UrllibTransport("http://id.example.com", allow_insecure_http=True)
+        assert_secure_url("http://id.example.com", True, "base_url")
+
+        # allow_insecure_http allows http, nothing else.
+        for url in ("ftp://id.example.com", "file:///etc/hosts", "id.example.com", "http://"):
+            with self.assertRaises(ValueError, msg=url):
+                UrllibTransport(url, allow_insecure_http=True)
+        # Credentials, a query or a fragment in the URL are refused and not echoed.
+        for url in (
+            "https://user:PW-MARKER@id.example.com",
+            "https://id.example.com/?key=PW-MARKER",
+            "https://id.example.com/#PW-MARKER",
+            "http://PW-MARKER.example.com",
+        ):
+            with self.assertRaises(ValueError) as caught:
+                UrllibTransport(url)
+            self.assert_no_marker(shown(caught.exception))
+        # The message names what was refused.
+        with self.assertRaises(ValueError) as caught:
+            assert_secure_url("http://id.example.com", False, "jwks_url")
+        self.assertIn("jwks_url", str(caught.exception))
+        # send() refuses the same URLs itself, before any request leaves.
+        with self.assertRaises(ValueError):
+            send("file:///etc/hosts", build("GET", "/x"), 1.0)
+
+    def test_errors_do_not_carry_secrets(self) -> None:
+        with FakeChabi() as fake:
+            fake.add_user("ada@example.com", "right")
+            transport = UrllibTransport(fake.url)
+            body = {"client_id": fake.client_id, "email": "ada@example.com", "password": "PW-MARKER"}
+            with self.assertRaises(ChabiApiError) as caught:
+                read(transport(build("POST", "/api/v1/auth/login", body=body)))
+            self.assertEqual(caught.exception.code, "invalid_credentials")
+            self.assert_no_marker(shown(caught.exception))
+
+            # No answer in time: the error names the method and the path, nothing sent.
+            fake.delay("/api/v1/auth/login", 0.5)
+            slow = UrllibTransport(fake.url, timeout=0.05)
+            request = build(
+                "POST",
+                "/api/v1/auth/login?hint=SECRET-MARKER",
+                body=body,
+                authorization="Basic SECRET-MARKER",
+                headers={"X-Forwarded-For": "RT-MARKER"},
+            )
+            with self.assertRaises(ChabiUnavailableError) as unavailable:
+                slow(request)
+            self.assertIn("POST /api/v1/auth/login", str(unavailable.exception))
+            self.assert_no_marker(shown(unavailable.exception))
+            self.assert_no_marker(unavailable.exception.message)
+
+            # An answer that is not Chabi's: its body is not quoted.
+            fake.garbage = b"AT-MARKER not json"
+            with self.assertRaises(ChabiUnavailableError) as garbage:
+                read(transport(build("GET", "/garbage", bearer="AT-MARKER")))
+            self.assert_no_marker(shown(garbage.exception))
+
+        # Nobody listening.
+        gone = UrllibTransport(f"http://127.0.0.1:{closed_port()}", timeout=2.0)
+        with self.assertRaises(ChabiUnavailableError) as refused:
+            gone(build("POST", "/api/v1/auth/refresh", body={"refresh_token": "RT-MARKER"}, bearer="AT-MARKER"))
+        self.assert_no_marker(shown(refused.exception))
+        self.assert_no_marker(refused.exception.message)
+
+    def test_a_header_value_with_a_line_break_is_refused_before_sending(self) -> None:
+        with FakeChabi() as fake:
+            transport = UrllibTransport(fake.url)
+            for bad in ("AT\nMARKER", "AT\rMARKER", "AT\r\nX-Evil: MARKER", "AT\x00MARKER"):
+                with self.assertRaises(ValueError) as built:
+                    build("GET", "/api/v1/users/me", bearer=bad)
+                self.assert_no_marker(shown(built.exception))
+                # A request that did not come from build() is checked again by the transport.
+                for headers in (
+                    {"Authorization": "Bearer " + bad},
+                    {"X-Forwarded-For": bad},
+                    {"X-Evil\r\nMARKER": "1"},
+                ):
+                    with self.assertRaises(ValueError) as sent:
+                        transport(Request("GET", "/api/v1/users/me", headers, None))
+                    self.assert_no_marker(shown(sent.exception))
+            self.assertEqual(fake.requests, [])
+
+    def test_a_transport_failure_is_not_the_cause(self) -> None:
+        class Loud(OSError):
+            def __init__(self) -> None:
+                super().__init__(104, "reset while sending Bearer AT-MARKER")
+                self.request_body = b'{"password":"PW-MARKER"}'
+                self.filename = "MARKER"
+
+        failures: tuple[BaseException, ...] = (
+            Loud(),
+            urllib.error.URLError(Loud()),
+            urllib.error.URLError("MARKER in a reason that is text"),
+            TimeoutError("timed out reading MARKER"),
+            ValueError("Invalid header value b'Bearer AT\\nMARKER'"),
+            RuntimeError("MARKER"),
+        )
+        transport = UrllibTransport("https://id.example.com")
+        request = build("POST", "/api/v1/auth/login", body={"password": "PW-MARKER"}, bearer="AT-MARKER")
+        for failure in failures:
+            with mock.patch.object(_http, "_SEND", mock.Mock(side_effect=failure)):
+                with self.assertRaises(ChabiUnavailableError) as caught:
+                    transport(request)
+            e = caught.exception
+            self.assertEqual(e.code, "unavailable")
+            self.assert_no_marker(shown(e))
+            cause = e.__cause__
+            assert isinstance(cause, _http.TransportFailure)
+            self.assertIsNone(cause.__cause__)
+            self.assertIsNone(cause.__context__)
+            self.assertIsNone(e.__context__)
+            inner = failure.reason if isinstance(failure, urllib.error.URLError) else failure
+            if isinstance(inner, BaseException):
+                self.assertIn(type(inner).__name__, cause.name)
+                self.assertIn(type(inner).__name__, shown(e))
+            self.assertIn(type(failure).__name__, cause.name)
+        with mock.patch.object(_http, "_SEND", mock.Mock(side_effect=Loud())):
+            with self.assertRaises(ChabiUnavailableError) as caught:
+                transport(request)
+        cause = caught.exception.__cause__
+        assert isinstance(cause, _http.TransportFailure)
+        self.assertEqual((cause.name, cause.errno), ("Loud", 104))
+
+
+if __name__ == "__main__":
+    unittest.main()

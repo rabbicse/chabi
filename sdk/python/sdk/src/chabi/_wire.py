@@ -1,0 +1,204 @@
+"""How a request to Chabi is built and how its answer is read. No I/O.
+
+The blocking and the ``asyncio`` clients both use these two functions, so every
+rule about a request or an answer is written once. Nothing here quotes a body or a
+header value in an error: an error is often formatted into a log line.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+from .errors import ChabiUnavailableError, api_error
+
+MAX_BODY_BYTES = 1 << 20
+"""The most of an answer that is read (1 MiB). A longer one is not Chabi's."""
+
+_TOKEN_CHARS = frozenset(
+    "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+
+@dataclass(frozen=True)
+class Request:
+    """A request to send. ``path`` starts with ``/`` and is joined to the base URL.
+
+    ``repr()`` shows the method and the path only: the headers may hold a token or
+    the client secret, the body a password.
+    """
+
+    method: str
+    path: str
+    headers: Mapping[str, str] = field(repr=False)
+    body: bytes | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Response:
+    """An answer as received. Header names are lower-cased by whoever builds it.
+
+    ``repr()`` shows the status only: the body may hold tokens.
+    """
+
+    status: int
+    headers: Mapping[str, str] = field(repr=False)
+    body: bytes = field(repr=False)
+
+
+def build(
+    method: str,
+    path: str,
+    *,
+    body: Any = None,
+    form: Mapping[str, str] | None = None,
+    bearer: str | None = None,
+    authorization: str | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> Request:
+    """The request for one call.
+
+    ``body`` is sent as JSON, ``form`` as a URL-encoded form; ``bearer`` is an access
+    token, ``authorization`` a whole header value. A header value with a line break
+    is refused, so a value cannot add a header of its own.
+    """
+    if body is not None and form is not None:
+        raise TypeError("give body or form, not both")
+    if bearer is not None and authorization is not None:
+        raise TypeError("give bearer or authorization, not both")
+    verb = method.upper()
+    if not (verb.isascii() and verb.isalpha()):
+        raise ValueError("method must be letters only")
+    if not path.startswith("/"):
+        raise ValueError("path must start with /")
+    if not path.isascii() or any(ch <= " " or ch == "\x7f" for ch in path):
+        raise ValueError("path must not contain spaces, control or non-ASCII characters")
+
+    out: dict[str, str] = {"Accept": "application/json"}
+    data: bytes | None = None
+    if body is not None:
+        data = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        out["Content-Type"] = "application/json"
+    elif form is not None:
+        data = urllib.parse.urlencode(form).encode("ascii")
+        out["Content-Type"] = "application/x-www-form-urlencoded"
+    if bearer is not None:
+        if not bearer:
+            raise ValueError("bearer is empty")
+        out["Authorization"] = "Bearer " + bearer
+    elif authorization is not None:
+        out["Authorization"] = authorization
+    seen = {name.lower() for name in out}
+    for name, value in (headers or {}).items():
+        if name.lower() in seen:
+            raise ValueError("a header is given twice")
+        seen.add(name.lower())
+        out[name] = value
+    check_headers(out)
+    return Request(verb, path, out, data)
+
+
+def check_headers(headers: Mapping[str, str]) -> None:
+    """Raise ``ValueError`` for a header that could add a line of its own.
+
+    A value with CR, LF, NUL or another control character is refused, and so is a
+    name that is not a token. The value is never quoted in the error: it may be a
+    token. Transports call this again before sending, for a request that was not
+    made by ``build``.
+    """
+    for name, value in headers.items():
+        if not name or not all(ch in _TOKEN_CHARS for ch in name):
+            raise ValueError("a header name is not valid")
+        if any((ch < " " and ch != "\t") or ch == "\x7f" or ch > "\xff" for ch in value):
+            raise ValueError(f"the value of header {name} contains a character that is not allowed")
+
+
+def read(response: Response, *, plain: bool = False) -> Any:
+    """What an answer says: its data, or the error it is.
+
+    An enveloped answer (``{"data": …, "meta": …}``) returns ``data``. With ``plain``
+    a successful answer returns the object itself (the token endpoint, the key set).
+    An error answer raises ``ChabiApiError`` with Chabi's code; an answer that is not
+    one of Chabi's shapes raises ``ChabiUnavailableError("invalid_response")``.
+    """
+    status = response.status
+    ok = 200 <= status < 300
+    request_id = response.headers.get("x-request-id") or None
+    retry_after = _retry_after(response.headers.get("retry-after"))
+    if len(response.body) > MAX_BODY_BYTES:
+        raise _invalid("the answer is too large")
+    if not response.body:
+        if ok:
+            return None
+        raise api_error(
+            status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
+        )
+    try:
+        answer = json.loads(response.body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        # "from None": the parser's error holds the whole body.
+        raise _invalid("the answer is not JSON") from None
+    if not isinstance(answer, dict):
+        raise _invalid("the answer is not a JSON object")
+
+    error = answer.get("error")
+    if isinstance(error, dict):
+        code = error.get("code")
+        if not isinstance(code, str) or not code:
+            raise _invalid("the error has no code")
+        message = error.get("message")
+        details = error.get("details")
+        meta = answer.get("meta")
+        from_meta = meta.get("request_id") if isinstance(meta, dict) else None
+        raise api_error(
+            status,
+            code,
+            message if isinstance(message, str) else "",
+            details={
+                name: value
+                for name, value in (details.items() if isinstance(details, dict) else ())
+                if isinstance(name, str) and isinstance(value, str)
+            },
+            request_id=from_meta if isinstance(from_meta, str) and from_meta else request_id,
+            retry_after=retry_after,
+        )
+    if isinstance(error, str) and error:
+        description = answer.get("error_description")
+        raise api_error(
+            status,
+            error,
+            description if isinstance(description, str) and description else error,
+            request_id=request_id,
+            retry_after=retry_after,
+        )
+    if error is not None:
+        raise _invalid("the error is not an object or a code")
+    if not ok:
+        raise api_error(
+            status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
+        )
+    if plain:
+        return answer
+    if "data" not in answer and "meta" not in answer:
+        raise _invalid("the answer is not an envelope")
+    return answer.get("data")
+
+
+def _invalid(message: str) -> ChabiUnavailableError:
+    return ChabiUnavailableError("invalid_response", message)
+
+
+def _unexpected(status: int) -> str:
+    return f"an answer with status {status} and no error code"
+
+
+def _retry_after(value: str | None) -> int | None:
+    """``Retry-After`` in seconds, when it is a number of seconds."""
+    if value is None:
+        return None
+    text = value.strip()
+    if text.isascii() and text.isdigit() and len(text) <= 9:
+        return int(text)
+    return None

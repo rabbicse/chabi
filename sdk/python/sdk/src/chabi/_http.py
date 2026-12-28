@@ -1,0 +1,186 @@
+"""The blocking transport: ``urllib`` from the standard library, and nothing else.
+
+Two rules live here. A redirect is never followed: Chabi never redirects, so a
+redirect is somebody else answering, and following one would send the password,
+the token or the client secret again, to wherever it points. And nothing is sent
+over plain HTTP unless the host is this machine or the caller allowed it.
+"""
+
+from __future__ import annotations
+
+import http.client
+import math
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import IO, Any, Callable
+
+from ._wire import MAX_BODY_BYTES, Request, Response, check_headers
+from .errors import ChabiUnavailableError
+
+Transport = Callable[[Request], Response]
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class TransportFailure(Exception):
+    """Why no answer came: the class name of the transport's error and its errno.
+
+    This is the ``__cause__`` of a ``ChabiUnavailableError``. The transport's own
+    error is not kept: its message and attributes can quote a header value or bytes
+    of the request, and a traceback prints every cause.
+    """
+
+    name: str
+    errno: int | None
+
+    def __init__(self, name: str, errno: int | None = None) -> None:
+        super().__init__(name if errno is None else f"{name} [errno {errno}]")
+        self.name = name
+        self.errno = errno
+
+
+def _failure(error: BaseException) -> TransportFailure:
+    name = type(error).__name__
+    reason = error.reason if isinstance(error, urllib.error.URLError) else None
+    if isinstance(reason, BaseException):
+        name = f"{name}: {type(reason).__name__}"
+        error = reason
+    errno = getattr(error, "errno", None)
+    return TransportFailure(name, errno if isinstance(errno, int) else None)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: a 3xx answer stays an answer, which ``send`` refuses."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    # Built by hand, not with build_opener: no handler for file:, ftp: or data: URLs.
+    director = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _NoRedirect(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        director.add_handler(handler)
+    return director
+
+
+# Bound once: the one way a request leaves this module.
+_SEND = _opener().open
+
+
+def _is_loopback(host: str) -> bool:
+    return host in _LOOPBACK_HOSTS or host.endswith(".localhost")
+
+
+def assert_secure_url(url: str, allow_insecure_http: bool, what: str) -> None:
+    """Raise ``ValueError`` unless ``url`` is ``https``, or ``http`` to this machine.
+
+    ``allow_insecure_http`` allows ``http`` to any host (a Chabi on an internal
+    network). The URL is not quoted in the error: it may hold credentials.
+    """
+    if not url or "\\" in url or any(ch <= " " or ch == "\x7f" for ch in url):
+        raise ValueError(f"{what} is not a valid URL")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018  (raises ValueError for a port that is not a number)
+    except ValueError:
+        raise ValueError(f"{what} is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError(f"{what} must be an https URL")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"{what} must not contain a user name or a password")
+    if parts.scheme == "http" and not allow_insecure_http and not _is_loopback(host):
+        raise ValueError(
+            f"{what} must use https: plain http is allowed only for a loopback host "
+            "or with allow_insecure_http"
+        )
+
+
+def send(url: str, request: Request, timeout: float) -> Response:
+    """Send ``request`` to ``url`` and return the answer, whatever its status.
+
+    A redirect, no answer and an answer that cannot be read all raise
+    ``ChabiUnavailableError("unavailable")``, whose message names the method and the
+    path only and whose cause is a ``TransportFailure``. At most
+    ``MAX_BODY_BYTES + 1`` bytes of the answer are read.
+    """
+    check_headers(request.headers)
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("the URL must be an http or https URL")
+    where = f"{request.method} {request.path.split('?', 1)[0]}"
+    outgoing = urllib.request.Request(
+        url, data=request.body, headers=dict(request.headers), method=request.method
+    )
+    redirect = False
+    failure: TransportFailure | None = None
+    headers: dict[str, str] = {}
+    body = b""
+    try:
+        answer: Any
+        try:
+            answer = _SEND(outgoing, timeout=timeout)
+        except urllib.error.HTTPError as refused:
+            # An error status is an answer like any other: Chabi says why in the body.
+            answer = refused
+        with answer:
+            status = int(answer.status)
+            if 300 <= status < 400:
+                redirect = True
+            else:
+                headers = {name.lower(): value for name, value in answer.headers.items()}
+                body = answer.read(MAX_BODY_BYTES + 1)
+    except Exception as error:  # noqa: BLE001
+        # Whatever the transport raised (URLError, a timeout, a TLS error, a broken
+        # answer), the caller gets one error, and not this one as its cause.
+        failure = _failure(error)
+    if failure is not None:
+        # Raised outside the except block, so that __context__ is not the original.
+        raise ChabiUnavailableError("unavailable", f"no answer to {where}") from failure
+    if redirect:
+        raise ChabiUnavailableError("unavailable", f"unexpected redirect answering {where}")
+    return Response(status, headers, body)
+
+
+class UrllibTransport:
+    """Sends requests to one Chabi. ``origin`` is its scheme, host and port."""
+
+    origin: str
+
+    def __init__(
+        self, base_url: str, *, timeout: float = 10.0, allow_insecure_http: bool = False
+    ) -> None:
+        assert_secure_url(base_url, allow_insecure_http, "base_url")
+        if "?" in base_url or "#" in base_url:
+            raise ValueError("base_url must not contain a query or a fragment")
+        if not (math.isfinite(timeout) and timeout > 0):
+            raise ValueError("timeout must be a positive number of seconds")
+        parts = urllib.parse.urlsplit(base_url)
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        default_port = 443 if parts.scheme == "https" else 80
+        if parts.port is not None and parts.port != default_port:
+            host = f"{host}:{parts.port}"
+        self.origin = f"{parts.scheme}://{host}"
+        self._base = self.origin + parts.path.rstrip("/")
+        self._timeout = timeout
+
+    def __call__(self, request: Request) -> Response:
+        return send(self._base + request.path, request, self._timeout)
