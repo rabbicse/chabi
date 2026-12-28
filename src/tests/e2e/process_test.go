@@ -50,7 +50,14 @@ type process struct {
 	HTTPURL, GRPCAddr, AdminKey string
 	// logs is the server's output. It holds live tokens: never show it as it is.
 	logs *logBuffer
+	// secrets are values that a failed test must remove before it shows logs,
+	// besides AdminKey and what redact knows by its form.
+	secrets []string
 }
+
+// hide adds values, such as a password that the test made up, to those that are
+// removed from the log before it is shown.
+func (p *process) hide(values ...string) { p.secrets = append(p.secrets, values...) }
 
 // logBuffer collects the server's output while the server is still writing.
 type logBuffer struct {
@@ -74,10 +81,12 @@ func (b *logBuffer) String() string {
 // log, so a log is never shown as it is. CHABI's opaque tokens are a prefix
 // and 256 bits of URL-safe base64: chr_ (refresh token), chv_ (email
 // verification), chp_ (password reset), chc_ (authorization code), chs_
-// (client secret), chso_ (shared sign-in), chd_ (device), chl_ (OPAQUE login)
-// and chx_ (social sign-in state). Access and ID tokens are JWTs.
+// (client secret), chso_ (shared sign-in), chd_ (device), chl_ (OPAQUE login),
+// chx_ and chn_ (social sign-in state and nonce), wch_ (security key challenge)
+// and pch_ (passkey challenge). Access and ID tokens are JWTs. A password has no
+// form to find it by: a test whose requests could be logged names it with hide.
 var (
-	opaqueToken = regexp.MustCompile(`ch(?:so|[rvpcsdlx])_[A-Za-z0-9_-]+`)
+	opaqueToken = regexp.MustCompile(`(?:ch(?:so|[rvpcsdlxn])|[pw]ch)_[A-Za-z0-9_-]+`)
 	jwtToken    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
@@ -102,7 +111,7 @@ func failureLog(driver, log string, secrets ...string) string {
 	if driver != "sqlite" && driver != "memory" {
 		return "server log withheld: it may contain database connection details"
 	}
-	return "server log (tokens and the admin key removed):\n" + redact(log, secrets...)
+	return "server log (tokens and known secrets removed):\n" + redact(log, secrets...)
 }
 
 func freeAddr(t *testing.T) string {
@@ -191,7 +200,7 @@ func startProcess(t *testing.T, env map[string]string) *process {
 			}
 		}
 		if t.Failed() {
-			t.Log(failureLog(vars["CHABI_DB_DRIVER"], logs.String(), p.AdminKey))
+			t.Log(failureLog(vars["CHABI_DB_DRIVER"], logs.String(), append([]string{p.AdminKey}, p.secrets...)...))
 		}
 	})
 	if err := cmd.Start(); err != nil {
@@ -267,9 +276,9 @@ func probe(client *http.Client, conn *grpc.ClientConn, p *process) string {
 
 func TestRedact(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln"
-	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","sso":"chso_q-1_Z","d":"chd_q","l":"chl_q","x":"chx_q","jwt":"` + jwt + `"}`
+	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","sso":"chso_q-1_Z","d":"chd_q","l":"chl_q","x":"chx_q","n":"chn_q-1","pk":"pch_q_2","wk":"wch_q-3","jwt":"` + jwt + `"}`
 	got := redact(log, "adminkey123", "")
-	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "chso_", "chd_", "chl_", "chx_", "eyJ"} {
+	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "chso_", "chd_", "chl_", "chx_", "chn_", "pch_", "wch_", "q-1", "q_2", "q-3", "eyJ"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("redacted log still contains %q", secret)
 		}

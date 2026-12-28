@@ -424,6 +424,15 @@ type ssoStory struct {
 	email, password string
 }
 
+// secrets are the values that the story made up and that no log may show.
+func (s *ssoStory) secrets() []string {
+	out := []string{s.password}
+	for _, app := range []ssoApp{s.signIn, s.a, s.b} {
+		out = append(out, app.ClientSecret, strings.TrimPrefix(app.basic(), "Basic "))
+	}
+	return out
+}
+
 // newSSOStory sets the story up through REST, with the root key.
 func newSSOStory(ctx context.Context, t *testing.T, c *apiClient, on instance, d ssoDriver) *ssoStory {
 	t.Helper()
@@ -444,6 +453,9 @@ func newSSOStory(ctx context.Context, t *testing.T, c *apiClient, on instance, d
 		return ssoApp{appCreds: appCreds{out.ClientID, out.ClientSecret}, id: out.ID, redirectURI: redirectURI}
 	}
 	s.signIn, s.a, s.b = app("sign-in", ssoSignInRedirect), app("app-a", ssoARedirect), app("app-b", ssoBRedirect)
+	// If the log scan finds one of these, the log that the harness then shows must
+	// not have it.
+	on.p.hide(s.secrets()...)
 	c.want(ctx, "setup: set the sign-in app", on, "PUT", tenant+"/sso-application", on.p.AdminKey,
 		map[string]string{"application_id": s.signIn.id}, http.StatusNoContent, nil)
 	for _, target := range []ssoApp{s.a, s.b} {
