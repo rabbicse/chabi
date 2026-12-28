@@ -103,7 +103,13 @@ func (s *Service) revokeForToken(ctx context.Context, app *domain.Application, s
 	if sess.RevokedAt != nil {
 		return nil
 	}
-	if err := s.store.RevokeSession(ctx, sess.ID, s.now()); err != nil {
+	err := s.store.RevokeSession(ctx, sess.ID, s.now())
+	// The session was deleted after it was read. That is a session that is
+	// gone: success, and no event, because nothing was revoked.
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	m.ActorType, m.ActorID = "application", app.ClientID

@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -380,6 +383,82 @@ func TestRevokeIsAudited(t *testing.T) {
 				if strings.Contains(string(raw), secret) {
 					t.Fatalf("the audit event contains the %s", name)
 				}
+			}
+		})
+	}
+}
+
+// revokeFailStore answers RevokeSession with err and leaves the session as
+// it was, which is what a caller sees when the row is deleted, or the
+// database fails, between reading the session and revoking it.
+type revokeFailStore struct {
+	store.Store
+	err error
+}
+
+func (s *revokeFailStore) RevokeSession(context.Context, string, time.Time) error {
+	return s.err
+}
+
+// newRevokeFailWorld is a world whose store fails RevokeSession with
+// *failure, which the test sets once the sign-in is done.
+func newRevokeFailWorld(t *testing.T) (*world, *revokeFailStore) {
+	t.Helper()
+	f := &revokeFailStore{Store: memory.New()}
+	w := &world{Env: testutil.NewEnv(t, f, nil), t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	return w, f
+}
+
+var revokeTokenKinds = map[string]func(*service.Tokens) string{
+	"refresh_token": func(tok *service.Tokens) string { return tok.RefreshToken },
+	"access_token":  func(tok *service.Tokens) string { return tok.AccessToken },
+}
+
+// The session can be deleted between the read and the update. That is the
+// same as a session that was already gone: success, nothing revoked and
+// nothing audited.
+func TestRevokeSessionGoneDuringRevocationIsSuccess(t *testing.T) {
+	for kind, pick := range revokeTokenKinds {
+		t.Run(kind, func(t *testing.T) {
+			w, f := newRevokeFailWorld(t)
+			w.register("ada@example.com")
+			tok := w.login("ada@example.com")
+			f.err = domain.ErrNotFound
+
+			if err := w.Svc.RevokeToken(ctx, w.app, pick(tok), "", meta); err != nil {
+				t.Fatalf("got %v, want success for a session that vanished", err)
+			}
+			if n := len(w.revocations()); n != 0 {
+				t.Fatalf("got %d token.revoked events for a revocation that revoked nothing, want 0", n)
+			}
+		})
+	}
+}
+
+// Any other store failure is not success: the caller must not believe a
+// session ended when it did not. It is returned as it is, which every
+// transport reports as internal_error, and nothing is audited.
+func TestRevokeStoreFailureIsNotSuccess(t *testing.T) {
+	for kind, pick := range revokeTokenKinds {
+		t.Run(kind, func(t *testing.T) {
+			w, f := newRevokeFailWorld(t)
+			w.register("ada@example.com")
+			tok := w.login("ada@example.com")
+			boom := errors.New("database is down")
+			f.err = boom
+
+			err := w.Svc.RevokeToken(ctx, w.app, pick(tok), "", meta)
+			wantErr(t, err, boom)
+			var de *domain.Error
+			if errors.As(err, &de) {
+				t.Fatalf("the store failure became the client error %v", de)
+			}
+			if !w.sessionLive(tok.SessionID) {
+				t.Fatal("the session was revoked although the store refused")
+			}
+			if n := len(w.revocations()); n != 0 {
+				t.Fatalf("got %d token.revoked events for a failed revocation, want 0", n)
 			}
 		})
 	}

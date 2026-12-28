@@ -322,6 +322,30 @@ func TestPlainIntrospection(t *testing.T) {
 	wantOAuthError(t, status, hdr, raw, 400, "invalid_request")
 }
 
+// The precedence this pins: when a request carries an HTTP Basic header, the
+// application is identified from that header alone, and client_id and
+// client_secret in the body are not consulted. A wrong secret in Basic is
+// therefore refused even when the body holds the right one, on both routes.
+func TestPlainEndpointsBasicWinsOverTheBody(t *testing.T) {
+	h, _, client, access, refresh := revocationSetup(t)
+	id, secret, _ := strings.Cut(client, ":")
+	wrong := id + ":not-the-secret"
+	for name, path := range map[string]string{"revoke": revokePath, "introspect": plainIntroPath} {
+		t.Run(name, func(t *testing.T) {
+			for _, token := range []string{refresh, access} {
+				body := url.Values{"token": {token}, "client_id": {id}, "client_secret": {secret}}
+				status, hdr, raw := h.form(path, body, wrong)
+				wantOAuthError(t, status, hdr, raw, 401, "invalid_client")
+			}
+		})
+	}
+	// Nothing was revoked by the refused requests.
+	h.expect(h.do("GET", "/api/v1/users/me", access, nil), 200, "")
+	if status, tok := h.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, client); status != 200 {
+		t.Fatalf("refresh after refused revocations: %d %v", status, tok)
+	}
+}
+
 // R17: the plain route and the enveloped one carry the same object.
 func TestPlainIntrospectionMatchesTheEnvelope(t *testing.T) {
 	h, _, client, access, _ := revocationSetup(t)
