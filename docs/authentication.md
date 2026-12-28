@@ -580,6 +580,7 @@ authorization request again with `enrollment_token` and `mfa_code` in place of `
 | 401 | `invalid_mfa_code` | Ask for another code. The same token still works until it expires. |
 | 401 | `invalid_mfa_token` | An `enrollment_token` was sent as `mfa_token`. |
 | 400 | `invalid_request` | Both tokens, or the `enrollment_token` with a security-key field, were sent. |
+| 400 | `invalid_input` | The `enrollment_token` was sent with an OPAQUE field in an authorization request. |
 | 409 | `mfa_not_started` | No setup is waiting, or it is older than 10 minutes. Call `/login/mfa/enroll` again. |
 | 409 | `mfa_busy` | Another request with the same token turned MFA on or changed the setup first. |
 | 403 | `mfa_unavailable` | Chabi has no `CHABI_MFA_KEY`. A user the rule covers cannot sign in. |

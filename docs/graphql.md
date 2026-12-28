@@ -56,7 +56,7 @@ Credentials travel in HTTP headers, exactly as for REST.
 | Application: `register`, `login`, `loginMfa`, `beginMfaEnrollment`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a user who [has to set up MFA first](#tenant-policy-and-enrolment-at-sign-in), `enrollmentToken` and `mfaCode` replace them. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -253,8 +253,11 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
-`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink` and
-`unlinkExternalIdentity`. `myExternalIdentities` is not limited.
+`beginPasskeyLogin`, `finishPasskeyLogin`, `myPasskeys`, `beginPasskeyRegistration`,
+`confirmPasskeyRegistration`, `removePasskey`, `startExternalLogin`, `finishExternalLogin`,
+`startExternalLink`, `finishExternalLink` and `unlinkExternalIdentity`.
+`myExternalIdentities` is not limited, and neither are the administrator's `userPasskeys` and
+`removeUserPasskey`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.

@@ -126,7 +126,7 @@ they do, and how they differ from the RFCs, is in
 | `invalid_json` | 400 | Not JSON, wrong types, unknown field, or more than one JSON value |
 | `unsupported_media_type` | 400 | `Content-Type` is not `application/json` |
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
-| `invalid_input` | 400 | The input contains characters the database cannot store |
+| `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token` |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation on a public application |
 | `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
