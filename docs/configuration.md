@@ -85,7 +85,7 @@ those are [counted separately](authentication.md#wrong-codes).
 
 | Variable | Default | Description |
 |---|---|---|
-| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), which is experimental, off by default and not independently reviewed. Base64 (standard or URL alphabet, padding optional) of at least 32 random bytes; generate one with `openssl rand -base64 32`. A value that is not base64 or is too short stops Chabi at startup. While it is unset, the OPAQUE routes answer `404 not_found`. Every instance needs the same value. It **cannot be changed or lost** while anyone uses OPAQUE sign-in: with another key, their sign-ins fail. Keep it apart from the database and its backups. |
+| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), which is experimental, off by default and not independently reviewed. Base64 (standard or URL alphabet, padding optional) of at least 32 random bytes; generate one with `openssl rand -base64 32`. A value that is not base64 or is too short stops Chabi at startup. While it is unset, the OPAQUE routes answer `404 not_found`, and the OPAQUE fields of GraphQL and RPCs of gRPC fail with `not_found`. Every instance needs the same value. It **cannot be changed or lost** while anyone uses OPAQUE sign-in: with another key, their sign-ins fail. Keep it apart from the database and its backups. |
 
 ## Passkeys
 

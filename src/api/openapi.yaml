@@ -59,7 +59,7 @@ tags:
     description: Authorization code flow with PKCE, refresh and client credentials, in the RFCs' wire formats.
   - name: OPAQUE
     description: |
-      Experimental, REST only for now, and off unless `CHABI_OPAQUE_KEY` is set: sign-up,
+      Experimental, off unless `CHABI_OPAQUE_KEY` is set: sign-up,
       sign-in, switching and reset with OPAQUE (RFC 9807), in which the password never
       leaves the client. Clients must use the suite Chabi uses (ristretto255, SHA-512,
       an empty context, Argon2id with a 16-byte zero salt, 64-byte output, t=3, m=65536 KiB,
@@ -760,7 +760,7 @@ paths:
       operationId: opaqueLoginStart
       summary: Start signing in with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set**; while it is off
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set**; while it is off
         this route answers `404 not_found`. The first of two requests of an OPAQUE
         (RFC 9807) sign-in, in which the password never leaves the client.
 
@@ -813,7 +813,7 @@ paths:
       operationId: opaqueLoginFinish
       summary: Finish signing in with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Send the `login_id` from the start, with the same application's
         credentials, and the client's `ke3`. The answer is that of `POST /api/v1/auth/login`:
         tokens, or `401 mfa_required` with an `mfa_token` for
@@ -864,7 +864,7 @@ paths:
       operationId: opaqueRegisterStart
       summary: Start signing up with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). The first of two requests that create a user whose password never
         reaches the server. The email and name are checked as at
         `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
@@ -897,7 +897,7 @@ paths:
       operationId: opaqueRegisterFinish
       summary: Finish signing up with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Send the `registration_id` from the start, with the same application's
         credentials, and the client's `record`. The answer is that of
         `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
@@ -933,7 +933,7 @@ paths:
       operationId: opaqueResetStart
       summary: Start a password reset with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Uses a reset token from `POST /api/v1/auth/password/forgot`, which is
         read here, to answer for its user, but not used up: the `registration_id` can be
         finished only with this token, at `POST /api/v1/auth/opaque/reset/finish`. A token
@@ -972,7 +972,7 @@ paths:
       operationId: opaqueResetFinish
       summary: Finish a password reset with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
         record in place of a new password: uses the token up, stores the record, revokes
         every session of the user, clears any lockout and marks the email verified.
@@ -1643,7 +1643,7 @@ paths:
       operationId: opaqueSwitchStart
       summary: Start switching to OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Registers a new OPAQUE record for the signed-in user, whether they had
         a password or a record before. The calling session must have signed in within the
         last 5 minutes, else `401 recent_sign_in_required`. This route is rate limited.
@@ -1676,7 +1676,7 @@ paths:
       operationId: opaqueSwitchFinish
       summary: Finish switching to OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Stores the record, which replaces the user's password or earlier
         record, and revokes every other session of the user; the calling session stays
         signed in, and must still have signed in within the last 5 minutes.

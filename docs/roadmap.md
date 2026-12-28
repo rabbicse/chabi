@@ -42,11 +42,12 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 ## After that
 
 - **Signing in without sending the password: the rest of OPAQUE sign-in.** Stage 1 is
-  built: the server and its REST routes, with MFA after the proof. It is
+  built: the server and its REST routes, with MFA after the proof. So are stage 2, a
+  TypeScript client for browsers and Node (not published; it uses REST), and stage 4, the
+  same operations over GraphQL and gRPC. All of it is
   [experimental, off by default and not independently reviewed](authentication.md#opaque-sign-in-experimental).
-  Not built yet: a TypeScript client (stage 2); a Rust core with Kotlin, Swift and Dart
-  bindings, and mobile examples that use it (stage 3); and the same operations over
-  GraphQL and gRPC (stage 4). The design needs an independent review before anyone relies
+  Not built yet: a Rust core with Kotlin, Swift and Dart bindings, and mobile examples that
+  use it (stage 3). The design needs an independent review before anyone relies
   on it. See [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
 - **Generic OpenID Connect identity providers.** Google and GitHub are
   [done](authentication.md#sign-in-with-google-or-github) (new, not independently

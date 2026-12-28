@@ -161,7 +161,8 @@ Every RPC of `AuthService` and `OAuthService` counts against the per-address lim
 requests that take credentials, like the REST routes under `/api/v1/auth` and
 `/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
 `RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs and the four passkey RPCs of `AccountService` (the list included), and
-`StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
+`StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`, and `StartOPAQUESwitch`
+and `FinishOPAQUESwitch`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. `StartExternalLogin` and `FinishExternalLogin` are `AuthService` RPCs, so
 they are limited too. `ListMyExternalIdentities` and the other RPCs are not limited.
@@ -182,6 +183,12 @@ Registration, sign-in and tokens. Caller: an application.
 | `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
 | `BeginPasskeyLogin` | `POST /api/v1/auth/passkey/start` |
 | `FinishPasskeyLogin` | `POST /api/v1/auth/passkey/finish` |
+| `StartOPAQUELogin` | `POST /api/v1/auth/opaque/login/start` |
+| `FinishOPAQUELogin` | `POST /api/v1/auth/opaque/login/finish` |
+| `StartOPAQUERegister` | `POST /api/v1/auth/opaque/register/start` |
+| `FinishOPAQUERegister` | `POST /api/v1/auth/opaque/register/finish` |
+| `StartOPAQUEReset` | `POST /api/v1/auth/opaque/reset/start` |
+| `FinishOPAQUEReset` | `POST /api/v1/auth/opaque/reset/finish` |
 | `StartExternalLogin` | `POST /api/v1/auth/external/{provider}/start` |
 | `FinishExternalLogin` | `POST /api/v1/auth/external/{provider}/finish` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
@@ -234,6 +241,8 @@ A user's own account. Caller: the user.
 | `GetMe` | `GET /api/v1/users/me` |
 | `UpdateMe` | `PATCH /api/v1/users/me` |
 | `ChangePassword` | `POST /api/v1/users/me/password` |
+| `StartOPAQUESwitch` | `POST /api/v1/users/me/opaque/start` |
+| `FinishOPAQUESwitch` | `POST /api/v1/users/me/opaque/finish` |
 | `GetMyMFA` | `GET /api/v1/users/me/mfa` |
 | `BeginTOTP` | `POST /api/v1/users/me/mfa/totp` |
 | `ConfirmTOTP` | `POST /api/v1/users/me/mfa/totp/confirm` |
@@ -295,6 +304,31 @@ if the user has MFA) returns a `registration_id` and `public_key_json`;
 `UserService.ListUserPasskeys` and `RemoveUserPasskey`. The new error reasons are
 `invalid_passkey`, `invalid_passkey_registration`, `passkey_not_discoverable`,
 `too_many_passkeys` and `passkey_exists`.
+
+#### OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed.** The rules are those of
+[OPAQUE sign-in](authentication.md#opaque-sign-in-experimental). It is off unless the server
+has `CHABI_OPAQUE_KEY`: the eight RPCs above, and the OPAQUE fields of `Authorize`, answer
+`NOT_FOUND` while it is unset.
+
+- **Sign up:** `StartOPAQUERegister`, then `FinishOPAQUERegister`.
+- **Sign in:** `StartOPAQUELogin` (`email`, `ke1`) returns `login_id`, `ke2` and
+  `expires_in`. `FinishOPAQUELogin` (`login_id`, `ke3`, `device_token`) answers as `Login`
+  does. Or send `opaque_login_id` (field 24) and `ke3` (field 25) in `AuthorizeRequest`, in
+  place of `email` and `password` (mixing them with other credential fields, or sending one
+  without the other, is `INVALID_ARGUMENT`, reason `invalid_input`).
+- **Reset:** with the token from `ForgotPassword`, `StartOPAQUEReset`, then
+  `FinishOPAQUEReset`, which takes no application credentials.
+- **Switch** (a signed-in user, within 5 minutes of signing in): `StartOPAQUESwitch`, then
+  `FinishOPAQUESwitch`.
+
+Protocol messages and records are `bytes`, with no text encoding. The error reasons and the
+rate limit are those of REST, and MFA follows the proof: `FinishOPAQUELogin` fails with
+`mfa_required` and an `mfa_token`, as `Login` does. Single sign-on does not take OPAQUE.
+
+The tests in this module use a stand-in protocol. One end-to-end test,
+`TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's own client.
 
 #### Sign in with Google or GitHub
 
@@ -618,6 +652,9 @@ The operations and their rules are the same. The wire formats differ in these wa
 - **Fields that cannot be changed** are absent from the update messages instead of
   being rejected: a tenant's `slug`, an application's `type`, a user's `email` and
   password.
+- **OPAQUE messages** are `bytes`, where REST uses base64url strings
+  ([OPAQUE sign-in](#opaque-sign-in-experimental)). A message that does not decode is refused
+  by gRPC whether OPAQUE is on or off.
 - **`limit`.** `0` means the default page size. REST rejects `limit=0`.
 - **`SetRolePermissions`.** An empty `permissions` list removes all permissions from
   the role. REST requires the `permissions` member to be present, to tell an empty

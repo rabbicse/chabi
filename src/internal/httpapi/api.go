@@ -125,7 +125,7 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/email-verification/confirm", a.confirmEmail)
 	a.handle("POST /api/v1/auth/password/forgot", a.forgotPassword)
 	a.handle("POST /api/v1/auth/password/reset", a.resetPassword)
-	// OPAQUE (RFC 9807): REST only for now; not_found while CHABI_OPAQUE_KEY is unset.
+	// OPAQUE (RFC 9807; experimental): not_found while CHABI_OPAQUE_KEY is unset.
 	a.handle("POST /api/v1/auth/opaque/login/start", a.opaqueLoginStart)
 	a.handle("POST /api/v1/auth/opaque/login/finish", a.opaqueLoginFinish)
 	a.handle("POST /api/v1/auth/opaque/register/start", a.opaqueSignUpStart)

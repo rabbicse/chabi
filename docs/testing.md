@@ -147,6 +147,14 @@ database and key directory.
   after two switches and after a reset, and checks that the OPRF evaluation in `ke2` stays
   the same, and differs for another account. The two-server tests on
   PostgreSQL, MySQL and MongoDB (below) run the same checks as `TestOPAQUEAcrossInstances`.
+  Over GraphQL and gRPC (experimental, off by default, not independently reviewed), the
+  tests in the two transport modules use a stand-in protocol (`internal/pake/paketest`),
+  because those modules do not depend on `src/opaque`. `TestOPAQUEOverGraphQLAndGRPC` uses
+  the library's own client against a real server process: it signs up over one of the two
+  and signs in over the other, finishes a sign-in started over REST once over gRPC, switches
+  over gRPC and then signs in over REST, and checks `not_found` for a sign-in start without
+  a key. Reset, MFA and the OPAQUE fields of `authorize` / `Authorize` are tested over
+  GraphQL and gRPC only with the stand-in.
 - `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
   and keys are removed from a server log before a failure shows it, the log of a
   server that connects to a database over the network is withheld, and environment overrides reach the server.
@@ -350,7 +358,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Security keys (WebAuthn; new): add, list, remove, sign in with `/auth/login/mfa` and `/oauth/authorize`, public clients, off without a verifier, rate limits, errors | `TestWebAuthnOverHTTP`, `TestWebAuthnAuthorizeOverHTTP`, `TestWebAuthnOffWithoutVerifier`, `TestLoginMFACodeOnlyIsUnchanged`, `TestWebAuthnRoutesAreRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` |
 | Sign in with Google or GitHub (new): provider administration, sign-in and sign-up, link and unlink, the authorization code flow, off without a key, rate limits, errors, the secret never shown | `TestSocialOverHTTP`, `TestSocialAuthorizeOverHTTP`, `TestSocialOffWithoutKey`, `TestSocialRoutesAreRateLimited`, `TestIdentityProvidersNeedTenantAdmin` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` |
-| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | Not offered | Not offered |
+| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | `TestOPAQUEGraphQLSignUpAndSignIn`, `TestOPAQUEGraphQLClient`, `TestOPAQUEGraphQLLockedAtStart`, `TestOPAQUEGraphQLSwitchAndReset`, `TestOPAQUEGraphQLBase64`, `TestOPAQUEGraphQLAuthorize`, `TestOPAQUEGraphQLMFAAfterTheProof`, `TestOPAQUEGraphQLAndRESTShareASignIn`, `TestOPAQUEGraphQLNothingLogged`, `TestOPAQUEGraphQLOff`, `TestOPAQUEGraphQLThrottled` | `TestOPAQUEGRPCSignUpAndSignIn`, `TestOPAQUEGRPCClient`, `TestOPAQUEGRPCLockedAtStart`, `TestOPAQUEGRPCSwitchAndReset`, `TestOPAQUEGRPCAuthorize`, `TestOPAQUEGRPCMFAAfterTheProof`, `TestOPAQUEGRPCNothingLogged`, `TestOPAQUEGRPCOff`, `TestOPAQUEGRPCThrottled` |
 
 Notes:
 

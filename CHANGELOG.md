@@ -10,6 +10,20 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **OPAQUE sign-in over GraphQL and gRPC. Experimental, off by default, not independently
+  reviewed.** An application that speaks GraphQL or gRPC can now sign up, sign in, reset a
+  password with a reset token and switch a signed-in user to a new record, as over REST.
+  Each fails with `not_found` while `CHABI_OPAQUE_KEY` is unset. No change for REST callers.
+  - GraphQL: the mutations `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`,
+    `finishOpaqueRegister`, `startOpaqueReset`, `finishOpaqueReset`, `startOpaqueSwitch` and
+    `finishOpaqueSwitch`. Protocol messages are base64url strings, as in REST.
+  - gRPC: `AuthService.StartOPAQUELogin`, `FinishOPAQUELogin`, `StartOPAQUERegister`,
+    `FinishOPAQUERegister`, `StartOPAQUEReset` and `FinishOPAQUEReset`, and
+    `AccountService.StartOPAQUESwitch` and `FinishOPAQUESwitch`. Protocol messages are
+    `bytes`.
+  - The authorization request takes an OPAQUE proof in both: `opaqueLoginId` and `ke3` in
+    GraphQL's `authorize`, `opaque_login_id` (field 24) and `ke3` (field 25) in gRPC's
+    `OAuthService.Authorize`.
 - **Token revocation, and introspection without the envelope.** Two new REST routes for
   OAuth client and resource-server libraries: `POST /api/v1/oauth/revoke` uses the request
   and answer formats of RFC 7009, and `POST /api/v1/oauth/introspect` those of RFC 7662

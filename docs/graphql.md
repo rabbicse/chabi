@@ -240,8 +240,10 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
-`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink` and
-`unlinkExternalIdentity`. `myExternalIdentities` is not limited.
+`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink`,
+`unlinkExternalIdentity`, `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`,
+`finishOpaqueRegister`, `startOpaqueReset`, `finishOpaqueReset`, `startOpaqueSwitch` and
+`finishOpaqueSwitch`. `myExternalIdentities` is not limited.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
@@ -462,6 +464,37 @@ lists.
 - The new errors are `invalid_passkey`, `invalid_passkey_registration`,
   `passkey_not_discoverable`, `too_many_passkeys` and `passkey_exists`, and
   `webauthn_not_configured` for an application with no relying party.
+
+### OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed.** Sign-up, sign-in, reset and
+switch with OPAQUE, with the rules of the
+[REST flow](authentication.md#opaque-sign-in-experimental). It is off unless the server has
+`CHABI_OPAQUE_KEY`: every mutation and argument below then fails with `not_found`.
+
+- **Sign up:** `startOpaqueRegister(email, name, registrationRequest)`, then
+  `finishOpaqueRegister(registrationId, record)`, which returns the user.
+- **Sign in:** `startOpaqueLogin(email, ke1)` returns `loginId`, `ke2` and `expiresIn`.
+  `finishOpaqueLogin(loginId, ke3, deviceToken)` answers as `login` does. Or send
+  `opaqueLoginId` and `ke3` in the input of `authorize`, in place of `email` and `password`
+  (mixing them with other credential fields, or sending one without the other, is
+  `invalid_input`).
+- **Reset:** with the token from `forgotPassword`,
+  `startOpaqueReset(token, registrationRequest)`, then
+  `finishOpaqueReset(token, registrationId, record)`, which takes no application
+  credentials.
+- **Switch** (a signed-in user, within 5 minutes of signing in):
+  `startOpaqueSwitch(registrationRequest)`, then `finishOpaqueSwitch(registrationId, record)`.
+
+The first five also take `clientId` and `clientSecret`, or HTTP Basic. Protocol messages and
+records (`ke1`, `ke2`, `ke3`, `registrationRequest`, `registrationResponse`, `record`) are
+`String`s holding base64url without padding, as in REST. An argument may carry correct
+padding; anything else is `invalid_input`. The error codes and the rate limit are those of
+REST, and MFA follows the proof: `finishOpaqueLogin` fails with `mfa_required` and an
+`mfa_token`, as `login` does. Single sign-on does not take OPAQUE.
+
+The tests in this module use a stand-in protocol. One end-to-end test,
+`TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's own client.
 
 ### Sign in with Google or GitHub
 
@@ -729,6 +762,10 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Unknown input.** REST answers `invalid_json` for an unknown body field. GraphQL
   refuses an unknown argument or input field with `invalid_query`, and nothing in the
   document runs.
+- **OPAQUE while it is off.** A document that the engine refuses (a missing argument, a
+  wrong type) is `invalid_query` whether OPAQUE is on or off. Otherwise the
+  [OPAQUE](#opaque-sign-in-experimental) mutations and arguments answer `not_found` while it
+  is off.
 - **What cannot be changed.** REST rejects `email` and `password` in a user update and
   `slug` in a tenant update. `updateUser` and `updateTenant` have no such arguments.
 - **Content type.** A wrong `Content-Type` is `415` here and `400` for REST, and here

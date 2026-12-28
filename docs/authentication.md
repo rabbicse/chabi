@@ -1300,11 +1300,11 @@ cannot do.
 
 ## OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** With OPAQUE
+**Experimental, off by default, not independently reviewed.** With OPAQUE
 (RFC 9807), your app proves that the user knows the password without sending it, even at
 sign-up. Chabi stores a record that is not the password. It is off unless
 [`CHABI_OPAQUE_KEY`](configuration.md#opaque-sign-in-experimental) is set; until then its
-routes answer `404 not_found`. GraphQL and gRPC do not have it yet.
+routes answer `404 not_found`. It is served over REST, GraphQL and gRPC.
 
 Your app needs an OPAQUE client set up exactly as Chabi is: ristretto255 for the OPRF and
 the key exchange, SHA-512 for the hash, KDF and MAC, an empty context, no client or
@@ -1342,7 +1342,30 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 - **Chabi cannot check the new password,** so your app must refuse weak and breached
   passwords itself.
 
-The OPAQUE routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
+### Over GraphQL and gRPC
+
+The same operations are served over GraphQL and gRPC (experimental, off by default, not
+independently reviewed). The rules, the error codes and the rate limit are those of REST,
+and MFA follows the proof. While `CHABI_OPAQUE_KEY` is unset, each fails with `not_found`.
+Single sign-on does not take OPAQUE.
+
+| REST | GraphQL mutation | gRPC |
+|---|---|---|
+| `/auth/opaque/login/start` | `startOpaqueLogin` | `AuthService.StartOPAQUELogin` |
+| `/auth/opaque/login/finish` | `finishOpaqueLogin` | `AuthService.FinishOPAQUELogin` |
+| `/auth/opaque/register/start` | `startOpaqueRegister` | `AuthService.StartOPAQUERegister` |
+| `/auth/opaque/register/finish` | `finishOpaqueRegister` | `AuthService.FinishOPAQUERegister` |
+| `/auth/opaque/reset/start` | `startOpaqueReset` | `AuthService.StartOPAQUEReset` |
+| `/auth/opaque/reset/finish` | `finishOpaqueReset` | `AuthService.FinishOPAQUEReset` |
+| `/users/me/opaque/start` | `startOpaqueSwitch` | `AccountService.StartOPAQUESwitch` |
+| `/users/me/opaque/finish` | `finishOpaqueSwitch` | `AccountService.FinishOPAQUESwitch` |
+| `opaque_login_id`, `ke3` of `/oauth/authorize` | `opaqueLoginId`, `ke3` of `authorize` | `opaque_login_id` (field 24), `ke3` (field 25) of `OAuthService.Authorize` |
+
+The protocol messages and records are base64url strings in GraphQL, as in REST, and raw
+`bytes` in gRPC. See [GraphQL](graphql.md#opaque-sign-in-experimental) and
+[gRPC](grpc.md#opaque-sign-in-experimental).
+
+The REST routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
 their limits in the [security model](security.md#opaque-sign-in-experimental).
 
 ## Authorization code flow with PKCE

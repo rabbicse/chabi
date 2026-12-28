@@ -503,7 +503,7 @@ Limits:
 ## OPAQUE sign-in (experimental)
 
 [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental) is **experimental, off by
-default and not independently reviewed**, and is served over REST only. Chabi uses an
+default and not independently reviewed**, and is served over REST, GraphQL and gRPC. Chabi uses an
 implementation of OPAQUE (RFC 9807) that runs the RFC's test vectors. The main
 protections are:
 

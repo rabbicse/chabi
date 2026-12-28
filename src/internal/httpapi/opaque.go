@@ -8,9 +8,10 @@ import (
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
-// OPAQUE sign-in and registration (RFC 9807), served over REST only for now:
-// GraphQL and gRPC do not have these operations yet. The routes answer
-// 404 not_found, whatever the request, while CHABI_OPAQUE_KEY is unset.
+// OPAQUE sign-in and registration (RFC 9807; experimental, off by default,
+// not independently reviewed), served here as GraphQL and gRPC serve it too.
+// The routes answer 404 not_found, whatever the request, while
+// CHABI_OPAQUE_KEY is unset.
 //
 // Every binary field is base64url (RFC 4648 section 5) without padding. A
 // request may pad it; the standard alphabet ("+", "/") and anything else

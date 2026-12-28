@@ -424,7 +424,9 @@ does not use it, so a slow mail server can keep a background task running for lo
 
 ### 5.7 OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** The core
+**Experimental, off by default, not independently reviewed.** REST, GraphQL and gRPC call
+the same use cases. GraphQL takes protocol messages in REST's base64url form, decoded by the
+same function (`pake.DecodeText`); gRPC takes them as bytes. The core
 (`internal/service/opaque.go`) never imports the protocol: it calls the `pake.Server`
 interface in `internal/pake`, which the `src/opaque` module implements with an
 implementation of RFC 9807 that runs the RFC's test vectors. With no `CHABI_OPAQUE_KEY`,
