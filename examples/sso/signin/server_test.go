@@ -454,6 +454,9 @@ func TestErrorRedirectOnlyToChabisAnswer(t *testing.T) {
 		"line breaks":          redirectA + query + "\r\nSet-Cookie: x=y",
 		"line feed":            redirectA + query + "\n",
 		"leading space":        " " + redirectA + query,
+		"space":                redirectA + query + " x",
+		"tab":                  redirectA + query + "\tx",
+		"carriage return":      redirectA + query + "\rx",
 	}
 	for name, to := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -472,6 +475,14 @@ func TestErrorRedirectOnlyToChabisAnswer(t *testing.T) {
 				}
 				if strings.Contains(body, "evil.example") {
 					t.Errorf("%s: the page shows the refused address", who)
+				}
+				// The log says that an address was refused, but not which.
+				want := "route=/authorize status=400 chabi_code=login_required\n"
+				if to != "" {
+					want = "route=/authorize status=400 chabi_code=login_required redirect_to=refused\n"
+				}
+				if logs := a.logs.String(); !strings.HasSuffix(logs, want) || to != "" && strings.Contains(logs, to) {
+					t.Errorf("%s: the log does not end with %q, or shows the address:\n%s", who, want, logs)
 				}
 			}
 		})

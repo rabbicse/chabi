@@ -738,10 +738,13 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Browser tests
-        # A skipped test would look like a pass, so the step fails unless all
-        # seven passed and nothing was skipped, failed or flaky.
+        # Playwright's own exit status counts (pipefail). A skipped test would
+        # look like a pass, so the step also fails unless all seven passed and
+        # nothing was skipped, failed or flaky.
         working-directory: examples/sso/e2e
+        shell: bash
         run: |
+          set -o pipefail
           npx playwright test --reporter=list | tee "$RUNNER_TEMP/pw.txt"
           grep -Eq '^ *7 passed' "$RUNNER_TEMP/pw.txt" || { echo "the seven browser tests did not all pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw.txt"; then echo "a test was skipped or failed"; exit 1; fi

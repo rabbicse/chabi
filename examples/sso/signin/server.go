@@ -179,12 +179,15 @@ func (s *server) handler() http.Handler {
 	return web.Secure(s.logged(mux))
 }
 
-// Request log: one line per request with the route, the status and the
-// Chabi error code, and nothing else.
+// Request log: one line per request with the route, the status, the Chabi
+// error code and, for an error whose redirect_to was refused, that it was.
 
 type logKey struct{}
 
-type logEntry struct{ route, code string }
+type logEntry struct {
+	route, code string
+	refused     bool // Chabi's redirect_to for an error
+}
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -213,7 +216,11 @@ func (s *server) logged(next http.Handler) http.Handler {
 		if sw.status == 0 {
 			sw.status = http.StatusOK
 		}
-		s.log.Printf("route=%s status=%d chabi_code=%s", e.route, sw.status, e.code)
+		line := fmt.Sprintf("route=%s status=%d chabi_code=%s", e.route, sw.status, e.code)
+		if e.refused {
+			line += " redirect_to=refused"
+		}
+		s.log.Print(line)
 	})
 }
 
@@ -230,6 +237,14 @@ func (s *server) handle(mux *http.ServeMux, pattern, route string, h http.Handle
 func noteCode(r *http.Request, code string) {
 	if e, ok := r.Context().Value(logKey{}).(*logEntry); ok {
 		e.code = code
+	}
+}
+
+// noteRefused records for the request log that an address from Chabi did not
+// lead back to the app. The address itself is never logged.
+func noteRefused(r *http.Request) {
+	if e, ok := r.Context().Value(logKey{}).(*logEntry); ok {
+		e.refused = true
 	}
 }
 
@@ -353,6 +368,9 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 			s.sessions.TakeRequest(b, id)
 			seeOther(w, ce.RedirectTo)
 			return
+		}
+		if silent && ce.RedirectTo != "" {
+			noteRefused(r)
 		}
 		if ce.Code != "login_required" && ce.Code != "account_selection_required" {
 			s.sessions.TakeRequest(b, id)
