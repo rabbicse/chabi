@@ -52,10 +52,10 @@ async function arrived(chabi, count) {
   assert.equal(chabi.jwks.fetches, count);
 }
 
-function assertUnavailable(error) {
-  assert.ok(error instanceof KeysUnavailableError, `expected a KeysUnavailableError, got ${error?.name}`);
-  assert.equal(error.status, 503);
-  assert.equal(error.code, "identity_unavailable");
+function assertUnavailable(error, what = "the call") {
+  assert.ok(error instanceof KeysUnavailableError, `${what}: expected a KeysUnavailableError, got ${error?.name}`);
+  assert.equal(error.status, 503, what);
+  assert.equal(error.code, "identity_unavailable", what);
 }
 
 test("keys are fetched once and cached", async () => {
@@ -255,6 +255,90 @@ test("a stale key waits only briefly for a slow fetch", async () => {
   );
 });
 
+test("the brief wait for a slow fetch is counted from the start of the fetch", { timeout: 20_000 }, async () => {
+  const WAIT = 400;
+  await withCache(
+    async ({ chabi, cache, clock }) => {
+      const key = await cache.key("key-1", "RS256");
+      chabi.jwks.stall(true);
+      clock.t += TTL + 1;
+
+      // The first caller starts the fetch; another joins halfway and waits only for the rest.
+      const begun = performance.now();
+      const first = cache.key("key-1", "RS256").then((found) => ({ found, at: performance.now() - begun }));
+      await sleep(WAIT / 2);
+      const joined = performance.now();
+      assert.deepEqual(await cache.key("key-1", "RS256"), key);
+      const halfway = performance.now() - joined;
+      assert.ok(halfway < WAIT * 0.8, `a caller that joins halfway waits for the rest, not the whole wait again (${halfway} ms)`);
+      const one = await first;
+      assert.deepEqual(one.found, key);
+      assert.ok(one.at >= WAIT - 10, `the first caller gives the fetch the whole wait (${one.at} ms)`);
+
+      // The wait is over and the fetch still hangs: everybody gets the old key at once.
+      for (let i = 0; i < 3; i++) {
+        const started = performance.now();
+        assert.deepEqual(await cache.key("key-1", "RS256"), key);
+        const took = performance.now() - started;
+        assert.ok(took < WAIT / 4, `a caller after the wait is not held at all (${took} ms)`);
+      }
+      // A key that is not known still waits for the fetch itself.
+      const unknown = cache.key("key-2", "RS256");
+      assert.equal(await Promise.race([unknown, sleep(WAIT / 2, "waiting")]), "waiting");
+      assert.equal(chabi.jwks.fetches, 2);
+      chabi.jwks.stall(false);
+      assert.equal(await unknown, undefined);
+    },
+    { staleWaitMs: WAIT, timeoutMs: 10_000 },
+  );
+});
+
+test("a fetch that ignores its time limit does not wedge the key cache", { timeout: 20_000 }, async () => {
+  let calls = 0;
+  let hang = true;
+  // It takes the signal and never looks at it, and never settles.
+  const deaf = (...args) => {
+    calls++;
+    return hang ? new Promise(() => {}) : fetch(...args);
+  };
+  const within = (promise) => Promise.race([promise, sleep(3000, "no end")]);
+  await withCache(
+    async ({ chabi, cache, clock }) => {
+      const started = performance.now();
+      const error = await within(rejection(cache.key("key-1", "RS256")));
+      const took = performance.now() - started;
+      assert.notEqual(error, "no end", "the cache has a time limit of its own");
+      assertUnavailable(error);
+      assert.equal(error.cause?.name, "TimeoutError");
+      assert.ok(took >= 140 && took < 1500, `ended after about 150 ms (${took} ms)`);
+      assert.equal(calls, 1);
+
+      // The fetch that never ended is over as far as the cache goes: the next caller starts another.
+      const again = await within(rejection(cache.key("key-1", "RS256")));
+      assert.notEqual(again, "no end");
+      assertUnavailable(again);
+      assert.equal(calls, 2);
+      hang = false;
+      const key = await within(cache.key("key-1", "RS256"));
+      assert.equal(key?.n, chabi.keys[0].publicJwk.n);
+      assert.equal(calls, 3);
+
+      // With keys: a fetch that hangs for ever counts as a failed one, and the floor runs from its end.
+      hang = true;
+      clock.t += TTL + 1;
+      assert.deepEqual(await within(cache.key("key-1", "RS256")), key);
+      assert.equal(calls, 4);
+      await sleep(250);
+      clock.t += MIN_REFETCH_MS;
+      hang = false;
+      chabi.jwks.rotate();
+      assert.ok(await within(cache.key("key-2", "RS256")), "a new fetch could start");
+      assert.equal(calls, 5);
+    },
+    { fetch: deaf, timeoutMs: 150 },
+  );
+});
+
 test("a JWKS fetch that never answers ends at the time limit", async () => {
   await withCache(
     async ({ chabi, cache }) => {
@@ -361,6 +445,18 @@ test("a JWKS answer that is too large or not JSON is a failed fetch", async () =
       "a 404 with a key set": { body: JSON.stringify(other), status: 404 },
       "a 201 with a key set": { body: JSON.stringify(other), status: 201 },
       "a 500": { body: "{}", status: 500 },
+      // Not the form of a key set: the answer was not understood, so nothing of it is used.
+      "keys that are a string": { body: JSON.stringify({ keys: "x" }) },
+      "keys that are an object": { body: JSON.stringify({ keys: { k2: entry("k2") } }) },
+      "keys that are a number": { body: JSON.stringify({ keys: 0 }) },
+      "an entry that is a string": { body: JSON.stringify({ keys: [entry("k2"), "x"] }) },
+      "an entry that is a list": { body: JSON.stringify({ keys: [entry("k2"), [entry("k3")]] }) },
+      "an entry with a numeric n": { body: JSON.stringify({ keys: [entry("k2"), { ...entry("k3"), n: 12345 }] }) },
+      "an entry with a numeric kid": { body: JSON.stringify({ keys: [entry("k2"), { ...entry("k3"), kid: 3 }] }) },
+      "an entry with a use that is a list": { body: JSON.stringify({ keys: [{ ...entry("k3"), use: ["sig"] }, entry("k2")] }) },
+      "an entry with an alg that is a number": { body: JSON.stringify({ keys: [entry("k2"), { ...entry("k3"), alg: 256 }] }) },
+      "an entry with a kty that is true": { body: JSON.stringify({ keys: [entry("k2"), { ...entry("k3"), kty: true }] }) },
+      "an entry with an e that is an object": { body: JSON.stringify({ keys: [entry("k2"), { ...entry("k3"), e: {} }] }) },
     };
     for (const [what, served_] of Object.entries(bad)) {
       answer = served_;
@@ -377,6 +473,24 @@ test("a JWKS answer that is too large or not JSON is a failed fetch", async () =
       answer = served_;
       assertUnavailable(await rejection(make().key("k1", "RS256")), what);
     }
+
+    // A set of the right form is a set, whatever is usable in it: an entry that is null or
+    // of another key type is passed over, and the set replaces the old one.
+    answer = { body: JSON.stringify({ keys: [null, { kty: "EC", kid: "ec", crv: "P-256", x: 1 }, entry("k3")] }) };
+    clock.t += TTL + 1;
+    assert.ok(await cache.key("k3", "RS256"));
+    assert.equal(await cache.key("k1", "RS256"), undefined);
+    for (const body of ["{}", JSON.stringify({ keys: null }), JSON.stringify({ keys: [] })]) {
+      answer = { body: JSON.stringify({ keys: [entry("k1")] }) };
+      clock.t += TTL + 1;
+      assert.ok(await cache.key("k1", "RS256"));
+      answer = { body };
+      clock.t += TTL + 1;
+      assert.equal(await cache.key("k1", "RS256"), undefined, `${body} is an empty key set and replaces the keys`);
+    }
+    answer = { body: good };
+    clock.t += TTL + 1;
+    assert.ok(await cache.key("k1", "RS256"));
 
     // The same set without the padding is taken, so it was the size that refused it.
     answer = { body: JSON.stringify(other), chunked: true };

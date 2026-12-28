@@ -111,6 +111,42 @@ export function usableKeys(jwks: unknown): KeySet {
   };
 }
 
+/** The members of a key that are read. */
+const KEY_MEMBERS = ["kty", "use", "alg", "kid", "n", "e"] as const;
+
+/**
+ * Whether a parsed answer has the form of a key set: an object whose `keys`, when there,
+ * is a list of objects whose `kty`, `use`, `alg`, `kid`, `n` and `e`, when there, are
+ * strings. `null` counts as "not there", as it does for Chabi's own decoder.
+ *
+ * This is about the document, not about which keys are usable: a set that fails here was
+ * not understood at all, so it is a failed fetch and the keys already known are kept. A
+ * well-formed set with no usable key in it is a set, and replaces them.
+ */
+export function isKeySetDocument(answer: unknown): boolean {
+  if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return false;
+  const keys = (answer as { keys?: unknown }).keys;
+  if (keys === undefined || keys === null) return true;
+  if (!Array.isArray(keys)) return false;
+  for (const entry of keys) {
+    if (entry === null) continue;
+    if (typeof entry !== "object" || Array.isArray(entry)) return false;
+    for (const member of KEY_MEMBERS) {
+      const value = (entry as Record<string, unknown>)[member];
+      if (value !== undefined && value !== null && typeof value !== "string") return false;
+    }
+  }
+  return true;
+}
+
+/** A fetch that is running: `done` when the cache holds its outcome, `brief` a short while after its start. */
+interface Refresh {
+  /** Settles, never rejects. */
+  readonly done: Promise<void>;
+  /** Settles once the short wait of a caller with a stale key is over; never when the fetch ends first. */
+  readonly brief: Promise<void>;
+}
+
 /**
  * Once there are keys, two fetches of the key set are at least this far apart, whether
  * the last one worked or not: a token with a made-up key ID cannot make the SDK call
@@ -154,8 +190,8 @@ export class KeyCache {
   #fetchedAt = 0;
   /** When the last fetch ended, whether it worked or not. */
   #attemptedAt = 0;
-  /** The fetch that is running. It never rejects. */
-  #running: Promise<void> | undefined;
+  /** The fetch that is running. */
+  #running: Refresh | undefined;
   /** Why the last fetch failed, as a stand-in (see safeCause); undefined when it gave no error. */
   #failure: Error | undefined;
 
@@ -197,18 +233,12 @@ export class KeyCache {
     if (running === undefined) return cached;
 
     if (cached !== undefined) {
-      // The key is known but old. The fetch gets a short while; then the old key is used.
-      const staleWaitMs = this.#staleWaitMs;
-      const ended = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), staleWaitMs);
-        void running.then(() => {
-          clearTimeout(timer);
-          resolve(true);
-        });
-      });
+      // The key is known but old. The fetch gets a short while, counted from its own
+      // start and not from this call; after that the old key is used at once.
+      const ended = await Promise.race([running.done.then(() => true), running.brief.then(() => false)]);
       if (!ended) return cached;
     } else {
-      await running;
+      await running.done;
     }
 
     if (this.#keys === undefined) {
@@ -217,36 +247,71 @@ export class KeyCache {
     return this.#keys.find(kid, alg);
   }
 
-  /** Starts a fetch. What it returns settles, never rejects, once the cache holds the outcome. */
-  #refresh(): Promise<void> {
-    // The outcome is recorded in a `then`, which runs later even when #load fails at
+  /** Starts a fetch. Its `done` settles, never rejects, once the cache holds the outcome. */
+  #refresh(): Refresh {
+    // One short wait for all the callers of this fetch, counted from now.
+    let briefTimer: ReturnType<typeof setTimeout> | undefined;
+    const brief = new Promise<void>((resolve) => {
+      briefTimer = setTimeout(resolve, this.#staleWaitMs);
+    });
+    // The outcome is recorded in a `then`, which runs later even when the fetch fails at
     // once: #running is assigned by then, so it is cleared after it is set and not before.
-    return this.#load().then(
+    const done = this.#loadInTime().then(
       (keys) => {
+        clearTimeout(briefTimer);
         this.#attemptedAt = this.#fetchedAt = this.#now();
         this.#keys = keys;
         this.#failure = undefined;
         this.#running = undefined;
       },
       (failure: unknown) => {
+        clearTimeout(briefTimer);
         // The keys stay as they are.
         this.#attemptedAt = this.#now();
         this.#failure = failure === undefined ? undefined : safeCause(failure);
         this.#running = undefined;
       },
     );
+    return { done, brief };
+  }
+
+  /**
+   * Fetches the key set within the time limit. The limit is the cache's own timer: a
+   * `fetch` that was passed in and does not heed its signal still cannot keep the cache
+   * waiting, and the next caller can start another fetch.
+   */
+  #loadInTime(): Promise<KeySet> {
+    return new Promise<KeySet>((resolve, reject) => {
+      // No caller can cancel the fetch, because others may be waiting for it; only the limit can.
+      const abort = new AbortController();
+      const timer = setTimeout(() => {
+        const late = new Error("the time limit passed");
+        late.name = "TimeoutError";
+        reject(late);
+        abort.abort();
+      }, this.#timeoutMs);
+      this.#load(abort.signal).then(
+        (keys) => {
+          clearTimeout(timer);
+          resolve(keys);
+        },
+        (failure: unknown) => {
+          clearTimeout(timer);
+          reject(failure);
+        },
+      );
+    });
   }
 
   /** Fetches the key set. Rejects with what fetch threw, or with undefined when the answer is not a key set. */
-  async #load(): Promise<KeySet> {
+  async #load(signal: AbortSignal): Promise<KeySet> {
     const doFetch = this.#fetch ?? globalThis.fetch;
     const response = await doFetch(this.#url, {
       method: "GET",
       headers: { Accept: "application/json" },
       // As for every call of the SDK: a redirect is somebody else answering.
       redirect: "error",
-      // The fetch's own limit. No caller can cancel it, because others may be waiting for it.
-      signal: AbortSignal.timeout(this.#timeoutMs),
+      signal,
     });
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined);
@@ -260,7 +325,7 @@ export class KeyCache {
     } catch {
       throw undefined;
     }
-    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) throw undefined;
+    if (!isKeySetDocument(answer)) throw undefined;
     return usableKeys(answer);
   }
 }
