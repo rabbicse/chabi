@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 )
@@ -96,6 +98,45 @@ func TestStepsFailOnceAndStarted(t *testing.T) {
 		}
 	}()
 	w.Steps.FailOnce("NoSuchCall")
+}
+
+// The search of the audit events finds a planted value and a planted hash,
+// in any field, so that finding nothing means something.
+func TestEventsMention(t *testing.T) {
+	const planted = "chso_planted-for-this-test-only"
+	plain := []*domain.AuditEvent{{Type: "sso.started"}, {Type: "sso.used", Metadata: map[string]string{"k": "x " + planted}}}
+	hashed := []*domain.AuditEvent{{Type: "sso.ended", TargetID: security.HashToken(planted)}}
+	clean := []*domain.AuditEvent{{Type: "sso.started", Metadata: map[string]string{"k": "v"}}}
+	if !eventsMention(plain, planted) {
+		t.Fatal("a planted value was not found")
+	}
+	if !eventsMention(hashed, planted) {
+		t.Fatal("a planted hash was not found")
+	}
+	if eventsMention(clean, planted) {
+		t.Fatal("a value was found where it is not")
+	}
+}
+
+// The lookup gate runs after every lookup, until it is taken away.
+func TestStepsLookupGate(t *testing.T) {
+	w := NewWorld(t, memory.New(), nil)
+	a := w.Start(w.User)
+	x := w.Shared(a.SSOToken)
+	runs := 0
+	w.Steps.gateLookups(func() { runs++ })
+	for range 2 {
+		if _, err := w.Steps.GetSSOSessionByHash(ctx, x.TenantID, x.TokenHash); err != nil {
+			t.Fatalf("lookup: %v", err)
+		}
+	}
+	w.Steps.gateLookups(nil)
+	if _, err := w.Steps.GetSSOSessionByHash(ctx, x.TenantID, x.TokenHash); err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	if runs != 2 {
+		t.Fatalf("the gate ran %d times across two gated lookups and one free one, want 2", runs)
+	}
 }
 
 // The suite passes on the memory store, from inside its own package too.

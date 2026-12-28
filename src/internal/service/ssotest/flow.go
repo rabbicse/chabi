@@ -91,8 +91,8 @@ func testFlow(t *testing.T, open Open) {
 		if _, err := w.Svc.Refresh(ctx, w.Target, tok.RefreshToken, Meta); !errors.Is(err, domain.ErrInvalidRefreshToken) {
 			t.Fatalf("refresh of session %d after the shared logout: got %s, want invalid_refresh_token", i+1, Code(err))
 		}
-		if _, err := w.Svc.Authenticate(ctx, tok.AccessToken); Code(err) == noError || Code(err) == notDomainError {
-			t.Fatalf("the access token of session %d after the shared logout: got %s, want it refused", i+1, Code(err))
+		if _, err := w.Svc.Authenticate(ctx, tok.AccessToken); !errors.Is(err, domain.ErrInvalidToken) {
+			t.Fatalf("the access token of session %d after the shared logout: got %s, want invalid_token", i+1, Code(err))
 		}
 	}
 	w.NoneSurvive(x, nil)
@@ -109,6 +109,11 @@ func testFlow(t *testing.T, open Open) {
 	w.must("a second shared logout", w.Logout(a.SSOToken))
 	w.NoneSurvive(x, nil)
 
+	// The shared sign-in's ID is in its audit events: the search finds what
+	// is there, so finding no token means something.
+	if !w.auditMentions(x.ID) {
+		t.Fatal("the search of the audit events did not find the shared sign-in's ID, which is in them")
+	}
 	if w.auditMentions(a.SSOToken) {
 		t.Fatal("an audit event contains the sso_token or its hash")
 	}

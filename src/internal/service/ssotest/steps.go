@@ -1,3 +1,5 @@
+// The pausing store of the suite. Single sign-on is not ready to use and has
+// not been independently reviewed.
 package ssotest
 
 import (
@@ -46,6 +48,9 @@ type Steps struct {
 	hooks   map[Step]func()
 	fail    map[string]bool
 	started []string
+	// lookupGate, if set, runs after every GetSSOSessionByHash has read, in
+	// the goroutine of the request that read (see gateLookups).
+	lookupGate func()
 }
 
 // NewSteps wraps st.
@@ -59,6 +64,17 @@ func (s *Steps) At(step Step, fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hooks[step] = fn
+}
+
+// gateLookups arranges for fn to run after every GetSSOSessionByHash has
+// read, whatever it answered, until gateLookups(nil). Unlike a hook it is
+// not removed when it runs: it can hold several requests that have all read
+// the same record until the last of them has. Like a hook, it runs after the
+// store has returned, so the store holds nothing for the request meanwhile.
+func (s *Steps) gateLookups(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lookupGate = fn
 }
 
 // run runs the hook for step, if any, and removes it first, so that a hook
@@ -160,7 +176,14 @@ func (s *Steps) CreateSession(ctx context.Context, x *domain.Session) error {
 
 func (s *Steps) GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash string) (*domain.SSOSession, error) {
 	s.run(BeforeLookup)
-	return s.Store.GetSSOSessionByHash(ctx, tenantID, tokenHash)
+	s.mu.Lock()
+	gate := s.lookupGate
+	s.mu.Unlock()
+	x, err := s.Store.GetSSOSessionByHash(ctx, tenantID, tokenHash)
+	if gate != nil {
+		gate()
+	}
+	return x, err
 }
 
 func (s *Steps) CreateSSOSession(ctx context.Context, x *domain.SSOSession) error {

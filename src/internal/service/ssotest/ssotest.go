@@ -61,6 +61,14 @@ var groups = []struct {
 }{
 	{"Flow", testFlow},
 	{"TimeLimitsAtTheEdge", testTimeLimitsAtTheEdge},
+	{"LogoutDuringUse", testLogoutDuringUse},
+	{"LogoutDuringRenewal", testLogoutDuringRenewal},
+	{"LogoutDuringExchange", testLogoutDuringExchange},
+	{"TwoRenewalsAtOnce", testTwoRenewalsAtOnce},
+	{"ManyRenewalsAtOnce", testManyRenewalsAtOnce},
+	{"ChangeDuringSignIn", testChangeDuringSignIn},
+	{"SecurityChangeDuringUse", testSecurityChangeDuringUse},
+	{"LogoutAgainstManyUses", testLogoutAgainstManyUses},
 }
 
 // Run runs the single sign-on rules against a store. open returns a new,
@@ -203,10 +211,20 @@ func (w *World) Logout(token string) error {
 }
 
 // StillOpen reports whether the session behind tok can still refresh. A
-// refresh that works spends tok's refresh token.
+// refresh that works spends tok's refresh token. Closed means that the
+// refresh answered invalid_refresh_token; any other error stops the test, so
+// that a store that failed is not taken for a session that was closed.
 func (w *World) StillOpen(tok *service.Tokens) bool {
+	w.T.Helper()
 	_, err := w.Svc.Refresh(ctx, w.Target, tok.RefreshToken, Meta)
-	return err == nil
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, domain.ErrInvalidRefreshToken):
+		return false
+	}
+	w.T.Fatalf("refresh: got %s, want no error or invalid_refresh_token", Code(err))
+	return false
 }
 
 // Ended reports whether the shared sign-in x is stored as ended.
@@ -230,7 +248,8 @@ func (w *World) EndByID(x *domain.SSOSession) {
 }
 
 // NoneSurvive checks that no session opened from x is left unrevoked, and
-// that the code of a, if a is not nil, cannot be exchanged.
+// that the code of a, if a is not nil, cannot be exchanged. It fails if no
+// session was opened from x at all, because then it has checked nothing.
 func (w *World) NoneSurvive(x *domain.SSOSession, a *service.SSOAuthorization) {
 	w.T.Helper()
 	if a != nil {
@@ -240,10 +259,18 @@ func (w *World) NoneSurvive(x *domain.SSOSession, a *service.SSOAuthorization) {
 	}
 	list, _, err := w.raw.ListSessions(ctx, w.Tenant.ID, store.SessionFilter{UserID: x.UserID}, store.Page{})
 	w.must("list the user's sessions", err)
+	seen := 0
 	for _, s := range list {
-		if s.SSOSessionID == x.ID && s.RevokedAt == nil {
+		if s.SSOSessionID != x.ID {
+			continue
+		}
+		seen++
+		if s.RevokedAt == nil {
 			w.T.Fatalf("session %s from the ended shared sign-in survived", s.ID)
 		}
+	}
+	if seen == 0 {
+		w.T.Fatal("no session was opened from the shared sign-in, so nothing was checked")
 	}
 }
 
@@ -272,6 +299,12 @@ func (w *World) auditMentions(secret string) bool {
 	if len(list) == 0 {
 		w.T.Fatal("the tenant has no audit events to look through")
 	}
+	return eventsMention(list, secret)
+}
+
+// eventsMention reports whether any of the events contains secret or its
+// hash, in any field.
+func eventsMention(list []*domain.AuditEvent, secret string) bool {
 	for _, e := range list {
 		s := fmt.Sprintf("%+v", *e)
 		if strings.Contains(s, secret) || strings.Contains(s, security.HashToken(secret)) {
