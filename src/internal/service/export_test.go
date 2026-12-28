@@ -28,3 +28,9 @@ func FirstFactorClearsPasswordCount(name string) bool {
 		"external": externalFactor, "passkey": passkeyFactor}[name]
 	return f.clearsPasswordCount()
 }
+
+// SealTOTPSecret seals a TOTP secret for rec as BeginTOTP does, so that a
+// test can give a user a secret it chose.
+func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
+	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
+}
