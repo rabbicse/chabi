@@ -6,10 +6,14 @@ calls have looked for a running one.
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import inspect
 import threading
+import time
 import types
 import unittest
+import weakref
 from typing import Any, Callable
 
 from chabi import ChabiApiError, ChabiUnavailableError, Forwarded, Tokens
@@ -298,6 +302,182 @@ class RefreshGateTest(unittest.TestCase):
         by_hand.settle(1, tokens_of("new"))
         self.assertEqual(gate.refresh("a"), tokens_of("new"))
 
+    def test_an_interrupt_around_the_refresh_leaves_nobody_waiting(self) -> None:
+        # Ctrl-C can land between any two steps: right after the entry is there for others to
+        # find, or after the answer came and before the others were told.
+        class Interrupting(Door):
+            def __init__(self, leaving: int = 0, entering: int = 0) -> None:
+                super().__init__()
+                self.entered = 0
+                self.leaving, self.entering = leaving, entering
+
+            def __enter__(self) -> None:
+                self.entered += 1
+                if self.entered == self.entering:
+                    raise KeyboardInterrupt
+                super().__enter__()
+
+            def __exit__(self, *exc: object) -> None:
+                super().__exit__(*exc)
+                if self._left == self.leaving:
+                    raise KeyboardInterrupt
+
+        for name, door, asks in (
+            ("before the refresh", Interrupting(leaving=1), 0),
+            ("after the answer", Interrupting(entering=2), 1),
+        ):
+            with self.subTest(name=name):
+                asked: list[str] = []
+
+                def refresh(refresh_token: str) -> Tokens:
+                    asked.append(refresh_token)
+                    return tokens_of("new")
+
+                gate = RefreshGate(refresh)
+                gate._lock = door  # type: ignore[assignment]
+                self.assertIsInstance(Call(lambda: gate.refresh("a")).error(), KeyboardInterrupt)
+                self.assertEqual(len(asked), asks)
+                self.assertEqual(len(gate._entries), 0)
+                self.assertEqual(Call(lambda: gate.refresh("a")).result(), tokens_of("new"))
+
+        # And those who were waiting already are told.
+        by_hand = ByHand()
+        gate = RefreshGate(by_hand)
+        door = Interrupting(entering=3)
+        gate._lock = door  # type: ignore[assignment]
+        first = Call(lambda: gate.refresh("a"))
+        by_hand.wait_for(1)
+        second = Call(lambda: gate.refresh("a"))
+        door.wait_for(2)
+        by_hand.settle(0, tokens_of("new"))
+        self.assertIsInstance(first.error(), KeyboardInterrupt)
+        self.assertIsInstance(second.error(), ChabiUnavailableError)
+
+    def test_the_raw_token_is_let_go_after_a_failed_refresh(self) -> None:
+        # Not when the garbage collector next runs, which can be much later, or never.
+        class Raw(str):
+            """A token that can be looked for."""
+
+        class Foreign(Exception):
+            """An error of the application's own refresh function."""
+
+        def foreign(refresh_token: str) -> Tokens:
+            raise Foreign
+
+        def nothing(refresh_token: str) -> Any:
+            return None
+
+        with server_side() as (fake, client):
+            fake.fail_next(REFRESH, 503)
+            fake.fail_next(REFRESH, 401, code="invalid_refresh_token")
+            fake.fail_next(REFRESH, 429)
+            nobody = ConfidentialClient("http://127.0.0.1:1", fake.client_id, "another-secret")
+            gc.collect()
+            gc.disable()
+            try:
+                for name, call in (
+                    ("503", client.refresh),
+                    ("refused", client.refresh),
+                    ("429", client.refresh),
+                    ("no answer", nobody.refresh),
+                    ("an error of its own", foreign),
+                    ("not tokens", nothing),
+                ):
+                    with self.subTest(name=name):
+                        gate = RefreshGate(call)
+                        token = Raw("rt_raw")
+                        trace = weakref.ref(token)
+                        with contextlib.suppress(ChabiApiError, ChabiUnavailableError, Foreign, TypeError):
+                            gate.refresh(token)
+                        del token
+                        self.assertIsNone(trace(), "the token is still in memory")
+
+                # The same for those who waited for the refresh.
+                for make in (lambda: ChabiUnavailableError("unavailable"), Foreign):
+                    with self.subTest(waiting=type(make()).__name__):
+                        go = threading.Event()
+
+                        def fail(refresh_token: str) -> Tokens:
+                            go.wait(WAIT)
+                            raise make()
+
+                        gate = RefreshGate(fail)
+                        door = watch(gate)
+                        tokens = [Raw("rt_raw"), Raw("rt_raw")]
+                        traces = [weakref.ref(token) for token in tokens]
+
+                        def ask(token: str) -> None:
+                            with contextlib.suppress(ChabiUnavailableError, Foreign):
+                                gate.refresh(token)
+
+                        calls = [threading.Thread(target=ask, args=(token,), daemon=True) for token in tokens]
+                        for number, call_ in enumerate(calls, start=1):
+                            call_.start()
+                            door.wait_for(number)
+                        go.set()
+                        for call_ in calls:
+                            call_.join(WAIT)
+                        del tokens, calls, call_
+                        self.assertEqual([trace() for trace in traces], [None, None])
+            finally:
+                gc.enable()
+
+    def test_the_tokens_are_remembered_from_the_end_of_the_refresh(self) -> None:
+        # Counted from the start, a slow refresh would be forgotten as soon as it ended, and
+        # a request with the old token would use it a second time.
+        by_hand = ByHand()
+        clock = Clock()
+        gate = RefreshGate(by_hand, now=clock)
+        slow = Call(lambda: gate.refresh("slow"))
+        by_hand.wait_for(1)
+        clock.seconds += 100
+        by_hand.settle(1, tokens_of("quick"))
+        gate.refresh("quick")
+        clock.seconds += 20
+        by_hand.settle(0, tokens_of("slow"))
+        self.assertEqual(slow.result(), tokens_of("slow"))
+        clock.seconds += 10  # 30 after the quick one ended, 10 after the slow one
+        self.assertEqual(gate.refresh("slow"), tokens_of("slow"))
+        self.assertEqual(len(gate._entries), 1)
+        clock.seconds += 19.9
+        self.assertEqual(gate.refresh("slow"), tokens_of("slow"))
+        self.assertEqual(len(by_hand.calls), 2)
+        clock.seconds += 0.1
+        gate.forget("")
+        self.assertEqual(len(gate._entries), 0)
+
+        # What ended first goes first, whatever was asked first.
+        gate = RefreshGate(by_hand, now=clock)
+        one, two = Call(lambda: gate.refresh("one")), None
+        by_hand.wait_for(3)
+        two = Call(lambda: gate.refresh("two"))
+        by_hand.wait_for(4)
+        by_hand.settle(3, tokens_of("two"))
+        two.result()
+        clock.seconds += 10
+        by_hand.settle(2, tokens_of("one"))
+        one.result()
+        clock.seconds += 20
+        gate.forget("")
+        self.assertEqual(len(gate._entries), 1)
+        self.assertEqual(gate.refresh("one"), tokens_of("one"))
+
+        # A refusal is remembered for as long.
+        asked: list[str] = []
+
+        def refuse(refresh_token: str) -> Tokens:
+            asked.append(refresh_token)
+            clock.seconds += 100
+            raise ChabiApiError(401, "invalid_grant", "")
+
+        gate = RefreshGate(refuse, now=clock)
+        self.assertEqual((gate.refresh("a"), gate.refresh("a")), (None, None))
+        self.assertEqual(len(asked), 1)
+
+    def test_the_gate_does_not_follow_the_wall_clock(self) -> None:
+        # Set forward, it would drop everything at once; set back, it would keep the tokens.
+        self.assertIs(inspect.signature(RefreshGate.__init__).parameters["now"].default, time.monotonic)
+
     def test_an_answer_that_is_not_tokens_is_an_error_and_no_refusal(self) -> None:
         answers: list[Any] = [None, {"access_token": "AT-MARKER"}, tokens_of("new")]
         gate = RefreshGate(lambda refresh_token: answers.pop(0))
@@ -401,6 +581,7 @@ class RefreshGateTest(unittest.TestCase):
         by_hand.settle(0, tokens_of("slow"))
         self.assertEqual((first.result(), second.result()), (tokens_of("slow"),) * 2)
         self.assertEqual(len(by_hand.calls), 3)
+        clock.seconds += 30
         gate.forget("")
         self.assertEqual(len(gate._entries), 0)
 

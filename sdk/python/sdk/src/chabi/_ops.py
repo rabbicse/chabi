@@ -323,7 +323,13 @@ def build_client_credentials(identify: Identify) -> Request:
 
 
 def _is_authorize(path: str) -> bool:
-    """Whether this is the path of the authorize route, in any way that a server may read as it."""
+    """Whether this is the path of the authorize route.
+
+    Also when it is written with another case, more slashes, a ``;`` and what follows it, or
+    percent-encoding. Not every way a server on the path may read it: one that drops an
+    encoded ``?``, a space or a control character with all that follows sees this route in a
+    path that this function does not.
+    """
     route = [part for part in _AUTHORIZE[1].split("/") if part]
     return any(
         [part.split(";", 1)[0].casefold() for part in text.split("/") if part] == route
@@ -345,9 +351,10 @@ def build_request(
     With ``bearer`` the call is the user's. Without it, it carries the application's
     identification, unless ``identify`` is ``None`` or the method is GET. The part of it that
     is an ``Authorization`` value holds the client secret: that goes only with a POST, and
-    never to the authorize route, whatever the caller asked for, because Chabi reads it
-    nowhere else. ``check_body`` gets the body, read back from the very text that is sent,
-    and raises to refuse it.
+    never to the authorize route, whatever the caller asked for: Chabi does not read it there.
+    Some other POST routes do not read it either; ``identify`` ``None`` is for those.
+    ``check_body`` gets the body, read back from the very text that is sent, and raises to
+    refuse it.
     """
     verb = method.upper()
     if verb not in _METHODS:

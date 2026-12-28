@@ -181,7 +181,9 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
             answer = _SEND(outgoing, timeout=timeout)
         except urllib.error.HTTPError as refused:
             # An error status is an answer like any other: Chabi says why in the body.
-            answer = refused
+            # Without its traceback, which leads through this frame back to the error itself:
+            # the request would stay in memory until the garbage collector runs.
+            answer = refused.with_traceback(None)
         with answer:
             status = int(answer.status)
             if 300 <= status < 400:

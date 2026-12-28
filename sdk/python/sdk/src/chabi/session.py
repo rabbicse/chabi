@@ -580,10 +580,10 @@ class Session:
 class _Shared:
     """One refresh of the gate. It is running until ``outcome`` is done, which the gate's lock guards."""
 
-    until: float
-    """When it is to be dropped. A refresh that is running is kept past that."""
     session_id: str | None
     """The session as the caller named it."""
+    until: float = math.inf
+    """When it is to be dropped, once it has ended."""
     outcome: Future[Tokens | None] = field(default_factory=Future)
     forgotten: set[str] = field(default_factory=set)
     """The sessions forgotten while it ran: the answer can still name one of them."""
@@ -610,12 +610,15 @@ class RefreshGate:
     ``remember`` seconds those that come after it with the old token.
 
     ``refresh`` is the call to Chabi: ``ConfidentialClient(...).refresh``, or a function that
-    takes the token and, when the gate was given one, the keyword ``forwarded``. Give it a
-    time limit, as the clients have: every call with the same token waits for a running one.
+    takes the token and, when the gate was given one, the keyword ``forwarded``. It has to
+    end at some time, because every call with the same token waits for a running one. The
+    clients' ``timeout`` sees to that except for an answer that trickles in: it is for each
+    wait on the socket and not for the whole call.
     It must not call the gate with the same token: it would wait for itself.
 
-    ``remember`` counts from the start of a refresh, so keep it well above that time limit.
-    With 0 only a running refresh is shared. ``now`` gives the seconds since the epoch.
+    ``remember`` counts from the end of a refresh. With 0 only a running refresh is shared.
+    ``now`` gives seconds, and is ``time.monotonic`` by default, so that a wall clock that is
+    set forward does not make the gate forget. Any clock that only moves forward will do.
 
     Make one gate for the whole process, after it has forked, and use it from any thread. It
     does not know of the refreshes of other processes or machines: send all requests of a
@@ -631,7 +634,7 @@ class RefreshGate:
         refresh: Callable[..., Tokens],
         *,
         remember: float = 30.0,
-        now: Callable[[], float] = time.time,
+        now: Callable[[], float] = time.monotonic,
     ) -> None:
         if not callable(refresh):
             raise TypeError("refresh must be a function that takes a refresh token")
@@ -646,7 +649,7 @@ class RefreshGate:
         self._now = now
         # Never held while `refresh` runs, nor while a call waits for the outcome.
         self._lock = threading.Lock()
-        # By the SHA-256 of the refresh token.
+        # By the SHA-256 of the refresh token. Those that have ended are in the order they did.
         self._entries: dict[str, _Shared] = {}
 
     def refresh(
@@ -662,6 +665,8 @@ class RefreshGate:
         that: after a time-out, a lost answer or a 5xx, Chabi may have used the token up
         already. Then the next call is a second use, and the user has to sign in again.
 
+        All who share a refresh get the same ``Tokens``: do not change what is in its ``raw``.
+
         Pass the ``session_id`` that belongs to the token when it is known, for ``forget``.
 
         Pass the user as ``forwarded``, which a ``ConfidentialClient`` takes and a
@@ -675,18 +680,31 @@ class RefreshGate:
         text = need(refresh_token, "refresh_token").encode("utf-8", "surrogatepass")
         key = hashlib.sha256(text).hexdigest()
         _check_session_id(session_id)
-        with self._lock:
-            now = self._drop_old()
-            running = self._entries.get(key)
-            if running is None:
-                forwarded_headers(forwarded)  # raises before there is anything to join
-                entry = self._entries[key] = _Shared(now + self._remember, session_id)
-        if running is not None:
-            failure = running.outcome.exception()
+        own: _Shared | None = None  # the refresh, when it is this call that makes it
+        shared: _Shared | None = None
+        failure: BaseException | None = None
+        try:
+            with self._lock:
+                self._drop_old()
+                shared = self._entries.get(key)
+                if shared is None:
+                    forwarded_headers(forwarded)  # raises before there is anything to join
+                    # From left to right: it is known here before others can find it.
+                    own = shared = self._entries[key] = _Shared(session_id)
+            if own is not None:
+                self._run(key, own, refresh_token, forwarded)
+            failure = shared.outcome.exception()
             if failure is None:
-                return running.outcome.result()
-            raise _again(failure) if isinstance(failure, Exception) else failure
-        return self._run(key, entry, refresh_token, forwarded)
+                return shared.outcome.result()
+            raise failure if own is not None or not isinstance(failure, Exception) else _again(failure)
+        finally:
+            # Ctrl-C is this thread's own, wherever it lands. For those who wait, the answer is lost.
+            if own is not None and not own.outcome.done():
+                with self._lock:
+                    self._fail(key, own, ChabiUnavailableError("unavailable", "the refresh was interrupted"))
+            # The error that is raised holds this frame. Were the frame to lead back to the
+            # error, both would stay, and the token with them, until the garbage collector runs.
+            own = shared = failure = None
 
     def forget(self, session_id: str) -> None:
         """Drops what is remembered of a session. Call it at sign-out and when a session was revoked.
@@ -709,51 +727,54 @@ class RefreshGate:
                 elif not entry.outcome.done():
                     entry.forgotten.add(session_id)
 
-    def _run(self, key: str, entry: _Shared, refresh_token: str, forwarded: Forwarded | None) -> Tokens | None:
-        """Makes the refresh, and tells those who wait. Whatever happens, they are told."""
+    def _run(self, key: str, entry: _Shared, refresh_token: str, forwarded: Forwarded | None) -> None:
+        """Makes the refresh and settles its outcome, which only an interrupt leaves open."""
+        failure: Exception | None = None
+        tokens: object = None
         try:
             # Without the keyword, so that a function that knows only the token will do.
             options = {} if forwarded is None else {"forwarded": forwarded}
-            tokens: object = self._call(refresh_token, **options)
-            if not isinstance(tokens, Tokens):
-                # None above all: it would read as a refusal.
-                raise TypeError("the refresh function of a RefreshGate must return Tokens")
-        except Exception as error:
-            if isinstance(error, ChabiApiError) and error.code in SESSION_ENDING_CODES:
-                with self._lock:
-                    entry.outcome.set_result(None)
-                return None
-            self._fail(key, entry, error)
-            raise
-        except BaseException:
-            # Ctrl-C is this thread's own. For those who wait, the answer is lost.
-            self._fail(key, entry, ChabiUnavailableError("unavailable", "the refresh was interrupted"))
-            raise
-        with self._lock:
-            if tokens.session_id in entry.forgotten:
-                self._drop(key, entry)
-            entry.outcome.set_result(tokens)
-        return tokens
-
-    def _fail(self, key: str, entry: _Shared, error: Exception) -> None:
-        with self._lock:
-            self._drop(key, entry)
-            entry.outcome.set_exception(error)
+            tokens = self._call(refresh_token, **options)
+        except Exception as error:  # noqa: BLE001
+            failure = error
+        try:
+            with self._lock:
+                self._settle(key, entry, tokens, failure)
+        finally:
+            del entry, failure  # the traceback of the failure holds this frame
 
     # -- only with the lock held ------------------------------------------
 
-    def _drop(self, key: str, entry: _Shared) -> None:
-        """Drops this very entry: after a ``forget`` the key can be that of a newer one."""
+    def _settle(self, key: str, entry: _Shared, tokens: object, failure: Exception | None) -> None:
+        """Records how a refresh ended: with new tokens, with a refusal, or with a failure."""
+        if isinstance(failure, ChabiApiError) and failure.code in SESSION_ENDING_CODES:
+            tokens = None
+        elif failure is not None:
+            self._fail(key, entry, failure)
+            return
+        elif not isinstance(tokens, Tokens):
+            # None above all: it would read as a refusal.
+            self._fail(key, entry, TypeError("the refresh function of a RefreshGate must return Tokens"))
+            return
+        entry.until = self._now() + self._remember
+        # After a `forget` the key can be that of a newer refresh, which stays where it is.
         if self._entries.get(key) is entry:
             del self._entries[key]
+            if not (tokens is not None and tokens.session_id in entry.forgotten):
+                self._entries[key] = entry
+        entry.outcome.set_result(tokens)
 
-    def _drop_old(self) -> float:
-        """Drops the entries past their time, and returns the time.
+    def _fail(self, key: str, entry: _Shared, error: Exception) -> None:
+        if self._entries.get(key) is entry:
+            del self._entries[key]
+        entry.outcome.set_exception(error)
 
-        A refresh that is running stays: a second one would end the session. The entries are
-        in the order they were made and live equally long, so behind the first one that is
-        not running and has time left there is nothing to drop. (A clock that was set back
-        only makes a drop later.)
+    def _drop_old(self) -> None:
+        """Drops the refreshes whose time is over.
+
+        One that is running stays: a second one would end the session. Those that have ended
+        are in the order they did and are kept equally long, so behind the first of them that
+        has time left there is nothing to drop.
         """
         now = self._now()
         old: list[str] = []
@@ -765,4 +786,3 @@ class RefreshGate:
             old.append(key)
         for key in old:
             del self._entries[key]
-        return now
