@@ -330,9 +330,17 @@ func TestRevoke(t *testing.T) {
 		_, err := h.account.GetMe(h.bearer(access), &chabipb.GetMeRequest{})
 		return err
 	}
+	// Every token this test sends to Revoke, for the log check at the end.
+	var sent []string
+	revoke := func(ctx context.Context, req *chabipb.RevokeRequest) (*chabipb.RevokeResponse, error) {
+		if token := req.GetToken(); token != "" {
+			sent = append(sent, token)
+		}
+		return h.oauth.Revoke(ctx, req)
+	}
 	revoked := func(ctx context.Context, req *chabipb.RevokeRequest) {
 		t.Helper()
-		if res := must(h.oauth.Revoke(ctx, req))(t); !proto.Equal(res, &chabipb.RevokeResponse{}) {
+		if res := must(revoke(ctx, req))(t); !proto.Equal(res, &chabipb.RevokeResponse{}) {
 			t.Fatalf("revoke answered %v, want an empty message", res)
 		}
 	}
@@ -368,7 +376,7 @@ func TestRevoke(t *testing.T) {
 
 	// An unknown token is answered like a revoked one.
 	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: "chr_never-issued"})
-	_, err := h.oauth.Revoke(h.basic(backend), &chabipb.RevokeRequest{})
+	_, err := revoke(h.basic(backend), &chabipb.RevokeRequest{})
 	expect(t, err, codes.InvalidArgument, "invalid_request")
 
 	// A public application revokes its own tokens, identified by its client
@@ -395,7 +403,7 @@ func TestRevoke(t *testing.T) {
 		{"no client and no token", h.ctx(), &chabipb.RevokeRequest{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := h.oauth.Revoke(tc.ctx, tc.req)
+			res, err := revoke(tc.ctx, tc.req)
 			md := expect(t, err, codes.Unauthenticated, "invalid_client")
 			if res != nil || len(md) != 1 || md["request_id"] == "" {
 				t.Fatalf("got %v with %v", res, md)
@@ -424,13 +432,17 @@ func TestRevoke(t *testing.T) {
 	// A client-credentials token has no session to end. Only its own
 	// application is told so.
 	cc := must(h.oauth.Token(h.basic(backend), &chabipb.TokenRequest{GrantType: "client_credentials"}))(t).GetTokens().GetAccessToken()
-	_, err = h.oauth.Revoke(h.basic(backend), &chabipb.RevokeRequest{Token: cc})
+	_, err = revoke(h.basic(backend), &chabipb.RevokeRequest{Token: cc})
 	expect(t, err, codes.InvalidArgument, "unsupported_token_type")
 	revoked(h.ctx(), &chabipb.RevokeRequest{Token: cc, ClientId: spa})
 
-	// The log does not carry a token.
+	// The log does not carry a token: none that was sent to Revoke, and
+	// not the other token of the last session revoked above.
+	if len(sent) < 10 {
+		t.Fatalf("only %d tokens were collected; the log check would prove little", len(sent))
+	}
 	logs := h.logs.String()
-	for _, token := range []string{tok.GetRefreshToken(), tok.GetAccessToken(), rt, spaTok.GetAccessToken(), cc} {
+	for _, token := range append(sent, tok.GetRefreshToken(), tok.GetAccessToken(), rt, spaTok.GetAccessToken(), cc) {
 		if strings.Contains(logs, token) {
 			t.Fatal("a token was logged")
 		}

@@ -1607,7 +1607,6 @@ type IntrospectResponse struct {
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// The "iat" claim.
 	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
-	// Numbers 12 and 13 belong to the sign-in method fields.
 	// The "aud" claim.
 	Audience []string `protobuf:"bytes,14,rep,name=audience,proto3" json:"audience,omitempty"`
 	// The "nbf" claim.
