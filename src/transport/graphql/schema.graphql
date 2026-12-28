@@ -600,7 +600,7 @@ to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
 webauthnChallengeId and webauthnCredential, or, for a user who signs in with a
 passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential,
 or, for a user who signs in with OPAQUE, opaqueLoginId and ke3 in place of email
-and password.
+and password. OPAQUE is experimental, off by default, not independently reviewed.
 """
 input AuthorizeInput {
   clientId: String!

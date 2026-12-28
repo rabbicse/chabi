@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"strconv"
@@ -78,7 +79,7 @@ func withOPAQUE(on bool) func(*setup) {
 type opaqueEnv struct {
 	*harness
 	tenant, client string
-	seen           []string // values that must never be logged or audited
+	seen           map[string][]string // by kind, values that must never be logged or audited
 }
 
 func newOpaqueEnv(t *testing.T, on bool, mod func(*setup)) *opaqueEnv {
@@ -89,13 +90,14 @@ func newOpaqueEnv(t *testing.T, on bool, mod func(*setup)) *opaqueEnv {
 			mod(s)
 		}
 	})
-	e := &opaqueEnv{harness: h}
+	e := &opaqueEnv{harness: h, seen: map[string][]string{}}
 	e.tenant, e.client = h.tenant("acme")
 	return e
 }
 
 // auditStore records every audit event, to check that nothing secret reaches
-// the audit trail.
+// the audit trail. It keeps an event's strings as they are: JSON would replace
+// bytes that are not UTF-8, and hide a raw protocol message.
 type auditStore struct {
 	store.Store
 	mu     sync.Mutex
@@ -103,9 +105,8 @@ type auditStore struct {
 }
 
 func (s *auditStore) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
-	raw, _ := json.Marshal(e)
 	s.mu.Lock()
-	s.events = append(s.events, string(raw))
+	s.events = append(s.events, fmt.Sprintf("%+v", *e))
 	s.mu.Unlock()
 	return s.Store.AppendAuditEvent(ctx, e)
 }
@@ -116,17 +117,18 @@ func (s *auditStore) all() string {
 	return strings.Join(s.events, "\n")
 }
 
-// note remembers values that must never reach the log or the audit trail.
-func (e *opaqueEnv) note(values ...string) { e.seen = append(e.seen, values...) }
+// note remembers values of a kind that must never reach the log or the audit
+// trail.
+func (e *opaqueEnv) note(kind string, values ...string) {
+	e.seen[kind] = append(e.seen[kind], values...)
+}
 
-// noteBinary is note for protocol messages and records: as text, as raw bytes,
+// noteBinary is note for a protocol message or a record: as text, as raw bytes,
 // and as the log writes raw bytes, with escapes.
-func (e *opaqueEnv) noteBinary(texts ...string) {
+func (e *opaqueEnv) noteBinary(kind, text string) {
 	e.t.Helper()
-	for _, text := range texts {
-		raw := string(e.decoded(text))
-		e.note(text, raw, strings.Trim(strconv.Quote(raw), `"`))
-	}
+	raw := string(e.decoded(text))
+	e.note(kind, text, raw, strings.Trim(strconv.Quote(raw), `"`))
 }
 
 // decoded is the bytes of a binary value of an answer, which is never padded.
@@ -150,8 +152,10 @@ func (e *opaqueEnv) registered(field string, r result) (id, record string) {
 		e.t.Fatalf("not a registration: %s", r.Raw)
 	}
 	record = pake.EncodeText(upload)
-	e.note(id)
-	e.noteBinary(pake.EncodeText(paketest.RegistrationRequest()), r.str(field+".registrationResponse"), record)
+	e.note("registrationId", id)
+	e.noteBinary("registrationRequest", pake.EncodeText(paketest.RegistrationRequest()))
+	e.noteBinary("registrationResponse", r.str(field+".registrationResponse"))
+	e.noteBinary("record", record)
 	return id, record
 }
 
@@ -182,7 +186,7 @@ func (e *opaqueEnv) resetToken(email string) string {
 		e.t.Fatal("no reset email")
 	}
 	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
-	e.note(token)
+	e.note("reset token", token)
 	return token
 }
 
@@ -224,8 +228,10 @@ func (e *opaqueEnv) started(r result) (loginID, ke3 string) {
 		e.t.Fatalf("not a started sign-in: %s", r.Raw)
 	}
 	ke3 = pake.EncodeText(proof)
-	e.note(loginID)
-	e.noteBinary(pake.EncodeText(paketest.KE1()), r.str("startOpaqueLogin.ke2"), ke3)
+	e.note("loginId", loginID)
+	e.noteBinary("ke1", pake.EncodeText(paketest.KE1()))
+	e.noteBinary("ke2", r.str("startOpaqueLogin.ke2"))
+	e.noteBinary("ke3", ke3)
 	return loginID, ke3
 }
 
@@ -678,7 +684,7 @@ func TestOPAQUEGraphQLNothingLogged(t *testing.T) {
 
 	loginID, _ := e.start(e.client, "ada@example.com")
 	wrong := pake.EncodeText(bytes.Repeat([]byte{0xfb}, sha256.Size))
-	e.noteBinary(wrong)
+	e.noteBinary("ke3", wrong)
 	e.fails(e.finish(e.client, loginID, wrong), "invalid_credentials")
 	access := e.signIn("ada@example.com")
 	loginID, ke3 := e.startPublic(spa, "ada@example.com")
@@ -694,15 +700,23 @@ func TestOPAQUEGraphQLNothingLogged(t *testing.T) {
 	if !strings.Contains(logs, "msg=request") || trail == "" {
 		t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
 	}
-	for _, v := range e.seen {
-		if v == "" {
-			t.Fatal("an empty value was noted")
+	for _, kind := range []string{"ke1", "ke2", "ke3", "registrationRequest", "registrationResponse", "record",
+		"loginId", "registrationId", "reset token"} {
+		if len(e.seen[kind]) == 0 {
+			t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
 		}
-		if strings.Contains(logs, v) {
-			t.Errorf("the log contains a value of an OPAQUE request: %q", v)
-		}
-		if strings.Contains(trail, v) {
-			t.Errorf("the audit trail contains a value of an OPAQUE request: %q", v)
+	}
+	for kind, values := range e.seen {
+		for _, v := range values {
+			if v == "" {
+				t.Fatalf("an empty %s was noted", kind)
+			}
+			if strings.Contains(logs, v) {
+				t.Errorf("the log contains a %s: %q", kind, v)
+			}
+			if strings.Contains(trail, v) {
+				t.Errorf("the audit trail contains a %s: %q", kind, v)
+			}
 		}
 	}
 }
