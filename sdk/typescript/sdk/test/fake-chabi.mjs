@@ -155,17 +155,23 @@ export async function startFakeChabi(options = {}) {
     }
   }
 
-  /** Spends a refresh token: a second use, and an unknown token, are refused as Chabi refuses them. */
+  /** Spends a refresh token: a second use, and an unknown token, are refused as Chabi refuses them. So is a user with `disabled` set. */
   function spendRefreshToken(token) {
     const entry = refreshTokens.get(token);
-    if (entry === undefined || !sessions.get(entry.sessionId)?.live) {
-      throw new Fail(401, "invalid_refresh_token", "invalid refresh token");
-    }
+    const invalid = () => new Fail(401, "invalid_refresh_token", "invalid refresh token");
+    if (entry === undefined) throw invalid();
+    const session = sessions.get(entry.sessionId);
     if (entry.used) {
-      sessions.get(entry.sessionId).live = false;
+      session.live = false;
       throw new Fail(401, "refresh_token_reused", "refresh token was already used; the session is revoked");
     }
+    // From here on the token is spent, whatever the answer is (src/internal/service/auth.go, Refresh).
     entry.used = true;
+    if (!session.live) throw invalid();
+    if (session.user.disabled) {
+      session.live = false;
+      throw new Fail(403, "account_disabled", "account is disabled");
+    }
     return entry.sessionId;
   }
 

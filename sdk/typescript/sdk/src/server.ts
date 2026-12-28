@@ -18,7 +18,7 @@ import type { Authorization, Introspection, Profile, Tokens, User } from "./type
 import { VERSION } from "./version.js";
 
 export { RefreshGate } from "./refresh-gate.js";
-export type { RefreshGateOptions } from "./refresh-gate.js";
+export type { RefreshCall, RefreshGateOptions } from "./refresh-gate.js";
 
 export interface ServerOptions extends ClientOptions {
   /** The secret Chabi gave when the application was made. Take it from the server's configuration, never from code. */

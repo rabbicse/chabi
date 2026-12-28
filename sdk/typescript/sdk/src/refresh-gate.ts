@@ -11,14 +11,22 @@
 import { createHash } from "node:crypto";
 import { endsSession } from "./errors.js";
 import { assertFunction } from "./http.js";
+import type { Forwarded } from "./server.js";
 import type { Tokens } from "./types.js";
+
+/** What one refresh is told besides the token. The gate hands it on as it is. */
+export interface RefreshCall {
+  /** The user the refresh is made for, as `ConfidentialClient` takes it. */
+  forwarded?: Forwarded;
+}
 
 export interface RefreshGateOptions {
   /**
-   * The call to Chabi, e.g. `(token) => client.refresh(token)`. Give it a time limit, as
-   * the SDK's clients have: every request with the same token waits for a running one.
+   * The call to Chabi, e.g. `(token, call) => client.refresh(token, call)`. `call` is what
+   * `RefreshGate.refresh` was given. Give it a time limit, as the SDK's clients have:
+   * every request with the same token waits for a running one.
    */
-  refresh(refreshToken: string): Promise<Tokens>;
+  refresh(refreshToken: string, call?: RefreshCall): Promise<Tokens>;
   /**
    * For how long the outcome of a refresh is given to requests that still come with the
    * old token. Default 30. It counts from the start of the refresh, so keep it well above
@@ -73,15 +81,23 @@ export class RefreshGate {
 
   /**
    * The new tokens for this refresh token, or null when Chabi refused the token (code
-   * `invalid_refresh_token`, `refresh_token_reused` or `invalid_grant`, as for a
-   * `Session`): the user has to sign in again. Any other failure is thrown, to all who
-   * waited for it, and not remembered: keep the session as it is, and the next call asks
-   * Chabi again. A wrong client secret (`invalid_client`) is one of these.
+   * `invalid_refresh_token`, `refresh_token_reused` or `invalid_grant`) or has disabled
+   * the account (`account_disabled`), as for a `Session`: the user has to sign in again.
+   * Any other failure is thrown, to all who waited for it, and not remembered: keep the
+   * session as it is, and the next call asks Chabi again. A wrong client secret
+   * (`invalid_client`) is one of these. The limit of that: after a time-out, a lost answer
+   * or a 5xx, Chabi may have used the token up already. Then the next call is a second
+   * use, which ends the session, and the user has to sign in again.
    *
    * Pass the `sessionId` that belongs to the token when it is known, for `forget`. All
    * callers of one refresh get the same object, so do not change it.
+   *
+   * Pass `call` with the user's `forwarded`. Without it Chabi sees every refresh come from
+   * this server: all users share its rate limit for one address, and a device it keeps
+   * track of is recorded with this server's address and agent. Callers that share one
+   * refresh share the `call` of the first of them; that of the others is not used.
    */
-  async refresh(refreshToken: string, sessionId?: string): Promise<Tokens | null> {
+  async refresh(refreshToken: string, sessionId?: string, call?: RefreshCall): Promise<Tokens | null> {
     if (typeof refreshToken !== "string" || refreshToken === "") throw new TypeError("refreshToken must be a string that is not empty");
     // From here to the end nothing is waited for, so two calls cannot both find no entry.
     const now = this.#dropOld();
@@ -91,7 +107,7 @@ export class RefreshGate {
 
     const started = { until: now + this.#rememberMs, sessionId, answeredId: undefined, running: true, forgotten: new Set<string>() };
     // The entry gets the promise and not the token: nothing that outlives the call may hold that.
-    const entry: Entry = Object.assign(started, { result: this.#outcome(key, started, this.#ask(refreshToken)) });
+    const entry: Entry = Object.assign(started, { result: this.#outcome(key, started, this.#ask(refreshToken, call)) });
     this.#entries.set(key, entry);
     return entry.result;
   }
@@ -101,7 +117,9 @@ export class RefreshGate {
    * revoked: otherwise a request with a copy of the old refresh token could still collect
    * the new tokens. A refresh that is running is dropped too, and is not remembered when
    * it settles, but requests that already wait for it get its tokens. So a sign-out must
-   * also revoke the session at Chabi (`logout`): this alone signs nobody out.
+   * also revoke the session at Chabi (`logout`): this alone signs nobody out. Call `logout`
+   * first, and this when it has settled, also when it failed. The other way round, a
+   * request between the two can start a new refresh, whose tokens are then remembered.
    */
   forget(sessionId: string): void {
     this.#dropOld();
@@ -112,18 +130,25 @@ export class RefreshGate {
     }
   }
 
-  /** Drops the entries past their time and returns the time. A refresh that is running stays: a second one would end the session. */
+  /**
+   * Drops the entries past their time and returns the time. A refresh that is running
+   * stays: a second one would end the session. The entries are in the order they were
+   * made and live equally long, so behind the first settled one that has time left there
+   * is nothing to drop. (A clock that was set back only makes a drop later.)
+   */
   #dropOld(): number {
     const now = this.#now();
     for (const [key, entry] of this.#entries) {
-      if (!entry.running && entry.until <= now) this.#entries.delete(key);
+      if (entry.running) continue;
+      if (entry.until > now) break;
+      this.#entries.delete(key);
     }
     return now;
   }
 
   /** `async`, so that a function that throws is one that rejects. */
-  async #ask(refreshToken: string): Promise<Tokens> {
-    return this.#options.refresh(refreshToken);
+  async #ask(refreshToken: string, call: RefreshCall | undefined): Promise<Tokens> {
+    return this.#options.refresh(refreshToken, call);
   }
 
   /** What the callers get, once `asked` has settled. */

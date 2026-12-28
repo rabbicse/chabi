@@ -9,8 +9,8 @@ import { startFakeChabi } from "./fake-chabi.mjs";
 const REFRESH = "/api/v1/auth/refresh";
 const LOGOUT = "/api/v1/auth/logout";
 const ME = "/api/v1/users/me";
-/** The codes that say a refresh token was refused, which ends the session. */
-const REFUSALS = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"];
+/** The codes of a refresh that end the session: the token was refused, or used up for nothing. */
+const REFUSALS = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant", "account_disabled"];
 
 const sent = (chabi, path) => chabi.requests.filter((r) => r.path === path);
 const refreshes = (chabi) => sent(chabi, REFRESH).length;
@@ -271,12 +271,12 @@ test("a refused refresh signs out and a failed one does not", () =>
       assert.equal(sent(chabi, REFRESH).at(-1).body.refresh_token, held, `${what}: the next call sent the kept token`);
     }
 
-    for (const code of ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"]) {
+    for (const code of REFUSALS) {
       await session.adopt(await signIn());
       expire();
       const held = await store.load();
       if (code === "refresh_token_reused") await spend(held);
-      else chabi.failNext(REFRESH, code === "invalid_grant" ? 400 : 401, { code });
+      else chabi.failNext(REFRESH, { invalid_grant: 400, account_disabled: 403 }[code] ?? 401, { code });
       const over = await rejection(session.accessToken());
       assert.ok(over instanceof SignedOutError, `${code}: ${over}`);
       assert.equal(over.code, "signed_out");
@@ -289,6 +289,24 @@ test("a refused refresh signs out and a failed one does not", () =>
       assert.ok((await rejection(session.accessToken())) instanceof SignedOutError);
       assert.equal(refreshes(chabi), count, "nothing is left to send");
     }
+  }));
+
+test("a disabled account ends the session, and its used token is not sent again", () =>
+  withSession(async ({ chabi, signIn, session: make, expire }) => {
+    // Chabi uses the token up before it looks at the account. Sent again, it would be taken for a stolen one.
+    const store = memoryStore();
+    const session = make({ store });
+    const tokens = await signIn();
+    await session.adopt(tokens);
+    expire();
+    chabi.user.disabled = true;
+    const all = await Promise.allSettled(Array.from({ length: 5 }, () => session.accessToken()));
+    all.push(...(await Promise.allSettled([session.accessToken()])));
+    for (const { reason } of all) assert.ok(reason instanceof SignedOutError, `${reason}`);
+    assert.equal(all[0].reason.cause.code, "account_disabled");
+    assert.equal(await store.load(), null);
+    assert.equal(await session.hasSession(), false);
+    assert.deepEqual(sent(chabi, REFRESH).map((r) => [r.body.refresh_token, r.answer.code]), [[tokens.refreshToken, "account_disabled"]]);
   }));
 
 test("a lost answer to a refresh ends the session at the next one", () =>

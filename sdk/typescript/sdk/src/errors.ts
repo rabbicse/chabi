@@ -102,10 +102,15 @@ export class ChabiApiError extends ChabiError {
   }
 }
 
-/** The answers to a refresh that end a session. Every other failure leaves it as it was. */
-const REFUSED_REFRESH: readonly string[] = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"];
+/**
+ * The answers to a refresh that end a session. Every other failure leaves it as it was.
+ * `account_disabled` is one of them because Chabi has used the token up, and revoked the
+ * session, when it answers that (src/internal/service/auth.go, Refresh): the same token
+ * sent again would be reported as a stolen one.
+ */
+const REFUSED_REFRESH: readonly string[] = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant", "account_disabled"];
 
-/** Whether the failure of a refresh is Chabi refusing the refresh token, so that the user has to sign in again. */
+/** Whether the failure of a refresh is an answer of Chabi that ends the session, so that the user has to sign in again. */
 export function endsSession(error: unknown): error is ChabiApiError {
   return error instanceof ChabiApiError && REFUSED_REFRESH.includes(error.code);
 }

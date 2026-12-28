@@ -110,15 +110,15 @@ test("a refused token is null and a failed refresh is thrown and not remembered"
     assert.equal(sent(), count + 1);
   }));
 
-test("only the three refresh codes are a refusal", async () => {
-  for (const code of ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"]) {
+test("only the four refresh codes are a refusal", async () => {
+  for (const code of ["invalid_refresh_token", "refresh_token_reused", "invalid_grant", "account_disabled"]) {
     const { gate, calls } = byHand();
     const result = gate.refresh("a token");
     calls[0].reject(apiError(401, code));
     assert.equal(await result, null, code);
   }
   const notChabi = Object.assign(new Error("another library's error"), { status: 401, code: "invalid_grant" });
-  const others = [apiError(401, "invalid_client"), apiError(400), apiError(401), apiError(403, "account_disabled"), apiError(429, "rate_limited")];
+  const others = [apiError(401, "invalid_client"), apiError(400), apiError(401), apiError(403, "forbidden"), apiError(429, "rate_limited")];
   for (const failure of [...others, apiError(500), new ChabiUnavailableError("unavailable", "no answer"), notChabi]) {
     const { gate, calls } = byHand();
     const result = gate.refresh("a token");
@@ -128,6 +128,17 @@ test("only the three refresh codes are a refusal", async () => {
     assert.equal(calls.length, 2, String(failure));
   }
 });
+
+test("a disabled account is a refusal, and its used token is not sent again", () =>
+  withGate(async ({ chabi, gate, signIn, sent }) => {
+    // Chabi uses the token up before it looks at the account. Sent again, it would be taken for a stolen one.
+    const { refreshToken, sessionId } = await signIn();
+    chabi.user.disabled = true;
+    assert.deepEqual(await Promise.all([1, 2, 3].map(() => gate.refresh(refreshToken, sessionId))), [null, null, null]);
+    assert.equal(await gate.refresh(refreshToken, sessionId), null);
+    assert.equal(sent(), 1);
+    assert.equal(chabi.requests.at(-1).answer.code, "account_disabled");
+  }));
 
 test("a wrong client secret throws and signs nobody out", () =>
   withGate(async ({ chabi, signIn, sent }) => {
@@ -143,6 +154,30 @@ test("a wrong client secret throws and signs nobody out", () =>
     assert.equal((await gate.refresh(refreshToken, sessionId)).sessionId, sessionId);
     assert.equal(sent(), 2);
   }));
+
+test("what is known of the user reaches Chabi with the refresh", async () => {
+  await withGate(async ({ chabi, signIn }) => {
+    const client = new ConfidentialClient({ baseUrl: chabi.url, clientId: chabi.clientId, clientSecret: chabi.clientSecret });
+    const gate = new RefreshGate({ refresh: (token, call) => client.refresh(token, call) });
+    // Two users of one server: each refresh is made for its own.
+    for (const [ip, userAgent] of [["203.0.113.7", "Browser/1"], ["2001:db8::9", "Browser/2"]]) {
+      const { refreshToken, sessionId } = await signIn();
+      await gate.refresh(refreshToken, sessionId, { forwarded: { ip, userAgent } });
+      const { path, headers } = chabi.requests.at(-1);
+      assert.deepEqual([path, headers["x-forwarded-for"], headers["user-agent"]], [REFRESH, ip, userAgent]);
+    }
+  });
+
+  // The callers of one refresh share the first one's; after a failure the next call brings its own.
+  const { gate, calls } = byHand();
+  const [first, second] = [{ forwarded: { ip: "203.0.113.7" } }, { forwarded: { ip: "203.0.113.8" } }];
+  const waiting = [gate.refresh("a token", "session", first), gate.refresh("a token", "session", second)].map(rejection);
+  assert.deepEqual(calls.map((call) => call.args), [["a token", first]]);
+  calls[0].reject(new Error("failed"));
+  await Promise.all(waiting);
+  void gate.refresh("a token", undefined, second);
+  assert.deepEqual(calls[1].args, ["a token", second]);
+});
 
 test("a refresh function that throws is a failed refresh", async () => {
   const failure = new Error("thrown, not rejected");
@@ -298,6 +333,31 @@ test("tokens past their time are let go at the next call", async () => {
   }
 });
 
+test("tokens past their time are let go behind a refresh that is still running", async () => {
+  const prefix = "behind-";
+  const clock = { ms: 0 };
+  let finish;
+  const answers = {
+    slow: () => new Promise((resolve) => (finish = resolve)),
+    old: async () => ({ ...tokensOf("old"), accessToken: secret(prefix) }),
+    young: async () => ({ ...tokensOf("young"), accessToken: secret(prefix) }),
+  };
+  const gate = new RefreshGate({ refresh: (token) => answers[token](), now: () => clock.ms });
+  const slow = gate.refresh("slow");
+  await gate.refresh("old");
+  clock.ms = 10_000;
+  await gate.refresh("young");
+  assert.equal(await held(prefix), 2);
+  clock.ms = 30_000;
+  gate.forget("");
+  assert.equal(await held(prefix), 1, "the old one is gone, the young one is not");
+  clock.ms = 40_000;
+  gate.forget("");
+  assert.equal(await held(prefix), 0);
+  finish(tokensOf("slow"));
+  assert.equal((await slow).accessToken, "at-slow");
+});
+
 test("the refresh gate checks what it is given", async () => {
   const refresh = async () => tokensOf("new");
   for (const options of [undefined, null, {}, { refresh: "refresh" }, { refresh: null }]) assert.throws(() => new RefreshGate(options), /^TypeError: refresh must/);
@@ -314,5 +374,5 @@ test("the refresh gate checks what it is given", async () => {
   }
   assert.equal(calls.length, 0);
   void gate.refresh("a token", "session");
-  assert.deepEqual(calls[0].args, ["a token"], "refresh gets the token and nothing else");
+  assert.deepEqual(calls[0].args, ["a token", undefined], "refresh gets the token and the options, and not the session");
 });

@@ -194,8 +194,8 @@ export class Session {
    * token an API just refused as `rejected` to get another one.
    *
    * Rejects with SignedOutError when there is no session, or when Chabi refused the
-   * refresh token: the user has to sign in again. Any other rejection leaves the session
-   * as it was.
+   * refresh token or has disabled the account (`cause.code` says which): the user has to
+   * sign in again. Any other rejection leaves the session as it was.
    */
   async accessToken(options: { rejected?: string } = {}): Promise<string> {
     return (await this.#current(options.rejected)).accessToken;
