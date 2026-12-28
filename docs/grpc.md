@@ -398,6 +398,16 @@ The client secret is returned only by `CreateApplication` and
 | RPC | REST |
 |---|---|
 | `ListAuditEvents` | `GET …/audit-events` |
+| `ExportAuditEvents` (new, not independently reviewed) | `GET …/audit-events/export` |
+
+`ExportAuditEvents` reads the trail oldest first, for
+[pulling it into another system](integration.md#pulling-the-audit-trail-into-a-siem). It is a
+unary call that returns `events` and `next_cursor`, not JSON Lines. `limit` is 1 to 1000 (0
+or unset means 500); there is no `offset` or `total`. `next_cursor` is empty only when no
+cursor was sent and nothing matched; a page with fewer events than the limit is the last one
+for now. Leave `cursor`, `from` and `to` unset when you do not use them: a `cursor` that is
+set but empty is `INVALID_ARGUMENT` (`validation_failed`). The rules are those of the
+[REST export](api.md#audit-export).
 
 ## Message conventions
 

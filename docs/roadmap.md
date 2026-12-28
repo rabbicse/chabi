@@ -60,7 +60,7 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Token revocation endpoint** (RFC 7009) and RFC 7662-format introspection alongside
   the current enveloped one.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
-- **Webhooks and audit export** for SIEM integration.
+- **Webhooks.**
 - **An admin console** (web UI) over the management API.
 - **Published SDKs** for languages other than Go; today the other languages are served
   by documented examples.

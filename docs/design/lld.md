@@ -1692,6 +1692,24 @@ An event includes its time, tenant, type and caller. It can also include the aff
 item, IP address, user agent, request ID and extra details. Cancelling a request does
 not cancel its audit write. If the write fails, Chabi logs the error and continues.
 
+**Export** (new, not independently reviewed). `Service.ExportAuditEvents` reads the trail in
+the exact reverse of the list's order: `created_at` ascending, ties by ID descending. It
+does not count matches.
+
+- **The cursor** is the position of the last event returned, bound to the tenant and the
+  `type` and `actor_id` filters, but not to `from` and `to`. The stores use the later of
+  `from` and the cursor's time as the lower bound of the read, so with a cursor `from`
+  cannot go back before it.
+- **The settle window.** Events of the last 10 seconds are never returned, whatever `to`
+  says. Clock differences between instances and the time a write takes count together
+  against it. An event that arrives later than that, behind a cursor already passed, is
+  missed by that cursor.
+- **Known limit:** the MySQL index on `(tenant_id, created_at)` orders ties by ID ascending,
+  so MySQL sorts all the events left in the range on every page. An index with the ID
+  descending would avoid it; there is none today. The read needed no migration.
+- **One line format.** `NewAuditLine` is the only place that turns an event into a line of
+  the REST export. GraphQL and gRPC return their usual audit event type.
+
 ## 12. Tests
 
 | Test | What it covers |

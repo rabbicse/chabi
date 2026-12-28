@@ -10,6 +10,23 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Audit export. New, not independently reviewed.** Another system, such as a SIEM, can
+  pull a tenant's audit trail oldest first and come back later for what is new.
+  `GET /api/v1/tenants/{tenant_id}/audit-events/export` answers JSON Lines
+  (`application/x-ndjson`), one event per line; errors are the usual envelope. GraphQL has
+  `auditExport` and gRPC `AuditService.ExportAuditEvents`, which return the same events as
+  typed objects. It needs the credential the audit list needs: the root admin key or a
+  tenant administrator.
+  - Filters: `from` (inclusive), `to` (exclusive), `type` and `actor_id`. A page holds 500
+    events unless `limit` (1 to 1000) says otherwise. The `Next-Cursor` response header
+    (`nextCursor`, `next_cursor`) is the place to continue from; browsers can read it
+    through CORS.
+  - Events of the last 10 seconds are held back. An event can still be missed if the
+    difference between the clocks of two instances and the time a write takes come to more
+    than that together; read an overlapping time window again, without the cursor, if that
+    matters, and drop duplicates by `id`.
+  - There is no migration. On MySQL, every page sorts all the events left in its range.
+  - See `docs/integration.md` for the loop a client runs.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
