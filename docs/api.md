@@ -83,11 +83,13 @@ Two more routes there take a form-encoded body and answer without the envelope:
 
 Their errors are `{"error", "error_description"}` with `invalid_request` (`400`, no
 `token`), `invalid_client` (`401`, with `WWW-Authenticate: Basic realm="chabi"`) or, for
-revocation only, `unsupported_token_type` (`400`). A request over the rate limit is the
-exception: it gets the envelope with `429 rate_limited`, as on the token endpoint. Both
-read the form from the body only, never from the query string. What they do, and how
-they differ from the RFCs, is in [authentication.md](authentication.md#revoking-a-token)
-and [security.md](security.md#token-revocation-and-introspection).
+revocation only, `unsupported_token_type` (`400`). Errors other than these three codes
+arrive in Chabi's usual envelope, as on the token endpoint: `429 rate_limited` for a
+request over the rate limit, `500 internal_error`, and the refusal of a header the route
+does not take. Both read the form from the body only, never from the query string. What
+they do, and how they differ from the RFCs, is in
+[authentication.md](authentication.md#revoking-a-token) and
+[security.md](security.md#token-revocation-and-introspection).
 
 ## Status codes
 
@@ -309,9 +311,9 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `PUT` and `DELETE` are idempotent by construction: assigning an assigned role, or
   setting the same permissions twice, changes nothing.
 - `POST /api/v1/auth/logout` with a refresh token always answers `204`.
-- `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for one
-  that is expired or belongs to another application, and for a session that is already
-  revoked. Sending the same revocation twice is safe.
+- `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for an
+  expired access token, for a token that belongs to another application, and for a
+  session that is already revoked. Sending the same revocation twice is safe.
 - Creation with a natural key (tenant slug, user email, application/role/permission
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same

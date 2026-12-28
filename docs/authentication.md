@@ -159,10 +159,10 @@ from the body only, never from the query string.
 
 What it does, and what it does not:
 
-- **Revoking any token of a session ends the whole session**, refresh token and all. It
-  does not revoke one access token and leave the session alive. What follows is the list
-  above: Chabi's API and introspection refuse the session's access tokens at once, and
-  offline verification accepts them until `exp`.
+- **Revoking a refresh token or an unexpired access token ends the whole session**,
+  refresh token and all. It does not revoke one access token and leave the session
+  alive. What follows is the list above: Chabi's API and introspection refuse the
+  session's access tokens at once, and offline verification accepts them until `exp`.
 - **An expired access token revokes nothing**, and the answer is still `200`. To sign out
   reliably, revoke the refresh token. A used or expired refresh token of the session still
   ends it, as with `logout`.

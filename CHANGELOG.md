@@ -18,16 +18,17 @@ breaking changes; they are marked **Breaking**.
   `OAuthService.Revoke`. `POST /api/v1/auth/logout` and `POST /api/v1/auth/introspect` work
   as before. Chabi makes no claim of conformance to either RFC; the known differences are
   in [security.md](docs/security.md#token-revocation-and-introspection).
-  - **Revoking any token of a session ends the whole session,** refresh token and all.
-    Chabi's own API and both introspection routes refuse its access tokens at once.
+  - **Revoking a refresh token or an unexpired access token ends the whole session,**
+    refresh token and all. Chabi's own API and both introspection routes refuse its access
+    tokens at once.
   - **A service that verifies access tokens offline accepts the access token until it
     expires,** exactly as after a sign-out.
   - **Client-credentials tokens cannot be revoked.** They have no session; the application
     they were issued to gets the new error `unsupported_token_type`, and they expire on
     their own.
-  - A token that is unknown, expired or belongs to another application is answered with
-    success and changes nothing. An expired access token revokes nothing: revoke the
-    refresh token to sign out.
+  - A token that is unknown or belongs to another application, and an expired access
+    token, are answered with success and change nothing. To sign out, revoke the refresh
+    token: a used or expired one still ends its session.
   - **Introspection answers gain four fields in every transport** when the token is active:
     `aud`, `nbf`, `jti` and `token_type` (`Bearer`) in both REST routes; `audience`,
     `notBefore`, `tokenId` and `tokenType` on GraphQL's `TokenIntrospection`; `audience`,

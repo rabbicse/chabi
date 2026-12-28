@@ -28,8 +28,9 @@ import (
 // The token, revocation, plain introspection and metadata endpoints speak the
 // RFCs' wire formats rather than the Chabi envelope so that standard OAuth
 // client libraries can redeem codes, refresh and revoke tokens and ask about
-// them unchanged. A request over the rate limit is the exception: it is
-// answered with the Chabi envelope on these routes too.
+// them unchanged. That covers the OAuth error codes each handler names.
+// Every other error, such as a request over the rate limit or an internal
+// error, is answered with the Chabi envelope on these routes too.
 
 // authorize issues an authorization code to the application's own sign-in
 // screen: the authorization request and the user's credentials go in as JSON,

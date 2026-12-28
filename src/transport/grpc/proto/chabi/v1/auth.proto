@@ -379,7 +379,7 @@ message IntrospectResponse {
   // The "iat" claim.
   google.protobuf.Timestamp issued_at = 11;
 
-  // Numbers 12 and 13 belong to the sign-in method fields.
+  // Numbers 12 and 13 are left free.
 
   // The "aud" claim.
   repeated string audience = 14;

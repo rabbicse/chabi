@@ -66,11 +66,11 @@ service OAuthService {
   // metadata, or client_id and client_secret). A public application sends
   // client_id alone.
   //
-  // A token that is unknown, malformed, expired or already revoked, and a
-  // token of another application or another tenant, gets the same empty
-  // answer as one that was revoked, and nothing is changed for it. To end a
-  // session reliably, revoke its refresh token: an expired access token
-  // revokes nothing.
+  // A token that is unknown or malformed, an expired access token, a token
+  // whose session is already revoked, and a token of another application or
+  // another tenant, gets the same empty answer as one that was revoked, and
+  // nothing is changed for it. To end a session reliably, revoke its refresh
+  // token: a used or expired refresh token still ends its session.
   //
   // Error reasons specific to this RPC: "invalid_request" when token is
   // empty and "unsupported_token_type" for a client_credentials token of the

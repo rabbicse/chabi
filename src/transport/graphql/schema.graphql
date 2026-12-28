@@ -280,8 +280,9 @@ type Mutation {
   token(input: TokenInput!): Tokens
 
   """
-  Ends the session a refresh token or an access token belongs to. Succeeds
-  for a token that is unknown or belongs to another application. A
+  Ends the session a refresh token or an unexpired access token belongs to.
+  Succeeds, and changes nothing, for a token that is unknown or belongs to
+  another application and for an expired access token. A
   client-credentials token is refused with unsupported_token_type. Rate
   limited.
 

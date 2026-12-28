@@ -1442,15 +1442,16 @@ paths:
 
         What to know:
 
-        - Revoking any token of a session ends the whole session: the refresh token stops
-          working, and Chabi's own API and both introspection routes refuse the session's
-          access tokens at once. A resource server that verifies access tokens offline
-          accepts them until they expire.
-        - An unknown, malformed or expired token, and a token that belongs to another
-          application, are answered with `200` and change nothing. RFC 7009 describes
+        - Revoking a refresh token or an unexpired access token ends the whole session: the
+          refresh token stops working, and Chabi's own API and both introspection routes
+          refuse the session's access tokens at once. A resource server that verifies
+          access tokens offline accepts them until they expire.
+        - An unknown or malformed token, an expired access token, and a token that belongs
+          to another application, are answered with `200` and change nothing. RFC 7009 describes
           refusing a token of another client; Chabi does not, so that this route cannot be
           used to find out which tokens exist.
-        - An expired access token revokes nothing. Revoke the refresh token to sign out.
+        - To sign out, revoke the refresh token: a used or expired refresh token still ends
+          its session.
         - A client-credentials token has no session and cannot be revoked: its own
           application gets `400 unsupported_token_type`.
         - `token_type_hint` only orders the lookup. `access_token` looks for an access

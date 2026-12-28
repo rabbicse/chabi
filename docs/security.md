@@ -49,7 +49,8 @@ What Chabi does **not** give you yet, so you can plan around it:
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
   out of browsers (see below).
 - **Offline verification means delayed revocation.** A session ends by sign-out
-  (`/api/v1/auth/logout`) or by revoking one of its tokens (`/api/v1/oauth/revoke`).
+  (`/api/v1/auth/logout`) or by revoking its refresh token or an unexpired access token
+  (`/api/v1/oauth/revoke`).
   Either way its access token verifies offline until it expires; use introspection where
   that matters. See [token revocation and introspection](#token-revocation-and-introspection).
 - **Each instance has its own rate limit** unless Redis shares it, and the root admin
@@ -606,7 +607,7 @@ does not claim more than that. The rules:
   unknown or disabled application, an origin that is not allowed and a public application
   where a confidential one is needed are all `invalid_client`, on all three transports.
 - **Body only.** The token and the credentials are read from the form body, never from
-  the query string, so they do not end up in URLs and access logs.
+  the query string: Chabi never reads them from the URL.
 - **Introspection needs a confidential application**, and answers exactly
   `{"active":false}` for everything that is not an active access token of the caller's
   tenant. Asking about a refresh token does not spend it.
@@ -617,8 +618,8 @@ does not claim more than that. The rules:
 
 Known differences and limits:
 
-- Revoking any token of a session ends the whole session, refresh token and all. One
-  access token cannot be revoked while its session lives.
+- Revoking a refresh token or an unexpired access token ends the whole session, refresh
+  token and all. One access token cannot be revoked while its session lives.
 - A resource server that verifies access tokens offline accepts them until `exp`. A
   revocation is seen at once by Chabi's API and by both introspection routes.
 - An expired access token revokes nothing; revoke the refresh token to sign out.
