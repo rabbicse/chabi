@@ -20,6 +20,7 @@
       "default": "./dist/verify.js"
     },
     "./server": {
+      "workerd": "./dist/server.js",
       "browser": "./dist/server.browser.js",
       "types": "./dist/server.d.ts",
       "default": "./dist/server.js"

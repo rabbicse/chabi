@@ -331,8 +331,8 @@ export class AuthApi {
       body["password"] = need(from["password"], "password");
     }
 
-    const { authorization } = this.#identify({});
-    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, authorization, headers: extra?.headers }));
+    // No #identify: a secret is not sent to a route that does not read it.
+    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, headers: extra?.headers }));
     if (!sameString(answer.state, state)) {
       throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the state of the answer is not the state of the request`);
     }

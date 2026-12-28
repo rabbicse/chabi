@@ -94,9 +94,9 @@ function extraOf(call: Call | undefined): CallExtra {
 }
 
 /**
- * One for the whole server: it keeps nothing about a user. Every call but `profile`, and
- * `request` with `bearer`, carries the client ID and the secret as HTTP Basic, and the
- * secret goes nowhere else.
+ * One for the whole server: it keeps nothing about a user. The client ID and the secret go
+ * as HTTP Basic with every call but `profile`, `authorize`, and `request` with `bearer` or
+ * with `identify: false`, and the secret goes nowhere else.
  *
  * The last argument of a call takes `forwarded`, the address and the agent of the user it
  * is made for. Without it Chabi sees this server's address and the SDK's name.
@@ -172,7 +172,11 @@ export class ConfidentialClient {
     return this.#api.profile(accessToken, extraOf(call));
   }
 
-  /** Asks for an authorization code. The answer's `state` and `iss` are checked before it is returned. */
+  /**
+   * Asks for an authorization code. The answer's `state` and `iss` are checked before it is
+   * returned. Chabi takes the client ID from the body here and reads no secret, so none is
+   * sent; `exchangeCode` sends it.
+   */
   async authorize(
     input: Credentials & DeviceOptions & { redirectUri: string; pkce: Pkce; scope?: string; nonce?: string },
     call?: Call,

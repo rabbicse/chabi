@@ -209,7 +209,7 @@ test("the client secret stays in the Authorization header", async () => {
       else assert.equal(value.includes(SECRET) || value.includes(basic), false, `${name} of ${url}`);
     }
   }
-  assert.equal(authenticated, calls.length - 2, "every call but the two of the user");
+  assert.equal(authenticated, calls.length - 3, "every call but the two of the user and authorize");
 
   assert.equal(errors.length, 8);
   for (const error of errors) assertClean(error, SECRET, basic);
@@ -283,8 +283,11 @@ test("the confidential client refuses a browser", async () => {
 
   const { exports } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const conditions = Object.keys(exports["./server"]);
+  assert.equal(exports["./server"].workerd, "./dist/server.js");
   assert.equal(exports["./server"].browser, "./dist/server.browser.js");
   assert.equal(exports["./server"].default, "./dist/server.js");
+  // The first condition that a bundler knows wins. Wrangler asks for workerd, worker and browser, and what it builds runs on a server.
+  assert.ok(conditions.indexOf("workerd") < conditions.indexOf("browser"));
   assert.ok(conditions.indexOf("browser") < conditions.indexOf("default"));
 });
 
@@ -443,9 +446,9 @@ test("PKCE as a confidential application", () =>
     const authorization = await client.authorize({ ...password(chabi), redirectUri: REDIRECT, pkce, scope: "openid email", nonce: "n-1" });
     assert.match(authorization.code, /^code_/);
     const asked = last(chabi, AUTHORIZE);
-    // This route takes the client ID in its body from every kind of application.
+    // Chabi takes the client ID from the body of this route and reads no Basic header there, so the secret is not sent.
     assert.equal(asked.body.client_id, chabi.clientId);
-    assert.deepEqual(readBasic(asked.headers.authorization), { id: chabi.clientId, secret: SECRET });
+    assert.equal(asked.headers.authorization, undefined);
 
     const tokens = await client.exchangeCode({ code: authorization.code, redirectUri: REDIRECT, verifier: pkce.verifier });
     assert.equal(tokens.scope, "openid email");
