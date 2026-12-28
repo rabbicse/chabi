@@ -128,6 +128,10 @@ type Query {
 
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int, cursor: String): AuditEventConnection
+  """
+  The tenant's audit trail oldest first, for pulling into another system. Events of the last ten seconds are held back. Keep nextCursor and send it again later to get what is new.
+  """
+  auditExport(tenantId: ID!, type: String, actorId: String, from: Time, to: Time, cursor: String, limit: Int): AuditExportPage!
 }
 
 type Mutation {
@@ -1097,6 +1101,13 @@ type AuditEventConnection {
   limit: Int!
   offset: Int!
   "Pass as cursor to get the next page. Null on the last page."
+  nextCursor: String
+}
+
+type AuditExportPage {
+  "Oldest first."
+  items: [AuditEvent!]!
+  "Pass as cursor to get what follows. Null only when no cursor was sent and nothing matched."
   nextCursor: String
 }
 

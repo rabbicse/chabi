@@ -5,6 +5,7 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
@@ -551,4 +552,39 @@ func (r *resolver) AuditEvents(ctx context.Context, args struct {
 		return nil, err
 	}
 	return newConnection(items, newAuditEvent, info, pg), nil
+}
+
+type auditExportPage struct {
+	Items      []*auditEvent
+	NextCursor *string
+}
+
+func (r *resolver) AuditExport(ctx context.Context, args struct {
+	TenantID              graphql.ID
+	Type, ActorID, Cursor *string
+	From, To              *graphql.Time
+	Limit                 *int32
+}) (*auditExportPage, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	// As on auditEvents, a limit of 0 and an empty cursor are refused, not read
+	// as absent; the service reads them as "not sent".
+	if args.Limit != nil && *args.Limit < 1 {
+		return nil, domain.Invalid("limit", "must be between 1 and 1000")
+	}
+	if args.Cursor != nil && *args.Cursor == "" {
+		return nil, domain.Invalid("cursor", "must not be empty")
+	}
+	f := store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID), From: deref(args.From).Time, Until: deref(args.To).Time}
+	x, err := r.svc.ExportAuditEvents(ctx, tenantID, f, deref(args.Cursor), int(deref(args.Limit)))
+	if err != nil {
+		return nil, err
+	}
+	out := &auditExportPage{Items: make([]*auditEvent, len(x.Events)), NextCursor: optional(x.NextCursor)}
+	for i, e := range x.Events {
+		out.Items[i] = newAuditEvent(e)
+	}
+	return out, nil
 }

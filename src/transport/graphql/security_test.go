@@ -40,6 +40,7 @@ var managementFields = []struct {
 	{query: `query($t: ID!, $id: ID!) { role(tenantId: $t, id: $id) { id } }`},
 	{query: `query($t: ID!) { sessions(tenantId: $t) { total } }`},
 	{query: `query($t: ID!) { auditEvents(tenantId: $t) { total } }`},
+	{query: `query($t: ID!) { auditExport(tenantId: $t) { nextCursor } }`},
 	{query: `mutation($t: ID!) { createApplication(tenantId: $t, input: {name: "evil"}) { clientSecret } }`},
 	{query: `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {name: "y"}) { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteApplication(tenantId: $t, id: $id) }`},

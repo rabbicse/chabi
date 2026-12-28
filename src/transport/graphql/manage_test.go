@@ -2,8 +2,10 @@ package graphqlapi_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestManagementRoundTrip(t *testing.T) {
@@ -250,4 +252,91 @@ func TestOriginChangeAppliesImmediately(t *testing.T) {
 	if got := preflight(); got != "https://spa.example.com" {
 		t.Fatalf("origin registered through GraphQL not honoured at once: %q", got)
 	}
+}
+
+// auditExport reads the trail of auditEvents the other way round.
+func TestAuditExport(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	h.user(client, "ada@example.com")
+	const export = `query($t: ID!, $type: String, $actor: String, $from: Time, $to: Time, $cursor: String, $limit: Int) {
+		auditExport(tenantId: $t, type: $type, actorId: $actor, from: $from, to: $to, cursor: $cursor, limit: $limit) { items { id type actorId metadata createdAt } nextCursor } }`
+	run := func(vars M) result {
+		t.Helper()
+		if vars == nil {
+			vars = M{}
+		}
+		vars["t"] = tid
+		return h.gql(adminKey, export, vars)
+	}
+	ids := func(r result, field string) []string {
+		t.Helper()
+		var out []string
+		for _, item := range r.at(field + ".items").([]any) {
+			out = append(out, item.(map[string]any)["id"].(string))
+		}
+		return out
+	}
+
+	// The newest events are held back.
+	if r := h.ok(run(nil)); len(ids(r, "auditExport")) != 0 || r.at("auditExport.nextCursor") != nil {
+		t.Fatalf("events were not held back: %s", r.Raw)
+	}
+	h.env.Clock.Advance(11 * time.Second)
+
+	list := h.ok(h.gql(adminKey, `query($t: ID!) { auditEvents(tenantId: $t, limit: 100) { items { id } } }`, M{"t": tid}))
+	want := ids(list, "auditEvents")
+	slices.Reverse(want)
+	if len(want) < 3 {
+		t.Fatalf("too few events to page through: %s", list.Raw)
+	}
+	all := h.ok(run(nil))
+	if got := ids(all, "auditExport"); !slices.Equal(got, want) {
+		t.Fatalf("export %v, want the list reversed %v", got, want)
+	}
+	end := all.str("auditExport.nextCursor")
+
+	// nextCursor continues where the page stopped.
+	first := h.ok(run(M{"limit": 2}))
+	rest := h.ok(run(M{"cursor": first.str("auditExport.nextCursor")}))
+	if got := append(ids(first, "auditExport"), ids(rest, "auditExport")...); len(ids(first, "auditExport")) != 2 || !slices.Equal(got, want) {
+		t.Fatalf("paged export %v, want %v", got, want)
+	}
+	// With nothing new the same cursor comes back, and later finds what is new.
+	if r := h.ok(run(M{"cursor": end})); len(ids(r, "auditExport")) != 0 || r.str("auditExport.nextCursor") != end {
+		t.Fatalf("export at the end: %s", r.Raw)
+	}
+	h.ok(h.gql(adminKey, `mutation($t: ID!) { createUser(tenantId: $t, email: "bob@example.com", password: "`+password+`") { id } }`, M{"t": tid}))
+	h.env.Clock.Advance(11 * time.Second)
+	if r := h.ok(run(M{"cursor": end})); len(ids(r, "auditExport")) == 0 || r.str("auditExport.nextCursor") == end {
+		t.Fatalf("export of the new events: %s", r.Raw)
+	}
+
+	// The filters reach the service.
+	typ, actor := all.str("auditExport.items.0.type"), all.str("auditExport.items.0.actorId")
+	byType := h.ok(run(M{"type": typ}))
+	for _, item := range byType.at("auditExport.items").([]any) {
+		if item.(map[string]any)["type"] != typ {
+			t.Fatalf("type filter %q: %s", typ, byType.Raw)
+		}
+	}
+	if len(ids(byType, "auditExport")) == 0 || len(ids(h.ok(run(M{"actor": actor})), "auditExport")) == 0 {
+		t.Fatalf("filters matched nothing: %s", byType.Raw)
+	}
+	for _, v := range []M{{"type": "no.such"}, {"actor": "nobody"}, {"from": "2999-01-01T00:00:00Z"}, {"to": "2000-01-01T00:00:00Z"}} {
+		if r := h.ok(run(v)); len(ids(r, "auditExport")) != 0 || r.at("auditExport.nextCursor") != nil {
+			t.Errorf("%v: %s", v, r.Raw)
+		}
+	}
+
+	// A limit and a cursor are refused as auditEvents refuses them.
+	listCursor := h.ok(h.gql(adminKey, `query($t: ID!) { auditEvents(tenantId: $t, limit: 1) { nextCursor } }`, M{"t": tid})).str("auditEvents.nextCursor")
+	for _, v := range []M{
+		{"limit": 5000}, {"limit": 1001}, {"limit": 0}, {"limit": -1},
+		{"cursor": ""}, {"cursor": listCursor},
+		{"from": "2001-01-01T00:00:00Z", "to": "2000-01-01T00:00:00Z"},
+	} {
+		h.fails(run(v), "validation_failed")
+	}
+	h.ok(run(M{"limit": 1000}))
 }
