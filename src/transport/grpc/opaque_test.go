@@ -19,10 +19,15 @@ import (
 )
 
 // withOPAQUE turns OPAQUE on, with a stand-in for the protocol, or leaves it
-// off. MaxFailedLogins stays the 3 of testutil.
+// off, next to whatever a setup already configures. MaxFailedLogins stays the
+// 3 of testutil.
 func withOPAQUE(on bool) func(*setup) {
 	return func(s *setup) {
+		prev := s.service
 		s.service = func(o *service.Options) {
+			if prev != nil {
+				prev(o)
+			}
 			o.MFAKey = strings.Repeat("m", 32)
 			if on {
 				o.OPAQUE, o.OPAQUEKey = paketest.Server{}, bytes.Repeat([]byte{7}, 32)
@@ -31,17 +36,49 @@ func withOPAQUE(on bool) func(*setup) {
 	}
 }
 
-// opaqueRegistration starts a sign-up and returns the registration ID and the
-// record the client would upload.
-func (h *harness) opaqueRegistration(c client, email string) (id string, record []byte) {
+// startedRegistration is the answer of every RPC that starts a registration.
+type startedRegistration interface {
+	GetRegistrationId() string
+	GetRegistrationResponse() []byte
+	GetExpiresIn() int64
+}
+
+// registered reads r and returns the registration ID and the record the client
+// would upload.
+func (h *harness) registered(r startedRegistration) (id string, record []byte) {
 	h.t.Helper()
-	r := must(h.auth.StartOPAQUERegister(h.basic(c), &chabipb.StartOPAQUERegisterRequest{
-		Email: email, Name: "Ada", RegistrationRequest: paketest.RegistrationRequest()}))(h.t)
 	record, ok := paketest.Upload(r.GetRegistrationResponse())
 	if !ok || r.GetRegistrationId() == "" || r.GetExpiresIn() != 300 {
 		h.t.Fatalf("not a registration: %v", r)
 	}
 	return r.GetRegistrationId(), record
+}
+
+// opaqueRegistration starts a sign-up.
+func (h *harness) opaqueRegistration(c client, email string) (id string, record []byte) {
+	h.t.Helper()
+	return h.registered(must(h.auth.StartOPAQUERegister(h.basic(c), &chabipb.StartOPAQUERegisterRequest{
+		Email: email, Name: "Ada", RegistrationRequest: paketest.RegistrationRequest()}))(h.t))
+}
+
+func (h *harness) startReset(ctx context.Context, token string) (*chabipb.StartOPAQUEResetResponse, error) {
+	return h.auth.StartOPAQUEReset(ctx, &chabipb.StartOPAQUEResetRequest{
+		Token: token, RegistrationRequest: paketest.RegistrationRequest()})
+}
+
+func (h *harness) startSwitch(ctx context.Context) (*chabipb.StartOPAQUESwitchResponse, error) {
+	return h.account.StartOPAQUESwitch(ctx, &chabipb.StartOPAQUESwitchRequest{RegistrationRequest: paketest.RegistrationRequest()})
+}
+
+// resetToken asks for a password reset and reads the token from the email.
+func (h *harness) resetToken(c client, email string) string {
+	h.t.Helper()
+	must(h.auth.ForgotPassword(h.basic(c), &chabipb.ForgotPasswordRequest{Email: email}))(h.t)
+	msg, ok := h.env.Mail.Last(email)
+	if !ok || !strings.Contains(msg.Body, "chp_") {
+		h.t.Fatal("no reset email")
+	}
+	return strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
 }
 
 // opaqueSignUp registers email with OPAQUE and returns the user's ID.
@@ -85,35 +122,63 @@ func (h *harness) opaqueSignIn(c client, email string) *chabipb.Tokens {
 	return r.GetTokens()
 }
 
-// opaqueRPC is a well-formed call of one OPAQUE RPC that takes application
-// credentials, with c in the request's fields. An application that is accepted
-// gets the reason given, or an answer when it is "".
+// Who an RPC authenticates.
+const (
+	byApplication = "application"
+	byUser        = "user"
+	byNobody      = "nobody" // the request is enough
+)
+
+// opaqueRPC is a well-formed call of one OPAQUE RPC and who it authenticates.
+// If that is an application, c goes in the request's fields; if not, c is not
+// used. A caller that is accepted gets the reason given, or an answer when it
+// is "".
 type opaqueRPC struct {
-	name   string
-	call   func(h *harness, ctx context.Context, c client) error
-	code   codes.Code
-	reason string
+	name, by string
+	call     func(h *harness, ctx context.Context, c client) error
+	code     codes.Code
+	reason   string
 }
 
+// opaqueRPCs are all the OPAQUE RPCs.
 func opaqueRPCs() []opaqueRPC {
 	return []opaqueRPC{
-		{"StartOPAQUELogin", func(h *harness, ctx context.Context, c client) error {
+		{"StartOPAQUELogin", byApplication, func(h *harness, ctx context.Context, c client) error {
 			_, err := h.auth.StartOPAQUELogin(ctx, &chabipb.StartOPAQUELoginRequest{ClientId: c.id, ClientSecret: c.secret,
 				Email: "ada@example.com", Ke1: paketest.KE1()})
 			return err
 		}, codes.OK, ""},
-		{"FinishOPAQUELogin", func(h *harness, ctx context.Context, c client) error {
+		{"FinishOPAQUELogin", byApplication, func(h *harness, ctx context.Context, c client) error {
 			_, err := h.auth.FinishOPAQUELogin(ctx, &chabipb.FinishOPAQUELoginRequest{ClientId: c.id, ClientSecret: c.secret,
 				LoginId: "chl_x", Ke3: bytes.Repeat([]byte{0xfb}, sha256.Size)})
 			return err
 		}, codes.Unauthenticated, "invalid_credentials"},
-		{"StartOPAQUERegister", func(h *harness, ctx context.Context, c client) error {
+		{"StartOPAQUERegister", byApplication, func(h *harness, ctx context.Context, c client) error {
 			_, err := h.auth.StartOPAQUERegister(ctx, &chabipb.StartOPAQUERegisterRequest{ClientId: c.id, ClientSecret: c.secret,
 				Email: "new@example.com", RegistrationRequest: paketest.RegistrationRequest()})
 			return err
 		}, codes.OK, ""},
-		{"FinishOPAQUERegister", func(h *harness, ctx context.Context, c client) error {
+		{"FinishOPAQUERegister", byApplication, func(h *harness, ctx context.Context, c client) error {
 			_, err := h.auth.FinishOPAQUERegister(ctx, &chabipb.FinishOPAQUERegisterRequest{ClientId: c.id, ClientSecret: c.secret,
+				RegistrationId: "x", Record: []byte("rec:\xfb\xff")})
+			return err
+		}, codes.InvalidArgument, "invalid_input"},
+		{"StartOPAQUEReset", byApplication, func(h *harness, ctx context.Context, c client) error {
+			_, err := h.auth.StartOPAQUEReset(ctx, &chabipb.StartOPAQUEResetRequest{ClientId: c.id, ClientSecret: c.secret,
+				Token: "chp_x", RegistrationRequest: paketest.RegistrationRequest()})
+			return err
+		}, codes.InvalidArgument, "invalid_verification_token"},
+		{"FinishOPAQUEReset", byNobody, func(h *harness, ctx context.Context, _ client) error {
+			_, err := h.auth.FinishOPAQUEReset(ctx, &chabipb.FinishOPAQUEResetRequest{
+				Token: "chp_x", RegistrationId: "x", Record: []byte("rec:\xfb\xff")})
+			return err
+		}, codes.InvalidArgument, "invalid_input"},
+		{"StartOPAQUESwitch", byUser, func(h *harness, ctx context.Context, _ client) error {
+			_, err := h.startSwitch(ctx)
+			return err
+		}, codes.OK, ""},
+		{"FinishOPAQUESwitch", byUser, func(h *harness, ctx context.Context, _ client) error {
+			_, err := h.account.FinishOPAQUESwitch(ctx, &chabipb.FinishOPAQUESwitchRequest{
 				RegistrationId: "x", Record: []byte("rec:\xfb\xff")})
 			return err
 		}, codes.InvalidArgument, "invalid_input"},
@@ -183,7 +248,12 @@ func TestOPAQUEGRPCClient(t *testing.T) {
 	h := newHarness(t, withOPAQUE(true))
 	tid, c := h.tenant("acme")
 	spa, wrong := client{id: h.publicApp(tid)}, client{c.id, "wrong"}
+	checked := 0
 	for _, rpc := range opaqueRPCs() {
+		if rpc.by != byApplication {
+			continue
+		}
+		checked++
 		refused := func(name string, err error, code codes.Code, reason string) {
 			t.Run(rpc.name+"/"+name, func(t *testing.T) { expect(t, err, code, reason) })
 		}
@@ -203,6 +273,9 @@ func TestOPAQUEGRPCClient(t *testing.T) {
 		accepted("right metadata, wrong fields", rpc.call(h, h.basic(c), wrong))
 		refused("another origin", rpc.call(h, h.ctx("origin", "https://evil.example"), spa), codes.PermissionDenied, "origin_not_allowed")
 		accepted("the allowed origin", rpc.call(h, h.ctx("origin", rpOrigin), spa))
+	}
+	if checked != 5 {
+		t.Fatalf("checked %d RPCs, want the 5 that take application credentials", checked)
 	}
 
 	h.opaqueSignUp(c, "ada@example.com")
@@ -248,13 +321,100 @@ func TestOPAQUEGRPCLockedAtStart(t *testing.T) {
 		expect(t, login("not the password"), codes.Unauthenticated, "invalid_credentials")
 	}
 	want := expect(t, login(password), codes.FailedPrecondition, "account_locked")
-	_, err := h.auth.StartOPAQUELogin(h.basic(c), &chabipb.StartOPAQUELoginRequest{Email: "ada@example.com", Ke1: paketest.KE1()})
-	got := expect(t, err, codes.FailedPrecondition, "account_locked")
 	delete(want, "request_id") // each call has its own
-	delete(got, "request_id")
-	if want["retry_after_seconds"] == "" || !maps.Equal(got, want) {
-		t.Fatalf("metadata of a locked start: %v, want that of a locked Login: %v", got, want)
+	locked := func(name string, err error) {
+		t.Run(name, func(t *testing.T) {
+			got := expect(t, err, codes.FailedPrecondition, "account_locked")
+			delete(got, "request_id")
+			if want["retry_after_seconds"] == "" || !maps.Equal(got, want) {
+				t.Fatalf("metadata of a locked start: %v, want that of a locked Login: %v", got, want)
+			}
+		})
 	}
+	_, err := h.auth.StartOPAQUELogin(h.basic(c), &chabipb.StartOPAQUELoginRequest{Email: "ada@example.com", Ke1: paketest.KE1()})
+	locked("sign-in", err)
+
+	// A registration start for an existing user is a password guess too: the
+	// reset's and the switch's count together.
+	_, tok := h.user(c, "carol@example.com")
+	carol, token := h.bearer(tok.GetAccessToken()), h.resetToken(c, "carol@example.com")
+	h.registered(must(h.startReset(h.basic(c), token))(t))
+	h.registered(must(h.startSwitch(carol))(t))
+	h.registered(must(h.startReset(h.basic(c), token))(t))
+	_, err = h.startReset(h.basic(c), token)
+	locked("reset", err)
+	_, err = h.startSwitch(carol)
+	locked("switch", err)
+}
+
+// Switching (signed in, recently) and resetting with a reset token.
+func TestOPAQUEGRPCSwitchAndReset(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	_, c := h.tenant("acme")
+	_, tok := h.user(c, "ada@example.com") // a password user
+	ada := h.bearer(tok.GetAccessToken())
+	finishSwitch := func(ctx context.Context, id string, record []byte) error {
+		_, err := h.account.FinishOPAQUESwitch(ctx, &chabipb.FinishOPAQUESwitchRequest{RegistrationId: id, Record: record})
+		return err
+	}
+	getMe := func(ctx context.Context) error {
+		_, err := h.account.GetMe(ctx, &chabipb.GetMeRequest{})
+		return err
+	}
+	id, record := h.registered(must(h.startSwitch(ada))(t))
+	if err := finishSwitch(ada, id, record); err != nil {
+		t.Fatalf("finish of a switch: %v", err)
+	}
+	if err := getMe(ada); err != nil {
+		t.Fatalf("the switch ended the caller's own session: %v", err)
+	}
+	_, err := h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: "ada@example.com", Password: password})
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	ada = h.bearer(h.opaqueSignIn(c, "ada@example.com").GetAccessToken())
+	expect(t, finishSwitch(ada, id, record), codes.InvalidArgument, "invalid_input")
+
+	// Only a user who signed in recently may switch.
+	id, record = h.registered(must(h.startSwitch(ada))(t))
+	h.env.Clock.Advance(service.RecentSignIn + time.Second)
+	for who, caller := range map[string]struct {
+		ctx    context.Context
+		code   codes.Code
+		reason string
+	}{
+		"an old sign-in": {ada, codes.Unauthenticated, "recent_sign_in_required"},
+		"nobody":         {h.ctx(), codes.Unauthenticated, "unauthenticated"},
+		"a bad token":    {h.bearer("not-a-token"), codes.Unauthenticated, "invalid_token"},
+		"the root key":   {h.root(), codes.PermissionDenied, "forbidden"},
+	} {
+		_, start := h.startSwitch(caller.ctx)
+		finish := finishSwitch(caller.ctx, id, record)
+		t.Run("switch start as "+who, func(t *testing.T) { expect(t, start, caller.code, caller.reason) })
+		t.Run("switch finish as "+who, func(t *testing.T) { expect(t, finish, caller.code, caller.reason) })
+	}
+
+	// A reset: the registration is bound to the token it started with.
+	finishReset := func(token, id string, record []byte) error {
+		_, err := h.auth.FinishOPAQUEReset(h.ctx(), &chabipb.FinishOPAQUEResetRequest{Token: token, RegistrationId: id, Record: record})
+		return err
+	}
+	token := h.resetToken(c, "ada@example.com")
+	_, err = h.startReset(h.ctx(), token)
+	expect(t, err, codes.Unauthenticated, "invalid_client")
+	_, err = h.startReset(h.basic(c), "chp_made-up")
+	expect(t, err, codes.InvalidArgument, "invalid_verification_token")
+	id, record = h.registered(must(h.startReset(h.basic(c), token))(t))
+	expect(t, finishReset("chp_another", id, record), codes.InvalidArgument, "invalid_input")
+	if err := getMe(ada); err != nil {
+		t.Fatalf("before the reset: %v", err)
+	}
+	if err := finishReset(token, id, record); err != nil { // the refused finish did not use the token up
+		t.Fatalf("finish of a reset: %v", err)
+	}
+	expect(t, finishReset(token, id, record), codes.InvalidArgument, "invalid_verification_token")
+	_, err = h.startReset(h.basic(c), token)
+	expect(t, err, codes.InvalidArgument, "invalid_verification_token")
+	expect(t, getMe(ada), codes.Unauthenticated, "invalid_token") // the reset revoked the session
+	h.opaqueSignIn(c, "ada@example.com")
 }
 
 // With no CHABI_OPAQUE_KEY every RPC is not_found, whoever asks: wrong
@@ -266,7 +426,11 @@ func TestOPAQUEGRPCOff(t *testing.T) {
 	for who, ctx := range map[string]context.Context{"the application": h.basic(c), "nobody": h.ctx(), "the root key": h.root(),
 		"a user": h.bearer(tok.GetAccessToken()), "a wrong secret": h.basic(client{c.id, "wrong"})} {
 		for _, rpc := range opaqueRPCs() {
-			for name, fields := range map[string]client{"well formed": c, "unknown client": {"no-such-client", "wrong"}, "wrong secret": {c.id, "wrong"}} {
+			rows := map[string]client{"well formed": c}
+			if rpc.by == byApplication {
+				rows["unknown client"], rows["wrong secret"] = client{"no-such-client", "wrong"}, client{c.id, "wrong"}
+			}
+			for name, fields := range rows {
 				err := rpc.call(h, ctx, fields)
 				t.Run(rpc.name+"/"+name+"/as "+who, func(t *testing.T) { expect(t, err, codes.NotFound, "not_found") })
 			}

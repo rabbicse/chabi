@@ -28,6 +28,19 @@ type AccountServiceClient interface {
 	// revokes the caller's other sessions. The session of the access token
 	// used for the call stays valid.
 	ChangePassword(ctx context.Context, in *ChangePasswordRequest, opts ...grpc.CallOption) (*ChangePasswordResponse, error)
+	// StartOPAQUESwitch starts registering a new OPAQUE record for the caller,
+	// in place of their password or earlier record. It needs a sign-in in the
+	// last 5 minutes (UNAUTHENTICATED, reason "recent_sign_in_required"). Finish
+	// with FinishOPAQUESwitch within expires_in seconds. Every start counts as
+	// a sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUESwitch(ctx context.Context, in *StartOPAQUESwitchRequest, opts ...grpc.CallOption) (*StartOPAQUESwitchResponse, error)
+	// FinishOPAQUESwitch stores the caller's new OPAQUE record and, as
+	// ChangePassword does, revokes the caller's other sessions. It needs a
+	// sign-in in the last 5 minutes. Experimental, off by default, not
+	// independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUESwitch(ctx context.Context, in *FinishOPAQUESwitchRequest, opts ...grpc.CallOption) (*FinishOPAQUESwitchResponse, error)
 	// GetMyMFA reports whether the caller has multi-factor authentication (MFA)
 	// turned on.
 	GetMyMFA(ctx context.Context, in *GetMyMFARequest, opts ...grpc.CallOption) (*GetMyMFAResponse, error)
@@ -138,6 +151,24 @@ func (c *accountServiceClient) UpdateMe(ctx context.Context, in *UpdateMeRequest
 func (c *accountServiceClient) ChangePassword(ctx context.Context, in *ChangePasswordRequest, opts ...grpc.CallOption) (*ChangePasswordResponse, error) {
 	out := new(ChangePasswordResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/ChangePassword", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) StartOPAQUESwitch(ctx context.Context, in *StartOPAQUESwitchRequest, opts ...grpc.CallOption) (*StartOPAQUESwitchResponse, error) {
+	out := new(StartOPAQUESwitchResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/StartOPAQUESwitch", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) FinishOPAQUESwitch(ctx context.Context, in *FinishOPAQUESwitchRequest, opts ...grpc.CallOption) (*FinishOPAQUESwitchResponse, error) {
+	out := new(FinishOPAQUESwitchResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AccountService/FinishOPAQUESwitch", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +396,19 @@ type AccountServiceServer interface {
 	// revokes the caller's other sessions. The session of the access token
 	// used for the call stays valid.
 	ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error)
+	// StartOPAQUESwitch starts registering a new OPAQUE record for the caller,
+	// in place of their password or earlier record. It needs a sign-in in the
+	// last 5 minutes (UNAUTHENTICATED, reason "recent_sign_in_required"). Finish
+	// with FinishOPAQUESwitch within expires_in seconds. Every start counts as
+	// a sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUESwitch(context.Context, *StartOPAQUESwitchRequest) (*StartOPAQUESwitchResponse, error)
+	// FinishOPAQUESwitch stores the caller's new OPAQUE record and, as
+	// ChangePassword does, revokes the caller's other sessions. It needs a
+	// sign-in in the last 5 minutes. Experimental, off by default, not
+	// independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUESwitch(context.Context, *FinishOPAQUESwitchRequest) (*FinishOPAQUESwitchResponse, error)
 	// GetMyMFA reports whether the caller has multi-factor authentication (MFA)
 	// turned on.
 	GetMyMFA(context.Context, *GetMyMFARequest) (*GetMyMFAResponse, error)
@@ -458,6 +502,12 @@ func (UnimplementedAccountServiceServer) UpdateMe(context.Context, *UpdateMeRequ
 }
 func (UnimplementedAccountServiceServer) ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ChangePassword not implemented")
+}
+func (UnimplementedAccountServiceServer) StartOPAQUESwitch(context.Context, *StartOPAQUESwitchRequest) (*StartOPAQUESwitchResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUESwitch not implemented")
+}
+func (UnimplementedAccountServiceServer) FinishOPAQUESwitch(context.Context, *FinishOPAQUESwitchRequest) (*FinishOPAQUESwitchResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUESwitch not implemented")
 }
 func (UnimplementedAccountServiceServer) GetMyMFA(context.Context, *GetMyMFARequest) (*GetMyMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetMyMFA not implemented")
@@ -590,6 +640,42 @@ func _AccountService_ChangePassword_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AccountServiceServer).ChangePassword(ctx, req.(*ChangePasswordRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_StartOPAQUESwitch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUESwitchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).StartOPAQUESwitch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/StartOPAQUESwitch",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).StartOPAQUESwitch(ctx, req.(*StartOPAQUESwitchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_FinishOPAQUESwitch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUESwitchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).FinishOPAQUESwitch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AccountService/FinishOPAQUESwitch",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).FinishOPAQUESwitch(ctx, req.(*FinishOPAQUESwitchRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1026,6 +1112,14 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ChangePassword",
 			Handler:    _AccountService_ChangePassword_Handler,
+		},
+		{
+			MethodName: "StartOPAQUESwitch",
+			Handler:    _AccountService_StartOPAQUESwitch_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUESwitch",
+			Handler:    _AccountService_FinishOPAQUESwitch_Handler,
 		},
 		{
 			MethodName: "GetMyMFA",

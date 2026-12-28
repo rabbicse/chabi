@@ -4,26 +4,35 @@ import (
 	"context"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// OPAQUE sign-up and sign-in (experimental, off by default, not independently
-// reviewed), as REST serves them under /api/v1/auth/opaque/. Every RPC here
-// fails with not_found unless CHABI_OPAQUE_KEY is set, before anything else is
-// checked (after the rate limit, which is an interceptor, as REST's middleware
-// runs first): not even wrong application credentials show that the server
-// knows the RPC.
+// OPAQUE sign-up, sign-in, reset and switch (experimental, off by default, not
+// independently reviewed), as REST serves them under /api/v1/auth/opaque/ and
+// /api/v1/users/me/opaque/. Every RPC here fails with not_found unless
+// CHABI_OPAQUE_KEY is set, before anything else is checked (after the rate
+// limit, which is an interceptor, as REST's middleware runs first): not even
+// wrong application credentials show that the server knows the RPC.
 //
 // Protocol messages and records travel as bytes, unchanged in both directions.
 //
 // Nothing here may be logged: ke1, ke2, ke3, registration requests and
-// responses, records, login or registration IDs.
+// responses, records, login or registration IDs, reset tokens.
 
 func (a *api) opaqueOn() error {
 	if !a.svc.OPAQUEEnabled() {
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// opaqueUser answers not_found while OPAQUE is off, then identifies the user.
+func (a *api) opaqueUser(ctx context.Context) (*service.Principal, service.Meta, error) {
+	if err := a.opaqueOn(); err != nil {
+		return nil, service.Meta{}, err
+	}
+	return a.user(ctx)
 }
 
 // StartOPAQUELogin is the first sign-in request. Its errors, account_locked
@@ -98,4 +107,69 @@ func (a *api) FinishOPAQUERegister(ctx context.Context, req *chabipb.FinishOPAQU
 		return nil, err
 	}
 	return &chabipb.FinishOPAQUERegisterResponse{User: userMsg(u)}, nil
+}
+
+// StartOPAQUEReset is the first request of a password reset with a reset
+// token. The token is not used up until the finish.
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+func (a *api) StartOPAQUEReset(ctx context.Context, req *chabipb.StartOPAQUEResetRequest) (*chabipb.StartOPAQUEResetResponse, error) {
+	if err := a.opaqueOn(); err != nil {
+		return nil, err
+	}
+	app, err := a.client(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := a.svc.OPAQUEResetStart(ctx, app, req.GetToken(), req.GetRegistrationRequest(), meta(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.StartOPAQUEResetResponse{RegistrationId: reg.RegistrationID, RegistrationResponse: reg.Response,
+		ExpiresIn: int64(reg.ExpiresIn)}, nil
+}
+
+// FinishOPAQUEReset answers as ResetPassword does. Like it, it authenticates
+// no application: the token is enough.
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+func (a *api) FinishOPAQUEReset(ctx context.Context, req *chabipb.FinishOPAQUEResetRequest) (*chabipb.FinishOPAQUEResetResponse, error) {
+	if err := a.opaqueOn(); err != nil {
+		return nil, err
+	}
+	if err := a.svc.OPAQUEResetFinish(ctx, req.GetToken(), req.GetRegistrationId(), req.GetRecord(), meta(ctx)); err != nil {
+		return nil, err
+	}
+	return &chabipb.FinishOPAQUEResetResponse{}, nil
+}
+
+// StartOPAQUESwitch is the first request of registering a new record for the
+// signed-in user.
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+func (a *api) StartOPAQUESwitch(ctx context.Context, req *chabipb.StartOPAQUESwitchRequest) (*chabipb.StartOPAQUESwitchResponse, error) {
+	p, m, err := a.opaqueUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := a.svc.OPAQUERegisterStart(ctx, p, req.GetRegistrationRequest(), m)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.StartOPAQUESwitchResponse{RegistrationId: reg.RegistrationID, RegistrationResponse: reg.Response,
+		ExpiresIn: int64(reg.ExpiresIn)}, nil
+}
+
+// FinishOPAQUESwitch answers as ChangePassword does.
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+func (a *api) FinishOPAQUESwitch(ctx context.Context, req *chabipb.FinishOPAQUESwitchRequest) (*chabipb.FinishOPAQUESwitchResponse, error) {
+	p, m, err := a.opaqueUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.OPAQUERegisterFinish(ctx, p, req.GetRegistrationId(), req.GetRecord(), m); err != nil {
+		return nil, err
+	}
+	return &chabipb.FinishOPAQUESwitchResponse{}, nil
 }

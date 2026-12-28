@@ -114,6 +114,22 @@ service AuthService {
   // unless CHABI_OPAQUE_KEY is set.
   rpc FinishOPAQUERegister(FinishOPAQUERegisterRequest) returns (FinishOPAQUERegisterResponse);
 
+  // StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+  // the reset email (ForgotPassword). Use the application's credentials as
+  // for ForgotPassword. The token is not used up until the finish:
+  // FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+  // sign-in attempt, and a locked account fails as in Login (reason
+  // "account_locked"). Experimental, off by default, not independently
+  // reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  rpc StartOPAQUEReset(StartOPAQUEResetRequest) returns (StartOPAQUEResetResponse);
+
+  // FinishOPAQUEReset stores the record the client made and, as ResetPassword
+  // does, revokes all of the user's sessions. Send the token the reset was
+  // started with. No application credentials are needed: the token is the
+  // credential. Experimental, off by default, not independently reviewed;
+  // NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  rpc FinishOPAQUEReset(FinishOPAQUEResetRequest) returns (FinishOPAQUEResetResponse);
+
   // StartExternalLogin starts a sign-in with Google or GitHub (new, not
   // independently reviewed). provider is "google" or "github"; the provider
   // sends the browser back to redirect_uri, which must be one of the
@@ -376,6 +392,45 @@ message FinishOPAQUERegisterRequest {
 message FinishOPAQUERegisterResponse {
   User user = 1;
 }
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUEResetRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The token from the reset email.
+  string token = 3;
+  // The client's first registration message. The OPAQUE message, as bytes.
+  bytes registration_request = 4;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUEResetResponse {
+  // Names this registration in FinishOPAQUEReset.
+  string registration_id = 1;
+  // The server's answer for the client. The OPAQUE message, as bytes.
+  bytes registration_response = 2;
+  // Seconds left to finish.
+  int64 expires_in = 3;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUEResetRequest {
+  // The token the reset was started with.
+  string token = 1;
+  // From StartOPAQUEReset.
+  string registration_id = 2;
+  // What the client made from registration_response. The OPAQUE message, as
+  // bytes.
+  bytes record = 3;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUEResetResponse {}
 
 message LoginMFAResponse {
   Tokens tokens = 1;

@@ -97,6 +97,20 @@ type AuthServiceClient interface {
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error)
+	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+	// the reset email (ForgotPassword). Use the application's credentials as
+	// for ForgotPassword. The token is not used up until the finish:
+	// FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+	// sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error)
+	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
+	// does, revokes all of the user's sessions. Send the token the reset was
+	// started with. No application credentials are needed: the token is the
+	// credential. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -247,6 +261,24 @@ func (c *authServiceClient) StartOPAQUERegister(ctx context.Context, in *StartOP
 func (c *authServiceClient) FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error) {
 	out := new(FinishOPAQUERegisterResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUERegister", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error) {
+	out := new(StartOPAQUEResetResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartOPAQUEReset", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error) {
+	out := new(FinishOPAQUEResetResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUEReset", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +449,20 @@ type AuthServiceServer interface {
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error)
+	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+	// the reset email (ForgotPassword). Use the application's credentials as
+	// for ForgotPassword. The token is not used up until the finish:
+	// FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+	// sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error)
+	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
+	// does, revokes all of the user's sessions. Send the token the reset was
+	// started with. No application credentials are needed: the token is the
+	// credential. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -508,6 +554,12 @@ func (UnimplementedAuthServiceServer) StartOPAQUERegister(context.Context, *Star
 }
 func (UnimplementedAuthServiceServer) FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUERegister not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUEReset not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUEReset not implemented")
 }
 func (UnimplementedAuthServiceServer) StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartExternalLogin not implemented")
@@ -728,6 +780,42 @@ func _AuthService_FinishOPAQUERegister_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_StartOPAQUEReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUEResetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOPAQUEReset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartOPAQUEReset",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOPAQUEReset(ctx, req.(*StartOPAQUEResetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishOPAQUEReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUEResetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishOPAQUEReset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishOPAQUEReset",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishOPAQUEReset(ctx, req.(*FinishOPAQUEResetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_StartExternalLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartExternalLoginRequest)
 	if err := dec(in); err != nil {
@@ -936,6 +1024,14 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "FinishOPAQUERegister",
 			Handler:    _AuthService_FinishOPAQUERegister_Handler,
+		},
+		{
+			MethodName: "StartOPAQUEReset",
+			Handler:    _AuthService_StartOPAQUEReset_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUEReset",
+			Handler:    _AuthService_FinishOPAQUEReset_Handler,
 		},
 		{
 			MethodName: "StartExternalLogin",
