@@ -259,8 +259,12 @@ func TestSSOAdminRoutes(t *testing.T) {
 func TestSSOThrottled(t *testing.T) {
 	w := ssoSetup(t, nil)
 	// A second server on the same service, with a budget of one request per
-	// address; the setup above spent nothing from it.
-	h := &harness{t: t, env: w.h.env, srv: newServer(t, w.h.env, func(c *httpapi.Config) { c.Limiter = ratelimit.New(60, 1) })}
+	// address; the setup above spent nothing from it. Its clock stands still,
+	// so a slow run does not refill the budget between two calls.
+	clock := testutil.NewClock()
+	limiter := ratelimit.New(60, 1)
+	limiter.SetClock(clock.Now)
+	h := &harness{t: t, env: w.h.env, srv: newServer(t, w.h.env, func(c *httpapi.Config) { c.Limiter = limiter })}
 	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 204, "")
 	r := h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 429, "rate_limited")
 	if r.Header.Get("Retry-After") == "" {
@@ -268,6 +272,9 @@ func TestSSOThrottled(t *testing.T) {
 	}
 	// A sign-in spends the same budget, so passwords cannot be guessed here.
 	h.expect(h.do("POST", "/api/v1/sso/authorize", w.signIn, w.body(M{"email": "ada@example.com", "password": password})), 429, "rate_limited")
+	// With time the budget refills.
+	clock.Advance(time.Minute)
+	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 204, "")
 }
 
 // An administrator of one tenant cannot use the new routes on another tenant.

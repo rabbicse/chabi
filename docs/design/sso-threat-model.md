@@ -160,7 +160,7 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 | T11 | Uses a setting that was just turned off, from an old copy in Redis | The two sign-in calls read the sign-in app, its secret, the tenant, the target application and the user from the database | `TestSSONeverUsesTheLookup`, `TestAuthenticateSSOClientIgnoresCache` (`internal/service`); `TestRedisWithEachDatabase/<db>/<mode>/SSOIgnoresAnOldCopy` (`tests/e2e`) | The end-to-end test covers an old copy of the **tenant**. An old copy of an **application** has no end-to-end test, only the service tests |
 | T12 | Uses the new `redirect_to` in an error to send a user to another site | Chabi adds `redirect_to` only to the three `prompt` errors, and only after it accepted the application and its redirect address. It holds the error code, `state` and `iss`, never a secret | `TestSSONoErrorRedirectBeforeTheRedirectIsAccepted`, `TestSSOPromptErrorsCarryARedirect` (`internal/service`); `TestErrorRedirectOnlyToChabisAnswer` (`examples/sso/signin`) | The address was accepted when the request began. If it is removed while the request runs, the answer can still name it (part 7) |
 | T13 | Uses a shared sign-in without a second factor after the tenant's rule (`mfa_required`) began to cover the user, or opens one while the rule is being turned on | A use checks the rule against the database, and answers `login_required` with `redirect_to`, also for `prompt=none`. Nothing is opened, and nothing ends. The rule is checked again when a code is exchanged, at each refresh, on Chabi's own API and at introspection. A new sign-in that began before the change is refused, and its shared sign-in ends. The sign-in that follows asks for the second step, or for setting up MFA, which ends the old shared sign-in and starts a new one | `TestTenantMFARuleRefusesSharedSignInWithoutIt`, `TestSSOPromptNoneUnderTheMFARule`, `TestMFARuleTurnedOnDuringSSO`, `TestSSOEnrollmentReplacesTheSharedSignIn`, `TestSSORefusesNonPasswordEnrollment` (`internal/service`); Suite `MFARule` | A use, or a sign-in with an old `sso_token`, that runs while the rule is turned on can still return a code, which cannot be exchanged. The first set-up trusts the password alone. A tenant administrator can turn the rule off, and shared sign-ins without a second factor then work again. All three are in [part 7](#the-tenants-mfa-rule) |
-| T14 | An older database is restored, and shared sign-ins that had ended work again | **No rule in the code.** Chabi cannot see that a database is old. The security stamp does not help, because the old password hash comes back too | None | The old settings come back too: a sign-in app that was changed, cleared, disabled or deleted since the backup, a sign-in app secret that was replaced, and single sign-on that was turned off for an application. An operator must put all of this right before users come back. See [below](#after-restoring-a-database) |
+| T14 | An older database is restored, and shared sign-ins that had ended work again | **No rule in the code.** Chabi cannot see that a database is old. The security stamp does not help, because the old password hash comes back too | None | The old settings come back too: a sign-in app that was changed, cleared, disabled or deleted since the backup, a sign-in app secret that was replaced, single sign-on that was turned off for an application, and a tenant's policy: an `mfa_required` turned on since the backup is off again. An operator must put all of this right before users come back. See [below](#after-restoring-a-database) |
 | T15 | An older Chabi server, which does not check the shared sign-in, answers a request | Logout also revokes each session, and an older server checks that. The security stamp catches a password or MFA change made by an older server | For the revoked sessions: `TestWhatEndsASharedSignIn`, case "shared logout". For the stamp: `TestSSOTokenRefusals`, case "password changed elsewhere", and `TestSSOSecurityStamp` (all `internal/service`) | Until every session is revoked, an older server still accepts it. No test runs a real older server. Update **every** server before choosing a sign-in app, and before going back, clear every sign-in app and then check that the sessions opened through single sign-on have ended |
 | T16 | Someone treats the refusal of `Origin` as proof that the caller is a server | A request with an `Origin` header is refused before any credential is checked. **It catches mistakes in browser code, and proves nothing.** Any program can leave the header out. The client secret is the proof | `TestSSORefusesBrowsers`, `TestAuthenticateSSOClientRefusesOrigin` (`internal/service`); `TestSSOOriginRefusedREST` (`internal/httpapi`), `TestSSOOriginRefusedGraphQL` (`transport/graphql`), `TestSSOOriginRefusedGRPC` (`transport/grpc`) | A sign-in app that puts its secret in browser code has given it away |
 | T17 | Keeps using a shared sign-in after the user changed the password or MFA | These changes end the user's shared sign-ins. A security stamp also stops them at the next use, even if ending them failed | `TestWhatEndsASharedSignIn`, `TestSSOSecurityStamp`, `TestSecurityChangeReportsAFailedEnd`, `TestMFAChangeWithAFailedEnd` (`internal/service`); Suite `SecurityChangeDuringUse` | If ending them failed **when MFA was turned off**, the sessions already opened from them stay open, because the stamp does not stop sessions. After the other changes, they are revoked all the same. The error is logged and audited, and returned, **except when MFA is turned on: then the user sees success** (part 7) |
@@ -170,13 +170,16 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 ### After restoring a database
 
 The [deployment guide](../deployment.md#backup-and-restore) has the steps: start Chabi where users
-cannot reach it, then set or clear the sign-in app of **every** tenant that has one, through all pages of
-the tenant list. Any change ends all shared sign-ins of the tenant and revokes the sessions opened from
-them, even if the same application is set again. A disabled or deleted sign-in app cannot be set again; an
-empty value always can.
+cannot reach it. Check the policy of **every** tenant, also of those without a sign-in app, and set it
+again where it is old. Then set or clear the sign-in app of every tenant that has one. Both go through
+all pages of the tenant list. Setting or clearing the sign-in app ends all shared sign-ins of the tenant
+and revokes the sessions opened from them, even if the same application is set again. A disabled or
+deleted sign-in app cannot be set again; an empty value always can.
 
-Settings come back with the old database: the choice of the sign-in app, a replaced secret and single
-sign-on that was turned off. **The choice is the easiest to miss:** an operator who sets the application
+Settings come back with the old database: the choice of the sign-in app, a replaced secret, single
+sign-on that was turned off, and the tenant's policy. If `mfa_required` was turned on after the backup, it
+is off again, so a password alone starts a shared sign-in, and shared sign-ins without a second factor work
+again. **The choice of the sign-in app is the easiest to miss:** an operator who sets the application
 that the old database names brings back a sign-in app that was replaced or cleared, perhaps because it was
 not safe. No test covers this procedure as a whole.
 
@@ -228,6 +231,10 @@ sign-on, this is accepted:
   MFA is on, the new shared sign-in ends (T10), and nobody has seen the recovery codes. The user
   signs in with the next code of the authenticator and can then replace them. *Reason:* the codes
   are shown only once, in the answer that failed.
+- **An old shared sign-in can stay behind when MFA is set up at sign-in.** If the database fails both to end
+  the user's old shared sign-ins and to revoke their sessions, the sign-in still succeeds, the sign-in app
+  keeps only the new token, and the old sessions, refused while the rule covers the user, work again if it
+  is turned off, until an administrator ends them (`EndUserSSO`).
 - **Any change of the policy refuses a sign-in that is starting a shared sign-in at that moment**
   (`login_required`), also a change that has nothing to do with MFA. See "An unrelated change can
   refuse a sign-in" above. A tenant administrator can cause it, and not only the holder of the

@@ -335,8 +335,8 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   - Broken in this stage, on memory, and the suite also on SQLite:
     - No check of the rule in `ssoUse` → `TestSSOPromptNoneUnderTheMFARule`,
       `TestTenantMFARuleRefusesSharedSignInWithoutIt` and `MFARule/password_only` fail.
-    - No check in `exchangeCode` → `TestMFARuleTurnedOnDuringSSO` fails, at `before-code` and at
-      every other step of a use. The suite does not notice this one.
+    - No check in `exchangeCode` → `MFARule/rule_on_before_code` fails, and
+      `TestMFARuleTurnedOnDuringSSO` at `before-code` and at every other step of a use.
     - No check in `liveUser`, or none in `Refresh` → `TestMFARuleTurnedOnDuringSSO/before-tokens`
       fails.
     - Without the comparison with `startedUnder` → `TestMFARuleTurnedOnDuringSSO/before-create-sso`
@@ -348,6 +348,11 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
     - Setting up MFA does not end the old shared sign-in, or renews it →
       `TestSSOEnrollmentReplacesTheSharedSignIn` and `MFARule/enrolment` fail.
     - A new token that was not delivered ends nothing → `MFARule/enrolment_not_delivered` fails.
+  - What runs where: the suite runs on every store. It covers the refusal, a shared sign-in with a second
+    factor, a refused refresh, setting up MFA, and the rule turned on just before the code of a use is
+    stored, with the check when that code is exchanged. **On the memory store only:** the rule turned on at
+    the other steps of a use, during a first sign-in, during a renewal and during the exchange itself; the
+    check on Chabi's own API (`liveUser`); and `mfa_required=admins`.
   - Limit: a call that runs while the rule is turned on can still return a code. It cannot be
     exchanged. See [part 7 of the threat model](sso-threat-model.md#the-tenants-mfa-rule).
 - [ ] **R19. The example's sign-in app redirects only to an address that Chabi returned, for errors
@@ -411,8 +416,8 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
 - **Real devices.** No phone, no verified app link, no private browser window on a phone, no fake app.
   There is no mobile example.
 - **The tenant's MFA rule with single sign-on in real server processes** (R18), on two servers, or
-  turned on during a call under `mfa_required=admins`. The rules are tested in the service, on every
-  store. Setting up MFA through `/sso/authorize` is tested on REST, GraphQL and gRPC in their own
+  turned on during a call under `mfa_required=admins`. Some cases run on the memory store only; R18 lists
+  them. Setting up MFA through `/sso/authorize` is tested on REST, GraphQL and gRPC in their own
   packages.
 - **A real network split.** One MongoDB test makes the primary step down. No test separates servers from
   each other.

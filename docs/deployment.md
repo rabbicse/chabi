@@ -535,6 +535,20 @@ after the backup is off again. MFA that was turned off is on again, with its old
 secret. Recovery codes used or replaced since the backup work again, and an app code used
 in the last minute or so could too. Tell the affected users.
 
+**Restoring an older database also brings back old tenant policies.** If a tenant turned on
+`mfa_required` after the backup, it is off again, and its users can sign in with only a password.
+A longer password minimum and a stricter lockout are lost in the same way. Check **every** tenant
+before users come back:
+
+1. Start Chabi where users and your applications cannot reach it.
+2. List every tenant with the root key: `GET /api/v1/tenants?limit=100`, and the next pages with
+   `&cursor=…` while an answer has `meta.pagination.next_cursor`. Each tenant shows its stored policy:
+   `mfa_required`, `password_min_length`, `max_failed_logins` and `lockout_seconds`.
+3. Compare each one with what it should be **today**. Chabi cannot tell you what changed, because the
+   restored audit trail is old too. Use your own records, or ask the tenant's administrators.
+4. Where it differs, set it again with the root key: `PATCH /api/v1/tenants/{tenant_id}/policy`, with only
+   the fields to change. See [tenant policy](authentication.md#tenant-policy).
+
 **Restoring an older database also brings back shared sign-ins that had ended.** This matters
 only if you try single sign-on, which is **not ready to use**. Chabi cannot see that a database
 is old, so end them yourself before users come back:
@@ -556,10 +570,11 @@ is old, so end them yourself before users come back:
      `application_id` instead. You can set a working sign-in app later.
    - A `5xx` answer, or none: the change may be made, but shared sign-ins may still work. Repeat the
      call until it answers `204`.
-5. Other settings are old again too. If the sign-in app's secret was changed after the backup, the old
-   secret works again: change it again. Turn single sign-on off again for each application where
-   you had turned it off. If you had chosen a sign-in app for a tenant that now has none, choose it again.
-6. Let users back in. Those who used single sign-on sign in again.
+5. Other settings are old again too. Check the policy of every tenant, as above: while `mfa_required` is
+   off, a password alone starts a shared sign-in. If the sign-in app's secret was changed after the
+   backup, the old secret works again: change it again. Turn single sign-on off again for each
+   application where you had turned it off. If you had chosen a sign-in app for a tenant that now has
+   none, choose it again.
 
 No test covers this procedure as a whole.
 

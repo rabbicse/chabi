@@ -441,8 +441,10 @@ Stated plainly, so nobody assumes otherwise:
   apps and the single sign-on sign-in app ask for the second step; the others and the
   mobile apps do not support MFA.
 - **Single sign-on (not ready to use): what its tests leave out.** Nothing was tried on a phone, and
-  there is no mobile example. The tenant's MFA rule with single sign-on is tested in the service, on
-  every store, but not on two servers. `SSORedisOutage` has never been seen to fail.
+  there is no mobile example. The tenant's MFA rule with single sign-on is tested in the service, not on
+  two servers. The suite covers it on every store, but turning the rule on while a call runs is tested on
+  every store at one step only (just before the code is stored), and at the others on the memory store.
+  `SSORedisOutage` has never been seen to fail.
   The full list is in the [review checklist](design/sso-review-checklist.md#4-what-was-not-tested).
   There is no independent review.
 - **Other browsers, and other apps.** The browser tests run Chromium only, and only against

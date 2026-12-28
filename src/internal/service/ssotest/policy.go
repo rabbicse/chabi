@@ -129,9 +129,10 @@ func (w *World) wantSecondFactor(tok *service.Tokens, at time.Time) {
 
 // MFARule: once the tenant requires a second factor, a shared sign-in without
 // one opens nothing, also with prompt=none, and does not end; one with a
-// second factor works as before. Enrolment at sign-in replaces the old shared
-// sign-in by a new one, and if the new token is not delivered, the new one
-// ends too.
+// second factor works as before. If the rule is turned on during a use, just
+// before the code is stored, the code cannot be exchanged. Enrolment at
+// sign-in replaces the old shared sign-in by a new one, and if the new token
+// is not delivered, the new one ends too.
 func testMFARule(t *testing.T, open Open) {
 	t.Run("password_only", func(t *testing.T) {
 		w := NewWorld(t, open(t), WithMFA)
@@ -163,6 +164,31 @@ func testMFARule(t *testing.T, open Open) {
 		w.Redeem(b.Code)
 		if !w.StillOpen(first) {
 			t.Fatal("the session from before the rule did not come back when the rule was turned off")
+		}
+	})
+
+	// The use has passed its own check of the rule and saved its session, so
+	// it answers with a code. The exchange checks the rule again.
+	t.Run("rule_on_before_code", func(t *testing.T) {
+		w := NewWorld(t, open(t), WithMFA)
+		a := w.Start(w.User)
+		x := w.Shared(a.SSOToken)
+		ran := false
+		w.Steps.At(BeforeCode, func() { ran = true; w.RequireMFA("all") })
+		b, err := w.Silent(a.SSOToken)
+		if !ran {
+			t.Fatal("the use never reached before-code, so the rule was not turned on")
+		}
+		w.must("prompt=none with the rule turned on just before the code is stored", err)
+		tok, err := w.Exchange(b.Code)
+		wantCode(t, "exchange of a code from before the rule", err, "invalid_grant")
+		if tok != nil {
+			t.Fatal("a refused exchange returned tokens")
+		}
+		b, err = w.Silent(a.SSOToken)
+		w.wantLoginRequiredAt("the next prompt=none", err)
+		if b != nil || w.Ended(x) {
+			t.Fatal("the next prompt=none returned an answer, or the rule ended the shared sign-in")
 		}
 	})
 
