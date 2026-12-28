@@ -157,11 +157,27 @@ func testLogoutDuringRenewal(t *testing.T, open Open) {
 			w := NewWorld(t, open(t), nil)
 			a := w.Start(w.User)
 			x := w.Shared(a.SSOToken)
+			sessions := w.SessionsOf(w.User.ID)
 			ran := false
 			w.Steps.At(c.step, func() { ran = true; w.EndByID(x) })
 			b, err := w.SSO(w.Req(), w.Again(w.User, a.SSOToken))
 			if !ran {
 				t.Fatalf("the sign-in never reached %s, so the logout did not run", c.step)
+			}
+			if c.step == BeforeRenew {
+				// The shared sign-in had ended before the renewal reached
+				// the store, so the store must refuse the renewal itself:
+				// the record keeps its token and its times, and no session
+				// is opened. Without this the later checks of the service
+				// would hide a store that renews an ended shared sign-in.
+				got, err := w.raw.GetSSOSession(ctx, x.TenantID, x.ID)
+				w.must("read the shared sign-in", err)
+				if got.TokenHash != x.TokenHash || !got.AuthTime.Equal(x.AuthTime) || !got.ExpiresAt.Equal(x.ExpiresAt) || !got.LastUsedAt.Equal(x.LastUsedAt) {
+					t.Fatal("the renewal changed a shared sign-in that had already ended")
+				}
+				if n := w.SessionsOf(w.User.ID); n != sessions {
+					t.Fatalf("a renewal of an ended shared sign-in opened %d sessions, want 0", n-sessions)
+				}
 			}
 			if c.getsCode {
 				w.must("sign in again with a logout just before the code is stored", err)
@@ -214,13 +230,14 @@ func testLogoutDuringExchange(t *testing.T, open Open) {
 			t.Fatalf("the exchange answered %s and tokens: %t", Code(err), tok != nil)
 		}
 		if tok != nil {
-			if tok.RefreshToken != "" {
-				_, err := w.Svc.Refresh(ctx, w.Target, tok.RefreshToken, Meta)
-				wantCode(t, "refresh with the token of an exchange that raced the logout", err, "invalid_refresh_token")
+			if tok.RefreshToken == "" {
+				t.Fatal("the exchange returned no refresh token")
 			}
 			if tok.AccessToken == "" {
 				t.Fatal("the exchange returned no access token")
 			}
+			_, err := w.Svc.Refresh(ctx, w.Target, tok.RefreshToken, Meta)
+			wantCode(t, "refresh with the token of an exchange that raced the logout", err, "invalid_refresh_token")
 			if _, err := w.Svc.Authenticate(ctx, tok.AccessToken); !errors.Is(err, domain.ErrInvalidToken) {
 				t.Fatalf("the access token of an exchange that raced the logout: got %s, want invalid_token", Code(err))
 			}
@@ -338,17 +355,25 @@ func testManyRenewalsAtOnce(t *testing.T, open Open) {
 	x := w.Shared(a.SSOToken)
 	before := w.SessionsOf(w.User.ID)
 
-	// Each of the first n lookups waits until all n have read. A request
-	// that fails before its lookup leaves the others waiting, and the test
-	// then ends at its time limit: it cannot pass.
-	var read sync.WaitGroup
-	read.Add(n)
+	// Each of the first n lookups waits until all n have read: the nth
+	// opens the gate. A request can only pass the gate once it is open, so
+	// a request that returns while the gate is still shut has not looked
+	// the old token up. It opens the gate itself, so that the others do not
+	// wait for a lookup that will never come, and the test fails below with
+	// the code it answered. Nothing here waits for a time to pass.
+	all := make(chan struct{})
+	var open1 sync.Once
+	early := ""
 	var lookups atomic.Int32
 	w.Steps.gateLookups(func() {
-		if lookups.Add(1) <= n {
-			read.Done()
-			read.Wait()
+		got := lookups.Add(1)
+		if got > n {
+			return
 		}
+		if got == n {
+			open1.Do(func() { close(all) })
+		}
+		<-all
 	})
 	type answer struct {
 		a   *service.SSOAuthorization
@@ -358,6 +383,8 @@ func testManyRenewalsAtOnce(t *testing.T, open Open) {
 	for range n {
 		go func() {
 			b, err := w.SSO(w.Req(), w.Again(w.User, a.SSOToken))
+			// Does nothing if the nth lookup has opened the gate.
+			open1.Do(func() { early = Code(err); close(all) })
 			answers <- answer{b, err}
 		}()
 	}
@@ -376,6 +403,9 @@ func testManyRenewalsAtOnce(t *testing.T, open Open) {
 		}
 	}
 	w.Steps.gateLookups(nil)
+	if early != "" {
+		t.Fatalf("a renewal returned before it reached its lookup of the old token (step %s): it answered %s", BeforeLookup, early)
+	}
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -551,6 +581,10 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		a   *service.SSOAuthorization
 		err error
 	}
+	// How the uses of all rounds were answered. A run in which every use got
+	// a code, or every use was refused, never had a use and the logout at
+	// work at the same time.
+	gotCode, refused, mixedRounds := 0, 0, 0
 	for round := 1; round <= ManyUsesRounds; round++ {
 		// A new user each round, so that the checks of a round read only
 		// that round's sessions.
@@ -585,13 +619,19 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		if !w.Ended(x) {
 			t.Fatalf("round %d: the shared sign-in is not ended", round)
 		}
+		codes := 0
 		for i, got := range answers {
 			switch {
 			case got.err == nil && got.a != nil && got.a.Code != "":
+				codes++
 			case errors.Is(got.err, domain.ErrLoginRequired) && got.a == nil:
 			default:
 				t.Fatalf("round %d: use %d answered %s, want a code or login_required", round, i+1, Code(got.err))
 			}
+		}
+		gotCode, refused = gotCode+codes, refused+uses-codes
+		if codes > 0 && codes < uses {
+			mixedRounds++
 		}
 		// The sessions first: a code that is exchanged after its session
 		// survived would revoke nothing and hide it.
@@ -610,4 +650,6 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		_, err := w.Use(a.SSOToken)
 		wantCode(t, "use after the logout", err, "login_required")
 	}
+	t.Logf("%d rounds of %d uses against one logout: %d uses got a code, %d got login_required; in %d rounds some got one and some the other",
+		ManyUsesRounds, uses, gotCode, refused, mixedRounds)
 }
