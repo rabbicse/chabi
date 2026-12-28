@@ -71,7 +71,7 @@ func TestPasskeys(t *testing.T) {
 	if err != nil || len(secret) != 20 {
 		t.Fatal("step 1: the server returned no usable secret")
 	}
-	step := time.Now().Unix() / 30
+	step := totpStep(t, secret)
 	var codes struct {
 		Recovery []string `json:"recovery_codes"`
 	}

@@ -84,7 +84,7 @@ func (h *mfaHarness) login() response {
 }
 
 func (h *mfaHarness) code() string {
-	c := security.TOTPCode(h.secret, security.TOTPStep(h.env.Clock.Now()))
+	c := testutil.TOTP(h.env.Clock, h.secret)
 	h.seen = append(h.seen, c)
 	return c
 }

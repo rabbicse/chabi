@@ -263,7 +263,7 @@ func TestOPAQUEInterop(top *testing.T) {
 		if err != nil || len(secret) != 20 {
 			t.Fatal("the server returned no usable secret")
 		}
-		step := time.Now().Unix() / 30
+		step := totpStep(t, secret)
 		c.want(ctx, "confirm MFA setup", S, "POST", "/api/v1/users/me/mfa/totp/confirm", access,
 			map[string]string{"mfa_code": totpCode(secret, step)}, http.StatusOK, nil)
 		r := tsSignIn(email, pw)

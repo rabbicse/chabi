@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,70 @@ func totpCode(secret []byte, step int64) string {
 	sum := h.Sum(nil)
 	at := sum[len(sum)-1] & 0xf
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:at+4])&0x7fffffff)%1_000_000)
+}
+
+// totpStep returns the current step of the real clock, for a test that then
+// uses the codes of the steps around it in order (step-1, step, step+1, or a
+// later one last).
+//
+// About once in a million times, two steps in a row have the same six digits.
+// Chabi then records the later step when the code is used, so the same digits
+// are refused as "the next code": that is its replay rule, not a fault. These
+// tests cannot move the servers' clock, so if two of the steps from step-1 to
+// step+3 have the same digits, totpStep waits for the next step and looks
+// again. That wait is 30 seconds, about once in a hundred thousand runs.
+func totpStep(t *testing.T, secret []byte) int64 {
+	t.Helper()
+	step, ok := settledStep(secret, time.Now, time.Sleep)
+	if !ok {
+		t.Fatal("no TOTP step without repeated digits near it")
+	}
+	return step
+}
+
+// settledStep is totpStep with the clock passed in.
+func settledStep(secret []byte, now func() time.Time, sleep func(time.Duration)) (int64, bool) {
+	for range 20 {
+		step := now().Unix() / 30
+		seen, repeat := map[string]bool{}, false
+		for s := step - 1; s <= step+3; s++ {
+			code := totpCode(secret, s)
+			repeat = repeat || seen[code]
+			seen[code] = true
+		}
+		if !repeat {
+			return step, true
+		}
+		sleep(time.Unix((step+1)*30, 0).Sub(now()))
+	}
+	return 0, false
+}
+
+// TestTOTPStepWaitsOutRepeatedDigits needs no server. With this secret, steps
+// 58952688 and 58952689 have the same code.
+func TestTOTPStepWaitsOutRepeatedDigits(t *testing.T) {
+	secret, n := []byte("totp-collision-key08"), int64(58952688)
+	if totpCode(secret, n) != totpCode(secret, n+1) {
+		t.Fatalf("steps %d and %d do not have the same code", n, n+1)
+	}
+	run := func(start time.Time) (step int64, slept []time.Duration) {
+		now := start
+		step, ok := settledStep(secret, func() time.Time { return now },
+			func(d time.Duration) { slept = append(slept, d); now = now.Add(d) })
+		if !ok {
+			t.Fatal("no step found")
+		}
+		return step, slept
+	}
+	// Steps n-3 and earlier use codes up to n at most: no wait.
+	if step, slept := run(time.Unix((n-3)*30, 0)); step != n-3 || len(slept) != 0 {
+		t.Fatalf("from step n-3: step n%+d after %v, want n-3 and no wait", step-n, slept)
+	}
+	// From n-2 a test could use the codes of n and n+1: wait until n+2.
+	step, slept := run(time.Unix((n-2)*30+7, 0))
+	if want := []time.Duration{23 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}; step != n+2 || !slices.Equal(slept, want) {
+		t.Fatalf("from step n-2: step n%+d after %v, want n+2 after %v", step-n, slept, want)
+	}
 }
 
 // checkInstancesShareMFA checks that two servers act as one for MFA: each
@@ -79,7 +144,7 @@ func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 	if err != nil || len(secret) != 20 {
 		t.Fatal("MFA step 1: A returned no usable secret")
 	}
-	step := time.Now().Unix() / 30
+	step := totpStep(t, secret)
 	var codes struct {
 		Recovery []string `json:"recovery_codes"`
 	}
