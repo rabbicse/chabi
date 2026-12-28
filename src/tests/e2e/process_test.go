@@ -73,10 +73,11 @@ func (b *logBuffer) String() string {
 // The server's log mailer writes working verification and reset tokens to the
 // log, so a log is never shown as it is. CHABI's opaque tokens are a prefix
 // and 256 bits of URL-safe base64: chr_ (refresh token), chv_ (email
-// verification), chp_ (password reset), chc_ (authorization code) and chs_
-// (client secret). Access and ID tokens are JWTs.
+// verification), chp_ (password reset), chc_ (authorization code), chs_
+// (client secret), chso_ (shared sign-in), chd_ (device), chl_ (OPAQUE login)
+// and chx_ (social sign-in state). Access and ID tokens are JWTs.
 var (
-	opaqueToken = regexp.MustCompile(`ch[rvpcs]_[A-Za-z0-9_-]+`)
+	opaqueToken = regexp.MustCompile(`ch(?:so|[rvpcsdlx])_[A-Za-z0-9_-]+`)
 	jwtToken    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
@@ -266,9 +267,9 @@ func probe(client *http.Client, conn *grpc.ClientConn, p *process) string {
 
 func TestRedact(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln"
-	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","jwt":"` + jwt + `"}`
+	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","sso":"chso_q-1_Z","d":"chd_q","l":"chl_q","x":"chx_q","jwt":"` + jwt + `"}`
 	got := redact(log, "adminkey123", "")
-	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "eyJ"} {
+	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "chso_", "chd_", "chl_", "chx_", "eyJ"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("redacted log still contains %q", secret)
 		}
