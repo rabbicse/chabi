@@ -529,6 +529,23 @@ after the backup is off again. MFA that was turned off is on again, with its old
 secret. Recovery codes used or replaced since the backup work again, and an app code used
 in the last minute or so could too. Tell the affected users.
 
+**Restoring an older database also brings back shared sign-ins that had ended.** This matters
+only if you try single sign-on, which is **not ready to use**. Chabi cannot see that a database
+is old, so end them yourself before users come back:
+
+1. Start Chabi where users and your applications cannot reach it.
+2. For **every** tenant that has a sign-in app (`sso_application_id` in `GET /api/v1/tenants`),
+   set the same application again with the root key
+   (`PUT /api/v1/tenants/{tenant_id}/sso-application`). This ends every shared sign-in of the
+   tenant and the sessions opened from them. An empty `application_id` does it too, and turns
+   single sign-on off for the tenant.
+3. If a call fails, repeat it until it answers `204`.
+4. If the sign-in app's secret was changed after the backup, the old secret works again. Change it
+   again.
+5. Let users back in. Those who used single sign-on sign in again.
+
+No test covers this procedure as a whole.
+
 Encrypt backups: they contain personal data, and the key archive is a master
 credential. Test a restore before you need one.
 

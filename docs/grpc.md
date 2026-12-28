@@ -76,6 +76,7 @@ Credentials travel in request metadata, in the same form as the REST API's
 | Caller | Metadata | Used by |
 |---|---|---|
 | An application | `authorization: Basic base64(client_id:client_secret)`, or the `client_id` and `client_secret` fields of the request | `AuthService`, `OAuthService.Token` |
+| The tenant's sign-in app (single sign-on, not ready to use) | `authorization: Basic base64(client_id:client_secret)`, or the `sign_in_client_id` and `sign_in_client_secret` fields of the request. A call with an `origin` key is refused | `SSOService` |
 | A signed-in user | `authorization: Bearer <access token>` | `AccountService`, `OAuthService.UserInfo`, `AuthService.Logout` without a refresh token |
 | The root administrator | `authorization: Bearer <CHABI_ADMIN_KEY>` | `TenantService` and all management services |
 | A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant` and the other management services, for the administrator's own tenant |
@@ -136,7 +137,7 @@ The status also carries one detail of type `google.rpc.ErrorInfo`:
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
 | `domain` | Always `chabi`. |
-| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`. |
+| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
@@ -157,9 +158,9 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 
 ### Rate limiting
 
-Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
-requests that take credentials, like the REST routes under `/api/v1/auth` and
-`/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
+Every RPC of `AuthService`, `OAuthService` and `SSOService` (single sign-on, not ready to use)
+counts against the per-address limit on requests that take credentials, like the REST routes
+under `/api/v1/auth`, `/api/v1/oauth` and `/api/v1/sso`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
 `RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs and the four passkey RPCs of `AccountService` (the list included), and
 `StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
@@ -218,6 +219,20 @@ send `external_state` (field 19) and `external_code` (field 20) in place of them
 the code's session is on ([known devices](authentication.md#known-devices)).
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
+
+### SSOService (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** Only the
+tenant's sign-in app calls these RPCs, from its server. The rules are in
+[single sign-on](authentication.md#single-sign-on-not-ready).
+
+| RPC | REST |
+|---|---|
+| `Authorize` | `POST /api/v1/sso/authorize` |
+| `Logout` | `POST /api/v1/sso/logout` |
+
+The settings are `TenantService.SetTenantSSOApplication`, `ApplicationService.SetApplicationSSO`
+and `UserService.EndUserSSO`.
 
 ### AccountService
 

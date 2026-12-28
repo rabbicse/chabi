@@ -98,7 +98,10 @@ arguments.
 Every error has `extensions.code`, the same machine-readable code REST puts in
 `error.code`, and `extensions.request_id`, which also appears in the server's logs and
 in the `X-Request-ID` response header. Validation failures add `extensions.details`
-with one message per field; the keys are the REST field names.
+with one message per field; the keys are the REST field names. `ssoAuthorize` (single
+sign-on, not ready to use) puts `redirect_to` there for `login_required`,
+`account_selection_required` and `consent_required`; see
+[API conventions](api.md#redirect_to-in-single-sign-on-errors-not-ready).
 
 ```json
 {
@@ -240,8 +243,9 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
-`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink` and
-`unlinkExternalIdentity`. `myExternalIdentities` is not limited.
+`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink`,
+`unlinkExternalIdentity`, and `ssoAuthorize` and `ssoLogout` (single sign-on, not ready to
+use). `myExternalIdentities` is not limited.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.

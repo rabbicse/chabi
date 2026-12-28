@@ -209,7 +209,9 @@ paths:
         OpenID Connect discovery document. Chabi implements the authorization code flow
         with PKCE, signed ID tokens (RS256 by default) with `nonce` and `at_hash`, `prompt` and
         `max_age`, the `openid`, `email` and `profile` scopes, and the userinfo endpoint.
-        `prompt=none` and `prompt=consent` always fail. It has not been through OpenID certification.
+        At `POST /api/v1/oauth/authorize`, `prompt=none` and `prompt=consent` always fail.
+        `prompt=none` can succeed only through single sign-on (`POST /api/v1/sso/authorize`),
+        which is not ready to use. Chabi has not been through OpenID certification.
       security: []
       responses:
         "200":
@@ -1279,6 +1281,10 @@ paths:
         asked anything. Without a token, or with `email` and `password` or an MFA step, it
         answers `login_required`, and no password is checked. With any other value beside
         `none` it answers `invalid_request`.
+
+        `max_age` is compared with the time of the shared sign-in. If the user signed in more
+        than `max_age` seconds ago, or `max_age` is 0, `sso_token` alone answers
+        `login_required`, also with `prompt=none`.
 
         `login_required`, `account_selection_required` and `consent_required` carry
         `redirect_to` in `error.details`: `redirect_uri` with `error`, `iss` and, if the

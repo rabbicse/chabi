@@ -1070,9 +1070,22 @@ The rules (stage 2, `internal/service/sso*.go`):
   change. The administrator's call, or saving a disabled user again, finishes it.
 - **The checks after saving the session** (the shared sign-in, the tenant and its
   sign-in app, the user, then the target application) revoke the new session and return
-  no code if any fails. The shared sign-in is ended too only when a check shows it can no
-  longer be used. A read that fails, or a target application changed meanwhile (single
-  sign-on turned off, disabled, a redirect URI removed or not `https`), ends nothing else.
+  no code if any fails. If a check shows that the shared sign-in can no longer be used, it is
+  ended too. After a **use** of an existing `sso_token`, nothing else ends: not after a read that
+  fails, nor after a change to the target application (single sign-on turned off, disabled, a
+  redirect URI removed or not `https`).
+- **A sign-in that cannot deliver its new `sso_token` ends the shared sign-in,** with every
+  session opened from it (`ssoUndelivered`; `sso.ended` with the reason `sign_in_not_finished`).
+  This is any failure after the shared sign-in was created or its token replaced. Nobody has the
+  new token, so no later logout could end it.
+  - A renewal that answers with an error counts as a replaced token, because Chabi cannot know. The
+    exception is a conflict: then another request renewed or ended the shared sign-in first.
+  - The renewal and this ending go on if the caller has gone (`ssoFinish`). The store calls of each
+    have 10 seconds, and the audit event has its own limit. A request that is already cancelled
+    starts no renewal.
+  - If the ending fails, the caller gets that error, and `sso.ended` has `incomplete=true`.
+  - Some cases stay open, such as a crash or an answer lost on the network. They are in the
+    [threat model](sso-threat-model.md#a-new-token-that-is-lost).
 - **The service can tell** whether a session came from a shared sign-in
   (`Session.FromSharedSignIn`), never which one: `sso_session_id` and `auth_time` stay
   out of the JSON. The APIs show it as `from_shared_sign_in` (GraphQL `fromSharedSignIn`),
@@ -1108,7 +1121,13 @@ in the URL:
   `/oauth/authorize` does. Errors keep the service's codes (`login_required`,
   `account_selection_required`, `consent_required`, `sso_not_allowed`,
   `origin_not_allowed`, `invalid_client`, `invalid_request`), the same in all three
-  transports.
+  transports. `login_required`, `account_selection_required` and `consent_required` also carry
+  `redirect_to` in their details (`ssoPromptError`): the redirect URI with `error`, `iss` and,
+  if there was one, `state`. It is added only after `ssoTarget` has accepted the application and
+  its redirect URI.
+- **`prompt` and `max_age`:** `prompt=none` with a usable `sso_token` returns a code. With a
+  sign-in it answers `login_required` before any password is checked. A shared sign-in older than
+  `max_age` answers `login_required`, also with `prompt=none`.
 - `POST /api/v1/sso/logout` ends one shared sign-in (204).
 - `PUT /api/v1/tenants/{tenant_id}/sso-application` (root key only) sets or clears the
   sign-in app. `PUT .../applications/{id}/sso` turns single sign-on on or off for an
@@ -1123,10 +1142,12 @@ in the URL:
   calls spend the same per-address budget as `/api/v1/auth/` and `/api/v1/oauth/`.
   Secrets and `sso_token` are never logged, audited or echoed back.
 
-**Still open (stages 4 and 5):** examples, two-server tests with Redis, real-device checks
-and an independent review. Until then single sign-on stays marked not ready. For the reviewer,
-the [threat model](sso-threat-model.md) lists the threats and what is accepted, and the
-[review checklist](sso-review-checklist.md) lists each rule with its test.
+**Still open:** the independent review, mobile examples and checks on real devices. Also not
+tested yet: a tenant's rule that everyone must use MFA, turned on during a sign-in. That rule is
+not in this version of the code. Until the owner decides after the review, single sign-on stays
+marked **not ready**. For the reviewer, the [threat model](sso-threat-model.md) lists the threats
+and what is accepted, and the [review checklist](sso-review-checklist.md) lists each rule with its
+test.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).
@@ -1692,7 +1713,9 @@ wrong PKCE verifier does not.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does
-not cancel its audit write. If the write fails, Chabi logs the error and continues.
+not cancel its audit write, but Chabi gives the write at most 20 seconds (`auditTimeout`). If it
+fails or runs out of time, Chabi logs the event's type, its tenant and the error, not the
+whole event, and continues.
 
 ## 12. Tests
 

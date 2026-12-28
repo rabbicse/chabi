@@ -1356,7 +1356,8 @@ with a refreshed access token.
 
 The authorization request also accepts `prompt` and `max_age`. Chabi keeps no browser
 session, so every request signs the user in again, and it checks both **before** it
-checks the password:
+checks the password. (The [single sign-on](#single-sign-on-not-ready) request, which is not
+ready to use, treats them differently.)
 
 | Parameter | Result |
 |---|---|
@@ -1393,6 +1394,85 @@ through OpenID certification.
 What this flow does not do: there is no consent step, and Chabi keeps no browser
 session (it sets no cookies at all), so a second application asks for the password
 again. A complete client is in [`examples/golang/pkce`](../examples/golang/pkce).
+
+## Single sign-on (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** This section
+is for people who review it or try it. Do not build a product on it yet.
+
+A user signs in once, at the tenant's **sign-in app**, and can then open the tenant's other
+applications without a password. The sign-in app is one of your own applications. Its
+**server** keeps an `sso_token` for each browser, which names a **shared sign-in** in Chabi.
+Chabi still serves no page, sets no cookie and redirects nobody.
+
+**To set it up,** the root administrator chooses the sign-in app, a confidential application
+(`PUT /api/v1/tenants/{tenant_id}/sso-application`). An administrator then allows each
+application (`PUT /api/v1/tenants/{tenant_id}/applications/{id}/sso`). All of an application's
+redirect URIs must be `https`. There is no consent page, so allow only applications that belong
+to you.
+
+**The sign-in app's server makes two calls,** with its own client ID and secret (HTTP Basic, or
+`sign_in_client_id` and `sign_in_client_secret` in the body). A request with an `Origin` header
+is refused, because these calls must not come from a browser.
+
+| Call | What it does |
+|---|---|
+| `POST /api/v1/sso/authorize` | Returns an authorization code for the application that `client_id` names. That application exchanges it with its PKCE verifier, as [above](#authorization-code-flow-with-pkce) |
+| `POST /api/v1/sso/logout` | The shared logout. Ends the shared sign-in and every session opened from it |
+
+What to send to `/sso/authorize`, besides the application's own request:
+
+| Send | Answer |
+|---|---|
+| `email` and `password` (then `mfa_token` and `mfa_code`, if the user has MFA) | A code and a new `sso_token`, shown only this once. If the browser already has an `sso_token`, send it too: the same user's shared sign-in is renewed, and another user's is ended |
+| `sso_token` alone | A code, without a password, and no new `sso_token`. If the token cannot be used: `login_required` |
+
+`prompt` and `max_age` work as OpenID Connect Core section 3.1.2.1 describes:
+
+| Parameter | With `sso_token` alone | With a sign-in |
+|---|---|---|
+| `prompt=none` | A code, or `login_required` | `login_required`. The password is not checked |
+| `prompt=login` | `login_required` | Accepted |
+| `prompt=select_account` | `account_selection_required` | Accepted |
+| `prompt=consent` | `consent_required` | `consent_required` |
+| `max_age` | `login_required` if the user signed in more than `max_age` seconds ago, or if it is 0. Also with `prompt=none` | Accepted, because the sign-in is new |
+
+`none` together with another value answers `invalid_request`.
+
+**Where to send an error.** `login_required`, `account_selection_required` and
+`consent_required` carry `redirect_to` in the error's details. It is the application's redirect
+URI with `error`, `iss` and, if there was one, `state`: where the application expects the error,
+as OpenID Connect Core section 3.1.2.6 describes. With `prompt=none`, send the browser there.
+Without it, you can show your sign-in form for the first two instead. No other error has
+`redirect_to`, so show your own page for those.
+
+**What ends a shared sign-in,** with every session opened from it:
+
+- a shared logout, or an administrator (`DELETE /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions`)
+- a password change or reset, or MFA turned on or off. The session that made the change stays open
+- a disabled user
+- a sign-in app that is set again, cleared, disabled or deleted, or a suspended tenant
+- another user who signs in with the old `sso_token`
+- a sign-in that failed after Chabi created or replaced the `sso_token`, because nobody received
+  the new one. The user signs in again. If that answer is lost on the network, Chabi cannot know,
+  and the shared sign-in stays.
+
+It also stops working after its [time limits](configuration.md#single-sign-on-not-ready). Sessions
+that are already open then keep working. An application's own [sign-out](#sign-out) ends only that
+application's session.
+
+**The sign-in app must** keep every `sso_token` on its server, encrypted, and never put one in a
+URL, a log or a page. It must give the browser only a random session ID and change it at every
+sign-in, protect its forms against forged requests, refuse to be framed, and redirect only to a
+`redirect_to` that Chabi returned. The [threat model](design/sso-threat-model.md#8-what-the-sign-in-app-must-do)
+has the full list.
+
+GraphQL has the same calls as `ssoAuthorize` and `ssoLogout`, and gRPC as `SSOService`. To see it
+work, use the [example](../examples/sso/README.md) with a browser, or the
+[API walk-through](../examples/sso/api/README.md) without one. Reviewers start with the
+[threat model](design/sso-threat-model.md) and the
+[review checklist](design/sso-review-checklist.md). Chabi makes no claim of OpenID Connect
+certification or conformance.
 
 ## Service-to-service tokens
 

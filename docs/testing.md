@@ -147,6 +147,14 @@ database and key directory.
   after two switches and after a reset, and checks that the OPRF evaluation in `ke2` stays
   the same, and differs for another account. The two-server tests on
   PostgreSQL, MySQL and MongoDB (below) run the same checks as `TestOPAQUEAcrossInstances`.
+- **Single sign-on (not ready to use, not independently reviewed).** `TestSSOJourneys` runs one
+  story over REST, GraphQL and gRPC (one subtest each). A user signs in for one application and
+  opens a second one with `prompt=none`. The story then checks `prompt` and `max_age`, signs in
+  again, and checks that a request with an `Origin` header and an application's own credentials are
+  refused, that an application's sign-out ends only its own session, and that the shared logout
+  ends the others. Last, it searches the server's log for the `sso_token`s, the client
+  secrets and the password. `TestSSOAcrossInstances` runs two servers on one SQLite database and
+  checks that what one starts, ends or changes holds on the other.
 - `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
   and keys are removed from a server log before a failure shows it, the log of a
   server that connects to a database over the network is withheld, and environment overrides reach the server.
@@ -157,13 +165,19 @@ database and key directory.
   and `CHABI_TEST_MYSQL_DSN`, and `TestInstancesShareStateMongoDB` with a MongoDB database
   and `CHABI_TEST_MONGODB_DSN`. The first needs `CHABI_TEST_POSTGRES_DSN`. All three
   run in `make test-integration`, not in `make test-e2e`. Without its variable, each is
-  skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`.
+  skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`. Each has a subtest `SSO` with the
+  checks of `TestSSOAcrossInstances`.
 - **The Redis tests** also need `CHABI_TEST_REDIS_URL`, and run and are skipped in the
   same way. They reach Redis through a proxy that the test can cut off.
   - `TestRedisWithEachDatabase` runs two servers on PostgreSQL, on MySQL and on MongoDB,
     in both cache modes. First it runs all the checks above. Then it disables the application,
     suspends the tenant and changes the client secret. Both servers must apply each
     change at once: with Redis working, after it stops, and after it comes back.
+  - `TestRedisWithEachDatabase` also has three single sign-on subtests (not ready to use). `SSO`
+    runs the two-server checks. `SSOIgnoresAnOldCopy` clears the sign-in app on a server that has
+    lost Redis, and checks that a server that still has the old copy refuses single sign-on at
+    once. `SSORedisOutage` signs in, renews, logs out and changes an application's secret while
+    Redis is stopped, and checks both servers again when it is back.
   - `TestRateLimitIsSharedThroughRedis` checks that two servers share one limit, and
     that each uses its own when Redis stops.
   - `TestStartsWhileRedisIsDown` checks that a server can start without Redis and use it
@@ -281,12 +295,13 @@ this page does not record them.
 | Job | What it requires |
 |---|---|
 | Core | Formatting, the zero-dependency check, vet, all core tests with `-race` and coverage, and a short fuzz of the token and password parsers. |
-| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer, MySQL, Redis and a MongoDB replica set with three members started from images pinned by version and digest, `go test -v` of `cmd/chabi`, `cache/redis`, `store/mongodb` and `opaque`, then the two-server and Redis end-to-end tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL`, `TestInstancesShareStateMongoDB`, every test in `store/mongodb` that needs a server, the Redis tests (`TestRedisConformance`, `TestRedisKeysExpire`, `TestRedisFrozenThenRecovers`, `TestFullRedisStillClearsOldCopies`, `TestRateLimitIsSharedThroughRedis`, `TestStartsWhileRedisIsDown`, and `TestRedisWithEachDatabase` on each database in each mode) and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`), and the single sign-on storage tests on PostgreSQL and MySQL (`TestPostgresOldSession`, `TestMySQLOldSession`, `TestPostgresSSOMigrationKeepsData`, `TestMySQLSSOMigrationKeepsData`, `TestPostgresCleanupKeepsARenewedSignIn`, `TestMySQLCleanupKeepsARenewedSignIn`, and `TestMySQLSSOMigrationResumes` with each of its subtests), and `TestMySQLOPAQUEMigrationResumes` and `TestMySQLWebAuthnMigrationResumes` with each of their subtests, the `WebAuthn…` conformance subtests on PostgreSQL, PgBouncer, MySQL and MongoDB, and the MongoDB tests `TestMongoWebAuthnKeyOnAMFABeingDeleted`, `TestMongoOldApplicationHasNoRP` and `TestMongoDeadKeyDoesNotBlockReRegistration` (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer and MongoDB containers are always removed. |
+| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer, MySQL, Redis and a MongoDB replica set with three members started from images pinned by version and digest, `go test -v` of `cmd/chabi`, `cache/redis`, `store/mongodb` and `opaque`, then the two-server and Redis end-to-end tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL`, `TestInstancesShareStateMongoDB`, every test in `store/mongodb` that needs a server, the Redis tests (`TestRedisConformance`, `TestRedisKeysExpire`, `TestRedisFrozenThenRecovers`, `TestFullRedisStillClearsOldCopies`, `TestRateLimitIsSharedThroughRedis`, `TestStartsWhileRedisIsDown`, and `TestRedisWithEachDatabase` on each database in each mode) and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`), and the single sign-on storage tests on PostgreSQL and MySQL (`TestPostgresOldSession`, `TestMySQLOldSession`, `TestPostgresSSOMigrationKeepsData`, `TestMySQLSSOMigrationKeepsData`, `TestPostgresCleanupKeepsARenewedSignIn`, `TestMySQLCleanupKeepsARenewedSignIn`, and `TestMySQLSSOMigrationResumes` with each of its subtests), the single sign-on suite on PostgreSQL, PgBouncer, MySQL and MongoDB with each of its groups, the `SSO` subtests of the two-server and Redis tests, `SSOIgnoresAnOldCopy` and `SSORedisOutage` on each database in each mode, and `TestMySQLOPAQUEMigrationResumes` and `TestMySQLWebAuthnMigrationResumes` with each of their subtests, the `WebAuthn…` conformance subtests on PostgreSQL, PgBouncer, MySQL and MongoDB, and the MongoDB tests `TestMongoWebAuthnKeyOnAMFABeingDeleted`, `TestMongoOldApplicationHasNoRP` and `TestMongoDeadKeyDoesNotBlockReRegistration` (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer and MongoDB containers are always removed. |
 | GraphQL and gRPC transport | Vet and tests with `-race` for each module. |
 | Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
 | Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
+| Example single sign-on (not ready to use) | The API walk-through over REST and over GraphQL, then vet, Go tests with `-race`, and the browser tests in Chromium, all against a real Chabi. The job fails if a browser test is skipped. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
 | Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |
@@ -326,8 +341,10 @@ Locations are relative to `src/`, except the browser tests.
 | Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, MFA after a restart and with a missing or wrong key, graceful shutdown, and the CLI commands. |
 | Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
 | Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |
-| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. Those servers also share MFA: a code sent to both at once works on only one, and they count wrong codes together. They share OPAQUE sign-in too: what one starts, the other finishes. OPAQUE sign-up, sign-in, switch, reset, the authorization code flow and MFA with the library's own client. |
+| Single sign-on (not ready to use) | `internal/service/ssotest/` | One suite of rules and timing cases, run on every store. It pauses a sign-in, a renewal or a code exchange at a chosen store call and runs a logout, another renewal or a settings change there. It covers time limits at their edges, one winner among many renewals, a logout against many uses, and a new `sso_token` that was not delivered. Its runners are `TestSSORules` (memory, `internal/service`), `TestSSORulesThroughTheCache` (both cache modes, `internal/store/cached`), `TestSQLiteSSORules`, `TestPostgresSSORules`, `TestPgBouncerSSORules` and `TestMySQLSSORules` (`cmd/chabi`), and `TestMongoSSORules` (`store/mongodb`). `TestMongoSSOLogoutHoldsAcrossAStepDown` repeats the logout while the primary steps down. The [review checklist](design/sso-review-checklist.md) names the test for each rule. |
+| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. Those servers also share MFA: a code sent to both at once works on only one, and they count wrong codes together. They share OPAQUE sign-in too: what one starts, the other finishes. OPAQUE sign-up, sign-in, switch, reset, the authorization code flow and MFA with the library's own client. Single sign-on (not ready to use) over REST, GraphQL and gRPC, and across two servers. |
 | Browser | `../examples/fullstack/e2e/` | The full-stack example in Chromium: sign-up, sign-in, notes, sign-out, and a session that page JavaScript cannot read. |
+| Single sign-on example (not ready to use) | `../examples/sso/` | Go tests of the sign-in app and the web apps, browser tests of all three programs in Chromium, and an API walk-through that checks each answer over REST and GraphQL. |
 
 ## Which test covers which feature
 
@@ -423,7 +440,12 @@ Stated plainly, so nobody assumes otherwise:
   content of the QR code address, but do not scan one. Of the examples, only the full-stack
   apps and the single sign-on sign-in app ask for the second step; the others and the
   mobile apps do not support MFA.
+- **Single sign-on (not ready to use): what its tests leave out.** Nothing was tried on a phone, and
+  there is no mobile example. A tenant's rule that everyone must use MFA is not in this version, so
+  turning it on during a sign-in is not tested yet. `SSORedisOutage` has never been seen to fail.
+  The full list is in the [review checklist](design/sso-review-checklist.md#4-what-was-not-tested).
+  There is no independent review.
 - **Other browsers, and other apps.** The browser tests run Chromium only, and only against
-  the full-stack example.
+  the full-stack, admin console and single sign-on examples.
 - **The mobile apps on a phone, emulator or simulator.** CI runs their sign-in tests against
   a live Chabi and builds them, but never starts the apps.

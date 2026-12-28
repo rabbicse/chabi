@@ -32,7 +32,11 @@ service SSOService {
   // reported as by OAuthService.Authorize.
   //
   // prompt "none" works with sso_token alone; without a token, or with a
-  // sign-in, it fails with "login_required" and no password is checked.
+  // sign-in, it fails with "login_required" and no password is checked. With any
+  // other value beside "none" it fails with "invalid_request". If the user
+  // signed in more than max_age seconds ago, or max_age is 0, sso_token alone
+  // fails with "login_required", also with prompt "none".
+  //
   // "login_required", "account_selection_required" and "consent_required"
   // carry redirect_to in the ErrorInfo metadata: redirect_uri with error, iss
   // and, if the request had one, state appended, which is where the

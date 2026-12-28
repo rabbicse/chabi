@@ -6,18 +6,23 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 ## Next
 
 - **More of OpenID Connect.** The core is in place (ID tokens, `nonce`, `at_hash`,
-  `prompt`, `max_age`, userinfo, discovery). Still missing: RP-initiated logout, which
-  will be reconsidered with single sign-on, and formal OpenID certification. Until then,
-  apps use [the existing sign-out call](authentication.md#sign-out). `prompt=none` and
-  `prompt=consent` always fail until single sign-on and consent, below, are built.
+  `prompt`, `max_age`, userinfo, discovery). Still missing: RP-initiated logout and formal
+  OpenID certification. The normal authorization request always answers `login_required` to
+  `prompt=none` and `consent_required` to `prompt=consent`. `prompt=none` can succeed only
+  through single sign-on, below, which is not ready to use.
+  - **RP-initiated logout.** Chabi serves no page, sets no cookie and redirects nobody, so
+    it cannot offer the logout page that OpenID Connect describes. Planned instead: a call
+    for the tenant's sign-in app, which checks an application's logout request, ends the
+    shared sign-in and says where to send the browser. Until then, apps use
+    [the existing sign-out call](authentication.md#sign-out).
 - **Single sign-on.** Signing in to a second application in the same tenant without
-  asking for the password again, with single logout. Chabi is API only, so this is an
-  API feature: the authorization request accepts proof of an existing session.
-  **Its storage, its rules and its API are built and tested, but single sign-on is not
-  ready to use yet:** it is documented as not ready until its last stage (examples, full
-  tests and an independent security review) is done. The rules (stage 2) cover starting,
-  using, renewing and ending a shared sign-in, the settings, and the security changes that
-  end it. The REST, GraphQL and gRPC calls are stage 3, examples stage 4.
+  asking for the password again, with a shared logout. Chabi is API only, so this is an
+  API feature: the tenant's sign-in app holds the shared sign-in and asks Chabi for codes.
+  **Single sign-on is not ready to use.** Its storage, its rules, its REST, GraphQL and gRPC
+  calls and [an example](../examples/sso/README.md) are built, with tests on every database.
+  Still to come: the independent security review, mobile examples and checks on real devices.
+  Reviewers start with the [threat model](design/sso-threat-model.md) and the
+  [review checklist](design/sso-review-checklist.md), which also lists what is not tested.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
   screen asks, Chabi records the answer.
 - **More for multi-factor authentication (MFA).** TOTP and recovery codes are

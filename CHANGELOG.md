@@ -223,9 +223,9 @@ breaking changes; they are marked **Breaking**.
     the least recently seen.
 - **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
   gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
-  `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`
-  and `prompt=consent` answers `consent_required`, without checking the password. Chabi
-  keeps no browser session and has no consent step. `prompt=login`,
+  `jwt` package has `HalfHash` to check it. At `/api/v1/oauth/authorize`, `prompt=none` always
+  answers `login_required` and `prompt=consent` answers `consent_required`, without checking
+  the password. Chabi keeps no browser session and has no consent step. `prompt=login`,
   `prompt=select_account` and `max_age` are accepted, because every request signs the
   user in again. RP-initiated logout and certification are still missing.
 - **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
@@ -277,8 +277,8 @@ breaking changes; they are marked **Breaking**.
   - **For users:** a password reset or change, turning MFA on or off, and disabling a user
     now also end that user's shared sign-ins. There are none until single sign-on can be
     used, so nothing changes yet.
-- **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** examples,
-  full checks and an independent review are still to come. `POST /api/v1/sso/authorize`
+- **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** mobile examples,
+  checks on real devices and an independent review are still to come. `POST /api/v1/sso/authorize`
   and `POST /api/v1/sso/logout` take the tenant's sign-in app and its secret from a
   server; a request with an `Origin` header is refused with `origin_not_allowed`. The
   settings routes are `PUT /api/v1/tenants/{tenant_id}/sso-application` (root only),
@@ -293,11 +293,27 @@ breaking changes; they are marked **Breaking**.
   `sso_application_id`, `sso_enabled` and `from_shared_sign_in`). Not independently
   reviewed, and no OpenID certification claim.
 - **Example single sign-on setup (`examples/sso`):** a sign-in app and two web apps.
-  Single sign-on is not ready: still being built and not independently reviewed. With
-  `prompt=none`, its sign-in app sends a failure back to the application, at the
-  `redirect_to` in Chabi's error, instead of showing its own error page. A Python
-  walk-through (`examples/sso/api`) makes the same calls over REST or GraphQL, with no
-  browser.
+  Single sign-on is not ready to use, and not independently reviewed. With `prompt=none`, the
+  sign-in app sends a failure back to the application, at the `redirect_to` in Chabi's error,
+  instead of showing its own error page.
+- **An API walk-through of single sign-on (`examples/sso/api`):** one Python file that makes the
+  same calls as the example's three servers, over REST or GraphQL, with no browser. Single
+  sign-on is not ready to use.
+- **Single sign-on errors say where the application expects them.** Single sign-on is not ready
+  to use. `login_required`, `account_selection_required` and `consent_required` from
+  `/api/v1/sso/authorize` carry `redirect_to` in the error's details: the application's
+  redirect URI with `error`, `iss` and, if there was one, `state`. REST has it in
+  `error.details`, GraphQL in `extensions.details` and gRPC in the `ErrorInfo` metadata. Chabi
+  still redirects nobody. No other error carries it.
+- **A threat model and a review checklist for single sign-on**
+  ([threat model](docs/design/sso-threat-model.md),
+  [checklist](docs/design/sso-review-checklist.md)), written by Chabi's authors for an
+  independent reviewer. The review has not been done. Single sign-on is not ready to use. The
+  [deployment guide](docs/deployment.md#backup-and-restore) now says how to end shared sign-ins
+  that come back with an older database.
+- **For contributors: one suite of single sign-on rules on every store,**
+  `internal/service/ssotest`, and end-to-end tests that run single sign-on over REST, GraphQL and
+  gRPC, and on two servers with and without Redis. Single sign-on is not ready to use.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi
@@ -434,9 +450,10 @@ breaking changes; they are marked **Breaking**.
   nothing. The audit event is `sso.ended` with the reason `sign_in_not_finished`. Opening an
   application with an existing `sso_token` is unchanged.
 
-- **Writing an audit event now takes at most 20 seconds.** Before, on SQLite, PostgreSQL and
-  MySQL a request could wait without limit for a database that did not answer, even after
-  the client had gone; on MongoDB each database operation already had a limit, 15 seconds by
+- **Writing an audit event now takes at most 20 seconds.** Before, Chabi set no limit on
+  SQLite, PostgreSQL and MySQL, so a request could wait much longer for a database that did
+  not answer, even after the client had gone. (SQLite itself stops waiting for a lock after 5
+  seconds by default.) On MongoDB each database operation already had a limit, 15 seconds by
   default. An event that could not be written in that time is lost: only its type, its tenant
   and the error are logged, not the event itself. The operation does not fail, as for any
   other audit write that fails.

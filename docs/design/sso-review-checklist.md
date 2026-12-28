@@ -42,6 +42,11 @@ make -C src test-integration      # everything that needs a service
 (cd src/tests && go test -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase)$' ./e2e/)
 ```
 
+On 2026-12-28, at commit `26d06f8`, the authors ran the two-server single sign-on tests (the last line
+above) on PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped. The
+suite's database runners were last run at `587229e`, and passed too, with nothing skipped. Between the
+two commits, only end-to-end tests, the example, CI and documents changed.
+
 Without services:
 
 ```sh
@@ -107,7 +112,8 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
     - In `ssoSignInApp`, `s.lookup.GetTenant` instead of `s.store.GetTenant` →
       `SSOIgnoresAnOldCopy` fails in both modes (tried on PostgreSQL only), and
       `TestSSONeverUsesTheLookup` fails. `/SSO` still passes. `SSOIgnoresAnOldCopy` was changed
-      after this, in `40e1eb9`. **The changed test has not been broken again yet.**
+      after the first try, in `40e1eb9`. On 2026-12-28, at `26d06f8`, the authors broke the rule again:
+      `SSOIgnoresAnOldCopy` failed in both modes on PostgreSQL, and `/SSO` passed.
     - Without the check `t.SSOApplicationID != app.ID` → `TestSSOAppCredentialsOpenNothing` fails,
       and `TestSSOJourneys` fails at step 7.
     - Without the comparison of the secret's hash and the check for a confidential application →
@@ -312,8 +318,12 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   - Broken in this stage, with `TestSSOAcrossInstances`: `ssoSignInApp` keeps the tenant in memory →
     it fails at step 3. `ssoTarget` and `ssoTargetStillValid` keep applications in memory → step 4.
     `SSOLogout` ends nothing → step 2.
-  - Not broken yet: `SSORedisOutage`. It was never seen to fail. Its check that can fail because of the
-    cache is "the new secret". It uses a refresh by an application, not `/sso/*`.
+  - **Never seen to fail: `SSORedisOutage`.** Its check that can fail because of the cache is "the new
+    secret". It uses a refresh by an application, not `/sso/*`. Two protections stand behind it. On
+    2026-12-28, on PostgreSQL, the authors removed both: `Guard.TrustedSince`
+    (`internal/cache/guard.go`) and `clearLater` (`internal/store/cached/uncleared.go`).
+    `TestRedisWithEachDatabase` then failed in both cache modes, but earlier, at its step "sign in
+    while Redis recovers". So `SSORedisOutage` did not run.
 
 ## 3. Questions only a reviewer can answer
 

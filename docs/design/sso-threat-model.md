@@ -126,6 +126,10 @@ every database under the runner names listed in the
 of these tests were seen to fail with the rule removed, and some were not. The checklist says
 which.
 
+On 2026-12-28, at commit `26d06f8`, the authors ran the two-server single sign-on tests on
+PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped. **The subtest
+`SSORedisOutage` has never been seen to fail,** so do not count it as proof yet.
+
 ### From the approved design
 
 | # | What the attacker does | The rule that stops it | Test | What remains |
@@ -157,11 +161,10 @@ which.
 
 ### After restoring a database
 
-Chabi's [deployment guide](../deployment.md#backup-and-restore) does not describe this step
-for single sign-on yet. The calls exist: start Chabi where users cannot reach it, then set or
-clear the sign-in app of **every** tenant that has one. Any change ends all shared sign-ins of
-the tenant and revokes the sessions opened from them, even if the same application is set
-again. No test covers this procedure as a whole.
+The [deployment guide](../deployment.md#backup-and-restore) has the steps: start Chabi where users
+cannot reach it, then set or clear the sign-in app of **every** tenant that has one. Any change ends
+all shared sign-ins of the tenant and revokes the sessions opened from them, even if the same
+application is set again. No test covers this procedure as a whole.
 
 ## 7. What is accepted, and why
 

@@ -27,6 +27,7 @@ and do not use the envelope.
 |---|---|---|
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
 | OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
+| [Single sign-on](authentication.md#single-sign-on-not-ready) (**not ready to use**, not independently reviewed) | `/api/v1/sso/authorize`, `/api/v1/sso/logout` | The server of the tenant's sign-in app, with its client secret |
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
@@ -115,6 +116,9 @@ authorization endpoint serves HTML or redirects.
 | `invalid_external_state` | 400 | The social sign-in or link state is unknown, expired, used, or was started for another application, provider, user or authorization request. Start again. |
 | `invalid_redirect_uri` | 400 | The `redirect_uri` is not one of the application's registered ones. At a social sign-in or link it is checked again at the finish, so one taken off the application in between is refused too. |
 | `precondition_not_supported` | 400 | `If-Match` or `If-None-Match` sent on a route under `/api/v1/` that does not take it. See [Conditional requests](#conditional-requests). |
+| `login_required` | 400 | The user must sign in, because of `prompt` or `max_age`, or because an `sso_token` is missing or cannot be used. At `/api/v1/oauth/authorize`, `prompt=none` always gets this. See [`redirect_to`](#redirect_to-in-single-sign-on-errors-not-ready). |
+| `account_selection_required` | 400 | [Single sign-on](authentication.md#single-sign-on-not-ready) (not ready to use): `prompt=select_account` with only an `sso_token`. Has `redirect_to` too. |
+| `consent_required` | 400 | `prompt=consent`: Chabi cannot ask for consent. Has `redirect_to` in single sign-on only. |
 | `payload_too_large` | 413 | Body over 1 MiB |
 | `unauthenticated` | 401 | No bearer token |
 | `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
@@ -129,7 +133,8 @@ authorization endpoint serves HTML or redirects.
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
 | `forbidden` | 403 | Caller lacks the right to do this |
-| `origin_not_allowed` | 403 | Public application called from an unregistered origin |
+| `origin_not_allowed` | 403 | Public application called from an unregistered origin, or a single sign-on call (not ready to use) with any `Origin` header |
+| `sso_not_allowed` | 403 | Single sign-on (not ready to use): the caller is not the tenant's sign-in app, or the application may not use single sign-on |
 | `account_disabled` | 403 | The user is disabled |
 | `email_not_verified` | 403 | Verification is required and not done |
 | `reserved` | 403 | Attempt to alter the built-in admin role or permission |
@@ -162,6 +167,16 @@ authorization endpoint serves HTML or redirects.
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |
+
+### `redirect_to` in single sign-on errors (not ready)
+
+Single sign-on is not ready to use. When `POST /api/v1/sso/authorize` answers `login_required`,
+`account_selection_required` or `consent_required`, `error.details.redirect_to` is the
+application's redirect URI with `error`, `iss` and, if the request had one, `state`. Chabi
+redirects nobody: the sign-in app decides whether to send the browser there. Chabi adds it only
+after it has accepted the application and its redirect URI, and never to another error.
+GraphQL has it in `extensions.details.redirect_to`, and gRPC in the `ErrorInfo` metadata as
+`redirect_to`.
 
 ## Pagination and filtering
 

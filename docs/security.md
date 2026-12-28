@@ -615,8 +615,8 @@ ID tokens are marked `token_use: id` and are refused as access tokens by Chabi a
 the `guard` package; other verifiers should check that claim.
 
 Limits to know: there is no consent screen (every application in a tenant is
-first-party) and no browser single sign-on yet, so each application's flow asks for the
-password.
+first-party). Each application's flow asks for the password, because single sign-on, below, is
+built and tested, but not ready to use and not independently reviewed.
 
 ## Single sign-on (not ready)
 
@@ -663,7 +663,9 @@ administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
 
 A failure to write an audit event is logged but does not fail the operation, so the
-trail is best-effort rather than transactional.
+trail is best-effort rather than transactional. Chabi gives each write at most 20 seconds,
+also when the client has gone. An event that is not written in that time is lost: the log
+has only its type, its tenant and the error.
 
 ## Known trade-offs
 
