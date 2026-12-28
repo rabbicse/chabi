@@ -1,19 +1,33 @@
-"""Where a session keeps its refresh token. New, not independently reviewed, not published yet.
+"""One user's session, and where it keeps its refresh token.
 
-A store gets the refresh token only, never an access token. The one store here keeps
-it in memory.
+Chabi's refresh tokens work once, and a second use of one ends the whole session (it looks
+like theft). So everything here that reads or changes the tokens runs one at a time, and
+any number of threads that need a new token cause one refresh.
+
+New, not independently reviewed, not published yet.
 """
 
 from __future__ import annotations
 
+import contextlib
+import math
 import threading
-from typing import Protocol
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence
 
-__all__ = ["MemoryTokenStore", "TokenStore"]
+from ._http import assert_secure_url, origin_of, send
+from ._ops import SESSION_ENDING_CODES
+from ._wire import MAX_BODY_BYTES, Request, Response, check_headers
+from .errors import ChabiApiError, ChabiError, ChabiUnavailableError, SignedOutError
+from .types import Tokens
+
+__all__ = ["MemoryTokenStore", "Session", "SessionApi", "TokenStore"]
 
 
 class TokenStore(Protocol):
-    """What keeps one session's refresh token."""
+    """What keeps one session's refresh token. It never gets an access token."""
 
     def load(self) -> str | None:
         """The kept refresh token, or ``None`` when there is none."""
@@ -46,3 +60,467 @@ class MemoryTokenStore(TokenStore):
     def clear(self) -> None:
         with self._lock:
             self._kept = None
+
+
+class SessionApi(Protocol):
+    """The two calls a session makes. A ``PublicClient`` is one.
+
+    Give them a time limit: every other call of the session waits for a running one.
+    """
+
+    def refresh(self, refresh_token: str) -> Tokens: ...
+
+    def logout(self, refresh_token: str) -> None: ...
+
+
+@dataclass(repr=False, eq=False)
+class _Held:
+    """What is kept of the tokens, in memory."""
+
+    access_token: str
+    refresh_token: str
+    expires_at: float
+    session_id: str | None
+    era: int = 0
+    """Which session of this object's life the tokens are of: another number is another sign-in, whoever made it."""
+    saved: bool = False
+    """Whether the store has the refresh token too."""
+
+
+@dataclass(repr=False, eq=False)
+class _Failure:
+    """A refresh that failed. Compared by identity: each is another failure."""
+
+    error: Exception
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _usable(tokens: object) -> _Held | None:
+    """The tokens a session can go on with, or ``None`` when one is missing."""
+    if not isinstance(tokens, Tokens) or not _number(tokens.expires_at):
+        return None
+    access_token, refresh_token = tokens.access_token, tokens.refresh_token
+    if not isinstance(access_token, str) or not isinstance(refresh_token, str):
+        return None
+    if not access_token or not refresh_token or not -math.inf < tokens.expires_at < math.inf:
+        return None
+    return _Held(access_token, refresh_token, tokens.expires_at, tokens.session_id)
+
+
+def _need_methods(value: object, name: str, *methods: str) -> None:
+    # A class in place of an object has the methods too, and fails only when they are called.
+    if isinstance(value, type) or not all(callable(getattr(value, one, None)) for one in methods):
+        raise TypeError(f"{name} must be an object with {', '.join(methods)}")
+
+
+def _origin(entry: object, allow_insecure_http: bool) -> str:
+    what = "an origin in allowed_origins"
+    shape = f'{what} is a scheme, a host and a port, such as "https://api.example.com"'
+    if not isinstance(entry, str) or not entry.isascii() or any(ch in entry for ch in "?#*%"):
+        raise ValueError(shape)
+    assert_secure_url(entry, allow_insecure_http, what)
+    if urllib.parse.urlsplit(entry).path not in ("", "/"):
+        raise ValueError(shape)
+    return origin_of(entry)
+
+
+def _again(error: Exception) -> Exception:
+    """The same failure for another caller.
+
+    Raising an exception changes it (its traceback, its context), so threads do not share
+    an error of the SDK. An error of the application's own api is passed on as it is: how
+    to make another one is not known here.
+    """
+    if not isinstance(error, ChabiError):
+        return error
+    twin = type(error).__new__(type(error), *error.args)
+    twin.__dict__.update(error.__dict__)
+    if error.__cause__ is not None:
+        twin.__cause__ = error.__cause__
+    return twin
+
+
+class Session:
+    """The session of one user on one device. All its methods can be called from any thread.
+
+    ``api`` makes the calls to Chabi; ``PublicClient.session`` makes a session with the
+    client itself. ``store`` keeps the refresh token, by default in memory. There must be
+    one ``Session`` for a store: two that do not share a ``lock`` would each use the same
+    refresh token, and the second use ends the session. The same goes for a process that
+    forks while it is signed in.
+
+    An access token with ``refresh_skew`` seconds left or fewer is refreshed. Keep that well
+    below the token's lifetime: otherwise every call refreshes.
+
+    ``allowed_origins`` are the origins ``fetch`` may send the access token to, such as
+    ``https://api.example.com``; by default none. Plain ``http`` is accepted only for a
+    loopback host or with ``allow_insecure_http``. ``timeout`` is that of ``fetch``.
+
+    ``lock`` is for several sessions over one store (in several processes, say): a context
+    manager they share, which can be entered again and again, as a ``threading.Lock`` can
+    and a ``@contextmanager`` generator cannot. It has to stay held for longer than a
+    refresh can take. It is entered for everything that reads or changes the tokens, never
+    while ``fetch`` waits for an answer, and is not told of an error. With it, the store
+    says who is signed in: ``access_token`` and ``sign_out`` act on the session whose refresh
+    token is in it, also when another process has signed another user in since. An access
+    token already in memory is used until it is about to expire or is refused, also when
+    another process has signed out.
+
+    ``now`` gives the seconds since the epoch, on the clock that ``Tokens.expires_at`` was
+    worked out with.
+
+    A refresh is never tried again by itself. After a failure that does not end the session
+    (no connection, a time-out, 429, 5xx) the session is kept as it was, and the next call
+    of ``access_token`` sends the same refresh token again. The limit of that: when Chabi did
+    exchange the token and only its answer was lost, the next call is a second use, and the
+    user has to sign in again.
+
+    Do not call a session from inside its own store, lock or api, or from a signal handler:
+    the call would wait for itself.
+    """
+
+    def __init__(
+        self,
+        api: SessionApi,
+        *,
+        store: TokenStore | None = None,
+        refresh_skew: float = 30.0,
+        allowed_origins: Sequence[str] = (),
+        lock: ContextManager[Any] | None = None,
+        timeout: float = 10.0,
+        allow_insecure_http: bool = False,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        _need_methods(api, "api", "refresh", "logout")
+        if store is None:
+            store = MemoryTokenStore()
+        _need_methods(store, "store", "load", "save", "clear")
+        if not _number(refresh_skew):
+            raise TypeError("refresh_skew must be a number of seconds")
+        if not 0 <= refresh_skew < math.inf:
+            raise ValueError("refresh_skew must be a number of seconds, 0 or more")
+        if not _number(timeout):
+            raise TypeError("timeout must be a number of seconds")
+        if not 0 < timeout < math.inf:
+            raise ValueError("timeout must be a positive number of seconds")
+        if isinstance(allowed_origins, (str, bytes, bytearray)) or not isinstance(allowed_origins, Sequence):
+            raise TypeError("allowed_origins must be a sequence of origins")
+        # Looked up on the type, as `with` does: threading.Lock without its brackets is no lock.
+        if lock is not None and not all(hasattr(type(lock), name) for name in ("__enter__", "__exit__")):
+            raise TypeError("lock must be a context manager")
+        if not callable(now):
+            raise TypeError("now must be a function that returns seconds")
+        self._api = api
+        self._store: TokenStore = store
+        self._skew = refresh_skew
+        self._origins = frozenset(_origin(entry, allow_insecure_http is True) for entry in allowed_origins)
+        self._lock = lock
+        self._timeout = timeout
+        self._now = now
+
+        self._mutex = threading.Lock()
+        # Everything below is changed by the holder of _mutex only. `fetch` and `_current`
+        # read _held and _failure without it.
+        self._held: _Held | None = None
+        # The era of the last session that began here.
+        self._eras = 0
+        # Refresh tokens the store may still have and this session must not take from it:
+        # those it used up, and what a store that could not be written still held of a
+        # session before.
+        self._spent: set[str] = set()
+        # The store could be neither written nor read, so what it holds is unknown. It is
+        # not read until it was written.
+        self._store_unknown = False
+        # The last refresh that failed, for the callers that were already waiting for it.
+        self._failure: _Failure | None = None
+
+    def adopt(self, tokens: Tokens) -> None:
+        """Starts the session with the tokens of a sign-in, in place of the one before.
+
+        The one before is not signed out. When the store cannot save, this raises the
+        store's error and the new session works from memory. When the ``lock`` cannot be
+        entered, the new tokens are not taken.
+        """
+        held = _usable(tokens)
+        if held is None:
+            raise ValueError(
+                "adopt takes the tokens of a sign-in, with an access token, its expiry and a refresh token"
+            )
+        with self._exclusive():
+            self._eras += 1
+            held.era = self._eras
+            self._keep(held)
+
+    def access_token(self, *, rejected: str | None = None) -> str:
+        """An access token that is good for a while yet, refreshed when it has to be.
+
+        Pass the token an API just refused as ``rejected`` to get another one.
+
+        Raises ``SignedOutError`` when there is no session, or when Chabi ended it: the user
+        has to sign in again. Any other error leaves the session as it was. Callers that
+        were waiting for a refresh that failed all get its error.
+        """
+        return self._current(rejected).access_token
+
+    def has_session(self) -> bool:
+        """Whether there is a session to go on with, for example after a restart. Does not ask Chabi."""
+        with self._exclusive():
+            return self._refresh_token() is not None
+
+    def sign_out(self) -> None:
+        """Ends the session here first, and then at Chabi.
+
+        A refresh that is running is waited for: its new token is the one to revoke. When a
+        step fails the others are still taken, and a failure is raised at the end: when
+        Chabi cannot be reached, the tokens are gone from here all the same. That holds for
+        the ``lock`` too: when it cannot be entered, the steps are taken without it.
+        """
+        failures: list[Exception] = []
+        with self._exclusive(regardless=True):
+            token: str | None = None
+            try:
+                token = self._refresh_token()
+            except Exception as error:  # noqa: BLE001
+                failures.append(error)
+            if token is None and self._held is not None:
+                # Any refresh token of a session revokes it, a used one too.
+                token = self._held.refresh_token
+            self._forget(token)
+            try:
+                self._clear_store()
+            except Exception as error:  # noqa: BLE001
+                failures.append(error)
+            if token is not None:
+                try:
+                    self._api.logout(token)
+                except Exception as error:  # noqa: BLE001
+                    failures.append(error)
+        if failures:
+            raise failures[0]
+
+    def fetch(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> Response:
+        """Sends a request with the access token, to a URL whose origin is in ``allowed_origins``.
+
+        Any other URL and an ``Authorization`` header are a ``ValueError`` before anything
+        is sent. After a 401 the token is refreshed and the request sent again, once. The
+        answer is returned whatever its status: ``status``, ``headers`` (lower-case names)
+        and ``body`` (bytes). A ``body`` without a ``Content-Type`` header is labelled
+        ``application/x-www-form-urlencoded`` by ``urllib``.
+
+        A redirect (any 3xx answer) is not followed, wherever it leads, and raises
+        ``ChabiUnavailableError``, as no answer does. So does an answer of more than 1 MiB:
+        this is for API calls, not for downloads.
+
+        The request is sent as the session held when ``fetch`` was called, or not at all:
+        when another one has taken its place by the time there is a token (``adopt`` was
+        called, or another process signed another user in), this raises ``SignedOutError``
+        before anything is sent.
+        """
+        before = self._held  # read before anything is waited for
+        if not isinstance(url, str) or not url.isascii():
+            raise ValueError("url must be an absolute URL, percent-encoded")
+        # Only what is in _origins gets a request, and plain http was judged when that was made.
+        assert_secure_url(url, True, "url")
+        origin = origin_of(url)
+        if origin not in self._origins:
+            raise ValueError(f"the access token is not sent to {origin}: it is not one of allowed_origins")
+        if not isinstance(method, str) or not (method.isascii() and method.isalpha()):
+            raise ValueError("method must be letters only")
+        if body is not None and not isinstance(body, bytes):
+            raise TypeError("body must be bytes: it may have to be sent twice")
+        given = dict(headers or {})
+        check_headers(given)
+        if any(name.lower() == "authorization" for name in given):
+            raise ValueError("fetch sets the Authorization header itself")
+        parts = urllib.parse.urlsplit(url)
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+        def attempt(access_token: str) -> Response:
+            request = Request(method.upper(), path, {**given, "Authorization": f"Bearer {access_token}"}, body)
+            # Put together from the origin that was checked, so that no other reading of the
+            # URL can lead elsewhere. An error names the origin only: a path can hold a secret.
+            answer = send(origin + path, request, self._timeout, where=origin)
+            if len(answer.body) > MAX_BODY_BYTES:
+                raise ChabiUnavailableError("invalid_response", f"the answer of {origin} is too large")
+            return answer
+
+        first = self._current()
+        # What was asked for as one user is not done as another. A session that held nothing yet has no other.
+        if before is not None and first.era != before.era:
+            raise SignedOutError()
+        answer = attempt(first.access_token)
+        if answer.status != 401:
+            return answer
+        fresh = self._current(first.access_token)
+        # Somebody else has signed in since: what the first user asked for is not done as the second.
+        if fresh.era != first.era:
+            return answer
+        return attempt(fresh.access_token)
+
+    # -- one at a time ----------------------------------------------------
+
+    @contextlib.contextmanager
+    def _exclusive(self, regardless: bool = False) -> Iterator[None]:
+        """Holds the mutex, and the application's lock when there is one.
+
+        With ``regardless``, a lock that cannot be entered does not keep the body from
+        running: its error is raised afterwards. The lock is not told of the body's error:
+        it can neither hide it nor undo what was done.
+        """
+        with self._mutex:
+            lock = self._lock
+            if lock is None:
+                yield
+                return
+            failed: Exception | None = None
+            try:
+                lock.__enter__()
+            except Exception as error:  # noqa: BLE001
+                if not regardless:
+                    raise
+                failed = error
+            if failed is not None:
+                yield
+                raise failed
+            try:
+                yield
+            finally:
+                lock.__exit__(None, None, None)
+
+    def _current(self, rejected: str | None = None) -> _Held:
+        """The tokens to use now: the held ones, or those of one refresh."""
+        known = self._failure  # read before the mutex is waited for
+        with self._exclusive():
+            held = self._held
+            if (
+                held is not None
+                and held.access_token != rejected
+                and held.expires_at - self._now() > self._skew
+            ):
+                return held
+            # A refresh failed while this call was waiting for it. Trying again here would be
+            # the retry that is not made: its answer may be what was lost, and the token spent.
+            failure = self._failure
+            if failure is not None and failure is not known:
+                raise _again(failure.error)
+            return self._refresh()
+
+    # -- only with the mutex held -----------------------------------------
+
+    def _refresh(self) -> _Held:
+        before = self._held
+        token = self._refresh_token()
+        if token is None:
+            self._held = None  # under a lock: another holder has signed out
+            raise SignedOutError()
+        refusal: ChabiApiError | None = None
+        fresh: _Held | None = None
+        try:
+            fresh = _usable(self._api.refresh(token))
+        except Exception as error:
+            if not isinstance(error, ChabiApiError) or error.code not in SESSION_ENDING_CODES:
+                self._failure = _Failure(_again(error))
+                raise
+            refusal = error
+        except BaseException:
+            # Ctrl-C is this thread's own. For those who wait, the answer is lost.
+            self._failure = _Failure(ChabiUnavailableError("unavailable", "the refresh was interrupted"))
+            raise
+        if fresh is None:
+            # Refused, or the token was used and there is no next one.
+            raise self._end(token, refusal)
+        # The session goes on when Chabi names the same one; without a name on both sides, only
+        # when the token was this session's own. Anything else is what another holder of the
+        # lock put in the store.
+        same = before is not None and (
+            fresh.session_id == before.session_id
+            if before.session_id is not None and fresh.session_id is not None
+            else token == before.refresh_token
+        )
+        if before is not None and same:
+            fresh.era = before.era
+        else:
+            self._eras += 1
+            fresh.era = self._eras
+        self._spent.add(token)
+        self._keep(fresh)
+        return fresh
+
+    def _keep(self, fresh: _Held) -> None:
+        """Memory first, so that this run goes on when the store fails; then the store; only then is the access token handed out."""
+        self._held = fresh
+        self._failure = None
+        try:
+            self._store.save(fresh.refresh_token)
+        except BaseException:
+            # What the store still has is a used token, or another session's. Left there, the
+            # next start would send it. The failure to save is the one worth reporting.
+            with contextlib.suppress(Exception):
+                self._clear_store()
+            raise
+        fresh.saved = True
+        self._store_is_ours()
+
+    def _end(self, token: str, cause: ChabiApiError | None) -> SignedOutError:
+        """Forgets a session that Chabi ended. A store that cannot be cleared changes nothing about that."""
+        self._forget(token)
+        # A token that stays behind is dead, and _spent keeps this session from sending it.
+        with contextlib.suppress(Exception):
+            self._clear_store()
+        error = SignedOutError()
+        if cause is not None:
+            error.__cause__ = cause
+        self._failure = _Failure(_again(error))
+        return error
+
+    def _forget(self, token: str | None) -> None:
+        self._held = None
+        self._failure = None
+        if token is not None:
+            self._spent.add(token)
+
+    def _clear_store(self) -> None:
+        """Empties the store. When it cannot be, what stays in it is not this session's, and is not taken from it later."""
+        try:
+            self._store.clear()
+        except BaseException:
+            self._store_unknown = True
+            with contextlib.suppress(Exception):
+                left: object = self._store.load()
+                if isinstance(left, str) and (self._held is None or left != self._held.refresh_token):
+                    self._spent.add(left)
+                self._store_unknown = False
+            raise
+        self._store_is_ours()
+
+    def _store_is_ours(self) -> None:
+        """The store was written: it holds what this session put there, or nothing."""
+        self._spent.clear()
+        self._store_unknown = False
+
+    def _refresh_token(self) -> str | None:
+        """The current refresh token.
+
+        Under a lock another holder may have exchanged the one in memory, so the store says,
+        and memory only when the store could not save. What a store that could not be written
+        still held at that moment is never used.
+        """
+        held = self._held
+        if held is not None and (self._lock is None or self._store_unknown):
+            return held.refresh_token
+        if self._store_unknown:
+            return None
+        kept: object = self._store.load()
+        if isinstance(kept, str) and kept and kept not in self._spent:
+            return kept
+        return held.refresh_token if held is not None and not held.saved else None

@@ -186,7 +186,10 @@ class FakeChabi:
         self._refresh: dict[str, dict[str, Any]] = {}
         self._mfa_tokens: dict[str, str] = {}
         self._codes: dict[str, dict[str, Any]] = {}
-        self._fail_next: dict[str, list[tuple[int, dict[str, str]]]] = {}
+        self._fail_next: dict[str, list[tuple[int, dict[str, str], str | None]]] = {}
+        self._drop_next: dict[str, int] = {}
+        self._held: dict[str, threading.Event] = {}
+        self._arrived = threading.Condition()
         self._alter_next: dict[str, list[Callable[[Any], Any]]] = {}
         self._devices: dict[str, dict[str, str]] = {}
         self._delays: dict[str, float] = {}
@@ -221,6 +224,9 @@ class FakeChabi:
         self.jwks.stall(False)
         with self._lock:
             self._delays.clear()
+            held = list(self._held)
+        for path in held:
+            self.release(path)
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -254,10 +260,47 @@ class FakeChabi:
             }
             return user_id
 
-    def fail_next(self, path: str, status: int, headers: dict[str, str] | None = None) -> None:
-        """The next request to ``path`` gets ``status`` and an error envelope."""
+    def fail_next(
+        self,
+        path: str,
+        status: int,
+        headers: dict[str, str] | None = None,
+        code: str | None = None,
+    ) -> None:
+        """The next request to ``path`` gets ``status`` and an error envelope, with ``code`` or the usual one."""
         with self._lock:
-            self._fail_next.setdefault(path, []).append((status, dict(headers or {})))
+            self._fail_next.setdefault(path, []).append((status, dict(headers or {}), code))
+
+    def drop_next(self, path: str) -> None:
+        """The next request to ``path`` is handled, and its answer never arrives."""
+        with self._lock:
+            self._drop_next[path] = self._drop_next.get(path, 0) + 1
+
+    def hold(self, path: str) -> None:
+        """Requests to ``path`` are recorded and then wait for ``release``."""
+        with self._lock:
+            self._held[path] = threading.Event()
+
+    def release(self, path: str) -> None:
+        with self._lock:
+            held = self._held.pop(path, None)
+        if held is not None:
+            held.set()
+
+    def wait_for(self, path: str, count: int = 1, timeout: float = 10.0) -> bool:
+        """Waits until ``count`` requests to ``path`` have arrived in all. False when they do not."""
+
+        def here() -> bool:
+            with self._lock:
+                return sum(request["path"] == path for request in self.requests) >= count
+
+        with self._arrived:
+            return self._arrived.wait_for(here, timeout)
+
+    def disable_user(self, email: str) -> None:
+        """The account is disabled: its refresh tokens are still spent when they are used."""
+        with self._lock:
+            self._users[email]["disabled"] = True
 
     def alter_next(self, path: str, change: Callable[[Any], Any]) -> None:
         """The next answer of ``path`` that is not an error carries ``change(data)`` for its data."""
@@ -356,18 +399,37 @@ class FakeChabi:
         with self._lock:
             self._request_number += 1
             request_id = f"req_{self._request_number}"
-            self.requests.append(
-                {"method": handler.command, "path": handler.path, "headers": headers, "body": body}
-            )
+            record: dict[str, Any] = {
+                "method": handler.command,
+                "path": handler.path,
+                "headers": headers,
+                "body": body,
+                # What was answered, once it was: the status, the error code, whether it was sent.
+                "answer": None,
+                # Whether an equal request was still being handled when this one came.
+                "overlaps": any(
+                    other["answer"] is None and (other["path"], other["body"]) == (handler.path, body)
+                    for other in self.requests
+                ),
+            }
+            self.requests.append(record)
             wait = self._delays.get(path, 0.0)
             queued = self._fail_next.get(path)
             injected = queued.pop(0) if queued else None
+            held = self._held.get(path)
+            dropped = self._drop_next.get(path, 0) > 0
+            if dropped:
+                self._drop_next[path] -= 1
+        with self._arrived:
+            self._arrived.notify_all()
+        if held is not None:
+            held.wait(timeout=30)
         if wait:
             time.sleep(wait)
         try:
             if injected is not None:
-                status, extra = injected
-                code = _FAIL_CODES.get(status, "internal_error")
+                status, extra, given = injected
+                code = given or _FAIL_CODES.get(status, "internal_error")
                 raise _Answer(
                     status, {"error": {"code": code, "message": "injected failure"}}, headers=extra
                 )
@@ -381,6 +443,15 @@ class FakeChabi:
                 answer.payload = data if plain else {"data": data}
         except _Answer as caught:
             answer = caught
+        error = answer.payload.get("error") if isinstance(answer.payload, dict) else None
+        # Set before the answer is written: whoever reads the answer finds it here.
+        record["answer"] = {
+            "status": answer.status,
+            "code": error.get("code") if isinstance(error, dict) else error,
+            "delivered": not dropped,
+        }
+        if dropped:
+            return  # nothing was written: the connection closes without an answer
         self._write(handler, answer, request_id)
 
     def _write(self, handler: BaseHTTPRequestHandler, answer: _Answer, request_id: str) -> None:
@@ -591,6 +662,10 @@ class FakeChabi:
         if not session["open"]:
             raise _error(401, "invalid_refresh_token", "the refresh token is invalid or expired")
         record["used"] = True
+        if self._users[session["user"]].get("disabled"):
+            # Go spends the token before it looks at the account.
+            session["open"] = False
+            raise _error(403, "account_disabled", "account is disabled")
         return self._issue(self._users[session["user"]], record["session"])
 
     def _refresh_route(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:

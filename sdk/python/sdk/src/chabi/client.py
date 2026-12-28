@@ -9,12 +9,13 @@ New, not independently reviewed, not published yet.
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Callable, ContextManager
 
 from . import _ops
 from ._http import Transport, UrllibTransport, exchange
 from ._wire import Request, Response
 from .pkce import Pkce, create_pkce, random_token
+from .session import Session, TokenStore
 from .types import Authorization, Profile, Tokens, User
 
 __all__ = ["PublicClient"]
@@ -50,6 +51,8 @@ class PublicClient:
         self._origin = own.origin
         self._issuer = base_url.rstrip("/") if issuer is None else _ops.need(issuer, "issuer")
         self._transport: Transport = own if transport is None else transport
+        self._timeout = timeout
+        self._allow_insecure_http = allow_insecure_http
 
     @property
     def origin(self) -> str:
@@ -223,3 +226,29 @@ class PublicClient:
             check_body=_ops.refuse_client_secret,
         )
         return _ops.read_request(self._send(request))
+
+    def session(
+        self,
+        *,
+        store: TokenStore | None = None,
+        refresh_skew: float = 30.0,
+        lock: ContextManager[Any] | None = None,
+        now: Callable[[], float] = time.time,
+    ) -> Session:
+        """A session that refreshes and signs out through this client.
+
+        Make one and keep it for as long as the user is signed in; see ``Session`` for the
+        arguments. Its ``fetch`` sends the access token to this client's origin only, with
+        this client's ``timeout``, and with ``urllib`` also when the client has a transport
+        of its own. Make a ``Session`` with ``allowed_origins`` for other origins.
+        """
+        return Session(
+            self,
+            store=store,
+            refresh_skew=refresh_skew,
+            allowed_origins=(self.origin,),
+            lock=lock,
+            timeout=self._timeout,
+            allow_insecure_http=self._allow_insecure_http,
+            now=now,
+        )

@@ -45,6 +45,14 @@ ROUTES: tuple[tuple[str, str], ...] = (
 )
 """Every route the builders use."""
 
+SESSION_ENDING_CODES = frozenset(
+    {"invalid_refresh_token", "refresh_token_reused", "invalid_grant", "account_disabled"}
+)
+"""The answers to a refresh that end the session. Every other failure leaves it as it was.
+
+``account_disabled`` is one of them because Chabi spends the refresh token before it looks
+at the account: sent again, the token would look stolen."""
+
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 # Chabi's integers are 64 bits wide; a longer one would not fit the float of a time.

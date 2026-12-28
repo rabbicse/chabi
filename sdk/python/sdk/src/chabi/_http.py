@@ -122,12 +122,23 @@ def assert_secure_url(url: str, allow_insecure_http: bool, what: str) -> None:
         )
 
 
-def send(url: str, request: Request, timeout: float) -> Response:
+def origin_of(url: str) -> str:
+    """The scheme, host and port of a URL that ``assert_secure_url`` accepted, always written the same way."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
+        host = f"{host}:{parts.port}"
+    return f"{parts.scheme}://{host}"
+
+
+def send(url: str, request: Request, timeout: float, *, where: str | None = None) -> Response:
     """Send ``request`` to ``url`` and return the answer, whatever its status.
 
     A redirect, no answer and an answer that cannot be read all raise
     ``ChabiUnavailableError("unavailable")``, whose message names the method and the
-    path only and whose cause is a ``TransportFailure``. At most
+    path only (or ``where`` in place of the path) and whose cause is a ``TransportFailure``. At most
     ``MAX_BODY_BYTES + 1`` bytes of the answer are read.
 
     Only the scheme of ``url`` is checked here. A caller with a URL of its own (the
@@ -137,7 +148,7 @@ def send(url: str, request: Request, timeout: float) -> Response:
     check_headers(request.headers)
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise ValueError("the URL must be an http or https URL")
-    where = f"{request.method} {request.path.split('?', 1)[0]}"
+    where = f"{request.method} {request.path.split('?', 1)[0] if where is None else where}"
     outgoing = urllib.request.Request(
         url, data=request.body, headers=dict(request.headers), method=request.method
     )
@@ -203,13 +214,7 @@ class UrllibTransport:
         if not (math.isfinite(timeout) and timeout > 0):
             raise ValueError("timeout must be a positive number of seconds")
         parts = urllib.parse.urlsplit(base_url)
-        host = parts.hostname or ""
-        if ":" in host:
-            host = f"[{host}]"
-        default_port = 443 if parts.scheme == "https" else 80
-        if parts.port is not None and parts.port != default_port:
-            host = f"{host}:{parts.port}"
-        self.origin = f"{parts.scheme}://{host}"
+        self.origin = origin_of(base_url)
         self._base = self.origin + parts.path.rstrip("/")
         self._timeout = timeout
 
