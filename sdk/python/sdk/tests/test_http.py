@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import socket
+import threading
 import traceback
 import unittest
 import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from chabi import ChabiApiError, ChabiUnavailableError, _http
@@ -192,9 +196,71 @@ class HttpTest(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             assert_secure_url("http://id.example.com", False, "jwks_url")
         self.assertIn("jwks_url", str(caught.exception))
-        # send() refuses the same URLs itself, before any request leaves.
+        # send() checks only that the scheme is http or https. It does not apply the
+        # plain-HTTP rule: whoever calls it with a URL of their own (the key set
+        # fetch, for one) calls assert_secure_url first.
         with self.assertRaises(ValueError):
             send("file:///etc/hosts", build("GET", "/x"), 1.0)
+
+    def test_plain_http_never_goes_through_a_proxy(self) -> None:
+        # Plain HTTP is allowed to this machine only. urllib does not leave loopback
+        # hosts out of HTTP_PROXY by itself, so a proxy would get the password.
+        seen: list[bytes] = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def handle_one_request(self) -> None:
+                seen.append(self.rfile.readline(65537))
+                self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                self.close_connection = True
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        proxy_url = f"http://127.0.0.1:{proxy.server_address[1]}"
+        try:
+            with FakeChabi() as fake, mock.patch.dict(os.environ):
+                for name in ("NO_PROXY", "no_proxy", "REQUEST_METHOD", "ALL_PROXY", "all_proxy"):
+                    os.environ.pop(name, None)
+                for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+                    os.environ[name] = proxy_url
+                # The opener reads the environment when it is made.
+                opener = _http._opener()
+                with mock.patch.object(_http, "_SEND", opener.open):
+                    fake.add_user("ada@example.com", "PW-MARKER")
+                    body = {"client_id": fake.client_id, "email": "ada@example.com", "password": "PW-MARKER"}
+                    for base in (fake.url, fake.url.replace("127.0.0.1", "localhost")):
+                        transport = UrllibTransport(base)
+                        data = read(transport(build("POST", "/api/v1/auth/login", body=body)))
+                        self.assertIn("access_token", data)
+                self.assertEqual(seen, [])
+                self.assertEqual(
+                    [r["path"] for r in fake.requests], ["/api/v1/auth/login"] * 2
+                )
+                # HTTPS keeps the proxy of the environment; plain HTTP has none.
+                proxies = [
+                    handler.proxies  # type: ignore[attr-defined]
+                    for handler in opener.handlers
+                    if isinstance(handler, urllib.request.ProxyHandler)
+                ]
+                self.assertEqual(proxies, [{"https": proxy_url}])
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+            thread.join(5)
+
+    def test_a_path_cannot_change_the_host(self) -> None:
+        with FakeChabi() as fake:
+            transport = UrllibTransport(fake.url)
+            with mock.patch.object(_http, "_SEND") as sender:
+                for path in (".evil.example/x", "@evil.example/x", ":1/x", "", "x"):
+                    with self.assertRaises(ValueError) as caught:
+                        transport(Request("GET", path, {"Authorization": "Bearer AT-MARKER"}, None))
+                    self.assert_no_marker(shown(caught.exception))
+                sender.assert_not_called()
+            self.assertEqual(fake.requests, [])
 
     def test_errors_do_not_carry_secrets(self) -> None:
         with FakeChabi() as fake:

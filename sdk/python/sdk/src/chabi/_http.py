@@ -68,8 +68,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _opener() -> urllib.request.OpenerDirector:
     # Built by hand, not with build_opener: no handler for file:, ftp: or data: URLs.
     director = urllib.request.OpenerDirector()
+    # No proxy for plain HTTP, ever. Plain HTTP goes to this machine (or to a host the
+    # caller allowed), and urllib does not leave localhost out of HTTP_PROXY by itself:
+    # a proxy from the environment would be sent the password or the token in the
+    # clear. HTTPS keeps the environment's proxy, which sees only the host name.
+    proxies = {
+        scheme: proxy
+        for scheme, proxy in urllib.request.getproxies().items()
+        if scheme == "https"
+    }
     for handler in (
-        urllib.request.ProxyHandler(),
+        urllib.request.ProxyHandler(proxies),
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
         urllib.request.HTTPDefaultErrorHandler(),
@@ -120,6 +129,10 @@ def send(url: str, request: Request, timeout: float) -> Response:
     ``ChabiUnavailableError("unavailable")``, whose message names the method and the
     path only and whose cause is a ``TransportFailure``. At most
     ``MAX_BODY_BYTES + 1`` bytes of the answer are read.
+
+    Only the scheme of ``url`` is checked here. A caller with a URL of its own (the
+    key set fetch) calls ``assert_secure_url`` first; ``UrllibTransport`` does so
+    when it is made.
     """
     check_headers(request.headers)
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
@@ -183,4 +196,8 @@ class UrllibTransport:
         self._timeout = timeout
 
     def __call__(self, request: Request) -> Response:
+        # A request not made by build(): a path such as ".evil.example" or "@host"
+        # would be read as part of the host.
+        if not request.path.startswith("/"):
+            raise ValueError("path must start with /")
         return send(self._base + request.path, request, self._timeout)

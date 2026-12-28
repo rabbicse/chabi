@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 import unittest
 from typing import Any, Mapping
 
@@ -13,6 +14,10 @@ from chabi._wire import MAX_BODY_BYTES, Request, Response, build, read
 def answer(status: int, payload: Any, headers: Mapping[str, str] | None = None) -> Response:
     return Response(status, dict(headers or {}), json.dumps(payload).encode("utf-8"))
 
+
+def shown(error: BaseException) -> str:
+    """Everything a log line or a traceback would print of the error."""
+    return str(error) + repr(error) + repr(error.args) + "".join(traceback.format_exception(error))
 
 class WireTest(unittest.TestCase):
     def test_the_envelopes_data_is_returned(self) -> None:
@@ -209,6 +214,30 @@ class WireTest(unittest.TestCase):
         for name in ("authorization", "ACCEPT", "content-type"):
             with self.assertRaises(ValueError):
                 build("POST", "/x", body={}, bearer="a", headers={name: "x"})
+
+    def test_a_parse_error_is_not_kept_with_the_answer(self) -> None:
+        # The parser's error holds the whole body: it is neither cause nor context.
+        for body in (b'{"refresh_token": "RT-MARKER" oops', b"RT-MARKER \xff\xfe"):
+            with self.assertRaises(ChabiUnavailableError) as caught:
+                read(Response(200, {}, body))
+            error = caught.exception
+            self.assertEqual(error.code, "invalid_response")
+            self.assertIsNone(error.__cause__)
+            self.assertIsNone(error.__context__)
+            self.assertNotIn("RT-MARKER", shown(error))
+
+    def test_a_form_value_that_cannot_be_encoded_is_not_quoted(self) -> None:
+        for form in (
+            {"client_secret": "SECRET-MARKER\ud800"},
+            {"SECRET-MARKER\udfff": "x"},
+        ):
+            with self.assertRaises(ValueError) as caught:
+                build("POST", "/oauth2/token", form=form)
+            error = caught.exception
+            self.assertIs(type(error), ValueError)
+            self.assertIsNone(error.__cause__)
+            self.assertIsNone(error.__context__)
+            self.assertNotIn("SECRET-MARKER", shown(error))
 
     def test_requests_and_answers_do_not_show_secrets_in_repr(self) -> None:
         request = build("POST", "/api/v1/auth/login", body={"password": "PW-MARKER"}, bearer="AT-MARKER")

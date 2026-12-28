@@ -82,7 +82,14 @@ def build(
         data = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
         out["Content-Type"] = "application/json"
     elif form is not None:
-        data = urllib.parse.urlencode(form).encode("ascii")
+        try:
+            data = urllib.parse.urlencode(form).encode("ascii")
+        except UnicodeError:
+            # A lone surrogate. The error holds the whole value, so it is dropped here
+            # and a fixed one is raised below, outside this block.
+            data = None
+        if data is None:
+            raise ValueError("a form value cannot be encoded")
         out["Content-Type"] = "application/x-www-form-urlencoded"
     if bearer is not None:
         if not bearer:
@@ -135,11 +142,16 @@ def read(response: Response, *, plain: bool = False) -> Any:
         raise api_error(
             status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
         )
+    parsed = True
+    answer: Any = None
     try:
         answer = json.loads(response.body.decode("utf-8"))
     except (ValueError, RecursionError):
-        # "from None": the parser's error holds the whole body.
-        raise _invalid("the answer is not JSON") from None
+        parsed = False
+    if not parsed:
+        # Raised outside the except block: the parser's error holds the whole body,
+        # and would otherwise stay on this error as its __context__.
+        raise _invalid("the answer is not JSON")
     if not isinstance(answer, dict):
         raise _invalid("the answer is not a JSON object")
 
