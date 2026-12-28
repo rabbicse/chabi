@@ -213,18 +213,25 @@ test("live: twenty concurrent callers cause one refresh and the session survives
 
   // The same on a server, where the requests of one user meet in the gate.
   const { tokens: held } = await signedUp();
-  let refreshes = 0;
-  const gate = new RefreshGate({
-    refresh: (token, call) => {
-      refreshes++;
-      return app.refresh(token, call);
+  const sent = []; // what each request says of the user it is made for
+  const server = new ConfidentialClient({
+    ...connection,
+    clientId: env.CHABI_CLIENT_ID,
+    clientSecret: env.CHABI_CLIENT_SECRET,
+    fetch: (url, init) => {
+      const headers = new Headers(init.headers);
+      sent.push([headers.get("x-forwarded-for"), headers.get("user-agent")]);
+      return fetch(url, init);
     },
   });
+  const gate = new RefreshGate({ refresh: (token, call) => server.refresh(token, call) });
   const call = { forwarded: { ip: "203.0.113.7", userAgent: "live test" } };
+  const told = ["203.0.113.7", "live test"];
   const answers = await Promise.all(Array.from({ length: 20 }, () => gate.refresh(held.refreshToken, held.sessionId, call)));
-  assert.equal(refreshes, 1);
+  assert.deepEqual(sent, [told], "one refresh, made for the user");
   assert.equal(new Set(answers.map((answer) => answer?.accessToken)).size, 1);
   assert.equal((await gate.refresh(answers[0].refreshToken, held.sessionId, call))?.sessionId, held.sessionId);
+  assert.deepEqual(sent, [told, told]);
 });
 
 test("live: the MFA step with a recovery code", async () => {

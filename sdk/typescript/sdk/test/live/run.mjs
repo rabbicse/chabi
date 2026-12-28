@@ -1,12 +1,18 @@
 // Runs live.test.mjs against a real Chabi and says whether it proved anything: exit 0 only
 // when every test in REQUIRED passed, nothing failed, and nothing was skipped or marked
-// todo. A run that cannot start is a failure too, never a skip.
+// todo. A run that cannot start is a failure too, never a skip, and so is one that does not
+// end: it is stopped after LIMIT_MS.
 //
 //   ./examples/setup.sh          (a Chabi is running; see the comment in live.test.mjs)
 //   CHABI_SDK_LIVE=1 npm run test:live
 import { run } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readEnv } from "./env.mjs";
+
+/** The whole run takes seconds. A connection or a timer left open would otherwise keep it for ever. */
+const LIMIT_MS = 3 * 60_000;
+/** How long the stopped test process has to go before this one leaves without it. */
+const GRACE_MS = 5_000;
 
 const REQUIRED = [
   "live: register and sign in",
@@ -36,7 +42,15 @@ if (missing.length > 0) stop(`Not set, neither in ${file} nor in the environment
 const passed = new Set();
 const problems = [];
 
-const stream = run({ files: [fileURLToPath(new URL("live.test.mjs", import.meta.url))], concurrency: false });
+const limit = new AbortController();
+let timer = setTimeout(() => {
+  const line = `stopped: the run did not end within ${LIMIT_MS / 1000} seconds`;
+  problems.push(line);
+  limit.abort();
+  timer = setTimeout(stop, GRACE_MS, line);
+}, LIMIT_MS);
+
+const stream = run({ files: [fileURLToPath(new URL("live.test.mjs", import.meta.url))], concurrency: false, signal: limit.signal });
 stream.on("test:pass", ({ name, nesting, skip, todo }) => {
   if (skip !== undefined && skip !== false) problems.push(`skipped: ${name}`);
   else if (todo !== undefined && todo !== false) problems.push(`marked todo: ${name}`);
@@ -51,6 +65,7 @@ stream.on("test:fail", ({ name, details }) => {
 // What a test file prints when it cannot even be loaded, for example before `npm run build`.
 stream.on("test:stderr", ({ message }) => process.stderr.write(message));
 stream.on("end", () => {
+  clearTimeout(timer);
   for (const title of REQUIRED) if (!passed.has(title)) problems.push(`did not pass: ${title}`);
   for (const problem of problems) console.error(problem);
   console.log(`${passed.size} passed, ${problems.length} problems`);
