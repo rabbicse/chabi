@@ -19,7 +19,7 @@ const (
 	keyLoginPath   = "/api/v1/auth/login/mfa/webauthn"
 	rpID           = "example.com"
 	rpOrigin       = "https://app.example.com"
-	secondStepFail = "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential"
+	secondStepFail = "send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else"
 )
 
 // newWebAuthnHarness is newMFAHarness with the fake verifier wired, or with

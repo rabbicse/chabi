@@ -43,6 +43,17 @@ service AuthService {
   // device the user chose to remember at the MFA step: its device_token signs
   // in with the password alone while the tenant's mfa_remember_days allow it.
   //
+  // If the tenant's policy requires MFA of the user (mfa_required, see
+  // TenantService.GetTenantPolicy) and the user has not set it up, the right
+  // password opens no session either. The call fails with UNAUTHENTICATED,
+  // reason "mfa_enrollment_required", and the error metadata holds
+  // "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+  // authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+  // the app's first code. Until then, whoever knows the password can set up
+  // the authenticator (trust on first use); the user is told by email once it
+  // is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+  // "mfa_unavailable").
+  //
   // If the application tracks devices (track_devices), every session is on a
   // device, named in the response's device. Keep its token and send it as
   // device_token on later sign-ins from that device. Otherwise device is
@@ -60,7 +71,38 @@ service AuthService {
   // moment later).
   // Repeated wrong codes lock the user's MFA, for longer each time
   // (FAILED_PRECONDITION, reason "account_locked").
+  //
+  // Enrolment at sign-in: after "mfa_enrollment_required" and
+  // BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+  // first mfa_code of the authenticator app it set up. A right code turns MFA
+  // on, ends the user's other sessions and shared sign-ins, signs the user
+  // in, and the response carries ten recovery_codes as well, shown only this
+  // once. A wrong code fails with "invalid_mfa_code" and is not counted
+  // towards a lock (the rate limit applies). The token works once:
+  // afterwards, and when it is expired, another application's, or the
+  // password changed, it fails with "invalid_enrollment_token". Sending both
+  // tokens, or enrollment_token with a security key field, fails with
+  // INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+  // mfa_token fails with "invalid_mfa_token", and so does a call with
+  // neither.
   rpc LoginMFA(LoginMFARequest) returns (LoginMFAResponse);
+
+  // BeginMFAEnrollment sets up an authenticator app while signing in, for a
+  // user whose tenant requires MFA (mfa_required) and who has not set it up.
+  // Send the enrollment_token from the "mfa_enrollment_required" error of
+  // Login, OAuthService.Authorize or SSOService.Authorize (and the social
+  // sign-in), with the credentials of the application that got it. No user
+  // token is needed, and no session is opened. Show otpauth_uri as a QR code,
+  // then send the app's first code with the same enrollment_token to
+  // LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+  // application, within expires_in seconds. Calling this again replaces the
+  // secret that is waiting. A token that is unknown, expired, another
+  // application's, for a user whose password changed or who is no longer
+  // active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+  // "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+  // "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+  // POST /api/v1/auth/login/mfa/enroll.
+  rpc BeginMFAEnrollment(BeginMFAEnrollmentRequest) returns (BeginMFAEnrollmentResponse);
 
   // BeginWebAuthnLogin starts the second step of a sign-in with a security
   // key (new, not independently reviewed). Use the mfa_token from Login and
@@ -198,6 +240,28 @@ message LoginMFARequest {
   // whether the step is done with mfa_code or a security key. Ignored while
   // that is 0.
   bool remember_device = 8;
+  // From the error metadata of an "mfa_enrollment_required" sign-in, in
+  // place of mfa_token, with mfa_code the first code of the authenticator app
+  // BeginMFAEnrollment set up.
+  string enrollment_token = 9;
+}
+
+message BeginMFAEnrollmentRequest {
+  // Application credentials, unless sent as Basic authorization metadata:
+  // those of the application that got the enrollment_token.
+  string client_id = 1;
+  string client_secret = 2;
+  // From the error metadata of an "mfa_enrollment_required" sign-in.
+  string enrollment_token = 3;
+}
+
+message BeginMFAEnrollmentResponse {
+  // The authenticator app's secret, base32 without padding.
+  string secret = 1;
+  // The otpauth:// URI with the secret, for a QR code.
+  string otpauth_uri = 2;
+  // Seconds left to send the first code.
+  int64 expires_in = 3;
 }
 
 message BeginWebAuthnLoginRequest {
@@ -260,6 +324,9 @@ message LoginMFAResponse {
   User user = 2;
   // The device the session is on.
   DeviceGrant device = 3;
+  // Only after a sign-in with enrollment_token, which set up MFA: ten
+  // recovery codes, shown only this once.
+  repeated string recovery_codes = 4;
 }
 
 // ExternalAuthorizeParams is the authorization request a social sign-in is
@@ -376,6 +443,15 @@ message IntrospectResponse {
   google.protobuf.Timestamp expires_at = 10;
   // The "iat" claim.
   google.protobuf.Timestamp issued_at = 11;
+  // How the user signed in. Chabi puts these values in amr: "pwd" (a
+  // password, also with OPAQUE), "otp" (an authenticator app code), "user" (a
+  // security key or a passkey) and "mfa" (a second factor was checked in that
+  // sign-in, or a passkey stood in for both). A social sign-in and a
+  // remembered device add nothing. Empty for client_credentials tokens. Read
+  // from the session, not the token.
+  repeated string amr = 12;
+  // When the user signed in. Unset for client_credentials tokens.
+  google.protobuf.Timestamp auth_time = 13;
 }
 
 message RequestEmailVerificationRequest {

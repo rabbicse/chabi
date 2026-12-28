@@ -112,7 +112,7 @@ func (r *resolver) FinishExternalLogin(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
+	return newLoginResult(t, u), nil
 }
 
 // MyExternalIdentities takes no credential, so it is not rate limited, as

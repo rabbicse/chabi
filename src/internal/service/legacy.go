@@ -184,27 +184,19 @@ func (s *Service) LegacyVerify(ctx context.Context, app *domain.Application, use
 	mac := hmac.New(sha256.New, cred.Verifier)
 	mac.Write(ch.value)
 	if !hmac.Equal(mac.Sum(nil), proof) {
-		n, err := s.store.IncrementFailedLogins(ctx, u.TenantID, u.ID)
-		if err != nil {
+		if err := s.countAttempt(ctx, u, m, map[string]string{"reason": "bad_proof", "flow": "legacy"}); err != nil {
 			return "", err
-		}
-		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "bad_proof", "flow": "legacy"})
-		if n >= s.opt.MaxFailedLogins {
-			if err := s.store.LockUser(ctx, u.TenantID, u.ID, now.Add(s.opt.LockoutDuration)); err != nil {
-				return "", err
-			}
-			s.audit(ctx, u.TenantID, "user.locked", m, u.ID, map[string]string{"failed_attempts": itoa(n)})
-			s.forgetDevices(ctx, u.TenantID, u.ID, "locked", m)
 		}
 		return "", domain.ErrInvalidCredentials
 	}
 	if u.Status != domain.StatusActive {
 		return "", domain.ErrInvalidCredentials
 	}
-	// This protocol has no second step, so it cannot sign in users with MFA.
-	if mfa, err := s.activeMFA(ctx, u.TenantID, u.ID); err != nil {
+	// This protocol has no second step, so it cannot sign in users with MFA,
+	// nor users whom the tenant requires to have it.
+	if needs, err := s.legacyNeedsSecondStep(ctx, u); err != nil {
 		return "", err
-	} else if mfa != nil {
+	} else if needs {
 		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "mfa_required", "flow": "legacy"})
 		return "", domain.ErrInvalidCredentials
 	}
@@ -248,13 +240,16 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 		return "", domain.E(domain.KindUnauthenticated, "invalid_login_token", "invalid login token")
 	}
 	m.ActorType, m.ActorID = "user", u.ID
-	// The user may have turned MFA on since LegacyVerify checked.
-	if mfa, err := s.activeMFA(ctx, u.TenantID, u.ID); err != nil {
+	// The user may have turned MFA on, or the tenant may have started to
+	// require it, since LegacyVerify checked.
+	if needs, err := s.legacyNeedsSecondStep(ctx, u); err != nil {
 		return "", err
-	} else if mfa != nil {
+	} else if needs {
 		s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "mfa_required", "flow": "legacy"})
 		return "", domain.E(domain.KindUnauthenticated, "invalid_login_token", "invalid login token")
 	}
+	// LegacyVerify checked a proof made from the password, and nothing else.
+	m.authMethods = []string{domain.AuthPassword}
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return "", err
@@ -270,6 +265,17 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID,
 		map[string]string{"session_id": sess.ID, "client_id": app.ClientID, "flow": "legacy"})
 	return code, nil
+}
+
+// legacyNeedsSecondStep reports whether u's sign-in needs a second step: u
+// has MFA, or the tenant's rule covers u. The legacy protocol has none, so
+// it refuses such a user.
+func (s *Service) legacyNeedsSecondStep(ctx context.Context, u *domain.User) (bool, error) {
+	mfa, err := s.activeMFA(ctx, u.TenantID, u.ID)
+	if err != nil || mfa != nil {
+		return mfa != nil, err
+	}
+	return s.mfaRuleCovers(ctx, u)
 }
 
 // LegacyExchangeCode redeems a code issued by LegacyAuthorize.

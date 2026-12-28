@@ -79,7 +79,7 @@ Credentials travel in request metadata, in the same form as the REST API's
 | The tenant's sign-in app (single sign-on, not ready to use) | `authorization: Basic base64(client_id:client_secret)`, or the `sign_in_client_id` and `sign_in_client_secret` fields of the request. A call with an `origin` key is refused | `SSOService` |
 | A signed-in user | `authorization: Bearer <access token>` | `AccountService`, `OAuthService.UserInfo`, `AuthService.Logout` without a refresh token |
 | The root administrator | `authorization: Bearer <CHABI_ADMIN_KEY>` | `TenantService` and all management services |
-| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant` and the other management services, for the administrator's own tenant |
+| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant`, `GetTenantPolicy` and `UpdateTenantPolicy` (not `UpdateTenant`), and the other management services, for the administrator's own tenant |
 
 - When an application sends both the `Basic` metadata and the request fields, the
   metadata is used.
@@ -137,7 +137,7 @@ The status also carries one detail of type `google.rpc.ErrorInfo`:
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
 | `domain` | Always `chabi`. |
-| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
+| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`; `mfa_enrollment_required` has `enrollment_token` and `expires_in`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
@@ -180,6 +180,7 @@ Registration, sign-in and tokens. Caller: an application.
 | `Register` | `POST /api/v1/auth/register` |
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
+| `BeginMFAEnrollment` | `POST /api/v1/auth/login/mfa/enroll` |
 | `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
 | `BeginPasskeyLogin` | `POST /api/v1/auth/passkey/start` |
 | `FinishPasskeyLogin` | `POST /api/v1/auth/passkey/finish` |
@@ -195,6 +196,26 @@ Registration, sign-in and tokens. Caller: an application.
 
 `Logout` works in two ways: with a refresh token and application credentials, or with
 an empty `refresh_token` and the user's access token as bearer credential.
+
+**Enrolment at sign-in.** When the tenant's [policy](authentication.md#tenant-policy)
+requires MFA of a user who has none, `Login`, `OAuthService.Authorize`,
+`SSOService.Authorize` (single sign-on, not ready) and the social sign-in fail with `UNAUTHENTICATED`, reason
+`mfa_enrollment_required`, and `enrollment_token` and `expires_in` in the error metadata.
+`BeginMFAEnrollment` (with the same application's credentials and the `enrollment_token`)
+returns `secret`, `otpauth_uri` and `expires_in`. Then send the app's first code with
+`enrollment_token` in place of `mfa_token`: `LoginMFARequest.enrollment_token`,
+`AuthorizeRequest.enrollment_token` or `SSOAuthorizeRequest.enrollment_token`, each with
+`mfa_code`. The answer (`LoginMFAResponse`, `AuthorizeResponse`, `SSOAuthorizeResponse`)
+then carries `recovery_codes`, shown only this once. The reasons are those of REST:
+`invalid_enrollment_token`, `invalid_mfa_code`, `invalid_mfa_token` (an
+`enrollment_token` sent as `mfa_token`), `mfa_not_started`, `mfa_busy`, `mfa_unavailable`,
+and `invalid_request` for a mix of tokens. `AccountService.DisableMFA`
+fails with `PERMISSION_DENIED`, reason `mfa_required_by_policy`, while the rule covers the
+user.
+
+`IntrospectResponse` has `amr` and `auth_time` (a `Timestamp`): how and when the user
+signed in, read from the session. Chabi puts these values in `amr`: `pwd`, `otp`, `user`
+and `mfa`; see [`amr` and `auth_time`](authentication.md#how-the-user-signed-in-amr-and-auth_time).
 
 ### OAuthService
 
@@ -336,7 +357,8 @@ answers `PERMISSION_DENIED`, reason `social_login_unavailable`.
 
 ### TenantService
 
-Caller: the root administrator; `GetTenant` also a tenant administrator.
+Caller: the root administrator; `GetTenant`, `GetTenantPolicy` and `UpdateTenantPolicy`
+also a tenant administrator.
 
 | RPC | REST |
 |---|---|
@@ -344,6 +366,16 @@ Caller: the root administrator; `GetTenant` also a tenant administrator.
 | `ListTenants` | `GET /api/v1/tenants` |
 | `GetTenant` | `GET /api/v1/tenants/{tenant_id}` |
 | `UpdateTenant` | `PATCH /api/v1/tenants/{tenant_id}` |
+| `GetTenantPolicy` | `GET /api/v1/tenants/{tenant_id}/policy` |
+| `UpdateTenantPolicy` | `PATCH /api/v1/tenants/{tenant_id}/policy` |
+
+`Tenant` has the four stored policy values (`mfa_required`, `password_min_length`,
+`max_failed_logins`, `lockout_seconds`, fields 10 to 13). The policy RPCs return
+`GetTenantPolicyResponse` and `UpdateTenantPolicyResponse`, each with a `TenantPolicy` in
+`policy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
+(`TenantPolicyLimits`, one `PolicyRange` for each number) and the tenant's `etag`. In
+`UpdateTenantPolicyRequest` every field is `optional`: only those set change, 0 follows the
+server, and `if_match` takes the tenant's `etag`.
 
 ### ApplicationService
 

@@ -76,7 +76,7 @@ func setupSecret(t *testing.T, setup *service.TOTPSetup) []byte {
 }
 
 func (w *mfaWorld) code() string {
-	return security.TOTPCode(w.secret, security.TOTPStep(w.Clock.Now()))
+	return testutil.TOTP(w.Clock, w.secret)
 }
 
 // wrongCode returns a code that is not accepted at the moment.

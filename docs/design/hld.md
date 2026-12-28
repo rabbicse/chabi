@@ -45,13 +45,13 @@ Single sign-on is built and tested, but [not ready to use](../roadmap.md) and no
 | Area | Features |
 |---|---|
 | Accounts | Register, sign in, sign out, edit the profile, change or reset the password, verify the email address |
-| Multi-factor authentication (MFA) | Optional for each user: authenticator app codes (TOTP) and recovery codes. Administrators can reset it |
+| Multi-factor authentication (MFA) | Optional for each user, or required by the tenant's policy: authenticator app codes (TOTP) and recovery codes. Administrators can reset it |
 | Sessions | List and revoke sessions, rotate refresh tokens, detect a reused one |
-| Tokens | RSA-signed access tokens, public keys (JWKS), introspection |
+| Tokens | RSA-signed access tokens, public keys (JWKS), introspection. Tokens and introspection carry `amr` and `auth_time` |
 | OAuth 2.0 | Authorization code with mandatory PKCE, refresh token and client credentials grants |
 | OpenID Connect | ID tokens, userinfo and discovery. [Partial](../roadmap.md) and not certified |
 | Authorization | Roles and permissions per tenant, included in user access tokens |
-| Management | Tenants, applications, users, roles, permissions, sessions and audit events |
+| Management | Tenants and their policy (MFA rule, password minimum, lockout), applications, users, roles, permissions, sessions and audit events |
 
 ### How well it does it
 
@@ -124,7 +124,7 @@ refresh tokens.
 | Confidential application | Client ID and secret | Sign users in, introspect tokens, use client credentials |
 | Public application | Client ID. Browser requests must also come from an allowed origin. The authorization code flow adds PKCE | Sign users in |
 | User | Access token | Manage their own account and sessions |
-| Tenant administrator | Access token of a user with the `chabi:admin` permission | Manage **their own** tenant |
+| Tenant administrator | Access token of a user with the `chabi:admin` permission | Manage **their own** tenant, including its policy, but not rename or suspend it |
 | Root administrator | `CHABI_ADMIN_KEY` | Create and manage every tenant |
 
 A public application's client ID is not a secret. Scripts can imitate a browser's
@@ -234,6 +234,7 @@ backup. Changing the token algorithm needs its
 | D18 | The `mfa_token` is encrypted and not stored, and works once, as each code does. Each token has a number: its issue time, or just above the record's mark if that is higher. The write that uses up the code raises the MFA record's mark to that number, and refuses a token at or below it, so the database decides who was first | Any instance can finish a sign-in, and there is no table of spent tokens to clean up. Wrong codes spend nothing | Finishing a sign-in also spends the user's other pending `mfa_token`s numbered at or below it (earlier ones and, with clock differences, some a moment later), so another device waiting at the code step must enter the password again. During a rolling upgrade, older instances still accept a token more than once |
 | D19 | Each MFA guess is saved before it is checked, and locks get longer | Sending many guesses at once gives no extra tries | Someone who knows the password can keep MFA locked |
 | D20 | Without the right `CHABI_MFA_KEY`, sign-in fails for users with MFA | It can never be skipped by mistake | Losing the key means resetting MFA for those users. It cannot be changed while anyone uses MFA |
+| D21 | When a tenant requires MFA of a user who has none, the first step opens nothing and answers with an `enrollment_token`. The token is encrypted and not stored, under its own label, and the session opens only after the new authenticator's first code is right | No session or token exists before the second factor, and an `mfa_token` and an `enrollment_token` cannot stand in for each other. The token stops working once MFA is on: confirming it is a compare-and-swap on the MFA record | The first set-up is trust on first use: whoever knows the password can set up the authenticator. Sessions without a second step are refused at their next check rather than revoked, so access tokens verified offline last until they expire |
 
 ## 9. Known limits
 
@@ -250,6 +251,6 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
 | Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
 | One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |
-| Authenticator app codes can be phished, and tenants cannot require MFA | Ask users to turn on MFA, and to add [security keys](../authentication.md#security-keys-webauthn) (new, not independently reviewed) | [Passkey sign-in is built](../authentication.md#passkey-sign-in) (new, not independently reviewed, alongside a password or other method); [more MFA features](../roadmap.md) |
+| Authenticator app codes can be phished, and tenants cannot require security keys | [Require MFA](../authentication.md#tenant-policy) in the tenant's policy, and ask users to add [security keys](../authentication.md#security-keys-webauthn) (new, not independently reviewed) | [Passkey sign-in is built](../authentication.md#passkey-sign-in) (new, not independently reviewed, alongside a password or other method); [more MFA features](../roadmap.md) |
 | `CHABI_MFA_KEY` cannot be changed while anyone uses MFA | Keep it safe, and [back it up](../deployment.md#the-mfa-key) | [Yes](../roadmap.md) |
 | No published load test results | Test on your own hardware | [Yes](../roadmap.md) |

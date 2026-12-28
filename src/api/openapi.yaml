@@ -29,7 +29,8 @@ info:
     `304` with the `ETag` and no body. The updates of those resources take `If-Match` (`*`
     or a list of entity tags; a weak tag never matches): a tag that is no longer current
     answers `412 precondition_failed`, and the write is applied only if the resource has
-    not changed since that check. Setting an identity provider also takes
+    not changed since that check. A tenant's policy (`/tenants/{tenant_id}/policy`) carries
+    the tenant's tag, so one value works for both. Setting an identity provider also takes
     `If-None-Match: *` (create only). An update without `If-Match` that keeps meeting
     concurrent changes answers `409 conflict`. The tag of `/users/me` covers the user's
     roles and permissions too. Every other `/api/v1` route answers `400
@@ -295,6 +296,16 @@ paths:
         remember at the MFA step: its `device_token` signs in with the password alone
         while the tenant's `mfa_remember_days` allow it and the application tracks devices.
 
+        If the tenant's policy requires MFA of the user (`mfa_required`, see
+        `GET /api/v1/tenants/{tenant_id}/policy`) and the user has not set it up, the right
+        password opens no session either. It answers `401 mfa_enrollment_required`, with an
+        `enrollment_token` and its lifetime in seconds (`expires_in`) in `error.details`.
+        Set up an authenticator app with `POST /api/v1/auth/login/mfa/enroll`, then finish
+        signing in with its first code at `POST /api/v1/auth/login/mfa`. Until then, whoever
+        knows the password can set up the authenticator (trust on first use); the user is
+        told by email once it is on. Without `CHABI_MFA_KEY` such a user cannot sign in
+        (`403 mfa_unavailable`).
+
         If the application tracks devices (`track_devices`), every session is on a device,
         returned as `device`. Send its `token` as `device_token` on later sign-ins from the
         same device; see `DeviceGrant`. Otherwise there is no `device`, and `device_token`
@@ -339,7 +350,8 @@ paths:
       operationId: loginMFA
       summary: Finish signing in with a code or a security key
       description: |
-        The second step for users who have turned on multi-factor authentication (MFA).
+        The second step for users who have turned on multi-factor authentication (MFA),
+        and for users who set it up at sign-in (see `enrollment_token` below).
         Send the `mfa_token` from the `401 mfa_required` answer to
         `POST /api/v1/auth/login`, using the same application's credentials, with either
         `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential` (a security key;
@@ -362,9 +374,22 @@ paths:
         `401 invalid_mfa_token`: start again with the password.
 
         Wrong codes are counted separately from wrong passwords. After every
-        `CHABI_MAX_FAILED_LOGINS` wrong codes the user's MFA is locked
-        (`423 account_locked`), each time for twice as long as before, up to 24 hours
-        (or `CHABI_LOCKOUT_DURATION`, if that is longer).
+        `CHABI_MAX_FAILED_LOGINS` wrong codes (or the tenant's `max_failed_logins`) the
+        user's MFA is locked (`423 account_locked`), each time for twice as long as before,
+        up to 24 hours (or the lockout duration, if that is longer).
+
+        **Enrolment at sign-in.** After `401 mfa_enrollment_required` and
+        `POST /api/v1/auth/login/mfa/enroll`, send the `enrollment_token` in place of
+        `mfa_token`, with the first `mfa_code` of the authenticator app it set up. A right
+        code turns MFA on, ends the user's other sessions and shared sign-ins, signs the
+        user in, and answers with ten `recovery_codes` as well, shown only this once. A
+        wrong code answers `401 invalid_mfa_code` and is not counted towards a lock (the
+        rate limit applies); the same token can be tried again until it expires. No setup
+        waiting, or one older than ten minutes, answers `409 mfa_not_started`. The token
+        works once: afterwards, and when it is expired, another application's, or the
+        password changed, it answers `401 invalid_enrollment_token`. Sending both tokens, or
+        the `enrollment_token` with a WebAuthn field, answers `400 invalid_request`; an
+        `enrollment_token` sent as `mfa_token` answers `401 invalid_mfa_token`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -374,10 +399,15 @@ paths:
               allOf:
                 - $ref: "#/components/schemas/ClientCredentials"
                 - type: object
-                  description: Send `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential`.
-                  required: [mfa_token]
+                  description: |
+                    Send `mfa_token` with `mfa_code`, or with `webauthn_challenge_id` and
+                    `webauthn_credential`; or `enrollment_token` with `mfa_code`. Without
+                    either token the answer is `401 invalid_mfa_token`.
                   properties:
                     mfa_token: { type: string }
+                    enrollment_token:
+                      type: string
+                      description: From `401 mfa_enrollment_required`, in place of `mfa_token`. See above.
                     mfa_code: { $ref: "#/components/schemas/MFACode" }
                     webauthn_challenge_id:
                       type: string
@@ -406,6 +436,57 @@ paths:
         "404": { $ref: "#/components/responses/WebAuthnOff" }
         "409": { $ref: "#/components/responses/WebAuthnConflict" }
         "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/login/mfa/enroll:
+    post:
+      tags: [Authentication]
+      operationId: beginMFAEnrollment
+      summary: Set up an authenticator app while signing in
+      description: |
+        For a user whose tenant requires MFA (`mfa_required`) and who has not set it up.
+        Send the `enrollment_token` from the `401 mfa_enrollment_required` answer of
+        `POST /api/v1/auth/login`, `POST /api/v1/oauth/authorize` or
+        `POST /api/v1/sso/authorize` (and the OPAQUE and social sign-ins), with the
+        credentials of the application that got it (a public application sends only
+        `client_id`, from an allowed origin). No user token is needed, and no session is
+        opened.
+
+        The answer is the one of `POST /api/v1/users/me/mfa/totp`: show `otpauth_uri` as a
+        QR code, then send the app's first code with the same `enrollment_token` to
+        `POST /api/v1/auth/login/mfa`, `POST /api/v1/oauth/authorize` or
+        `POST /api/v1/sso/authorize`, as the same application, within `expires_in` seconds.
+        Calling this again replaces the secret that is waiting.
+
+        A token that is unknown, expired, another application's, for a user whose password
+        changed or who is no longer active, or whose MFA is on already, answers
+        `401 invalid_enrollment_token`: sign in again. Without `CHABI_MFA_KEY` the answer is
+        `403 mfa_unavailable`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [enrollment_token]
+                  properties:
+                    enrollment_token: { type: string, description: From `401 mfa_enrollment_required`. }
+      responses:
+        "200":
+          description: The new secret, waiting for its first code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TOTPSetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/login/mfa/webauthn:
     post:
@@ -519,8 +600,9 @@ paths:
         **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
         Send the `challenge_id` from the start, with the same application's credentials, and
         the browser's credential. The answer is that of `POST /api/v1/auth/login`, but a
-        passkey stands in for MFA: a user with MFA gets tokens, never `mfa_required`. A
-        response without user verification is refused.
+        passkey stands in for MFA: a user with MFA gets tokens, never `mfa_required`, and
+        it meets a tenant's `mfa_required` rule. A response without user verification is
+        refused.
 
         Any response that does not verify (wrong origin, unknown passkey, used, expired or
         unknown challenge, another application's challenge) answers
@@ -806,7 +888,8 @@ paths:
         while off). Send the `login_id` from the start, with the same application's
         credentials, and the client's `ke3`. The answer is that of `POST /api/v1/auth/login`:
         tokens, or `401 mfa_required` with an `mfa_token` for
-        `POST /api/v1/auth/login/mfa`.
+        `POST /api/v1/auth/login/mfa`, or `401 mfa_enrollment_required` with an
+        `enrollment_token` when the tenant requires MFA of a user who has none.
 
         A wrong `ke3`, or one that is not a valid OPAQUE message, and a `login_id` that is
         unknown, used, expired or another application's, all answer
@@ -1056,7 +1139,8 @@ paths:
         Send the `state` from the start and the `code` the provider sent back. The state is
         used up whatever happens next, so a failed sign-in starts again. The answer is that
         of `POST /api/v1/auth/login`, including `401 mfa_required` for a user with MFA, who
-        finishes at `POST /api/v1/auth/login/mfa`.
+        finishes at `POST /api/v1/auth/login/mfa`, and `401 mfa_enrollment_required` when
+        the tenant requires MFA of a user who has none.
 
         An unknown, expired, used or foreign state answers `400 invalid_external_state`.
         Every failure on the provider's side (the code refused, an ID token that does not
@@ -1132,6 +1216,14 @@ paths:
         authorization request again with `mfa_token` and `mfa_code` in place of `email`
         and `password`. A request that mixes them answers `400 invalid_request`.
 
+        If the tenant requires MFA of a user who has not set it up, the first step answers
+        `401 mfa_enrollment_required` instead, as at `POST /api/v1/auth/login`. After
+        `POST /api/v1/auth/login/mfa/enroll` (with this `client_id`), send the authorization
+        request again with `enrollment_token` and `mfa_code` (the app's first code). A right
+        code turns MFA on, and the answer carries ten `recovery_codes` besides the code,
+        shown only this once. Sending `enrollment_token` with `mfa_token`, `email`,
+        `password` or any other credential field answers `400 invalid_request`.
+
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set:** a user with an OPAQUE record
         sends `opaque_login_id` (the `login_id` of `POST /api/v1/auth/opaque/login/start`,
         started with this `client_id`) and `ke3` in place of `email` and `password`, and MFA
@@ -1177,7 +1269,8 @@ paths:
               description: |
                 Send either `email` and `password`, `opaque_login_id` and `ke3`,
                 `mfa_token` and `mfa_code`, `mfa_token`, `webauthn_challenge_id` and
-                `webauthn_credential`, or `external_state` and `external_code`.
+                `webauthn_credential`, `enrollment_token` and `mfa_code`, or
+                `external_state` and `external_code`.
               required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
@@ -1209,6 +1302,7 @@ paths:
                 password: { type: string, format: password }
                 mfa_token: { type: string }
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
+                enrollment_token: { type: string, description: From `401 mfa_enrollment_required`; see above. }
                 opaque_login_id: { type: string, description: Experimental; see above. }
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                 webauthn_challenge_id: { type: string, description: New; see above. }
@@ -1272,10 +1366,16 @@ paths:
         credential is checked: this is a server-to-server call.
 
         Send `email` and `password` (or `mfa_token` and `mfa_code` after
-        `401 mfa_required`) to sign in. The answer then carries `sso_token`, shown only
+        `401 mfa_required`, or `enrollment_token` and `mfa_code` after
+        `401 mfa_enrollment_required` and `POST /api/v1/auth/login/mfa/enroll` with the
+        sign-in app's credentials) to sign in. An enrolment answers with ten
+        `recovery_codes` too, shown only this once; a token whose sign-in was not a
+        password answers `400 invalid_request`. The answer then carries `sso_token`, shown only
         this once. Send `sso_token` alone to get a code for another application from the
         same shared sign-in; the answer has no `sso_token`. The answer is `login_required`
-        when the token is unknown, ended or expired.
+        when the token is unknown, ended or expired, and while the tenant's MFA rule covers the
+        user and the shared sign-in was opened without a second factor. That refusal ends
+        nothing, and the sign-in that follows asks for MFA or for enrolment.
 
         `prompt=none` works with `sso_token` alone: it answers with a code and nobody is
         asked anything. Without a token, or with `email` and `password` or an MFA step, it
@@ -1322,6 +1422,7 @@ paths:
                 password: { type: string, format: password }
                 mfa_token: { type: string }
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
+                enrollment_token: { type: string, description: From `401 mfa_enrollment_required`; see above. }
       responses:
         "200":
           description: Authorization code
@@ -1343,6 +1444,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/sso/logout:
@@ -1731,7 +1833,10 @@ paths:
       tags: [Self-service]
       operationId: disableMFA
       summary: Turn MFA off
-      description: Deletes the secret and the recovery codes.
+      description: |
+        Deletes the secret and the recovery codes. A user whose tenant's policy requires MFA
+        (`mfa_required`) cannot turn it off: the answer is `403 mfa_required_by_policy`,
+        before the password and the code are checked.
       security: [{ userToken: [] }]
       requestBody:
         required: true
@@ -2368,7 +2473,9 @@ paths:
       summary: Rename, suspend or configure a tenant
       description: |
         Root only. Suspending a tenant immediately rejects its applications' credentials and
-        its users' tokens on Chabi's API and through introspection.
+        its users' tokens on Chabi's API and through introspection. The policy fields are
+        changed at `PATCH /api/v1/tenants/{tenant_id}/policy`; sent here, or at
+        `POST /api/v1/tenants`, they answer `400 invalid_json` like any unknown field.
       security: [{ adminKey: [] }]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -2393,6 +2500,94 @@ paths:
                 type: object
                 properties:
                   data: { $ref: "#/components/schemas/Tenant" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /api/v1/tenants/{tenant_id}/policy:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Tenants]
+      operationId: getTenantPolicy
+      summary: Get a tenant's policy
+      description: |
+        Root, or the tenant's administrators. The values as stored (0 follows the server),
+        the effective values, and the range each number must stay in. The `ETag` is the
+        tenant's. Read from the main database, never from the shared cache.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The policy
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TenantPolicy" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Tenants]
+      operationId: updateTenantPolicy
+      summary: Change a tenant's policy
+      description: |
+        Root, or the tenant's administrators (who still cannot rename or suspend the
+        tenant). Changes the fields sent. A tenant can be stricter than the server, never
+        looser: each number is 0 (follow the server) or inside its range in `limits`, and
+        a value outside it answers `400 validation_failed` naming the field. Requiring MFA
+        (`admins` or `all`) needs `CHABI_MFA_KEY` (`403 mfa_unavailable` without it).
+        `If-Match` takes the tenant's `ETag`. Each change is audited as
+        `tenant.policy.updated` with the old and new values.
+
+        What a change does: with `mfa_required` on, a covered user without MFA is asked to
+        set it up at the next sign-in (`401 mfa_enrollment_required`), cannot turn MFA off
+        (`403 mfa_required_by_policy`), and a session of a covered user that was opened
+        without a second factor (or before this version) stops at its next check by Chabi
+        (refresh, code exchange, Chabi's API, introspection) without being revoked: turning
+        the rule off again brings it back. Access tokens that an application verifies
+        itself stay valid until they expire. `admins` covers the users who hold
+        `chabi:admin` at the time of each check. A longer `password_min_length` applies to
+        passwords set from now on. A lower `max_failed_logins` or a longer
+        `lockout_seconds` applies from the next wrong attempt and never shortens a lock
+        that is running.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mfa_required: { $ref: "#/components/schemas/MFARequired" }
+                password_min_length: { type: integer, description: "0, or inside `limits.password_min_length`." }
+                max_failed_logins: { type: integer, description: "0, or inside `limits.max_failed_logins`." }
+                lockout_seconds: { type: integer, description: "0, or inside `limits.lockout_seconds`." }
+      responses:
+        "200":
+          description: The policy as changed
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TenantPolicy" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3457,7 +3652,9 @@ components:
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
         `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`, `invalid_passkey`,
-        `recent_sign_in_required`, `external_sign_in_failed`.
+        `recent_sign_in_required`, `external_sign_in_failed`, `mfa_enrollment_required`
+        (the tenant requires MFA of a user who has none; `error.details` has
+        `enrollment_token` and `expires_in`), `invalid_enrollment_token`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3471,7 +3668,8 @@ components:
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
         `social_login_unavailable`, `external_account_not_linked`, `sso_not_allowed`
-        (single sign-on, not ready to use).
+        (single sign-on, not ready to use), `mfa_required_by_policy` (the tenant's policy
+        keeps MFA on).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3784,6 +3982,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeviceGrant"
           description: Set by a sign-in on an application that tracks devices (not by refresh or the token endpoint).
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     Authorization:
       type: object
       description: The authorization response of the authorization code flow.
@@ -3798,6 +4000,10 @@ components:
         expires_in: { type: integer, example: 60 }
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
         device: { $ref: "#/components/schemas/DeviceGrant" }
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     SSOAuthorization:
       type: object
       description: "Not ready to use: single sign-on has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
@@ -3814,6 +4020,10 @@ components:
         sso_token: { type: string, description: "Shown only by a sign-in, once. Never returned when only an `sso_token` was sent.", example: chso_... }
         auth_time: { type: string, format: date-time, description: When the user signed in. }
         sso_expires_at: { type: string, format: date-time, description: When the shared sign-in ends at the latest. Using it does not move it. }
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     DeviceToken:
       type: string
       maxLength: 512
@@ -3997,6 +4207,16 @@ components:
         email: { type: string }
         roles: { type: array, items: { type: string } }
         permissions: { type: array, items: { type: string } }
+        amr:
+          type: array
+          items: { type: string, enum: [pwd, otp, user, mfa] }
+          description: |
+            How the user signed in. Chabi puts these values in `amr`: `pwd` (a password,
+            also with OPAQUE), `otp` (an authenticator app code), `user` (a security key or
+            a passkey) and `mfa` (a second factor was checked in that sign-in, or a passkey
+            stood in for both). A social sign-in and a remembered device add nothing. Absent
+            when empty, and on client-credentials tokens. A refresh does not change it.
+        auth_time: { type: integer, description: "When the user signed in, in seconds since the Unix epoch. Absent on client-credentials tokens." }
     Introspection:
       type: object
       required: [active]
@@ -4012,6 +4232,16 @@ components:
         iss: { type: string }
         exp: { type: integer }
         iat: { type: integer }
+        amr:
+          type: array
+          items: { type: string, enum: [pwd, otp, user, mfa] }
+          description: |
+            How the user signed in. Chabi puts these values in `amr`: `pwd` (a password,
+            also with OPAQUE), `otp` (an authenticator app code), `user` (a security key or
+            a passkey) and `mfa` (a second factor was checked in that sign-in, or a passkey
+            stood in for both). A social sign-in and a remembered device add nothing. Absent
+            when empty, and on client-credentials tokens. Read from the session, not the token.
+        auth_time: { type: integer, description: "When the user signed in, in seconds since the Unix epoch. Absent on client-credentials tokens." }
     JWKS:
       type: object
       properties:
@@ -4035,8 +4265,53 @@ components:
         status: { type: string, enum: [active, suspended] }
         mfa_remember_days: { $ref: "#/components/schemas/MFARememberDays" }
         sso_application_id: { type: string, description: "The sign-in app for single sign-on (not ready to use); absent when none is set." }
+        mfa_required: { $ref: "#/components/schemas/MFARequired" }
+        password_min_length: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        max_failed_logins: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        lockout_seconds: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    MFARequired:
+      type: string
+      enum: ["off", admins, all]
+      description: |
+        Who must sign in with a second factor: nobody besides the users who turned MFA on
+        (`off`, the default), the users who hold `chabi:admin` (`admins`), or everyone
+        (`all`). A passkey and a device remembered at the MFA step meet the rule.
+    TenantPolicyValues:
+      type: object
+      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds]
+      properties:
+        mfa_required: { $ref: "#/components/schemas/MFARequired" }
+        password_min_length: { type: integer, description: The shortest password the tenant's users can set. }
+        max_failed_logins: { type: integer, description: Wrong passwords (or codes) in a row before a lock. }
+        lockout_seconds: { type: integer, description: How long a lock lasts. }
+    TenantPolicyRange:
+      type: object
+      required: [min, max]
+      properties:
+        min: { type: integer }
+        max: { type: integer }
+    TenantPolicy:
+      description: |
+        A tenant's policy: the values as stored (0 follows the server's
+        `CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`),
+        the `effective` values (never weaker than the server's, even if the server was
+        made stricter after a value was stored), and the `limits` a stored number other
+        than 0 must stay in.
+      allOf:
+        - $ref: "#/components/schemas/TenantPolicyValues"
+        - type: object
+          required: [effective, limits]
+          properties:
+            effective: { $ref: "#/components/schemas/TenantPolicyValues" }
+            limits:
+              type: object
+              required: [password_min_length, max_failed_logins, lockout_seconds]
+              properties:
+                password_min_length: { $ref: "#/components/schemas/TenantPolicyRange" }
+                max_failed_logins: { $ref: "#/components/schemas/TenantPolicyRange" }
+                lockout_seconds: { $ref: "#/components/schemas/TenantPolicyRange" }
     ApplicationInput:
       type: object
       properties:

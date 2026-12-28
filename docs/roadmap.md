@@ -26,10 +26,13 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
   screen asks, Chabi records the answer.
 - **More for multi-factor authentication (MFA).** TOTP and recovery codes are
-  [in place](authentication.md#multi-factor-authentication). Still missing: tenants that
-  require MFA, `amr` claims that tell your APIs how a user signed in, and a way to change
-  `CHABI_MFA_KEY`. [Remembering a device](authentication.md#remembering-a-device-for-mfa)
-  for a tenant's chosen number of days is in place.
+  [in place](authentication.md#multi-factor-authentication), and so are
+  [tenants that require MFA](authentication.md#tenant-policy) (with set-up at sign-in) and
+  the `amr` and `auth_time` claims. Still missing: a way to change `CHABI_MFA_KEY`, a date
+  from which a tenant's rule applies (so users can set up MFA in their own time first), an
+  emailed confirmation before the first set-up at sign-in, and an `acr` claim.
+  [Remembering a device](authentication.md#remembering-a-device-for-mfa) for a tenant's
+  chosen number of days is in place.
 - **More for known devices.** [Known devices](authentication.md#known-devices) and the
   new-device email are in place. Still missing: binding a device token to the device's
   hardware (for example with a key the device holds), so a copied token stops working,
@@ -39,8 +42,7 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   [passkey sign-in](authentication.md#passkey-sign-in) (both new, not independently
   reviewed). Still missing: passkeys in Android, iOS and Flutter apps (a later stage),
   passkey sign-up and accounts with no password, passkeys at single sign-on, tenants that
-  require keys, an `amr` claim, a minimum RSA key size and a way to ask for or check
-  attestation.
+  require keys, a minimum RSA key size and a way to ask for or check attestation.
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
   without the client's key.
 

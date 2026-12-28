@@ -33,6 +33,7 @@ and do not use the envelope.
 | Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
 | Sign in with Google or GitHub (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
 | Tenants | `/api/v1/tenants` | Root admin key |
+| A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 
 ## Requests
@@ -121,12 +122,14 @@ authorization endpoint serves HTML or redirects.
 | `consent_required` | 400 | `prompt=consent`: Chabi cannot ask for consent. Has `redirect_to` in single sign-on only. |
 | `payload_too_large` | 413 | Body over 1 MiB |
 | `unauthenticated` | 401 | No bearer token |
-| `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
+| `invalid_token` | 401 | Access token invalid, expired, or its session was revoked or no longer meets the tenant's [MFA rule](authentication.md#what-turning-a-rule-on-does) |
 | `invalid_client` | 401 | Application credentials missing or wrong, or application/tenant disabled |
 | `invalid_credentials` | 401 | Wrong email or password |
 | `mfa_required` | 401 | The password is right, but the user has MFA. `details` has an `mfa_token` and its lifetime in seconds (`expires_in`). See [signing in with MFA](authentication.md#signing-in). |
 | `invalid_mfa_token` | 401 | The `mfa_token` expired or cannot be used. Start again with the password. |
 | `invalid_mfa_code` | 401 | The MFA code is wrong or already used |
+| `mfa_enrollment_required` | 401 | The first step is right, but the tenant requires MFA of this user and the user has none. `details` has an `enrollment_token` and its lifetime in seconds (`expires_in`). See [enrolment at sign-in](authentication.md#enrolment-at-sign-in). |
+| `invalid_enrollment_token` | 401 | The `enrollment_token` is unknown, expired, another application's, for a user whose password changed or who is no longer active, or the user's MFA is on already. Sign in again. |
 | `invalid_webauthn_credential` | 401 | The security key's answer did not verify: wrong key or origin, an unknown key, a used or expired challenge, or a sign count that did not go up. It counts as a wrong code. See [security keys](authentication.md#security-keys-webauthn). |
 | `invalid_passkey` | 401 | The passkey's answer did not verify: wrong origin or relying party ID, an unknown passkey, a used, expired or unknown challenge, no user verification, or a sign count that did not go up. Every cause gives this one error and counts against no user. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `external_sign_in_failed` | 401 | Anything that went wrong at Google or GitHub: the code was refused, the ID token did not verify, the email is not verified, the domain is not allowed, the provider was unreachable. The reason is in the audit trail only. See [Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github). |
@@ -138,7 +141,8 @@ authorization endpoint serves HTML or redirects.
 | `account_disabled` | 403 | The user is disabled |
 | `email_not_verified` | 403 | Verification is required and not done |
 | `reserved` | 403 | Attempt to alter the built-in admin role or permission |
-| `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY` |
+| `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY`. This also answers a policy change that requires MFA, and the sign-in of a user whom the tenant requires to set it up. |
+| `mfa_required_by_policy` | 403 | The tenant requires MFA of this user, so it cannot be turned off |
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |
 | `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. See [no linking by email](authentication.md#sign-in-with-google-or-github). |
 | `not_found` | 404 | Resource does not exist in this tenant |
@@ -232,7 +236,8 @@ read, and skip a download it already has. The tag is a strong `ETag` such as
 changes.
 
 **Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
-`GET /api/v1/users/me`, on the `201` of the creates of tenants, applications, users and
+`GET /api/v1/users/me`, on `GET` and `PATCH` of a tenant's policy (which carry the
+tenant's own tag, so one value works for both), on the `201` of the creates of tenants, applications, users and
 roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
 `PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
 `ETag` header, and the creation of a permission has no tag. An identity provider has no
@@ -241,9 +246,10 @@ carries its tag in an `etag` field, the same tag its `PUT` answers: an administr
 list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
 list's items carry tags.
 
-**`If-Match` on updates.** These seven operations accept it:
+**`If-Match` on updates.** These eight operations accept it:
 
 - `PATCH` on a tenant, an application, a user or a role,
+- `PATCH /api/v1/tenants/{tenant_id}/policy`, with the tenant's tag,
 - `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
 - `PATCH /api/v1/users/me`,
 - `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`.

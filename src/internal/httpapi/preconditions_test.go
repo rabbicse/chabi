@@ -109,6 +109,8 @@ func newConditionalFixture(t *testing.T) *conditionalFixture {
 			{"PUT", tp + "/roles/" + roleID + "/permissions", M{"permissions": []string{}}},
 		}},
 		{"me", "/api/v1/users/me", h.access, []write{{"PATCH", "/api/v1/users/me", M{"name": "Ada M"}}}},
+		// The policy carries the tenant's tag.
+		{"policy", tp + "/policy", adminKey, []write{{"PATCH", tp + "/policy", M{"password_min_length": 20}}}},
 	}
 	return f
 }
