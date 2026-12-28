@@ -230,7 +230,24 @@ function input(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-const AUTHORIZE = "/api/v1/oauth/authorize";
+// ---- the routes ----
+
+type Route = readonly [method: Method, path: string];
+
+const route = (method: Method, path: string): Route => Object.freeze([method, path] as const);
+
+const REGISTER = route("POST", "/api/v1/auth/register");
+const LOGIN = route("POST", "/api/v1/auth/login");
+const LOGIN_MFA = route("POST", "/api/v1/auth/login/mfa");
+const REFRESH = route("POST", "/api/v1/auth/refresh");
+const LOGOUT = route("POST", "/api/v1/auth/logout");
+const PROFILE = route("GET", "/api/v1/users/me");
+const INTROSPECT = route("POST", "/api/v1/auth/introspect");
+const AUTHORIZE = route("POST", "/api/v1/oauth/authorize");
+const TOKEN = route("POST", "/api/v1/oauth/token");
+
+/** Every route an operation calls (`request` takes its own). A test looks each one up in src/api/openapi.yaml. */
+export const ROUTES: readonly Route[] = Object.freeze([REGISTER, LOGIN, LOGIN_MFA, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN]);
 
 export class AuthApi {
   readonly #http: Http;
@@ -256,23 +273,23 @@ export class AuthApi {
   }
 
   /** A JSON call that carries the application's identification. */
-  #post<T>(path: string, body: Record<string, unknown>, extra: CallExtra | undefined): Promise<T> {
+  #post<T>(route: Route, body: Record<string, unknown>, extra: CallExtra | undefined): Promise<T> {
     const identified = this.#identify(body);
-    return this.#http.call<T>("POST", path, { body: identified.body, authorization: identified.authorization, headers: extra?.headers });
+    return this.#http.call<T>(...route, { body: identified.body, authorization: identified.authorization, headers: extra?.headers });
   }
 
   async register(given: { email: string; password: string; name?: string }, extra?: CallExtra): Promise<User> {
     const from = input(given);
     const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
     putText(body, "name", from["name"], "name");
-    return toUser(await this.#post("/api/v1/auth/register", body, extra));
+    return toUser(await this.#post(REGISTER, body, extra));
   }
 
   async login(given: { email: string; password: string; deviceToken?: string }, extra?: CallExtra): Promise<Tokens> {
     const from = input(given);
     const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
     putText(body, "device_token", from["deviceToken"], "deviceToken");
-    return toTokens(await this.#post("/api/v1/auth/login", body, extra), Date.now());
+    return toTokens(await this.#post(LOGIN, body, extra), Date.now());
   }
 
   async loginMfa(given: { mfaToken: string; mfaCode: string } & DeviceOptions, extra?: CallExtra): Promise<Tokens> {
@@ -280,20 +297,20 @@ export class AuthApi {
     const body: Record<string, unknown> = { mfa_token: need(from["mfaToken"], "mfaToken"), mfa_code: need(from["mfaCode"], "mfaCode") };
     putText(body, "device_token", from["deviceToken"], "deviceToken");
     putFlag(body, "remember_device", from["rememberDevice"], "rememberDevice");
-    return toTokens(await this.#post("/api/v1/auth/login/mfa", body, extra), Date.now());
+    return toTokens(await this.#post(LOGIN_MFA, body, extra), Date.now());
   }
 
   async refresh(refreshToken: string, extra?: CallExtra): Promise<Tokens> {
     const body = { refresh_token: need(refreshToken, "refreshToken") };
-    return toTokens(await this.#post("/api/v1/auth/refresh", body, extra), Date.now());
+    return toTokens(await this.#post(REFRESH, body, extra), Date.now());
   }
 
   async logout(refreshToken: string, extra?: CallExtra): Promise<void> {
-    await this.#post("/api/v1/auth/logout", { refresh_token: need(refreshToken, "refreshToken") }, extra);
+    await this.#post(LOGOUT, { refresh_token: need(refreshToken, "refreshToken") }, extra);
   }
 
   async profile(accessToken: string, extra?: CallExtra): Promise<Profile> {
-    return toProfile(await this.#http.call("GET", "/api/v1/users/me", { bearer: need(accessToken, "accessToken"), headers: extra?.headers }));
+    return toProfile(await this.#http.call(...PROFILE, { bearer: need(accessToken, "accessToken"), headers: extra?.headers }));
   }
 
   /**
@@ -333,12 +350,12 @@ export class AuthApi {
     }
 
     // No #identify: a secret is not sent to a route that does not read it.
-    const answer = toAuthorization(await this.#http.call("POST", AUTHORIZE, { body, headers: extra?.headers }));
+    const answer = toAuthorization(await this.#http.call(...AUTHORIZE, { body, headers: extra?.headers }));
     if (!sameString(answer.state, state)) {
-      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the state of the answer is not the state of the request`);
+      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE[1]}: the state of the answer is not the state of the request`);
     }
     if (!sameString(answer.iss, this.#issuer)) {
-      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE}: the answer is from another issuer`);
+      throw new ChabiUnavailableError("invalid_response", `POST ${AUTHORIZE[1]}: the answer is from another issuer`);
     }
     return answer;
   }
@@ -359,14 +376,14 @@ export class AuthApi {
   }
 
   async introspect(token: string, extra?: CallExtra): Promise<Introspection> {
-    return toIntrospection(await this.#post("/api/v1/auth/introspect", { token: need(token, "token") }, extra));
+    return toIntrospection(await this.#post(INTROSPECT, { token: need(token, "token") }, extra));
   }
 
   async #token(body: Record<string, string>, extra: CallExtra | undefined): Promise<Tokens> {
     const identified = this.#identify(body);
     const form: Record<string, string> = {};
     for (const [name, value] of Object.entries(identified.body)) form[name] = String(value);
-    const answer = await this.#http.call("POST", "/api/v1/oauth/token", { form, authorization: identified.authorization, headers: extra?.headers });
+    const answer = await this.#http.call(...TOKEN, { form, authorization: identified.authorization, headers: extra?.headers });
     return toTokens(answer, Date.now());
   }
 

@@ -232,7 +232,7 @@ export class ConfidentialClient {
     return { baseUrl: this.#baseUrl, clientId: this.#clientId };
   }
 
-  /** The same for console.log in Node.js, Deno and Bun. */
+  /** The same for the console of Node.js, Deno and Bun, which asks this and not `toJSON`. */
   [Symbol.for("nodejs.util.inspect.custom")](): { baseUrl: string; clientId: string } {
     return this.toJSON();
   }
