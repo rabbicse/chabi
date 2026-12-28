@@ -761,6 +761,13 @@ class ClientTest(unittest.TestCase):
                 "/..#/users",
                 "/api/..#?x=1",
                 "/api#",
+                "/..;/admin",
+                "/..;x=1/admin",
+                "/.;/admin",
+                "/api/..;",
+                "/%2e%2e;/admin",
+                "/..%3b/admin",
+                "/..%3Bx/admin",
                 "/api?x=1#y",
                 "//evil.example/x",
                 "/\\evil.example/x",
@@ -778,7 +785,7 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(fake.requests, [])
 
             # Dots elsewhere are nobody's parent directory.
-            for path in ("/a..b/...", "/v1.2/x?next=/../y", "/users/a%2Fb"):
+            for path in ("/a..b/...", "/v1.2/x?next=/../y", "/users/a%2Fb", "/a;v=../b", "/x?y=/..;/z"):
                 self.refused(lambda: client.request("GET", path), "not_found")
                 self.assertEqual(fake.requests[-1]["path"], "/auth" + path)
 

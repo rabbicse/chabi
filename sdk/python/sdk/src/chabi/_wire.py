@@ -119,8 +119,9 @@ def check_path(path: str) -> None:
     The path is joined to the base URL and sent as it is, so a segment ``..`` would be
     resolved by whatever answers there: a base URL with a path of its own shares its
     host with something else, which must not get this request. A segment ``.`` or
-    ``..`` is refused wherever it is, also when it is percent-encoded, and so is a
-    backslash, which some servers read as a slash, and a ``#``, which starts a fragment.
+    ``..`` is refused wherever it is, also when it is percent-encoded or has something after
+    a ``;``, which some servers drop. So is a backslash, which some servers read as a
+    slash, and a ``#``, which starts a fragment.
     The path is not quoted in the error.
     Transports call this again before sending, for a request not made by ``build``.
     """
@@ -137,7 +138,7 @@ def check_path(path: str) -> None:
     if "\\" in before_query:
         raise ValueError("path must not contain a backslash")
     segments = urllib.parse.unquote(before_query).replace("\\", "/").split("/")
-    if "." in segments or ".." in segments:
+    if any(segment.split(";", 1)[0] in (".", "..") for segment in segments):
         raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
 
 

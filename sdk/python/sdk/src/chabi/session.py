@@ -25,6 +25,9 @@ from .types import Tokens
 
 __all__ = ["MemoryTokenStore", "Session", "SessionApi", "TokenStore"]
 
+# The token, and what decides which server and which request it goes with.
+_OWN_HEADERS = frozenset({"authorization", "host", "content-length", "transfer-encoding", "connection"})
+
 
 class TokenStore(Protocol):
     """What keeps one session's refresh token. It never gets an access token."""
@@ -110,6 +113,22 @@ def _usable(tokens: object) -> _Held | None:
     return _Held(access_token, refresh_token, tokens.expires_at, tokens.session_id)
 
 
+def _joined(failures: list[Exception]) -> Exception:
+    """The first of the failures, with the others behind it as its causes, for a traceback to show.
+
+    Not as its context: raised while another error is handled, it would get that one instead.
+    """
+    last: BaseException = failures[0]
+    seen = {id(last)}
+    for error in failures[1:]:
+        while last.__cause__ is not None and id(last.__cause__) not in seen:
+            last = last.__cause__
+            seen.add(id(last))
+        if id(error) not in seen:
+            last.__cause__ = error
+    return failures[0]
+
+
 def _need_methods(value: object, name: str, *methods: str) -> None:
     # A class in place of an object has the methods too, and fails only when they are called.
     if isinstance(value, type) or not all(callable(getattr(value, one, None)) for one in methods):
@@ -157,7 +176,11 @@ class Session:
 
     ``allowed_origins`` are the origins ``fetch`` may send the access token to, such as
     ``https://api.example.com``; by default none. Plain ``http`` is accepted only for a
-    loopback host or with ``allow_insecure_http``. ``timeout`` is that of ``fetch``.
+    loopback host or with ``allow_insecure_http``.
+
+    ``timeout`` is that of ``fetch``, in seconds. As in the clients, it is for each wait on
+    the socket and not for the whole call: an answer that trickles in can take longer. All
+    that needs the tokens waits for a running refresh, so a slow one holds up ``sign_out`` too.
 
     ``lock`` is for several sessions over one store (in several processes, say): a context
     manager they share, which can be entered again and again, as a ``threading.Lock`` can
@@ -276,30 +299,38 @@ class Session:
         A refresh that is running is waited for: its new token is the one to revoke. When a
         step fails the others are still taken, and a failure is raised at the end: when
         Chabi cannot be reached, the tokens are gone from here all the same. That holds for
-        the ``lock`` too: when it cannot be entered, the steps are taken without it.
+        the ``lock`` too: when it cannot be entered, the steps are taken without it. When
+        several steps fail, the first error is raised and the others follow it as its
+        ``__cause__``, one behind the other.
+
+        A slow refresh is waited for without a limit of its own: see ``timeout``.
         """
         failures: list[Exception] = []
-        with self._exclusive(regardless=True):
-            token: str | None = None
-            try:
-                token = self._refresh_token()
-            except Exception as error:  # noqa: BLE001
-                failures.append(error)
-            if token is None and self._held is not None:
-                # Any refresh token of a session revokes it, a used one too.
-                token = self._held.refresh_token
-            self._forget(token)
-            try:
-                self._clear_store()
-            except Exception as error:  # noqa: BLE001
-                failures.append(error)
-            if token is not None:
+        try:
+            with self._exclusive(regardless=True):
+                token: str | None = None
                 try:
-                    self._api.logout(token)
+                    token = self._refresh_token()
                 except Exception as error:  # noqa: BLE001
                     failures.append(error)
+                if token is None and self._held is not None:
+                    # Any refresh token of a session revokes it, a used one too.
+                    token = self._held.refresh_token
+                self._forget(token)
+                try:
+                    self._clear_store()
+                except Exception as error:  # noqa: BLE001
+                    failures.append(error)
+                if token is not None:
+                    try:
+                        self._api.logout(token)
+                    except Exception as error:  # noqa: BLE001
+                        failures.append(error)
+        except Exception as error:  # noqa: BLE001
+            # The lock's: the steps keep theirs. It must not hide that Chabi was not told.
+            failures.insert(0, error)
         if failures:
-            raise failures[0]
+            raise _joined(failures)
 
     def fetch(
         self,
@@ -311,15 +342,20 @@ class Session:
     ) -> Response:
         """Sends a request with the access token, to a URL whose origin is in ``allowed_origins``.
 
-        Any other URL and an ``Authorization`` header are a ``ValueError`` before anything
-        is sent. After a 401 the token is refreshed and the request sent again, once. The
-        answer is returned whatever its status: ``status``, ``headers`` (lower-case names)
-        and ``body`` (bytes). A ``body`` without a ``Content-Type`` header is labelled
-        ``application/x-www-form-urlencoded`` by ``urllib``.
+        Any other URL is a ``ValueError`` before anything is sent, and so is a header that is
+        not the caller's to set: ``Authorization``, ``Host``, ``Content-Length``,
+        ``Transfer-Encoding`` and ``Connection``. After a 401 the token is refreshed and the
+        request sent again, once. The answer is returned whatever its status: ``status``,
+        ``headers`` (lower-case names) and ``body`` (bytes). A ``body`` without a
+        ``Content-Type`` header is labelled ``application/x-www-form-urlencoded`` by ``urllib``.
 
         A redirect (any 3xx answer) is not followed, wherever it leads, and raises
         ``ChabiUnavailableError``, as no answer does. So does an answer of more than 1 MiB:
         this is for API calls, not for downloads.
+
+        These errors have the same class whether the API failed or Chabi did, when a refresh
+        was needed: the message names the origin for the API, and the path for Chabi. A
+        request that changes something may have been carried out although no answer came.
 
         The request is sent as the session held when ``fetch`` was called, or not at all:
         when another one has taken its place by the time there is a token (``adopt`` was
@@ -340,8 +376,9 @@ class Session:
             raise TypeError("body must be bytes: it may have to be sent twice")
         given = dict(headers or {})
         check_headers(given)
-        if any(name.lower() == "authorization" for name in given):
-            raise ValueError("fetch sets the Authorization header itself")
+        for name in given:
+            if name.lower() in _OWN_HEADERS:
+                raise ValueError(f"fetch does not take a {name.title()} header: it is set for the caller")
         parts = urllib.parse.urlsplit(url)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 

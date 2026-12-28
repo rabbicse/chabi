@@ -136,10 +136,11 @@ def origin_of(url: str) -> str:
 def send(url: str, request: Request, timeout: float, *, where: str | None = None) -> Response:
     """Send ``request`` to ``url`` and return the answer, whatever its status.
 
-    A redirect, no answer and an answer that cannot be read all raise
+    A redirect, no answer and an answer that cannot be read to its end all raise
     ``ChabiUnavailableError("unavailable")``, whose message names the method and the
     path only (or ``where`` in place of the path) and whose cause is a ``TransportFailure``. At most
-    ``MAX_BODY_BYTES + 1`` bytes of the answer are read.
+    ``MAX_BODY_BYTES + 1`` bytes of the answer are read. ``timeout`` is for each wait on the
+    socket, not for the whole call: an answer that trickles in can take longer.
 
     Only the scheme of ``url`` is checked here. A caller with a URL of its own (the
     key set fetch) calls ``assert_secure_url`` first; ``UrllibTransport`` does so
@@ -170,6 +171,11 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
             else:
                 headers = {name.lower(): value for name, value in answer.headers.items()}
                 body = answer.read(MAX_BODY_BYTES + 1)
+                # read(amt) says nothing when the connection drops before Content-Length is reached
+                # (of a chunked body it does). `length` is what is still missing: 0 for an
+                # answer without a body, None when the answer did not say.
+                if answer.length and len(body) <= MAX_BODY_BYTES:
+                    raise http.client.IncompleteRead(b"")
     except Exception as error:  # noqa: BLE001
         # Whatever the transport raised (URLError, a timeout, a TLS error, a broken
         # answer), the caller gets one error, and not this one as its cause.

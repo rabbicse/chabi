@@ -23,6 +23,7 @@ from chabi.client import PublicClient
 from chabi.session import MemoryTokenStore, Session
 from tests.fake_chabi import FakeChabi
 from tests.test_client import EMAIL, LOGOUT, ME, PASSWORD, REDIRECT, REFRESH, body_of, sent, shown
+from tests.test_http import CUT_SHORT, answering
 
 EVE = "eve@example.com"
 INTROSPECT = "/api/v1/auth/introspect"
@@ -1086,6 +1087,32 @@ class SessionTest(unittest.TestCase):
                 session.fetch("GET", r.fake.url + "/garbage")
             self.assertEqual(caught.exception.code, "invalid_response")
 
+    def test_an_answer_that_was_cut_short_is_not_handed_out(self) -> None:
+        with rig() as r:
+            tokens = r.sign_in()
+            for what, raw in CUT_SHORT.items():
+                with self.subTest(what=what), answering(raw) as url:
+                    session = r.session(allowed_origins=[url])
+                    session.adopt(tokens)
+                    with self.assertRaises(ChabiUnavailableError) as caught:
+                        session.fetch("GET", url + "/x")
+                    self.assertEqual(caught.exception.code, "unavailable")
+                    self.assert_clean(caught.exception, tokens.access_token, "BODY-MARKER")
+
+    def test_fetch_refuses_the_headers_that_say_where_a_request_goes_and_ends(self) -> None:
+        with rig() as r:
+            session = r.session()
+            session.adopt(r.sign_in())
+            count = len(r.fake.requests)
+            for name in ("Host", "Content-Length", "Transfer-Encoding", "Connection"):
+                for written in (name, name.lower(), name.upper(), name.swapcase()):
+                    with self.subTest(name=written):
+                        with self.assertRaises(ValueError) as caught:
+                            session.fetch("POST", r.fake.url + ME, headers={written: "VALUE-MARKER"}, body=b"x")
+                        self.assert_clean(caught.exception, "VALUE-MARKER")
+            self.assertEqual(len(r.fake.requests), count)
+            self.assertEqual(session.fetch("GET", r.fake.url + ME, headers={"X-Host": "x"}).status, 200)
+
     def test_the_sessions_errors_do_not_carry_secrets(self) -> None:
         with rig() as r:
             session = r.session()
@@ -1263,6 +1290,67 @@ class SessionTest(unittest.TestCase):
             lock.broken.clear()
             self.assertEqual(session.access_token(), before.access_token)
             self.assertEqual(store.kept(), before.refresh_token)
+
+    def test_sign_out_tells_of_every_step_that_failed(self) -> None:
+        def causes(error: BaseException) -> list[BaseException]:
+            found = [error]
+            while found[-1].__cause__ is not None:
+                found.append(found[-1].__cause__)
+            return found
+
+        def sign_out_while_handling_another_error(session: Session) -> None:
+            try:
+                raise KeyError("something else")
+            except KeyError:
+                session.sign_out()
+
+        cases: tuple[tuple[set[str], set[str], list[str]], ...] = (
+            (set(), {"clear"}, ["clear"]),
+            (set(), {"load", "clear"}, ["load", "clear"]),
+            ({"enter"}, set(), ["enter"]),
+            ({"leave"}, set(), ["leave"]),
+            ({"enter"}, {"load", "clear"}, ["enter", "load", "clear"]),
+        )
+        with rig() as r:
+            for lock_breaks, store_breaks, names in cases:
+                for call in (Session.sign_out, sign_out_while_handling_another_error):
+                    with self.subTest(names=names, call=call.__name__):
+                        lock, store = AppLock(), Store()
+                        session = r.session(store=store, lock=lock)
+                        tokens = r.sign_in()
+                        session.adopt(tokens)
+                        lock.broken, store.broken = lock_breaks, store_breaks
+                        r.down = True
+                        with self.assertRaises(Broken) as caught:
+                            call(session)
+                        r.down = False
+                        *before, logout, transport = causes(caught.exception)
+                        self.assertEqual([str(error) for error in before], names)
+                        assert isinstance(logout, ChabiUnavailableError)
+                        self.assertIsInstance(transport, TransportFailure)
+                        self.assertIn(LOGOUT, shown(caught.exception))
+                        self.assert_clean(caught.exception, tokens.access_token, tokens.refresh_token)
+
+            # A cause that an error came with is kept, and one error raised twice makes no ring.
+            class Same(Store):
+                error = Broken("the same")
+
+                def load(self) -> str | None:
+                    raise self.error from OSError("disk")
+
+                def clear(self) -> None:
+                    raise self.error
+
+            session = r.session(store=Same(), lock=AppLock())
+            session.adopt(r.sign_in())
+            r.down = True
+            with self.assertRaises(Broken) as caught:
+                session.sign_out()
+            r.down = False
+            self.assertEqual(
+                [type(error) for error in causes(caught.exception)],
+                [Broken, OSError, ChabiUnavailableError, TransportFailure],
+            )
 
     def test_the_lock_cannot_hide_how_a_call_ended(self) -> None:
         with rig() as r:

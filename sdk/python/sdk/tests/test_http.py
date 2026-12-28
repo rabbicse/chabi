@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import threading
@@ -10,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Iterator
 from unittest import mock
 
 from chabi import ChabiApiError, ChabiUnavailableError, _http
@@ -30,6 +32,42 @@ def closed_port() -> int:
         probe.bind(("127.0.0.1", 0))
         port: int = probe.getsockname()[1]
     return port
+
+
+@contextlib.contextmanager
+def answering(raw: bytes) -> Iterator[str]:
+    """A server that answers every request with exactly these bytes and hangs up. Gives its URL."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.wfile.write(raw)
+
+        do_POST = do_HEAD = do_GET  # noqa: N815
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+# What arrives of an answer whose connection drops before its end.
+CUT_SHORT = {
+    "part of the body": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nBODY-MARKER",
+    "nothing of the body": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
+    "all but the last byte": b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nBODY-MARKER",
+    "an error status": b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\n\r\nBODY-MARKER",
+    "an answer over the limit": b"HTTP/1.1 200 OK\r\nContent-Length: 9000000\r\n\r\nBODY-MARKER",
+    "part of a chunk": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nBODY-MARKER",
+    "no last chunk": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\nBODY-MARKER\r\n",
+}
 
 
 class HttpTest(unittest.TestCase):
@@ -111,6 +149,32 @@ class HttpTest(unittest.TestCase):
             self.assertIn("TimeoutError", cause.name)
             # Not sent again.
             self.assertEqual(len(fake.requests), 1)
+
+    def test_an_answer_that_was_cut_short_is_no_answer(self) -> None:
+        for what, raw in CUT_SHORT.items():
+            with self.subTest(what=what), answering(raw) as url:
+                with self.assertRaises(ChabiUnavailableError) as caught:
+                    UrllibTransport(url)(build("POST", "/x", body={"password": "PW-MARKER"}))
+                self.assertEqual(caught.exception.code, "unavailable")
+                cause = caught.exception.__cause__
+                assert isinstance(cause, _http.TransportFailure)
+                self.assertEqual(cause.name, "IncompleteRead")
+                self.assert_no_marker(shown(caught.exception))
+
+        # An answer that is complete, also when it has no body or does not say how long it is.
+        for method, raw, body in (
+            ("GET", b"HTTP/1.1 204 No Content\r\n\r\n", b""),
+            ("GET", b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n", b""),
+            ("HEAD", b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", b""),
+            ("HEAD", b"HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n", b""),
+            ("GET", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", b""),
+            ("GET", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", b"hello"),
+            ("GET", b"HTTP/1.1 503 Unavailable\r\nContent-Length: 5\r\n\r\nhello", b"hello"),
+            ("GET", b"HTTP/1.1 200 OK\r\n\r\nhello", b"hello"),
+            ("GET", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", b"hello"),
+        ):
+            with self.subTest(method=method, raw=raw), answering(raw) as url:
+                self.assertEqual(UrllibTransport(url)(build(method, "/x")).body, body)
 
     def test_a_redirect_is_an_error_not_followed(self) -> None:
         with FakeChabi() as fake:

@@ -27,6 +27,7 @@ class PublicClient:
     ``base_url`` is where Chabi is, such as ``https://id.example.com``; plain ``http`` is
     accepted only for a loopback host or with ``allow_insecure_http``. ``issuer`` is the
     ``iss`` Chabi answers with: by default ``base_url`` without trailing slashes.
+    ``timeout``, in seconds, is for each wait on the socket and not for a whole call.
     ``transport`` sends the requests in place of ``urllib``. It gets each request with a
     path that it joins to its own base URL, and must not follow redirects.
 

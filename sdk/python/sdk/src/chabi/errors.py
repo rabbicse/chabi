@@ -109,7 +109,13 @@ class ChabiUnavailableError(ChabiError):
 
 
 class SignedOutError(ChabiError):
-    """The session has ended. ``__cause__`` is the ``ChabiApiError`` that ended it, if any."""
+    """There is no session, or not the one the call was made for.
+
+    When Chabi ended it, ``__cause__`` is the ``ChabiApiError`` that did. It can also mean
+    that another user has signed in since, so do not answer it with ``sign_out``: that would
+    end the new user's session. Look at ``has_session`` first, and ask for a sign-in only
+    when there is none.
+    """
 
     def __init__(self) -> None:
         super().__init__("signed_out")
