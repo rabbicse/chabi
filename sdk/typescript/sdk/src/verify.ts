@@ -28,6 +28,43 @@ const MAX_IMPORTED_KEYS = 64;
 /** Three runs of base64url characters with a dot between them, and nothing else. Only the last, the signature, may be empty. */
 const COMPACT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
 
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/**
+ * Whether a segment is the one way to write its bytes: the bits of its last character
+ * that no byte uses are zero. A lenient decoder ignores them, so without this a token
+ * could be altered and still verify. Chabi's guard decodes strictly.
+ */
+function canonical(segment: string): boolean {
+  const rest = segment.length % 4;
+  if (rest === 0) return true;
+  if (rest === 1) return false;
+  return BASE64URL.indexOf(segment.charAt(segment.length - 1)) % (rest === 2 ? 16 : 4) === 0;
+}
+
+/** The claims that Chabi's guard reads as a string, as a whole number and as a list of strings. */
+const TEXT_CLAIMS = ["iss", "sub", "jti", "sid", "tid", "client_id", "email", "token_use", "name", "nonce", "at_hash"];
+const NUMBER_CLAIMS = ["exp", "nbf", "iat", "auth_time"];
+const LIST_CLAIMS = ["roles", "permissions"];
+
+/**
+ * Whether every claim that Chabi's guard reads has a type the guard can read it as.
+ * The guard (`src/jwt`) decodes the payload into a struct and refuses the token when a
+ * member does not fit. `null` is read as absent, and as "" in a list.
+ */
+function wellTyped(payload: Record<string, unknown>): boolean {
+  const absent = (value: unknown): boolean => value === undefined || value === null;
+  const text = (value: unknown): boolean => absent(value) || typeof value === "string";
+  const list = (value: unknown): boolean => absent(value) || (Array.isArray(value) && value.every(text));
+  return (
+    TEXT_CLAIMS.every((name) => text(payload[name])) &&
+    NUMBER_CLAIMS.every((name) => absent(payload[name]) || Number.isSafeInteger(payload[name])) &&
+    LIST_CLAIMS.every((name) => list(payload[name])) &&
+    (typeof payload.aud === "string" || list(payload.aud)) &&
+    (absent(payload.email_verified) || typeof payload.email_verified === "boolean")
+  );
+}
+
 /** The claims whose name is given as the reason when `jose` refuses one. */
 const CLAIM_REASONS: readonly string[] = ["iss", "aud", "sub", "exp", "nbf", "iat"];
 
@@ -59,9 +96,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The members of a list that are strings; `[]` when it is not a list. */
+/** The list, with `null` read as "" and any other member that is not a string left out; `[]` when it is not a list. */
 function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((member): member is string => typeof member === "string") : [];
+  if (!Array.isArray(value)) return [];
+  return value.map((member) => (member === null ? "" : member)).filter((member): member is string => typeof member === "string");
 }
 
 function deepFreeze<T>(value: T): T {
@@ -73,9 +111,10 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
- * What a verified access token says. A member the token does not have, or has with
- * another type, is undefined (`roles` and `permissions`: empty). `raw` is the whole
- * payload as it was signed, frozen.
+ * What a verified access token says. A member the token does not have, or has as null,
+ * is undefined (`roles` and `permissions`: empty); a token with a member of another
+ * type than the one here does not verify. `raw` is the whole payload as it was signed,
+ * frozen.
  */
 export class Claims {
   readonly iss: string;
@@ -175,6 +214,12 @@ function invalid(reason: string): TokenError {
  * fixed set of words.
  */
 function refusal(thrown: unknown): TokenError {
+  // Chabi's guard reads the claims before it looks at any of them, so a claim of the
+  // wrong type is the refusal, whatever else is wrong. `jose` has checked the signature
+  // by the time it reports on a claim.
+  if ((thrown instanceof errors.JWTExpired || thrown instanceof errors.JWTClaimValidationFailed) && !wellTyped(thrown.payload)) {
+    return invalid("claims");
+  }
   if (thrown instanceof errors.JWTExpired) return new TokenError("token_expired", "exp");
   if (thrown instanceof errors.JWTClaimValidationFailed) {
     const claim: unknown = thrown.claim;
@@ -205,8 +250,10 @@ export function createVerifier(options: VerifierOptions): Verifier {
   if (issuer === "") throw new TypeError("issuer is required");
 
   // Without an audience, a token that Chabi issued to any other application would pass.
-  const audience = typeof options.audience === "string" ? [options.audience] : options.audience;
-  if (!Array.isArray(audience) || audience.length === 0 || !audience.every((one) => typeof one === "string" && one !== "")) {
+  // A copy: what the caller does with the list afterwards changes nothing here.
+  const given: unknown = options.audience;
+  const audience: string[] = typeof given === "string" ? [given] : Array.isArray(given) ? [...(given as string[])] : [];
+  if (audience.length === 0 || !audience.every((one) => typeof one === "string" && one !== "")) {
     throw new TypeError("audience is required: the client ID the tokens must be for, or a list of them");
   }
 
@@ -260,7 +307,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
     if (typeof token !== "string" || token === "" || token.length > MAX_TOKEN_BYTES) throw invalid("size");
     // A token is header.payload.signature in base64url. A string with anything else in
     // it (a space, a line break, "Bearer ") is not one, however a decoder might read it.
-    if (!COMPACT.test(token)) throw invalid("malformed");
+    if (!COMPACT.test(token) || !token.split(".").every(canonical)) throw invalid("malformed");
 
     // 2. The header. The algorithm is checked before any key is looked up or fetched: a
     // token that names "none", an HMAC or any other algorithm costs no request to Chabi.
@@ -297,6 +344,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
     } catch (thrown) {
       throw refusal(thrown);
     }
+    if (!wellTyped(payload)) throw invalid("claims");
     if (typeof payload.sub !== "string" || payload.sub === "") throw invalid("sub");
 
     // 5. An ID token has the same issuer, audience, key and algorithm. Only this tells them apart.

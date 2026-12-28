@@ -101,15 +101,6 @@ test("a valid access token verifies and its claims are read", LIMIT, async () =>
     assert.deepEqual(machine.roles, []);
     assert.deepEqual(machine.permissions, []);
 
-    // Members of the wrong type are left out, not passed on.
-    const odd = await v.verify(await chabi.signAccessToken({ roles: ["a", 7, null, "b"], permissions: "all", email: 5, sid: {}, jti: 9, tid: null, client_id: ["x"] }));
-    assert.deepEqual(odd.roles, ["a", "b"]);
-    assert.deepEqual(odd.permissions, []);
-    assert.equal(odd.email, undefined);
-    assert.equal(odd.sid, undefined);
-    assert.equal(odd.jti, undefined);
-    assert.equal(odd.tid, undefined);
-    assert.equal(odd.clientId, undefined);
     assert.equal(chabi.jwks.fetches, 1);
   });
 });
@@ -242,7 +233,7 @@ test("a token of another issuer is refused", LIMIT, async () => {
     await refused(v.verify(await chabi.signAccessToken({ iss: "https://other.example.com" })), "invalid_token", "iss");
     await refused(v.verify(await chabi.signAccessToken({ iss: chabi.issuer.toUpperCase() })), "invalid_token", "iss");
     await refused(v.verify(await chabi.signAccessToken({ iss: undefined })), "invalid_token", "iss");
-    await refused(v.verify(await chabi.signAccessToken({ iss: [chabi.issuer] })), "invalid_token", "iss");
+    await refused(v.verify(await chabi.signAccessToken({ iss: [chabi.issuer] })), "invalid_token", "claims");
 
     // Trailing slashes of the configured issuer are dropped; the token's are not.
     const slashed = verifier({ issuer: chabi.issuer + "//" });
@@ -277,7 +268,7 @@ test("an ID token is not an access token", LIMIT, async () => {
     await refused(v.verify(await chabi.signIdToken()), "invalid_token", "token_use");
     await refused(v.verify(await chabi.signAccessToken({ token_use: undefined })), "invalid_token", "token_use");
     await refused(v.verify(await chabi.signAccessToken({ token_use: "refresh" })), "invalid_token", "token_use");
-    await refused(v.verify(await chabi.signAccessToken({ token_use: ["access"] })), "invalid_token", "token_use");
+    await refused(v.verify(await chabi.signAccessToken({ token_use: ["access"] })), "invalid_token", "claims");
     await refused(v.verify(await chabi.signAccessToken({ token_use: "Access" })), "invalid_token", "token_use");
     assert.ok(await v.verify(await chabi.signAccessToken()));
   });
@@ -290,13 +281,13 @@ test("expiry and not-before are enforced", LIMIT, async () => {
     await refused(v.verify(await chabi.signAccessToken({ exp: t })), "token_expired", "exp");
     assert.ok(await v.verify(await chabi.signAccessToken({ exp: t + 1 })));
     await refused(v.verify(await chabi.signAccessToken({ exp: undefined })), "invalid_token", "exp");
-    await refused(v.verify(await chabi.signAccessToken({ exp: String(t + 600) })), "invalid_token", "exp");
+    await refused(v.verify(await chabi.signAccessToken({ exp: String(t + 600) })), "invalid_token", "claims");
     await refused(v.verify(await chabi.signAccessToken({ nbf: t + 60 })), "invalid_token", "nbf");
     await refused(v.verify(await chabi.signAccessToken({ nbf: t + 1 })), "invalid_token", "nbf");
     assert.ok(await v.verify(await chabi.signAccessToken({ nbf: undefined })), "nbf is checked only when it is there");
     await refused(v.verify(await chabi.signAccessToken({ sub: undefined })), "invalid_token", "sub");
     await refused(v.verify(await chabi.signAccessToken({ sub: "" })), "invalid_token", "sub");
-    await refused(v.verify(await chabi.signAccessToken({ sub: 7 })), "invalid_token", "sub");
+    await refused(v.verify(await chabi.signAccessToken({ sub: 7 })), "invalid_token", "claims");
 
     // An expired token of another issuer is invalid, not expired: only a token that is otherwise good is worth refreshing.
     await refused(v.verify(await chabi.signAccessToken({ exp: t - 1, iss: "https://other.example.com" })), "invalid_token", "iss");
@@ -497,5 +488,139 @@ test("garbage is invalid_token", LIMIT, async () => {
     await refused(v.verify("not-a-token"), "invalid_token", "malformed");
     await refused(v.verify("a.b.c"), "invalid_token", "malformed");
     assert.ok(await v.verify(token));
+  });
+});
+
+/** A compact RS256 token over these two segments exactly as they are given, signed by the fake's first key. */
+function signSegments(chabi, header, payload) {
+  const signature = signBytes("sha256", Buffer.from(`${header}.${payload}`), chabi.keys[0].privateKey).toString("base64url");
+  return `${header}.${payload}.${signature}`;
+}
+
+const RS256_HEADER = { alg: "RS256", typ: "JWT", kid: "key-1" };
+
+/** A token of this payload, whatever the types of its members: no library looks at them on the way. */
+const signPayload = (chabi, payload) => signSegments(chabi, b64url(RS256_HEADER), b64url(payload));
+
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** The segment with the lowest bit of its last character flipped: a bit that no byte uses, so a lenient decoder reads the same bytes. */
+function flipUnusedBit(segment) {
+  assert.ok(segment.length % 4 === 2 || segment.length % 4 === 3, "the segment has unused bits");
+  const flipped = segment.slice(0, -1) + ALPHABET[ALPHABET.indexOf(segment.at(-1)) ^ 1];
+  assert.notEqual(flipped, segment);
+  assert.deepEqual(Buffer.from(flipped, "base64url"), Buffer.from(segment, "base64url"));
+  return flipped;
+}
+
+/** base64url of `value` with a filler member long enough to leave unused bits in the last character. */
+function withUnusedBits(value) {
+  for (let filler = ""; ; filler += "x") {
+    const segment = b64url({ ...value, filler });
+    if (segment.length % 4 !== 0) return segment;
+  }
+}
+
+test("a segment that is not canonical base64url is refused", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v }) => {
+    const claims = payloadOf(await chabi.signAccessToken());
+    const header = withUnusedBits(RS256_HEADER);
+    const payload = withUnusedBits(claims);
+    const token = signSegments(chabi, header, payload);
+    assert.ok(await v.verify(token), "the canonical form verifies");
+
+    const [, , signature] = token.split(".");
+    await refused(v.verify(`${header}.${payload}.${flipUnusedBit(signature)}`), "invalid_token", "malformed");
+    // Signed over the altered text, so only the encoding is wrong.
+    await refused(v.verify(signSegments(chabi, header, flipUnusedBit(payload))), "invalid_token", "malformed");
+    await refused(v.verify(signSegments(chabi, flipUnusedBit(header), payload)), "invalid_token", "malformed");
+  });
+});
+
+test("a claim of the wrong type is refused, as Chabi's guard refuses it", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v, seconds }) => {
+    const claims = payloadOf(await chabi.signAccessToken());
+    assert.ok(await v.verify(signPayload(chabi, claims)));
+
+    const wrong = [];
+    for (const name of ["roles", "permissions"]) {
+      for (const value of ["all", 5, {}, true, ["a", 7], [["a"]]]) wrong.push({ [name]: value });
+    }
+    for (const value of [5, {}, true, ["x", 5, chabi.clientId], [chabi.clientId, {}]]) wrong.push({ aud: value });
+    for (const name of ["exp", "nbf", "iat", "auth_time"]) {
+      const whole = seconds() + (name === "exp" ? 60 : -60);
+      for (const value of [String(whole), whole + 0.5, true, [whole]]) wrong.push({ [name]: value });
+    }
+    for (const name of ["iss", "sub", "jti", "sid", "tid", "client_id", "email", "token_use", "name", "nonce", "at_hash"]) {
+      for (const value of [5, {}, ["x"], false]) wrong.push({ [name]: value });
+    }
+    wrong.push({ email_verified: "true" }, { email_verified: 1 });
+    // Go reads the claims before it looks at the time: a wrong type wins over "expired".
+    wrong.push({ exp: seconds() - 60, roles: "all" }, { aud: "app_other", sid: 5 });
+
+    for (const change of wrong) {
+      const error = await refused(v.verify(signPayload(chabi, { ...claims, ...change })), "invalid_token");
+      assert.equal(error.reason, "claims", JSON.stringify(change));
+    }
+  });
+});
+
+test("null is an absent claim, as it is for Chabi's guard", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v }) => {
+    const claims = payloadOf(await chabi.signAccessToken());
+    const nulls = Object.fromEntries(
+      ["roles", "permissions", "jti", "sid", "tid", "client_id", "email", "name", "nonce", "at_hash", "email_verified", "auth_time"].map(
+        (name) => [name, null],
+      ),
+    );
+    const read = await v.verify(signPayload(chabi, { ...claims, ...nulls }));
+    assert.deepEqual(read.roles, []);
+    assert.deepEqual(read.permissions, []);
+    for (const name of ["jti", "sid", "tid", "clientId", "email"]) assert.equal(read[name], undefined, name);
+
+    // In a list, Go reads null as an empty string.
+    const listed = await v.verify(signPayload(chabi, { ...claims, roles: ["a", null], aud: ["x", null, chabi.clientId] }));
+    assert.deepEqual(listed.roles, ["a", ""]);
+    assert.deepEqual(listed.aud, ["x", "", chabi.clientId]);
+  });
+});
+
+test("the list of audiences is copied when the verifier is made", LIMIT, async () => {
+  await withVerifier(async ({ chabi, verifier }) => {
+    const audience = ["a"];
+    const v = verifier({ audience });
+    audience.push(chabi.clientId);
+    await refused(v.verify(await chabi.signAccessToken()), "invalid_token", "aud");
+    audience.length = 0;
+    assert.ok(await v.verify(await chabi.signAccessToken({ aud: "a" })));
+  });
+});
+
+test("no more than 64 imported keys are kept", LIMIT, async () => {
+  await withVerifier(async ({ chabi, verifier }) => {
+    const claims = payloadOf(await chabi.signAccessToken());
+    const keys = Array.from({ length: 65 }, (_, i) => ({ ...chabi.keys[0].publicJwk, kid: `k${i}`, alg: "RS256", use: "sig" }));
+    const v = verifier({ fetch: async () => new Response(JSON.stringify({ keys }), { headers: { "content-type": "application/json" } }) });
+    const token = (i) => signSegments(chabi, b64url({ ...RS256_HEADER, kid: `k${i}` }), b64url(claims));
+
+    let imports = 0;
+    const subtle = globalThis.crypto.subtle;
+    const importKey = subtle.importKey;
+    subtle.importKey = (...args) => {
+      imports++;
+      return importKey.apply(subtle, args);
+    };
+    try {
+      for (let i = 0; i < 64; i++) await v.verify(token(i));
+      assert.equal(imports, 64);
+      await v.verify(token(0));
+      assert.equal(imports, 64, "64 keys are kept");
+      await v.verify(token(64));
+      assert.equal(imports, 65);
+      await v.verify(token(0));
+      assert.equal(imports, 66, "the 65th key emptied the cache");
+    } finally {
+      delete subtle.importKey;
+    }
   });
 });
