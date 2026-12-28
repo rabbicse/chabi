@@ -61,6 +61,9 @@ environment before `run.sh`; both are used by all three programs. (Do not put th
   browser left unused for 8 hours is dropped too; the sign-in app then ends its shared
   sign-in at Chabi itself (best effort). A real sign-in app must keep tokens at least as long
   as the app sessions they opened.
+- The sign-in app cannot set up MFA. If the tenant requires it (`mfa_required`) and the user has
+  none, Chabi answers `mfa_enrollment_required`, and the sign-in app shows its "Sign-in did not
+  finish" page. The user has to set MFA up in another application first.
 - Mobile apps are not part of this example yet.
 
 ## Without a browser

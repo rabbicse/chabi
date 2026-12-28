@@ -36,8 +36,8 @@ const ssoTokenPrefix = "chso_"
 const ssoFinishTimeout = 10 * time.Second
 
 // SSOInput is what the sign-in app sends with an authorization request: the
-// browser's sso_token, a sign-in (email and password, or mfa_token and
-// mfa_code), or both to sign in again.
+// browser's sso_token, a sign-in (email and password, or mfa_code with an
+// mfa_token or an enrollment_token), or both to sign in again.
 type SSOInput struct {
 	SSOToken string
 	SignIn   SignInInput
@@ -47,7 +47,8 @@ type SSOInput struct {
 // application and the times of the shared sign-in it came from. SSOToken is
 // set only by a sign-in, and is shown only this once. A sign-in that needs the
 // MFA step returns domain.ErrMFARequired instead, with the mfa_token in its
-// details, as AuthorizeUser does.
+// details, and one that must set MFA up first ErrMFAEnrollmentRequired, with
+// the enrollment_token, as AuthorizeUser does.
 type SSOAuthorization struct {
 	Authorization
 	SSOToken string `json:"sso_token,omitempty"`

@@ -45,7 +45,8 @@ make -C src test-integration      # everything that needs a service
 On 2026-12-28, at commit `26d06f8`, the authors ran the two-server single sign-on tests (the last line
 above) on PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped. The
 suite's database runners were last run at `587229e`, and passed too, with nothing skipped. Between the
-two commits, only end-to-end tests, the example, CI and documents changed.
+two commits, only end-to-end tests, the example, CI and documents changed. **The tenant's MFA rule and
+the group `MFARule` were added after these runs.** Run the suite again on every database.
 
 Without services:
 
@@ -321,10 +322,34 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   - Limits: the log scan looks for the two `sso_token`s, the three client secrets and the password. It
     does not look for codes, access tokens, refresh tokens, ID tokens or HTTP Basic headers. It runs at
     the default log level only.
-- [ ] **R18. The tenant's rule that everyone must use MFA also holds for single sign-on.**
-  - **Not tested yet.** The rule is not in this version of the code. It waits for another change. Do
-    not sign off single sign-on together with that rule until this entry names its code, its tests and
-    its breaks.
+- [ ] **R18. The tenant's rule that a user must have a second factor also holds for single sign-on.**
+  A shared sign-in without one opens nothing while the rule covers its user, also with
+  `prompt=none`. If the rule is turned on while a call runs, no tokens that work are left. Setting
+  up MFA at sign-in ends the old shared sign-in and returns the token of a new one.
+  - Code: `ssoUse` and `ssoSignIn` (`sso.go`), `checkSessionPolicy` (`policy.go`), called by `ssoUse`,
+    `exchangeCode` (`oauth.go`), `Refresh` and `liveUser` (`auth.go`); `completeEnrollment`
+    (`enrollment.go`).
+  - Tests: `TestTenantMFARuleRefusesSharedSignInWithoutIt`, `TestSSOPromptNoneUnderTheMFARule`,
+    `TestMFARuleTurnedOnDuringSSO`, `TestSSOEnrollmentReplacesTheSharedSignIn`,
+    `TestSSORefusesNonPasswordEnrollment` (`internal/service`); Suite `MFARule`.
+  - Broken in this stage, on memory, and the suite also on SQLite:
+    - No check of the rule in `ssoUse` → `TestSSOPromptNoneUnderTheMFARule`,
+      `TestTenantMFARuleRefusesSharedSignInWithoutIt` and `MFARule/password_only` fail.
+    - No check in `exchangeCode` → `TestMFARuleTurnedOnDuringSSO` fails, at `before-code` and at
+      every other step of a use. The suite does not notice this one.
+    - No check in `liveUser`, or none in `Refresh` → `TestMFARuleTurnedOnDuringSSO/before-tokens`
+      fails.
+    - Without the comparison with `startedUnder` → `TestMFARuleTurnedOnDuringSSO/before-create-sso`
+      fails.
+    - The refusal carries no `redirect_to`, or it ends the shared sign-in →
+      `TestSSOPromptNoneUnderTheMFARule` and `MFARule/password_only` fail.
+    - The new session does not record how the shared sign-in was opened → the cases
+      `password_and_totp` fail.
+    - Setting up MFA does not end the old shared sign-in, or renews it →
+      `TestSSOEnrollmentReplacesTheSharedSignIn` and `MFARule/enrolment` fail.
+    - A new token that was not delivered ends nothing → `MFARule/enrolment_not_delivered` fails.
+  - Limit: a call that runs while the rule is turned on can still return a code. It cannot be
+    exchanged. See [part 7 of the threat model](sso-threat-model.md#the-tenants-mfa-rule).
 - [ ] **R19. The example's sign-in app redirects only to an address that Chabi returned, for errors
   too.**
   - Code: `leadsBack`, `redirect`, `authorize` (`examples/sso/signin/server.go`).
@@ -385,7 +410,10 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
 
 - **Real devices.** No phone, no verified app link, no private browser window on a phone, no fake app.
   There is no mobile example.
-- **The tenant's MFA rule** (R18).
+- **The tenant's MFA rule with single sign-on in real server processes** (R18), on two servers, or
+  turned on during a call under `mfa_required=admins`. The rules are tested in the service, on every
+  store. Setting up MFA through `/sso/authorize` is tested on REST, GraphQL and gRPC in their own
+  packages.
 - **A real network split.** One MongoDB test makes the primary step down. No test separates servers from
   each other.
 - **Other database versions** than the ones CI pins.

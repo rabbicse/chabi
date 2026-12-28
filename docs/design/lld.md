@@ -1192,10 +1192,10 @@ The rules (stage 2, `internal/service/sso*.go`):
   - Sessions opened through single sign-on ignore device tokens: they open on no device,
     and a remembered device never skips MFA on that path. The call comes from the sign-in
     app's server, so a relayed device token would prove nothing.
-  - Single sign-on accepts only email and password, or `mfa_token` and `mfa_code`, and
-    only an `mfa_token` from an email and password first step (not from a social or
-    OPAQUE sign-in at the sign-in app). A user whose only second step is a security key
-    cannot sign in through it.
+  - Single sign-on accepts only email and password, or `mfa_code` with an `mfa_token` or an
+    `enrollment_token`, and only a token from an email and password first step (not from a
+    social or OPAQUE sign-in at the sign-in app). A user whose only second step is a security
+    key cannot sign in through it.
   - Setting the tenant's sign-in app again to the same application ends every shared
     sign-in, but a sign-in that read the tenant before and stores its new shared sign-in
     after that end would not see it in the sign-in app. So a new shared sign-in also
@@ -1215,7 +1215,8 @@ in the URL:
   external, WebAuthn and device fields) plus `sso_token`; the body's `client_id` is the
   target application. It answers with `code`, `state`, `redirect_uri`, `redirect_to`,
   `expires_in`, `iss`, `auth_time`, `sso_expires_at` and, only after a sign-in,
-  `sso_token`. When MFA is needed it gives `mfa_required` with an `mfa_token`, as
+  `sso_token` and, after an enrolment, `recovery_codes`. When MFA is needed it gives
+  `mfa_required` with an `mfa_token`, or `mfa_enrollment_required` with an `enrollment_token`, as
   `/oauth/authorize` does. Errors keep the service's codes (`login_required`,
   `account_selection_required`, `consent_required`, `sso_not_allowed`,
   `origin_not_allowed`, `invalid_client`, `invalid_request`), the same in all three
@@ -1240,12 +1241,17 @@ in the URL:
   calls spend the same per-address budget as `/api/v1/auth/` and `/api/v1/oauth/`.
   Secrets and `sso_token` are never logged, audited or echoed back.
 
-**Still open:** the independent review, mobile examples and checks on real devices. Also not
-tested yet: a tenant's rule that everyone must use MFA, turned on during a sign-in. That rule is
-not in this version of the code. Until the owner decides after the review, single sign-on stays
-marked **not ready**. For the reviewer, the [threat model](sso-threat-model.md) lists the threats
-and what is accepted, and the [review checklist](sso-review-checklist.md) lists each rule with its
-test.
+**The tenant's MFA rule.** `ssoUse` runs `checkSessionPolicy` before anything is opened. A shared
+sign-in without a second factor answers `login_required` while the rule covers its user, also with
+`prompt=none`, and does not end. The rule is checked again at every check of a session, so a code
+that was created while the rule was being turned on cannot be exchanged. A sign-in then asks for the
+second step or for [enrolment](#tenant-policy). Enrolment ends the old shared sign-in and starts a new
+one with a new `sso_token`.
+
+**Still open:** the independent review, mobile examples and checks on real devices. Until the owner
+decides after the review, single sign-on stays marked **not ready**. For the reviewer, the
+[threat model](sso-threat-model.md) lists the threats and what is accepted, and the
+[review checklist](sso-review-checklist.md) lists each rule with its test.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).

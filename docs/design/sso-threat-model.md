@@ -41,17 +41,18 @@ opened from a shared sign-in.
 | The sign-in app's client secret | The sign-in app's server. Chabi stores its hash | The right to make the two sign-in calls. By itself it opens nothing |
 | Authorization codes | In the browser's address for a moment. Chabi stores the hash | Tokens of one application, once, within 60 seconds, with the PKCE verifier |
 | Each application's tokens | That application | That application's session. Nothing in another application |
-| The shared sign-in record | Table or collection `sso_sessions`. Never cached | Whether the shared sign-in still works, and until when |
-| The tenant's settings | `sso_application_id` on the tenant, `sso_enabled` on each application. A copy can be in Redis | Which application is the sign-in app, and which ones it can open |
+| An `enrollment_token` | With the sign-in app for up to 10 minutes. Chabi does not store it | Together with the client secret: the right to set up the authenticator app of a user who has none, and to sign in as that user |
+| The shared sign-in record | Table or collection `sso_sessions`. Never cached | Whether the shared sign-in still works, until when, and whether a second factor was checked when it was opened |
+| The tenant's settings | `sso_application_id` and the policy (`mfa_required`) on the tenant, `sso_enabled` on each application. A copy can be in Redis | Which application is the sign-in app, which ones it can open, and who must use a second factor |
 
 ## 3. Who takes part, and what each one holds
 
 | Actor | Holds | Trusted to |
 |---|---|---|
 | The user's browser | A random session ID for each site. It passes codes on. It never gets the `sso_token` | Nothing |
-| The sign-in app's server | Its client secret and every browser's `sso_token` | Keep both secret, and follow part 8. It sees passwords and MFA codes |
+| The sign-in app's server | Its client secret and every browser's `sso_token` | Keep both secret, and follow part 8. It sees passwords and MFA codes. When a user sets up MFA at sign-in, it also sees the authenticator's secret and the recovery codes |
 | An application (web, single-page or mobile) | Its own tokens and PKCE verifiers | Protect its own session. It gets no other application's session |
-| A tenant administrator | An access token with administrator rights in one tenant | Choose which applications may use single sign-on, end a user's shared sign-ins, and manage every application of the tenant, **the sign-in app included**: change its client secret and see the new one, disable it or delete it. Only choosing the sign-in app needs the root key |
+| A tenant administrator | An access token with administrator rights in one tenant | Choose which applications may use single sign-on, end a user's shared sign-ins, change the tenant's [policy](../authentication.md#tenant-policy) (also turn the MFA rule off), and manage every application of the tenant, **the sign-in app included**: change its client secret and see the new one, disable it or delete it. Only choosing the sign-in app needs the root key |
 | The holder of the root key | The root admin key | Everything, including the choice of the sign-in app |
 | Another tenant | Its own applications and administrators | Nothing in this tenant |
 | An attacker on the network | What is sent without TLS | Nothing. Chabi expects TLS in front of it |
@@ -107,15 +108,22 @@ tenant.
 | `DELETE /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions` | `endUserSSO` | `EndUserSSO` |
 
 **Calls that check a session.** If the session came from a shared sign-in, each one also
-checks that the shared sign-in has not ended (`checkSSOLink`):
+checks that the shared sign-in has not ended (`checkSSOLink`). For every session, each one also
+checks the tenant's MFA rule (`checkSessionPolicy`):
 
 - exchanging a code for tokens
 - refreshing tokens
 - using an access token on Chabi's own API
 - introspection.
 
-**Other changes that end shared sign-ins:** a password change or reset, MFA turned on or off,
-a disabled user, a sign-in app that is disabled or deleted, and a suspended tenant.
+**Other changes that end shared sign-ins:** a password change or reset, MFA turned on (also by
+setting it up at sign-in) or off, a disabled user, a sign-in app that is disabled or deleted, and
+a suspended tenant. **Turning on the tenant's MFA rule ends none.** The rule is checked at every
+use instead (T13).
+
+**The first step of setting up MFA** (`POST /api/v1/auth/login/mfa/enroll`, `beginMfaEnrollment`,
+`BeginMFAEnrollment`) is a call of the normal sign-in, with the sign-in app's credentials. The
+code of the new authenticator then goes to `/sso/authorize`.
 
 ## 6. Threats
 
@@ -151,7 +159,7 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 | T10 | A sign-in replaces the `sso_token`, then fails. Nobody has the new token, so nobody can sign out | If a step fails after the token was created or replaced, the shared sign-in ends with its sessions. An unknown result of the replacement counts as a failure. This work goes on if the caller has gone | `TestSSOUndeliveredTokenEndsTheSharedSignIn`, `TestSSOUndoOutlivesTheRequest` (`internal/service`); Suite `UndeliveredToken` | A crash, a lost answer, a server stop or a failed end can still leave one behind (part 7) |
 | T11 | Uses a setting that was just turned off, from an old copy in Redis | The two sign-in calls read the sign-in app, its secret, the tenant, the target application and the user from the database | `TestSSONeverUsesTheLookup`, `TestAuthenticateSSOClientIgnoresCache` (`internal/service`); `TestRedisWithEachDatabase/<db>/<mode>/SSOIgnoresAnOldCopy` (`tests/e2e`) | The end-to-end test covers an old copy of the **tenant**. An old copy of an **application** has no end-to-end test, only the service tests |
 | T12 | Uses the new `redirect_to` in an error to send a user to another site | Chabi adds `redirect_to` only to the three `prompt` errors, and only after it accepted the application and its redirect address. It holds the error code, `state` and `iss`, never a secret | `TestSSONoErrorRedirectBeforeTheRedirectIsAccepted`, `TestSSOPromptErrorsCarryARedirect` (`internal/service`); `TestErrorRedirectOnlyToChabisAnswer` (`examples/sso/signin`) | The address was accepted when the request began. If it is removed while the request runs, the answer can still name it (part 7) |
-| T13 | The tenant's rule that everyone must use MFA is turned on while a sign-in runs | **Not tested yet.** That rule is not in this version of the code. It waits for another change | None | Review this row again when the rule and its tests are here |
+| T13 | Uses a shared sign-in without a second factor after the tenant's rule (`mfa_required`) began to cover the user, or opens one while the rule is being turned on | A use checks the rule against the database, and answers `login_required` with `redirect_to`, also for `prompt=none`. Nothing is opened, and nothing ends. The rule is checked again when a code is exchanged, at each refresh, on Chabi's own API and at introspection. A new sign-in that began before the change is refused, and its shared sign-in ends. The sign-in that follows asks for the second step, or for setting up MFA, which ends the old shared sign-in and starts a new one | `TestTenantMFARuleRefusesSharedSignInWithoutIt`, `TestSSOPromptNoneUnderTheMFARule`, `TestMFARuleTurnedOnDuringSSO`, `TestSSOEnrollmentReplacesTheSharedSignIn`, `TestSSORefusesNonPasswordEnrollment` (`internal/service`); Suite `MFARule` | A use, or a sign-in with an old `sso_token`, that runs while the rule is turned on can still return a code, which cannot be exchanged. The first set-up trusts the password alone. A tenant administrator can turn the rule off, and shared sign-ins without a second factor then work again. All three are in [part 7](#the-tenants-mfa-rule) |
 | T14 | An older database is restored, and shared sign-ins that had ended work again | **No rule in the code.** Chabi cannot see that a database is old. The security stamp does not help, because the old password hash comes back too | None | The old settings come back too: a sign-in app that was changed, cleared, disabled or deleted since the backup, a sign-in app secret that was replaced, and single sign-on that was turned off for an application. An operator must put all of this right before users come back. See [below](#after-restoring-a-database) |
 | T15 | An older Chabi server, which does not check the shared sign-in, answers a request | Logout also revokes each session, and an older server checks that. The security stamp catches a password or MFA change made by an older server | For the revoked sessions: `TestWhatEndsASharedSignIn`, case "shared logout". For the stamp: `TestSSOTokenRefusals`, case "password changed elsewhere", and `TestSSOSecurityStamp` (all `internal/service`) | Until every session is revoked, an older server still accepts it. No test runs a real older server. Update **every** server before choosing a sign-in app, and before going back, clear every sign-in app and then check that the sessions opened through single sign-on have ended |
 | T16 | Someone treats the refusal of `Origin` as proof that the caller is a server | A request with an `Origin` header is refused before any credential is checked. **It catches mistakes in browser code, and proves nothing.** Any program can leave the header out. The client secret is the proof | `TestSSORefusesBrowsers`, `TestAuthenticateSSOClientRefusesOrigin` (`internal/service`); `TestSSOOriginRefusedREST` (`internal/httpapi`), `TestSSOOriginRefusedGraphQL` (`transport/graphql`), `TestSSOOriginRefusedGRPC` (`transport/grpc`) | A sign-in app that puts its secret in browser code has given it away |
@@ -195,8 +203,37 @@ These are known. The reviewer decides whether they are acceptable.
   sign-in relies on." *Reason:* the call is not a ban. Disabling the user is.
 
 The quoted sentences are from the [low-level design](lld.md#7-data-design), "Known limits".
-Two more limits there are choices, not risks: device tokens are ignored, and only a password
-with an optional MFA code can start a shared sign-in.
+Two more limits there are choices, not risks: device tokens are ignored, and only a password,
+with an authenticator or recovery code if one is needed, can start a shared sign-in.
+
+### The tenant's MFA rule
+
+The [low-level design](lld.md#tenant-policy) describes the rule for all of Chabi. For single
+sign-on, this is accepted:
+
+- **A code can be created and then refused.** A use checks the rule once, before it opens the
+  session. If the rule is turned on after that, the call still returns a code. The exchange checks
+  the rule again and refuses it (`invalid_grant`). The same happens to a sign-in with an old
+  `sso_token` that passed its password check before the change: the answer has a code that gives no
+  tokens, and a new `sso_token` that opens nothing but still ends the shared sign-in. If the rule
+  is turned on while the exchange itself runs, the application gets tokens, and Chabi refuses them
+  at their next check. *Reason:* the last check decides, and nobody holds a session that works.
+- **The refusal does not end the shared sign-in.** It stays until it expires or something else
+  ends it, and works again if the rule is turned off. *Reason:* a rule that is turned on by
+  mistake can be undone. A shared logout with its token still works.
+- **The first set-up is trust on first use.** Whoever knows the password of a covered user without
+  MFA can set up their own authenticator through the sign-in app, as in the normal sign-in. The
+  user gets an email.
+- **Recovery codes can be lost.** If a sign-in that sets up MFA fails after the code was accepted,
+  MFA is on, the new shared sign-in ends (T10), and nobody has seen the recovery codes. The user
+  signs in with the next code of the authenticator and can then replace them. *Reason:* the codes
+  are shown only once, in the answer that failed.
+- **Any change of the policy refuses a sign-in that is starting a shared sign-in at that moment**
+  (`login_required`), also a change that has nothing to do with MFA. See "An unrelated change can
+  refuse a sign-in" above. A tenant administrator can cause it, and not only the holder of the
+  root key.
+- **With `mfa_required=admins`,** a user counts as an administrator by the roles at the moment of
+  each check. A shared sign-in without a second factor stops working for a user who becomes one.
 
 ### A new token that is lost
 
@@ -316,6 +353,7 @@ Chabi cannot check these. The last column shows where the example does each one,
 | Pass the application's request on unchanged | `signin/server.go` (`checkRequest`, `authorize`) |
 | Redirect only to the `redirect_to` that Chabi returned, for a code and for an error | `signin/server.go` (`leadsBack`, `redirect`, `authorize`) |
 | Send the old `sso_token` with a new sign-in, so that Chabi can renew or end the old one | `signin/server.go` (`login`, `mfa`) |
+| Let a user set up MFA when Chabi answers `mfa_enrollment_required`: show the secret and the recovery codes once, only to that browser, and never store or log them or the `enrollment_token` | **Not done in the example:** it shows an error page |
 | Show which account is used, and offer "Use another account" and "Sign out everywhere" | `signin/pages.go`, `signin/server.go` (`loginForm`, `account`, `logout`) |
 | Limit how often one browser address can cause a call to Chabi | **Not done in the example** (T19) |
 

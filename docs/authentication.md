@@ -1633,7 +1633,8 @@ What to send to `/sso/authorize`, besides the application's own request:
 | Send | Answer |
 |---|---|
 | `email` and `password` (then `mfa_token` and `mfa_code`, if the user has MFA) | A code and a new `sso_token`, shown only this once. If the browser already has an `sso_token`, send it too: the same user's shared sign-in is renewed, and another user's is ended |
-| `sso_token` alone | A code, without a password, and no new `sso_token`. If the token cannot be used: `login_required` |
+| `enrollment_token` and `mfa_code`, if the tenant [requires MFA](#enrolment-at-sign-in) and the user has none | The same, and the user's `recovery_codes`, shown only this once. The user's older shared sign-ins end |
+| `sso_token` alone | A code, without a password, and no new `sso_token`. If the token cannot be used, or the tenant requires MFA of the user and the shared sign-in had no second step: `login_required` |
 
 `prompt` and `max_age` work as OpenID Connect Core section 3.1.2.1 describes:
 
@@ -1664,6 +1665,9 @@ Without it, you can show your sign-in form for the first two instead. No other e
 - a sign-in that failed after Chabi created or replaced the `sso_token`, because nobody received
   the new one. The user signs in again. If the sign-in **succeeded** but Chabi's answer, with the new
   `sso_token`, is lost on the network, Chabi cannot know, and the shared sign-in stays.
+
+A tenant that starts to [require MFA](#what-turning-a-rule-on-does) ends no shared sign-in. One without
+a second step opens nothing while the rule covers its user, and works again if the rule is turned off.
 
 It also stops working after its [time limits](configuration.md#single-sign-on-not-ready). Sessions
 that are already open then keep working. An application's own [sign-out](#sign-out) ends only that
