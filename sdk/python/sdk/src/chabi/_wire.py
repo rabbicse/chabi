@@ -120,13 +120,17 @@ def check_path(path: str) -> None:
     resolved by whatever answers there: a base URL with a path of its own shares its
     host with something else, which must not get this request. A segment ``.`` or
     ``..`` is refused wherever it is, also when it is percent-encoded, and so is a
-    backslash, which some servers read as a slash. The path is not quoted in the error.
+    backslash, which some servers read as a slash, and a ``#``, which starts a fragment.
+    The path is not quoted in the error.
     Transports call this again before sending, for a request not made by ``build``.
     """
     if not path.startswith("/"):
         raise ValueError("path must start with /")
     if not path.isascii() or any(ch <= " " or ch == "\x7f" for ch in path):
         raise ValueError("path must not contain spaces, control or non-ASCII characters")
+    if "#" in path:
+        # urllib drops it and all that follows, so what is sent would not be what is checked below.
+        raise ValueError("path must not contain a fragment")
     if path.startswith("//"):
         raise ValueError("path must start with one /, not with a host")
     before_query = path.split("?", 1)[0]

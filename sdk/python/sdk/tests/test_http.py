@@ -318,6 +318,26 @@ class HttpTest(unittest.TestCase):
                 sender.assert_not_called()
             self.assertEqual(fake.requests, [])
 
+    def test_a_path_is_sent_as_it_was_checked(self) -> None:
+        """What urllib would strip or rewrite in a path is refused: the check is about what is sent."""
+        transport = UrllibTransport("https://id.example.com/auth")
+        with mock.patch.object(_http, "_SEND", side_effect=OSError) as sender:
+            for number in range(256):
+                ch = chr(number)
+                for path in (f"/..{ch}", f"/{ch}..", f"/a/..{ch}/users", f"/a{ch}b", f"/a?b{ch}", f"/a{ch}", f"{ch}/a"):
+                    with self.subTest(path=path):
+                        sender.reset_mock()
+                        try:
+                            transport(Request("GET", path, {}, None))
+                        except ValueError:
+                            sender.assert_not_called()
+                            continue
+                        except ChabiUnavailableError:
+                            pass
+                        outgoing = sender.call_args.args[0]
+                        self.assertEqual((outgoing.host, outgoing.selector), ("id.example.com", "/auth" + path))
+                        self.assertNotIn(ch, "#" + "".join(map(chr, range(33))) + "\x7f")
+
     def test_errors_do_not_carry_secrets(self) -> None:
         with FakeChabi() as fake:
             fake.add_user("ada@example.com", "right")
