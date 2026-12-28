@@ -377,8 +377,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 21 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 21", len(credential))
+	if len(credential) != 25 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 25", len(credential))
 	}
 	services := len(credential)
 	if m := chabipb.File_chabi_v1_oauth_proto.Services().ByName("OAuthService").Methods().ByName("Revoke"); m == nil {
