@@ -141,6 +141,12 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
     without the check that the code belongs to the calling application → `TestSSOJourneys` fails at
     step 7.
   - Not broken: an application's token sent as `sso_token`. No single line holds this rule.
+  - Also refused: an `mfa_token` or `enrollment_token` that did not follow an email and a password.
+    Code: `passwordOnly` in `completeMFAStep` (`mfa.go`) and `completeEnrollment` (`enrollment.go`).
+    Tests: `TestSSOOnlyAPasswordFirstStep`, `TestSSORefusesNonPasswordEnrollment`
+    (`internal/service`); `TestSSOWithOPAQUEREST`, `TestSSOWithOPAQUEGraphQL`,
+    `TestSSOWithOPAQUEGRPC`. Broken after the merge with OPAQUE over GraphQL and gRPC: either check
+    removed → the three transport tests fail.
 - [ ] **R16. The two sign-in calls spend the per-address limit for credentials.**
   - Code: `ServeHTTP` (`internal/httpapi/middleware.go`), `throttled`
     (`transport/graphql/resolver.go`), `credentialServices` (`transport/grpc/interceptors.go`).
@@ -234,7 +240,10 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
     (`sso_events.go`).
   - Tests: `TestWhatEndsASharedSignIn` (one case for each row),
     `TestChangingTheSignInAppEndsSharedSignIns`, `TestSignInAppOrTenantGoneEndsSharedSignIns`,
-    `TestOtherChangesKeepSharedSignIns` (`internal/service`).
+    `TestOtherChangesKeepSharedSignIns` (`internal/service`). `TestSSORevokedTokenEndsOnlyItsSession`:
+    revoking an application's token, or its own logout, ends that session only.
+  - Broken after the merge with token revocation: `revokeForToken` (`revoke.go`) also ends the user's
+    shared sign-ins → `TestSSORevokedTokenEndsOnlyItsSession` fails for both kinds of token.
   - Broken in this stage: `UpdateUser` (`manage.go`) without its call to `endUserSSO` →
     `TestWhatEndsASharedSignIn/user_disabled` fails. `ConfirmTOTP` (`mfa.go`) without it → the case
     `MFA_turned_on` fails.
@@ -316,7 +325,10 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   - Code: no single place. Start with `auditSSO` and `endSSO` (`sso.go`) and the request log in
     `internal/httpapi/middleware.go`.
   - Tests: `TestSSOFlowREST` (`internal/httpapi`), `TestSSOStartAndUse` (`internal/service`);
-    `TestSSOJourneys`, step 10 (the server's log), and `TestRedact` (`tests/e2e`).
+    `TestSSOJourneys`, step 10 (the server's log), and `TestRedact` (`tests/e2e`);
+    `TestSSOEventsInTheAuditExport` (`internal/service`: every single sign-on event as exported).
+  - Broken after the merge with the audit export: `auditSSO` with the token's hash in the metadata →
+    `TestSSOEventsInTheAuditExport` fails.
   - Broken in this stage: a log line with the `sso_token` → `TestSSOJourneys` fails at step 10, on
     all three transports.
   - Limits: the log scan looks for the two `sso_token`s, the three client secrets and the password. It

@@ -65,7 +65,9 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   the dependency.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can
   carry authority of their own.
-- **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
+- **More per-tenant settings**: password rules beyond a minimum length, signing keys, issuers.
+  The [tenant policy](authentication.md#tenant-policy) already sets the minimum length, the
+  lockout and the MFA rule.
 - **Webhooks.**
 - **An admin console** (web UI) over the management API.
 - **Publishing the SDKs.** A TypeScript SDK is in the repository

@@ -173,6 +173,9 @@ What it does, and what it does not:
 - **A session that the tenant's [MFA rule](#what-turning-a-rule-on-does) stopped can still
   be revoked**, with its refresh token or an unexpired access token. It then stays ended when
   the rule is turned off.
+- **Only that application's session ends, as with `logout`.** If it came from a shared sign-in
+  ([single sign-on](#single-sign-on-not-ready), not ready to use), the shared sign-in and the
+  other applications' sessions go on, and the application can be opened again without a password.
 - **A token of another application is answered with `200` and left alone**, like a token
   Chabi does not know. RFC 7009 describes refusing that request; Chabi does not, so that
   the route cannot be used to find out which tokens exist. So `200` means "nothing more to
@@ -1562,7 +1565,8 @@ The same operations are served over GraphQL and gRPC (experimental, off by defau
 independently reviewed). The rules, the error codes and the rate limit are those of REST,
 and MFA follows the proof, with a tenant's [MFA rule](#tenant-policy) applied as after a
 password. While `CHABI_OPAQUE_KEY` is unset, each fails with `not_found`.
-Single sign-on does not take OPAQUE. The tests of the two transports use a stand-in
+Single sign-on (not ready to use) does not take OPAQUE, nor an `mfa_token` or `enrollment_token`
+that followed an OPAQUE proof. The tests of the two transports use a stand-in
 protocol; one end-to-end test, `TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's
 own client.
 
@@ -1784,8 +1788,8 @@ A tenant that starts to [require MFA](#what-turning-a-rule-on-does) ends no shar
 a second step opens nothing while the rule covers its user, and works again if the rule is turned off.
 
 It also stops working after its [time limits](configuration.md#single-sign-on-not-ready). Sessions
-that are already open then keep working. An application's own [sign-out](#sign-out) ends only that
-application's session.
+that are already open then keep working. An application's own [sign-out](#sign-out), or its
+[token revocation](#revoking-a-token), ends only that application's session.
 
 **The sign-in app must** keep every `sso_token` on its server, encrypted, and never put one in a
 URL, a log or a page. It must give the browser only a random session ID and change it at every

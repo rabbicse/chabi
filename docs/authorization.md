@@ -185,6 +185,7 @@ Deleting an application deletes its sessions.
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
 `token.reuse_detected`, `user.password.changed`, `user.password.reset`,
-`user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, and
+`user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
+`session.sso_detached` (single sign-on, not ready to use), and
 `application.*`, `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
 changes. Each records the actor, target, IP address, user agent and request ID.

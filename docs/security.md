@@ -648,6 +648,8 @@ Known differences and limits:
 
 - Revoking a refresh token or an unexpired access token ends the whole session, refresh
   token and all. One access token cannot be revoked while its session lives.
+- A session that came from a shared sign-in (single sign-on, not ready to use) ends alone. The
+  shared sign-in goes on, so the application can be opened again without a password.
 - A resource server that verifies access tokens offline accepts them until `exp`. A
   revocation is seen at once by Chabi's API and by both introspection routes.
 - An expired access token revokes nothing; revoke the refresh token to sign out.

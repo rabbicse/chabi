@@ -114,7 +114,11 @@ checks the tenant's MFA rule (`checkSessionPolicy`):
 - exchanging a code for tokens
 - refreshing tokens
 - using an access token on Chabi's own API
-- introspection.
+- introspection, over both REST routes and their GraphQL and gRPC form.
+
+**Token revocation** (`POST /api/v1/oauth/revoke`, `revokeToken`, `Revoke`) needs no such check,
+because it only ends a session. As with the application's own sign-out, only that session ends: the
+shared sign-in and the sessions of other applications go on.
 
 **Other changes that end shared sign-ins:** a password change or reset, MFA turned on (also by
 setting it up at sign-in) or off, a disabled user, a sign-in app that is disabled or deleted, and
@@ -308,7 +312,7 @@ confirms that it has the token. That would change the API.
   sessions already opened from it keep working, and each refresh extends them. So whoever opened one
   with a stolen `sso_token` keeps it, until something ends it: a shared logout, a password change or
   reset, MFA turned on or off, a disabled user, a sign-in app that is set again, cleared, disabled or
-  deleted, a suspended tenant, an administrator, or that application's own sign-out. A shared logout
+  deleted, a suspended tenant, an administrator, or that application's own sign-out or token revocation. A shared logout
   still works after expiry, if the sign-in app kept the token. *Reason:* each application has its own
   session length.
 - **If ending the shared sign-ins fails when MFA is turned on, the user is not told.** They see success
