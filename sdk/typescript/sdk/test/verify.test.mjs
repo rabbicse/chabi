@@ -447,6 +447,14 @@ test("an outage does not turn valid tokens into invalid ones", LIMIT, async () =
     assert.equal((await v.verify(token)).sub, chabi.user.id);
     // Still an outage; a token that is really bad is still refused as such.
     await refused(v.verify(await chabi.signAccessToken({ aud: "app_other" })), "invalid_token", "aud");
+    // A key ID that is not known may be that of a new key: no verdict while the key set cannot be fetched.
+    const madeUp = await chabi.signAccessToken({}, { kid: "made-up" });
+    const unknown = await rejection(v.verify(madeUp));
+    assert.ok(unknown instanceof KeysUnavailableError, `expected a KeysUnavailableError, got ${unknown?.name}`);
+    assert.equal(unknown.status, 503);
+    chabi.jwks.fail(false);
+    clock.t += 31_000;
+    await refused(v.verify(madeUp), "invalid_token", "unknown key");
     chabi.jwks.stall(true);
     clock.t += 301_000;
     assert.equal((await v.verify(token)).sub, chabi.user.id, "a key set that hangs is waited for only briefly");

@@ -11,6 +11,7 @@
  */
 import { decodeProtectedHeader, errors, importJWK, jwtVerify } from "jose";
 import { ForbiddenError, TokenError } from "./errors.js";
+import { positive } from "./http.js";
 import { ALGORITHMS, KeyCache } from "./jwks.js";
 import type { Algorithm } from "./jwks.js";
 
@@ -193,8 +194,8 @@ export interface Verifier {
    * The claims of an access token of the configured issuer for the configured
    * application. Rejects with a TokenError (`token_expired` for a token that is sound
    * and past its time, `invalid_token` for everything else), or with a
-   * KeysUnavailableError when the keys could not be fetched and none are known: that is
-   * an outage, not a verdict on the token.
+   * KeysUnavailableError when the token's key is not known and the last fetch of the key
+   * set failed: that is an outage, not a verdict on the token.
    */
   verify(token: string): Promise<Claims>;
   /**
@@ -229,12 +230,6 @@ function refusal(thrown: unknown): TokenError {
   if (thrown instanceof errors.JOSEAlgNotAllowed) return invalid("algorithm");
   if (thrown instanceof errors.JWSInvalid || thrown instanceof errors.JWTInvalid) return invalid("malformed");
   return invalid("verification");
-}
-
-function positive(value: unknown, fallback: number, what: string): number {
-  if (value === undefined) return fallback;
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new TypeError(`${what} must be a number above 0`);
-  return value;
 }
 
 /**
@@ -326,7 +321,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
     if (typeof kid !== "string" || kid === "") throw invalid("kid");
 
     // 3. The key published for this key ID and this algorithm. A KeysUnavailableError
-    // passes through as it is: no keys is an outage, not an invalid token.
+    // passes through as it is: it reports an outage, not an invalid token.
     const jwk = await cache.key(kid, algorithm);
     if (jwk === undefined) throw invalid("unknown key");
 

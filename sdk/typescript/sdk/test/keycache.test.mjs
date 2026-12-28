@@ -105,11 +105,14 @@ test("made-up key IDs cannot hammer the JWKS endpoint", async () => {
     assert.ok(await cache.key("key-1", "RS256"));
     assert.equal(chabi.jwks.fetches, 1);
 
-    /** A hundred key IDs nobody has, half of them at once. */
-    const hammer = async (round) => {
-      for (let i = 0; i < 50; i++) assert.equal(await cache.key(`made-up-${round}-${i}`, "RS256"), undefined);
-      const together = await Promise.all(Array.from({ length: 50 }, (_, i) => cache.key(`made-up-${round}-b${i}`, "RS512")));
-      assert.ok(together.every((key) => key === undefined));
+    /** A hundred key IDs nobody has, half of them at once. In an outage each is answered as one. */
+    const hammer = async (round, outage = false) => {
+      const answered = async (kid, alg) => {
+        if (outage) assertUnavailable(await rejection(cache.key(kid, alg)), kid);
+        else assert.equal(await cache.key(kid, alg), undefined, kid);
+      };
+      for (let i = 0; i < 50; i++) await answered(`made-up-${round}-${i}`, "RS256");
+      await Promise.all(Array.from({ length: 50 }, (_, i) => answered(`made-up-${round}-b${i}`, "RS512")));
     };
 
     clock.t += MIN_REFETCH_MS - 1;
@@ -127,13 +130,13 @@ test("made-up key IDs cannot hammer the JWKS endpoint", async () => {
     // A fetch that failed counts as much as one that worked.
     chabi.jwks.fail(true);
     clock.t += 1;
-    await hammer(4);
+    await hammer(4, true);
     assert.equal(chabi.jwks.fetches, 3);
     clock.t += MIN_REFETCH_MS - 1;
-    await hammer(5);
+    await hammer(5, true);
     assert.equal(chabi.jwks.fetches, 3);
     clock.t += 1;
-    await hammer(6);
+    await hammer(6, true);
     assert.equal(chabi.jwks.fetches, 4);
   });
 });
@@ -194,13 +197,11 @@ test("an outage does not turn valid tokens into invalid ones", async () => {
       // caller, and one that ends after the clock moved counts as an attempt made then.
       // A key that is not known waits for the running fetch and starts none of its own.
       await arrived(chabi, 2 + i);
-      assert.equal(await cache.key("made-up", "RS256"), undefined);
+      assertUnavailable(await rejection(cache.key("made-up", "RS256")));
       assert.equal(chabi.jwks.fetches, 2 + i, "one attempt for each time the floor passed");
       clock.t += MIN_REFETCH_MS;
     }
     assert.equal(chabi.jwks.fetches, 6, "the cache kept trying");
-    // A key nobody has is still "not found", not an outage: there are keys.
-    assert.equal(await cache.key("made-up", "RS256"), undefined);
 
     chabi.jwks.fail(false);
     clock.t += MIN_REFETCH_MS;
@@ -235,6 +236,64 @@ test("an outage does not turn valid tokens into invalid ones", async () => {
   assert.equal(error.cause?.code, "ECONNREFUSED");
   const shown = inspect(error, { depth: Infinity }) + String(error) + JSON.stringify(error);
   assert.ok(!shown.includes("URL-MARKER") && !shown.includes(closed.url), "the error does not hold the URL");
+});
+
+test("a key that is not known is an outage only while the newest fetch failed", async () => {
+  await withCache(async ({ chabi, cache, clock }) => {
+    const key = await cache.key("key-1", "RS256");
+
+    // The newest fetch worked, so the key set does not have the key.
+    assert.equal(await cache.key("key-2", "RS256"), undefined);
+    assert.equal(chabi.jwks.fetches, 1);
+    clock.t += MIN_REFETCH_MS;
+    assert.equal(await cache.key("key-2", "RS256"), undefined);
+    assert.equal(chabi.jwks.fetches, 2, "fetched again, with the same result");
+
+    // The newest fetch failed: key-2 may have been published since. Nobody can say.
+    chabi.jwks.rotate();
+    chabi.jwks.fail(true);
+    clock.t += MIN_REFETCH_MS;
+    assertUnavailable(await rejection(cache.key("key-2", "RS256")), "the caller that waited for the fetch");
+    assert.equal(chabi.jwks.fetches, 3);
+    clock.t += MIN_REFETCH_MS - 1;
+    assertUnavailable(await rejection(cache.key("key-2", "RS256")), "a caller for whom no fetch is due");
+    assertUnavailable(await rejection(cache.key("key-1", "RS384")), "a known key ID with another algorithm");
+    assert.equal(chabi.jwks.fetches, 3, "the answer costs no fetch");
+    // What is known goes on, within its lifetime and past it.
+    assert.deepEqual(await cache.key("key-1", "RS256"), key);
+    clock.t += TTL;
+    assert.deepEqual(await cache.key("key-1", "RS256"), key);
+    await arrived(chabi, 4);
+    assertUnavailable(await rejection(cache.key("key-2", "RS256")), "the second failure in a row");
+
+    // Chabi is back: the new key is found, and a key nobody has is unknown again.
+    chabi.jwks.fail(false);
+    clock.t += MIN_REFETCH_MS;
+    assert.ok(await cache.key("key-2", "RS256"));
+    assert.equal(await cache.key("key-3", "RS256"), undefined);
+    assert.equal(chabi.jwks.fetches, 5);
+  });
+
+  // The error names what failed, also for a caller for whom no fetch is due.
+  let broken = false;
+  const flaky = async (...args) => {
+    if (broken) throw Object.assign(new TypeError("fetch failed THROW-MARKER"), { code: "ECONNRESET" });
+    return fetch(...args);
+  };
+  await withCache(
+    async ({ cache, clock }) => {
+      await cache.key("key-1", "RS256");
+      broken = true;
+      clock.t += MIN_REFETCH_MS;
+      for (let i = 0; i < 2; i++) {
+        const error = await rejection(cache.key("key-2", "RS256"));
+        assertUnavailable(error);
+        assert.equal(error.cause?.code, "ECONNRESET");
+        assert.ok(!inspect(error, { depth: Infinity }).includes("THROW-MARKER"));
+      }
+    },
+    { fetch: flaky },
+  );
 });
 
 test("a stale key waits only briefly for a slow fetch", async () => {
@@ -289,11 +348,11 @@ test("the brief wait for a slow fetch is counted from the start of the fetch", {
         assert.ok(took < WAIT / 4, `a caller after the wait is not held at all (${took} ms)`);
       }
       // A key that is not known still waits for the fetch itself.
-      const unknown = cache.key("key-2", "RS256");
+      const unknown = rejection(cache.key("key-2", "RS256"));
       assert.equal(await Promise.race([unknown, sleep(WAIT / 2, "waiting")]), "waiting");
       assert.equal(chabi.jwks.fetches, 2);
-      chabi.jwks.stall(false);
-      assert.equal(await unknown, undefined);
+      chabi.jwks.stall(false); // which drops the request: a failed fetch
+      assertUnavailable(await unknown);
     },
     { staleWaitMs: WAIT, timeoutMs: 10_000 },
   );
@@ -489,7 +548,7 @@ test("a JWKS answer that is too large or not JSON is a failed fetch", async () =
       const before = served;
       // Past the lifetime: an answer that counted as a key set would replace k1 with k2.
       clock.t += TTL + 1;
-      assert.equal(await cache.key("k2", "RS256"), undefined, `${what}: its keys are not used`);
+      assertUnavailable(await rejection(cache.key("k2", "RS256")), `${what}: its keys are not used`);
       assert.equal(served, before + 1, `${what}: it was fetched`);
       assert.ok(await cache.key("k1", "RS256"), `${what}: the old keys stay`);
     }

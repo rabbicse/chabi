@@ -2,10 +2,11 @@
  * Which keys of a key set (the format of RFC 7517) may verify a token, and for which
  * algorithm. The rules are those of Chabi's own verifier (`src/jwt/jwks.go`). This file
  * decides that, and fetches and caches the set (KeyCache) as Chabi's own guard does
- * (`src/guard/guard.go`). The signature check is elsewhere.
+ * (`src/guard/guard.go`), except that it tells a key the set does not have from one it
+ * could not ask for. The signature check is elsewhere.
  */
 import { KeysUnavailableError, safeCause } from "./errors.js";
-import { assertSecureUrl, discard, isRedirect, readBody } from "./http.js";
+import { assertSecureUrl, discard, isRedirect, readBody, withinTime } from "./http.js";
 
 export type Algorithm = "RS256" | "RS384" | "RS512";
 
@@ -192,7 +193,9 @@ export class KeyCache {
   #attemptedAt = 0;
   /** The fetch that is running. */
   #running: Refresh | undefined;
-  /** Why the last fetch failed, as a stand-in (see safeCause); undefined when it gave no error. */
+  /** Whether the last fetch failed. What the cache lacks may then have been published since the one that worked. */
+  #failed = false;
+  /** Why it failed, as a stand-in (see safeCause); undefined when it gave no error. */
   #failure: Error | undefined;
 
   constructor(options: KeyCacheOptions) {
@@ -215,8 +218,9 @@ export class KeyCache {
 
   /**
    * The key published for this key ID and algorithm, or undefined when the key set has
-   * none. Rejects with KeysUnavailableError only when there are no keys at all and they
-   * could not be fetched.
+   * none. Only a fetch that worked can say that it has none: when the cache does not hold
+   * the key and the last fetch failed, this rejects with KeysUnavailableError, so an
+   * outage is not reported as a bad token. A key that is held works during an outage too.
    */
   async key(kid: string, alg: Algorithm): Promise<JsonWebKey | undefined> {
     // Everything up to the first await runs without another caller in between: the
@@ -229,8 +233,8 @@ export class KeyCache {
       this.#running = this.#refresh();
     }
     const running = this.#running;
-    // No fetch is due yet: the answer is what the cache holds.
-    if (running === undefined) return cached;
+    // No fetch is due yet: the answer is what the last one left.
+    if (running === undefined) return this.#answer(cached);
 
     if (cached !== undefined) {
       // The key is known but old. The fetch gets a short while, counted from its own
@@ -241,10 +245,15 @@ export class KeyCache {
       await running.done;
     }
 
-    if (this.#keys === undefined) {
+    return this.#answer(this.#keys?.find(kid, alg));
+  }
+
+  /** What `key` answers for what the cache holds, when no fetch is waited for. */
+  #answer(held: JsonWebKey | undefined): JsonWebKey | undefined {
+    if (held === undefined && this.#failed) {
       throw new KeysUnavailableError(undefined, this.#failure === undefined ? undefined : { cause: this.#failure });
     }
-    return this.#keys.find(kid, alg);
+    return held;
   }
 
   /** Starts a fetch. Its `done` settles, never rejects, once the cache holds the outcome. */
@@ -256,11 +265,13 @@ export class KeyCache {
     });
     // The outcome is recorded in a `then`, which runs later even when the fetch fails at
     // once: #running is assigned by then, so it is cleared after it is set and not before.
-    const done = this.#loadInTime().then(
+    // No caller can cancel the fetch, because others may be waiting for it; only the limit can.
+    const done = withinTime(this.#timeoutMs, (signal) => this.#load(signal)).then(
       (keys) => {
         clearTimeout(briefTimer);
         this.#attemptedAt = this.#fetchedAt = this.#now();
         this.#keys = keys;
+        this.#failed = false;
         this.#failure = undefined;
         this.#running = undefined;
       },
@@ -268,39 +279,12 @@ export class KeyCache {
         clearTimeout(briefTimer);
         // The keys stay as they are.
         this.#attemptedAt = this.#now();
+        this.#failed = true;
         this.#failure = failure === undefined ? undefined : safeCause(failure);
         this.#running = undefined;
       },
     );
     return { done, brief };
-  }
-
-  /**
-   * Fetches the key set within the time limit. The limit is the cache's own timer: a
-   * `fetch` that was passed in and does not heed its signal still cannot keep the cache
-   * waiting, and the next caller can start another fetch.
-   */
-  #loadInTime(): Promise<KeySet> {
-    return new Promise<KeySet>((resolve, reject) => {
-      // No caller can cancel the fetch, because others may be waiting for it; only the limit can.
-      const abort = new AbortController();
-      const timer = setTimeout(() => {
-        const late = new Error("the time limit passed");
-        late.name = "TimeoutError";
-        reject(late);
-        abort.abort();
-      }, this.#timeoutMs);
-      this.#load(abort.signal).then(
-        (keys) => {
-          clearTimeout(timer);
-          resolve(keys);
-        },
-        (failure: unknown) => {
-          clearTimeout(timer);
-          reject(failure);
-        },
-      );
-    });
   }
 
   /** Fetches the key set. Rejects with what fetch threw, or with undefined when the answer is not a key set. */

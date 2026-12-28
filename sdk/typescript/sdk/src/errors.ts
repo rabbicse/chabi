@@ -174,7 +174,7 @@ export class ForbiddenError extends ChabiError {
   }
 }
 
-/** The signing keys could not be fetched and none are cached. Not a verdict on the token. */
+/** The token's key is not cached and the signing keys could not be fetched. Not a verdict on the token. */
 export class KeysUnavailableError extends ChabiError {
   readonly status = 503 as const;
 
