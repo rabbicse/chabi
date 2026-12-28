@@ -236,6 +236,7 @@ func TestNilAndZeroValuesArePrintedSafely(t *testing.T) {
 	for name, v := range map[string]any{
 		"a zero Secret": none, "a nil *Secret": (*Secret)(nil), "zero Tokens": Tokens{}, "a nil *Tokens": (*Tokens)(nil),
 		"a nil *Device": (*Device)(nil), "a nil *Authorization": (*Authorization)(nil), "a nil *Error": (*Error)(nil),
+		"a nil *PKCE": (*PKCE)(nil), "a zero PKCE": PKCE{}, "a nil *Credentials": (*Credentials)(nil), "zero RequestOptions": RequestOptions{},
 	} {
 		forms := printed(v)
 		if forms["%v"] == "" || forms["slog text"] == "" {

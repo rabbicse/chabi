@@ -850,6 +850,10 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		"a member further in":               {post(map[string]any{"a": []any{map[string]any{"password": "MARKER"}}, "email": "a@example.com"}), "MARKER"},
 		"JSON text of the caller":           {post(json.RawMessage(`{"password":"MARKER"}`)), "MARKER"},
 		"a value of the query":              {request{method: "GET", path: "/x?token=MARKER%2B1&q=1"}, "MARKER+1"},
+		"a value with a semicolon":          {request{method: "GET", path: "/x?q=1&token=ab;MARKER"}, "ab;MARKER"},
+		"a value after a semicolon":         {request{method: "GET", path: "/x?scope=ab;token=MARKER"}, "MARKER"},
+		"a query that is only a value":      {request{method: "GET", path: "/x?MARKER%2B1"}, "MARKER+1"},
+		"the same as it was sent":           {request{method: "GET", path: "/x?q=1&MARKER%2B1="}, "MARKER%2B1"},
 		"JSON with other spaces and order":  {post(map[string]any{"email": "a@example.com", "password": secret}), `{ "password": ` + jsonOf(true) + `, "email": "a@example.com" }`},
 		"JSON that escapes less":            {post(map[string]any{"password": secret}), jsonOf(false)},
 		"JSON in ASCII":                     {post(map[string]any{"password": secret}), strings.ReplaceAll(jsonOf(false), "é", `\u00E9`)},
@@ -872,12 +876,35 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		noMarkerIn(t, e, "MARKER")
 	}
 
+	// One inside the code, in any letter case. A short one may well be a part of a good code.
+	const long = "rt_0123456789-MARKER"
+	for _, code := range []string{"unknown_token." + long, strings.ToLower(long) + "_is_wrong"} {
+		for _, e := range answers(form("refresh_token", long), 400, code, "m") {
+			if e.Code != CodeUnexpected || e.Status != 400 {
+				t.Errorf("%s: got the code %s", code, e.Code)
+			}
+			noMarkerIn(t, e, long, strings.ToLower(long))
+		}
+	}
+	for _, password := range []string{"invalid", "input", "Invalid_Input"} {
+		for _, e := range answers(post(map[string]any{"password": password}), 400, "invalid_input", "m") {
+			if e.Code != CodeInvalidInput {
+				t.Errorf("with the password %s the code became %s", password, e.Code)
+			}
+		}
+	}
+
 	// What is no secret can be named, or the messages would be of no use.
 	public := map[string]any{
 		"client_id": "app_1", "email": "a@example.com", "name": "Ada", "redirect_uri": "https://app.example.com/cb", "scope": "openid", "grant_type": "password",
 		"password": "", "token": nil, "remember_device": true,
 	}
 	const message = "no app_1, a@example.com, Ada, https://app.example.com/cb, openid or password; true or null"
+	for _, e := range answers(request{method: "GET", path: "/x?email=&scope&client_id=app_1"}, 400, "invalid_input", "the email, scope or app_1 is wrong") {
+		if e.Message != "the email, scope or app_1 is wrong" {
+			t.Errorf("names of the query are taken for secrets: %q", e.Message)
+		}
+	}
 	for _, e := range answers(post(public), 400, "invalid_input", message) {
 		if e.Message != message || e.RequestID != message {
 			t.Errorf("got %q, %q", e.Message, e.RequestID)

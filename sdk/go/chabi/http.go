@@ -31,8 +31,10 @@ const (
 	maxAnswerBytes = 1 << 20
 	// maxMessageBytes is how much of a message is kept. Chabi's own are shorter.
 	maxMessageBytes = 256
-	defaultTimeout  = 10 * time.Second
-	userAgent       = "chabi-sdk-go/" + Version
+	// minLongSecretBytes is the length from which a secret is looked for inside a code too.
+	minLongSecretBytes = 16
+	defaultTimeout     = 10 * time.Second
+	userAgent          = "chabi-sdk-go/" + Version
 )
 
 type httpOptions struct {
@@ -355,8 +357,15 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool, secre
 		}
 		return shorten(said)
 	}
-	// A code is compared as a whole: a short password may well be a part of a good one.
-	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) }
+	// A short secret, such as a password, may well be a part of a good code, and is compared
+	// with the whole of it.
+	var long []string
+	for _, secret := range secrets {
+		if len(secret) >= minLongSecretBytes {
+			long = append(long, secret)
+		}
+	}
+	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) && !quotes(code, long) }
 	failure := func(code, message string, details map[string]string) *Error {
 		e := apiError(status, code, message, details)
 		e.RequestID = requestID(res.Header.Get("X-Request-ID"))
@@ -483,14 +492,35 @@ func secretsIn(r request, body []byte) []string {
 			add(password)
 		}
 	}
+	for name, list := range r.form {
+		if !publicMembers[name] {
+			for _, value := range list {
+				add(value)
+			}
+		}
+	}
+	// The query is the application's own text. url.ParseQuery leaves out what it does not
+	// like, so it is taken apart here: what comes after a semicolon counts as a pair too, and
+	// a name without a value is taken for a value.
+	addPair := func(pair string) {
+		name, value, _ := strings.Cut(pair, "=")
+		if decoded, _ := url.QueryUnescape(name); publicMembers[decoded] {
+			return
+		}
+		if value == "" {
+			value = name
+		}
+		add(value)
+		if decoded, err := url.QueryUnescape(value); err == nil && decoded != value {
+			add(decoded)
+		}
+	}
 	_, query, _ := strings.Cut(r.path, "?")
-	values, _ := url.ParseQuery(query)
-	for _, form := range []url.Values{values, r.form} {
-		for name, list := range form {
-			if !publicMembers[name] {
-				for _, value := range list {
-					add(value)
-				}
+	for pair := range strings.SplitSeq(query, "&") {
+		addPair(pair)
+		if strings.Contains(pair, ";") {
+			for part := range strings.SplitSeq(pair, ";") {
+				addPair(part)
 			}
 		}
 	}

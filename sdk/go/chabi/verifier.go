@@ -49,8 +49,13 @@ type VerifierConfig struct {
 	Now func() time.Time
 	// OnError answers a request that the middleware does not let through: with [WriteError]
 	// by default. It gets the whole error, so that the application can log Error.Reason,
-	// which the caller must not be told. One of your own has to write the answer, which
-	// WriteError does: net/http makes an empty 200 of none.
+	// which the caller must not be told. One of your own has to write the answer too: with
+	// none, net/http sends an empty 200. So end it with WriteError:
+	//
+	//	OnError: func(w http.ResponseWriter, r *http.Request, e *chabi.Error) {
+	//		log.Printf("%q: %v (%s)", r.URL.Path, e, e.Reason())
+	//		chabi.WriteError(w, e)
+	//	}
 	OnError func(http.ResponseWriter, *http.Request, *Error)
 }
 
@@ -133,9 +138,12 @@ type Claims struct {
 	// ID is the token's own.
 	ID string
 	// SessionID is empty in a token from the client-credentials grant.
-	SessionID                 string
-	TenantID, ClientID, Email string
-	Roles, Permissions        []string
+	SessionID string
+	// TenantID is the tenant of the user. The verifier does not check it: an application that
+	// serves one tenant, or keeps the data of several apart, has to compare it.
+	TenantID           string
+	ClientID, Email    string
+	Roles, Permissions []string
 	// Raw is the whole payload of the token.
 	Raw json.RawMessage
 }

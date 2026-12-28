@@ -77,11 +77,18 @@ func (v *Verifier) Authenticate(ctx context.Context, h http.Header) (*Claims, er
 
 type claimsKey struct{}
 
-// ClaimsFrom gives the claims that [Verifier.Middleware] put into a request's context. ok
-// is false, and the claims are nil, when the request did not go through it.
+// verified is what Middleware puts into a request's context: the claims, and who says so.
+type verified struct {
+	by     *Verifier
+	claims *Claims
+}
+
+// ClaimsFrom gives the claims that [Verifier.Middleware] put into a request's context: of
+// the innermost one, when the request went through several. ok is false, and the claims are
+// nil, when it went through none.
 func ClaimsFrom(ctx context.Context) (claims *Claims, ok bool) {
-	claims, ok = ctx.Value(claimsKey{}).(*Claims)
-	return claims, ok
+	from, ok := ctx.Value(claimsKey{}).(verified)
+	return from.claims, ok
 }
 
 // Middleware lets a request through only with an access token that verifies, and makes the
@@ -99,13 +106,14 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			v.refuse(w, r, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey{}, claims)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey{}, verified{v, claims})))
 	})
 }
 
 // RequirePermissions lets a request through only when its token carries every one of the
-// permissions, and answers 403 otherwise. It goes inside Middleware: a request that did not
-// go through that gets a 401, whatever it carries.
+// permissions, and answers 403 otherwise. It goes inside the Middleware of the same
+// verifier: a request that did not go through that, or went through the Middleware of
+// another verifier after it, gets a 401, whatever it carries.
 func (v *Verifier) RequirePermissions(permissions ...string) func(http.Handler) http.Handler {
 	permissions = slices.Clone(permissions)
 	return v.require(func(c *Claims) error { return c.RequirePermissions(permissions...) })
@@ -121,8 +129,11 @@ func (v *Verifier) RequireAnyRole(roles ...string) func(http.Handler) http.Handl
 func (v *Verifier) require(check func(*Claims) error) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			claims, _ := ClaimsFrom(r.Context()) // check refuses nil claims
-			if err := check(claims); err != nil {
+			from, _ := r.Context().Value(claimsKey{}).(verified)
+			if from.by != v { // a role for another application is none for this one
+				from.claims = nil // which check refuses
+			}
+			if err := check(from.claims); err != nil {
 				v.refuse(w, r, err)
 				return
 			}

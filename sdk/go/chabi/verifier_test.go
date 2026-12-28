@@ -463,6 +463,10 @@ func TestAnOutageDoesNotTurnValidTokensIntoInvalidOnes_Verifier(t *testing.T) {
 		refuses(t, "a signature with bits that no byte uses", v, known[:len(known)-1]+string(base64URLAlphabet[last|1]), CodeInvalidToken, "malformed")
 		refuses(t, "a signature shorter than any key", v, unsigned+signature[:340], CodeInvalidToken, "signature")
 		refuses(t, "a payload of an impossible length", v, strings.Split(known, ".")[0]+".A."+signature, CodeInvalidToken, "malformed")
+		for _, payload := range []string{"not-json", "", " ", "[]", "null", " null", "7", `"x"`, `{"exp":`, `{} {}`, `{"exp":"soon"}`, `{"iss":7}`, `{"roles":"admin"}`} {
+			token := strings.Split(known, ".")[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + signature
+			refuses(t, "the payload "+payload, v, token, CodeInvalidToken, "malformed")
+		}
 		server.fetched(t, fetches)
 
 		server.becomes(set("known"))

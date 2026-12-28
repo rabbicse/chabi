@@ -1,6 +1,7 @@
 package chabi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"encoding/base64"
@@ -96,7 +97,8 @@ type tokenRules struct {
 // verifyJWS checks a token and gives its claims. key finds a signing key as keyCache.key
 // does; it is not asked before the token's algorithm is known to be an accepted one, and
 // its error is returned as it is, because it says nothing about the token. Neither is it
-// asked for a token whose signature cannot be one, so an outage does not hide that.
+// asked for a token whose claims cannot be read or whose signature cannot be one, so an
+// outage does not hide that.
 //
 // CodeTokenExpired is for a token that was good: everything else is checked before the
 // time it ends. The claims' names are read by encoding/json, as src/jwt does, in any
@@ -123,11 +125,23 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 	for _, alg := range rules.algorithms {
 		validation.Algorithms = append(validation.Algorithms, jwt.Algorithm(alg))
 	}
-	var noKeyID, tooShort bool
+	// src/jwt gives no claims with an error, and reads them only once it has a key, so they
+	// are read here. Nothing is to be made of them before the signature is known to be good.
+	var claims struct {
+		jwt.Claims
+		// ExpiresAt tells a token without an end, which was never good, from one that ended.
+		ExpiresAt *int64 `json:"exp"`
+	}
+	var noKeyID, badClaims, tooShort bool
 	var keyErr error
 	_, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
 		if kid == "" {
 			noKeyID = true
+			return nil, false
+		}
+		// encoding/json takes null for an object.
+		if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) || json.Unmarshal(payload, &claims) != nil {
+			badClaims = true
 			return nil, false
 		}
 		if len(signature) < minSignatureBytes {
@@ -143,6 +157,8 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 		return nil, keyErr
 	case noKeyID:
 		return invalid("kid")
+	case badClaims:
+		return invalid("malformed")
 	case errors.Is(err, jwt.ErrAlgorithm):
 		return invalid("algorithm")
 	case tooShort, errors.Is(err, jwt.ErrSignature):
@@ -154,15 +170,7 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 	}
 
 	// The signature is good and the claims have the right types; what is left of err is
-	// about the time. src/jwt gives no claims with an error, so they are read here.
-	var claims struct {
-		jwt.Claims
-		// ExpiresAt tells a token without an end, which was never good, from one that ended.
-		ExpiresAt *int64 `json:"exp"`
-	}
-	if json.Unmarshal(payload, &claims) != nil {
-		return invalid("malformed")
-	}
+	// about the time.
 	switch {
 	case claims.Issuer != rules.issuer:
 		return invalid("iss")

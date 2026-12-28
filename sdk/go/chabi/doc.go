@@ -23,5 +23,6 @@
 // and each value of the body and the query but those known to be public, such as a client
 // ID or an email address. A secret is noticed when it is whole, as it was sent or escaped
 // for JSON or for a URL. A server that puts a part of one into its message, or a secret the
-// request did not hold, is not found out.
+// request did not hold, is not found out. The code of an error is held to the same rule,
+// but a secret of less than 16 bytes counts there only when it is the whole code.
 package chabi

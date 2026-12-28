@@ -211,6 +211,31 @@ func TestRequireWithoutTheMiddlewareRefuses(t *testing.T) {
 	}
 }
 
+// A service may have a verifier for each application whose tokens it takes. A role in the
+// one says nothing about the other.
+func TestTheClaimsOfAnotherVerifierDoNotCount(t *testing.T) {
+	c := fakechabi.New(t)
+	v, other := verifierOf(t, c), verifierOf(t, c)
+	good := "Bearer " + signed(t, c, RS512, nil, nil)
+	for what, wrap := range map[string]func(http.Handler) http.Handler{
+		"a permission": v.RequirePermissions("notes:read"), "no permission": v.RequirePermissions(), "a role": v.RequireAnyRole("member"),
+	} {
+		if answer, reached := guarded(t, func(next http.Handler) http.Handler { return v.Middleware(wrap(next)) }, good); !reached {
+			t.Errorf("%s: its own verifier got %d", what, answer.Code)
+		}
+		for order, middleware := range map[string]func(http.Handler) http.Handler{
+			"another verifier":            other.Middleware,
+			"another verifier in between": func(next http.Handler) http.Handler { return v.Middleware(other.Middleware(next)) },
+		} {
+			answer, reached := guarded(t, func(next http.Handler) http.Handler { return middleware(wrap(next)) }, good)
+			says(t, what+", "+order, answer, 401, "missing_token", notAccepted)
+			if reached {
+				t.Errorf("%s, %s: the handler was called", what, order)
+			}
+		}
+	}
+}
+
 func TestTwoAuthorizationHeadersAreRefused(t *testing.T) {
 	c := fakechabi.New(t)
 	v := verifierOf(t, c)
