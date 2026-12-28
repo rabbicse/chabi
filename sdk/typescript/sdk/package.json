@@ -1,0 +1,43 @@
+{
+  "name": "@chabi/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Chabi SDK for TypeScript and JavaScript: offline access-token verification and a client for the auth API. New, not independently reviewed, not published yet.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./verify": {
+      "types": "./dist/verify.d.ts",
+      "default": "./dist/verify.js"
+    },
+    "./server": {
+      "browser": "./dist/server.browser.js",
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
+  "files": ["dist"],
+  "engines": { "node": ">=20.9" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p test/types/tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node test/live/run.mjs",
+    "contract": "node contract/server.mjs"
+  },
+  "dependencies": {
+    "jose": "^6"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}
