@@ -74,9 +74,9 @@ itself. Both check that:
 | `TokenError` | 401 | `token_expired` | The token was good and its time is over. The client can refresh. |
 | `TokenError` | 401 | `invalid_token` | Any other refusal. `error.reason` says why, for your own log. |
 | `ForbiddenError` | 403 | `forbidden` | `requirePermissions` or `requireAnyRole` said no. |
-| `KeysUnavailableError` | 503 | `identity_unavailable` | The keys could not be fetched and none are known. This says nothing about the token. |
+| `KeysUnavailableError` | 503 | `identity_unavailable` | The token's key is not known, and the last fetch of the keys failed. This says nothing about the token. |
 
-Once the keys are known, tokens still verify while Chabi is down. If your service reaches
+Tokens signed with a key that is known still verify while Chabi is down. If your service reaches
 Chabi at another address than the issuer, pass `jwksUrl`.
 
 **A verifier does not see a sign-out.** A token stays valid until it expires, also after the
@@ -101,6 +101,11 @@ export async function isLive(accessToken: string): Promise<boolean> {
 
 **Compare `clientId`.** Chabi answers for every application of the same tenant, so a token
 that was made for another one is `active` too.
+
+**Do not ask on every request of a busy API.** Chabi limits the calls to `/api/v1/auth/` from
+one address, by default to 60 a minute with a burst of 20, and `introspect` always counts for
+your server's own address, together with every call you make without `forwarded`. Above that
+it fails with `rate_limited`.
 
 ## Sign users in from a server
 
@@ -182,8 +187,10 @@ export async function signOut(refreshToken: string, sessionId: string): Promise<
   them.
 - **The gate works within one process.** With several processes or machines, send all requests
   of a session to the same one.
-- It keeps the new tokens in memory for 30 seconds (`rememberSeconds`) or a little longer, for
-  requests that still come with the old token.
+- It keeps the new tokens in memory for requests that still come with the old one. After 30
+  seconds (`rememberSeconds`) it does not hand them out any more, but it removes them only at
+  the next call of any kind: in a quiet server they can stay in memory for as long as the
+  process runs. `forget` removes those of one session at once.
 
 ## Sign users in without a server
 
@@ -321,7 +328,7 @@ store or lock reaches you as it is.
 | `SignedOutError` | The session is over | `signed_out` | `cause`: Chabi's answer, when that ended it |
 | `TokenError` | A verifier refused a token | `missing_token`, `invalid_token`, `token_expired` | `status` 401, `reason` |
 | `ForbiddenError` | A permission or a role is missing | `forbidden` | `status` 403 |
-| `KeysUnavailableError` | A verifier has no keys | `identity_unavailable` | `status` 503 |
+| `KeysUnavailableError` | A verifier does not have the token's key and could not fetch the keys | `identity_unavailable` | `status` 503 |
 
 `Codes` has names for the codes, and [the API documentation](../../../docs/api.md#error-codes)
 explains Chabi's. Chabi may add codes, so have a default case. An error answer without a code,
@@ -366,23 +373,37 @@ No message and no JSON form of an error holds a token, a password or a secret. `
 - **Redirects are not followed.** If you pass your own `fetch`, it must honour
   `redirect: "manual"`. One that follows redirects can send a password or a secret to another
   host before the SDK can refuse the answer.
-- **Time limits.** A call to Chabi has 10 seconds (`timeoutMs`), and a fetch of the keys 5.
+- **Time limits.** A call to Chabi has 10 seconds (`timeoutMs`), and a fetch of the keys 5. Both
+  hold for your own `fetch` too: one that ignores its `signal` is no longer waited for.
   `session.fetch` has no limit but the `signal` you pass. An abort rejects with the reason of
   that signal.
-- **Any other route of Chabi** goes through `request`, with the same errors:
+- **Most other routes of Chabi** go through `request`, with the same errors:
 
   ```ts
-  const sessions = await client.request("GET", "/api/v1/users/me/sessions", { bearer: await session.accessToken() });
+  const sessions = await client.request("GET", "/api/v1/users/me/sessions?limit=50&offset=0", { bearer: await session.accessToken() });
   ```
 
   Without `bearer` the call carries your application's identification. Pass `identify: false`
-  for a route that takes none. A body with a client secret in it is refused.
+  for a route that takes none. A body with a client secret in it is refused. Two limits:
+  - **It returns `data` only.** The paging facts in `meta` (`total`, `next_cursor`) are lost, so
+    a list that is longer than its page is cut without a sign. A page has 20 entries unless you
+    say otherwise. Pass `limit` (at most 100) and `offset`, and go on until a page has fewer
+    entries than its limit.
+  - **It reads Chabi's envelope only.** A route that answers in another form fails with
+    `invalid_response`: `/api/v1/oauth/userinfo`, `/readyz` and the metadata documents, for
+    example. Call those with `fetch`.
 - **Results** are camelCase, and `raw` holds Chabi's answer as it was received.
 - **Dependencies.** `@chabi/sdk/verify` uses [`jose`](https://github.com/panva/jose). The other
   imports use no package. `@chabi/sdk/server` uses `node:crypto`.
 - **Where it was tested.** The tests run on Node.js 22, and the package asks for 20.9 or newer.
   `@chabi/sdk/client` is written for browsers too, but no test runs in one yet. It has been
-  tested nowhere else.
+  tested nowhere else, and has not been run in React Native.
+- **Versions.** A release of Chabi gives the SDK the same version, so SDK `X.Y` is for Chabi
+  `X.Y`. In a checkout it is `0.0.0` until a release contains the SDK. CI tests the SDK against a Chabi built from the same commit, and against no other
+  version. Chabi's changes within `/api/v1` are meant to be additive, and the SDK ignores
+  members of an answer that it does not know (they are in `raw`), so an older SDK should go on
+  working with a newer Chabi. Before 1.0 a minor version of either may break something: read the
+  [changelog](../../../CHANGELOG.md).
 - The SDK does not log.
 
 ## Tests
@@ -405,6 +426,6 @@ CI also runs the built package against a real Chabi, in two ways:
   and not a complete sign-in: for a user with MFA its `/login` answers `mfa_required` without the
   token that the second step needs.
 
-Two things are not shown by the tests against a real Chabi. That `account_disabled` ends a
-session is tested with the fake only. And they show that Chabi accepts `forwarded`, not that it
-uses the address.
+The tests against a real Chabi do not show everything. For example, `deviceToken`,
+`rememberDevice` and the rule that `account_disabled` ends a session are tested with the fake
+only, and the live tests show that Chabi accepts `forwarded`, not that it uses the address.
