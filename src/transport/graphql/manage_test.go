@@ -340,3 +340,16 @@ func TestAuditExport(t *testing.T) {
 	}
 	h.ok(run(M{"limit": 1000}))
 }
+
+// A refused export is null and leaves the other fields of the request alone.
+func TestFailedAuditExportKeepsOtherFields(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	r := h.fails(h.gql(adminKey, `query($t: ID!) {
+		auditEvents(tenantId: $t) { total }
+		auditExport(tenantId: $t, limit: 5000) { nextCursor }
+	}`, M{"t": tid}), "validation_failed")
+	if r.codeAt("auditExport") != "validation_failed" || r.at("auditExport") != nil || r.num("auditEvents.total") == 0 {
+		t.Fatalf("a failed export changed the rest of the answer: %s", r.Raw)
+	}
+}
