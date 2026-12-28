@@ -1,8 +1,9 @@
-"""One user's session, and where it keeps its refresh token.
+"""One user's session and where it keeps its refresh token, and the refreshes of many users on a server.
 
 Chabi's refresh tokens work once, and a second use of one ends the whole session (it looks
-like theft). So everything here that reads or changes the tokens runs one at a time, and
-any number of threads that need a new token cause one refresh.
+like theft). So everything a ``Session`` does with the tokens runs one at a time, and any
+number of threads that need a new token cause one refresh. ``RefreshGate`` does the latter
+for a server that holds the sessions of many users.
 
 New, not independently reviewed, not published yet.
 """
@@ -10,20 +11,22 @@ New, not independently reviewed, not published yet.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import math
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass
+from concurrent.futures import Future
+from dataclasses import dataclass, field
 from typing import Any, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence
 
 from ._http import assert_secure_url, origin_of, send
-from ._ops import SESSION_ENDING_CODES
+from ._ops import SESSION_ENDING_CODES, forwarded_headers, need
 from ._wire import MAX_BODY_BYTES, Request, Response, check_headers
 from .errors import ChabiApiError, ChabiError, ChabiUnavailableError, SignedOutError
-from .types import Tokens
+from .types import Forwarded, Tokens
 
-__all__ = ["MemoryTokenStore", "Session", "SessionApi", "TokenStore"]
+__all__ = ["MemoryTokenStore", "RefreshGate", "Session", "SessionApi", "TokenStore"]
 
 # The token, and what decides which server and which request it goes with.
 _OWN_HEADERS = frozenset({"authorization", "host", "content-length", "transfer-encoding", "connection"})
@@ -561,3 +564,195 @@ class Session:
         if isinstance(kept, str) and kept and kept not in self._spent:
             return kept
         return held.refresh_token if held is not None and not held.saved else None
+
+
+@dataclass(repr=False, eq=False)
+class _Shared:
+    """One refresh of the gate. It is running until ``outcome`` is done, which the gate's lock guards."""
+
+    until: float
+    """When it is to be dropped. A refresh that is running is kept past that."""
+    session_id: str | None
+    """The session as the caller named it."""
+    outcome: Future[Tokens | None] = field(default_factory=Future)
+    forgotten: set[str] = field(default_factory=set)
+    """The sessions forgotten while it ran: the answer can still name one of them."""
+
+    def is_of(self, session_id: str) -> bool:
+        if self.session_id == session_id:
+            return True
+        tokens = self.outcome.result() if self.outcome.done() else None
+        return tokens is not None and tokens.session_id == session_id
+
+
+def _check_session_id(session_id: object) -> None:
+    if session_id is not None and not isinstance(session_id, str):
+        raise TypeError("session_id must be a string")
+
+
+class RefreshGate:
+    """One refresh per refresh token, for a server that holds the sessions of many users.
+
+    Such a server is a backend for a web frontend, with the tokens in a sealed cookie or a
+    session store. A browser sends several requests at once, all with the same expiring
+    session. They would race to refresh, and the second use of a token ends the session. The
+    gate shares one refresh among all of them: those that come while it runs, and for
+    ``remember`` seconds those that come after it with the old token.
+
+    ``refresh`` is the call to Chabi: ``ConfidentialClient(...).refresh``, or a function that
+    takes the token and, when the gate was given one, the keyword ``forwarded``. Give it a
+    time limit, as the clients have: every call with the same token waits for a running one.
+    It must not call the gate with the same token: it would wait for itself.
+
+    ``remember`` counts from the start of a refresh, so keep it well above that time limit.
+    With 0 only a running refresh is shared. ``now`` gives the seconds since the epoch.
+
+    Make one gate for the whole process, after it has forked, and use it from any thread. It
+    does not know of the refreshes of other processes or machines: send all requests of a
+    session to the same one, or the second use of a token ends the session.
+
+    What it holds in memory: the new tokens, for ``remember`` seconds and from then on until
+    the next call of any kind. Whoever has the old refresh token gets them in that time. The
+    old token itself is not kept, only its SHA-256.
+    """
+
+    def __init__(
+        self,
+        refresh: Callable[..., Tokens],
+        *,
+        remember: float = 30.0,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        if not callable(refresh):
+            raise TypeError("refresh must be a function that takes a refresh token")
+        if not _number(remember):
+            raise TypeError("remember must be a number of seconds")
+        if not 0 <= remember < math.inf:
+            raise ValueError("remember must be a number of seconds, 0 or more")
+        if not callable(now):
+            raise TypeError("now must be a function that returns seconds")
+        self._call = refresh
+        self._remember = remember
+        self._now = now
+        # Never held while `refresh` runs, nor while a call waits for the outcome.
+        self._lock = threading.Lock()
+        # By the SHA-256 of the refresh token.
+        self._entries: dict[str, _Shared] = {}
+
+    def refresh(
+        self, refresh_token: str, session_id: str | None = None, *, forwarded: Forwarded | None = None
+    ) -> Tokens | None:
+        """The new tokens for this refresh token, or ``None`` when the user has to sign in again.
+
+        ``None`` means that Chabi refused the token (``invalid_refresh_token``,
+        ``refresh_token_reused`` or ``invalid_grant``) or has disabled the account
+        (``account_disabled``), as for a ``Session``. Any other failure is raised, to all who
+        waited for it, and not remembered: keep the session as it is, and the next call asks
+        Chabi again. A wrong client secret (``invalid_client``) is one of these. The limit of
+        that: after a time-out, a lost answer or a 5xx, Chabi may have used the token up
+        already. Then the next call is a second use, and the user has to sign in again.
+
+        Pass the ``session_id`` that belongs to the token when it is known, for ``forget``.
+
+        Pass the user as ``forwarded``, which a ``ConfidentialClient`` takes and a
+        ``PublicClient`` does not. Without it Chabi sees every refresh come from this server:
+        all users share its rate limit for one address, and their devices are recorded with
+        this server's address and agent. A value that cannot be sent is an error of this call
+        alone. Callers that join a refresh share the request of the first of them: their own
+        ``forwarded`` is not used, and not looked at.
+        """
+        # A token that is not valid text is one for Chabi to refuse; an encoding error would hold it.
+        text = need(refresh_token, "refresh_token").encode("utf-8", "surrogatepass")
+        key = hashlib.sha256(text).hexdigest()
+        _check_session_id(session_id)
+        with self._lock:
+            now = self._drop_old()
+            running = self._entries.get(key)
+            if running is None:
+                forwarded_headers(forwarded)  # raises before there is anything to join
+                entry = self._entries[key] = _Shared(now + self._remember, session_id)
+        if running is not None:
+            failure = running.outcome.exception()
+            if failure is None:
+                return running.outcome.result()
+            raise _again(failure) if isinstance(failure, Exception) else failure
+        return self._run(key, entry, refresh_token, forwarded)
+
+    def forget(self, session_id: str) -> None:
+        """Drops what is remembered of a session. Call it at sign-out and when a session was revoked.
+
+        Otherwise a request with a copy of the old refresh token could still collect the new
+        tokens. A refresh that is running is not remembered when it ends, but the calls that
+        already wait for it get its tokens. So this alone signs nobody out: the session must
+        be ended at Chabi too (``logout``). Call ``logout`` first, and this after it, also
+        when it failed. The other way round, a request between the two can start a new
+        refresh, whose tokens are then remembered.
+        """
+        _check_session_id(session_id)
+        with self._lock:
+            self._drop_old()
+            if not session_id:
+                return  # an entry without a session is not one of the session ""
+            for key, entry in list(self._entries.items()):
+                if entry.is_of(session_id):
+                    del self._entries[key]
+                elif not entry.outcome.done():
+                    entry.forgotten.add(session_id)
+
+    def _run(self, key: str, entry: _Shared, refresh_token: str, forwarded: Forwarded | None) -> Tokens | None:
+        """Makes the refresh, and tells those who wait. Whatever happens, they are told."""
+        try:
+            # Without the keyword, so that a function that knows only the token will do.
+            options = {} if forwarded is None else {"forwarded": forwarded}
+            tokens: object = self._call(refresh_token, **options)
+            if not isinstance(tokens, Tokens):
+                # None above all: it would read as a refusal.
+                raise TypeError("the refresh function of a RefreshGate must return Tokens")
+        except Exception as error:
+            if isinstance(error, ChabiApiError) and error.code in SESSION_ENDING_CODES:
+                with self._lock:
+                    entry.outcome.set_result(None)
+                return None
+            self._fail(key, entry, error)
+            raise
+        except BaseException:
+            # Ctrl-C is this thread's own. For those who wait, the answer is lost.
+            self._fail(key, entry, ChabiUnavailableError("unavailable", "the refresh was interrupted"))
+            raise
+        with self._lock:
+            if tokens.session_id in entry.forgotten:
+                self._drop(key, entry)
+            entry.outcome.set_result(tokens)
+        return tokens
+
+    def _fail(self, key: str, entry: _Shared, error: Exception) -> None:
+        with self._lock:
+            self._drop(key, entry)
+            entry.outcome.set_exception(error)
+
+    # -- only with the lock held ------------------------------------------
+
+    def _drop(self, key: str, entry: _Shared) -> None:
+        """Drops this very entry: after a ``forget`` the key can be that of a newer one."""
+        if self._entries.get(key) is entry:
+            del self._entries[key]
+
+    def _drop_old(self) -> float:
+        """Drops the entries past their time, and returns the time.
+
+        A refresh that is running stays: a second one would end the session. The entries are
+        in the order they were made and live equally long, so behind the first one that is
+        not running and has time left there is nothing to drop. (A clock that was set back
+        only makes a drop later.)
+        """
+        now = self._now()
+        old: list[str] = []
+        for key, entry in self._entries.items():
+            if not entry.outcome.done():
+                continue
+            if entry.until > now:
+                break
+            old.append(key)
+        for key in old:
+            del self._entries[key]
+        return now
