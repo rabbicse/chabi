@@ -884,9 +884,3 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		}
 	}
 }
-
-func TestATokenAnswerIsNeverEmpty(t *testing.T) {
-	// call gives nil for a 2xx answer without a body, and the text "null" for {"data":null}.
-	// The decoders of token answers must refuse both with invalid_response.
-	t.Skip("Task 7 adds the decoders: Login, LoginMFA, Refresh, ExchangeCode and Authorize against an empty 200 and against {\"data\":null}")
-}

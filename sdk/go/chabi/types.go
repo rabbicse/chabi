@@ -48,7 +48,7 @@ func (d Device) LogValue() slog.Value { return logShown(d.shown()) }
 // map with Tokens inside, and so writes them into the log: log SessionID instead, or give
 // such a type a LogValue method.
 //
-// slog reports a nil *Secret, *Tokens, *Device, *Authorization or *PKCE as a LogValue that
+// slog reports a nil pointer to a Secret, or to a struct that holds one, as a LogValue that
 // panicked. The program goes on, and nothing secret is in the report.
 type Tokens struct {
 	AccessToken Secret

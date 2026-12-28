@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -135,12 +136,21 @@ func secretBearing() map[string]any {
 	if err := store.Save(context.Background(), NewSecret("STORED-MARKER")); err != nil {
 		panic(err)
 	}
+	registration := Registration{Email: "ada@example.com", Password: NewSecret("PASSWORD-MARKER"), Name: "Ada"}
+	credentials := Credentials{Email: "ada@example.com", Password: NewSecret("PASSWORD-MARKER"), DeviceToken: NewSecret("DEVICE-MARKER")}
+	step := MFAStep{Token: NewSecret("MFA-MARKER"), Code: NewSecret("CODE-MARKER"), DeviceToken: NewSecret("DEVICE-MARKER")}
+	authorize := AuthorizeRequest{RedirectURI: "https://app.example.com/cb", PKCE: pkce, Credentials: &credentials, MFA: &step, Nonce: "nonce-1"}
+	exchange := CodeExchange{Code: NewSecret("CODE-MARKER"), RedirectURI: "https://app.example.com/cb", Verifier: NewSecret("VERIFIER-MARKER")}
+	options := RequestOptions{Body: map[string]any{"password": NewSecret("PASSWORD-MARKER")}, Bearer: NewSecret("ACCESS-MARKER")}
 	return map[string]any{
 		"Secret": secret, "*Secret": &secret,
 		"Device": device, "*Device": &device,
 		"Tokens": tokens, "*Tokens": &tokens,
 		"Authorization": authorization, "*Authorization": &authorization,
 		"PKCE": pkce, "*PKCE": &pkce, "TokenStore": store,
+		"Registration": registration, "*Registration": &registration, "Credentials": credentials, "*Credentials": &credentials,
+		"MFAStep": step, "*MFAStep": &step, "AuthorizeRequest": authorize, "*AuthorizeRequest": &authorize,
+		"CodeExchange": exchange, "*CodeExchange": &exchange, "RequestOptions": options, "*RequestOptions": &options,
 	}
 }
 
@@ -312,4 +322,17 @@ func TestTokensCanBeStoredAsJSON(t *testing.T) {
 		back.Raw.Reveal() != tokens.Raw.Reveal() {
 		t.Error("the tokens did not survive json.Marshal and json.Unmarshal")
 	}
+}
+
+// A body is the application's own value, and its passwords may be plain strings. fmt does
+// not ask RequestOptions for %w and %p; their comment says so.
+func TestTheBodyOfRequestOptionsIsNotPrinted(t *testing.T) {
+	options := RequestOptions{Body: map[string]string{"password": "BODY-MARKER"}}
+	verbs := slices.DeleteFunc(slices.Clone(allVerbs), func(verb string) bool { return strings.HasSuffix(verb, "w") || strings.HasSuffix(verb, "p") })
+	for name, v := range map[string]any{"RequestOptions": options, "*RequestOptions": &options} {
+		for form, text := range printedWith(v, verbs) {
+			noMarker(t, name+", "+form, text, "MARKER")
+		}
+	}
+	noMarker(t, "in an exported field", fmt.Sprintf("%+v", holder{options}), "MARKER")
 }
