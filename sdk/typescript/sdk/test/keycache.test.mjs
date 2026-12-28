@@ -189,10 +189,16 @@ test("an outage does not turn valid tokens into invalid ones", async () => {
     for (let i = 0; i < 5; i++) {
       const again = await cache.key("key-1", "RS256");
       assert.deepEqual(again, key, "a known key outlives its cache lifetime while the key set cannot be fetched");
+      // The caller above waits only briefly, so its fetch may still be running. It has to
+      // end before the clock moves: a fetch that is still running is shared by the next
+      // caller, and one that ends after the clock moved counts as an attempt made then.
+      // A key that is not known waits for the running fetch and starts none of its own.
+      await arrived(chabi, 2 + i);
+      assert.equal(await cache.key("made-up", "RS256"), undefined);
+      assert.equal(chabi.jwks.fetches, 2 + i, "one attempt for each time the floor passed");
       clock.t += MIN_REFETCH_MS;
     }
-    await sleep(50); // let the last attempt end
-    assert.ok(chabi.jwks.fetches >= 5, "the cache kept trying");
+    assert.equal(chabi.jwks.fetches, 6, "the cache kept trying");
     // A key nobody has is still "not found", not an outage: there are keys.
     assert.equal(await cache.key("made-up", "RS256"), undefined);
 

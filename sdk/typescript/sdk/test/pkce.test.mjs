@@ -31,6 +31,10 @@ test("strings are the same only when every character is", () => {
   for (const [a, b] of [["a", "b"], ["state-1", "State-1"], ["state-1", "state-2"], ["abc", "ab"], ["ab", "abc"], ["", "a"], ["a", "a\0"]]) {
     assert.equal(sameString(a, b), false, `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
   }
+  // U+00E9 and U+01E9 have the same low byte: a comparison of bytes cut from the characters would call them equal.
+  assert.equal(sameString("\u00e9", "\u01e9"), false);
+  assert.equal(sameString("\u00e9", "\u00e9"), true);
+  assert.equal(sameString("\u01e9", "\u01e9"), true);
 });
 
 test("the source uses no Math.random", () => {
