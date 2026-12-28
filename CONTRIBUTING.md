@@ -126,6 +126,12 @@ under a new `## [X.Y.Z] - YYYY-MM-DD` heading before tagging. The nested modules
 development; to publish them for `go get`, the directive is replaced by a `require`
 on the tagged core version in the release commit.
 
+The TypeScript SDK in `sdk/typescript/sdk` carries the version of the release. The release
+commit sets it in two places, `version` in its `package.json` (then run `npm install
+--package-lock-only` there, so that the lock file has it too) and `VERSION` in
+`src/version.ts`. The release fails when either differs from the tag. The SDK gets no tag of
+its own, and **the release does not publish it**.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the project's

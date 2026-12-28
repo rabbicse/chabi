@@ -32,6 +32,41 @@ How to add Chabi to an application, in any language. For complete programs, see
 | Introspect a token (optional) | Your server → Chabi | Yes |
 | Manage users, roles, applications | Admin tooling → Chabi | Admin credential |
 
+## SDKs (not published yet)
+
+There is an SDK for TypeScript and JavaScript in the repository. It is **new, not
+independently reviewed, and not published**: install it from a checkout, as its
+[README](../sdk/typescript/sdk/README.md) says. You do not need it: steps 5 and 6 below work
+with any HTTP client and JWT library.
+
+Sign-in from your server (step 5):
+
+```ts
+import { MfaRequiredError } from "@chabi/sdk";
+import { ConfidentialClient } from "@chabi/sdk/server";
+
+const chabi = new ConfidentialClient({ baseUrl: "https://id.example.com", clientId: "app_...", clientSecret });
+try {
+  const tokens = await chabi.login({ email, password });
+} catch (error) {
+  if (!(error instanceof MfaRequiredError)) throw error;
+  // Ask the user for a code, then: chabi.loginMfa({ mfaToken: error.mfaToken, mfaCode })
+}
+```
+
+Protecting an endpoint (step 6):
+
+```ts
+import { createVerifier } from "@chabi/sdk/verify";
+
+const verifier = createVerifier({ issuer: "https://id.example.com", audience: "app_..." });
+
+// In a request handler. Each error has the status to answer with: 401, 403 or 503.
+const claims = await verifier.authenticate(request.headers.get("authorization"));
+claims.requirePermissions("notes:read");
+const author = claims.email;
+```
+
 ## Step 5: sign-in
 
 Your backend exposes its own `/login` and forwards to Chabi with its credentials:
@@ -98,7 +133,7 @@ to. Ones used in the examples:
 | Language | Library | Note |
 |---|---|---|
 | Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
-| TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
+| TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`; or `@chabi/sdk/verify` from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
 | Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | Supply the JWKS keys yourself; lower `ClockSkew` from its 5-minute default. |

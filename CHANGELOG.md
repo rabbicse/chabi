@@ -10,6 +10,13 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **A TypeScript SDK (`sdk/typescript/sdk`). New, not independently reviewed, not published:**
+  install it from a checkout. One half (`@chabi/sdk/verify`) checks access tokens in an API
+  without a call to Chabi for each request. The other half signs users in and refreshes each
+  token only once, from a server that holds a client secret (`@chabi/sdk/server`) or from an
+  app that cannot keep one (`@chabi/sdk/client`). A CI job (`sdk-typescript`) runs
+  `make test-sdk-typescript`, live tests against a real Chabi and `examples/verify.py`.
+  See `sdk/typescript/sdk/README.md`.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added

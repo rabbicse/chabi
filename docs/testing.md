@@ -21,6 +21,10 @@ the PostgreSQL, PgBouncer, MySQL, MongoDB and Redis tests, including the two-ser
 does not run the browser tests, the smoke command, the OpenAPI lint or the fuzzers,
 which CI runs separately.
 
+The TypeScript SDK (`sdk/typescript/sdk`: new, not independently reviewed, not published) has
+its own target outside these levels: `make test-sdk-typescript`, which needs Node.js 22 and npm.
+`make check` does not run it.
+
 Every test target uses `-count=1`, so results are never cached. Other tasks:
 
 ```sh
@@ -286,6 +290,7 @@ this page does not record them.
 | Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
 | Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
+| TypeScript SDK | The SDK in `sdk/typescript/sdk` (new, not independently reviewed, not published): `make test-sdk-typescript` (unit tests against a fake Chabi, type checks, the version check and the check of the packed files), its live tests against a real server, where a skipped test fails the job, and `verify.py` against its contract application. |
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |

@@ -68,8 +68,7 @@ test("the package cannot be published by accident", async (t) => {
   for (const other of ["peerDependencies", "optionalDependencies", "bundleDependencies", "bundledDependencies"]) {
     assert.equal(Object.hasOwn(manifest, other), false, other);
   }
-  // Until the README is written. Task 15 writes it and takes the mark off.
-  await t.test("the README says what the package is not", { todo: true }, () => {
+  await t.test("the README says what the package is not", () => {
     const head = read("README.md").split("\n").slice(0, 10).join("\n");
     assert.match(head, /not published/);
     assert.match(head, /not independently reviewed/);
