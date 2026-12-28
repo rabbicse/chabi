@@ -65,8 +65,11 @@ function text(body, name) {
   return body[name];
 }
 
-/** The user a call to Chabi is made for. Behind a proxy of your own, take the address that proxy reports. */
-const forwarded = (request) => ({ forwarded: { ip: request.socket.remoteAddress, userAgent: request.headers["user-agent"] } });
+/**
+ * The user a call to Chabi is made for. Behind a proxy of your own, take the address that proxy
+ * reports. Node.js names the zone of a link-local IPv6 address (fe80::1%eth0), which `ip` does not take.
+ */
+const forwarded = (request) => ({ forwarded: { ip: request.socket.remoteAddress?.split("%")[0], userAgent: request.headers["user-agent"] } });
 
 const authenticate = (request) => verifier.authenticate(request.headers.authorization);
 

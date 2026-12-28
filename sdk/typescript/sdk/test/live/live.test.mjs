@@ -311,4 +311,16 @@ test("live: the MFA step with a recovery code", async () => {
   assert.ok(signedIn.refreshToken);
   assert.equal(signedIn.user?.id, user.id);
   await refused(app.loginMfa({ mfaToken, mfaCode: recoveryCodes[1] }), 401, "invalid_mfa_token");
+
+  // The same user in the public application: signInWithPkce takes both steps, as the README shows.
+  const client = new PublicClient({ ...connection, clientId: env.CHABI_PKCE_CLIENT_ID });
+  const redirectUri = env.CHABI_PKCE_REDIRECT_URI;
+  const second = await rejection(client.signInWithPkce({ ...given, redirectUri }));
+  assert.ok(second instanceof MfaRequiredError, String(second));
+  assert.ok(second.mfaToken !== "" && second.expiresIn > 0);
+  await refused(client.signInWithPkce({ mfaToken: second.mfaToken, mfaCode: "000000", redirectUri }), 401, "invalid_mfa_code");
+  const throughPkce = await client.signInWithPkce({ mfaToken: second.mfaToken, mfaCode: recoveryCodes[2], redirectUri });
+  assert.ok(throughPkce.refreshToken);
+  const claims = await verifierFor(env.CHABI_PKCE_CLIENT_ID).verify(throughPkce.accessToken);
+  assert.deepEqual([claims.sub, claims.sid], [user.id, throughPkce.sessionId]);
 });
