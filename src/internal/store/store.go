@@ -122,7 +122,10 @@ type Store interface {
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
-	// UpdateTenant does not change SSOApplicationID.
+	// UpdateTenant writes Slug, Name, Status, MFARememberDays, the policy
+	// fields (MFARequired, PasswordMinLength, MaxFailedLogins, LockoutSeconds)
+	// and UpdatedAt. It never writes ID, CreatedAt or SSOApplicationID. CreateTenant and UpdateTenant write an empty MFARequired as
+	// domain.MFARequiredOff.
 	UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error
 	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
 	// applicationID is "". It does not check that the application exists. It is
@@ -210,7 +213,8 @@ type Store interface {
 	// caller checks the time limits.
 	TouchSSOSession(ctx context.Context, tenantID, id, tokenHash string, lastUsed time.Time) error
 	// RenewSSOSession replaces the token hash, security stamp, auth time,
-	// last-used time and expiry with those in x, in one conditional update.
+	// sign-in methods (AuthMethods), last-used time and expiry with those in
+	// x, in one conditional update.
 	// The ID, tenant, user and sign-in app must match x, the stored hash must
 	// be oldTokenHash and it must not have ended. Otherwise it returns
 	// domain.ErrConflict, so that of two renewals at once only one succeeds.

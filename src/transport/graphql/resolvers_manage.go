@@ -88,6 +88,57 @@ func (r *resolver) UpdateTenant(ctx context.Context, args struct {
 	return newTenant(t), nil
 }
 
+// ---- tenant policy (root, or the tenant's administrators) ----
+
+type tenantPolicyInput struct {
+	MfaRequired                                        *string
+	PasswordMinLength, MaxFailedLogins, LockoutSeconds *int32
+}
+
+// TenantPolicy and UpdateTenantPolicy go through tenantAdmin: unlike the
+// tenant itself, the policy is its administrators' to change too.
+func (r *resolver) TenantPolicy(ctx context.Context, args struct{ TenantID graphql.ID }) (*tenantPolicy, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := r.svc.GetTenantPolicy(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return newTenantPolicy(p), nil
+}
+
+func (r *resolver) UpdateTenantPolicy(ctx context.Context, args struct {
+	TenantID graphql.ID
+	Input    tenantPolicyInput
+	IfMatch  *string
+}) (*tenantPolicy, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
+		return nil, err
+	}
+	in := args.Input
+	p, err := r.svc.UpdateTenantPolicy(ctx, tenantID, service.TenantPolicyInput{MFARequired: in.MfaRequired,
+		PasswordMinLength: narrow(in.PasswordMinLength), MaxFailedLogins: narrow(in.MaxFailedLogins), LockoutSeconds: narrow(in.LockoutSeconds)}, m)
+	if err != nil {
+		return nil, err
+	}
+	return newTenantPolicy(p), nil
+}
+
+// narrow converts an optional GraphQL Int to the service's int.
+func narrow(n *int32) *int {
+	if n == nil {
+		return nil
+	}
+	v := int(*n)
+	return &v
+}
+
 // ---- applications ----
 
 type applicationInput struct {

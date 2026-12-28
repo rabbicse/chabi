@@ -32,6 +32,7 @@ type ssoAuthorizeInput struct {
 	CodeChallenge, CodeChallengeMethod string
 	Email, Password                    *string
 	MfaToken, MfaCode                  *string
+	EnrollmentToken                    *string
 	SsoToken                           *string
 	SignInClientID, SignInClientSecret *string
 }
@@ -57,14 +58,15 @@ func (r *resolver) SsoAuthorize(ctx context.Context, args struct{ Input ssoAutho
 		Prompt: deref(in.Prompt), MaxAge: maxAge,
 		CodeChallenge: in.CodeChallenge, CodeChallengeMethod: in.CodeChallengeMethod,
 	}, service.SSOInput{SSOToken: deref(in.SsoToken), SignIn: service.SignInInput{
-		Email: deref(in.Email), Password: deref(in.Password), MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode)}},
+		Email: deref(in.Email), Password: deref(in.Password), MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode),
+		EnrollmentToken: deref(in.EnrollmentToken)}},
 		c.origin, c.meta)
 	if err != nil {
 		return nil, err
 	}
 	return &ssoAuthorization{Code: res.Code, State: optional(res.State), RedirectURI: res.RedirectURI, RedirectTo: res.RedirectTo,
 		ExpiresIn: i32(res.ExpiresIn), Iss: res.Issuer, SsoToken: optional(res.SSOToken),
-		AuthTime: ts(res.AuthTime), SsoExpiresAt: ts(res.ExpiresAt)}, nil
+		AuthTime: ts(res.AuthTime), SsoExpiresAt: ts(res.ExpiresAt), RecoveryCodes: optionalList(res.RecoveryCodes)}, nil
 }
 
 func (r *resolver) SsoLogout(ctx context.Context, args struct {

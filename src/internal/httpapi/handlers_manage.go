@@ -89,6 +89,47 @@ func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// ---- tenant policy (root, or the tenant's administrators) ----
+
+// tenantPolicyRequest changes the fields it names. A tenant's policy has its
+// own routes: createTenant and updateTenant refuse these fields.
+type tenantPolicyRequest struct {
+	MFARequired       *string `json:"mfa_required"`
+	PasswordMinLength *int    `json:"password_min_length"`
+	MaxFailedLogins   *int    `json:"max_failed_logins"`
+	LockoutSeconds    *int    `json:"lockout_seconds"`
+}
+
+func (a *API) getTenantPolicy(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	p, err := a.svc.GetTenantPolicy(r.Context(), tenantID)
+	if err != nil {
+		return err
+	}
+	return readTagged(w, r, p, p.ETag)
+}
+
+func (a *API) updateTenantPolicy(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	var req tenantPolicyRequest
+	if err := decode(w, r, &req); err != nil {
+		return err
+	}
+	p, err := a.svc.UpdateTenantPolicy(r.Context(), tenantID, service.TenantPolicyInput{MFARequired: req.MFARequired,
+		PasswordMinLength: req.PasswordMinLength, MaxFailedLogins: req.MaxFailedLogins, LockoutSeconds: req.LockoutSeconds}, m)
+	if err != nil {
+		return err
+	}
+	respondTagged(w, r, http.StatusOK, p, p.ETag)
+	return nil
+}
+
 // ---- applications ----
 
 type applicationRequest struct {

@@ -294,21 +294,37 @@ func list[T any](ctx context.Context, s *Store, cols, table, where string, args 
 
 // ---- tenants ----
 
-const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days"
+func mfaRequiredOrOff(v string) string {
+	if v == "" {
+		return domain.MFARequiredOff
+	}
+	return v
+}
+
+// joinMethods stores a session's sign-in methods as one string, joined with
+// single spaces; scans read them back with strings.Fields.
+func joinMethods(m []string) string { return strings.Join(m, " ") }
+
+const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days, mfa_required, password_min_length, max_failed_logins, lockout_seconds"
 
 func scanTenant(r scanner) (*domain.Tenant, error) {
 	var t domain.Tenant
 	var c, u int64
-	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays); err != nil {
+	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays,
+		&t.MFARequired, &t.PasswordMinLength, &t.MaxFailedLogins, &t.LockoutSeconds); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMs(c), fromMs(u)
+	if t.MFARequired == "" {
+		t.MFARequired = domain.MFARequiredOff
+	}
 	return &t, nil
 }
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?)",
-		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays)
+	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays,
+		mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds)
 	return err
 }
 
@@ -321,8 +337,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 }
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
-	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, updated_at = ? WHERE id = ?",
-		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
+	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, mfa_required = ?, password_min_length = ?, max_failed_logins = ?, lockout_seconds = ?, updated_at = ? WHERE id = ?",
+		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -734,17 +750,19 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 
 // ---- sessions ----
 
-const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id"
+const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id, auth_methods"
 
 func scanSession(r scanner) (*domain.Session, error) {
 	var x domain.Session
 	var c, l, e int64
 	var rev, authTime sql.NullInt64
+	var methods string
 	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.IP, &x.UserAgent, &c, &l, &e, &rev,
-		&x.SSOSessionID, &authTime, &x.DeviceID); err != nil {
+		&x.SSOSessionID, &authTime, &x.DeviceID, &methods); err != nil {
 		return nil, mapErr(err)
 	}
 	x.CreatedAt, x.LastUsedAt, x.ExpiresAt, x.RevokedAt = fromMs(c), fromMs(l), fromMs(e), fromNullMs(rev)
+	x.AuthMethods = strings.Fields(methods)
 	x.AuthTime = x.CreatedAt
 	if authTime.Valid {
 		x.AuthTime = fromMs(authTime.Int64)
@@ -763,9 +781,9 @@ func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
 			return err
 		}
 	}
-	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		x.ID, x.TenantID, x.UserID, x.ApplicationID, x.IP, x.UserAgent, ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt), nullMs(x.RevokedAt),
-		x.SSOSessionID, authTime, x.DeviceID)
+		x.SSOSessionID, authTime, x.DeviceID, joinMethods(x.AuthMethods))
 	if err != nil || x.DeviceID == "" {
 		return err
 	}

@@ -113,6 +113,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/register", a.register)
 	a.handle("POST /api/v1/auth/login", a.login)
 	a.handle("POST /api/v1/auth/login/mfa", a.loginMFA)
+	// Enrolment at sign-in, for a tenant whose policy requires MFA.
+	a.handle("POST /api/v1/auth/login/mfa/enroll", a.beginMFAEnrollment)
 	// Security keys (WebAuthn): not_found while no verifier is wired.
 	a.handle("POST /api/v1/auth/login/mfa/webauthn", a.beginKeyLogin)
 	// Passkeys (new, not independently reviewed): not_found unless CHABI_PASSKEYS is set.
@@ -184,6 +186,9 @@ func (a *API) routes() {
 	a.handle("GET /api/v1/tenants/{tenant_id}", a.getTenant)
 	a.handle("PATCH /api/v1/tenants/{tenant_id}", a.updateTenant)
 	a.handle("PUT /api/v1/tenants/{tenant_id}/sso-application", a.setTenantSSOApplication)
+	// The policy, unlike the tenant itself, is the tenant administrators' too.
+	a.handle("GET /api/v1/tenants/{tenant_id}/policy", a.getTenantPolicy)
+	a.handle("PATCH /api/v1/tenants/{tenant_id}/policy", a.updateTenantPolicy)
 
 	const t = "/api/v1/tenants/{tenant_id}"
 	a.handle("POST "+t+"/applications", a.createApplication)

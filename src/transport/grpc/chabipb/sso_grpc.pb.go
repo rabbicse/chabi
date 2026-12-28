@@ -19,7 +19,8 @@ const _ = grpc.SupportPackageIsVersion7
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type SSOServiceClient interface {
 	// Authorize returns an authorization code for the target application. The
-	// user signs in with email and password (or mfa_token and mfa_code), which
+	// user signs in with email and password (or mfa_token and mfa_code, or
+	// enrollment_token and mfa_code), which
 	// also returns an sso_token, or presents an sso_token from an earlier
 	// sign-in. Error reasons include "login_required",
 	// "account_selection_required", "consent_required", "sso_not_allowed",
@@ -63,7 +64,8 @@ func (c *sSOServiceClient) Logout(ctx context.Context, in *SSOLogoutRequest, opt
 // for forward compatibility
 type SSOServiceServer interface {
 	// Authorize returns an authorization code for the target application. The
-	// user signs in with email and password (or mfa_token and mfa_code), which
+	// user signs in with email and password (or mfa_token and mfa_code, or
+	// enrollment_token and mfa_code), which
 	// also returns an sso_token, or presents an sso_token from an earlier
 	// sign-in. Error reasons include "login_required",
 	// "account_selection_required", "consent_required", "sso_not_allowed",

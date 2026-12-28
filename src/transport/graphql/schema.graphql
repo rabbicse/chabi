@@ -89,6 +89,14 @@ type Query {
   tenants(limit: Int, offset: Int, cursor: String): TenantConnection
   tenant(id: ID!): Tenant
 
+  """
+  The tenant's policy: the values as stored (0 follows the server), the
+  effective values, and the range each number must stay in. Root admin key or
+  an administrator of the tenant. Its etag is the tenant's. Read from the main
+  database, never from the shared cache.
+  """
+  tenantPolicy(tenantId: ID!): TenantPolicy
+
   applications(tenantId: ID!, limit: Int, offset: Int, cursor: String): ApplicationConnection
   application(tenantId: ID!, id: ID!): Application
 
@@ -152,6 +160,15 @@ type Mutation {
   MFA step: its deviceToken signs in with the password alone while the
   tenant's mfaRememberDays allow it.
 
+  If the tenant's policy requires MFA of the user (mfaRequired, see
+  tenantPolicy) and the user has not set it up, the right password opens no
+  session either: it fails with mfa_enrollment_required, and details holds an
+  enrollment_token and its lifetime in seconds (expires_in). Set up an
+  authenticator app with beginMfaEnrollment, then finish with loginMfa and the
+  app's first code. Until then, whoever knows the password can set up the
+  authenticator (trust on first use); the user is told by email once it is
+  on. Without CHABI_MFA_KEY such a user cannot sign in (mfa_unavailable).
+
   If the application tracks devices (trackDevices), deviceToken is the
   device.token an earlier sign-in on this device returned. An unknown, removed
   or another user's token counts as none: the sign-in makes a new device, and
@@ -171,8 +188,37 @@ type Mutation {
   reviewed, and fail with not_found while the server has no WebAuthn support.
   rememberDevice lets this device skip this step for the tenant's
   mfaRememberDays (ignored while that is 0), with a code or a security key.
+
+  Enrolment at sign-in: after mfa_enrollment_required and beginMfaEnrollment,
+  send the enrollmentToken in place of mfaToken, with the first mfaCode of the
+  authenticator app it set up. A right code turns MFA on, ends the user's
+  other sessions and shared sign-ins, signs the user in, and the result
+  carries ten recoveryCodes as well, shown only this once. A wrong code fails
+  with invalid_mfa_code and is not counted towards a lock (the rate limit
+  applies). The token works once: afterwards, and when it is expired, another
+  application's, or the password changed, it fails with
+  invalid_enrollment_token. Sending both tokens, or the enrollmentToken with a
+  WebAuthn argument, fails with invalid_request; an enrollment_token sent as
+  mfaToken fails with invalid_mfa_token, and so does a call with neither.
   """
-  loginMfa(mfaToken: String!, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String, deviceToken: String, rememberDevice: Boolean): LoginResult
+  loginMfa(mfaToken: String, enrollmentToken: String, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String, deviceToken: String, rememberDevice: Boolean): LoginResult
+
+  """
+  Sets up an authenticator app while signing in, for a user whose tenant
+  requires MFA (mfaRequired) and who has not set it up. Send the
+  enrollment_token from the mfa_enrollment_required error of login, authorize
+  or ssoAuthorize (and the social sign-in), with the credentials of the
+  application that got it. No user token is needed, and no session is opened.
+  Show otpauthUri as a QR code, then send the app's first code with the same
+  enrollmentToken to loginMfa, authorize or ssoAuthorize, as the same
+  application, within expiresIn seconds. Calling this again replaces the
+  secret that is waiting. A token that is unknown, expired, another
+  application's, for a user whose password changed or who is no longer
+  active, or whose MFA is on already, fails with invalid_enrollment_token:
+  sign in again. Fails with mfa_unavailable without CHABI_MFA_KEY. Rate
+  limited.
+  """
+  beginMfaEnrollment(enrollmentToken: String!, clientId: String, clientSecret: String): TotpSetup
 
   """
   Starts the second step of a sign-in with a security key. Use the mfa_token
@@ -194,7 +240,7 @@ type Mutation {
   """
   Finishes a sign-in with a passkey and answers as login does. credential is
   the browser's PublicKeyCredential as JSON (its toJSON() form). A challenge
-  works once. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  works once. A passkey meets a tenant's mfaRequired rule. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
   """
   finishPasskeyLogin(challengeId: String!, credential: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
 
@@ -249,8 +295,9 @@ type Mutation {
 
   """
   Finishes a sign-in from startExternalLogin. The answer is that of login,
-  including mfa_required for a user with MFA (finish with loginMfa). A
-  provider account that is not linked to a user signs up a new user only when
+  including mfa_required for a user with MFA (finish with loginMfa) and
+  mfa_enrollment_required when the tenant requires MFA of a user who has none
+  (see login). A provider account that is not linked to a user signs up a new user only when
   the provider allows it; an existing user is never found by email
   (external_account_not_linked). deviceToken works as in login: a device the
   user chose to remember skips the MFA step here too. Rate limited.
@@ -310,7 +357,11 @@ type Mutation {
   "Replaces all of the recovery codes. Returns the new ones, once. Rate limited."
   regenerateRecoveryCodes(password: String!, mfaCode: String!): [String!]
 
-  "Turns MFA off. Returns true. Rate limited."
+  """
+  Turns MFA off. Returns true. A user whose tenant's policy requires MFA
+  (mfaRequired) cannot turn it off: it fails with mfa_required_by_policy,
+  before the password and the code are checked. Rate limited.
+  """
   disableMfa(password: String!, mfaCode: String!): Boolean
 
   """
@@ -355,7 +406,7 @@ type Mutation {
   has single sign-on on, but the caller is the tenant's sign-in app: it
   authenticates with HTTP Basic or signInClientId and signInClientSecret, and
   clientId names the target application. Send email and password (or mfaToken
-  and mfaCode) to sign in, which returns ssoToken once; send only ssoToken to
+  and mfaCode, or enrollmentToken and mfaCode) to sign in, which returns ssoToken once; send only ssoToken to
   get a code for another application. Refused with origin_not_allowed when the
   request has an Origin header. Rate limited.
   """
@@ -394,6 +445,29 @@ type Mutation {
   skip it.
   """
   updateTenant(id: ID!, name: String, status: String, mfaRememberDays: Int, ifMatch: String): Tenant
+
+  """
+  Changes the tenant's policy: root admin key, or an administrator of the
+  tenant (who still cannot use updateTenant). Fields left out keep their
+  value. A tenant can be stricter than the server, never looser: each number
+  is 0 (follow the server) or inside its range in limits, and a value outside
+  it fails with validation_failed naming the field. Requiring MFA (admins or
+  all) needs CHABI_MFA_KEY (mfa_unavailable without it). ifMatch takes the
+  tenant's etag. Each change is audited as tenant.policy.updated with the old
+  and new values.
+
+  What a change does: with mfaRequired on, a covered user without MFA is
+  asked to set it up at the next sign-in (mfa_enrollment_required), cannot
+  turn MFA off (mfa_required_by_policy), and a session of a covered user that
+  was opened without a second factor stops at its next check by Chabi
+  without being revoked: turning the rule off again brings it back. Access
+  tokens that an application verifies itself stay valid until they expire.
+  admins covers the users who hold chabi:admin at the time of each check. A
+  longer passwordMinLength applies to passwords set from now on. A lower
+  maxFailedLogins or a longer lockoutSeconds applies from the next wrong
+  attempt and never shortens a lock that is running.
+  """
+  updateTenantPolicy(tenantId: ID!, input: TenantPolicyInput!, ifMatch: String): TenantPolicy
 
   """
   Registers an application. The result carries the client secret of a
@@ -538,6 +612,15 @@ input AuthorizeInput {
   mfaToken: String
   "A code from the authenticator app, or a recovery code."
   mfaCode: String
+  """
+  From an mfa_enrollment_required error, in place of mfaToken, with mfaCode the
+  first code of the authenticator app beginMfaEnrollment set up (with this
+  clientId). A right code turns MFA on, and the result carries ten
+  recoveryCodes besides the code, shown only this once. Sending it with
+  mfaToken, email, password or any other credential field fails with
+  invalid_request.
+  """
+  enrollmentToken: String
   "From beginWebauthnLogin. Send it with webauthnCredential and mfaToken, instead of mfaCode."
   webauthnChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
@@ -615,6 +698,18 @@ input TokenInput {
   clientSecret: String
 }
 
+"A change to a tenant's policy. Fields left out keep their value."
+input TenantPolicyInput {
+  "off, admins or all."
+  mfaRequired: String
+  "0, or inside limits.passwordMinLength."
+  passwordMinLength: Int
+  "0, or inside limits.maxFailedLogins."
+  maxFailedLogins: Int
+  "0, or inside limits.lockoutSeconds."
+  lockoutSeconds: Int
+}
+
 input ApplicationInput {
   "Required when creating."
   name: String
@@ -663,6 +758,13 @@ input SSOAuthorizeInput {
   password: String
   mfaToken: String
   mfaCode: String
+  """
+  From an mfa_enrollment_required error, with mfaCode the first code of the
+  authenticator app beginMfaEnrollment set up (with the sign-in app's
+  credentials). The result carries ten recoveryCodes too, shown only this
+  once. A token whose sign-in was not a password fails with invalid_request.
+  """
+  enrollmentToken: String
   "From an earlier sign-in; sent alone, it gets a code without a password."
   ssoToken: String
   "The sign-in app's credentials, when HTTP Basic is not used."
@@ -686,6 +788,8 @@ type SSOAuthorization {
   authTime: Time!
   "When the shared sign-in ends at the latest."
   ssoExpiresAt: Time!
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
 }
 
 "The isolation boundary: users, applications, roles and sessions belong to one tenant."
@@ -699,6 +803,14 @@ type Tenant {
   mfaRememberDays: Int!
   "Single sign-on, not ready to use: the application that holds shared sign-ins."
   ssoApplicationId: ID
+  "As stored: off, admins or all. Changed with updateTenantPolicy; see TenantPolicy."
+  mfaRequired: String!
+  "As stored; 0 follows the server. See TenantPolicy."
+  passwordMinLength: Int!
+  "As stored; 0 follows the server. See TenantPolicy."
+  maxFailedLogins: Int!
+  "As stored; 0 follows the server. See TenantPolicy."
+  lockoutSeconds: Int!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -875,6 +987,56 @@ type LoginResult {
   tokens: Tokens!
   user: User!
   device: DeviceGrant
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
+}
+
+"""
+A tenant's policy: the values as stored (0 follows the server's
+CHABI_PASSWORD_MIN_LENGTH, CHABI_MAX_FAILED_LOGINS or CHABI_LOCKOUT_DURATION),
+the effective values (never weaker than the server's, even if the server was
+made stricter after a value was stored), and the limits a stored number other
+than 0 must stay in.
+"""
+type TenantPolicy {
+  """
+  Who must sign in with a second factor: nobody besides the users who turned
+  MFA on (off, the default), the users who hold chabi:admin (admins), or
+  everyone (all). A passkey and a device remembered at the MFA step meet the
+  rule.
+  """
+  mfaRequired: String!
+  "The shortest password the tenant's users can set."
+  passwordMinLength: Int!
+  "Wrong passwords (or codes) in a row before a lock."
+  maxFailedLogins: Int!
+  "How long a lock lasts, in seconds."
+  lockoutSeconds: Int!
+  "The values enforced."
+  effective: TenantPolicyValues!
+  limits: TenantPolicyLimits!
+  "The tenant's entity tag: pass it as ifMatch to updateTenantPolicy or updateTenant."
+  etag: String!
+}
+
+"A tenant's policy values, as TenantPolicy describes them."
+type TenantPolicyValues {
+  mfaRequired: String!
+  passwordMinLength: Int!
+  maxFailedLogins: Int!
+  lockoutSeconds: Int!
+}
+
+"The ranges this server accepts for a tenant's numbers, besides 0."
+type TenantPolicyLimits {
+  passwordMinLength: PolicyRange!
+  maxFailedLogins: PolicyRange!
+  lockoutSeconds: PolicyRange!
+}
+
+type PolicyRange {
+  min: Int!
+  max: Int!
 }
 
 """
@@ -1004,6 +1166,17 @@ type TokenIntrospection {
   issuer: String
   expiresAt: Time
   issuedAt: Time
+  """
+  How the user signed in. Chabi puts these values in amr: pwd (a password,
+  also with OPAQUE), otp (an authenticator app code), user (a security key or
+  a passkey) and mfa (a second factor was checked in that sign-in, or a
+  passkey stood in for both). A social sign-in and a remembered device add
+  nothing. Null when empty, and for client-credentials tokens. Read from the
+  session, not the token.
+  """
+  amr: [String!]
+  "When the user signed in. Null for client-credentials tokens."
+  authTime: Time
 }
 
 type UserInfo {
@@ -1029,6 +1202,8 @@ type Authorization {
   iss: String!
   "The device the code's session is on."
   device: DeviceGrant
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
 }
 
 # ---- lists ----

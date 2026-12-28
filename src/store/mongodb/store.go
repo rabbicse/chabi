@@ -294,7 +294,14 @@ func closeRecords(ctx context.Context, c *mongo.Collection, filter bson.D, opts 
 
 // ---- tenants ----
 
-func toTenant(d *tenantDoc) *domain.Tenant { return (*domain.Tenant)(d) }
+// toTenant reads a missing or empty mfa_required (a document saved before
+// tenant policies, or "") as off.
+func toTenant(d *tenantDoc) *domain.Tenant {
+	if d != nil && d.MFARequired == "" {
+		d.MFARequired = domain.MFARequiredOff
+	}
+	return (*domain.Tenant)(d)
+}
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
 	return insert(ctx, s.tenants, (*tenantDoc)(t))
@@ -312,6 +319,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
 	return updateCAS(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
+		eq("mfa_required", t.MFARequired), eq("password_min_length", t.PasswordMinLength),
+		eq("max_failed_logins", t.MaxFailedLogins), eq("lockout_seconds", t.LockoutSeconds),
 		eq("updated_at", t.UpdatedAt)), expect)
 }
 

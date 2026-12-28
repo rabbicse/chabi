@@ -35,7 +35,7 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
-		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
+		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(), EnrollmentToken: req.GetEnrollmentToken(),
 		ExternalState: req.GetExternalState(), ExternalCode: req.GetExternalCode(),
 		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred,
 		PasskeyChallengeID: req.GetPasskeyChallengeId(), PasskeyCredential: passkey}, header(ctx, "origin"),
@@ -45,7 +45,7 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 	}
 	return &chabipb.AuthorizeResponse{
 		Code: res.Code, State: res.State, RedirectUri: res.RedirectURI, RedirectTo: res.RedirectTo,
-		ExpiresIn: res.ExpiresIn, Iss: res.Issuer, Device: deviceGrantMsg(res.Device),
+		ExpiresIn: res.ExpiresIn, Iss: res.Issuer, Device: deviceGrantMsg(res.Device), RecoveryCodes: res.RecoveryCodes,
 	}, nil
 }
 
