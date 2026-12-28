@@ -53,6 +53,16 @@ func (r *resolver) client(ctx context.Context, c *caller, a clientArgs, requireC
 	return r.gate.Client(ctx, id, secret, c.origin, requireConfidential)
 }
 
+// oauthClient is client for revokeToken: an application that cannot be
+// identified is told invalid_client and nothing more (access.Gate.OAuthClient).
+func (r *resolver) oauthClient(ctx context.Context, c *caller, a clientArgs, requireConfidential bool) (*domain.Application, error) {
+	id, secret := deref(a.ClientID), deref(a.ClientSecret)
+	if c.hasBasic {
+		id, secret = c.basicID, c.basicSecret
+	}
+	return r.gate.OAuthClient(ctx, id, secret, c.origin, requireConfidential)
+}
+
 // user requires an end-user access token.
 func (r *resolver) user(ctx context.Context) (*service.Principal, service.Meta, error) {
 	c := callerFrom(ctx)

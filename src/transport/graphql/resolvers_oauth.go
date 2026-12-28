@@ -117,6 +117,25 @@ func (r *resolver) Token(ctx context.Context, args struct{ Input tokenInput }) (
 	return newTokens(t, scope), nil
 }
 
+// RevokeToken ends the session behind a refresh token or an access token of
+// the calling application. The service decides what the token is and whose;
+// a token it does not revoke is answered like one it does.
+func (r *resolver) RevokeToken(ctx context.Context, args struct {
+	clientArgs
+	Token         string
+	TokenTypeHint *string
+}) (*bool, error) {
+	c, err := r.throttled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	app, err := r.oauthClient(ctx, c, args.clientArgs, false)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.RevokeToken(ctx, app, args.Token, deref(args.TokenTypeHint), c.meta))
+}
+
 // Userinfo returns the OpenID Connect claims about the user behind the
 // bearer access token.
 func (r *resolver) Userinfo(ctx context.Context) (*userInfo, error) {

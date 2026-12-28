@@ -279,6 +279,20 @@ type Mutation {
   "The token endpoint: exchanges a grant for tokens."
   token(input: TokenInput!): Tokens
 
+  """
+  Ends the session a refresh token or an access token belongs to. Succeeds
+  for a token that is unknown or belongs to another application. A
+  client-credentials token is refused with unsupported_token_type. Rate
+  limited.
+
+  The application is identified by HTTP Basic credentials or by clientId and
+  clientSecret; a public application sends its clientId alone. An application
+  that cannot be identified is refused with invalid_client, whatever the
+  reason. tokenTypeHint is "refresh_token" or "access_token"; it only orders
+  the lookup, and any other value is ignored.
+  """
+  revokeToken(token: String!, tokenTypeHint: String, clientId: String, clientSecret: String): Boolean
+
   # ---- self-service (bearer access token) ----
 
   updateMe(name: String!, ifMatch: String): User
@@ -996,6 +1010,13 @@ type TokenIntrospection {
   issuer: String
   expiresAt: Time
   issuedAt: Time
+  "The token's aud claim. Empty unless active."
+  audience: [String!]!
+  notBefore: Time
+  "The token's jti claim."
+  tokenId: String
+  "\"Bearer\" for an active token."
+  tokenType: String
 }
 
 type UserInfo {

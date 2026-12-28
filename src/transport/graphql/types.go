@@ -293,13 +293,18 @@ type tokenIntrospection struct {
 	Roles, Permissions  []string
 	Issuer              *string
 	ExpiresAt, IssuedAt *graphql.Time
+	Audience            []string
+	NotBefore           *graphql.Time
+	TokenID, TokenType  *string
 }
 
 func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
 	return &tokenIntrospection{Active: in.Active, Subject: optional(graphql.ID(in.Subject)), TenantID: optional(graphql.ID(in.TenantID)),
 		ClientID: optional(in.ClientID), SessionID: optional(graphql.ID(in.SessionID)), Email: optional(in.Email),
 		Roles: in.Roles, Permissions: in.Permissions, Issuer: optional(in.Issuer),
-		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt)}
+		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt),
+		Audience: orEmpty(in.Audience), NotBefore: unixTime(in.NotBefore),
+		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType)}
 }
 
 type userInfo struct {
