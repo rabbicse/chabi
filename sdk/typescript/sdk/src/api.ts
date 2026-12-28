@@ -210,17 +210,22 @@ export class AuthApi {
   readonly #identify: Identify;
   readonly #issuer: string;
   readonly #clientId: string;
+  readonly #checkBody: ((body: unknown) => void) | undefined;
 
   /**
    * `clientId` is what the authorization request names: that request identifies the
    * application by `client_id` in its body for every kind of application, and takes no
    * secret (src/internal/httpapi/handlers_oauth.go, authorize).
+   *
+   * `checkBody` gets the body of every `request`, read back from the very text that is
+   * about to be sent, and throws to refuse it.
    */
-  constructor(http: Http, identify: Identify, issuer: string, clientId: string) {
+  constructor(http: Http, identify: Identify, issuer: string, clientId: string, checkBody?: (body: unknown) => void) {
     this.#http = http;
     this.#identify = identify;
     this.#issuer = issuer;
     this.#clientId = clientId;
+    this.#checkBody = checkBody;
   }
 
   /** A JSON call that carries the application's identification. */
@@ -275,6 +280,7 @@ export class AuthApi {
     extra?: CallExtra,
   ): Promise<Authorization> {
     const from = input(given);
+    if (typeof from["pkce"] !== "object" || from["pkce"] === null) throw new TypeError("pkce must be the pair that createPkce made");
     const pkce = input(from["pkce"]);
     if (pkce["method"] !== "S256") throw new TypeError("pkce.method must be S256");
     const state = randomToken(16);
@@ -335,12 +341,23 @@ export class AuthApi {
   ): Promise<T> {
     if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new TypeError("the method must be GET, POST, PUT, PATCH or DELETE");
     const { body, bearer } = input(options) as { body?: unknown; bearer?: string };
-    if (bearer !== undefined) {
-      return this.#http.call<T>(method, path, { body, bearer: need(bearer, "bearer"), headers: extra?.headers });
+    if (bearer !== undefined) need(bearer, "bearer");
+    // The application's object is turned into JSON once, here. From then on only the text
+    // counts: a toJSON or a getter cannot show one body to the check and send another.
+    let json: string | undefined;
+    if (body !== undefined) {
+      json = JSON.stringify(body) as string | undefined;
+      if (json === undefined) throw new TypeError("the body has no JSON form");
     }
-    if (options.identify === false) return this.#http.call<T>(method, path, { body, headers: extra?.headers });
-    const plain = typeof body === "object" && body !== null && !Array.isArray(body);
-    const identified = this.#identify(plain ? { ...(body as Record<string, unknown>) } : {});
-    return this.#http.call<T>(method, path, { body: plain ? identified.body : body, authorization: identified.authorization, headers: extra?.headers });
+    let authorization: string | undefined;
+    if (bearer === undefined && options.identify !== false) {
+      const read: unknown = json === undefined ? undefined : JSON.parse(json);
+      const plain = typeof read === "object" && read !== null && !Array.isArray(read);
+      const identified = this.#identify(plain ? (read as Record<string, unknown>) : {});
+      if (plain) json = JSON.stringify(identified.body);
+      authorization = identified.authorization;
+    }
+    if (json !== undefined) this.#checkBody?.(JSON.parse(json));
+    return this.#http.call<T>(method, path, { json, bearer, authorization, headers: extra?.headers });
   }
 }

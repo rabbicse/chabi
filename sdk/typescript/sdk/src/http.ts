@@ -20,6 +20,8 @@ export interface HttpOptions {
 export interface CallOptions {
   /** Sent as JSON. */
   body?: unknown;
+  /** JSON text, sent exactly as it is. */
+  json?: string;
   /** Sent as application/x-www-form-urlencoded (the token endpoint). */
   form?: Record<string, string>;
   /** Sent as `Authorization: Bearer …`. */
@@ -125,21 +127,24 @@ export function createHttp(options: HttpOptions): Http {
   assertSecureUrl(base, options.allowInsecureHttp === true, "the base URL");
 
   const origin = base.origin;
-  const prefix = origin + base.pathname.replace(/\/+$/, "");
+  const basePath = base.pathname.replace(/\/+$/, "");
+  const prefix = origin + basePath;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   // Read once and called as a plain function: a browser's fetch refuses to be called as a method of another object.
   const customFetch = options.fetch;
 
   async function call<T>(method: string, path: string, callOptions: CallOptions = {}): Promise<T> {
-    const { body, form, bearer, authorization } = callOptions;
+    const { body, json, form, bearer, authorization } = callOptions;
     if (!path.startsWith("/")) throw new TypeError("the path must start with /");
-    if (body !== undefined && form !== undefined) throw new TypeError("a call takes a body or a form, not both");
+    if ([body, json, form].filter((one) => one !== undefined).length > 1) throw new TypeError("a call takes one of body, json and form");
     if (bearer !== undefined && authorization !== undefined) throw new TypeError("a call takes a bearer token or an Authorization header, not both");
-    const hasBody = body !== undefined || form !== undefined;
+    const hasBody = body !== undefined || json !== undefined || form !== undefined;
     if (hasBody && (method === "GET" || method === "HEAD")) throw new TypeError(`a ${method} call takes no body`);
 
     const url = new URL(prefix + path);
-    if (url.origin !== origin) throw new TypeError("the path must stay on the base URL");
+    // `..` (also as %2e%2e, or behind a backslash) is resolved by now: a base URL with a
+    // path of its own shares its host with something else, which must not get this call.
+    if (url.origin !== origin || !url.pathname.startsWith(`${basePath}/`)) throw new TypeError("the path must stay under the base URL");
     // What an error says about the call: the method and the path. Not the query, a header or the body.
     const label = `${method} ${url.pathname}`;
 
@@ -152,9 +157,9 @@ export function createHttp(options: HttpOptions): Http {
     if (authorization !== undefined) headers["Authorization"] = authorization;
     for (const [name, value] of Object.entries(headers)) assertHeader(name, value);
     let payload: string | undefined;
-    if (body !== undefined) {
+    if (body !== undefined || json !== undefined) {
       headers["Content-Type"] = "application/json";
-      payload = JSON.stringify(body);
+      payload = json ?? JSON.stringify(body);
     } else if (form !== undefined) {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
       payload = new URLSearchParams(form).toString();

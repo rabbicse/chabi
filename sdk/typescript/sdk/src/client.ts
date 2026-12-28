@@ -33,6 +33,18 @@ export interface ClientOptions {
 
 const NO_SECRET = "client secrets belong on a server, never in code that runs on a user's device";
 
+/**
+ * Refuses a body that Chabi would read a client secret from. Go matches the members of a
+ * JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
+ * s); toUpperCase folds at least as much for these names.
+ */
+function refuseSecret(body: unknown): void {
+  if (typeof body !== "object" || body === null) return;
+  if (Object.keys(body).some((name) => ["CLIENT_SECRET", "CLIENTSECRET"].includes(name.toUpperCase()))) {
+    throw new TypeError(`the public client does not send a client secret: ${NO_SECRET}`);
+  }
+}
+
 export class PublicClient {
   /** Scheme, host and port of `baseUrl`. */
   readonly origin: string;
@@ -62,7 +74,7 @@ export class PublicClient {
     this.origin = http.origin;
     const issuer = options.issuer ?? options.baseUrl.replace(/\/+$/, "");
     // The whole identification of a public application: its client ID, in the body. No header, no secret.
-    this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId);
+    this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId, refuseSecret);
   }
 
   register(input: { email: string; password: string; name?: string }): Promise<User> {
@@ -74,6 +86,11 @@ export class PublicClient {
     return this.#api.login(input);
   }
 
+  /**
+   * The second step. After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be
+   * tried again with another code. A code that was accepted has used up both: when the
+   * call fails after that, for example because the answer was lost, start again with `login`.
+   */
   loginMfa(input: { mfaToken: string; mfaCode: string } & DeviceOptions): Promise<Tokens> {
     return this.#api.loginMfa(input);
   }
@@ -103,7 +120,10 @@ export class PublicClient {
   /**
    * `authorize` and `exchangeCode` in one call, with a fresh PKCE pair that never leaves
    * it. Rejects with MfaRequiredError when the user has MFA: call it again with
-   * `mfaToken` and `mfaCode` in place of the email and the password.
+   * `mfaToken` and `mfaCode` in place of the email and the password. After a wrong code
+   * (`invalid_mfa_code`) the same `mfaToken` can be tried again with another code. A
+   * failure after the code was accepted, for example in the code exchange, means starting
+   * the sign-in again with the email and the password.
    */
   async signInWithPkce(input: Credentials & DeviceOptions & { redirectUri: string; scope?: string }): Promise<Tokens> {
     const pkce = await createPkce();
@@ -122,10 +142,6 @@ export class PublicClient {
    * know). Returns the `data` of the answer as it was received.
    */
   request<T = unknown>(method: Method, path: string, options: { body?: unknown; bearer?: string; identify?: boolean } = {}): Promise<T> {
-    const body = options?.body;
-    if (typeof body === "object" && body !== null && (Object.hasOwn(body, "client_secret") || Object.hasOwn(body, "clientSecret"))) {
-      return Promise.reject(new TypeError(`the public client does not send a client secret: ${NO_SECRET}`));
-    }
     return this.#api.request<T>(method, path, options);
   }
 }

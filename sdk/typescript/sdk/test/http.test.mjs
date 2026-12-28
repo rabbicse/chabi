@@ -87,6 +87,36 @@ test("a call is refused before it is sent when it is malformed", () =>
     assert.throws(() => createHttp({ baseUrl: "https://id.example.com/?x=1" }), TypeError);
   }));
 
+test("a path cannot leave the base URL's own path", async () => {
+  const seen = [];
+  const fetch = async (url) => {
+    seen.push(String(url));
+    return new Response('{"data":{}}');
+  };
+  for (const baseUrl of ["http://localhost/chabi", "http://localhost/chabi/"]) {
+    const http = createHttp({ baseUrl, fetch });
+    for (const path of [
+      "/../admin", "/..", "/%2e%2e/admin", "/%2E./admin", "/.%2e/admin", "/x/../../admin", "/..\\admin", "/\\..\\..\\admin",
+      "/../chabi-other/x", "/.\t./admin", "/../admin?x=/chabi/",
+    ]) {
+      const error = await rejection(http.call("GET", path));
+      assert.ok(error instanceof TypeError, `${path}: ${error}`);
+    }
+    assert.deepEqual(seen, [], "nothing was sent");
+    for (const [path, url] of [
+      ["/api/v1/users/me", "http://localhost/chabi/api/v1/users/me"],
+      ["/", "http://localhost/chabi/"],
+      ["/a/../b?next=/../x", "http://localhost/chabi/b?next=/../x"],
+      ["/a..b/...", "http://localhost/chabi/a..b/..."],
+    ]) {
+      await http.call("GET", path);
+      assert.equal(seen.pop(), url);
+    }
+  }
+  await createHttp({ baseUrl: "http://localhost", fetch }).call("GET", "/a/../b");
+  assert.equal(seen.pop(), "http://localhost/b", "a base URL with no path of its own has nothing to leave");
+});
+
 test("an envelope error becomes ChabiApiError", () =>
   withFake(async (chabi, http) => {
     const e = await rejection(http.call("POST", LOGIN, { body: credentials(chabi, "wrong password") }));

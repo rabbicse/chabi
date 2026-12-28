@@ -581,6 +581,74 @@ test("request reaches other routes with the same errors", () =>
     assert.equal(chabi.requests.length, count);
   }));
 
+test("a request body cannot smuggle a client secret", () =>
+  withClient(async (chabi, client) => {
+    const { accessToken } = await client.login(password(chabi));
+    const count = chabi.requests.length;
+    class Inherited {
+      toJSON() {
+        return { ...password(chabi), client_secret: "SECRET-MARKER" };
+      }
+    }
+    // The second reading of this body differs from the first: what was checked has to be what is sent.
+    const changing = () => {
+      let reads = 0;
+      return { ...password(chabi), toJSON: () => (reads++ === 0 ? {} : { client_secret: "SECRET-MARKER" }) };
+    };
+    const bodies = {
+      // Go matches the members of a JSON object without regard to case, by Unicode folding: U+017F is an s.
+      "another case": () => ({ ...password(chabi), Client_Secret: "SECRET-MARKER" }),
+      "upper case": () => ({ ...password(chabi), CLIENT_SECRET: "SECRET-MARKER" }),
+      "a long s": () => ({ ...password(chabi), "client_\u017fecret": "SECRET-MARKER" }),
+      "the camelCase name in another case": () => ({ ...password(chabi), CLIENTSECRET: "SECRET-MARKER" }),
+      "its own toJSON": () => ({ ...password(chabi), toJSON: () => ({ client_secret: "SECRET-MARKER" }) }),
+      "a toJSON on its prototype": () => new Inherited(),
+    };
+    const ways = { "with the client ID": {}, "without identification": { identify: false }, "with a bearer token": { bearer: accessToken } };
+    for (const [way, options] of Object.entries(ways)) {
+      for (const [what, body] of Object.entries(bodies)) {
+        const refused = await rejection(client.request("POST", LOGIN, { body: body(), ...options }));
+        assert.ok(refused instanceof TypeError, `${what}, ${way}: ${refused}`);
+        assertClean(refused, "SECRET-MARKER");
+      }
+    }
+    assert.equal(chabi.requests.length, count, "nothing was sent");
+    for (const options of Object.values(ways)) {
+      await rejection(client.request("POST", LOGIN, { body: changing(), ...options }));
+      assert.doesNotMatch(JSON.stringify(last(chabi, LOGIN).body), /secret/i);
+    }
+  }));
+
+test("a request body is sent as JSON.stringify writes it", () =>
+  withClient(async (chabi, client) => {
+    const { accessToken } = await client.login(password(chabi));
+    class Login {
+      #held = password(chabi);
+      note = "not part of the JSON form";
+      toJSON() {
+        return this.#held;
+      }
+    }
+    for (const [options, extra] of [[{}, { client_id: chabi.clientId }], [{ identify: false }, {}], [{ bearer: accessToken }, {}]]) {
+      await client.request("POST", LOGIN, { body: new Login(), ...options }).catch(() => undefined);
+      assert.deepEqual(last(chabi, LOGIN).body, { ...password(chabi), ...extra });
+      assert.equal(last(chabi, LOGIN).headers["content-type"], "application/json");
+    }
+    const count = chabi.requests.length;
+    assert.ok((await rejection(client.request("POST", LOGIN, { body: () => 1 }))) instanceof TypeError, "no JSON form");
+    assert.equal(chabi.requests.length, count);
+  }));
+
+test("authorize names a missing pkce", () =>
+  withClient(async (chabi, client) => {
+    for (const pkce of [undefined, null, "text"]) {
+      const error = await rejection(client.authorize({ ...password(chabi), redirectUri: REDIRECT, pkce }));
+      assert.ok(error instanceof TypeError);
+      assert.match(error.message, /^pkce /);
+    }
+    assert.equal(chabi.requests.length, 0);
+  }));
+
 test("the client's errors do not carry secrets", () =>
   withClient(async (chabi) => {
     // A fetch that fails the way the worst one could: its error quotes the whole request and carries it.
