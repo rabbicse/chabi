@@ -1,8 +1,11 @@
 /**
  * Which keys of a key set (the format of RFC 7517) may verify a token, and for which
  * algorithm. The rules are those of Chabi's own verifier (`src/jwt/jwks.go`). This file
- * decides only that; fetching and caching the set, and the signature check, are elsewhere.
+ * decides that, and fetches and caches the set (KeyCache) as Chabi's own guard does
+ * (`src/guard/guard.go`). The signature check is elsewhere.
  */
+import { KeysUnavailableError, safeCause } from "./errors.js";
+import { assertSecureUrl, readBody } from "./http.js";
 
 export type Algorithm = "RS256" | "RS384" | "RS512";
 
@@ -106,4 +109,164 @@ export function usableKeys(jwks: unknown): KeySet {
       return key === undefined ? undefined : { ...key };
     },
   };
+}
+
+/**
+ * Once there are keys, two fetches of the key set are at least this far apart, whether
+ * the last one worked or not: a token with a made-up key ID cannot make the SDK call
+ * Chabi more often than this.
+ */
+export const MIN_REFETCH_MS = 30_000;
+
+export interface KeyCacheOptions {
+  /** Where the key set is served. */
+  url: string;
+  fetch?: typeof globalThis.fetch;
+  /** How long fetched keys are used without asking again. */
+  cacheTtlMs: number;
+  /** The time limit of one fetch, the reading of its answer included. */
+  timeoutMs: number;
+  /** How long a caller whose key is known but stale waits for a fetch before it uses the old key. */
+  staleWaitMs: number;
+  allowInsecureHttp: boolean;
+  /** The time in milliseconds. */
+  now: () => number;
+}
+
+/**
+ * The key set of one Chabi, fetched when it is needed and kept.
+ *
+ * A fetch belongs to the cache, not to the caller that started it: every caller that
+ * needs one waits for the same one, and it has its own time limit. A fetch that fails
+ * changes nothing, so keys that are already known keep working while Chabi is down.
+ */
+export class KeyCache {
+  readonly #url: URL;
+  readonly #fetch: typeof globalThis.fetch | undefined;
+  readonly #cacheTtlMs: number;
+  readonly #timeoutMs: number;
+  readonly #staleWaitMs: number;
+  readonly #now: () => number;
+
+  /** The keys of the last fetch that worked; undefined until one has. */
+  #keys: KeySet | undefined;
+  /** When #keys was fetched. */
+  #fetchedAt = 0;
+  /** When the last fetch ended, whether it worked or not. */
+  #attemptedAt = 0;
+  /** The fetch that is running. It never rejects. */
+  #running: Promise<void> | undefined;
+  /** Why the last fetch failed, as a stand-in (see safeCause); undefined when it gave no error. */
+  #failure: Error | undefined;
+
+  constructor(options: KeyCacheOptions) {
+    let url: URL;
+    try {
+      url = new URL(options.url);
+    } catch {
+      throw new TypeError("the JWKS URL is not a URL");
+    }
+    if (url.username !== "" || url.password !== "") throw new TypeError("the JWKS URL must not hold a user name or a password");
+    assertSecureUrl(url, options.allowInsecureHttp === true, "the JWKS URL");
+    this.#url = url;
+    // Read once and called as a plain function: a browser's fetch refuses to be called as a method of another object.
+    this.#fetch = options.fetch;
+    this.#cacheTtlMs = options.cacheTtlMs;
+    this.#timeoutMs = options.timeoutMs;
+    this.#staleWaitMs = options.staleWaitMs;
+    this.#now = options.now;
+  }
+
+  /**
+   * The key published for this key ID and algorithm, or undefined when the key set has
+   * none. Rejects with KeysUnavailableError only when there are no keys at all and they
+   * could not be fetched.
+   */
+  async key(kid: string, alg: Algorithm): Promise<JsonWebKey | undefined> {
+    // Everything up to the first await runs without another caller in between: the
+    // decision to fetch and the start of the fetch cannot be made twice.
+    const now = this.#now();
+    const cached = this.#keys?.find(kid, alg);
+    if (cached !== undefined && since(now, this.#fetchedAt) < this.#cacheTtlMs) return cached;
+
+    if (this.#running === undefined && (this.#keys === undefined || since(now, this.#attemptedAt) >= MIN_REFETCH_MS)) {
+      this.#running = this.#refresh();
+    }
+    const running = this.#running;
+    // No fetch is due yet: the answer is what the cache holds.
+    if (running === undefined) return cached;
+
+    if (cached !== undefined) {
+      // The key is known but old. The fetch gets a short while; then the old key is used.
+      const staleWaitMs = this.#staleWaitMs;
+      const ended = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), staleWaitMs);
+        void running.then(() => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!ended) return cached;
+    } else {
+      await running;
+    }
+
+    if (this.#keys === undefined) {
+      throw new KeysUnavailableError(undefined, this.#failure === undefined ? undefined : { cause: this.#failure });
+    }
+    return this.#keys.find(kid, alg);
+  }
+
+  /** Starts a fetch. What it returns settles, never rejects, once the cache holds the outcome. */
+  #refresh(): Promise<void> {
+    // The outcome is recorded in a `then`, which runs later even when #load fails at
+    // once: #running is assigned by then, so it is cleared after it is set and not before.
+    return this.#load().then(
+      (keys) => {
+        this.#attemptedAt = this.#fetchedAt = this.#now();
+        this.#keys = keys;
+        this.#failure = undefined;
+        this.#running = undefined;
+      },
+      (failure: unknown) => {
+        // The keys stay as they are.
+        this.#attemptedAt = this.#now();
+        this.#failure = failure === undefined ? undefined : safeCause(failure);
+        this.#running = undefined;
+      },
+    );
+  }
+
+  /** Fetches the key set. Rejects with what fetch threw, or with undefined when the answer is not a key set. */
+  async #load(): Promise<KeySet> {
+    const doFetch = this.#fetch ?? globalThis.fetch;
+    const response = await doFetch(this.#url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      // As for every call of the SDK: a redirect is somebody else answering.
+      redirect: "error",
+      // The fetch's own limit. No caller can cancel it, because others may be waiting for it.
+      signal: AbortSignal.timeout(this.#timeoutMs),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw undefined;
+    }
+    const text = await readBody(response);
+    if (text === undefined) throw undefined; // over MAX_BODY_BYTES
+    let answer: unknown;
+    try {
+      answer = JSON.parse(text);
+    } catch {
+      throw undefined;
+    }
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) throw undefined;
+    return usableKeys(answer);
+  }
+}
+
+/** The time from `then` to `now`. A clock that was set back counts as any length of time, so nothing waits for it to catch up. */
+function since(now: number, then: number): number {
+  const elapsed = now - then;
+  return elapsed >= 0 ? elapsed : Infinity;
 }

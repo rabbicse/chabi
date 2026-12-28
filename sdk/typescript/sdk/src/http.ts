@@ -84,7 +84,7 @@ function retryAfterSeconds(header: string | null): number | undefined {
 }
 
 /** The body as text, or undefined when it is larger than MAX_BODY_BYTES. */
-async function readBody(response: Response): Promise<string | undefined> {
+export async function readBody(response: Response): Promise<string | undefined> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > MAX_BODY_BYTES) {
     await response.body?.cancel().catch(() => undefined);
