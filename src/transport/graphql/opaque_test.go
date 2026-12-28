@@ -398,9 +398,7 @@ func TestOPAQUEGraphQLSwitchAndReset(t *testing.T) {
 	}
 	e.fails(finishReset(token, id, record), "invalid_verification_token")
 	e.fails(e.startReset(e.client, token), "invalid_verification_token")
-	if r := e.gql(access, me, nil); len(r.Errors) != 1 || r.at("me") != nil {
-		t.Fatalf("a session from before the reset still works: %s", r.Raw)
-	}
+	e.fails(e.gql(access, me, nil), "invalid_token") // the reset revoked the session
 	e.signIn("ada@example.com")
 }
 
