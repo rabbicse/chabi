@@ -424,10 +424,11 @@ breaking changes; they are marked **Breaking**.
 - **A shared sign-in ends when its new `sso_token` was not delivered.** Single sign-on is not
   ready to use. If a sign-in through the sign-in app fails after it created the shared
   sign-in or replaced its token (the application was changed meanwhile, a database call
-  failed, the request was cancelled), the shared sign-in now ends with every session opened
-  from it, and the user signs in again. Before, the sessions stayed open and a shared logout
-  with the old token did nothing. The audit event is `sso.ended` with the reason
-  `sign_in_not_finished`. Opening an application with an existing `sso_token` is unchanged.
+  failed, the request was cancelled), or if the database did not say whether the token was
+  replaced, the shared sign-in now ends with every session opened from it, and the user signs
+  in again. Before, the sessions stayed open and a shared logout with the old token did
+  nothing. The audit event is `sso.ended` with the reason `sign_in_not_finished`. Opening an
+  application with an existing `sso_token` is unchanged.
 
 - **Building Chabi now needs Go 1.27 or newer.** Before, the core module needed Go 1.24 and
   the other modules Go 1.26.

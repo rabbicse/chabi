@@ -1,6 +1,8 @@
 package ssotest
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -85,6 +87,18 @@ func TestStepsFailOnceAndStarted(t *testing.T) {
 	if got := w.Steps.Started(); len(got) != 1 || got[0] != x.ID {
 		t.Fatalf("Started lists %d shared sign-ins, want the one that was started", len(got))
 	}
+	// A renewal whose answer is lost is stored; the next one is answered.
+	y := *x
+	y.TokenHash = "renewed-1"
+	w.Steps.LoseAnswerOnce()
+	if err := w.Steps.RenewSSOSession(ctx, &y, x.TokenHash); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a renewal whose answer is lost answered %s", Code(err))
+	}
+	z := y
+	z.TokenHash = "renewed-2"
+	if err := w.Steps.RenewSSOSession(ctx, &z, y.TokenHash); err != nil {
+		t.Fatalf("the first renewal was not stored, or the second lost its answer too: %v", err)
+	}
 	w.Steps.FailOnce("GetTenant")
 	if _, err := w.Steps.GetTenant(ctx, w.Tenant.ID); err == nil {
 		t.Fatal("the first GetTenant did not fail")
@@ -144,14 +158,20 @@ func TestStepsLookupGate(t *testing.T) {
 func TestStepsGateStep(t *testing.T) {
 	w := NewWorld(t, memory.New(), nil)
 	x := w.Shared(w.Start(w.User).SSOToken)
+	type caller struct{}
 	gated, hooked := 0, 0
 	check := func() {
 		t.Helper()
-		if err := w.Steps.CheckSSOSession(ctx, x.TenantID, x.UserID, x.ID); err != nil {
+		if err := w.Steps.CheckSSOSession(context.WithValue(ctx, caller{}, "check"), x.TenantID, x.UserID, x.ID); err != nil {
 			t.Fatalf("check: %v", err)
 		}
 	}
-	w.Steps.gateStep(BeforeCheck, func() { gated++ })
+	w.Steps.gateStep(BeforeCheck, func(c context.Context) {
+		if c.Value(caller{}) != "check" {
+			t.Fatal("the gate was not given the context of the call")
+		}
+		gated++
+	})
 	w.Steps.At(BeforeCheck, func() { hooked++ })
 	check()
 	check()

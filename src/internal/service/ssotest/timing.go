@@ -1,6 +1,7 @@
 package ssotest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -560,6 +561,9 @@ func testSecurityChangeDuringUse(t *testing.T, open Open) {
 	}
 }
 
+// logoutCall marks the context of the logout in LogoutAgainstManyUses.
+type logoutCall struct{}
+
 // ManyUsesRounds is how many times LogoutAgainstManyUses runs its body, each
 // time on a new shared sign-in: each of its 21 ways to start the logout twice.
 // On the memory store, with a logout that revoked the sessions before it
@@ -624,17 +628,24 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		if k == 0 {
 			release()
 		}
-		w.Steps.gateStep(step, func() {
+		w.Steps.gateStep(step, func(context.Context) {
 			if reached.Add(1) >= k {
 				release()
 			}
 		})
 		// The late uses start when the logout goes on to its first write,
-		// or when it has returned without one.
+		// or when it has returned without one. Only the logout is held there:
+		// a use that ended the shared sign-in would otherwise wait for itself.
 		late := make(chan struct{})
 		var open2 sync.Once
 		startLate := func() { open2.Do(func() { close(late) }) }
-		w.Steps.gateStep(BeforeEnd, func() { <-goOn; startLate() })
+		w.Steps.gateStep(BeforeEnd, func(c context.Context) {
+			if c.Value(logoutCall{}) == nil {
+				return
+			}
+			<-goOn
+			startLate()
+		})
 
 		start := make(chan struct{})
 		var done sync.WaitGroup
@@ -658,7 +669,7 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		go func() {
 			defer done.Done()
 			<-start
-			logoutErr = w.Logout(a.SSOToken)
+			logoutErr = w.Svc.SSOLogout(context.WithValue(ctx, logoutCall{}, true), w.SignIn, a.SSOToken, "", Meta)
 			startLate()
 		}()
 		close(start)

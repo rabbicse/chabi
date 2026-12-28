@@ -29,6 +29,10 @@ import (
 // their SHA-256 hash is stored.
 const ssoTokenPrefix = "chso_"
 
+// ssoFinishTimeout limits each step that a sign-in finishes even if its caller
+// has gone (see ssoFinish).
+const ssoFinishTimeout = 10 * time.Second
+
 // SSOInput is what the sign-in app sends with an authorization request: the
 // browser's sso_token, a sign-in (email and password, or mfa_token and
 // mfa_code), or both to sign in again.
@@ -76,9 +80,9 @@ var (
 // logout or a settings change running at the same moment never misses it.
 //
 // A sign-in that fails after it created the shared sign-in or replaced its
-// token ends it, with every session opened from it: nobody was given the new
-// token, so no later logout could. A use that fails returns no new token, and
-// leaves the shared sign-in as it was.
+// token, or may have replaced it, ends the shared sign-in, with every session
+// opened from it: nobody was given the new token, so no later logout could. A
+// use that fails returns no new token, and leaves the shared sign-in as it was.
 func (s *Service) SSOAuthorize(ctx context.Context, signInApp *domain.Application, req AuthorizeRequest, in SSOInput, origin string, m Meta) (*SSOAuthorization, error) {
 	if origin != "" {
 		return nil, domain.ErrOriginNotAllowed
@@ -131,12 +135,14 @@ func (s *Service) SSOLogout(ctx context.Context, signInApp *domain.Application, 
 		return nil
 	}
 	m.ActorType, m.ActorID = "user", x.UserID
-	return s.endSSO(ctx, x, "logout", m)
+	return s.endSSO(ctx, x, "logout", nil, m)
 }
 
 // endSSO ends one shared sign-in, then revokes the sessions opened from it,
-// and audits it as sso.ended with the reason.
-func (s *Service) endSSO(ctx context.Context, x *domain.SSOSession, reason string, m Meta) error {
+// and audits it as sso.ended with the reason. after is the error that made it
+// necessary, or nil; it is logged if ending fails, because the caller then gets
+// the error of the ending instead.
+func (s *Service) endSSO(ctx context.Context, x *domain.SSOSession, reason string, after error, m Meta) error {
 	f, now := store.SSOFilter{ID: x.ID}, s.now()
 	ended, err := s.store.EndSSOSessions(ctx, x.TenantID, f, now)
 	revoked := 0
@@ -146,9 +152,34 @@ func (s *Service) endSSO(ctx context.Context, x *domain.SSOSession, reason strin
 	md := map[string]string{"reason": reason, "sso_sessions_ended": strconv.Itoa(ended), "sessions_revoked": strconv.Itoa(revoked)}
 	if err != nil {
 		md["incomplete"] = "true"
-		s.log.Error("shared sign-in not fully ended", "sso_session_id", x.ID, "reason", reason, "error", err)
+		attrs := []any{"sso_session_id", x.ID, "reason", reason, "error", err}
+		if after != nil {
+			attrs = append(attrs, "after_error", after)
+		}
+		s.log.Error("shared sign-in not fully ended", attrs...)
 	}
 	s.auditSSO(ctx, x, "sso.ended", m, md)
+	return err
+}
+
+// ssoFinish runs a step that must not stop because the caller has gone, for at
+// most ssoFinishTimeout from now. A caller that has gone is the likeliest one
+// not to get the new sso_token.
+func ssoFinish(ctx context.Context, step func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ssoFinishTimeout)
+	defer cancel()
+	return step(ctx)
+}
+
+// ssoUndelivered ends x, whose new token this request stored, or may have
+// stored, and will not return because of err. It returns the error to answer
+// with: err, unless ending x fails; then that error.
+func (s *Service) ssoUndelivered(ctx context.Context, x *domain.SSOSession, err error, m Meta) error {
+	if eerr := ssoFinish(ctx, func(ctx context.Context) error {
+		return s.endSSO(ctx, x, "sign_in_not_finished", err, m)
+	}); eerr != nil {
+		return eerr
+	}
 	return err
 }
 
@@ -408,21 +439,27 @@ func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, ten
 		AuthTime: now, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.opt.SSOTTL)}
 	if old != nil && old.UserID == u.ID {
 		x.ID, x.CreatedAt = old.ID, old.CreatedAt
-		err := s.store.RenewSSOSession(ctx, x, old.TokenHash)
+		// Not given up half way if the caller goes: the store could still
+		// have replaced the token.
+		err := ssoFinish(ctx, func(ctx context.Context) error {
+			return s.store.RenewSSOSession(ctx, x, old.TokenHash)
+		})
 		if errors.Is(err, domain.ErrConflict) {
 			// Ended, or renewed by another request first: only one renewal
 			// can win, and the other signs in again.
 			return nil, domain.ErrLoginRequired
 		}
 		if err != nil {
-			return nil, err
+			// The store may have replaced the token or not. If it did, only
+			// this request has the new one.
+			return nil, s.ssoUndelivered(ctx, x, err, m)
 		}
 		return s.ssoOpen(ctx, signIn, target, req, u, x, token, "sso.renewed", nil, m)
 	}
 	if old != nil {
 		// Another user signs in on this browser: the old shared sign-in ends
 		// with its sessions before the new one starts.
-		if err := s.endSSO(ctx, old, "user_switched", m); err != nil {
+		if err := s.endSSO(ctx, old, "user_switched", nil, m); err != nil {
 			return nil, err
 		}
 	}
@@ -467,21 +504,22 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 	sess := &domain.Session{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, ApplicationID: target.ID,
 		IP: m.IP, UserAgent: truncate(m.UserAgent, 256), CreatedAt: now, LastUsedAt: now, AuthTime: x.AuthTime,
 		ExpiresAt: now.Add(time.Duration(target.RefreshTokenTTL) * time.Second), SSOSessionID: x.ID}
-	undoCtx := ctx
-	if token != "" {
-		// A caller that has gone is one that does not get the token.
-		undoCtx = context.WithoutCancel(ctx)
+	// undo runs one step of undoing. After a use it is the caller's own
+	// request; after a sign-in it must finish.
+	undo := func(step func(context.Context) error) error {
+		if token == "" {
+			return step(ctx)
+		}
+		return ssoFinish(ctx, step)
 	}
+	revoke := func(ctx context.Context) error { return s.store.RevokeSession(ctx, sess.ID, s.now()) }
 	// undelivered ends x if this request created or replaced its token, and
 	// returns the error to answer with.
 	undelivered := func(err error) error {
 		if token == "" {
 			return err
 		}
-		if eerr := s.endSSO(undoCtx, x, "sign_in_not_finished", m); eerr != nil {
-			return eerr
-		}
-		return err
+		return s.ssoUndelivered(ctx, x, err, m)
 	}
 	if err := s.store.CreateSession(ctx, sess); err != nil {
 		return nil, undelivered(err)
@@ -491,31 +529,34 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 		err = s.ssoTargetStillValid(ctx, target, req.RedirectURI)
 	}
 	if err != nil {
-		var undo error
+		reason := ""
 		var must ssoMustEnd
 		if errors.As(err, &must) {
 			// The shared sign-in can no longer be used: it ends, with every
 			// session opened from it.
-			err = must.err
-			undo = s.endSSO(undoCtx, x, "sign_in_check_failed", m)
+			err, reason = must.err, "sign_in_check_failed"
 		} else if token != "" {
-			undo = s.endSSO(undoCtx, x, "sign_in_not_finished", m)
+			reason = "sign_in_not_finished"
+		}
+		var undoErr error
+		if reason != "" {
+			undoErr = undo(func(ctx context.Context) error { return s.endSSO(ctx, x, reason, err, m) })
 		}
 		// Otherwise, as for a use with a read that failed or a target that
 		// changed, only this session is revoked; nothing says the shared
 		// sign-in must end. A session already deleted, with its
 		// application, is gone anyway.
-		if rerr := s.store.RevokeSession(undoCtx, sess.ID, s.now()); rerr != nil && !errors.Is(rerr, domain.ErrNotFound) && undo == nil {
-			undo = rerr
+		if rerr := undo(revoke); rerr != nil && !errors.Is(rerr, domain.ErrNotFound) && undoErr == nil {
+			undoErr = rerr
 		}
-		if undo != nil {
-			return nil, undo
+		if undoErr != nil {
+			return nil, undoErr
 		}
 		return nil, err
 	}
 	code, err := s.issueCodeFor(ctx, target, req, u, sess, "sso", m)
 	if err != nil {
-		_ = s.store.RevokeSession(undoCtx, sess.ID, s.now())
+		_ = undo(revoke)
 		return nil, undelivered(err)
 	}
 	redirect, err := s.RedirectURL(req, url.Values{"code": {code}})

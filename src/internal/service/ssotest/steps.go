@@ -53,12 +53,15 @@ type Steps struct {
 	// the goroutine of the request that read (see gateLookups).
 	lookupGate func()
 	// gates run every time a request reaches their step (see gateStep).
-	gates map[Step]func()
+	gates map[Step]func(context.Context)
+	// loseRenewal is set if the answer of the next renewal must get lost (see
+	// LoseAnswerOnce).
+	loseRenewal bool
 }
 
 // NewSteps wraps st.
 func NewSteps(st store.Store) *Steps {
-	return &Steps{Store: st, hooks: map[Step]func(){}, fail: map[string]bool{}, gates: map[Step]func(){}}
+	return &Steps{Store: st, hooks: map[Step]func(){}, fail: map[string]bool{}, gates: map[Step]func(context.Context){}}
 }
 
 // At arranges for fn to run once, the next time a request reaches step. It
@@ -83,8 +86,9 @@ func (s *Steps) gateLookups(fn func()) {
 // gateStep arranges for fn to run every time a request reaches step, until
 // gateStep(step, nil). Unlike a hook it is not removed when it runs, so it
 // can count the requests that reach the step, or hold one until others have
-// got far enough. Several requests can run it at once.
-func (s *Steps) gateStep(step Step, fn func()) {
+// got far enough. Several requests can run it at once. fn is given the
+// context of the store call, so that it can tell whose call it is.
+func (s *Steps) gateStep(step Step, fn func(context.Context)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gates[step] = fn
@@ -93,13 +97,13 @@ func (s *Steps) gateStep(step Step, fn func()) {
 // run runs the gate for step, if any, and then the hook, if any. It removes
 // the hook first, so that a hook that makes the same call does not run itself
 // again.
-func (s *Steps) run(step Step) {
+func (s *Steps) run(ctx context.Context, step Step) {
 	s.mu.Lock()
 	gate, fn := s.gates[step], s.hooks[step]
 	delete(s.hooks, step)
 	s.mu.Unlock()
 	if gate != nil {
-		gate()
+		gate(ctx)
 	}
 	if fn != nil {
 		fn()
@@ -110,13 +114,14 @@ func (s *Steps) run(step Step) {
 var canFail = map[string]bool{
 	"CheckSSOSession": true, "GetTenant": true, "GetApplication": true, "GetUser": true, "GetMFA": true,
 	"CreateSession": true, "CreateAuthorizationCode": true, "EndSSOSessions": true,
+	"RenewSSOSession": true,
 }
 
 // FailOnce makes the next call of each named store call return
 // context.DeadlineExceeded without reaching the store, as a timeout would.
 // The names are CheckSSOSession, GetTenant, GetApplication, GetUser, GetMFA,
-// CreateSession, CreateAuthorizationCode and EndSSOSessions; any other name
-// panics.
+// CreateSession, CreateAuthorizationCode, EndSSOSessions and RenewSSOSession;
+// any other name panics.
 func (s *Steps) FailOnce(calls ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -126,6 +131,24 @@ func (s *Steps) FailOnce(calls ...string) {
 		}
 		s.fail[c] = true
 	}
+}
+
+// LoseAnswerOnce makes the next RenewSSOSession reach the store and then, if
+// the store did it, return context.DeadlineExceeded: the change is stored, but
+// the caller cannot know.
+func (s *Steps) LoseAnswerOnce() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loseRenewal = true
+}
+
+// losing reports whether the renewal's answer must be lost now, and forgets it.
+func (s *Steps) losing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.loseRenewal
+	s.loseRenewal = false
+	return l
 }
 
 // failing reports whether the call must fail now, and forgets it.
@@ -178,7 +201,7 @@ func (s *Steps) GetMFA(ctx context.Context, tenantID, userID string) (*domain.MF
 func (s *Steps) CreateSession(ctx context.Context, x *domain.Session) error {
 	linked := x.SSOSessionID != ""
 	if linked {
-		s.run(BeforeCreateSession)
+		s.run(ctx, BeforeCreateSession)
 	}
 	if s.failing("CreateSession") {
 		return context.DeadlineExceeded
@@ -187,13 +210,13 @@ func (s *Steps) CreateSession(ctx context.Context, x *domain.Session) error {
 		return err
 	}
 	if linked {
-		s.run(AfterCreateSession)
+		s.run(ctx, AfterCreateSession)
 	}
 	return nil
 }
 
 func (s *Steps) GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash string) (*domain.SSOSession, error) {
-	s.run(BeforeLookup)
+	s.run(ctx, BeforeLookup)
 	s.mu.Lock()
 	gate := s.lookupGate
 	s.mu.Unlock()
@@ -205,23 +228,29 @@ func (s *Steps) GetSSOSessionByHash(ctx context.Context, tenantID, tokenHash str
 }
 
 func (s *Steps) CreateSSOSession(ctx context.Context, x *domain.SSOSession) error {
-	s.run(BeforeCreateSSO)
+	s.run(ctx, BeforeCreateSSO)
 	if err := s.Store.CreateSSOSession(ctx, x); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.started = append(s.started, x.ID)
 	s.mu.Unlock()
-	s.run(AfterCreateSSO)
+	s.run(ctx, AfterCreateSSO)
 	return nil
 }
 
 func (s *Steps) RenewSSOSession(ctx context.Context, x *domain.SSOSession, oldTokenHash string) error {
-	s.run(BeforeRenew)
+	s.run(ctx, BeforeRenew)
+	if s.failing("RenewSSOSession") {
+		return context.DeadlineExceeded
+	}
 	if err := s.Store.RenewSSOSession(ctx, x, oldTokenHash); err != nil {
 		return err
 	}
-	s.run(AfterRenew)
+	s.run(ctx, AfterRenew)
+	if s.losing() {
+		return context.DeadlineExceeded
+	}
 	return nil
 }
 
@@ -229,12 +258,12 @@ func (s *Steps) TouchSSOSession(ctx context.Context, tenantID, id, tokenHash str
 	if err := s.Store.TouchSSOSession(ctx, tenantID, id, tokenHash, lastUsed); err != nil {
 		return err
 	}
-	s.run(AfterTouch)
+	s.run(ctx, AfterTouch)
 	return nil
 }
 
 func (s *Steps) CheckSSOSession(ctx context.Context, tenantID, userID, id string) error {
-	s.run(BeforeCheck)
+	s.run(ctx, BeforeCheck)
 	if s.failing("CheckSSOSession") {
 		return context.DeadlineExceeded
 	}
@@ -242,7 +271,7 @@ func (s *Steps) CheckSSOSession(ctx context.Context, tenantID, userID, id string
 }
 
 func (s *Steps) EndSSOSessions(ctx context.Context, tenantID string, f store.SSOFilter, at time.Time) (int, error) {
-	s.run(BeforeEnd)
+	s.run(ctx, BeforeEnd)
 	if s.failing("EndSSOSessions") {
 		return 0, context.DeadlineExceeded
 	}
@@ -250,12 +279,12 @@ func (s *Steps) EndSSOSessions(ctx context.Context, tenantID string, f store.SSO
 	if err != nil {
 		return n, err
 	}
-	s.run(AfterEnd)
+	s.run(ctx, AfterEnd)
 	return n, nil
 }
 
 func (s *Steps) CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error {
-	s.run(BeforeCode)
+	s.run(ctx, BeforeCode)
 	if s.failing("CreateAuthorizationCode") {
 		return context.DeadlineExceeded
 	}
@@ -263,6 +292,6 @@ func (s *Steps) CreateAuthorizationCode(ctx context.Context, c *domain.Authoriza
 }
 
 func (s *Steps) CreateRefreshToken(ctx context.Context, t *domain.RefreshToken) error {
-	s.run(BeforeTokens)
+	s.run(ctx, BeforeTokens)
 	return s.Store.CreateRefreshToken(ctx, t)
 }
