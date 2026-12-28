@@ -289,7 +289,6 @@ class VerifyTest(unittest.TestCase):
             self.refuse(verifier, fake.sign_access_token(exp=0), "exp", code="token_expired")
             self.refuse(verifier, fake.sign_access_token(exp=None), "exp")
             self.refuse(verifier, fake.sign_access_token(nbf=now + 60), "nbf")
-            self.refuse(verifier, fake.sign_access_token(iat=now + 60), "iat")
             self.refuse(verifier, fake.sign_access_token(sub=None), "sub")
             self.refuse(verifier, sign(fake, {**payload_of(fake.sign_access_token()), "sub": ""}), "sub")
             # nbf and iat are not required, as in src/jwt.
@@ -297,7 +296,6 @@ class VerifyTest(unittest.TestCase):
 
             lenient = Verifier(fake.issuer, fake.client_id, leeway=120)
             self.assertEqual(lenient.verify(fake.sign_access_token(nbf=now + 60)).sub, "usr_1")
-            self.assertEqual(lenient.verify(fake.sign_access_token(iat=now + 60)).sub, "usr_1")
             self.assertEqual(lenient.verify(fake.sign_access_token(exp=now - 60)).sub, "usr_1")
             self.refuse(lenient, fake.sign_access_token(exp=now - 180), "exp", code="token_expired")
             self.refuse(lenient, fake.sign_access_token(nbf=now + 180), "nbf")
@@ -307,6 +305,14 @@ class VerifyTest(unittest.TestCase):
             for leeway in (301, 300.001, -1, -0.001, float("nan"), float("inf"), "60", None, True):
                 with self.assertRaises(ValueError, msg=repr(leeway)):
                     Verifier(fake.issuer, fake.client_id, leeway=leeway)  # type: ignore[arg-type]
+
+    def test_an_issue_time_in_the_future_is_not_refused(self) -> None:
+        # src/jwt and the TypeScript SDK ignore "iat"; "nbf" is the claim that says "not yet".
+        with FakeChabi() as fake:
+            verifier = Verifier(fake.issuer, fake.client_id)
+            now = int(time.time())
+            token = fake.sign_access_token(iat=now + 60, nbf=now - 10, exp=now + 900)
+            self.assertEqual(verifier.verify(token).iat, now + 60)
 
     def test_tampered_tokens_are_refused(self) -> None:
         with FakeChabi() as fake:
@@ -630,7 +636,6 @@ class VerifyTest(unittest.TestCase):
                 "sub",
                 "exp",
                 "nbf",
-                "iat",
                 "claims",
                 "token_use",
                 "verification",
@@ -645,7 +650,6 @@ class VerifyTest(unittest.TestCase):
             (jwt.ExpiredSignatureError(marker), "token_expired", "exp"),
             (jwt.InvalidSignatureError(marker), "invalid_token", "signature"),
             (jwt.ImmatureSignatureError("The token is not yet valid (nbf)"), "invalid_token", "nbf"),
-            (jwt.ImmatureSignatureError("The token is not yet valid (iat)"), "invalid_token", "iat"),
             (jwt.ImmatureSignatureError(marker), "invalid_token", "nbf"),
             (jwt.InvalidIssuerError(marker), "invalid_token", "iss"),
             (jwt.InvalidAudienceError(marker), "invalid_token", "aud"),
@@ -654,7 +658,6 @@ class VerifyTest(unittest.TestCase):
             (jwt.MissingRequiredClaimError("iss"), "invalid_token", "iss"),
             (jwt.MissingRequiredClaimError("aud"), "invalid_token", "aud"),
             (jwt.MissingRequiredClaimError(marker), "invalid_token", "claims"),
-            (jwt.InvalidIssuedAtError(marker), "invalid_token", "iat"),
             (jwt.InvalidAlgorithmError(marker), "invalid_token", "algorithm"),
             (jwt.InvalidKeyError(marker), "invalid_token", "verification"),
             (jwt.DecodeError(marker), "invalid_token", "malformed"),

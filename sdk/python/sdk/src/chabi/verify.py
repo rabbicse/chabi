@@ -50,7 +50,6 @@ REASONS: tuple[str, ...] = (
     "sub",
     "exp",
     "nbf",
-    "iat",
     "claims",
     "token_use",
     "verification",
@@ -197,8 +196,8 @@ def _refusal(error: jwt.PyJWTError) -> TokenError:
     if isinstance(error, jwt.InvalidSignatureError):
         return _refused("signature")
     if isinstance(error, jwt.ImmatureSignatureError):
-        # PyJWT has one error for both claims and names the claim in its text only.
-        return _refused("iat" if "(iat)" in str(error) else "nbf")
+        # "nbf" only: PyJWT raises this for "iat" too, and that check is off.
+        return _refused("nbf")
     if isinstance(error, jwt.InvalidIssuerError):
         return _refused("iss")
     if isinstance(error, jwt.InvalidAudienceError):
@@ -206,8 +205,6 @@ def _refusal(error: jwt.PyJWTError) -> TokenError:
     if isinstance(error, jwt.MissingRequiredClaimError):
         claim = getattr(error, "claim", None)
         return _refused(claim if claim in ("exp", "sub", "iss", "aud") else "claims")
-    if isinstance(error, jwt.InvalidIssuedAtError):
-        return _refused("iat")
     if isinstance(error, jwt.InvalidAlgorithmError):
         return _refused("algorithm")
     if isinstance(error, getattr(jwt, "InvalidSubjectError", ())):
@@ -248,7 +245,8 @@ class Verifier:
     is made once and shared by every thread: it holds the key cache.
 
     ``leeway`` (seconds, at most ``MAX_LEEWAY``) tolerates a clock difference for
-    ``exp``, ``nbf`` and ``iat``, which are checked against the system clock.
+    ``exp`` and ``nbf``, which are checked against the system clock. ``iat`` must be a
+    number and is not compared with any clock, as in src/jwt.
 
     ``now`` is the clock of the key cache only: how old the keys are and how long ago
     the last fetch was. It is ``time.monotonic`` by default, so that a wall clock set
@@ -399,10 +397,12 @@ class Verifier:
                 leeway=self._leeway,
                 options={
                     "require": ["exp", "sub", "iss", "aud"],
-                    # A null "nbf" or "iat" is an absent one, as in Go; PyJWT would
-                    # refuse it. The type of "jti" is checked above.
+                    # A null "nbf" is an absent one, as in Go; PyJWT would
+                    # refuse it. "iat" says when a token was made, not when it may be
+                    # used: src/jwt ignores it. The types of "iat" and "jti" are
+                    # checked above.
                     "verify_nbf": signed.get("nbf") is not None,
-                    "verify_iat": signed.get("iat") is not None,
+                    "verify_iat": False,
                     "verify_jti": False,
                 },
             ),
