@@ -318,6 +318,33 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	path, _, _ := strings.Cut(r.path, "?")
 	label := r.method + " " + path
 
+	// An application's own transport may not look at the context, and must not hold the caller:
+	// a Session would be stuck. What it brings after that is dropped.
+	type outcome struct {
+		data json.RawMessage
+		err  error
+	}
+	ended := make(chan outcome, 1)
+	go func() {
+		data, err := t.send(ctx, req, label, r.form != nil, secretsIn(r, body))
+		ended <- outcome{data, err}
+	}()
+	select {
+	case o := <-ended:
+		return o.data, o.err
+	case <-limited.Done():
+		select {
+		case o := <-ended: // both were ready, and an answer may hold the next refresh token
+			return o.data, o.err
+		default:
+		}
+		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, limited.Err()))
+	}
+}
+
+// send sends the request of a call and reads the answer. ctx is the caller's, without the
+// time limit of the call, which req has.
+func (t *transport) send(ctx context.Context, req *http.Request, label string, whole bool, secrets []string) (json.RawMessage, error) {
 	res, err := t.client.Do(req)
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, err))
@@ -331,7 +358,7 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": the answer did not arrive in full", causeOf(ctx, err))
 	}
-	return readAnswer(label, res, text, r.form != nil, secretsIn(r, body))
+	return readAnswer(label, res, text, whole, secrets)
 }
 
 // readAnswer reads the text of an answer that is not a redirect. With whole, a good answer

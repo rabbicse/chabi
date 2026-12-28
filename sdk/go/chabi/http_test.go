@@ -594,6 +594,40 @@ func TestACallEndsByItsTimeLimit(t *testing.T) {
 	}
 }
 
+// An application's own transport may not look at the context of the request. The call ends
+// all the same: every other call of a Session waits for a refresh.
+func TestACallEndsAlsoWhenTheTransportDoesNot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		stuck := roundTrip(func(r *http.Request) (*http.Response, error) {
+			<-release
+			return answerWith(200, `{"data":{}}`)(r)
+		})
+		client := newPublic(t, ClientConfig{BaseURL: "https://id.example.com", ClientID: "app", HTTPClient: &http.Client{Transport: stuck}})
+		takes(t, 10*time.Second, func() {
+			_, err := client.Refresh(t.Context(), NewSecret("r"))
+			failed(t, err, ErrUnavailable, CodeUnavailable)
+			returned(t, "the time limit", err, context.DeadlineExceeded)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		takes(t, time.Second, func() {
+			_, err := client.Refresh(ctx, NewSecret("r"))
+			failed(t, err, ErrUnavailable, CodeUnavailable)
+			returned(t, "a caller that goes", err, context.Canceled)
+		})
+
+		// A session is not stuck behind it, and is signed out here.
+		store := &testStore{kept: "refresh-a-1"}
+		s := must(client.Session(SessionConfig{Store: store}))(t)
+		go s.AccessToken(t.Context())
+		synctest.Wait()
+		takes(t, 20*time.Second, func() { returned(t, "SignOut", s.SignOut(t.Context()), ErrUnavailable) })
+		store.has(t, "SignOut", "")
+	})
+}
+
 func TestPlainHTTPNeverUsesAProxy(t *testing.T) {
 	// What the default client is made from, with a proxy for everything and no network.
 	var dialed []string
