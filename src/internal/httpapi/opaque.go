@@ -1,11 +1,10 @@
 package httpapi
 
 import (
-	"encoding/base64"
 	"net/http"
-	"strings"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
@@ -32,31 +31,18 @@ func (a *API) opaqueOn() error {
 	return nil
 }
 
-// opaqueBytes decodes the binary field named field: base64url, padding
-// optional but correct when present. Line breaks, which Go's decoder would
-// skip, are refused like any other character outside the alphabet.
+// opaqueBytes decodes the binary field named field, in the text form of
+// pake.DecodeText.
 func opaqueBytes(field, value string) ([]byte, error) {
-	bad := domain.E(domain.KindInvalid, "invalid_input", field+" must be base64url (RFC 4648 section 5) without padding")
-	data := strings.TrimRight(value, "=")
-	for i := 0; i < len(data); i++ {
-		c := data[i]
-		if !('A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
-			return nil, bad
-		}
-	}
-	enc := base64.RawURLEncoding.Strict()
-	if len(data) != len(value) {
-		enc = base64.URLEncoding.Strict()
-	}
-	b, err := enc.DecodeString(value)
-	if err != nil {
-		return nil, bad
+	b, ok := pake.DecodeText(value)
+	if !ok {
+		return nil, domain.E(domain.KindInvalid, "invalid_input", field+" must be base64url (RFC 4648 section 5) without padding")
 	}
 	return b, nil
 }
 
 // opaqueString encodes an answer's binary field: base64url without padding.
-func opaqueString(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+func opaqueString(b []byte) string { return pake.EncodeText(b) }
 
 type opaqueStartResponse struct {
 	LoginID   string `json:"login_id"`

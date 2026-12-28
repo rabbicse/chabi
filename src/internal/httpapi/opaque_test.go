@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
@@ -17,7 +16,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
-	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -37,61 +36,11 @@ const (
 	opaqueSwitchEnd   = "/api/v1/users/me/opaque/finish"
 )
 
-// stubPake stands in for the OPAQUE protocol, which the core module cannot
-// import. A registration request is "reg1:" and anything; the response is
-// "reg2:" and the credential ID, and the client uploads "rec:" and that ID,
-// stored as "stored:" and the ID. ke1 is "ke1:" and anything; ke2 is "ke2:"
-// and the record, and the proof (ke3) is sha256(record ‖ ke1), so a test
-// client works out the proof from ke2, as an OPAQUE client does from its
-// password.
-type stubPake struct{}
+// stubPake and stubProof stand in for the OPAQUE protocol, which the core
+// module cannot import.
+type stubPake = paketest.Server
 
-func stubProof(record, ke1 []byte) []byte {
-	h := sha256.New()
-	h.Write(record)
-	h.Write(ke1)
-	return h.Sum(nil)
-}
-
-func (stubPake) RegistrationResponse(credentialID, request []byte) ([]byte, error) {
-	if !bytes.HasPrefix(request, []byte("reg1:")) {
-		return nil, pake.ErrBadMessage
-	}
-	return append([]byte("reg2:"), credentialID...), nil
-}
-
-func (stubPake) CheckRecord(upload []byte) ([]byte, error) {
-	rest, ok := bytes.CutPrefix(upload, []byte("rec:"))
-	if !ok || len(rest) == 0 {
-		return nil, pake.ErrBadMessage
-	}
-	return append([]byte("stored:"), rest...), nil
-}
-
-func (stubPake) StartLogin(credentialID, record, ke1 []byte) ([]byte, []byte, error) {
-	if !bytes.HasPrefix(ke1, []byte("ke1:")) {
-		return nil, nil, pake.ErrBadMessage
-	}
-	return append([]byte("ke2:"), record...), stubProof(record, ke1), nil
-}
-
-func (stubPake) StartFakeLogin(fakeID, ke1 []byte) ([]byte, []byte, error) {
-	if !bytes.HasPrefix(ke1, []byte("ke1:")) {
-		return nil, nil, pake.ErrBadMessage
-	}
-	sum := sha256.Sum256(fakeID)
-	return append([]byte("ke2:"), sum[:]...), stubProof(sum[:], ke1), nil
-}
-
-func (stubPake) FinishLogin(ke3, clientMAC []byte) error {
-	if len(ke3) != sha256.Size {
-		return pake.ErrBadMessage
-	}
-	if subtle.ConstantTimeCompare(ke3, clientMAC) != 1 {
-		return pake.ErrAuthentication
-	}
-	return nil
-}
+var stubProof = paketest.Proof
 
 var (
 	b64 = base64.RawURLEncoding.EncodeToString
