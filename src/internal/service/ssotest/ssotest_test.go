@@ -1,0 +1,104 @@
+package ssotest
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+)
+
+// Tests of the suite itself. Single sign-on is not ready to use and has not
+// been independently reviewed.
+
+// The suite never skips: a skipped group on a database would look like a
+// pass. No file of the package may call a skip of the testing package. The
+// names are put together here so that this file does not contain them.
+func TestSuiteNeverSkips(t *testing.T) {
+	files, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, f := range files {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".go") {
+			continue
+		}
+		src, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		read++
+		for _, call := range []string{"Skip", "Skipf", "SkipNow"} {
+			if strings.Contains(string(src), "."+call+"(") {
+				t.Errorf("%s calls %s: the suite must never skip", f.Name(), call)
+			}
+		}
+	}
+	// ssotest.go, steps.go, flow.go and this file at least.
+	if read < 4 {
+		t.Fatalf("read %d Go files, want the whole package", read)
+	}
+}
+
+// A hook runs once, and is removed before it runs, so a hook that makes the
+// same store call does not run itself again.
+func TestStepsRunOnce(t *testing.T) {
+	w := NewWorld(t, memory.New(), nil)
+	a := w.Start(w.User)
+	x := w.Shared(a.SSOToken)
+	touch := func() {
+		t.Helper()
+		w.Clock.Advance(time.Second)
+		if err := w.Steps.TouchSSOSession(ctx, x.TenantID, x.ID, x.TokenHash, w.Clock.Now()); err != nil {
+			t.Fatalf("touch: %v", err)
+		}
+	}
+	runs := 0
+	w.Steps.At(AfterTouch, func() { runs++ })
+	touch()
+	touch()
+	if runs != 1 {
+		t.Fatalf("the hook ran %d times across two calls, want 1", runs)
+	}
+	runs = 0
+	w.Steps.At(AfterTouch, func() { runs++; touch() })
+	touch()
+	if runs != 1 {
+		t.Fatalf("a hook that makes the same call ran %d times, want 1", runs)
+	}
+	if got := w.Shared(a.SSOToken).LastUsedAt; !got.Equal(w.Clock.Now()) {
+		t.Fatal("the calls did not reach the store")
+	}
+}
+
+// FailOnce fails the named call once, and Started lists the shared sign-ins
+// that were stored.
+func TestStepsFailOnceAndStarted(t *testing.T) {
+	w := NewWorld(t, memory.New(), nil)
+	a := w.Start(w.User)
+	x := w.Shared(a.SSOToken)
+	if got := w.Steps.Started(); len(got) != 1 || got[0] != x.ID {
+		t.Fatalf("Started lists %d shared sign-ins, want the one that was started", len(got))
+	}
+	w.Steps.FailOnce("GetTenant")
+	if _, err := w.Steps.GetTenant(ctx, w.Tenant.ID); err == nil {
+		t.Fatal("the first GetTenant did not fail")
+	}
+	if _, err := w.Steps.GetTenant(ctx, w.Tenant.ID); err != nil {
+		t.Fatalf("the second GetTenant failed: %v", err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("FailOnce accepted a call it cannot fail")
+		}
+	}()
+	w.Steps.FailOnce("NoSuchCall")
+}
+
+// The suite passes on the memory store, from inside its own package too.
+func TestRunOnMemory(t *testing.T) {
+	Run(t, func(*testing.T) store.Store { return memory.New() })
+}
