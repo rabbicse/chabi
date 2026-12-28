@@ -1,10 +1,11 @@
 // Usage: node scripts/pack-check.mjs
 // Builds into an empty dist, packs the package as npm would, installs the tarball in an
-// empty project, imports every entry from there and checks what the tarball holds.
+// empty project, imports every entry from there (once as Node.js does and once with the
+// "browser" condition) and checks what the tarball holds.
 // Needs `npm ci` here first, and the registry for the package's one dependency.
 // Nothing is published.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,17 @@ function expected() {
   return ["package.json", ...(existsSync(join(root, "README.md")) ? ["README.md"] : []), ...built].sort();
 }
 
+/** Throws when an entry has no types or names a file that is not in `held`. */
+function checkExports(manifest, held) {
+  const packed = (target) => typeof target === "string" && target.startsWith("./") && held.includes(target.slice(2));
+  for (const [entry, targets] of Object.entries(manifest.exports)) {
+    if (typeof targets.types !== "string") throw new Error(`the export "${entry}" has no types`);
+    for (const [condition, target] of Object.entries(targets)) {
+      if (!packed(target)) throw new Error(`the export "${entry}" has ${condition}: ${target}, which is not in the tarball`);
+    }
+  }
+}
+
 const IMPORTS = `
 const wanted = [
   ["@chabi/sdk", "VERSION", "string"],
@@ -30,6 +42,16 @@ for (const [entry, name, type] of wanted) {
   const module = await import(entry);
   if (typeof module[name] !== type) throw new Error(entry + " has no " + name);
 }
+// The entry for browsers refuses before it looks at anything; the other one says what is missing.
+const { ConfidentialClient } = await import("@chabi/sdk/server");
+let message = "";
+try {
+  new ConfidentialClient({});
+} catch (error) {
+  message = error.message;
+}
+const refused = message.includes("must not run in a browser");
+if (refused !== (process.argv[2] === "browser")) throw new Error("@chabi/sdk/server is the wrong file: " + message);
 `;
 
 const project = mkdtempSync(join(tmpdir(), "chabi-pack-"));
@@ -50,8 +72,10 @@ try {
   writeFileSync(join(project, "package.json"), JSON.stringify({ name: "pack-check", private: true, type: "module" }));
   run("npm", ["install", "--no-audit", "--no-fund", join(project, packed.filename)], project);
   writeFileSync(join(project, "check.mjs"), IMPORTS);
+  checkExports(JSON.parse(readFileSync(join(project, "node_modules/@chabi/sdk/package.json"), "utf8")), held);
   run(process.execPath, ["check.mjs"], project);
-  process.stdout.write(`pack-check: ${held.length} files, all four entries import\n`);
+  run(process.execPath, ["--conditions=browser", "check.mjs", "browser"], project);
+  process.stdout.write(`pack-check: ${held.length} files, all four entries import, also with the browser condition\n`);
 } finally {
   rmSync(project, { recursive: true, force: true });
 }

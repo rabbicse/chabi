@@ -85,14 +85,14 @@ test("check-version accepts the package's own version and refuses another", (t) 
   assert.ok(refused.stderr.includes("9.9.9") && refused.stderr.includes(VERSION), refused.stderr);
   assert.equal(check(root).status, 1);
 
-  // Each of the two files is checked by itself.
+  // Each of the two files is checked by itself. The first pair is the control: the copy itself is fine, so what is refused is the version.
   const copy = mkdtempSync(join(tmpdir(), "chabi-version-"));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
   mkdirSync(join(copy, "src"));
   cpSync(join(root, "scripts"), join(copy, "scripts"), { recursive: true });
-  for (const [inPackage, inSource] of [["9.9.9", VERSION], [VERSION, "9.9.9"]]) {
+  for (const [inPackage, inSource, status] of [["9.9.9", "9.9.9", 0], ["9.9.9", VERSION, 1], [VERSION, "9.9.9", 1]]) {
     writeFileSync(join(copy, "package.json"), JSON.stringify({ version: inPackage }));
     writeFileSync(join(copy, "src/version.ts"), `export const VERSION = "${inSource}";\n`);
-    assert.equal(check(copy, "v9.9.9").status, 1, `package.json ${inPackage}, src/version.ts ${inSource}`);
+    assert.equal(check(copy, "v9.9.9").status, status, `package.json ${inPackage}, src/version.ts ${inSource}`);
   }
 });
