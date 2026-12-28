@@ -93,6 +93,7 @@ var (
 	ErrRateLimited                 = E(KindRateLimited, "rate_limited", "too many requests")
 	ErrUnstorable                  = E(KindInvalid, "invalid_input", "input contains characters that cannot be stored")
 	ErrInvalidGrant                = E(KindInvalid, "invalid_grant", "authorization code is invalid, expired, already used, or does not match this request")
+	ErrUnsupportedTokenType        = E(KindInvalid, "unsupported_token_type", "a client-credentials token cannot be revoked; it expires on its own")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
 
