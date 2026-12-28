@@ -420,6 +420,7 @@ type ssoStory struct {
 	ctx             context.Context
 	d               ssoDriver
 	issuer          string
+	tenantID        string
 	signIn, a, b    ssoApp
 	email, password string
 }
@@ -441,6 +442,7 @@ func newSSOStory(ctx context.Context, t *testing.T, c *apiClient, on instance, d
 	slug := "sso-" + randomHex(t, 6)
 	c.want(ctx, "setup: create the tenant", on, "POST", "/api/v1/tenants", on.p.AdminKey,
 		map[string]string{"slug": slug, "name": slug}, http.StatusCreated, &tn)
+	s.tenantID = tn.ID
 	tenant := "/api/v1/tenants/" + tn.ID
 	app := func(name, redirectURI string) ssoApp {
 		var out struct {
