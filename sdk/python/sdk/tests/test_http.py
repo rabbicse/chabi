@@ -251,6 +251,62 @@ class HttpTest(unittest.TestCase):
             proxy.server_close()
             thread.join(5)
 
+    def test_no_proxy_still_applies_to_https(self) -> None:
+        # HTTPS keeps the environment's proxy, and so also the environment's list of
+        # hosts that go around it. Neither listener speaks TLS: the test looks only at
+        # who was connected to.
+        def listener(seen: list[bytes]) -> tuple[socket.socket, threading.Thread]:
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            server.listen(8)
+
+            def serve() -> None:
+                while True:
+                    try:
+                        peer, _ = server.accept()
+                    except OSError:
+                        return
+                    with peer:
+                        peer.settimeout(2)
+                        try:
+                            seen.append(peer.recv(7))
+                        except OSError:
+                            seen.append(b"")
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            return server, thread
+
+        at_proxy: list[bytes] = []
+        at_target: list[bytes] = []
+        proxy, proxy_thread = listener(at_proxy)
+        target, target_thread = listener(at_target)
+        url = f"https://127.0.0.1:{target.getsockname()[1]}/.well-known/jwks.json"
+        try:
+            with mock.patch.dict(os.environ):
+                for name in ("NO_PROXY", "no_proxy", "REQUEST_METHOD", "ALL_PROXY", "all_proxy"):
+                    os.environ.pop(name, None)
+                for name in ("HTTPS_PROXY", "https_proxy"):
+                    os.environ[name] = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+                with mock.patch.object(_http, "_SEND", _http._opener().open):
+                    with self.assertRaises(ChabiUnavailableError):
+                        send(url, build("GET", "/.well-known/jwks.json"), 2.0)
+                    self.assertEqual((at_proxy, at_target), ([b"CONNECT"], []))
+                    for name in ("NO_PROXY", "no_proxy"):
+                        os.environ[name] = "127.0.0.1"
+                    with self.assertRaises(ChabiUnavailableError):
+                        send(url, build("GET", "/.well-known/jwks.json"), 2.0)
+                    self.assertEqual(at_proxy, [b"CONNECT"])
+                    self.assertEqual(len(at_target), 1)
+                    self.assertNotEqual(at_target[0], b"CONNECT")
+        finally:
+            for server in (proxy, target):
+                # Wakes the thread waiting in accept.
+                server.shutdown(socket.SHUT_RDWR)
+                server.close()
+            proxy_thread.join(5)
+            target_thread.join(5)
+
     def test_a_path_cannot_change_the_host(self) -> None:
         with FakeChabi() as fake:
             transport = UrllibTransport(fake.url)

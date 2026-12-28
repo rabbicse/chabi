@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
-from chabi.jwks import ALGORITHMS, MIN_REFETCH, CacheState, Lookup, usable_keys
+from chabi.jwks import ALGORITHMS, MIN_REFETCH, CacheState, Lookup, decodes, usable_keys
 
 from tests.keys import rsa_key
 
@@ -17,6 +17,12 @@ def jwk(kid: str | None = "k1", bits: int = 2048, **members: Any) -> dict[str, A
         key["kid"] = kid
     key.update(members)
     return key
+
+
+def kept(kid: str, alg: str) -> dict[str, Any]:
+    """What the cache should hold for the shared key published under this pair."""
+    _, key = rsa_key(2048)
+    return {"kty": "RSA", "kid": kid, "n": key["n"], "e": key["e"], "alg": alg}
 
 
 def document(*keys: dict[str, Any]) -> dict[str, Any]:
@@ -162,7 +168,7 @@ class JwksTest(unittest.TestCase):
 
         # The fetch succeeds with a rotated set: the old key is gone, the new one is fresh.
         state.fetched(document(jwk("k2", alg="RS256")), 1331.0)
-        self.assertEqual(state.lookup("k2", "RS256", 1332.0), Lookup(state.lookup("k2", "RS256", 1332.0).key, True, False, False))
+        self.assertEqual(state.lookup("k2", "RS256", 1332.0), Lookup(kept("k2", "RS256"), True, False, False))
         gone = state.lookup("k1", "RS256", 1332.0)
         self.assertIsNone(gone.key)
         self.assertFalse(gone.known)
@@ -185,8 +191,7 @@ class JwksTest(unittest.TestCase):
         state.fetched(document(jwk("k1", alg="RS256")), 401.0)
         self.assertTrue(state.lookup("new", "RS256", 431.0).start_fetch)
         self.assertEqual(
-            state.lookup("k1", "RS256", 431.0),
-            Lookup(state.lookup("k1", "RS256", 431.0).key, True, False, True),
+            state.lookup("k1", "RS256", 431.0), Lookup(kept("k1", "RS256"), True, False, True)
         )
 
     def test_no_keys_ignores_the_floor(self) -> None:
@@ -201,6 +206,73 @@ class JwksTest(unittest.TestCase):
         self.assertFalse(state.lookup("k1", "RS256", 1.0).start_fetch)
         state.failed(1.0)
         self.assertTrue(state.lookup("k1", "RS256", 1.5).start_fetch)
+
+    def test_keys_means_a_fetch_that_worked(self) -> None:
+        # "No keys" is "never fetched", as in src/guard: only then is the floor off.
+        state = CacheState(300.0)
+        self.assertTrue(state.lookup("k1", "RS256", 0.0).start_fetch)
+        state.fetched(document(), 0.0)
+        self.assertTrue(state.has_keys)
+        self.assertEqual(state.lookup("k1", "RS256", 29.9), Lookup(None, False, False, False))
+        self.assertEqual(state.lookup("k1", "RS256", 30.0), Lookup(None, False, True, True))
+
+    def test_find_reads_the_cache_and_changes_nothing(self) -> None:
+        state = CacheState(300.0)
+        self.assertIsNone(state.find("k1", "RS256"))
+        state.fetched(document(jwk("k1", alg="RS256")), 0.0)
+        # Stale, and past the floor: lookup would mark a fetch, find never does.
+        for _ in range(3):
+            self.assertEqual(state.find("k1", "RS256"), kept("k1", "RS256"))
+            self.assertIsNone(state.find("k1", "RS512"))
+            self.assertIsNone(state.find("made-up", "RS256"))
+        self.assertEqual(state.lookup("k1", "RS256", 1000.0), Lookup(kept("k1", "RS256"), True, True, True))
+        self.assertIsNotNone(state.find("k1", "RS256"))
+        self.assertEqual(state.lookup("k1", "RS256", 1000.0), Lookup(kept("k1", "RS256"), True, False, True))
+
+    def test_fresh_is_the_cache_lifetime_after_a_fetch_that_worked(self) -> None:
+        state = CacheState(300.0)
+        self.assertFalse(state.fresh(0.0))
+        state.failed(0.0)
+        self.assertFalse(state.fresh(1.0))
+        state.fetched(document(jwk("k1", alg="RS256")), 1000.0)
+        self.assertTrue(state.fresh(1000.0))
+        self.assertTrue(state.fresh(1299.9))
+        self.assertFalse(state.fresh(1300.0))
+        # A failed fetch does not make old keys fresh again.
+        state.failed(1300.0)
+        self.assertFalse(state.fresh(1301.0))
+
+    def test_a_document_of_the_wrong_shape_does_not_decode(self) -> None:
+        # What src/guard's JSON decoding accepts: an object, "keys" a list of objects,
+        # and the six members it reads strings. Anything else is a failed fetch.
+        good = jwk("k1", alg="RS256", use="sig")
+        for fine in (
+            {},
+            {"other": 7},
+            {"keys": None},
+            {"keys": []},
+            {"keys": [None]},
+            {"keys": [{}]},
+            {"keys": [good]},
+            {"keys": [{"kty": "EC", "crv": "P-256", "x": 7}]},
+            {"keys": [{**good, "x5c": ["cert"], "key_ops": ["verify"], "alg": None}]},
+        ):
+            self.assertTrue(decodes(fine), repr(fine)[:40])
+        for broken in (
+            None,
+            [],
+            [good],
+            "keys",
+            7,
+            {"keys": "k1"},
+            {"keys": {"k1": good}},
+            {"keys": 7},
+            {"keys": [good, 7]},
+            {"keys": [good, "k2"]},
+            {"keys": [[good]]},
+            *({"keys": [{**good, member: wrong}]} for member in ("kty", "use", "alg", "kid", "n", "e") for wrong in (7, True, [], {})),
+        ):
+            self.assertFalse(decodes(broken), repr(broken)[:40])
 
 
 if __name__ == "__main__":
