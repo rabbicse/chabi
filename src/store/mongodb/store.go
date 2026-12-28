@@ -950,7 +950,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) erro
 	return s.insertOwned(ctx, s.auditEvents, e.TenantID, (*auditEventDoc)(e))
 }
 
-func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+// auditFilter is the condition that both reads of the audit trail share.
+func auditFilter(tenantID string, f store.AuditFilter) bson.D {
 	filter := bson.D{eq("tenant_id", tenantID)}
 	if f.Type != "" {
 		filter = append(filter, eq("type", f.Type))
@@ -958,7 +959,45 @@ func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.Au
 	if f.ActorID != "" {
 		filter = append(filter, eq("actor_id", f.ActorID))
 	}
-	return list(ctx, s.auditEvents, filter, p, toAuditEvent)
+	var created bson.D
+	if !f.From.IsZero() {
+		created = append(created, eq("$gte", f.From))
+	}
+	if !f.Until.IsZero() {
+		created = append(created, eq("$lt", f.Until))
+	}
+	if created != nil {
+		filter = append(filter, eq("created_at", created))
+	}
+	return filter
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+	return list(ctx, s.auditEvents, auditFilter(tenantID, f), p, toAuditEvent)
+}
+
+func (s *Store) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	filter := auditFilter(tenantID, f)
+	if after != nil {
+		filter = append(filter, eq("$or", bson.A{
+			bson.D{eq("created_at", bson.D{eq("$gt", after.CreatedAt)})},
+			bson.D{eq("created_at", after.CreatedAt), eq("_id", bson.D{eq("$lt", after.ID)})},
+		}))
+	}
+	// The index of the list, read backwards.
+	opts := options.Find().SetSort(bson.D{eq("created_at", 1), eq("_id", -1)})
+	if limit > 0 {
+		opts.SetLimit(int64(limit))
+	}
+	docs, err := findAll[auditEventDoc](ctx, s.auditEvents, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*domain.AuditEvent, len(docs))
+	for i := range docs {
+		out[i] = toAuditEvent(&docs[i])
+	}
+	return out, nil
 }
 
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error) {
