@@ -1,7 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -560,4 +565,63 @@ func (a *API) listAuditEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	respondPage(w, r, list, pg, info)
 	return nil
+}
+
+// exportAuditEvents answers JSON Lines, not the envelope. The whole page is
+// read before the first byte is written, so an error is always the envelope.
+func (a *API) exportAuditEvents(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	f := store.AuditFilter{Type: q.Get("type"), ActorID: q.Get("actor_id")}
+	if f.From, err = timeParam(q, "from"); err != nil {
+		return err
+	}
+	if f.Until, err = timeParam(q, "to"); err != nil {
+		return err
+	}
+	limit := 0 // the default
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
+			return domain.Invalid("limit", "must be an integer between 1 and 1000")
+		}
+	}
+	cursor := q.Get("cursor")
+	if q.Has("cursor") && cursor == "" {
+		return domain.Invalid("cursor", "must not be empty")
+	}
+	x, err := a.svc.ExportAuditEvents(r.Context(), tenantID, f, cursor, limit)
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	for _, line := range x.Lines() {
+		raw, err := json.Marshal(line)
+		if err != nil {
+			return err
+		}
+		body.Write(raw)
+		body.WriteByte('\n')
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	if x.NextCursor != "" {
+		w.Header().Set("Next-Cursor", x.NextCursor)
+	}
+	_, _ = w.Write(body.Bytes())
+	return nil
+}
+
+// timeParam reads an optional time from the query. Zero means it was not sent.
+func timeParam(q url.Values, name string) (time.Time, error) {
+	v := q.Get(name)
+	if v == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}, domain.Invalid(name, "must be an RFC 3339 time")
+	}
+	return t, nil
 }
