@@ -3,6 +3,7 @@ package chabi
 import (
 	"context"
 	"errors"
+	"net/url"
 )
 
 // PublicClient is the client of a public application, one that runs on a user's device and
@@ -61,11 +62,21 @@ func (c *PublicClient) SignInWithPKCE(ctx context.Context, r AuthorizeRequest) (
 	return tokens, nil
 }
 
-// Session makes a session that refreshes and signs out with this client. Its clock is the
-// client's when SessionConfig.Now is not set.
+// Session makes a session that refreshes and signs out with this client. What the
+// SessionConfig does not set is the client's: its clock, its HTTPClient, and its origin as the
+// only one that Session.Do sends the access token to (AllowedOrigins that are empty but not
+// nil allow none). A client with AllowInsecureHTTP allows http: for AllowedOrigins too.
 func (c *PublicClient) Session(config SessionConfig) (*Session, error) {
 	if config.Now == nil {
 		config.Now = c.now
 	}
+	if config.HTTPClient == nil {
+		config.HTTPClient = c.http.client
+	}
+	// A host outside ASCII cannot be one: see AllowedOrigins.
+	if u, err := url.Parse(c.Origin()); config.AllowedOrigins == nil && err == nil && isASCII(u.Host) {
+		config.AllowedOrigins = []string{c.Origin()}
+	}
+	config.AllowInsecureHTTP = config.AllowInsecureHTTP || c.insecure
 	return NewSession(c, config)
 }

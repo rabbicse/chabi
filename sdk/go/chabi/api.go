@@ -190,6 +190,8 @@ type authAPI struct {
 	http             *transport
 	clientID, issuer string
 	now              func() time.Time
+	// insecure is ClientConfig.AllowInsecureHTTP.
+	insecure bool
 	// identify is how the client says which application it is: members for the body, and
 	// the Authorization header.
 	identify func() (members map[string]string, authorization string)
@@ -216,7 +218,7 @@ func newAuthAPI(config ClientConfig) (*authAPI, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &authAPI{http: http, clientID: config.ClientID, issuer: issuer, now: now}, nil
+	return &authAPI{http: http, clientID: config.ClientID, issuer: issuer, now: now, insecure: config.AllowInsecureHTTP}, nil
 }
 
 // argument is one that the application must have set.

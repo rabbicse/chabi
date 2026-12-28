@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,18 @@ type SessionConfig struct {
 	// access token in memory is used until it is about to expire or is refused, also when
 	// another process has signed out.
 	Lock func(ctx context.Context, run func(context.Context) error) error
+	// AllowedOrigins are where Do may send the access token, such as "https://api.example.com":
+	// a scheme, a host and a port, without a path. There is none by default. http: is accepted
+	// only for a loopback host or with AllowInsecureHTTP. A host with letters outside ASCII has
+	// to be in its ASCII form ("xn--...").
+	AllowedOrigins []string
+	// AllowInsecureHTTP allows http: for AllowedOrigins of other hosts than this computer,
+	// where the access token can be read on its way.
+	AllowInsecureHTTP bool
+	// HTTPClient is what Do sends with. It is copied, and the copy follows no redirect. By
+	// default the session makes one, with no time limit and with connections of its own: give
+	// many sessions the same one to share them.
+	HTTPClient *http.Client
 	// Now is the clock that Tokens.ExpiresAt was worked out with: time.Now by default.
 	Now func() time.Time
 }
@@ -76,6 +89,9 @@ type Session struct {
 	lock  func(context.Context, func(context.Context) error) error
 	skew  time.Duration
 	now   func() time.Time
+	// http and origins are for Do.
+	http    *http.Client
+	origins map[string]bool
 
 	// turn has room for one: whoever has filled it is the only one who may use the tokens
 	// or the store, for as long as that takes. What is below is changed with the turn only.
@@ -129,7 +145,14 @@ func NewSession(api SessionAPI, config SessionConfig) (*Session, error) {
 	if api == nil {
 		return nil, errors.New("chabi: a session needs an API to refresh with")
 	}
-	s := &Session{api: api, store: config.Store, lock: config.Lock, skew: config.RefreshSkew, now: config.Now, turn: make(chan struct{}, 1)}
+	origins, err := originsOf(config.AllowedOrigins, config.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{
+		api: api, store: config.Store, lock: config.Lock, skew: config.RefreshSkew, now: config.Now, turn: make(chan struct{}, 1),
+		http: newHTTPClient(config.HTTPClient), origins: origins,
+	}
 	if s.store == nil {
 		s.store = NewMemoryStore()
 	}
