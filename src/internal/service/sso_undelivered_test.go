@@ -3,6 +3,7 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -32,8 +33,8 @@ type givenContext struct {
 	limited  bool
 }
 
-// contextStore records the context of the last call of each store call that a
-// sign-in must finish even if its caller has gone.
+// contextStore records the context of the last call of each store call that
+// must finish even if the caller has gone.
 type contextStore struct {
 	store.Store
 	given map[string]givenContext
@@ -65,6 +66,11 @@ func (s *contextStore) RevokeSession(ctx context.Context, id string, at time.Tim
 	return s.Store.RevokeSession(ctx, id, at)
 }
 
+func (s *contextStore) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
+	s.note(ctx, "AppendAuditEvent")
+	return s.Store.AppendAuditEvent(ctx, e)
+}
+
 // The renewal, and every step that ends the shared sign-in of a sign-in that
 // failed, runs although the request was cancelled, and for a limited time that
 // starts with the step: a slow start of the sign-in takes nothing from it.
@@ -75,7 +81,7 @@ func TestSSOUndoOutlivesTheRequest(t *testing.T) {
 		d, _ := c.Deadline()
 		return d
 	}
-	end := []string{"EndSSOSessions", "RevokeSSOSessions"}
+	end := []string{"EndSSOSessions", "RevokeSSOSessions", "AppendAuditEvent"}
 	cases := []struct {
 		name string
 		step ssotest.Step
@@ -131,6 +137,36 @@ func TestSSOUndoOutlivesTheRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A request that is over before the renewal starts changes nothing: the user
+// keeps the shared sign-in, its token and its sessions.
+func TestSSOCancelledBeforeTheRenewalKeepsTheSharedSignIn(t *testing.T) {
+	st := &contextStore{Store: memory.New(), given: map[string]givenContext{}}
+	w := ssotest.NewWorld(t, st, nil)
+	token := w.Start(w.User).SSOToken
+	x, sessions := w.Shared(token), w.SessionsOf(w.User.ID)
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// The memory store does not look at the context, so the sign-in goes on to
+	// the renewal, as it would if the caller left just before it.
+	w.Steps.At(ssotest.BeforeLookup, cancel)
+	a, err := w.Svc.SSOAuthorize(rctx, w.SignIn, w.Req(), w.Again(w.User, token), "", meta)
+	if a != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled sign-in answered %s, want only context.Canceled", ssotest.Code(err))
+	}
+	if _, ok := st.given["RenewSSOSession"]; ok {
+		t.Error("the renewal was started for a request that was over")
+	}
+	if w.Ended(x) {
+		t.Fatal("the user lost the shared sign-in")
+	}
+	if n := w.SessionsOf(w.User.ID); n != sessions {
+		t.Errorf("%d sessions, want the %d from before", n, sessions)
+	}
+	if _, err := w.Use(token); err != nil {
+		t.Fatalf("the token no longer works: %s", ssotest.Code(err))
 	}
 }
 

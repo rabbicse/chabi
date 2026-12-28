@@ -430,6 +430,11 @@ breaking changes; they are marked **Breaking**.
   nothing. The audit event is `sso.ended` with the reason `sign_in_not_finished`. Opening an
   application with an existing `sso_token` is unchanged.
 
+- **Writing an audit event now takes at most 10 seconds.** Before, a request could wait
+  without limit for a database that did not answer, even after the client had gone. An event
+  that could not be written in that time is logged, and the operation does not fail, as for
+  any other audit write that fails.
+
 - **Building Chabi now needs Go 1.27 or newer.** Before, the core module needed Go 1.24 and
   the other modules Go 1.26.
 

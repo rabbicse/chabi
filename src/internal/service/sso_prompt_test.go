@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/service/ssotest"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 )
 
@@ -278,4 +280,33 @@ func TestSSONoErrorRedirectBeforeTheRedirectIsAccepted(t *testing.T) {
 			t.Fatalf("mfa_required has %d details, want exactly mfa_token and expires_in", len(de.Details))
 		}
 	})
+}
+
+// detailStore answers a use of a shared sign-in with err.
+type detailStore struct {
+	store.Store
+	err error
+}
+
+func (s *detailStore) TouchSSOSession(context.Context, string, string, string, time.Time) error {
+	return s.err
+}
+
+// redirect_to is added to the details that a prompt error already has, in a
+// copy: the first error keeps its own details. None of the three errors has
+// details today, so the store gives one here.
+func TestSSOPromptErrorKeepsItsDetails(t *testing.T) {
+	first := &domain.Error{Kind: domain.ErrLoginRequired.Kind, Code: domain.ErrLoginRequired.Code,
+		Message: domain.ErrLoginRequired.Message, Details: map[string]string{"hint": "kept"}}
+	w := ssotest.NewWorld(t, &detailStore{Store: memory.New(), err: first}, nil)
+	_, err := w.Use(w.Start(w.User).SSOToken)
+	wantSSOCode(t, err, "login_required")
+	var de *domain.Error
+	errors.As(err, &de)
+	if de.Details["hint"] != "kept" || de.Details["redirect_to"] == "" || len(de.Details) != 2 {
+		t.Errorf("%d details, want the error's own and redirect_to", len(de.Details))
+	}
+	if len(first.Details) != 1 || first.Details["hint"] != "kept" {
+		t.Error("the first error's details changed")
+	}
 }

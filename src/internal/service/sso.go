@@ -30,8 +30,8 @@ import (
 // their SHA-256 hash is stored.
 const ssoTokenPrefix = "chso_"
 
-// ssoFinishTimeout limits each step that a sign-in finishes even if its caller
-// has gone (see ssoFinish).
+// ssoFinishTimeout limits the store calls of each step that a sign-in finishes
+// even if its caller has gone (see ssoFinish).
 const ssoFinishTimeout = 10 * time.Second
 
 // SSOInput is what the sign-in app sends with an authorization request: the
@@ -202,9 +202,15 @@ func (s *Service) endSSO(ctx context.Context, x *domain.SSOSession, reason strin
 	return err
 }
 
-// ssoFinish runs a step that must not stop because the caller has gone, for at
-// most ssoFinishTimeout from now. A caller that has gone is the likeliest one
-// not to get the new sso_token.
+// ssoFinish runs a step that must not stop because the caller has gone: a
+// caller that has gone is the likeliest one not to get the new sso_token.
+//
+// The step's store calls share ssoFinishTimeout, counted from now. An audit
+// event that the step writes is not part of that: it has auditTimeout of its
+// own. So ending a shared sign-in takes at most both together, on a store that
+// stops when its context ends. The limits are for one step, not for the
+// request: a sign-in can renew, end the shared sign-in and revoke its session
+// one after the other, and then they add up.
 func ssoFinish(ctx context.Context, step func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ssoFinishTimeout)
 	defer cancel()
@@ -479,6 +485,11 @@ func (s *Service) ssoSignIn(ctx context.Context, signIn *domain.Application, ten
 		AuthTime: now, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.opt.SSOTTL)}
 	if old != nil && old.UserID == u.ID {
 		x.ID, x.CreatedAt = old.ID, old.CreatedAt
+		// A request that is already over has not touched the shared sign-in
+		// yet, so the user keeps it.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Not given up half way if the caller goes: the store could still
 		// have replaced the token.
 		err := ssoFinish(ctx, func(ctx context.Context) error {

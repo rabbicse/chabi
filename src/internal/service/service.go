@@ -256,8 +256,14 @@ func (s *Service) Issuer() string { return s.opt.Issuer }
 // Keys exposes the key ring for the JWKS endpoint.
 func (s *Service) Keys() *security.KeyRing { return s.keys }
 
+// auditTimeout limits the write of one audit event.
+const auditTimeout = 10 * time.Second
+
 // audit records a security event. Failing to write the trail must not turn a
-// successful operation into an error, so failures are logged instead.
+// successful operation into an error, so failures are logged instead. The write
+// goes on if the request is cancelled or past its deadline, but for at most
+// auditTimeout from now: a database that does not answer must not hold the
+// request without limit.
 func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targetID string, md map[string]string) {
 	if m.ActorType == "" {
 		m.ActorType = "anonymous"
@@ -267,7 +273,9 @@ func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targe
 		TargetID: targetID, IP: m.IP, UserAgent: truncate(m.UserAgent, 256), RequestID: m.RequestID,
 		Metadata: md, CreatedAt: s.now(),
 	}
-	if err := s.store.AppendAuditEvent(context.WithoutCancel(ctx), e); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+	defer cancel()
+	if err := s.store.AppendAuditEvent(ctx, e); err != nil {
 		s.log.Error("audit event not recorded", "type", typ, "tenant_id", tenantID, "error", err)
 	}
 }
