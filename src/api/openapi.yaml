@@ -6,8 +6,9 @@ info:
     Chabi is a self-hosted identity and authentication platform.
 
     **Response envelope.** Every `/api/v1` endpoint (except those under `/api/v1/oauth/`, which
-    follow RFC 6749) answers with one envelope: `data` on success, `error` on failure,
-    and `meta.request_id` always. List endpoints add `meta.pagination`.
+    follow RFC 6749, and a successful audit export, which is JSON Lines) answers with one
+    envelope: `data` on success, `error` on failure, and `meta.request_id` always. List
+    endpoints add `meta.pagination`.
 
     **Three kinds of caller.**
 
@@ -1233,14 +1234,15 @@ paths:
         request again with `enrollment_token` and `mfa_code` (the app's first code). A right
         code turns MFA on, and the answer carries ten `recovery_codes` besides the code,
         shown only this once. Sending `enrollment_token` with `mfa_token`, `email`,
-        `password` or any other credential field answers `400 invalid_request`.
+        `password` or a security-key, passkey or social field answers `400 invalid_request`;
+        sending it with an OPAQUE field answers `400 invalid_input`.
 
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set:** a user with an OPAQUE record
         sends `opaque_login_id` (the `login_id` of `POST /api/v1/auth/opaque/login/start`,
         started with this `client_id`) and `ke3` in place of `email` and `password`, and MFA
         follows as above. Sending only one of the two, or either with `email`, `password`,
-        `mfa_token` or `mfa_code`, answers `400 invalid_input`. While OPAQUE is off, a
-        request with either field answers `404 not_found`.
+        `mfa_token`, `mfa_code` or `enrollment_token`, answers `400 invalid_input`. While
+        OPAQUE is off, a request with either field answers `404 not_found`.
 
         **Security keys (new, not independently reviewed):** at the second step, send
         `webauthn_challenge_id` and `webauthn_credential` in place of `mfa_code`, with the
@@ -3500,6 +3502,76 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/audit-events/export:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Sessions and audit]
+      operationId: exportAuditEvents
+      summary: Export the audit trail as JSON Lines (new)
+      description: |
+        New, not independently reviewed. The audit events oldest first, one JSON object per
+        line, for a system that pulls them regularly. A success is **not** the Chabi envelope;
+        errors are.
+
+        Keep the `Next-Cursor` header and send it as `cursor` to continue; store the cursor only
+        after you have stored every line. A page shorter than `limit` is the last one for now:
+        ask again later with the same cursor to get only what is new.
+
+        Events of the last 10 seconds are held back, because an event is stored a little after
+        the time it carries. An event can still be missed if the difference between the clocks
+        of two instances and the time it takes to store the event come to more than that
+        together. If that matters, read an overlapping time window again, **without**
+        `cursor`: with a `cursor`, `from` cannot go back before it. An event is not promised to
+        come only once: overlapping windows return it again, so drop duplicates by `id`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - name: from
+          in: query
+          description: |
+            Only events at or after this time. An empty value answers `400 validation_failed`.
+            With a `cursor`, it cannot go back before the cursor; to read a window again, leave
+            `cursor` out.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: |
+            Only events before this time. Must be after `from`.
+            An empty value answers `400 validation_failed`.
+          schema: { type: string, format: date-time }
+        - name: type
+          in: query
+          description: Exact event type, for example `user.login.failed` or `token.reuse_detected`.
+          schema: { type: string }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: cursor
+          in: query
+          description: |
+            The `Next-Cursor` of an earlier page of this export. It belongs to the tenant and to
+            the `type` and `actor_id` it was made with; `from` and `to` may change, but `from`
+            cannot go back before the cursor: to read a window again, leave the cursor out. An
+            empty value or a cursor from elsewhere answers `400 validation_failed`.
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        "200":
+          description: Events, oldest first, one `AuditLine` per line. The body is empty when there are none.
+          headers:
+            Next-Cursor:
+              description: |
+                The position after the last line, or the `cursor` that was sent when there are no
+                lines. Absent only when no `cursor` was sent and nothing matched.
+              schema: { type: string }
+          content:
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/AuditLine" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/tenants/{tenant_id}/identity-providers:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -4556,3 +4628,19 @@ components:
         request_id: { type: string }
         metadata: { type: object, additionalProperties: { type: string } }
         created_at: { type: string, format: date-time }
+    AuditLine:
+      type: object
+      description: One line of the audit export. Every key is always present. New keys may be added at the end.
+      required: [id, type, created_at, tenant_id, actor_type, actor_id, target_id, ip, user_agent, request_id, metadata]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, example: user.login.succeeded }
+        created_at: { type: string, format: date-time, description: UTC with milliseconds., example: "2030-01-01T12:00:00.000Z" }
+        tenant_id: { type: string, format: uuid }
+        actor_type: { type: string, enum: [user, application, root, anonymous] }
+        actor_id: { type: string, description: Empty when there is none. }
+        target_id: { type: string, description: Empty when there is none. }
+        ip: { type: string }
+        user_agent: { type: string }
+        request_id: { type: string }
+        metadata: { type: object, additionalProperties: { type: string }, description: "`{}` when empty." }

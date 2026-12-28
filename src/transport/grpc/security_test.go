@@ -78,8 +78,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 45 {
-		t.Fatalf("the management API has %d RPCs, want 45", len(management))
+	if len(management) != 46 {
+		t.Fatalf("the management API has %d RPCs, want 46", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -214,6 +214,10 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		},
 		"ListAuditEvents": func() error {
 			_, err := h.audit.ListAuditEvents(admin, &chabipb.ListAuditEventsRequest{TenantId: tidB})
+			return err
+		},
+		"ExportAuditEvents": func() error {
+			_, err := h.audit.ExportAuditEvents(admin, &chabipb.ExportAuditEventsRequest{TenantId: tidB})
 			return err
 		},
 	} {

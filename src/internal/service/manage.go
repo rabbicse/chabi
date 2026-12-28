@@ -786,8 +786,37 @@ func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID strin
 	if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": strings.Join(names, " ")})
+	list, count := auditNames(names)
+	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": list, "permission_count": itoa(count)})
 	return s.store.GetRole(ctx, tenantID, roleID)
+}
+
+// auditNamesMax is the most bytes of a list of names that an audit event holds.
+const auditNamesMax = 4 << 10
+
+// auditNames returns the distinct names in the order given, joined with spaces
+// and cut before the first name that does not fit in auditNamesMax, and how
+// many distinct names there are in all. The names come from a request, which
+// can repeat them; an event must stay small, as a page of the export holds
+// 1000.
+func auditNames(names []string) (list string, distinct int) {
+	seen := make(map[string]bool, len(names))
+	var b strings.Builder
+	full := false
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		sep := ""
+		if b.Len() > 0 {
+			sep = " "
+		}
+		if full = full || b.Len()+len(sep)+len(name) > auditNamesMax; !full {
+			b.WriteString(sep + name)
+		}
+	}
+	return b.String(), len(seen)
 }
 
 func (s *Service) AssignRole(ctx context.Context, tenantID, userID, roleID string, m Meta) error {

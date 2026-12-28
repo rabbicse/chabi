@@ -61,7 +61,7 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can
   carry authority of their own.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
-- **Webhooks and audit export** for SIEM integration.
+- **Webhooks.**
 - **An admin console** (web UI) over the management API.
 - **Published SDKs** for languages other than Go; today the other languages are served
   by documented examples.

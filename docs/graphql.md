@@ -56,7 +56,7 @@ Credentials travel in HTTP headers, exactly as for REST.
 | Application: `register`, `login`, `loginMfa`, `beginMfaEnrollment`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a user who [has to set up MFA first](#tenant-policy-and-enrolment-at-sign-in), `enrollmentToken` and `mfaCode` replace them. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. For an [OPAQUE sign-in](#opaque-sign-in-experimental) (experimental), `opaqueLoginId` and `ke3` replace them. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -86,6 +86,18 @@ arguments.
   for that page. The rules are those of REST ([API reference](api.md#pagination-and-filtering)):
   an empty, malformed or foreign cursor, or one together with a nonzero `offset`, is
   `validation_failed`.
+- **`auditExport`** (new, not independently reviewed) is not such a list. It reads the audit
+  trail oldest first, for [pulling it into another system](integration.md#pulling-the-audit-trail-into-a-siem):
+  `auditExport(tenantId, type, actorId, from, to, cursor, limit) { items { … } nextCursor }`,
+  with a `limit` of 1 to 1000 (default 500) and no `offset` or `total`. `nextCursor` is
+  `null` only when no cursor was sent and nothing matched. Unlike a list's, it does not say
+  that another page follows: a page with fewer items than `limit` is the last one for now.
+  The rules are those of the [REST export](api.md#audit-export); an empty `cursor` or a
+  `limit` below 1 is `validation_failed`, and `null` means not sent. `from` and `to` are
+  `String` arguments: anything but an RFC 3339 time is `validation_failed` on that argument,
+  and a number, such as Unix milliseconds, is refused as `invalid_query`. **One request may
+  contain one `auditExport` field.** If it has more, under aliases, one of them is answered
+  and the others fail with `validation_failed`.
 - **Updates** change only the arguments or input fields that are present. `null` is the
   same as leaving the value out.
 - **Timestamps** are the `Time` scalar: RFC 3339 strings in UTC.
@@ -227,6 +239,7 @@ mutation {
 | Nesting depth | 16 levels | `invalid_query` |
 | Fields after fragments are expanded | 2,000 | `invalid_query` |
 | Resolvers of one query running at once | 4 | The rest wait. |
+| `auditExport` fields in one request | 1 | `validation_failed` for each further one |
 
 The API's own types nest at most three levels. The depth allowance is for introspection
 queries.
@@ -240,10 +253,13 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
-`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink`,
-`unlinkExternalIdentity`, `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`,
-`finishOpaqueRegister`, `startOpaqueReset`, `finishOpaqueReset`, `startOpaqueSwitch` and
-`finishOpaqueSwitch`. `myExternalIdentities` is not limited.
+`beginPasskeyLogin`, `finishPasskeyLogin`, `myPasskeys`, `beginPasskeyRegistration`,
+`confirmPasskeyRegistration`, `removePasskey`, `startExternalLogin`, `finishExternalLogin`,
+`startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity`, `startOpaqueLogin`,
+`finishOpaqueLogin`, `startOpaqueRegister`, `finishOpaqueRegister`, `startOpaqueReset`,
+`finishOpaqueReset`, `startOpaqueSwitch` and `finishOpaqueSwitch`.
+`myExternalIdentities` is not limited, and neither are the administrator's `userPasskeys` and
+`removeUserPasskey`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
