@@ -1,0 +1,4 @@
+PyJWT[crypto]==2.15.1
+httpx==0.29.0
+mypy==2.5.0
+build==1.6.1
