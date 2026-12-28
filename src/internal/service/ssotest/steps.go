@@ -109,13 +109,14 @@ func (s *Steps) run(step Step) {
 // canFail lists the store calls that FailOnce accepts.
 var canFail = map[string]bool{
 	"CheckSSOSession": true, "GetTenant": true, "GetApplication": true, "GetUser": true, "GetMFA": true,
-	"CreateSession": true, "CreateAuthorizationCode": true,
+	"CreateSession": true, "CreateAuthorizationCode": true, "EndSSOSessions": true,
 }
 
 // FailOnce makes the next call of each named store call return
 // context.DeadlineExceeded without reaching the store, as a timeout would.
 // The names are CheckSSOSession, GetTenant, GetApplication, GetUser, GetMFA,
-// CreateSession and CreateAuthorizationCode; any other name panics.
+// CreateSession, CreateAuthorizationCode and EndSSOSessions; any other name
+// panics.
 func (s *Steps) FailOnce(calls ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -242,6 +243,9 @@ func (s *Steps) CheckSSOSession(ctx context.Context, tenantID, userID, id string
 
 func (s *Steps) EndSSOSessions(ctx context.Context, tenantID string, f store.SSOFilter, at time.Time) (int, error) {
 	s.run(BeforeEnd)
+	if s.failing("EndSSOSessions") {
+		return 0, context.DeadlineExceeded
+	}
 	n, err := s.Store.EndSSOSessions(ctx, tenantID, f, at)
 	if err != nil {
 		return n, err

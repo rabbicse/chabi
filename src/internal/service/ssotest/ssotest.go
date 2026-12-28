@@ -69,6 +69,7 @@ var groups = []struct {
 	{"ChangeDuringSignIn", testChangeDuringSignIn},
 	{"SecurityChangeDuringUse", testSecurityChangeDuringUse},
 	{"LogoutAgainstManyUses", testLogoutAgainstManyUses},
+	{"UndeliveredToken", testUndeliveredToken},
 }
 
 // Run runs the single sign-on rules against a store. open returns a new,

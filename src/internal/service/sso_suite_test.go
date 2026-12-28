@@ -17,6 +17,35 @@ func TestSSORules(t *testing.T) {
 	ssotest.Run(t, func(*testing.T) store.Store { return memory.New() })
 }
 
+// Signing in again replaces the sso_token. If the target application changes
+// before the code is issued, the sign-in fails and nobody is given the new
+// token; the old one, which the sign-in app still holds, no longer names the
+// shared sign-in, so a logout with it does nothing. The shared sign-in must
+// therefore have ended by itself.
+func TestSSOUndeliveredTokenEndsTheSharedSignIn(t *testing.T) {
+	w := ssotest.NewWorld(t, memory.New(), nil)
+	a := w.Start(w.User)
+	x := w.Shared(a.SSOToken)
+	first := w.Redeem(a.Code)
+
+	w.Steps.At(ssotest.AfterCreateSession, func() {
+		must(t, w.Svc.SetApplicationSSO(ctx, w.Tenant.ID, w.Target.ID, false, meta))
+	})
+	b, err := w.SSO(w.Req(), w.Again(w.User, a.SSOToken))
+	wantSSOCode(t, err, "sso_not_allowed")
+	if b != nil {
+		t.Fatal("a refused sign-in returned an answer")
+	}
+	must(t, w.Svc.SetApplicationSSO(ctx, w.Tenant.ID, w.Target.ID, true, meta))
+	_, err = w.Use(a.SSOToken)
+	wantSSOCode(t, err, "login_required")
+	must(t, w.Logout(a.SSOToken))
+	if !w.Ended(x) || w.StillOpen(first) {
+		t.Fatal("a shared sign-in that no token can end was left working")
+	}
+	w.NoneSurvive(x, nil)
+}
+
 // Nothing that an application holds opens anything through single sign-on:
 // not its access token, refresh token or code sent as an sso_token, and not
 // its own client credentials in place of the sign-in app's.
