@@ -1124,7 +1124,7 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	setup, err := svc.BeginTOTP(ctx, p, password, meta)
 	must(t, err)
 	secret := setupSecret(t, setup)
-	_, err = svc.ConfirmTOTP(ctx, p, security.TOTPCode(secret, security.TOTPStep(clock.Now())), meta)
+	_, err = svc.ConfirmTOTP(ctx, p, testutil.TOTP(clock, secret), meta)
 	must(t, err)
 	w.link(mfaUser.ID, "google", "g-mfa")
 	clock.Advance(time.Minute)
@@ -1133,7 +1133,7 @@ func TestSocialNeverLogsSecrets(t *testing.T) {
 	err = run("google", mfaGoogle)
 	token := challengeFrom(t, true, err)
 	secrets = append(secrets, token)
-	_, _, err = svc.LoginMFA(ctx, w.app, token, security.TOTPCode(secret, security.TOTPStep(clock.Now())), meta)
+	_, _, err = svc.LoginMFA(ctx, w.app, token, testutil.TOTP(clock, secret), meta)
 	must(t, err)
 
 	// Links: one that works, one refused after the provider, an unlink.

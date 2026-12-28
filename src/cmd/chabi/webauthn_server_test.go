@@ -15,6 +15,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/fido"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/webauthn"
 	"github.com/rabbicse/chabi/src/webauthn/softkey"
 )
@@ -115,7 +116,7 @@ func TestServerWebAuthn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	step := security.TOTPStep(time.Now())
+	step := testutil.TOTPStepNow(t, secret) // a step whose code is not also a later one's
 	var recovery struct {
 		Codes []string `json:"recovery_codes"`
 	}

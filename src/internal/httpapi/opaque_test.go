@@ -19,7 +19,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
-	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -331,7 +330,7 @@ func TestOPAQUEMFAAfterTheProof(t *testing.T) {
 	if err != nil || len(secret) == 0 {
 		t.Fatalf("no usable TOTP secret: %s", setup.Raw)
 	}
-	code := func() string { return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now())) }
+	code := func() string { return testutil.TOTP(h.env.Clock, secret) }
 	h.expect(h.do("POST", mfaPath+"/totp/confirm", access, M{"mfa_code": code()}), 200, "")
 	h.env.Clock.Advance(time.Minute)
 

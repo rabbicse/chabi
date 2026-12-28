@@ -47,3 +47,9 @@ func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) str
 	}
 	return ""
 }
+
+// SealTOTPSecret seals a TOTP secret for rec as BeginTOTP does, so that a
+// test can give a user a secret it chose.
+func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
+	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
+}
