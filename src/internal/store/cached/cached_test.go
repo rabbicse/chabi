@@ -13,6 +13,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/cache"
 	"github.com/rabbicse/chabi/src/internal/cache/cachetest"
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/service/ssotest"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/cached"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -164,6 +165,18 @@ func eachMode(t *testing.T, fn func(t *testing.T, mode cached.Mode)) {
 func TestStoreConformance(t *testing.T) {
 	eachMode(t, func(t *testing.T, mode cached.Mode) {
 		storetest.Run(t, func(t *testing.T) store.Store {
+			e := newEnv(t)
+			return cached.New(memory.New(), cache.NewGuard(e.redis, testutil.Logger()), e.sealer, cached.Options{Mode: mode, TTL: 30 * time.Second}, testutil.Logger())
+		})
+	})
+}
+
+// TestSSORulesThroughTheCache runs the single sign-on suite of the service
+// (internal/service/ssotest) on the cache wrapper, in both modes. Single
+// sign-on is not ready to use and has not been independently reviewed.
+func TestSSORulesThroughTheCache(t *testing.T) {
+	eachMode(t, func(t *testing.T, mode cached.Mode) {
+		ssotest.Run(t, func(t *testing.T) store.Store {
 			e := newEnv(t)
 			return cached.New(memory.New(), cache.NewGuard(e.redis, testutil.Logger()), e.sealer, cached.Options{Mode: mode, TTL: 30 * time.Second}, testutil.Logger())
 		})
