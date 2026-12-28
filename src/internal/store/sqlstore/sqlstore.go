@@ -1037,7 +1037,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) erro
 	return err
 }
 
-func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+// auditWhere is the condition that both reads of the audit trail share.
+func auditWhere(tenantID string, f store.AuditFilter) (string, []any) {
 	where, args := "tenant_id = ?", []any{tenantID}
 	if f.Type != "" {
 		where += " AND type = ?"
@@ -1047,7 +1048,47 @@ func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.Au
 		where += " AND actor_id = ?"
 		args = append(args, f.ActorID)
 	}
+	if !f.From.IsZero() {
+		where += " AND created_at >= ?"
+		args = append(args, ms(f.From))
+	}
+	if !f.Until.IsZero() {
+		where += " AND created_at < ?"
+		args = append(args, ms(f.Until))
+	}
+	return where, args
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+	where, args := auditWhere(tenantID, f)
 	return list(ctx, s, auditCols, "audit_events", where, args, p, scanAudit)
+}
+
+func (s *Store) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	where, args := auditWhere(tenantID, f)
+	if after != nil {
+		at := ms(after.CreatedAt)
+		where += " AND (created_at > ? OR (created_at = ? AND id < ?))"
+		args = append(args, at, at, after.ID)
+	}
+	if limit <= 0 {
+		limit = 1 << 30
+	}
+	query := "SELECT " + auditCols + " FROM audit_events WHERE " + where + " ORDER BY created_at ASC, id DESC LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, s.q(query), append(args, limit)...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := []*domain.AuditEvent{}
+	for rows.Next() {
+		e, err := scanAudit(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, mapErr(rows.Err())
 }
 
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error) {

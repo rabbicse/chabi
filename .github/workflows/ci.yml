@@ -208,6 +208,7 @@ jobs:
             TestPostgresConformance/MFASpentTokens TestPostgresConformance/MFASpendRace TestPgBouncerConformance/MFASpentTokens TestPgBouncerConformance/MFASpendRace \
             TestMySQLConformance/MFASpentTokens TestMySQLConformance/MFASpendRace TestMongoConformance/MFASpentTokens TestMongoConformance/MFASpendRace TestMongoOldMFARecordHasNothingSpent \
             TestMySQLMFATokensMigrationResumes TestMySQLMFATokensMigrationResumes/after_0_statements TestMySQLMFATokensMigrationResumes/after_1_statements \
+            TestPostgresConformance/AuditTimeFilter TestPostgresConformance/AuditExport TestPgBouncerConformance/AuditTimeFilter TestPgBouncerConformance/AuditExport TestMySQLConformance/AuditTimeFilter TestMySQLConformance/AuditExport \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
