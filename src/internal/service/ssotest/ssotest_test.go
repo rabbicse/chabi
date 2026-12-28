@@ -139,6 +139,29 @@ func TestStepsLookupGate(t *testing.T) {
 	}
 }
 
+// A step's gate runs every time the step is reached, beside a hook, until it
+// is taken away.
+func TestStepsGateStep(t *testing.T) {
+	w := NewWorld(t, memory.New(), nil)
+	x := w.Shared(w.Start(w.User).SSOToken)
+	gated, hooked := 0, 0
+	check := func() {
+		t.Helper()
+		if err := w.Steps.CheckSSOSession(ctx, x.TenantID, x.UserID, x.ID); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+	}
+	w.Steps.gateStep(BeforeCheck, func() { gated++ })
+	w.Steps.At(BeforeCheck, func() { hooked++ })
+	check()
+	check()
+	w.Steps.gateStep(BeforeCheck, nil)
+	check()
+	if gated != 2 || hooked != 1 {
+		t.Fatalf("the gate ran %d times across two gated checks and one free one, want 2; the hook ran %d times, want 1", gated, hooked)
+	}
+}
+
 // The suite passes on the memory store, from inside its own package too.
 func TestRunOnMemory(t *testing.T) {
 	Run(t, func(*testing.T) store.Store { return memory.New() })

@@ -561,30 +561,50 @@ func testSecurityChangeDuringUse(t *testing.T, open Open) {
 }
 
 // ManyUsesRounds is how many times LogoutAgainstManyUses runs its body, each
-// time on a new shared sign-in. The group meets a bad order only by chance:
-// on the memory store, with a logout that revoked the sessions before it
-// ended the shared sign-in, 20 rounds failed in about one run in four and
-// 100 rounds in 49 runs of 50 (35 of 50 with the race detector). The check
-// that fails every time for that order is LogoutDuringExchange/after-end.
-const ManyUsesRounds = 100
+// time on a new shared sign-in: each of its 21 ways to start the logout twice.
+// On the memory store, with a logout that revoked the sessions before it
+// ended the shared sign-in, 21 rounds and 42 rounds each failed in 100 runs
+// of 100, with and without the race detector.
+const ManyUsesRounds = 42
 
 // LogoutAgainstManyUses: eight uses and one shared logout of the same shared
-// sign-in, started together and left to run as they fall, with no hook. It
-// checks the end state and no order: once all have returned, the shared
-// sign-in is ended, every session opened from it is revoked, no code that a
-// use returned can be exchanged, and every use answered a code or
-// login_required.
+// sign-in, all at once. It checks the end state and no order: once all have
+// returned, the shared sign-in is ended, every session opened from it is
+// revoked, no code that a use returned can be exchanged, and every use
+// answered a code or login_required.
+//
+// A logout makes far fewer store calls than a use, so on a slow store a
+// logout that starts with the uses always ends the shared sign-in before any
+// of them gets a code, and nothing is tested. So the logout is held just
+// before its first write until some of the uses have got far enough, and how
+// many and how far changes from round to round. Only the progress of the uses
+// is counted; nothing waits for a time to pass.
+//
+//   - Six uses start with the logout. The logout goes on when k of them have
+//     reached a step: after-touch (they are about to store their sessions),
+//     before-check (they are about to check the shared sign-in again) or
+//     before-code (their checks have passed, so those k get a code). k runs
+//     from 0, a logout that is not held, to all six.
+//   - The other two start when the logout goes on, so they run while it
+//     writes. They have two writes of their own to make before their check,
+//     and the logout has one before that check refuses them.
+//
+// So in a round with before-code and k above 0, some use gets a code whatever
+// the store's speed, and some use is refused unless the logout's one write
+// takes longer than most of a whole use, in both of the late ones. If not one
+// round had both answers, the group fails: it has not tested what it is for.
 func testLogoutAgainstManyUses(t *testing.T, open Open) {
-	const uses = 8
+	const uses, early = 8, 6
+	steps := []Step{AfterTouch, BeforeCheck, BeforeCode}
 	w := NewWorld(t, open(t), nil)
 	type answer struct {
 		a   *service.SSOAuthorization
 		err error
 	}
-	// How the uses of all rounds were answered. A run in which every use got
-	// a code, or every use was refused, never had a use and the logout at
-	// work at the same time.
-	gotCode, refused, mixedRounds := 0, 0, 0
+	// How the uses of all rounds were answered, and in how many rounds some
+	// got a code and some were refused: among all uses, and among the early
+	// ones alone.
+	gotCode, refused, mixedRounds, mixedEarly := 0, 0, 0, 0
 	for round := 1; round <= ManyUsesRounds; round++ {
 		// A new user each round, so that the checks of a round read only
 		// that round's sessions.
@@ -593,25 +613,58 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		x := w.Shared(a.SSOToken)
 		first := w.Redeem(a.Code)
 
-		var gate, done sync.WaitGroup
-		gate.Add(1)
+		// This round's logout goes on when k of the early uses have reached
+		// step. If fewer than k ever do, it goes on when all of them have
+		// returned, so a use that fails early cannot hold it for ever.
+		step, k := steps[round%len(steps)], int32(round/len(steps)%(early+1))
+		var reached, returned atomic.Int32
+		goOn := make(chan struct{})
+		var open1 sync.Once
+		release := func() { open1.Do(func() { close(goOn) }) }
+		if k == 0 {
+			release()
+		}
+		w.Steps.gateStep(step, func() {
+			if reached.Add(1) >= k {
+				release()
+			}
+		})
+		// The late uses start when the logout goes on to its first write,
+		// or when it has returned without one.
+		late := make(chan struct{})
+		var open2 sync.Once
+		startLate := func() { open2.Do(func() { close(late) }) }
+		w.Steps.gateStep(BeforeEnd, func() { <-goOn; startLate() })
+
+		start := make(chan struct{})
+		var done sync.WaitGroup
 		answers := make([]answer, uses)
 		var logoutErr error
 		done.Add(uses + 1)
 		for i := range uses {
 			go func() {
 				defer done.Done()
-				gate.Wait()
+				if i >= early {
+					<-late
+				} else {
+					<-start
+				}
 				answers[i].a, answers[i].err = w.Use(a.SSOToken)
+				if i < early && returned.Add(1) == early {
+					release()
+				}
 			}()
 		}
 		go func() {
 			defer done.Done()
-			gate.Wait()
+			<-start
 			logoutErr = w.Logout(a.SSOToken)
+			startLate()
 		}()
-		gate.Done()
+		close(start)
 		done.Wait()
+		w.Steps.gateStep(step, nil)
+		w.Steps.gateStep(BeforeEnd, nil)
 
 		if logoutErr != nil {
 			t.Fatalf("round %d: the shared logout answered %s, want no error", round, Code(logoutErr))
@@ -619,11 +672,14 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		if !w.Ended(x) {
 			t.Fatalf("round %d: the shared sign-in is not ended", round)
 		}
-		codes := 0
+		codes, earlyCodes := 0, 0
 		for i, got := range answers {
 			switch {
 			case got.err == nil && got.a != nil && got.a.Code != "":
 				codes++
+				if i < early {
+					earlyCodes++
+				}
 			case errors.Is(got.err, domain.ErrLoginRequired) && got.a == nil:
 			default:
 				t.Fatalf("round %d: use %d answered %s, want a code or login_required", round, i+1, Code(got.err))
@@ -632,6 +688,9 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		gotCode, refused = gotCode+codes, refused+uses-codes
 		if codes > 0 && codes < uses {
 			mixedRounds++
+		}
+		if earlyCodes > 0 && earlyCodes < early {
+			mixedEarly++
 		}
 		// The sessions first: a code that is exchanged after its session
 		// survived would revoke nothing and hide it.
@@ -650,6 +709,9 @@ func testLogoutAgainstManyUses(t *testing.T, open Open) {
 		_, err := w.Use(a.SSOToken)
 		wantCode(t, "use after the logout", err, "login_required")
 	}
-	t.Logf("%d rounds of %d uses against one logout: %d uses got a code, %d got login_required; in %d rounds some got one and some the other",
-		ManyUsesRounds, uses, gotCode, refused, mixedRounds)
+	t.Logf("%d rounds of %d uses against one logout: %d uses got a code, %d got login_required; in %d rounds some got one and some the other, in %d of them among the %d that started with the logout",
+		ManyUsesRounds, uses, gotCode, refused, mixedRounds, mixedEarly, early)
+	if mixedRounds == 0 {
+		t.Fatal("in no round did some uses get a code and some login_required: the logout never ran against the uses, so nothing was tested")
+	}
 }

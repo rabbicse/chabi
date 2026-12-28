@@ -28,6 +28,7 @@ const (
 	AfterCreateSession  Step = "after-create-session"  // CreateSession of a session opened from a shared sign-in, after storing
 	BeforeCode          Step = "before-code"           // CreateAuthorizationCode, before storing
 	BeforeCheck         Step = "before-check"          // CheckSSOSession, before reading
+	BeforeEnd           Step = "before-end"            // EndSSOSessions, before storing
 	AfterEnd            Step = "after-end"             // EndSSOSessions, after storing
 	BeforeTokens        Step = "before-tokens"         // CreateRefreshToken, before storing
 )
@@ -51,11 +52,13 @@ type Steps struct {
 	// lookupGate, if set, runs after every GetSSOSessionByHash has read, in
 	// the goroutine of the request that read (see gateLookups).
 	lookupGate func()
+	// gates run every time a request reaches their step (see gateStep).
+	gates map[Step]func()
 }
 
 // NewSteps wraps st.
 func NewSteps(st store.Store) *Steps {
-	return &Steps{Store: st, hooks: map[Step]func(){}, fail: map[string]bool{}}
+	return &Steps{Store: st, hooks: map[Step]func(){}, fail: map[string]bool{}, gates: map[Step]func(){}}
 }
 
 // At arranges for fn to run once, the next time a request reaches step. It
@@ -77,13 +80,27 @@ func (s *Steps) gateLookups(fn func()) {
 	s.lookupGate = fn
 }
 
-// run runs the hook for step, if any, and removes it first, so that a hook
-// that makes the same call does not run itself again.
+// gateStep arranges for fn to run every time a request reaches step, until
+// gateStep(step, nil). Unlike a hook it is not removed when it runs, so it
+// can count the requests that reach the step, or hold one until others have
+// got far enough. Several requests can run it at once.
+func (s *Steps) gateStep(step Step, fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gates[step] = fn
+}
+
+// run runs the gate for step, if any, and then the hook, if any. It removes
+// the hook first, so that a hook that makes the same call does not run itself
+// again.
 func (s *Steps) run(step Step) {
 	s.mu.Lock()
-	fn := s.hooks[step]
+	gate, fn := s.gates[step], s.hooks[step]
 	delete(s.hooks, step)
 	s.mu.Unlock()
+	if gate != nil {
+		gate()
+	}
 	if fn != nil {
 		fn()
 	}
@@ -224,6 +241,7 @@ func (s *Steps) CheckSSOSession(ctx context.Context, tenantID, userID, id string
 }
 
 func (s *Steps) EndSSOSessions(ctx context.Context, tenantID string, f store.SSOFilter, at time.Time) (int, error) {
+	s.run(BeforeEnd)
 	n, err := s.Store.EndSSOSessions(ctx, tenantID, f, at)
 	if err != nil {
 		return n, err
