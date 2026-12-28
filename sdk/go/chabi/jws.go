@@ -25,9 +25,11 @@ type keySet func(kid, alg string) *rsa.PublicKey
 var errNotAKeySet = errors.New("not a key set")
 
 // parseKeySet reads a key set in the format of RFC 7517. Which keys are usable, and for
-// what, is decided by src/jwt; those that are not are left out. A set without usable keys
-// is still a set, also when "keys" is missing or null. Anything but one JSON object, and
-// a member of the wrong type, is errNotAKeySet.
+// what, is decided by src/jwt; those that are not are left out. So is one with an "alg" or
+// "use" that is null or empty: src/jwt would take it for a key that does not name any, and
+// that is good for every algorithm. A set without usable keys is still a set, also when
+// "keys" is missing or null. Anything but one JSON object, and a member of the wrong type
+// other than null, is errNotAKeySet.
 func parseKeySet(text []byte) (keySet, error) {
 	// Maps and not structs: encoding/json matches a struct's members in any letter case.
 	var document map[string]json.RawMessage
@@ -45,6 +47,11 @@ func parseKeySet(text []byte) (keySet, error) {
 			if raw, found := entry[name]; found && json.Unmarshal(raw, member) != nil {
 				return nil, errNotAKeySet
 			}
+		}
+		_, namesAlg := entry["alg"]
+		_, namesUse := entry["use"]
+		if namesAlg && k.Alg == "" || namesUse && k.Use == "" {
+			continue
 		}
 		if k.Kid != "" { // a token must name its key
 			set.Keys = append(set.Keys, k)

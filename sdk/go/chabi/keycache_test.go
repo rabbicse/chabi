@@ -127,6 +127,16 @@ func gives(t *testing.T, c *keyCache, kid, alg string, want *rsa.PrivateKey) {
 	sameKey(t, kid+" "+alg, got, want)
 }
 
+// isOutage checks that the cache does not know whether there is such a key.
+func isOutage(t *testing.T, c *keyCache, kid string, cause error) {
+	t.Helper()
+	got, err := c.key(t.Context(), kid, RS256)
+	failed(t, err, ErrKeysUnavailable, CodeIdentityUnavailable)
+	if got != nil || errors.Unwrap(err) != cause {
+		t.Errorf("key(%q): a key: %t, cause %v, want none and %v", kid, got != nil, errors.Unwrap(err), cause)
+	}
+}
+
 func sameKey(t *testing.T, what string, got *rsa.PublicKey, want *rsa.PrivateKey) {
 	t.Helper()
 	if want == nil && got != nil || want != nil && (got == nil || !got.Equal(&want.PublicKey)) {
@@ -154,6 +164,10 @@ func TestUnusableKeysAreLeftOut(t *testing.T) {
 		entry(other, "modulus", RS256, map[string]any{"n": "not base64!"}),
 		entry(other, "exponent", RS256, map[string]any{"e": "AA"}),
 		entry(other, "none", RS256, map[string]any{"n": nil}),
+		entry(other, "alg empty", "", nil),
+		entry(other, "alg null", RS256, map[string]any{"alg": json.RawMessage("null")}),
+		entry(other, "use empty", RS256, map[string]any{"use": ""}),
+		entry(other, "use null", RS256, map[string]any{"use": json.RawMessage("null")}),
 		entry(other, "", RS256, nil),
 		nil,
 		entry(good, "good", RS256, nil),
@@ -161,7 +175,7 @@ func TestUnusableKeysAreLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kid := range []string{"ec", "enc", "short", "ps", "modulus", "exponent", "none", ""} {
+	for _, kid := range []string{"ec", "enc", "short", "ps", "modulus", "exponent", "none", "alg empty", "alg null", "use empty", "use null", ""} {
 		for _, alg := range []string{RS256, RS384, RS512, "PS256", ""} {
 			sameKey(t, kid+" "+alg, keys(kid, alg), nil)
 		}
@@ -228,7 +242,12 @@ func TestMadeUpKeyIDsCannotHammerTheJWKSEndpoint(t *testing.T) {
 				// Two windows of 30 s, with 100 key IDs in each: one fetch per window.
 				for window := range 2 {
 					for i := range 100 {
-						gives(t, c, fmt.Sprintf("made-up-%d-%d", window, i), RS256, nil)
+						kid := fmt.Sprintf("made-up-%d-%d", window, i)
+						if name == "working" {
+							gives(t, c, kid, RS256, nil)
+						} else {
+							isOutage(t, c, kid, syscall.ECONNREFUSED)
+						}
 						server.fetched(t, 2+window)
 						time.Sleep(299 * time.Millisecond)
 					}
@@ -363,6 +382,87 @@ func TestAnOutageDoesNotTurnValidTokensIntoInvalidOnes(t *testing.T) {
 	}
 }
 
+func TestAKeyThatAFailedFetchDidNotBringIsNotUnknown(t *testing.T) {
+	old, next := fakechabi.RSAKey(t, 2048, 0), fakechabi.RSAKey(t, 2048, 1)
+	set := keySetOf(t, entry(old, "old", RS256, nil))
+	rotated := keySetOf(t, entry(old, "old", RS256, nil), entry(next, "next", RS256, nil))
+	synctest.Test(t, func(t *testing.T) {
+		c, server := newTestCache(t, answerWith(200, set))
+		gives(t, c, "old", RS256, old)
+		time.Sleep(time.Minute)
+
+		// Chabi signs with a new key and cannot be reached.
+		server.becomes(failing)
+		isOutage(t, c, "next", syscall.ECONNREFUSED)
+		server.fetched(t, 2)
+		// Nor before the next fetch is due, and the old key works on.
+		time.Sleep(29 * time.Second)
+		server.becomes(answerWith(200, rotated))
+		isOutage(t, c, "next", syscall.ECONNREFUSED)
+		gives(t, c, "old", RS256, old)
+		server.fetched(t, 2)
+
+		time.Sleep(time.Second)
+		gives(t, c, "next", RS256, next)
+		server.fetched(t, 3)
+		// The newest fetch worked, so what it did not bring is unknown.
+		gives(t, c, "made-up", RS256, nil)
+
+		// The cause is that of the newest attempt.
+		time.Sleep(time.Minute)
+		server.becomes(failing)
+		isOutage(t, c, "newer", syscall.ECONNREFUSED)
+		time.Sleep(time.Minute)
+		server.becomes(answerWith(503, ""))
+		isOutage(t, c, "newer", errNotAKeySet)
+	})
+}
+
+func TestNoMoreThanTheLimitIsReadOfAKeySet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endless := &countingReader{}
+		c, _ := newTestCache(t, func(r *http.Request) (*http.Response, error) {
+			res, err := answerWith(200, "")(r)
+			res.Body = io.NopCloser(endless)
+			return res, err
+		})
+		isOutage(t, c, "k", errNotAKeySet)
+		if endless.n != maxAnswerBytes+1 {
+			t.Errorf("%d bytes were read, want %d", endless.n, maxAnswerBytes+1)
+		}
+	})
+}
+
+// countingReader is far more than the limit, and counts what is read of it.
+type countingReader struct{ n int }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	if r.n > 4*maxAnswerBytes {
+		return 0, io.EOF
+	}
+	r.n += len(p)
+	return len(p), nil
+}
+
+func TestTheTimesKeptHaveNoMonotonicReading(t *testing.T) {
+	key := fakechabi.RSAKey(t, 2048, 0)
+	server := &jwksServer{answer: answerWith(200, keySetOf(t, entry(key, "k", RS256, nil)))}
+	// Not in a bubble, and with the default clock: the real time.Now carries the reading.
+	c, err := newKeyCache(keyCacheOptions{url: testJWKSURL, client: &http.Client{Transport: server}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gives(t, c, "k", RS256, key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := time.Now(); now == now.Round(0) {
+		t.Fatal("time.Now has no monotonic reading, so this test shows nothing")
+	}
+	if c.fetched.IsZero() || c.fetched != c.fetched.Round(0) || c.attempted != c.attempted.Round(0) {
+		t.Error("a time was kept with its monotonic reading")
+	}
+}
+
 type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
@@ -482,26 +582,27 @@ func TestAKeySetWithNoUsableKeyReplacesTheKeys(t *testing.T) {
 
 func TestAClockSetBackDoesNotStopTheFetches(t *testing.T) {
 	key, next := fakechabi.RSAKey(t, 2048, 0), fakechabi.RSAKey(t, 2048, 1)
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	var clock atomic.Pointer[time.Time]
-	clock.Store(&now)
-	server := &jwksServer{answer: answerWith(200, keySetOf(t, entry(key, "k", RS256, nil)))}
-	c, err := newKeyCache(keyCacheOptions{url: testJWKSURL, client: &http.Client{Transport: server}, now: func() time.Time { return *clock.Load() }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gives(t, c, "k", RS256, key)
-	gives(t, c, "next", RS256, nil)
-	server.fetched(t, 1)
-	server.becomes(answerWith(200, keySetOf(t, entry(next, "next", RS256, nil))))
-	back := now.Add(-time.Hour)
-	clock.Store(&back)
-	gives(t, c, "next", RS256, next) // the floor
-	server.fetched(t, 2)
-	back = back.Add(-time.Hour)
-	server.becomes(answerWith(200, keySetOf(t, entry(key, "next", RS256, nil))))
-	gives(t, c, "next", RS256, key) // the TTL
-	server.fetched(t, 3)
+	synctest.Test(t, func(t *testing.T) {
+		var setBack atomic.Int64 // by how much, in nanoseconds
+		server := &jwksServer{answer: answerWith(200, keySetOf(t, entry(key, "k", RS256, nil)))}
+		c, err := newKeyCache(keyCacheOptions{url: testJWKSURL, client: &http.Client{Transport: server}, now: func() time.Time {
+			return time.Now().Add(-time.Duration(setBack.Load()))
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gives(t, c, "k", RS256, key)
+		gives(t, c, "next", RS256, nil)
+		server.fetched(t, 1)
+		server.becomes(answerWith(200, keySetOf(t, entry(next, "next", RS256, nil))))
+		setBack.Store(int64(time.Hour))
+		gives(t, c, "next", RS256, next) // the floor
+		server.fetched(t, 2)
+		server.becomes(answerWith(200, keySetOf(t, entry(key, "next", RS256, nil))))
+		setBack.Store(int64(2 * time.Hour))
+		gives(t, c, "next", RS256, key) // the TTL
+		server.fetched(t, 3)
+	})
 }
 
 func TestKeysAreNotFetchedOverPlainHTTP(t *testing.T) {

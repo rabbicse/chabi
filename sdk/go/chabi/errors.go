@@ -27,8 +27,8 @@ var (
 	ErrToken = errors.New("chabi: the access token was not accepted")
 	// ErrForbidden is a valid access token without the permission or role that is needed.
 	ErrForbidden = errors.New("chabi: the token does not allow this")
-	// ErrKeysUnavailable is signing keys that could not be fetched, with none cached. It
-	// says nothing about the token.
+	// ErrKeysUnavailable is signing keys that could not be fetched, when the one that is
+	// needed is not cached. It says nothing about the token.
 	ErrKeysUnavailable = errors.New("chabi: the signing keys are not available")
 )
 

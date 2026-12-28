@@ -46,6 +46,7 @@ const (
 	CodeMissingToken = "missing_token"
 	// CodeTokenExpired: an access token that was good and has expired.
 	CodeTokenExpired = "token_expired"
-	// CodeIdentityUnavailable: the signing keys could not be fetched and none are cached.
+	// CodeIdentityUnavailable: the signing keys could not be fetched and the one that
+	// is needed is not cached.
 	CodeIdentityUnavailable = "identity_unavailable"
 )

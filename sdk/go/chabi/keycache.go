@@ -14,7 +14,10 @@ import (
 const (
 	// minRefetch is the shortest time between two fetches once there are keys, whether the
 	// last one worked or not. Tokens with made-up key IDs cannot be used to hammer Chabi,
-	// and an outage is not retried on every request.
+	// and an outage is not retried on every request. Two things follow from it. A TTL below
+	// it is not honoured: a known key is then used until the next fetch is due. And it does
+	// not hold for an empty cache: after a start during an outage, tokens cause one fetch
+	// after another, though never two at a time.
 	minRefetch = 30 * time.Second
 	// staleWait is how long after the start of a fetch a caller waits for it before it
 	// uses an old key that it already has.
@@ -53,6 +56,7 @@ type keyCache struct {
 	keys      keySet    // nil until a fetch has worked
 	fetched   time.Time // when keys were fetched
 	attempted time.Time // when the last fetch ended, also when it failed
+	failed    error     // why the last fetch failed, safe to print, or nil when it worked
 	running   *keyFetch // or nil
 }
 
@@ -60,7 +64,6 @@ type keyCache struct {
 type keyFetch struct {
 	done  chan struct{} // closed when the fetch has ended and the cache holds its outcome
 	brief chan struct{} // closed staleWait after the start, unless the fetch ended before
-	err   error         // why it failed, safe to print; read it only after done
 }
 
 func newKeyCache(opts keyCacheOptions) (*keyCache, error) {
@@ -83,12 +86,14 @@ func newKeyCache(opts keyCacheOptions) (*keyCache, error) {
 }
 
 // key gives the key that Chabi publishes for a key ID and an algorithm. It is nil without
-// an error when Chabi publishes none. The error is ErrKeysUnavailable: there are no keys
-// and they could not be fetched, or ctx ended before the fetch that would have told.
+// an error when Chabi publishes none, which only a fetch that worked can tell. The error
+// is ErrKeysUnavailable: the cache does not have the key, and the newest fetch failed or
+// ctx ended before it. Then the key may be a new one, also when others are cached, and the
+// token must not be called invalid.
 func (c *keyCache) key(ctx context.Context, kid, alg string) (*rsa.PublicKey, error) {
-	old, fetch := c.lookup(ctx, kid, alg)
+	old, fetch, err := c.lookup(ctx, kid, alg)
 	if fetch == nil {
-		return old, nil
+		return old, err
 	}
 	if old != nil {
 		select {
@@ -102,35 +107,41 @@ func (c *keyCache) key(ctx context.Context, kid, alg string) (*rsa.PublicKey, er
 		select {
 		case <-fetch.done:
 		case <-ctx.Done():
-			// Not "unknown": the key may be a new one that the fetch is about to bring.
 			return nil, keysUnavailable(ctx.Err())
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.keys == nil {
-		return nil, keysUnavailable(fetch.err)
-	}
-	return c.keys(kid, alg), nil
+	return c.cached(kid, alg)
 }
 
-// lookup gives the key that the cache holds, or nil, and the fetch to wait for, or nil
-// when the cache's answer is the one to use. It starts that fetch unless one is running.
-func (c *keyCache) lookup(ctx context.Context, kid, alg string) (*rsa.PublicKey, *keyFetch) {
+// lookup gives what the cache holds, as cached does, and the fetch to wait for, or nil when
+// the cache's answer is the one to use. It starts that fetch unless one is running.
+func (c *keyCache) lookup(ctx context.Context, kid, alg string) (*rsa.PublicKey, *keyFetch, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.wallClock()
-	var key *rsa.PublicKey
-	if c.keys != nil {
-		key = c.keys(kid, alg)
-		if key != nil && since(now, c.fetched) < c.ttl {
-			return key, nil
-		}
+	key, err := c.cached(kid, alg)
+	if key != nil && since(now, c.fetched) < c.ttl {
+		return key, nil, nil
 	}
 	if c.running == nil && (c.keys == nil || since(now, c.attempted) >= minRefetch) {
 		c.running = c.start(ctx)
 	}
-	return key, c.running
+	return key, c.running, err
+}
+
+// cached is the cache's answer as it stands. The caller must hold mu.
+func (c *keyCache) cached(kid, alg string) (*rsa.PublicKey, error) {
+	if c.keys != nil {
+		if key := c.keys(kid, alg); key != nil {
+			return key, nil
+		}
+	}
+	if c.failed != nil {
+		return nil, keysUnavailable(c.failed)
+	}
+	return nil, nil
 }
 
 // start fetches the keys in the background. The caller must hold mu. The fetch keeps the
@@ -149,7 +160,7 @@ func (c *keyCache) start(ctx context.Context) *keyFetch {
 		if err == nil {
 			c.keys, c.fetched = keys, c.attempted
 		}
-		fetch.err = err
+		c.failed = err
 		c.running = nil
 		close(fetch.done)
 	}()
@@ -158,7 +169,7 @@ func (c *keyCache) start(ctx context.Context) *keyFetch {
 
 // loadInTime is load, given up when ctx ends. An application's own transport may not look
 // at ctx, and must not keep the cache from trying again. What load brings after that is
-// dropped.
+// dropped. Such a transport keeps one goroutine per attempt until it returns.
 func (c *keyCache) loadInTime(ctx context.Context) (keySet, error) {
 	type outcome struct {
 		keys keySet
