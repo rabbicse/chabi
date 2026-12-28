@@ -1064,10 +1064,13 @@ The rules (stage 2, `internal/service/sso*.go`):
 - **The caller's session is kept** by detaching it (`DetachSession`) before the end, with
   its shared sign-in checked before and after; if either check finds it ended, or the
   detach fails, the session is revoked instead.
-- **If an end fails,** the change is still made, the error is returned, and `sso.ended`
-  is audited with `incomplete=true`. The security stamp (user ID, password hash and
-  confirmed MFA record ID) still refuses the shared sign-in after a password or MFA
-  change. The administrator's call, or saving a disabled user again, finishes it.
+- **If an end fails,** the change is still made and `sso.ended` is audited with
+  `incomplete=true`. The error is returned, except when MFA is turned on: then the user gets the
+  recovery codes, and the failure is only logged and audited. The security stamp (user ID,
+  password hash and confirmed MFA record ID) still refuses the shared sign-in after a password or
+  MFA change. After a password change or reset, MFA turned on or a disabled user, the sessions
+  already opened from it are still revoked, in a separate step. After MFA turned off, they stay
+  open. The administrator's call, or saving a disabled user again, finishes it.
 - **The checks after saving the session** (the shared sign-in, the tenant and its
   sign-in app, the user, then the target application) revoke the new session and return
   no code if any fails. If a check shows that the shared sign-in can no longer be used, it is

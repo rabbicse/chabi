@@ -145,21 +145,31 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
     (`transport/graphql/resolver.go`), `credentialServices` (`transport/grpc/interceptors.go`).
   - Tests: `TestSSOThrottled` (`internal/httpapi`), `TestSSOThrottledGraphQL`
     (`transport/graphql`), `TestSSOThrottledGRPC` (`transport/grpc`).
-  - Not broken in this stage (stage 3).
+  - Broken in this stage, on REST: only `/api/v1/sso/logout` is limited, not `/api/v1/sso/authorize` →
+    `TestSSOThrottled` fails. Before this stage, that test did not call `/sso/authorize`.
+  - Not broken in this stage (stage 3): GraphQL and gRPC. To try it, remove the call to `throttled` from
+    `SsoAuthorize` (`transport/graphql/resolvers_sso.go`), or `SSOService` from `credentialServices`.
+  - Limit: the count is shared between servers only through Redis. See R20.
 - [ ] **R17. Another tenant's application answers like an unknown one, and an administrator cannot
   change another tenant.**
   - Code: `ssoTarget` (`sso.go`), `Gate.TenantAdmin` (`internal/access/access.go`).
   - Tests: `TestSSOChecksTheRequestFirst`, case "target in another tenant" (`internal/service`), for
     the application; `TestSSOCrossTenantREST` (`internal/httpapi`), `TestSSOCrossTenantGraphQL`
-    (`transport/graphql`), `TestSSOCrossTenantGRPC` (`transport/grpc`), for the administrator.
-  - Not broken in this stage (stages 2 and 3).
+    (`transport/graphql`), `TestSSOCrossTenantGRPC` (`transport/grpc`), for the administrator. For an
+    `sso_token` of another tenant, see R6.
+  - Broken in this stage: `ssoTarget` without the comparison of the tenants →
+    `TestSSOChecksTheRequestFirst/target_in_another_tenant` fails.
+  - Not broken in this stage (stage 3): the administrator. To try it, remove `!p.CanManage(tenantID)`
+    from `Gate.TenantAdmin`.
 
 ### What is checked before a sign-in
 
 - [ ] **R3. The request and the target application are checked before any password.**
   - Code: the order in `SSOAuthorize`, and `ssoTarget` (`sso.go`).
   - Test: `TestSSOChecksTheRequestFirst` (`internal/service`).
-  - Not broken in this stage (stage 2). The order of `prompt` and the target was broken: see R5.
+  - Broken in this stage: `SSOAuthorize` checks the password before `ssoTarget` →
+    `TestSSOChecksTheRequestFirst` fails in every case. For the order of `prompt` and the target, see
+    R5.
 - [ ] **R4. `prompt` and `max_age` work as OpenID Connect Core section 3.1.2.1 describes.
   `prompt=none` never checks a password.**
   - Code: `ssoPrompt`, `maxAgeMet`, `ssoUse` (`sso.go`).
@@ -193,12 +203,26 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
 
 - [ ] **R6. An `sso_token` that cannot be used always gets the same answer, and opens nothing.**
   - Code: `usableSSO`, `ssoUser` (`sso.go`).
-  - Test: `TestSSOTokenRefusals` (`internal/service`).
-  - Not broken in this stage (stage 2), except the time limits: see R8.
+  - Tests: `TestSSOTokenRefusals` (`internal/service`). Its case "another tenant's" uses a separate
+    store, so there the token is only unknown. That a token of another tenant is not found is shown by
+    the conformance subtest `SSOSessions`, "other tenant's hash", on every database
+    (`internal/store/storetest`).
+  - Broken in this stage: `ssoUser` without the check that the user is active →
+    `TestSSOTokenRefusals/user_disabled` fails. For the time limits, see R8.
+  - Not broken in this stage (stages 1 and 2): the other cases, and the tenant in
+    `GetSSOSessionByHash` of each store.
 - [ ] **R7. A password or MFA change stops the shared sign-in, even if ending it failed.**
   - Code: `ssoStamp`, `ssoUser` (`sso.go`), `endUserSSO` (`sso_events.go`).
-  - Tests: `TestSSOSecurityStamp`, `TestSecurityChangeReportsAFailedEnd` (`internal/service`).
-  - Not broken in this stage (stage 2).
+  - Tests: `TestSSOSecurityStamp`, `TestSecurityChangeReportsAFailedEnd`,
+    `TestMFAChangeWithAFailedEnd` (`internal/service`).
+  - Broken in this stage: `ssoUser` without the comparison of the stamp → `TestSSOSecurityStamp` and
+    `TestMFAChangeWithAFailedEnd` fail. `DisableMFA` (`mfa.go`) does not return the error of the failed
+    end → `TestMFAChangeWithAFailedEnd/turned_off_by_the_user` fails.
+  - Good to know: the stamp stops the shared sign-in, not the sessions that are already open. If ending
+    fails, those stay open after MFA is turned off. After the other changes they are revoked in a
+    separate step, and stay open only if that fails too. When MFA is turned **on**, a failed end is
+    only logged and audited, and the user sees success. See
+    [part 7 of the threat model](sso-threat-model.md#7-what-is-accepted-and-why).
 - [ ] **R8. Both time limits hold at their exact edges, as each database stores times.**
   - Code: `usableSSO` (`sso.go`).
   - Tests: `TestSSOTimeLimits` (`internal/service`); Suite `TimeLimitsAtTheEdge`.
@@ -210,7 +234,11 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   - Tests: `TestWhatEndsASharedSignIn` (one case for each row),
     `TestChangingTheSignInAppEndsSharedSignIns`, `TestSignInAppOrTenantGoneEndsSharedSignIns`,
     `TestOtherChangesKeepSharedSignIns` (`internal/service`).
-  - Not broken in this stage (stage 2).
+  - Broken in this stage: `UpdateUser` (`manage.go`) without its call to `endUserSSO` →
+    `TestWhatEndsASharedSignIn/user_disabled` fails. `ConfirmTOTP` (`mfa.go`) without it → the case
+    `MFA_turned_on` fails.
+  - Not broken in this stage: the other rows of the table (stage 2). To try one, remove its call to
+    `endUserSSO` or `endTenantSSO`.
 
 ### Things that happen at the same moment
 
@@ -309,7 +337,9 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
       `#` → both `…OnlyToChabisAnswer` tests fail.
     - Errors never redirect → the browser test "prompt=none without a shared sign-in returns
       login_required to the app" fails.
-- [ ] **R20. Two servers act as one. A stopped Redis changes nothing for single sign-on.**
+- [ ] **R20. Two servers act as one. A stopped Redis changes no single sign-on rule.** The address
+  limit is different: Redis shares it. Without Redis, or while it is stopped, each server counts
+  alone, so N servers allow about N times the attempts.
   - Code: all state is in the database (`sso.go`, `sso_settings.go`). Nothing about a shared sign-in
     is kept in memory.
   - Tests: `TestSSOAcrossInstances`, `TestInstancesShareState/SSO`,
@@ -342,6 +372,8 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
 - [ ] Is ending the shared sign-in the right answer when a new token was not delivered? Is it acceptable
   that a database error can sign a user out?
 - [ ] Is a request that can be held for about 50 seconds acceptable?
+- [ ] When MFA is turned on and ending the shared sign-ins fails, the user sees success. Should they be
+  told, and how, without losing the recovery codes?
 - [ ] Is one rate limit for all users of a sign-in app acceptable, or does Chabi need the address of the
   user's browser?
 - [ ] Should Chabi itself detect a restored database or an older server?
@@ -366,6 +398,10 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   They do not wait for it. The limit on audit writes was not tried against a real MongoDB election.
 - **A server that is stopped** while it ends a shared sign-in.
 - **The shared rate limit** of a sign-in app being used up. The threat model describes it from the code.
+- **A wrong PKCE verifier for a code from single sign-on.** It is the same code as for the normal
+  sign-in, which is tested.
+- **The address limit with several servers and no Redis,** for single sign-on. The documents describe it
+  from the code.
 - **The account lock through `/sso/authorize`.** It is the same code as the normal sign-in, which is
   tested.
 - **ID token signatures in the end-to-end single sign-on tests.** Those only decode the token. Other

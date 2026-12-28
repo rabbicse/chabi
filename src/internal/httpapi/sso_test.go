@@ -267,6 +267,8 @@ func TestSSOThrottled(t *testing.T) {
 	if r.Header.Get("Retry-After") == "" {
 		t.Fatal("no Retry-After")
 	}
+	// A sign-in spends the same budget, so passwords cannot be guessed here.
+	h.expect(h.do("POST", "/api/v1/sso/authorize", w.signIn, w.body(M{"email": "ada@example.com", "password": password})), 429, "rate_limited")
 }
 
 // An administrator of one tenant cannot use the new routes on another tenant.

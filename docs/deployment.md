@@ -540,8 +540,9 @@ is old, so end them yourself before users come back:
    tenant and the sessions opened from them. An empty `application_id` does it too, and turns
    single sign-on off for the tenant.
 3. If a call fails, repeat it until it answers `204`.
-4. If the sign-in app's secret was changed after the backup, the old secret works again. Change it
-   again.
+4. Settings changed after the backup are old again. If the sign-in app's secret was changed, the old
+   secret works again: change it again. Turn single sign-on off again for each application where
+   you had turned it off.
 5. Let users back in. Those who used single sign-on sign in again.
 
 No test covers this procedure as a whole.
