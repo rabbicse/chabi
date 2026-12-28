@@ -280,7 +280,7 @@ const revokeMutation = `mutation($token: String!, $hint: String, $id: String, $s
 // the calling application, with the error codes REST and gRPC give.
 func TestRevokeToken(t *testing.T) {
 	h, _, spa, backend := pkceSetup(t)
-	backendID, _, _ := strings.Cut(backend, ":")
+	backendID, backendSecret, _ := strings.Cut(backend, ":")
 	const me = `{ me { user { id } } }`
 	const refreshMutation = `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`
 	signInBackend := func() (access, refresh string) {
@@ -329,17 +329,19 @@ func TestRevokeToken(t *testing.T) {
 	spaAccess, spaRefresh := tok.str("token.accessToken"), tok.str("token.refreshToken")
 
 	// Every application that cannot be identified gets the same answer, and
-	// nothing is revoked for it.
+	// nothing is revoked for it. The Basic header wins over the arguments, as
+	// everywhere else.
 	for name, r := range map[string]result{
 		"no client":             h.gql("", revokeMutation, M{"token": spaRefresh}),
 		"unknown client":        h.gql("", revokeMutation, M{"token": spaRefresh, "id": "chc_unknown"}),
 		"wrong secret":          h.gql("", revokeMutation, M{"token": spaRefresh, "id": backendID, "secret": "wrong"}),
-		"wrong secret in Basic": h.gql(backendID+":wrong", revokeMutation, M{"token": spaRefresh}),
+		"wrong secret in Basic": h.gql(backendID+":wrong", revokeMutation, M{"token": spaRefresh, "id": backendID, "secret": backendSecret}),
 		"no secret":             h.gql("", revokeMutation, M{"token": spaRefresh, "id": backendID}),
 		"disallowed origin":     h.gql("", revokeMutation, M{"token": spaRefresh, "id": spa}, "Origin", "https://evil.example"),
 	} {
 		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "invalid_client" || r.at("revokeToken") != nil {
 			t.Errorf("%s: got %s, want invalid_client", name, r.Raw)
+			continue
 		}
 		if r.Errors[0].Message != "client authentication failed" {
 			t.Errorf("%s: the message says which check refused: %s", name, r.Raw)
@@ -362,7 +364,10 @@ func TestRevokeToken(t *testing.T) {
 	revoked(h.gql("", revokeMutation, M{"token": cc, "id": spa}))
 
 	// The request and the audit trail do not carry the token.
-	if logs := h.logs.String(); strings.Contains(logs, refresh) || strings.Contains(logs, spaRefresh) || strings.Contains(logs, cc) {
-		t.Fatal("a token was logged")
+	logs := h.logs.String()
+	for _, token := range []string{refresh, access, spaRefresh, spaAccess, cc} {
+		if strings.Contains(logs, token) {
+			t.Fatal("a token was logged")
+		}
 	}
 }
