@@ -348,9 +348,10 @@ class KeyCache:
             answer = send(self._url, self._request, self._timeout)
             if answer.status != 200 or len(answer.body) > MAX_BODY_BYTES:
                 return None
-            # Strict UTF-8, as Go's decoder reads it: json.loads on bytes would also
-            # take UTF-16, UTF-32 and a byte order mark, and on any input the numbers
-            # NaN and Infinity, which are not JSON.
+            # Strict UTF-8, which is stricter than Go's decoder: that one puts U+FFFD
+            # for invalid bytes inside a string. json.loads on bytes would also take
+            # UTF-16, UTF-32 and a byte order mark, and on any input the numbers NaN
+            # and Infinity, which are not JSON.
             document = json.loads(answer.body.decode("utf-8"), parse_constant=_not_json)
         except Exception:  # noqa: BLE001
             # No answer, bytes that are not UTF-8, text that is not JSON, JSON nested

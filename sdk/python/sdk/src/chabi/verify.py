@@ -1,13 +1,16 @@
 """Offline verification of Chabi access tokens. New, not independently reviewed, not published yet.
 
 A ``Verifier`` checks an access token against the keys Chabi publishes, without a
-call to Chabi for each token. The rule it follows is that of Chabi's own verifier
-(``src/jwt`` and ``src/guard``): what that one refuses, this one refuses.
+call to Chabi for each token. Its rules follow those of Chabi's own verifier
+(``src/jwt`` and ``src/guard``), but it is not an exact copy of it. For one: a payload
+that repeats a claim, with a value of the wrong type first, is refused there; here the
+last value is the one that is read. Such a payload has to be signed with Chabi's key.
 
-PyJWT checks the signature, the times, the issuer and the audience. This module
-decides everything PyJWT is lenient about or does not know: the exact form of the
-token string, which algorithms are accepted, which key may verify which algorithm
-(``chabi.jwks``), the types of the claims, and that the token is an access token.
+PyJWT checks the signature, the times and the audience. This module compares the issuer
+itself and decides everything PyJWT is lenient about or does not know: the exact form
+of the token string, which algorithms are accepted, which key may verify which
+algorithm (``chabi.jwks``), the types of the claims, and that the token is an access
+token.
 
 A refusal is a ``TokenError``. Its ``str()`` is its code and nothing else; ``reason``
 is one of ``REASONS``, for the server's own records, never a value from the token.
@@ -27,7 +30,7 @@ from typing import Any, Callable, Mapping, Sequence
 import jwt
 
 from .errors import ForbiddenError, TokenError
-from .jwks import ALGORITHMS, KeyCache
+from .jwks import ALGORITHMS, KeyCache, _not_json
 
 __all__ = [
     "ALGORITHMS",
@@ -95,7 +98,10 @@ _CLAIM_NAMES = frozenset(
 
 @dataclass(frozen=True)
 class Claims:
-    """The claims of a verified access token. ``raw`` is the whole payload, read-only."""
+    """The claims of a verified access token. ``raw`` is the whole payload.
+
+    Only the top level of ``raw`` is read-only: the lists and objects inside it are not.
+    """
 
     iss: str
     sub: str
@@ -175,14 +181,11 @@ def _well_formed(token: str) -> bool:
     return True
 
 
-def _not_json(name: str) -> Any:
-    raise ValueError("not JSON")
-
-
 def _plain_json(segment: str) -> bool:
-    """Whether a segment holds JSON as Go reads it.
+    """Whether a segment holds JSON that Go would read too.
 
-    Python's parser, which PyJWT uses, also reads ``NaN`` and ``Infinity``.
+    Python's parser, which PyJWT uses, also reads ``NaN`` and ``Infinity``. Bytes that
+    are not UTF-8 are refused here, although Go reads them inside a string.
     """
     try:
         raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
@@ -454,11 +457,13 @@ class Verifier:
                 token,
                 key,
                 algorithms=[alg],
-                issuer=self._issuer,
                 audience=list(self._audiences),
                 leeway=self._leeway,
                 options={
                     "require": ["exp", "sub", "iss", "aud"],
+                    # Compared below: PyJWT 2.10.0 accepted any part of the issuer
+                    # (CVE-2024-53861).
+                    "verify_iss": False,
                     # A null "nbf" is an absent one, as in Go; PyJWT would
                     # refuse it. "iat" says when a token was made, not when it may be
                     # used: src/jwt ignores it. The types of "iat" and "jti" are
@@ -474,6 +479,8 @@ class Verifier:
             raise refusal
         if not isinstance(payload, dict) or not _well_typed(payload):
             raise _refused("claims")
+        if payload.get("iss") != self._issuer:
+            raise _refused("iss")
         if not payload.get("sub"):
             raise _refused("sub")
         # An ID token is signed by the same keys for the same audience. It tells a

@@ -249,6 +249,20 @@ class VerifyTest(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=repr(issuer)):
                     Verifier(issuer, fake.client_id)  # type: ignore[arg-type]
 
+    def test_the_issuer_is_compared_exactly_by_the_sdk_itself(self) -> None:
+        # PyJWT 2.10.0 asked whether "iss" is a substring of the issuer (CVE-2024-53861).
+        # Its check is made to pass here, so only the SDK's own comparison can refuse.
+        issuer = "https://id.example.com"
+        with FakeChabi() as fake:
+            verifier = Verifier(issuer, fake.client_id, jwks_url=fake.url + "/.well-known/jwks.json")
+            with mock.patch.object(jwt.api_jwt.PyJWT, "_validate_iss"):
+                self.assertEqual(verifier.verify(fake.sign_access_token(iss=issuer)).iss, issuer)
+                for other in ("", "https://", "id.example.com", issuer[:-1], issuer + "x", issuer + "/"):
+                    with self.subTest(iss=other):
+                        claims = {**payload_of(fake.sign_access_token()), "iss": other}
+                        self.refuse(verifier, sign(fake, claims), "iss")
+                self.refuse(verifier, fake.sign_access_token(iss=None), "iss")
+
     def test_a_token_for_another_application_is_refused(self) -> None:
         with FakeChabi() as fake:
             verifier = Verifier(fake.issuer, fake.client_id)
@@ -408,12 +422,18 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual(verifier.verify(token).sub, "usr_1")
             fetched = fake.jwks.fetches
             fake.jwks.fail(True)
+
+            def idle() -> bool:
+                with verifier._cache._lock:  # the end of a fetch is recorded under it
+                    return verifier._cache._current is None
+
             for step in (301, 31, 3600):
                 clock.t += step
                 self.assertEqual(verifier.verify(token).sub, "usr_1")
                 deadline = time.monotonic() + 5
-                while verifier._cache._current is not None and time.monotonic() < deadline:
+                while not idle() and time.monotonic() < deadline:
                     time.sleep(0.005)
+                self.assertTrue(idle())
             # It did ask again each time, and the outage did not cost the tokens.
             self.assertEqual(fake.jwks.fetches, fetched + 3)
             # A key ID nobody has seen is an unknown key during the outage, not a 503.

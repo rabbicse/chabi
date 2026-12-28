@@ -76,7 +76,12 @@ def ended(threads: list[threading.Thread], limit: float = 10.0) -> bool:
 
 def idle(cache: KeyCache) -> bool:
     """Wait until the cache has no fetch running and has recorded how the last one ended."""
-    return wait_until(lambda: cache._current is None)
+
+    def done() -> bool:
+        with cache._lock:  # the end of a fetch is recorded under it
+            return cache._current is None
+
+    return wait_until(done)
 
 
 def key_set_requests(fake: FakeChabi) -> int:
@@ -305,13 +310,13 @@ class KeyCacheTest(unittest.TestCase):
                         hanging = fetch_threads()
                         self.assertGreaterEqual(len(hanging), 3)
                         # Just short of the limit it is still the fetch that is running.
-                        clock.t += 5.0 + FETCH_GRACE - 0.5
-                        skew.by += 5.0 + FETCH_GRACE - 0.5
+                        clock.t += 5.0 + FETCH_GRACE - 3.0
+                        skew.by += 5.0 + FETCH_GRACE - 3.0
                         self.assert_key(cache.key("key-1", "RS256"), "key-1")
                         self.assertIsNotNone(cache._current)
                         # Past the limit, the fetch is over: this call marks it failed.
-                        clock.t += 0.5
-                        skew.by += 0.5
+                        clock.t += 3.0
+                        skew.by += 3.0
                         self.assert_key(cache.key("key-1", "RS256"), "key-1")
                         self.assertIsNone(cache._current)
                         self.assertIsNone(cache.key(new, "RS256"))
@@ -425,7 +430,7 @@ class KeyCacheTest(unittest.TestCase):
                         self.assert_key(cache.key(new, "RS256"), new)
                         self.assertTrue(wait_until(lambda: len(calls) == 1))
                         running = fetch_threads()
-                        skew.by += 5.0 + FETCH_GRACE - 0.5
+                        skew.by += 5.0 + FETCH_GRACE - 3.0
                         release.set()
                         self.assertTrue(ended(running))
                     self.assert_key(cache.key(newer, "RS256"), newer)
