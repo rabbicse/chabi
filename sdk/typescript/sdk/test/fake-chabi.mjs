@@ -48,11 +48,14 @@ const DEFAULT_CODES = {
 /**
  * startFakeChabi(options?) -> { url, issuer, keys, requests, clientId, clientSecret, user, mfaUser,
  *   jwks: { fetches, rotate(), fail(on), stall(on) }, failNext(route, status, extra?), alterNext(route, change),
- *   delay(route, ms), signAccessToken(claims?, options?), signIdToken(claims?, options?), close() }
+ *   dropNext(route), redirectNext(route, status, location), delay(route, ms), signAccessToken(claims?, options?), signIdToken(claims?, options?), close() }
  *
  * options: { issuer, clientId, clientSecret, accessTtlSeconds, trackDevices }. With `trackDevices`
  * a sign-in and an authorization answer with `device`, as an application that tracks devices gets.
- * A route is a path, e.g. "/api/v1/auth/login".
+ * A route is a path, e.g. "/api/v1/auth/login". An entry of `requests` is
+ * `{ method, path, headers, body, answer }`; `answer` is `{ status, code, delivered }` once it
+ * was answered, with `delivered: false` when the answer was dropped (dropNext). `overlaps` is
+ * true when another request with the same refresh token had not been answered yet.
  */
 export async function startFakeChabi(options = {}) {
   const clientId = options.clientId ?? "app_test";
@@ -66,6 +69,8 @@ export async function startFakeChabi(options = {}) {
   const changes = new Map(); // route -> [change(data) -> data]
   const devices = new Map(); // device token -> device id
   const delays = new Map(); // route -> ms
+  const drops = new Map(); // route -> how many answers to drop
+  const redirects = new Map(); // route -> [{ status, location }]
   const sockets = new Set();
 
   const user = { id: randomUUID(), email: "ada@example.com", password: "correct horse battery", name: "Ada", roles: ["member"], permissions: ["notes:read"] };
@@ -352,7 +357,15 @@ export async function startFakeChabi(options = {}) {
   const server = createServer(async (req, res) => {
     const requestId = randomUUID();
     const path = new URL(req.url, "http://fake").pathname;
+    let entry;
     const send = (status, body, headers = {}) => {
+      const dropped = (drops.get(path) ?? 0) > 0;
+      if (entry !== undefined) entry.answer = { status, code: body?.error?.code ?? body?.error, delivered: !dropped };
+      if (dropped) {
+        drops.set(path, drops.get(path) - 1);
+        res.destroy();
+        return;
+      }
       if (res.destroyed) return;
       const text = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, {
@@ -368,7 +381,10 @@ export async function startFakeChabi(options = {}) {
     try {
       const text = await readBody(req);
       const body = parseBody(req, text);
-      requests.push({ method: req.method, path, headers: { ...req.headers }, body });
+      entry = { method: req.method, path, headers: { ...req.headers }, body };
+      const token = body.refresh_token;
+      if (token !== undefined) entry.overlaps = requests.some((r) => r.path === path && r.answer === undefined && r.body.refresh_token === token);
+      requests.push(entry);
 
       if (path === "/.well-known/jwks.json") {
         jwksFetches++;
@@ -389,6 +405,9 @@ export async function startFakeChabi(options = {}) {
 
       const failure = failures.get(path)?.shift();
       if (failure) return envelopeError(failure.status, failure.code, failure.message, failure.details, failure.headers);
+
+      const redirect = redirects.get(path)?.shift();
+      if (redirect) return send(redirect.status, undefined, { Location: redirect.location });
 
       if (path === "/redirect") return send(307, undefined, { Location: "/api/v1/auth/login" });
       if (path === "/garbage") return send(200, "not json");
@@ -464,6 +483,16 @@ export async function startFakeChabi(options = {}) {
       const list = changes.get(route) ?? [];
       list.push(change);
       changes.set(route, list);
+    },
+    /** The next call to the route is carried out (a refresh token is spent) and its answer is lost: the connection closes. */
+    dropNext(route) {
+      drops.set(route, (drops.get(route) ?? 0) + 1);
+    },
+    /** The next call to the route is answered with a redirect. */
+    redirectNext(route, status, location) {
+      const list = redirects.get(route) ?? [];
+      list.push({ status, location });
+      redirects.set(route, list);
     },
     /** Every call to the route waits `ms` before it is answered; 0 stops that. */
     delay(route, ms) {

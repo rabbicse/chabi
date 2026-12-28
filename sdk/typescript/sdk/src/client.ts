@@ -11,10 +11,14 @@ import type { Credentials, DeviceOptions, Method } from "./api.js";
 import { createHttp } from "./http.js";
 import { createPkce } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
+import { Session } from "./session.js";
+import type { SessionOptions } from "./session.js";
 import type { Authorization, Profile, Tokens, User } from "./types.js";
 
 export { createPkce } from "./pkce.js";
 export type { Pkce } from "./pkce.js";
+export { Session } from "./session.js";
+export type { SessionApi, SessionOptions } from "./session.js";
 export { memoryStore } from "./store.js";
 export type { TokenStore } from "./store.js";
 export type { Credentials, DeviceOptions } from "./api.js";
@@ -49,6 +53,7 @@ export class PublicClient {
   /** Scheme, host and port of `baseUrl`. */
   readonly origin: string;
   readonly #api: AuthApi;
+  readonly #fetch: typeof globalThis.fetch | undefined;
 
   /**
    * Throws a TypeError when the options hold a client secret or an Authorization header
@@ -72,6 +77,7 @@ export class PublicClient {
       allowInsecureHttp: options.allowInsecureHttp,
     });
     this.origin = http.origin;
+    this.#fetch = options.fetch;
     const issuer = options.issuer ?? options.baseUrl.replace(/\/+$/, "");
     // The whole identification of a public application: its client ID, in the body. No header, no secret.
     this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId, refuseSecret);
@@ -143,5 +149,14 @@ export class PublicClient {
    */
   request<T = unknown>(method: Method, path: string, options: { body?: unknown; bearer?: string; identify?: boolean } = {}): Promise<T> {
     return this.#api.request<T>(method, path, options);
+  }
+
+  /**
+   * A session that refreshes and signs out through this client. Make one and keep it for
+   * as long as the user is signed in (see Session). Unless the options say otherwise its
+   * `fetch` sends the access token to this client's origin only, with this client's fetch.
+   */
+  session(options: Omit<SessionOptions, "api"> = {}): Session {
+    return new Session({ ...options, api: this, allowedOrigins: options.allowedOrigins ?? [this.origin], fetch: options.fetch ?? this.#fetch });
   }
 }

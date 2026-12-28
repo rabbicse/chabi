@@ -58,7 +58,7 @@ export function assertSecureUrl(url: URL, allowInsecureHttp: boolean, what: stri
  * with an error that quotes the value: a token with a line break in it would be printed
  * by whatever logs the error. These messages name the header and never the value.
  */
-function assertHeader(name: string, value: unknown): void {
+export function assertHeader(name: string, value: unknown): void {
   if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) throw new TypeError("a header name is not one that can be sent");
   if (typeof value !== "string" || !/^[\t\x20-\x7e\x80-\xff]*$/.test(value)) {
     throw new TypeError(`the ${name} header holds a character that cannot be sent (a line break, a control character or one above U+00FF)`);
