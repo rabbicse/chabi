@@ -11,9 +11,8 @@ import (
 
 // An audit event is written even if the request that caused it is over, but a
 // database that does not answer cannot hold the request without limit: the
-// write has 10 seconds, counted from when it starts.
+// write has auditLimit, counted from when it starts.
 func TestAuditWriteHasADeadline(t *testing.T) {
-	const limit = 10 * time.Second
 	st := &contextStore{Store: memory.New(), given: map[string]givenContext{}}
 	w := &world{Env: testutil.NewEnv(t, st, nil), t: t}
 	_, app, _ := w.newTenant("acme")
@@ -37,11 +36,11 @@ func TestAuditWriteHasADeadline(t *testing.T) {
 			rctx, cancel := c.request()
 			defer cancel()
 			clear(st.given)
-			from := time.Now().Add(limit)
+			from := time.Now().Add(auditLimit)
 			if _, _, err := w.Svc.Login(rctx, app, "nobody@example.com", "not the password", meta); err == nil {
 				t.Fatal("a sign-in with a wrong password succeeded")
 			}
-			to := time.Now().Add(limit)
+			to := time.Now().Add(auditLimit)
 			g, ok := st.given["AppendAuditEvent"]
 			switch {
 			case !ok:
@@ -51,7 +50,7 @@ func TestAuditWriteHasADeadline(t *testing.T) {
 			case !g.limited:
 				t.Fatal("the audit write has no deadline")
 			case g.deadline.Before(from) || g.deadline.After(to):
-				t.Fatalf("the audit write was not given %v from when it started", limit)
+				t.Fatalf("the audit write was not given %v from when it started", auditLimit)
 			}
 		})
 	}

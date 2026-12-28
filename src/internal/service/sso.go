@@ -20,7 +20,8 @@ import (
 
 // Single sign-on: the tenant's sign-in app holds a shared sign-in for the
 // browser, and uses it to open sessions in the other applications that are
-// allowed to use it. It is not served by any API yet.
+// allowed to use it. REST, GraphQL and gRPC serve it, but it is not ready to
+// use and has not been independently reviewed.
 //
 // Both calls take the sign-in app that the caller authenticated with its
 // client secret, and read it again from the database, together with its

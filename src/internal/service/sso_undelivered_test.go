@@ -26,6 +26,10 @@ import (
 // its caller.
 const finishLimit = 10 * time.Second
 
+// auditLimit is how long the write of one audit event may take, counted apart
+// from finishLimit.
+const auditLimit = 20 * time.Second
+
 // givenContext is what one store call was given.
 type givenContext struct {
 	err      error // the context's error when the call was made
@@ -121,9 +125,13 @@ func TestSSOUndoOutlivesTheRequest(t *testing.T) {
 			}
 			for _, call := range c.undo {
 				g, ok := st.given[call]
-				earliest := from
+				limit, earliest, latest := finishLimit, from, to
 				if call == "RenewSSOSession" { // it starts before the hook runs
 					earliest = start
+				}
+				if call == "AppendAuditEvent" { // it has a limit of its own
+					limit = auditLimit
+					earliest, latest = earliest.Add(auditLimit-finishLimit), latest.Add(auditLimit-finishLimit)
 				}
 				switch {
 				case !ok:
@@ -132,8 +140,8 @@ func TestSSOUndoOutlivesTheRequest(t *testing.T) {
 					t.Errorf("%s was given the cancelled request's context", call)
 				case !g.limited:
 					t.Errorf("%s was given no time limit", call)
-				case g.deadline.Before(earliest) || g.deadline.After(to):
-					t.Errorf("%s was not given %v from when it started", call, finishLimit)
+				case g.deadline.Before(earliest) || g.deadline.After(latest):
+					t.Errorf("%s was not given %v from when it started", call, limit)
 				}
 			}
 		})

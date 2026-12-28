@@ -256,8 +256,11 @@ func (s *Service) Issuer() string { return s.opt.Issuer }
 // Keys exposes the key ring for the JWKS endpoint.
 func (s *Service) Keys() *security.KeyRing { return s.keys }
 
-// auditTimeout limits the write of one audit event.
-const auditTimeout = 10 * time.Second
+// auditTimeout limits the write of one audit event. It is longer than the 15
+// seconds that the MongoDB store gives an operation by default, which were
+// chosen to outlast the election of a new primary: an event written while one
+// is elected should wait for it, not be lost.
+const auditTimeout = 20 * time.Second
 
 // audit records a security event. Failing to write the trail must not turn a
 // successful operation into an error, so failures are logged instead. The write

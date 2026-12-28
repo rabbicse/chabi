@@ -1284,8 +1284,10 @@ paths:
         `redirect_to` in `error.details`: `redirect_uri` with `error`, `iss` and, if the
         request had one, `state` appended, which is where the application expects the
         error (as OpenID Connect Core section 3.1.2.6 describes). Chabi redirects nobody;
-        the sign-in app may send the browser there or, unless the request had
-        `prompt=none`, show its sign-in form. No other error carries it.
+        the sign-in app may send the browser there. For `login_required` and
+        `account_selection_required` it may show its sign-in form instead, unless the
+        request had `prompt=none`; for `consent_required` a sign-in gets the same error
+        again. No other error carries it.
 
         Device fields, OPAQUE, WebAuthn and social sign-in are not accepted.
       security: [{ clientBasic: [] }, {}]
