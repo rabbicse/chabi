@@ -366,10 +366,10 @@ func TestAliasedLoginsAreThrottledPerField(t *testing.T) {
 	h2.ok(h2.gql(adminKey, `{ tenants { total } }`, nil))
 }
 
-// Every field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
-// /api/v1/users/me/mfa/ is rate limited, and so is changePassword. The limit
-// is checked before anything else: before the application or the user is
-// identified, and before arguments are looked at.
+// Every field that REST serves under /api/v1/auth/, /api/v1/oauth/,
+// /api/v1/users/me/mfa/ or /api/v1/users/me/opaque/ is rate limited, and so is
+// changePassword. The limit is checked before anything else: before the
+// application or the user is identified, and before arguments are looked at.
 func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	fields := []string{
 		`mutation { register(email: "a@example.com", password: "` + password + `") { id } }`,
@@ -389,6 +389,14 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { startExternalLink(provider: "google", redirectUri: "y", password: "p") { state } }`,
 		`mutation { finishExternalLink(provider: "google", state: "x", code: "y") { id } }`,
 		`mutation { unlinkExternalIdentity(id: "x", password: "p") }`,
+		`mutation { startOpaqueLogin(email: "a@example.com", ke1: "x") { loginId } }`,
+		`mutation { finishOpaqueLogin(loginId: "x", ke3: "y") { tokens { accessToken } } }`,
+		`mutation { startOpaqueRegister(email: "a@example.com", registrationRequest: "x") { registrationId } }`,
+		`mutation { finishOpaqueRegister(registrationId: "x", record: "y") { id } }`,
+		`mutation { startOpaqueReset(token: "x", registrationRequest: "y") { registrationId } }`,
+		`mutation { finishOpaqueReset(token: "x", registrationId: "y", record: "z") }`,
+		`mutation { startOpaqueSwitch(registrationRequest: "x") { registrationId } }`,
+		`mutation { finishOpaqueSwitch(registrationId: "x", record: "y") }`,
 		`mutation { changePassword(currentPassword: "p", newPassword: "q") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
@@ -430,7 +438,9 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		"forgotPassword", "resetPassword", "authorize", "token", "revokeToken", "userinfo",
 		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword",
 		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin",
-		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity"}
+		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity",
+		"startOpaqueLogin", "finishOpaqueLogin", "startOpaqueRegister", "finishOpaqueRegister",
+		"startOpaqueReset", "finishOpaqueReset", "startOpaqueSwitch", "finishOpaqueSwitch"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)

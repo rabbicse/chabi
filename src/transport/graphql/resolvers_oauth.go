@@ -24,6 +24,7 @@ type authorizeInput struct {
 	WebauthnCredential                 *string
 	PasskeyChallengeID                 *string
 	PasskeyCredential                  *string
+	OpaqueLoginID, KE3                 *string
 	ExternalState, ExternalCode        *string
 	DeviceToken                        *string
 	RememberDevice                     *bool
@@ -46,6 +47,10 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 	if err != nil {
 		return nil, err
 	}
+	ke3, err := r.opaqueProof(in.OpaqueLoginID, in.KE3)
+	if err != nil {
+		return nil, err
+	}
 	var maxAge *int64
 	if in.MaxAge != nil {
 		v := int64(*in.MaxAge)
@@ -58,6 +63,7 @@ func (r *resolver) Authorize(ctx context.Context, args struct{ Input authorizeIn
 		CodeChallenge: in.CodeChallenge, CodeChallengeMethod: in.CodeChallengeMethod,
 	}, service.SignInInput{Email: deref(in.Email), Password: deref(in.Password),
 		MFAToken: deref(in.MfaToken), MFACode: deref(in.MfaCode),
+		OPAQUELoginID: deref(in.OpaqueLoginID), KE3: ke3,
 		ExternalState: deref(in.ExternalState), ExternalCode: deref(in.ExternalCode),
 		WebAuthnChallengeID: deref(in.WebauthnChallengeID), WebAuthnCredential: cred,
 		PasskeyChallengeID: deref(in.PasskeyChallengeID), PasskeyCredential: passkey}, c.origin, signInMeta(c.meta, in.DeviceToken, in.RememberDevice))

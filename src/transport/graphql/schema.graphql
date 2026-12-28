@@ -598,7 +598,9 @@ An authorization request (response type "code") together with the user's
 credentials, as collected by the application: either email and password or,
 to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
 webauthnChallengeId and webauthnCredential, or, for a user who signs in with a
-passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential.
+passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential,
+or, for a user who signs in with OPAQUE, opaqueLoginId and ke3 in place of email
+and password.
 """
 input AuthorizeInput {
   clientId: String!
@@ -642,6 +644,21 @@ input AuthorizeInput {
   passkeyChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
   passkeyCredential: String
+  """
+  The loginId of startOpaqueLogin, started for this application. Send it with
+  ke3 and none of email, password, mfaToken or mfaCode: mixing, or sending one
+  without the other, fails with invalid_input and does not use the sign-in up.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  opaqueLoginId: String
+  """
+  The client's OPAQUE proof, as base64url without padding, as in
+  finishOpaqueLogin. Send it with opaqueLoginId.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  ke3: String
   """
   The state and the code that finish a social sign-in started with
   startExternalLogin (with authorize). Send them together, with the same
@@ -1233,7 +1250,7 @@ The server's answer to the start of an OPAQUE sign-in. Experimental, off by
 default, not independently reviewed.
 """
 type OpaqueLoginStart {
-  "Names this sign-in in finishOpaqueLogin."
+  "Names this sign-in in finishOpaqueLogin, or in authorize as opaqueLoginId."
   loginId: String!
   "The server's message for the client, as base64url without padding."
   ke2: String!

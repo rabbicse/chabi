@@ -10,10 +10,11 @@ import (
 
 // OPAQUE sign-up, sign-in, reset and switch (experimental, off by default, not
 // independently reviewed), as REST serves them under /api/v1/auth/opaque/ and
-// /api/v1/users/me/opaque/. Every field here fails with not_found unless
-// CHABI_OPAQUE_KEY is set, before anything else is checked (after the rate
-// limit, as REST's middleware runs first): not even wrong application
-// credentials show that the server knows the field.
+// /api/v1/users/me/opaque/. Every field here, and every OPAQUE argument of
+// authorize, fails with not_found unless CHABI_OPAQUE_KEY is set, before
+// anything else is checked (after the rate limit, as REST's middleware runs
+// first): not even wrong application credentials show that the server knows
+// the field.
 //
 // Protocol messages and records travel as text, in the form REST uses:
 // base64url. An argument may carry correct padding; an answer never does. Any
@@ -67,6 +68,19 @@ func opaqueBytes(arg, value string) ([]byte, error) {
 		return nil, domain.E(domain.KindInvalid, "invalid_input", arg+" must be base64url (RFC 4648 section 5) without padding")
 	}
 	return b, nil
+}
+
+// opaqueProof returns the ke3 argument of authorize, or not_found when either
+// OPAQUE argument is present while OPAQUE is off. An empty argument counts as
+// not sent; the service refuses one without the other.
+func (r *resolver) opaqueProof(loginID, ke3 *string) ([]byte, error) {
+	if deref(loginID) == "" && deref(ke3) == "" {
+		return nil, nil
+	}
+	if err := r.opaqueOn(); err != nil {
+		return nil, err
+	}
+	return opaqueBytes("ke3", deref(ke3))
 }
 
 // StartOpaqueLogin is the first sign-in request. Its errors, account_locked
