@@ -12,6 +12,8 @@ the [roadmap](../roadmap.md), and is called planned wherever it is mentioned her
 | [C4 model](c4-model.md) | What are the parts, and how do they connect? | Want the picture first |
 | [High-level design (HLD)](hld.md) | What is each part responsible for, and why was it designed this way? | Are reviewing the architecture |
 | [Low-level design (LLD)](lld.md) | How exactly does each part work: algorithms, states, schema, concurrency? | Are changing the code |
+| [Single sign-on: threat model](sso-threat-model.md) (**not ready**) | What can go wrong with single sign-on, what stops it, and what is accepted? | Are reviewing single sign-on |
+| [Single sign-on: review checklist](sso-review-checklist.md) (**not ready**) | Which rules are there, which test holds each one, and what was not tested? | Are reviewing single sign-on |
 
 **Reading order:** Chabi in pictures → system design → C4 → HLD → LLD. Each one goes into
 more detail than the last.
@@ -70,7 +72,7 @@ Use the [draw.io desktop app](https://github.com/jgraph/drawio-desktop/releases)
 
 | File | What it is | Shown in the docs |
 |---|---|---|
-| [`diagrams/*.drawio.svg`](diagrams) | The 15 pictures. Each file is both the picture and the diagram you edit. `password-goal` shows something that is **not built yet** | Yes |
+| [`diagrams/*.drawio.svg`](diagrams) | The 16 pictures. Each file is both the picture and the diagram you edit. `password-goal` shows something that is **not built yet** | Yes |
 | [`diagrams/mermaid-diagrams.drawio`](diagrams/mermaid-diagrams.drawio) | An editable copy of all 41 Mermaid diagrams, one per page | **No.** The docs show the Mermaid source |
 
 You cannot edit the interactive diagrams in draw.io. See

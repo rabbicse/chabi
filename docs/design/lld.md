@@ -1124,7 +1124,9 @@ in the URL:
   Secrets and `sso_token` are never logged, audited or echoed back.
 
 **Still open (stages 4 and 5):** examples, two-server tests with Redis, real-device checks
-and an independent review. Until then single sign-on stays marked not ready.
+and an independent review. Until then single sign-on stays marked not ready. For the reviewer,
+the [threat model](sso-threat-model.md) lists the threats and what is accepted, and the
+[review checklist](sso-review-checklist.md) lists each rule with its test.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).

@@ -618,6 +618,17 @@ Limits to know: there is no consent screen (every application in a tenant is
 first-party) and no browser single sign-on yet, so each application's flow asks for the
 password.
 
+## Single sign-on (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** It is off
+until the root key chooses a sign-in app for a tenant. Its security is described in two
+documents for the independent reviewer:
+
+- [Threat model](design/sso-threat-model.md): what is protected, who holds what, each threat
+  with the rule and test for it, what is accepted, and what the sign-in app must do.
+- [Review checklist](design/sso-review-checklist.md): each rule with its code, its test and how
+  to break it, what was not tested, and the sign-off.
+
 ## Request handling
 
 | Defence | Detail |
