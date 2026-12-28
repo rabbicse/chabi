@@ -136,7 +136,7 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 |---|---|---|---|---|
 | T1 | Steals an application's access or refresh token, and tries to open another application with it | `/sso/*` accepts only an `sso_token`, and only from the sign-in app with its secret | `TestSSOAppCredentialsOpenNothing` (`internal/service`); `TestSSOJourneys`, step 7 (`tests/e2e`) | The token still works for its own application |
 | T2 | Steals an `sso_token` | It is useless without the sign-in app's client secret, which is checked against the database on every call | `TestSSOOnlyTheCurrentSignInApp` (`internal/service`); `TestSSOAuthorizeNeedsSignInAppCredentials` (`internal/httpapi`, `transport/graphql`, `transport/grpc`) | Someone with both can open every allowed application until the shared sign-in ends or expires. A tenant administrator can get a new client secret (T8). Expiry does not close sessions that are already open (part 7) |
-| T3 | Steals a code on its way through the browser | It needs the PKCE verifier, works once, lasts 60 seconds and belongs to one application. Using it twice ends its session | `TestPKCEVerifierIsEnforced`, `TestAuthorizationCodeIsSingleUseAndShortLived`, `TestAuthorizationCodeIsBoundToItsClient` (`internal/httpapi`); `TestSSOJourneys`, step 7 (`tests/e2e`) | The application's device may be compromised, and the verifier with it. The three `httpapi` tests use codes from the normal sign-in. For a code from single sign-on, using it twice is tested (`TestWhatEndsASharedSignIn`, case "code used twice", `internal/service`), and a wrong verifier is not. Both kinds use the same function (`exchangeCode`) |
+| T3 | Steals a code on its way through the browser | It needs the PKCE verifier, works once, lasts 60 seconds and belongs to one application. Using it twice ends its session | `TestPKCEVerifierIsEnforced`, `TestAuthorizationCodeIsSingleUseAndShortLived`, `TestAuthorizationCodeIsBoundToItsClient` (`internal/httpapi`); `TestSSOCodeNeedsItsVerifier` and `TestWhatEndsASharedSignIn`, case "code used twice" (`internal/service`); `TestSSOJourneys`, step 7 (`tests/e2e`) | The application's device may be compromised, and the verifier with it. The three `httpapi` tests use codes from the normal sign-in. For a code from single sign-on, a wrong or missing verifier and using a code twice are tested in `internal/service`, on the memory store and not through the APIs. Both kinds use the same function (`exchangeCode`) |
 | T4 | Installs a fake mobile app that claims the real app's address, and gets a code silently | Every redirect address of the application must be `https`. This is checked when single sign-on is turned on, when addresses change, and at each sign-in | `TestSetApplicationSSO`, `TestSSOApplicationKeepsHTTPSRedirects`, `TestSSOChecksTheRequestFirst` (`internal/service`) | Chabi cannot see whether an `https` address is a verified app link. A compromised domain is not covered. Not tried on a real device |
 | T5 | Makes a user continue in the attacker's account | The application checks `state`. The sign-in app protects its forms and changes its browser session at every sign-in | `TestCallbackRefusesUnknownState`, `TestCallbackRefusesOtherBrowsersState` (`examples/sso/webapp`); `TestCSRFRequired`, `TestLoginSendsOldTokenAndRotatesSession` (`examples/sso/signin`) | These rules are in the apps, not in Chabi. Either app may be built incorrectly |
 | T6 | Puts the sign-in app in a frame on another site, or forges a request to it | The sign-in app refuses to be framed, and its forms need a CSRF token | `TestSecureHeaders` (`examples/sso/internal/web`); `TestCSRFRequired` (`examples/sso/signin`) | Another site can still start a silent sign-in, so an application must refuse a callback it did not ask for |
@@ -152,7 +152,7 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 | T11 | Uses a setting that was just turned off, from an old copy in Redis | The two sign-in calls read the sign-in app, its secret, the tenant, the target application and the user from the database | `TestSSONeverUsesTheLookup`, `TestAuthenticateSSOClientIgnoresCache` (`internal/service`); `TestRedisWithEachDatabase/<db>/<mode>/SSOIgnoresAnOldCopy` (`tests/e2e`) | The end-to-end test covers an old copy of the **tenant**. An old copy of an **application** has no end-to-end test, only the service tests |
 | T12 | Uses the new `redirect_to` in an error to send a user to another site | Chabi adds `redirect_to` only to the three `prompt` errors, and only after it accepted the application and its redirect address. It holds the error code, `state` and `iss`, never a secret | `TestSSONoErrorRedirectBeforeTheRedirectIsAccepted`, `TestSSOPromptErrorsCarryARedirect` (`internal/service`); `TestErrorRedirectOnlyToChabisAnswer` (`examples/sso/signin`) | The address was accepted when the request began. If it is removed while the request runs, the answer can still name it (part 7) |
 | T13 | The tenant's rule that everyone must use MFA is turned on while a sign-in runs | **Not tested yet.** That rule is not in this version of the code. It waits for another change | None | Review this row again when the rule and its tests are here |
-| T14 | An older database is restored, and shared sign-ins that had ended work again | **No rule in the code.** Chabi cannot see that a database is old. The security stamp does not help, because the old password hash comes back too | None | A sign-in app secret that was replaced, and single sign-on that was turned off for an application, come back too. An operator must put all of this right before users come back. See [below](#after-restoring-a-database) |
+| T14 | An older database is restored, and shared sign-ins that had ended work again | **No rule in the code.** Chabi cannot see that a database is old. The security stamp does not help, because the old password hash comes back too | None | The old settings come back too: a sign-in app that was changed, cleared, disabled or deleted since the backup, a sign-in app secret that was replaced, and single sign-on that was turned off for an application. An operator must put all of this right before users come back. See [below](#after-restoring-a-database) |
 | T15 | An older Chabi server, which does not check the shared sign-in, answers a request | Logout also revokes each session, and an older server checks that. The security stamp catches a password or MFA change made by an older server | For the revoked sessions: `TestWhatEndsASharedSignIn`, case "shared logout". For the stamp: `TestSSOTokenRefusals`, case "password changed elsewhere", and `TestSSOSecurityStamp` (all `internal/service`) | Until every session is revoked, an older server still accepts it. No test runs a real older server. Update **every** server before choosing a sign-in app, and before going back, clear every sign-in app and then check that the sessions opened through single sign-on have ended |
 | T16 | Someone treats the refusal of `Origin` as proof that the caller is a server | A request with an `Origin` header is refused before any credential is checked. **It catches mistakes in browser code, and proves nothing.** Any program can leave the header out. The client secret is the proof | `TestSSORefusesBrowsers`, `TestAuthenticateSSOClientRefusesOrigin` (`internal/service`); `TestSSOOriginRefusedREST` (`internal/httpapi`), `TestSSOOriginRefusedGraphQL` (`transport/graphql`), `TestSSOOriginRefusedGRPC` (`transport/grpc`) | A sign-in app that puts its secret in browser code has given it away |
 | T17 | Keeps using a shared sign-in after the user changed the password or MFA | These changes end the user's shared sign-ins. A security stamp also stops them at the next use, even if ending them failed | `TestWhatEndsASharedSignIn`, `TestSSOSecurityStamp`, `TestSecurityChangeReportsAFailedEnd`, `TestMFAChangeWithAFailedEnd` (`internal/service`); Suite `SecurityChangeDuringUse` | If ending them failed **when MFA was turned off**, the sessions already opened from them stay open, because the stamp does not stop sessions. After the other changes, they are revoked all the same. The error is logged and audited, and returned, **except when MFA is turned on: then the user sees success** (part 7) |
@@ -162,10 +162,15 @@ PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped.
 ### After restoring a database
 
 The [deployment guide](../deployment.md#backup-and-restore) has the steps: start Chabi where users
-cannot reach it, then set or clear the sign-in app of **every** tenant that has one. Any change ends
-all shared sign-ins of the tenant and revokes the sessions opened from them, even if the same
-application is set again. The guide also names the settings that come back with the old database: a
-replaced secret and single sign-on that was turned off. No test covers this procedure as a whole.
+cannot reach it, then set or clear the sign-in app of **every** tenant that has one, through all pages of
+the tenant list. Any change ends all shared sign-ins of the tenant and revokes the sessions opened from
+them, even if the same application is set again. A disabled or deleted sign-in app cannot be set again; an
+empty value always can.
+
+Settings come back with the old database: the choice of the sign-in app, a replaced secret and single
+sign-on that was turned off. **The choice is the easiest to miss:** an operator who sets the application
+that the old database names brings back a sign-in app that was replaced or cleared, perhaps because it was
+not safe. No test covers this procedure as a whole.
 
 ## 7. What is accepted, and why
 
@@ -257,16 +262,19 @@ confirms that it has the token. That would change the API.
   Redis stops. Put a limit at the proxy too.
 - **Expiry does not end sessions.** When a shared sign-in expires, it opens nothing more, but the
   sessions already opened from it keep working, and each refresh extends them. So whoever opened one
-  with a stolen `sso_token` keeps it, until a shared logout, a password change or reset, or an
-  administrator ends it. A shared logout still works after expiry, if the sign-in app kept the
-  token. *Reason:* each application has its own session length.
+  with a stolen `sso_token` keeps it, until something ends it: a shared logout, a password change or
+  reset, MFA turned on or off, a disabled user, a sign-in app that is set again, cleared, disabled or
+  deleted, a suspended tenant, an administrator, or that application's own sign-out. A shared logout
+  still works after expiry, if the sign-in app kept the token. *Reason:* each application has its own
+  session length.
 - **If ending the shared sign-ins fails when MFA is turned on, the user is not told.** They see success
   and their recovery codes, because the codes are shown only once. The failure is logged, and
   `sso.ended` has `incomplete=true`. The stamp refuses the shared sign-ins, and the user's other sessions
   are revoked in a separate step. If that step fails too, it is only logged, and those sessions stay
-  open.
+  open. *Reason:* an error would hide the recovery codes, and MFA is on already.
 - **If it fails when MFA is turned off, the sessions stay open.** The user or the administrator gets the
-  error, but MFA is off already. An administrator can end the sessions (`EndUserSSO`).
+  error, but MFA is off already. An administrator can end the sessions (`EndUserSSO`). *Reason:* the
+  person is told, and turning MFA off keeps the sessions of a normal sign-in open too.
 - **All users of one sign-in app share its rate limit.** Chabi limits by address, and every call
   comes from the sign-in app's server. **In the example, any visitor's `prompt=none` spends this
   limit**, with no account and no form. A page on another site can make its visitors' browsers

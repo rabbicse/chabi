@@ -1,6 +1,6 @@
 # Single sign-on through the API, with no browser
 
-> **Not ready: single sign-on is still being built and has not been independently reviewed.**
+> **Not ready: single sign-on has not been independently reviewed.**
 > This example shows how the pieces fit. Do not use it as the base of a production system.
 
 [`walkthrough.py`](walkthrough.py) goes through Chabi's single sign-on with API calls only.

@@ -35,7 +35,8 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   redirects a browser. Your app builds the UI.
 - **An admin console.** Administration is through the API. A web console is on the
   [roadmap](roadmap.md), not built.
-- **Single sign-on across applications.** Work has started, but it is not ready to use.
+- **Single sign-on across applications.** It is built and tested, but not ready to use and not
+  independently reviewed.
 - **Accounts that have only a passkey.** Passkey sign-in exists (new, off by default) but
   always alongside a password or another sign-in method; there is no passkey sign-up.
 - **Other companies' apps offering "Sign in with *your company*".** That needs a hosted

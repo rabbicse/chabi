@@ -30,7 +30,7 @@ var pages = template.Must(template.New("").Parse(`
 {{end}}
 
 {{define "bottom"}}</main>
-<footer>Not ready: single sign-on is still being built and has not been independently reviewed.</footer>
+<footer>Not ready: single sign-on has not been independently reviewed.</footer>
 </body>
 </html>
 {{end}}

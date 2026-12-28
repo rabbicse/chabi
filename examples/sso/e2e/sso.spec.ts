@@ -13,7 +13,7 @@ import { expect, test, type Page } from "@playwright/test";
 // test registers its own users with random passwords, and does its own
 // sign-ins.
 //
-// Not ready: single sign-on is still being built and has not been
+// Not ready: single sign-on has not been
 // independently reviewed.
 
 const SIGNIN = "https://localhost:4000";

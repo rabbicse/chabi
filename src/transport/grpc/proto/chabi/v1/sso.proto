@@ -66,7 +66,9 @@ message SSOAuthorizeRequest {
   string mfa_code = 12;
   string prompt = 13;
   optional int64 max_age = 14;
-  // A shared sign-in from an earlier call; used instead of email and password.
+  // The token of a shared sign-in, from an earlier sign-in. Sent alone, it gets a
+  // code without a password. Send it with a sign-in too, if there is one: the
+  // answer then has a new sso_token.
   string sso_token = 15;
   // The sign-in application's credentials, when not sent as Basic metadata.
   string sign_in_client_id = 16;
@@ -80,8 +82,9 @@ message SSOAuthorizeResponse {
   string redirect_to = 4;
   int64 expires_in = 5;
   string iss = 6;
-  // Set only after a sign-in with email and password, never when an sso_token
-  // was sent.
+  // A new token, set only after a sign-in, also when the old sso_token was sent
+  // with it: keep the new one, the old one no longer works. Empty when only an
+  // sso_token was sent.
   string sso_token = 7;
   // When the user signed in.
   google.protobuf.Timestamp auth_time = 8;

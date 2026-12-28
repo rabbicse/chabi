@@ -204,9 +204,11 @@ it and try again.
 
 Two independent layers:
 
-- **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
+- **Per IP:** a token bucket on all `/api/v1/auth/*`, `/api/v1/oauth/*` and `/api/v1/sso/*`
+  (single sign-on, not ready to use) requests,
   and on `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*`,
-  `/api/v1/users/me/opaque/*` and `/api/v1/users/me/external-identities/*`, where users change
+  `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and
+  `/api/v1/users/me/external-identities/*`, where users change
   their password and MFA settings or link accounts (`CHABI_RATE_LIMIT_PER_MINUTE`,
   `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
@@ -1454,8 +1456,8 @@ Without it, you can show your sign-in form for the first two instead. No other e
 - a sign-in app that is set again, cleared, disabled or deleted, or a suspended tenant
 - another user who signs in with the old `sso_token`
 - a sign-in that failed after Chabi created or replaced the `sso_token`, because nobody received
-  the new one. The user signs in again. If that answer is lost on the network, Chabi cannot know,
-  and the shared sign-in stays.
+  the new one. The user signs in again. If the sign-in **succeeded** but Chabi's answer, with the new
+  `sso_token`, is lost on the network, Chabi cannot know, and the shared sign-in stays.
 
 It also stops working after its [time limits](configuration.md#single-sign-on-not-ready). Sessions
 that are already open then keep working. An application's own [sign-out](#sign-out) ends only that

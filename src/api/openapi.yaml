@@ -1259,7 +1259,7 @@ paths:
       operationId: ssoAuthorize
       summary: Request an authorization code through the sign-in app
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Called by the tenant's sign-in app, from its server, for another application
         of the same tenant that has `sso_enabled` on. Send the sign-in app's credentials
@@ -1335,7 +1335,7 @@ paths:
         "400":
           description: |
             `invalid_request`, `invalid_redirect_uri`, `login_required`,
-            `account_selection_required`, `consent_required`, `sso_not_allowed`, or a
+            `account_selection_required`, `consent_required`, or a
             malformed body. `login_required`, `account_selection_required` and
             `consent_required` have `redirect_to` in `error.details`.
           content:
@@ -1351,7 +1351,7 @@ paths:
       operationId: ssoLogout
       summary: End a shared sign-in
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Ends the shared sign-in that `sso_token` names and revokes every session opened
         from it. Answers 204 for a token that is unknown or another sign-in app's, and
@@ -2530,7 +2530,7 @@ paths:
       operationId: setApplicationSSO
       summary: Allow or stop single sign-on for an application
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Allowing it needs every redirect URI to be https. Stopping it ends nothing:
         sessions already open keep working.
@@ -2584,7 +2584,7 @@ paths:
       operationId: setTenantSSOApplication
       summary: Set the tenant's sign-in app for single sign-on
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Root only. `application_id` must be an active confidential application of the
         tenant; an empty string clears it. Any change, even to the same application,
@@ -2762,7 +2762,7 @@ paths:
       operationId: endUserSSO
       summary: End a user's shared sign-ins
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Ends every shared sign-in of the user and revokes the sessions opened from them.
       security: [{ adminKey: [] }, { userToken: [] }]
@@ -3470,7 +3470,8 @@ components:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
-        `social_login_unavailable`, `external_account_not_linked`.
+        `social_login_unavailable`, `external_account_not_linked`, `sso_not_allowed`
+        (single sign-on, not ready to use).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3799,7 +3800,7 @@ components:
         device: { $ref: "#/components/schemas/DeviceGrant" }
     SSOAuthorization:
       type: object
-      description: "Not ready to use: single sign-on is still being built and has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
+      description: "Not ready to use: single sign-on has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
       properties:
         code: { type: string, description: Single use; valid for `expires_in` seconds., example: chc_... }
         state: { type: string, description: "The `state` of the request, unchanged." }

@@ -41,7 +41,9 @@ type SSOAuthorizeRequest struct {
 	MfaCode             string `protobuf:"bytes,12,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
 	Prompt              string `protobuf:"bytes,13,opt,name=prompt,proto3" json:"prompt,omitempty"`
 	MaxAge              *int64 `protobuf:"varint,14,opt,name=max_age,json=maxAge,proto3,oneof" json:"max_age,omitempty"`
-	// A shared sign-in from an earlier call; used instead of email and password.
+	// The token of a shared sign-in, from an earlier sign-in. Sent alone, it gets a
+	// code without a password. Send it with a sign-in too, if there is one: the
+	// answer then has a new sso_token.
 	SsoToken string `protobuf:"bytes,15,opt,name=sso_token,json=ssoToken,proto3" json:"sso_token,omitempty"`
 	// The sign-in application's credentials, when not sent as Basic metadata.
 	SignInClientId     string `protobuf:"bytes,16,opt,name=sign_in_client_id,json=signInClientId,proto3" json:"sign_in_client_id,omitempty"`
@@ -210,8 +212,9 @@ type SSOAuthorizeResponse struct {
 	RedirectTo  string `protobuf:"bytes,4,opt,name=redirect_to,json=redirectTo,proto3" json:"redirect_to,omitempty"`
 	ExpiresIn   int64  `protobuf:"varint,5,opt,name=expires_in,json=expiresIn,proto3" json:"expires_in,omitempty"`
 	Iss         string `protobuf:"bytes,6,opt,name=iss,proto3" json:"iss,omitempty"`
-	// Set only after a sign-in with email and password, never when an sso_token
-	// was sent.
+	// A new token, set only after a sign-in, also when the old sso_token was sent
+	// with it: keep the new one, the old one no longer works. Empty when only an
+	// sso_token was sent.
 	SsoToken string `protobuf:"bytes,7,opt,name=sso_token,json=ssoToken,proto3" json:"sso_token,omitempty"`
 	// When the user signed in.
 	AuthTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=auth_time,json=authTime,proto3" json:"auth_time,omitempty"`

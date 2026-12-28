@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Not ready: single sign-on is still being built and has not been independently
+"""Not ready: single sign-on has not been independently
 reviewed. Do not use this as the base of a production system.
 
 Single sign-on through Chabi's API, with no browser. This one program plays
@@ -324,7 +324,7 @@ def walk(chabi, issuer, sign_in, app_a, app_b):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Not ready: single sign-on is still being built and has not been "
+    parser = argparse.ArgumentParser(description="Not ready: single sign-on has not been "
                                      "independently reviewed. Walks through it with API calls only.")
     parser.add_argument("--transport", choices=("rest", "graphql"), default="rest")
     transport = parser.parse_args().transport

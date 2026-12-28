@@ -87,8 +87,10 @@ flowchart TB
 - **Client IP:** the connection's address. With `CHABI_TRUST_PROXY_HEADERS=true`, it
   uses the **last** entry in the **last** `X-Forwarded-For` header, if that is a valid
   IP address. Clients can fake the earlier entries.
-- **Rate-limited paths:** `/api/v1/auth/*`, `/api/v1/oauth/*`,
-  `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*` and, if the legacy API is on, its
+- **Rate-limited paths:** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`,
+  `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`,
+  `/api/v1/users/me/passkeys` (and below), `/api/v1/users/me/external-identities/*` and, if the
+  legacy API is on, its
   endpoints except `GET /health`.
 - **JSON requests:** REST handlers that read JSON reject unknown fields, extra data,
   other content types (if one is set) and bodies over 1 MiB. Some legacy endpoints
@@ -1070,17 +1072,25 @@ The rules (stage 2, `internal/service/sso*.go`):
   password hash and confirmed MFA record ID) still refuses the shared sign-in after a password or
   MFA change. After a password change or reset, MFA turned on or a disabled user, the sessions
   already opened from it are still revoked, in a separate step. After MFA turned off, they stay
-  open. The administrator's call, or saving a disabled user again, finishes it.
+  open. The administrator's call, or saving a disabled user again, finishes it. Two events of the
+  tenant differ:
+  - Setting or clearing the sign-in app is audited as `tenant.sso_application.changed`, not as
+    `sso.ended`, and nothing marks it as incomplete. The caller gets the error and repeats the call.
+  - Deleting the sign-in app stops **before** the delete if the shared sign-ins cannot be ended. If
+    only the revoking fails, the application is gone, `sso.ended` has `incomplete=true`, and setting
+    or clearing the tenant's sign-in app finishes it.
 - **The checks after saving the session** (the shared sign-in, the tenant and its
   sign-in app, the user, then the target application) revoke the new session and return
   no code if any fails. If a check shows that the shared sign-in can no longer be used, it is
-  ended too. After a **use** of an existing `sso_token`, nothing else ends: not after a read that
+  ended too (`sso.ended` with the reason `sign_in_check_failed`), after a sign-in and after a use.
+  Otherwise, after a **use** of an existing `sso_token`, nothing else ends: not after a read that
   fails, nor after a change to the target application (single sign-on turned off, disabled, a
   redirect URI removed or not `https`).
 - **A sign-in that cannot deliver its new `sso_token` ends the shared sign-in,** with every
   session opened from it (`ssoUndelivered`; `sso.ended` with the reason `sign_in_not_finished`).
   This is any failure after the shared sign-in was created or its token replaced. Nobody has the
-  new token, so no later logout could end it.
+  new token, so no later logout could end it. If the failure is a check above that ends the shared
+  sign-in anyway, the reason is `sign_in_check_failed`.
   - A renewal that answers with an error counts as a replaced token, because Chabi cannot know. The
     exception is a conflict: then another request renewed or ended the shared sign-in first.
   - The renewal and this ending go on if the caller has gone (`ssoFinish`). The store calls of each

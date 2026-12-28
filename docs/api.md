@@ -345,7 +345,7 @@ curl -si -X POST "$CHABI/api/v1/tenants/$T/roles" -H "Authorization: Bearer $KEY
 
 ## Rate limits and CORS
 
-`/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
+`/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*` (single sign-on, not ready to use), `/api/v1/users/me/password`,
 `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and `/api/v1/users/me/external-identities/*` are limited per client IP; a `429` carries `Retry-After`.
 That includes the security-key routes, and the list of keys (`GET /api/v1/users/me/mfa/webauthn`).
 `GET /api/v1/users/me/mfa` and the list of linked accounts (`GET /api/v1/users/me/external-identities`) are not limited. If the legacy API is on, its endpoints are

@@ -255,17 +255,17 @@ breaking changes; they are marked **Breaking**.
     Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost
     while anyone uses OPAQUE sign-in;** back it up apart from the database. Hourly
     cleanup also deletes expired sign-ins in progress. See `docs/security.md` for its limits.
-- **Storage for single sign-on, which cannot be used yet.** Every database can now store
+- **Storage for single sign-on, which is not ready to use.** Every database can now store
   shared sign-ins, the links from sessions to them, and which application of a tenant
-  holds them. Nothing creates or accepts a shared sign-in yet, so Chabi behaves as before,
-  and API responses do not change.
+  holds them. This entry adds only the storage. The calls that create and accept a shared sign-in,
+  and the new response fields, are in the entries below.
   - **For operators:** new migrations add the `sso_sessions` table (an `sso_sessions`
     collection on MongoDB), and new columns on `tenants`, `applications` and `sessions`.
     Older servers can keep running during the update. **Creating the index
     `idx_sessions_sso` on a large `sessions` table can make sign-ins wait on
     PostgreSQL** while it is built, so plan the update for a quiet time. Hourly cleanup
     also deletes expired shared sign-ins that no session links to.
-- **The rules for single sign-on, which still cannot be used.** The service now has the
+- **The rules for single sign-on, which is not ready to use.** The service now has the
   rules for starting, using, renewing and ending a shared sign-in, and for the tenant's
   sign-in app and the applications allowed to use it. The stage-3 API (next entry) now
   serves them. Single sign-on is still not ready to use and makes no OpenID
@@ -275,8 +275,8 @@ breaking changes; they are marked **Breaking**.
     `CHABI_SSO_TTL`). A bad value stops Chabi at startup; setting only `CHABI_SSO_TTL`
     below `1h` is one. See [configuration](docs/configuration.md#single-sign-on-not-ready).
   - **For users:** a password reset or change, turning MFA on or off, and disabling a user
-    now also end that user's shared sign-ins. There are none until single sign-on can be
-    used, so nothing changes yet.
+    now also end that user's shared sign-ins. A tenant has none until its sign-in app is set,
+    so nothing changes for a tenant without one.
 - **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** mobile examples,
   checks on real devices and an independent review are still to come. `POST /api/v1/sso/authorize`
   and `POST /api/v1/sso/logout` take the tenant's sign-in app and its secret from a

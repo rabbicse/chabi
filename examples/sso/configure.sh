@@ -5,7 +5,7 @@
 # applications by name and rotates their secrets, so it always gets secrets it
 # can see.
 #
-# Not ready: single sign-on is still being built and has not been
+# Not ready: single sign-on has not been
 # independently reviewed.
 #
 # Needs bash, curl and openssl. Setting the tenant's sign-in app is root only,

@@ -534,16 +534,26 @@ only if you try single sign-on, which is **not ready to use**. Chabi cannot see 
 is old, so end them yourself before users come back:
 
 1. Start Chabi where users and your applications cannot reach it.
-2. For **every** tenant that has a sign-in app (`sso_application_id` in `GET /api/v1/tenants`),
-   set the same application again with the root key
-   (`PUT /api/v1/tenants/{tenant_id}/sso-application`). This ends every shared sign-in of the
-   tenant and the sessions opened from them. An empty `application_id` does it too, and turns
-   single sign-on off for the tenant.
-3. If a call fails, repeat it until it answers `204`.
-4. Settings changed after the backup are old again. If the sign-in app's secret was changed, the old
+2. List **every** tenant with the root key: `GET /api/v1/tenants?limit=100`. The list has pages. While an
+   answer has `meta.pagination.next_cursor`, ask again with it (`&cursor=…`). Note each tenant that has
+   an `sso_application_id`.
+3. For each of these tenants, decide which sign-in app is right **today**. The database names the one from
+   the time of the backup. If you changed, cleared, disabled or deleted it since then, do not set the old
+   one again: choose the new one, or an empty `application_id` for none.
+4. Set that application with the root key
+   (`PUT /api/v1/tenants/{tenant_id}/sso-application`), even if it is the one already named. This
+   ends every shared sign-in of the tenant and revokes the sessions opened from them. An empty
+   `application_id` does the same, and turns single sign-on off for the tenant.
+   - `204`: this tenant is done.
+   - `400`: repeating does not help. The application is disabled, deleted, missing from the old database,
+     or not confidential. A tenant goes on naming a sign-in app that was disabled or deleted. Send an empty
+     `application_id` instead. You can set a working sign-in app later.
+   - A `5xx` answer, or none: the change may be made, but shared sign-ins may still work. Repeat the
+     call until it answers `204`.
+5. Other settings are old again too. If the sign-in app's secret was changed after the backup, the old
    secret works again: change it again. Turn single sign-on off again for each application where
-   you had turned it off.
-5. Let users back in. Those who used single sign-on sign in again.
+   you had turned it off. If you had chosen a sign-in app for a tenant that now has none, choose it again.
+6. Let users back in. Those who used single sign-on sign in again.
 
 No test covers this procedure as a whole.
 

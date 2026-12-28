@@ -1,6 +1,6 @@
 # Single sign-on example
 
-> **Not ready: single sign-on is still being built and has not been independently reviewed.**
+> **Not ready: single sign-on has not been independently reviewed.**
 > This example shows how the pieces fit. Do not use it as the base of a production system.
 
 Three small Go programs show Chabi's single sign-on (SSO) on one machine:

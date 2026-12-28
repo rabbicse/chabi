@@ -398,8 +398,9 @@ Each rule has a box for the reviewer. File paths are below `src/`, unless they s
   They do not wait for it. The limit on audit writes was not tried against a real MongoDB election.
 - **A server that is stopped** while it ends a shared sign-in.
 - **The shared rate limit** of a sign-in app being used up. The threat model describes it from the code.
-- **A wrong PKCE verifier for a code from single sign-on.** It is the same code as for the normal
-  sign-in, which is tested.
+- **A wrong PKCE verifier for a code from single sign-on, through the APIs.** The rule is tested in
+  `internal/service` on the memory store (`TestSSOCodeNeedsItsVerifier`). It is the same code as for the
+  normal sign-in, which is tested over REST.
 - **The address limit with several servers and no Redis,** for single sign-on. The documents describe it
   from the code.
 - **The account lock through `/sso/authorize`.** It is the same code as the normal sign-in, which is

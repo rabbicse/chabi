@@ -301,7 +301,7 @@ this page does not record them.
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
 | Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
-| Example single sign-on (not ready to use) | The API walk-through over REST and over GraphQL, then vet, Go tests with `-race`, and the browser tests in Chromium, all against a real Chabi. The job fails if a browser test is skipped. |
+| Example single sign-on (not ready to use) | The API walk-through over REST and over GraphQL against a real Chabi, then vet and Go tests with `-race` against a fake Chabi, then the browser tests in Chromium against a real one. The job fails if a browser test is skipped. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
 | Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |

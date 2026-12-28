@@ -688,9 +688,8 @@ jobs:
         run: grep -v -E 'password|TOTP|otpauth' "$RUNNER_TEMP/console-setup.txt" || true
 
   sso-example:
-    # The single sign-on example (not ready: still being built and not
-    # independently reviewed): the sign-in app and two web apps against a real
-    # Chabi, driven by Playwright.
+    # The single sign-on example (not ready: not independently reviewed): the
+    # sign-in app and two web apps against a real Chabi, driven by Playwright.
     name: Example single sign-on (Go + browser)
     runs-on: ubuntu-latest
     env:
