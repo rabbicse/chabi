@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
@@ -112,7 +113,7 @@ func (h *opaqueHarness) note(kind string, values ...string) {
 }
 
 // noteBinary is note for a protocol message or a record, sent or received as
-// text: in every form it could be written in.
+// text, in the forms of loggedForms.
 func (h *opaqueHarness) noteBinary(kind, text string) {
 	h.t.Helper()
 	b, err := base64.RawURLEncoding.DecodeString(text)
@@ -124,14 +125,16 @@ func (h *opaqueHarness) noteBinary(kind, text string) {
 
 // loggedForms are the ways a protocol message or a record could show in the log
 // or the audit trail: base64url, standard base64 (how a JSON log writes a
-// []byte), the raw bytes, and a string of them as JSON writes it, where each
-// byte that is not UTF-8 is U+FFFD, itself or as an escape. The base64 forms have
-// no padding, so a search finds the padded forms too.
+// []byte), hex, decimal (%v of a []byte), the raw bytes, and a string of them as
+// JSON writes it, where each byte that is not UTF-8 is U+FFFD, itself or as an
+// escape. The base64 forms have no padding, so a search finds the padded forms
+// too.
 func loggedForms(b []byte) []string {
 	raw := string(b)
 	quoted := strconv.Quote(raw) // %q
 	return []string{
 		base64.RawURLEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		hex.EncodeToString(b), strings.Trim(fmt.Sprint(b), "[]"),
 		raw, string([]rune(raw)), inJSONLog(raw), inJSONLog(quoted[1 : len(quoted)-1]),
 	}
 }
@@ -153,7 +156,7 @@ func (h *opaqueHarness) checkNothingLogged(kinds ...string) {
 	if !strings.Contains(logs, `"msg":"request"`) || trail == "" {
 		h.t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
 	}
-	for _, kind := range append(kinds, "ke1", "ke2", "ke3", "registration_request", "registration_response", "record", "login_id", "registration_id") {
+	for _, kind := range append(kinds, "ke1", "ke2", "ke3", "registration_request", "registration_response", "record", "stored record", "login_id", "registration_id") {
 		if len(h.seen[kind]) == 0 {
 			h.t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
 		}
@@ -193,6 +196,7 @@ func (h *opaqueHarness) registration(path, bearer string, body M) (id, record st
 	h.noteBinary("registration_request", b64(regRequest))
 	h.noteBinary("registration_response", resp)
 	h.noteBinary("record", record)
+	h.noteBinary("stored record", b64(append([]byte("stored:"), credID...)))
 	return id, record
 }
 

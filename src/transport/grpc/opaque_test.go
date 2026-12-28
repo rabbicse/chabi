@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -72,20 +73,22 @@ func (h *harness) note(kind string, values ...string) {
 	h.seen[kind] = append(h.seen[kind], values...)
 }
 
-// noteBinary is note for a protocol message or a record, in every form it could
-// be written in.
+// noteBinary is note for a protocol message or a record, in the forms of
+// loggedForms.
 func (h *harness) noteBinary(kind string, b []byte) { h.note(kind, loggedForms(b)...) }
 
 // loggedForms are the ways a protocol message or a record could show in the log
 // or the audit trail: base64url, standard base64 (how a JSON log writes a
-// []byte), the raw bytes, and a string of them as JSON writes it, where each
-// byte that is not UTF-8 is U+FFFD, itself or as an escape. The base64 forms have
-// no padding, so a search finds the padded forms too.
+// []byte), hex, decimal (%v of a []byte), the raw bytes, and a string of them as
+// JSON writes it, where each byte that is not UTF-8 is U+FFFD, itself or as an
+// escape. The base64 forms have no padding, so a search finds the padded forms
+// too.
 func loggedForms(b []byte) []string {
 	raw := string(b)
-	quoted := strconv.Quote(raw) // %q, and the text form of a protobuf message
+	quoted := strconv.Quote(raw) // %q; a protobuf message as text differs in a few bytes (7 is \x07 there, \a here)
 	return []string{
 		base64.RawURLEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		hex.EncodeToString(b), strings.Trim(fmt.Sprint(b), "[]"),
 		raw, string([]rune(raw)), inJSONLog(raw), inJSONLog(quoted[1 : len(quoted)-1]),
 	}
 }
@@ -117,6 +120,11 @@ func (h *harness) registered(r startedRegistration) (id string, record []byte) {
 	h.noteBinary("registration_request", paketest.RegistrationRequest())
 	h.noteBinary("registration_response", r.GetRegistrationResponse())
 	h.noteBinary("record", record)
+	stored, err := paketest.Server{}.CheckRecord(record)
+	if err != nil {
+		h.t.Fatalf("the record would be refused: %v", err)
+	}
+	h.noteBinary("stored record", stored)
 	return r.GetRegistrationId(), record
 }
 
@@ -615,8 +623,9 @@ func TestOPAQUEGRPCMFAAfterTheProof(t *testing.T) {
 	h.redeemed(spa, az, "ada@example.com")
 }
 
-// No protocol message, record, ID or reset token reaches the log or the audit
-// trail. The helpers note every value they send and get.
+// No protocol message, record, ID or reset token reaches the transport's log or
+// the audit trail. The helpers note every value they send and get. The service's
+// own log is not checked: testutil discards it.
 func TestOPAQUEGRPCNothingLogged(t *testing.T) {
 	audits := &auditStore{Store: memory.New()}
 	h := newHarness(t, func(s *setup) { withOPAQUE(true)(s); s.store = audits })
@@ -646,7 +655,7 @@ func TestOPAQUEGRPCNothingLogged(t *testing.T) {
 	if !strings.Contains(logs, "FinishOPAQUELogin") || trail == "" {
 		t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
 	}
-	for _, kind := range []string{"ke1", "ke2", "ke3", "registration_request", "registration_response", "record",
+	for _, kind := range []string{"ke1", "ke2", "ke3", "registration_request", "registration_response", "record", "stored record",
 		"login_id", "registration_id", "reset token"} {
 		if len(h.seen[kind]) == 0 {
 			t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
@@ -709,6 +718,17 @@ func TestOPAQUEGRPCOff(t *testing.T) {
 	bad.Password = "not the password"
 	_, err := h.oauth.Authorize(h.ctx(), bad)
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+
+	// The service looks at passkey fields first, so with passkeys on only the
+	// check in Authorize answers for the OPAQUE field next to them.
+	pk := newHarness(t, func(s *setup) { withPasskeys(true)(s); withOPAQUE(false)(s) })
+	pkTenant, _ := pk.tenant("acme")
+	pkSPA := pk.publicApp(pkTenant)
+	passkeyPair := func(r *chabipb.AuthorizeRequest) { r.PasskeyChallengeId, r.PasskeyCredentialJson = "pch_x", "{}" }
+	_, err = pk.opaqueAuthorize(pkSPA, passkeyPair)
+	expect(t, err, codes.Unauthenticated, "invalid_passkey") // passkeys are on
+	_, err = pk.opaqueAuthorize(pkSPA, func(r *chabipb.AuthorizeRequest) { passkeyPair(r); r.OpaqueLoginId = "chl_x" })
+	expect(t, err, codes.NotFound, "not_found")
 }
 
 // The rate limit comes first, whether OPAQUE is on or off.
