@@ -9,7 +9,7 @@ New, not independently reviewed, not published yet.
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, ContextManager
+from typing import Any, Callable, ContextManager, Sequence
 
 from . import _ops
 from ._http import Transport, UrllibTransport, exchange
@@ -232,21 +232,23 @@ class PublicClient:
         *,
         store: TokenStore | None = None,
         refresh_skew: float = 30.0,
+        allowed_origins: Sequence[str] | None = None,
         lock: ContextManager[Any] | None = None,
         now: Callable[[], float] = time.time,
     ) -> Session:
         """A session that refreshes and signs out through this client.
 
         Make one and keep it for as long as the user is signed in; see ``Session`` for the
-        arguments. Its ``fetch`` sends the access token to this client's origin only, with
-        this client's ``timeout``, and with ``urllib`` also when the client has a transport
-        of its own. Make a ``Session`` with ``allowed_origins`` for other origins.
+        arguments. Its ``fetch`` sends the access token to this client's origin only, or to
+        ``allowed_origins`` when they are given: list ``origin`` too if it is one of them.
+        It has this client's ``timeout``, and uses ``urllib`` also when the client has a
+        transport of its own.
         """
         return Session(
             self,
             store=store,
             refresh_skew=refresh_skew,
-            allowed_origins=(self.origin,),
+            allowed_origins=(self.origin,) if allowed_origins is None else allowed_origins,
             lock=lock,
             timeout=self._timeout,
             allow_insecure_http=self._allow_insecure_http,

@@ -897,6 +897,37 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(session._origins, frozenset({"http://id.example.com"}))
         self.assertIsNot(client.session()._store, client.session()._store)
 
+    def test_a_client_can_name_other_origins_for_its_session(self) -> None:
+        with rig() as r:
+            other = "https://api.example.com"
+            tokens = r.client.login(EMAIL, PASSWORD)
+            with mock.patch("chabi.session.send", return_value=Response(200, {}, b"")) as send:
+                # The list takes the place of the client's own origin, which can be in it.
+                for origins, allowed, refused in (
+                    ([other], [other], [r.fake.url]),
+                    ([other, r.client.origin], [other, r.fake.url], ["https://evil.example"]),
+                    ((), [], [r.fake.url, other]),
+                    (None, [r.fake.url], [other]),
+                ):
+                    with self.subTest(origins=origins):
+                        session = r.client.session(allowed_origins=origins)
+                        session.adopt(tokens)
+                        for origin in allowed:
+                            session.fetch("GET", origin + "/x")
+                            self.assertEqual(send.call_args.args[0], origin + "/x")
+                        send.reset_mock()
+                        for origin in refused:
+                            with self.assertRaises(ValueError):
+                                session.fetch("GET", origin + "/x")
+                        send.assert_not_called()
+                # Checked as Session does: http for another host needs the client's allow_insecure_http.
+                with self.assertRaisesRegex(ValueError, "allow_insecure_http"):
+                    r.client.session(allowed_origins=["http://api.example.com"])
+                with self.assertRaises(TypeError):
+                    r.client.session(allowed_origins=other)
+                loose = PublicClient(r.fake.url, "app_test", allow_insecure_http=True)
+                loose.session(allowed_origins=["http://api.example.com"])
+
     def test_fetch_does_not_follow_a_redirect(self) -> None:
         with rig() as r, FakeChabi() as other:  # the same host, another port: another origin
             session = r.session()
