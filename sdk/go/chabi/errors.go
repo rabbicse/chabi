@@ -175,11 +175,11 @@ func (e *Error) Reason() string { return e.secrets().reason }
 
 // MFA gives the token that finishes the sign-in together with a code, and how long it is
 // good for (0 when Chabi did not say). ok is false when the error is not that answer.
-func (e *Error) MFA() (token string, expiresIn time.Duration, ok bool) {
+func (e *Error) MFA() (token Secret, expiresIn time.Duration, ok bool) {
 	details := e.secrets().details
-	token = details["mfa_token"]
-	if e.kind != kindAPI || e.Code != CodeMFARequired || token == "" {
-		return "", 0, false
+	token = NewSecret(details["mfa_token"])
+	if e.kind != kindAPI || e.Code != CodeMFARequired || token.Reveal() == "" {
+		return Secret{}, 0, false
 	}
 	seconds, err := strconv.ParseInt(details["expires_in"], 10, 64)
 	if err != nil || seconds < 0 || seconds > math.MaxInt64/int64(time.Second) {

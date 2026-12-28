@@ -132,8 +132,8 @@ func TestMFARequiredCarriesTheToken(t *testing.T) {
 		{"another code", apiError(401, CodeInvalidCredentials, "m", map[string]string{"mfa_token": "mfa_1"}), "", 0, false},
 	} {
 		token, expiresIn, ok := c.err.MFA()
-		if token != c.token || expiresIn != c.expiresIn || ok != c.ok {
-			t.Errorf("%s: MFA() = %q, %v, %v; want %q, %v, %v", c.name, token, expiresIn, ok, c.token, c.expiresIn, c.ok)
+		if token.Reveal() != c.token || expiresIn != c.expiresIn || ok != c.ok {
+			t.Errorf("%s: MFA() = %q, %v, %v; want %q, %v, %v", c.name, token.Reveal(), expiresIn, ok, c.token, c.expiresIn, c.ok)
 		}
 	}
 }
@@ -164,7 +164,7 @@ func TestErrorsDoNotCarrySecrets(t *testing.T) {
 	}
 	details["typed"] = "changed"
 	delete(details, "mfa_token")
-	if token, _, ok := mfa.MFA(); mfa.Details()["typed"] != "DETAIL-MARKER" || !ok || token != "MFA-MARKER" {
+	if token, _, ok := mfa.MFA(); mfa.Details()["typed"] != "DETAIL-MARKER" || !ok || token.Reveal() != "MFA-MARKER" {
 		t.Error("changing the map from Details changed the error")
 	}
 

@@ -172,7 +172,7 @@ func TestBothErrorShapesAreRead(t *testing.T) {
 		t.Errorf("got %v with %v", e, e.Details())
 	}
 	_, err = tr.call(t.Context(), request{method: "POST", path: fakechabi.Login, json: map[string]any{"client_id": c.ClientID, "email": c.MFAUser.Email, "password": c.MFAUser.Password}})
-	if token, expiresIn, ok := failed(t, err, ErrMFARequired, CodeMFARequired).MFA(); !ok || token == "" || expiresIn != 300*time.Second {
+	if token, expiresIn, ok := failed(t, err, ErrMFARequired, CodeMFARequired).MFA(); !ok || token.Reveal() == "" || expiresIn != 300*time.Second {
 		t.Errorf("the MFA step is %v, %v", expiresIn, ok)
 	}
 
