@@ -1,0 +1,153 @@
+/**
+ * One refresh per refresh token, for a server that holds the sessions of many users (a
+ * backend for a web frontend, with the tokens in a sealed cookie or a session store).
+ *
+ * Chabi's refresh tokens work once, and a second use of one ends the whole session (it
+ * looks like theft). A browser sends several requests at once, all with the same expiring
+ * session, so without this they would race to refresh and sign the user out.
+ *
+ * New, not independently reviewed, not published yet.
+ */
+import { createHash } from "node:crypto";
+import { ChabiApiError } from "./errors.js";
+import { assertFunction } from "./http.js";
+import type { Tokens } from "./types.js";
+
+export interface RefreshGateOptions {
+  /**
+   * The call to Chabi, e.g. `(token) => client.refresh(token)`. Give it a time limit, as
+   * the SDK's clients have: every request with the same token waits for a running one.
+   */
+  refresh(refreshToken: string): Promise<Tokens>;
+  /**
+   * For how long the outcome of a refresh is given to requests that still come with the
+   * old token. Default 30. It counts from the start of the refresh, so keep it well above
+   * the time limit of `refresh`. With 0 only a running refresh is shared.
+   */
+  rememberSeconds?: number;
+  /** Milliseconds since the epoch. Default: `Date.now`. */
+  now?: () => number;
+}
+
+interface Entry {
+  /** When it is to be dropped, in milliseconds. A refresh that is running is kept past that. */
+  readonly until: number;
+  /** The session as the caller named it. */
+  readonly sessionId: string | undefined;
+  /** The session as the answer named it. */
+  answeredId: string | undefined;
+  running: boolean;
+  /** The sessions that were forgotten while it ran: the answer can still name one of them. */
+  readonly forgotten: Set<string>;
+  readonly result: Promise<Tokens | null>;
+}
+
+/** Whether Chabi refused the refresh token, so that asking again is of no use. */
+function isRefusal(error: unknown): boolean {
+  return error instanceof ChabiApiError && error.status >= 400 && error.status < 500 && error.status !== 429;
+}
+
+/**
+ * Shares one refresh among all the requests that come with the same refresh token: those
+ * that come while it runs, and for `rememberSeconds` those that come after it.
+ *
+ * It works within one process. Several processes or machines do not know of each other's
+ * refreshes: send all requests of a session to the same one, or the second use of a token
+ * ends the session.
+ *
+ * What it holds in memory: the new tokens, for `rememberSeconds` and from then on until
+ * the next call of any kind. Whoever has the old refresh token gets them in that time.
+ * The old token itself is not kept, only its SHA-256.
+ */
+export class RefreshGate {
+  readonly #options: RefreshGateOptions;
+  readonly #rememberMs: number;
+  readonly #now: () => number;
+  /** By the SHA-256 of the refresh token. */
+  readonly #entries = new Map<string, Entry>();
+
+  constructor(options: RefreshGateOptions) {
+    if (typeof options?.refresh !== "function") throw new TypeError("refresh must be a function");
+    const remember = options.rememberSeconds ?? 30;
+    if (!Number.isFinite(remember) || remember < 0) throw new TypeError("rememberSeconds must be a number of seconds, 0 or more");
+    assertFunction(options.now, "now");
+    this.#options = options;
+    this.#rememberMs = remember * 1000;
+    this.#now = options.now ?? Date.now;
+  }
+
+  /**
+   * The new tokens for this refresh token, or null when Chabi refused it (an answer from
+   * 400 to 499 but 429): the user has to sign in again. Any other failure is thrown, to
+   * all who waited for it, and not remembered: keep the session as it is, and the next
+   * call asks Chabi again.
+   *
+   * Pass the `sessionId` that belongs to the token when it is known, for `forget`. All
+   * callers of one refresh get the same object, so do not change it.
+   */
+  async refresh(refreshToken: string, sessionId?: string): Promise<Tokens | null> {
+    if (typeof refreshToken !== "string" || refreshToken === "") throw new TypeError("refreshToken must be a string that is not empty");
+    // From here to the end nothing is waited for, so two calls cannot both find no entry.
+    const now = this.#dropOld();
+    const key = createHash("sha256").update(refreshToken).digest("base64url");
+    const known = this.#entries.get(key);
+    if (known !== undefined) return known.result;
+
+    const started = { until: now + this.#rememberMs, sessionId, answeredId: undefined, running: true, forgotten: new Set<string>() };
+    // The entry gets the promise and not the token: nothing that outlives the call may hold that.
+    const entry: Entry = Object.assign(started, { result: this.#outcome(key, started, this.#ask(refreshToken)) });
+    this.#entries.set(key, entry);
+    return entry.result;
+  }
+
+  /**
+   * Drops what is remembered of a session. Call it at sign-out and when a session was
+   * revoked: otherwise a request with a copy of the old refresh token could still collect
+   * the new tokens. A refresh that is running is dropped too, and is not remembered when
+   * it settles, but requests that already wait for it get its tokens. So a sign-out must
+   * also revoke the session at Chabi (`logout`): this alone signs nobody out.
+   */
+  forget(sessionId: string): void {
+    this.#dropOld();
+    if (!sessionId) return; // entries without a session are not the entries of "no session"
+    for (const [key, entry] of this.#entries) {
+      if (entry.sessionId === sessionId || entry.answeredId === sessionId) this.#entries.delete(key);
+      else if (entry.running) entry.forgotten.add(sessionId);
+    }
+  }
+
+  /** Drops the entries past their time and returns the time. A refresh that is running stays: a second one would end the session. */
+  #dropOld(): number {
+    const now = this.#now();
+    for (const [key, entry] of this.#entries) {
+      if (!entry.running && entry.until <= now) this.#entries.delete(key);
+    }
+    return now;
+  }
+
+  /** `async`, so that a function that throws is one that rejects. */
+  async #ask(refreshToken: string): Promise<Tokens> {
+    return this.#options.refresh(refreshToken);
+  }
+
+  /** What the callers get, once `asked` has settled. */
+  async #outcome(key: string, entry: Omit<Entry, "result">, asked: Promise<Tokens>): Promise<Tokens | null> {
+    try {
+      const tokens = await asked;
+      entry.answeredId = tokens.sessionId;
+      if (entry.answeredId !== undefined && entry.forgotten.has(entry.answeredId)) this.#drop(key, entry);
+      return tokens;
+    } catch (error) {
+      if (isRefusal(error)) return null;
+      this.#drop(key, entry);
+      throw error;
+    } finally {
+      entry.running = false;
+    }
+  }
+
+  /** Drops this very entry: after a `forget` the key can be that of a newer one. */
+  #drop(key: string, entry: Omit<Entry, "result">): void {
+    if (this.#entries.get(key) === entry) this.#entries.delete(key);
+  }
+}

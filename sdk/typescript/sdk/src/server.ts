@@ -1,7 +1,8 @@
 /**
  * "@chabi/sdk/server": the client for a confidential application, one that runs on a
  * server and holds a client secret. It identifies itself with HTTP Basic, and can also
- * ask Chabi for the live state of a token and for a token of its own.
+ * ask Chabi for the live state of a token and for a token of its own. RefreshGate is for
+ * such a server when it holds the sessions of many users.
  *
  * It must not run in a browser: a bundle made for one gets server.browser.ts in place of
  * this file, and the constructor refuses a page that got this one all the same.
@@ -15,6 +16,9 @@ import { assertHeader } from "./http.js";
 import type { Pkce } from "./pkce.js";
 import type { Authorization, Introspection, Profile, Tokens, User } from "./types.js";
 import { VERSION } from "./version.js";
+
+export { RefreshGate } from "./refresh-gate.js";
+export type { RefreshGateOptions } from "./refresh-gate.js";
 
 export interface ServerOptions extends ClientOptions {
   /** The secret Chabi gave when the application was made. Take it from the server's configuration, never from code. */
