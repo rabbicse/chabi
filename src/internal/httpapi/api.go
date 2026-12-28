@@ -137,6 +137,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
 	a.handle("POST /api/v1/oauth/token", a.oauthToken)
+	a.handle("POST /api/v1/oauth/revoke", a.oauthRevoke)
+	a.handle("POST /api/v1/oauth/introspect", a.oauthIntrospect)
 	// Single sign-on: not ready to use, not independently reviewed.
 	a.handle("POST /api/v1/sso/authorize", a.ssoAuthorize)
 	a.handle("POST /api/v1/sso/logout", a.ssoLogout)

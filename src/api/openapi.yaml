@@ -611,6 +611,9 @@ paths:
 
         Already-issued access tokens keep verifying *offline* until they expire; use
         introspection where immediate revocation matters.
+
+        `POST /api/v1/oauth/revoke` ends a session the same way for OAuth client libraries,
+        with a form-encoded request.
       security: [{ clientBasic: [] }, { userToken: [] }, {}]
       requestBody:
         required: false
@@ -1407,6 +1410,108 @@ paths:
                   session_id: { type: string }
                   scope: { type: string }
                   id_token: { type: string, description: "Present when the `openid` scope was requested." }
+        "400": { $ref: "#/components/responses/OAuthError" }
+        "401": { $ref: "#/components/responses/OAuthError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/oauth/revoke:
+    post:
+      tags: [OAuth 2.0]
+      operationId: oauthRevoke
+      summary: Revoke a token (end its session)
+      description: |
+        Ends the session behind a refresh token or an access token. This route uses the
+        request and answer formats of RFC 7009, **not** the Chabi envelope: the request is
+        form-encoded, success is `200` with an empty body, and an error is
+        `{"error", "error_description"}`. The form is read from the body only, never from
+        the query string.
+
+        Confidential applications authenticate with HTTP Basic or `client_id` +
+        `client_secret` in the form. Public applications send `client_id` only. An
+        application that cannot be identified gets `401 invalid_client`, whatever the
+        reason.
+
+        What to know:
+
+        - Revoking any token of a session ends the whole session: the refresh token stops
+          working, and Chabi's own API and both introspection routes refuse the session's
+          access tokens at once. A resource server that verifies access tokens offline
+          accepts them until they expire.
+        - An unknown, malformed or expired token, and a token that belongs to another
+          application, are answered with `200` and change nothing. RFC 7009 describes
+          refusing a token of another client; Chabi does not, so that this route cannot be
+          used to find out which tokens exist.
+        - An expired access token revokes nothing. Revoke the refresh token to sign out.
+        - A client-credentials token has no session and cannot be revoked: its own
+          application gets `400 unsupported_token_type`.
+        - `token_type_hint` only orders the lookup. `access_token` looks for an access
+          token first; any other value is ignored.
+        - A request over the rate limit gets the Chabi envelope with `429`, not the error
+          object above.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, description: A refresh token or an access token of the calling application. }
+                token_type_hint: { type: string, description: "`access_token` or `refresh_token`. Optional; any other value is ignored." }
+                client_id: { type: string }
+                client_secret: { type: string }
+      responses:
+        "200": { description: "Done. The body is empty, whether or not a session was ended." }
+        "400": { $ref: "#/components/responses/OAuthError" }
+        "401": { $ref: "#/components/responses/OAuthError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/oauth/introspect:
+    post:
+      tags: [OAuth 2.0]
+      operationId: oauthIntrospect
+      summary: Check a token's live state (plain answer)
+      description: |
+        The same check as `POST /api/v1/auth/introspect`, with the same answer. This route
+        uses the request and answer formats of RFC 7662, **not** the Chabi envelope: the
+        request is form-encoded and the answer is the introspection object itself, not
+        wrapped in `data`. An error is `{"error", "error_description"}`. The form is read
+        from the body only, never from the query string.
+
+        Only a confidential application may ask, with HTTP Basic or `client_id` +
+        `client_secret` in the form, and only about tokens of its own tenant. A public
+        application, a wrong secret or no credentials is `401 invalid_client`.
+
+        What to know:
+
+        - Only access tokens are reported. A refresh token, and any invalid, expired,
+          foreign or revoked token, yields exactly `{"active": false}` with status 200.
+          Asking about a refresh token does not spend it.
+        - There is no `scope` member and no `username` member. `tid`, `sid`, `email`,
+          `roles` and `permissions` are Chabi's own members.
+        - `token_type_hint` is accepted and ignored.
+        - The caller is identified by application credentials only; a bearer token is not
+          accepted for that.
+        - A request over the rate limit gets the Chabi envelope with `429`, not the error
+          object above. This route shares the per-address limit of the sign-in routes.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, description: An access token. }
+                token_type_hint: { type: string, description: Accepted and ignored. }
+                client_id: { type: string }
+                client_secret: { type: string }
+      responses:
+        "200":
+          description: Token state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Introspection" }
         "400": { $ref: "#/components/responses/OAuthError" }
         "401": { $ref: "#/components/responses/OAuthError" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -3575,13 +3680,15 @@ components:
                   expires_in: { type: integer, example: 300, description: Seconds left to finish. }
               meta: { $ref: "#/components/schemas/Meta" }
     OAuthError:
-      description: RFC 6749 error response.
+      description: |
+        The error object of the OAuth endpoints (RFC 6749 section 5.2), not the Chabi
+        envelope. `unsupported_token_type` comes from the revocation endpoint only.
       content:
         application/json:
           schema:
             type: object
             properties:
-              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, unsupported_grant_type] }
+              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, unsupported_grant_type, unsupported_token_type] }
               error_description: { type: string }
     User:
       description: User
@@ -3989,6 +4096,10 @@ components:
         iss: { type: string }
         exp: { type: integer }
         iat: { type: integer }
+        aud: { type: array, items: { type: string }, description: "The token's audience, always an array. Only on an active answer." }
+        nbf: { type: integer, description: Only on an active answer. }
+        jti: { type: string, description: "The token's identifier. Only on an active answer." }
+        token_type: { type: string, enum: [Bearer], description: Only on an active answer. }
     JWKS:
       type: object
       properties:
