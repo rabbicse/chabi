@@ -36,7 +36,10 @@ func NewPublicClient(config ClientConfig) (*PublicClient, error) {
 // The error is ErrMFARequired when the user has MFA: call it again with MFA in place of
 // Credentials. After a wrong code (CodeInvalidMFACode) the same token can be tried again
 // with another code. A failure after a code was accepted, in the exchange for example, means
-// starting again with Credentials.
+// starting again with Credentials. The token of a new device is lost then, although Chabi has
+// recorded the device, and remembers it when RememberDevice was set: the user does the second
+// step again and has one device more in the list. An application that tracks devices should
+// call Authorize, keep Authorization.Device, and then call ExchangeCode.
 func (c *PublicClient) SignInWithPKCE(ctx context.Context, r AuthorizeRequest) (*Tokens, error) {
 	if r.PKCE.Verifier.Reveal() != "" || r.PKCE.Challenge != "" || r.PKCE.Method != "" {
 		return nil, errors.New("chabi: SignInWithPKCE makes its own PKCE pair; leave AuthorizeRequest.PKCE empty")

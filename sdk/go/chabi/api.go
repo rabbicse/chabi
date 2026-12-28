@@ -338,7 +338,10 @@ func (a *authAPI) LoginMFA(ctx context.Context, step MFAStep) (*Tokens, error) {
 }
 
 // Refresh gives the next tokens of a session. It uses the refresh token up: the answer has
-// the next one, and a second use of this one ends the session.
+// the next one, and a second use of this one ends the session. That holds for a call without
+// an answer too (the time ran out, ctx ended): Chabi may have used the token up, and to send
+// it again then signs the user out. [Session] takes care of when to refresh, and of an answer
+// without a refresh token, which is no error here.
 func (a *authAPI) Refresh(ctx context.Context, refreshToken Secret) (*Tokens, error) {
 	if err := needed(argument{"the refresh token", refreshToken.Reveal()}); err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 
@@ -879,4 +880,74 @@ func otherCase(r rune) rune {
 		return unicode.ToLower(r)
 	}
 	return unicode.ToUpper(r)
+}
+
+// The caller's context reaches the request: its values, and its end.
+func TestTheCallersContextReachesTheRequest(t *testing.T) {
+	var got []any
+	client := newPublic(t, ClientConfig{BaseURL: "https://id.example.com", ClientID: "app", HTTPClient: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		got = append(got, r.Context().Value(callerKey{}))
+		<-r.Context().Done() // which is when the caller cancels
+		return nil, r.Context().Err()
+	})}})
+	names := []string{"Logout", "Request"}
+	for name := range callsWithAResult(t.Context(), client) {
+		names = append(names, name)
+	}
+	for _, name := range names {
+		synctest.Test(t, func(t *testing.T) {
+			got = nil
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), callerKey{}, name))
+			time.AfterFunc(time.Second, cancel)
+			call := callsWithAResult(ctx, client)[name].call
+			switch name {
+			case "Logout":
+				call = func() (any, error) { return nil, client.Logout(ctx, NewSecret("r")) }
+			case "Request":
+				call = func() (any, error) { return client.Request(ctx, http.MethodGet, "/x", RequestOptions{}) }
+			}
+			takes(t, time.Second, func() {
+				_, err := call()
+				failed(t, err, ErrUnavailable, CodeUnavailable)
+				returned(t, name, err, context.Canceled)
+			})
+			synctest.Wait() // the call returns without its transport when the context ends
+			if !slices.Equal(got, []any{name}) {
+				t.Errorf("%s: the requests had the values %v of the caller's context", name, got)
+			}
+		})
+	}
+}
+
+func TestAllowInsecureHTTPIsForTheClientToo(t *testing.T) {
+	var asked []string
+	own := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.String())
+		return canned(204, nil, "").Transport.RoundTrip(r)
+	})}
+	client := newPublic(t, ClientConfig{BaseURL: "http://id.example.com", ClientID: "app", AllowInsecureHTTP: true, HTTPClient: own})
+	returned(t, "Logout", client.Logout(t.Context(), NewSecret("r")), nil)
+	if !slices.Equal(asked, []string{"http://id.example.com" + fakechabi.Logout}) {
+		t.Errorf("asked for %v", asked)
+	}
+}
+
+// Chabi revokes the session of a code that comes twice.
+func TestAFailedExchangeIsNotTriedAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail func(c *fakechabi.Chabi)
+		kind error
+		code string
+	}{
+		"a lost answer": {func(c *fakechabi.Chabi) { c.DropNext(fakechabi.Token) }, ErrUnavailable, CodeUnavailable},
+		"a 503":         {func(c *fakechabi.Chabi) { c.FailNext(fakechabi.Token, 503, fakechabi.Failure{}) }, ErrAPI, CodeInternalError},
+	} {
+		chabi := fakechabi.New(t)
+		c.fail(chabi)
+		_, err := publicOf(t, chabi).SignInWithPKCE(t.Context(), signInOf(chabi.User))
+		failed(t, err, c.kind, c.code)
+		if codes, exchanges := len(chabi.RequestsTo(fakechabi.Authorize)), len(chabi.RequestsTo(fakechabi.Token)); codes != 1 || exchanges != 1 {
+			t.Errorf("%s: Chabi got %d authorization requests and %d exchanges, want one of each", name, codes, exchanges)
+		}
+	}
 }
