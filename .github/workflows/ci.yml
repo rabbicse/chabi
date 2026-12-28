@@ -328,6 +328,62 @@ jobs:
             TestOPAQUEInterop/locked_account TestOPAQUEInterop/mfa_after_the_proof \
             TestOPAQUEInterop/authorization_code TestOPAQUEInterop/unicode_password
 
+  sdk-typescript:
+    # The TypeScript SDK (new, not independently reviewed, not published):
+    # unit tests, types and the packed files, then the built package against a
+    # real Chabi, by its own live tests and by the contract script that checks
+    # the examples, including real token expiry.
+    name: TypeScript SDK (unit, live against Chabi, verify.py; not published)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Unit tests, type checks, version and pack check
+        run: make -C src test-sdk-typescript
+      - name: Start Chabi
+        # ID tokens use the access token algorithm here, so that only the
+        # token_use check can refuse one. The live tests need an MFA key (a
+        # throwaway value for this job) and sign in many times from one
+        # address. Chabi's log is discarded: its "log" mailer prints live tokens.
+        env:
+          CHABI_ID_TOKEN_ALG: RS512
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - name: Create the example tenant and application
+        run: ./examples/setup.sh
+      - name: Live tests
+        # A skipped test, or a run without a server, is a failure (test/live/run.mjs).
+        working-directory: sdk/typescript/sdk
+        run: CHABI_SDK_LIVE=1 npm run test:live
+      - name: Start the contract application
+        working-directory: sdk/typescript/sdk
+        run: |
+          set -a; . "$GITHUB_WORKSPACE/examples/.env"; set +a
+          PORT=9031 npm run contract > "$RUNNER_TEMP/contract.log" 2>&1 &
+          for _ in $(seq 1 90); do curl -fs localhost:9031/public >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/contract.log"; exit 1
+      - name: Verify against the shared contract
+        run: python3 examples/verify.py http://localhost:9031
+      - name: Logs
+        if: failure()
+        # Only the application's log. Chabi's "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/contract.log" || true
+
   security:
     name: Vulnerability scan
     runs-on: ubuntu-latest

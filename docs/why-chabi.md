@@ -268,8 +268,9 @@ marks them.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
 - **Planned, no date:** generic OpenID Connect identity providers,
-  an admin console, SDKs, and an independent security review before 1.0. See the
-  [roadmap](roadmap.md).
+  an admin console, publishing the [TypeScript SDK](../sdk/typescript/sdk/README.md) that is
+  in the repository (new, not independently reviewed, not published), SDKs for other
+  languages, and an independent security review before 1.0. See the [roadmap](roadmap.md).
 
 ## FAQ
 

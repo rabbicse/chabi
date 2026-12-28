@@ -691,9 +691,10 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified |
 | **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
+| **New, not independently reviewed** | [TypeScript SDK](sdk/typescript/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from an app without one. Install it from a checkout |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, over REST, GraphQL and gRPC. The only client for apps is an experimental TypeScript one, not published |
-| **Not ready to use** | Single sign-on across applications: built and tested, not independently reviewed |
-| **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs |
+| **Not ready to use** | Single sign-on across a tenant's applications: built and tested, off by default, not independently reviewed |
+| **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs for other languages, and publishing them |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 
