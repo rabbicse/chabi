@@ -266,7 +266,7 @@ func TestOPAQUEOverGraphQLAndGRPC(t *testing.T) {
 	app := appCreds(nil)
 	all.clientID, all.clientSecret = app["client_id"], app["client_secret"]
 	newUser := func() (email, password string) { return "u-" + randomHex(t, 6) + "@e2e.test", randomHex(t, 16) }
-	email, password := newUser() // of the first subtest, and of the third
+	email, password := newUser() // of the first subtest, and of the third and fourth
 	signedUp := false
 
 	t.Run("graphql_sign_up_grpc_sign_in", func(t *testing.T) {
