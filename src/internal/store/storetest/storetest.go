@@ -736,6 +736,14 @@ func testAuditTimeFilter(t *testing.T, f fixture) {
 			t.Fatalf("%s: total=%d got %v, want %v", c.name, total, got, c.want)
 		}
 	}
+
+	// The bounds hold on every page, and the total covers all of them.
+	window := store.AuditFilter{From: at(1), Until: at(4)}
+	list, total, err := f.st.ListAuditEvents(ctx, tn.ID, window, store.Page{Limit: 10, After: &store.Cursor{CreatedAt: at(3), ID: ids[3]}})
+	must(t, err)
+	if got, want := auditIDs(list), []string{ids[2], ids[1]}; total != 3 || !slices.Equal(got, want) {
+		t.Fatalf("a window after a cursor: total=%d got %v, want 3 and %v", total, got, want)
+	}
 }
 
 // testAuditExport walks the trail oldest first. It must be the exact reverse
@@ -831,6 +839,22 @@ func testAuditExport(t *testing.T, f fixture) {
 		got, wantRest := auditIDs(export(tn.ID, c.filter, after(all[2]), 0)), matching(all[3:], c.keep)
 		if !slices.Equal(got, wantRest) {
 			t.Fatalf("%s filter after a cursor: got %v, want %v", c.name, got, wantRest)
+		}
+	}
+
+	// Both lower bounds hold, whichever is later. all[2] to all[4] are tied.
+	for _, c := range []struct {
+		name string
+		from time.Duration
+		at   int // the cursor is after all[at]
+		want []string
+	}{
+		{"from before the cursor", time.Second, 2, want[3:]},
+		{"from at the cursor's time", 2 * time.Second, 3, want[4:]},
+		{"from after the cursor", 3 * time.Second, 2, want[5:]},
+	} {
+		if got := auditIDs(export(tn.ID, store.AuditFilter{From: ts(c.from)}, after(all[c.at]), 0)); !slices.Equal(got, c.want) {
+			t.Fatalf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 

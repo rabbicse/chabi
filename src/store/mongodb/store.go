@@ -977,6 +977,11 @@ func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.Au
 }
 
 func (s *Store) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	if after != nil && after.CreatedAt.After(f.From) {
+		// The $or below gives an index no lower bound; this does, so a poll near
+		// the end of a large trail does not read it from the start.
+		f.From = after.CreatedAt
+	}
 	filter := auditFilter(tenantID, f)
 	if after != nil {
 		filter = append(filter, eq("$or", bson.A{
