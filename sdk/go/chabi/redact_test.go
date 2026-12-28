@@ -2,6 +2,7 @@ package chabi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,11 +130,17 @@ func secretBearing() map[string]any {
 		RedirectTo: NewSecret("https://app.example.com/cb?code=CODE-MARKER"), Issuer: "https://id.example.com", ExpiresIn: time.Minute,
 		Device: &device, Raw: NewSecret(`{"code":"RAW-MARKER"}`),
 	}
+	pkce := PKCE{Verifier: NewSecret("VERIFIER-MARKER"), Challenge: "challenge-1", Method: "S256"}
+	store := NewMemoryStore()
+	if err := store.Save(context.Background(), NewSecret("STORED-MARKER")); err != nil {
+		panic(err)
+	}
 	return map[string]any{
 		"Secret": secret, "*Secret": &secret,
 		"Device": device, "*Device": &device,
 		"Tokens": tokens, "*Tokens": &tokens,
 		"Authorization": authorization, "*Authorization": &authorization,
+		"PKCE": pkce, "*PKCE": &pkce, "TokenStore": store,
 	}
 }
 
