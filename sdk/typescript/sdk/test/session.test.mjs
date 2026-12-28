@@ -977,3 +977,357 @@ test("with a lock the refresh token is read from the store", () =>
       assert.equal((await c.accessToken()).split(".").length, 3);
     }
   }));
+
+/** A lock that several sessions share: one holder at a time, in order. */
+function sharedLock() {
+  let last = Promise.resolve();
+  return (run) => {
+    const result = last.then(run);
+    last = result.catch(() => undefined);
+    return result;
+  };
+}
+
+/** Signs a second user in, registering her the first time. */
+async function signInEve({ client, signIn }) {
+  const eve = { email: "eve@example.com", password: "a long enough password" };
+  await client.register(eve).catch(() => undefined);
+  return signIn(eve);
+}
+
+test("a session that could not be saved does not turn into the one before", () =>
+  withSession(async (t) => {
+    const { chabi, client, signIn, session: make, expire } = t;
+    // How Ada's token came to be in the store: this session put it there, another tab has
+    // rotated it since, or this session is new and has never seen it.
+    const before = {
+      "saved by this session": async (options) => {
+        const session = make(options);
+        await session.adopt(await signIn());
+        return session;
+      },
+      "rotated by another tab": async (options) => {
+        const session = make(options);
+        const ada = await signIn();
+        await session.adopt(ada);
+        await make(options).accessToken();
+        assert.notEqual(await options.store.load(), ada.refreshToken);
+        return session;
+      },
+      "from before this session": async (options) => {
+        await make(options).adopt(await signIn());
+        return make(options);
+      },
+    };
+    for (const [how, start] of Object.entries(before)) {
+      for (const broken of [["save", "clear"], ["save", "clear", "load"]]) {
+        for (const end of ["accessToken", "signOut", "signOut while the store is broken"]) {
+          const what = `${how}, broken: ${broken}, ${end}`;
+          const holder = memoryStore();
+          let failing = [];
+          const store = Object.fromEntries(
+            ["load", "save", "clear"].map((name) => [
+              name,
+              async (...args) => {
+                if (failing.includes(name)) throw new Error(`${name} failed`);
+                return holder[name](...args);
+              },
+            ]),
+          );
+          const session = await start({ store, lock: sharedLock() });
+          const adas = await holder.load();
+          assert.match(adas, /^rt_/);
+
+          const eve = await signInEve(t);
+          failing = broken;
+          assert.equal((await rejection(session.adopt(eve))).message, "save failed", what);
+          assert.equal(await holder.load(), adas, "the store still has Ada's");
+          if (end === "signOut while the store is broken") {
+            assert.match((await rejection(session.signOut())).message, /failed$/, what);
+            failing = [];
+          } else {
+            failing = [];
+            assert.equal(await session.hasSession(), true);
+            expire();
+          }
+
+          if (end === "accessToken") {
+            const token = await session.accessToken();
+            assert.equal(sent(chabi, REFRESH).at(-1).body.refresh_token, eve.refreshToken, what);
+            assert.equal((await client.profile(token)).email, "eve@example.com", what);
+            assert.notEqual(await holder.load(), adas, "saved, now that the store works");
+            expire();
+            assert.equal((await client.profile(await session.accessToken())).email, "eve@example.com", what);
+          } else {
+            if (end === "signOut") await session.signOut();
+            assert.equal(sent(chabi, LOGOUT).at(-1).body.refresh_token, eve.refreshToken, what);
+            const count = refreshes(chabi);
+            assert.equal(await session.hasSession(), false, what);
+            assert.ok((await rejection(session.accessToken())) instanceof SignedOutError, what);
+            assert.equal(refreshes(chabi), count, "Ada's token was not used");
+          }
+        }
+      }
+    }
+  }));
+
+test("sign-out takes every step when the lock fails", () =>
+  withSession(async ({ chabi, signIn, session: make }) => {
+    const broken = new Error("the lock is broken");
+    let late;
+    // The lock never ran what it was given.
+    const failures = {
+      rejects: async () => {
+        throw broken;
+      },
+      throws: () => {
+        throw broken;
+      },
+      "settles without running it": async () => undefined,
+      "rejects, and runs it later": async (run) => {
+        late = run;
+        throw broken;
+      },
+    };
+    for (const [how, fail] of Object.entries(failures)) {
+      const store = memoryStore();
+      let lock = (run) => run();
+      const session = make({ store, lock: (run) => lock(run) });
+      const tokens = await signIn();
+      await session.adopt(tokens);
+      const count = sent(chabi, LOGOUT).length;
+      lock = fail;
+      const error = await rejection(session.signOut());
+      if (how === "settles without running it") assert.match(error.message, /lock/);
+      else assert.equal(error, broken, how);
+      assert.equal(await store.load(), null, how);
+      assert.deepEqual(sent(chabi, LOGOUT).slice(count).map((r) => r.body.refresh_token), [tokens.refreshToken], how);
+      lock = (run) => run();
+      assert.equal(await session.hasSession(), false, how);
+      assert.ok((await rejection(session.accessToken())) instanceof SignedOutError, how);
+
+      if (how === "rejects, and runs it later") {
+        const next = await signIn();
+        await session.adopt(next);
+        await late();
+        assert.equal(await session.accessToken(), next.accessToken, "the sign-out that comes late is not the next user's");
+        assert.equal(sent(chabi, LOGOUT).length, count + 1);
+      }
+    }
+
+    // The lock did run it, and rejects all the same: once is enough.
+    const ran = {
+      afterwards: async (run) => {
+        await run();
+        throw broken;
+      },
+      "while it was running": async (run) => {
+        run();
+        throw broken;
+      },
+      "after running it twice": async (run) => {
+        await Promise.all([run(), run()]);
+        throw broken;
+      },
+    };
+    for (const [how, fail] of Object.entries(ran)) {
+      const kept = memoryStore();
+      let clears = 0;
+      const store = { ...kept, clear: () => (clears++, kept.clear()) };
+      let lock = (run) => run();
+      const session = make({ store, lock: (run) => lock(run) });
+      await session.adopt(await signIn());
+      const count = sent(chabi, LOGOUT).length;
+      lock = fail;
+      chabi.delay(LOGOUT, 20);
+      assert.equal(await rejection(session.signOut()), broken, how);
+      chabi.delay(LOGOUT, 0);
+      assert.equal(sent(chabi, LOGOUT).length, count + 1, how);
+      assert.equal(sent(chabi, LOGOUT).at(-1).answer.status, 204, `${how}: it was waited for`);
+      assert.equal(clears, 1, how);
+      lock = (run) => run();
+      assert.equal(await session.hasSession(), false, how);
+    }
+
+    // Only sign-out goes on without the lock: what uses a refresh token does not.
+    const session = make({ lock: failures.rejects });
+    const count = refreshes(chabi);
+    assert.equal(await rejection(session.adopt(await signIn())), broken);
+    assert.equal(await rejection(session.accessToken()), broken);
+    assert.equal(refreshes(chabi), count);
+
+    // An action whose call has already failed is not run any more: it would undo what came after it.
+    let lock = failures["rejects, and runs it later"];
+    const moved = make({ lock: (run) => lock(run) });
+    assert.equal(await rejection(moved.adopt(await signIn())), broken);
+    lock = (run) => run();
+    const next = await signIn();
+    await moved.adopt(next);
+    await late();
+    assert.equal(await moved.accessToken(), next.accessToken);
+  }));
+
+test("an action that is still running is waited for when the lock gives up", () =>
+  withSession(async ({ chabi, signIn, session: make, expire }) => {
+    const unhandled = [];
+    const note = (reason) => unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      const stolen = new Error("the lock was stolen");
+      for (const [how, giveUp] of Object.entries({
+        rejects: async (run) => {
+          run();
+          throw stolen;
+        },
+        "resolves too early": async (run) => {
+          run();
+        },
+      })) {
+        let steal = false;
+        const session = make({
+          lock: (run) => {
+            if (!steal) return run();
+            steal = false;
+            return giveUp(run);
+          },
+        });
+        await session.adopt(await signIn());
+        expire();
+        chabi.delay(REFRESH, 50);
+        const count = refreshes(chabi);
+        steal = true;
+        const [first, second] = await Promise.allSettled([session.accessToken(), session.accessToken()]);
+        assert.equal(refreshes(chabi), count + 1, `${how}: the same refresh token was not sent again`);
+        if (how === "rejects") assert.equal(first.reason, stolen);
+        else assert.equal(first.value, second.value);
+        assert.equal(second.status, "fulfilled", `${how}: ${second.reason}`);
+        assert.equal(await session.accessToken(), second.value);
+
+        // The same when what is running fails.
+        expire();
+        chabi.failNext(REFRESH, 503);
+        steal = true;
+        const failed = await rejection(session.accessToken());
+        if (how === "rejects") assert.equal(failed, stolen);
+        else assert.equal(failed.status, 503);
+        assert.equal(await session.hasSession(), true);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+  }));
+
+test("fetch never sends a request as another session", () =>
+  withSession(async (t) => {
+    const { chabi, api, signIn, session: make, expire } = t;
+    const post = { method: "POST", body: "transfer=1" };
+    const bare = ({ sessionId, ...tokens }) => tokens;
+    for (const named of [true, false]) {
+      // An api may leave the session's ID out: then only a session's own refresh token is known to be its own.
+      const cut = named ? (tokens) => tokens : bare;
+      const options = () => ({ store: memoryStore(), lock: sharedLock(), api: { ...api, refresh: async (token) => cut(await api.refresh(token)) } });
+      const what = named ? "with session IDs" : "without session IDs";
+
+      const shared = options();
+      const a = make(shared);
+      const b = make(shared);
+      await a.adopt(cut(await signIn()));
+      await b.signOut();
+      await b.adopt(cut(await signInEve(t)));
+      expire();
+      let count = sent(chabi, ME).length;
+      const calls = await Promise.allSettled([a.fetch(chabi.url + ME, post), a.fetch(chabi.url + ME)]);
+      for (const { reason } of calls) assert.ok(reason instanceof SignedOutError, `${what}: ${reason}`);
+      assert.equal(sent(chabi, ME).length, count, `${what}: nothing was sent`);
+      // From here on the session that the store names is the one held.
+      assert.equal((await (await a.fetch(chabi.url + ME)).json()).data.email, "eve@example.com");
+      // A session that held nothing takes the store's.
+      assert.equal((await make(shared).fetch(chabi.url + ME)).status, 200);
+
+      // A sign-in that is still under way when fetch is called.
+      const session = make(options());
+      const early = [session.adopt(cut(await signIn())), session.fetch(chabi.url + ME)];
+      assert.equal((await early[1]).status, 200, "nothing was held yet");
+      await early[0];
+      const eve = cut(await signInEve(t));
+      count = sent(chabi, ME).length;
+      const adopting = session.adopt(eve);
+      assert.ok((await rejection(session.fetch(chabi.url + ME, post))) instanceof SignedOutError, what);
+      await adopting;
+      assert.equal(sent(chabi, ME).length, count, what);
+
+      // The session's own refresh changes nothing, before the request and after a 401.
+      expire();
+      assert.equal((await session.fetch(chabi.url + ME)).status, 200, what);
+      chabi.failNext(ME, 401);
+      assert.equal((await session.fetch(chabi.url + ME)).status, 200, what);
+
+      // After a 401 the answer is handed back when somebody else has signed in meanwhile.
+      let signedIn;
+      const other = cut(await signIn());
+      const changing = make({
+        ...options(),
+        fetch: async (url, init) => {
+          const response = await fetch(url, init);
+          signedIn ??= changing.adopt(other);
+          await signedIn;
+          return response;
+        },
+      });
+      await changing.adopt(cut(await signInEve(t))); // the clock has moved: tokens of her own
+      count = sent(chabi, ME).length;
+      chabi.failNext(ME, 401);
+      assert.equal((await changing.fetch(chabi.url + ME)).status, 401, what);
+      assert.equal(sent(chabi, ME).length, count + 1, what);
+    }
+
+    // Another tab that refreshed the same session has not changed it.
+    const shared = { store: memoryStore(), lock: sharedLock() };
+    const a = make(shared);
+    const b = make(shared);
+    await a.adopt(await signIn());
+    expire();
+    await b.accessToken();
+    assert.equal((await a.fetch(chabi.url + ME)).status, 200);
+  }));
+
+test("an http origin is allowed only for a loopback host", () =>
+  withSession(async ({ api }) => {
+    const options = (allowedOrigins, more = {}) => ({ api, allowedOrigins, ...more });
+    for (const origin of ["http://api.example.com", "http://10.0.0.7:8080", "http://127.0.0.1.example.com", "http://localhost.example.com"]) {
+      assert.throws(() => new Session(options([origin])), (e) => e instanceof TypeError && /allowInsecureHttp/.test(e.message), origin);
+      assert.throws(() => new Session(options(["https://api.example.com", origin])), TypeError, origin);
+      assert.throws(() => new Session(options([origin], { allowInsecureHttp: "yes" })), TypeError, origin);
+      assert.ok(new Session(options([origin], { allowInsecureHttp: true })));
+    }
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://app.localhost", "https://api.example.com"]) {
+      assert.ok(new Session(options([origin])), origin);
+    }
+    assert.throws(() => new Session(options(["ftp://api.example.com"], { allowInsecureHttp: true })), TypeError);
+
+    // A client passes its own setting on, and the options of the session come first.
+    const plain = new PublicClient({ baseUrl: "http://id.example.com", clientId: "app_test", allowInsecureHttp: true });
+    assert.ok(plain.session());
+    assert.ok(plain.session({ allowedOrigins: ["http://api.example.com"] }));
+    assert.throws(() => plain.session({ allowInsecureHttp: false }), TypeError);
+    const secure = new PublicClient({ baseUrl: "https://id.example.com", clientId: "app_test" });
+    assert.ok(secure.session());
+    assert.throws(() => secure.session({ allowedOrigins: ["http://api.example.com"] }), TypeError);
+  }));
+
+test("the store, the lock, the fetch and the clock are checked", () =>
+  withSession(async ({ api, client }) => {
+    const { load, save, clear } = memoryStore();
+    for (const store of [null, 7, {}, { load, save }, { load, clear }, { save, clear }, { load, save, clear: true }]) {
+      assert.throws(() => new Session({ api, store }), (e) => e instanceof TypeError && /^store /.test(e.message));
+      if (store !== null) assert.throws(() => client.session({ store }), TypeError);
+    }
+    for (const name of ["lock", "fetch", "now"]) {
+      for (const value of [null, 7, "x", {}]) assert.throws(() => new Session({ api, [name]: value }), (e) => e instanceof TypeError && e.message.startsWith(`${name} `), `${name}: ${value}`);
+      assert.ok(new Session({ api, [name]: undefined }));
+    }
+    assert.ok(new Session({ api, store: undefined }));
+    assert.ok(new Session({ api, store: { load, save, clear }, lock: (run) => run(), fetch, now: Date.now }));
+  }));

@@ -6,7 +6,7 @@
  * New, not independently reviewed, not published yet.
  */
 import { ChabiApiError, ChabiUnavailableError, SignedOutError } from "./errors.js";
-import { assertHeader } from "./http.js";
+import { assertHeader, assertSecureUrl } from "./http.js";
 import { memoryStore } from "./store.js";
 import type { TokenStore } from "./store.js";
 import type { Tokens } from "./types.js";
@@ -23,14 +23,23 @@ export interface SessionOptions {
   store?: TokenStore;
   /** An access token with this many seconds left or fewer is refreshed. Default 30. Keep it well below the token's lifetime: otherwise every call refreshes. */
   refreshSkewSeconds?: number;
-  /** The origins `fetch` may send the access token to, e.g. "https://api.example.com". Default: none. */
+  /**
+   * The origins `fetch` may send the access token to, e.g. "https://api.example.com".
+   * `http:` only for a loopback host or with `allowInsecureHttp`. Default: none.
+   */
   allowedOrigins?: string[];
+  /** Lets `allowedOrigins` hold `http:` origins of other hosts, where the access token can be read on its way. */
+  allowInsecureHttp?: boolean;
   /**
    * For several sessions over one store (browser tabs, processes): runs `run` while
    * holding a lock they share, gives it back when `run` has settled, and returns its
-   * result. Under a lock the store and not memory says which refresh token is current. An
-   * access token already in memory is used until it is about to expire or is refused, also
-   * when another holder of the lock has signed out.
+   * result.
+   *
+   * With a shared store, the store says who is signed in: `accessToken` and `signOut` act
+   * on the session whose refresh token is in it, also when another tab has signed another
+   * user in since. (`fetch` does not: it rejects with SignedOutError rather than send one
+   * user's request as another.) An access token already in memory is used until it is about
+   * to expire or is refused, also when another holder of the lock has signed out.
    */
   lock?: <T>(run: () => Promise<T>) => Promise<T>;
   /** What `fetch` sends with. It must honour `redirect: "manual"`. Default: the platform's. */
@@ -45,6 +54,8 @@ interface Held {
   refreshToken: string;
   expiresAt: number;
   sessionId: string | undefined;
+  /** Which session of this object's life the tokens are of: another number is another sign-in, whoever made it. */
+  era: number;
   /** Whether the store has the refresh token too. */
   saved: boolean;
 }
@@ -58,12 +69,12 @@ function isText(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
-/** The tokens a session can go on with, or undefined when one is missing. */
+/** The tokens a session can go on with, or undefined when one is missing. The era is for the caller to set. */
 function usable(tokens: Tokens): Held | undefined {
   if (typeof tokens !== "object" || tokens === null) return undefined;
   const { accessToken, refreshToken, expiresAt, sessionId } = tokens;
   if (!isText(accessToken) || !isText(refreshToken) || !Number.isFinite(expiresAt)) return undefined;
-  return { accessToken, refreshToken, expiresAt, sessionId, saved: false };
+  return { accessToken, refreshToken, expiresAt, sessionId, era: 0, saved: false };
 }
 
 /**
@@ -83,12 +94,17 @@ function webUrl(input: unknown): URL | undefined {
   return plain ? url : undefined;
 }
 
-function originOf(entry: unknown): string {
+function originOf(entry: unknown, allowInsecureHttp: boolean): string {
   const url = webUrl(entry);
   if (url === undefined || url.pathname !== "/" || url.search !== "" || url.hash !== "" || url.hostname.includes("*")) {
     throw new TypeError('allowedOrigins takes origins such as "https://api.example.com": a scheme, a host and a port');
   }
+  assertSecureUrl(url, allowInsecureHttp, "an origin in allowedOrigins");
   return url.origin;
+}
+
+function assertFunction(value: unknown, name: string): void {
+  if (value !== undefined && typeof value !== "function") throw new TypeError(`${name} must be a function`);
 }
 
 /** Whether the body can be sent a second time, after a 401. A stream cannot. */
@@ -134,8 +150,15 @@ export class Session {
   readonly #now: () => number;
 
   #held: Held | undefined;
-  /** Refresh tokens this session used up while the store may still have them. It must not bring one back. */
+  /** The era of the last session that began here. */
+  #eras = 0;
+  /**
+   * Refresh tokens the store may still have and this session must not take from it: those
+   * it used up, and what a store that could not be written still held of a session before.
+   */
   readonly #spent = new Set<string>();
+  /** The store could be neither written nor read, so what it holds is unknown. It is not read until it was written. */
+  #storeUnknown = false;
   /** The end of the queue: settles when the last action has, and never rejects. */
   #last: Promise<unknown> = Promise.resolve();
   /** The last refresh that failed, for the callers that were already waiting for it. */
@@ -148,10 +171,17 @@ export class Session {
     if (!Number.isFinite(skew) || skew < 0) throw new TypeError("refreshSkewSeconds must be a number of seconds, 0 or more");
     const origins = options.allowedOrigins ?? [];
     if (!Array.isArray(origins)) throw new TypeError("allowedOrigins must be a list");
+    const store: unknown = options.store === undefined ? memoryStore() : options.store;
+    for (const name of ["load", "save", "clear"] as const) {
+      if (typeof (store as Partial<TokenStore> | null)?.[name] !== "function") throw new TypeError("store must have load, save and clear");
+    }
+    assertFunction(options.lock, "lock");
+    assertFunction(options.fetch, "fetch");
+    assertFunction(options.now, "now");
     this.#api = api;
-    this.#store = options.store ?? memoryStore();
+    this.#store = store as TokenStore;
     this.#skewMs = skew * 1000;
-    this.#origins = new Set(origins.map(originOf));
+    this.#origins = new Set(origins.map((entry) => originOf(entry, options.allowInsecureHttp === true)));
     this.#lock = options.lock;
     this.#fetch = options.fetch;
     this.#now = options.now ?? Date.now;
@@ -165,7 +195,10 @@ export class Session {
   async adopt(tokens: Tokens): Promise<void> {
     const held = usable(tokens);
     if (held === undefined) throw new TypeError("adopt takes the tokens of a sign-in, with an access token, its expiry and a refresh token");
-    await this.#exclusive(() => this.#keep(held));
+    await this.#exclusive(() => {
+      held.era = ++this.#eras;
+      return this.#keep(held);
+    });
   }
 
   /**
@@ -189,10 +222,11 @@ export class Session {
    * Ends the session here first, and then at Chabi. A refresh that is running is waited
    * for: its new token is the one to revoke. When a step fails the others are still
    * taken, and the first failure is thrown at the end: when Chabi cannot be reached, the
-   * tokens are gone from this device all the same.
+   * tokens are gone from this device all the same. That holds for the lock too: when it
+   * fails without having run the steps, they are taken without it.
    */
   signOut(): Promise<void> {
-    return this.#exclusive(async () => {
+    const steps = async (): Promise<void> => {
       const failures: unknown[] = [];
       const step = async <T>(run: () => Promise<T>): Promise<T | undefined> => {
         try {
@@ -208,7 +242,8 @@ export class Session {
       await step(() => this.#clearStore());
       if (token !== undefined) await step(() => this.#api.logout(token));
       if (failures.length > 0) throw failures[0];
-    });
+    };
+    return this.#exclusive(steps, true);
   }
 
   /**
@@ -220,10 +255,16 @@ export class Session {
    * A redirect is not followed, wherever it leads: it rejects with ChabiUnavailableError.
    * Pass `redirect: "manual"` to get the redirect itself as the answer.
    *
+   * The request is sent as the session held when `fetch` was called, or not at all: when
+   * another one has taken its place by the time there is a token (another tab signed
+   * another user in, or `adopt` was called), this rejects with SignedOutError before
+   * anything is sent.
+   *
    * There is no time limit but the one in `init.signal`. That signal does not stop a
    * refresh that is running.
    */
   async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+    const caller = this.#held?.era; // read before anything is waited for
     const url = webUrl(input);
     if (url === undefined) throw new TypeError("fetch takes an absolute http or https URL, as a string or a URL, with no user name or password in it");
     if (!this.#origins.has(url.origin)) throw new TypeError(`the access token is not sent to ${url.origin}: it is not one of allowedOrigins`);
@@ -243,6 +284,8 @@ export class Session {
 
     request.signal?.throwIfAborted();
     const first = await this.#current();
+    // What was asked for as one user is not done as another. A session that held nothing yet has no other.
+    if (caller !== undefined && first.era !== caller) throw new SignedOutError();
     const response = await this.#send(url, request, headers, first.accessToken);
     if (response.status !== 401) return response;
 
@@ -255,7 +298,7 @@ export class Session {
       throw error;
     }
     // Somebody else has signed in since: what the first user asked for is not done as the second.
-    if (next.sessionId !== first.sessionId) return response;
+    if (next.era !== first.era) return response;
     discard(response);
     return this.#send(url, request, headers, next.accessToken);
   }
@@ -286,15 +329,41 @@ export class Session {
     return response;
   }
 
-  /** Runs `action` after every earlier one has settled, inside the lock when there is one. */
-  #exclusive<T>(action: () => Promise<T>): Promise<T> {
+  /**
+   * Runs `action` after every earlier one has settled, inside the lock when there is one.
+   * With `regardless`, a lock that fails without having run it does not keep it from running.
+   */
+  #exclusive<T>(action: () => Promise<T>, regardless = false): Promise<T> {
     const lock = this.#lock;
-    const result = this.#last.then(() => (lock === undefined ? action() : lock(action)));
+    const result = this.#last.then(() => (lock === undefined ? action() : this.#locked(lock, action, regardless)));
     this.#last = result.then(
       () => undefined,
       () => undefined,
     );
     return result;
+  }
+
+  /**
+   * Runs `action` inside the lock, once, and settles when both have: a lock that gives up
+   * while the action is still running (a time limit, a stolen lock) must not let the next
+   * action start beside it, and send the same refresh token. The lock's error is thrown,
+   * and otherwise the outcome is the action's.
+   */
+  async #locked<T>(lock: NonNullable<SessionOptions["lock"]>, action: () => Promise<T>, regardless: boolean): Promise<T> {
+    const state: { running?: Promise<T>; over: boolean } = { over: false };
+    // A lock that has given up and runs it later all the same runs nothing: the queue has moved on.
+    const run = (): Promise<T> => (state.over ? Promise.resolve(undefined as T) : (state.running ??= action()));
+    try {
+      await lock(run);
+      if (state.running === undefined) throw new TypeError("the lock settled without running what it was given");
+    } catch (error) {
+      state.over = true;
+      if (regardless) state.running ??= action();
+      await state.running?.catch(() => undefined);
+      throw error;
+    }
+    state.over = true;
+    return state.running;
   }
 
   /** The tokens to use now: the held ones, or those of one refresh. */
@@ -311,6 +380,7 @@ export class Session {
   }
 
   async #refresh(): Promise<Held> {
+    const before = this.#held;
     const token = await this.#refreshToken();
     if (token === undefined) {
       this.#held = undefined; // under a lock: another holder has signed out
@@ -328,6 +398,11 @@ export class Session {
     }
     // The token was used and there is no next one.
     if (fresh === undefined) throw await this.#end(token);
+    // The session goes on when Chabi names the same one; without a name on both sides, only
+    // when the token was this session's own. Anything else is what another holder put in the store.
+    const named = before?.sessionId !== undefined && fresh.sessionId !== undefined;
+    const same = before !== undefined && (named ? fresh.sessionId === before.sessionId : token === before.refreshToken);
+    fresh.era = same ? before.era : ++this.#eras;
     this.#spent.add(token);
     await this.#keep(fresh);
     return fresh;
@@ -352,9 +427,26 @@ export class Session {
     if (token !== undefined) this.#spent.add(token);
   }
 
+  /** Empties the store. When it cannot be, what stays in it is not this session's, and is not taken from it later. */
   async #clearStore(): Promise<void> {
-    await this.#store.clear();
+    try {
+      await this.#store.clear();
+    } catch (error) {
+      try {
+        const left: unknown = await this.#store.load();
+        if (isText(left) && left !== this.#held?.refreshToken) this.#spent.add(left);
+      } catch {
+        this.#storeUnknown = true;
+      }
+      throw error;
+    }
+    this.#storeIsOurs();
+  }
+
+  /** The store was written: it holds what this session put there, or nothing. */
+  #storeIsOurs(): void {
     this.#spent.clear();
+    this.#storeUnknown = false;
   }
 
   /** Memory first, so that this run goes on when the store fails; then the store; only then is the access token handed out. */
@@ -364,9 +456,9 @@ export class Session {
     try {
       await this.#store.save(fresh.refreshToken);
       fresh.saved = true;
-      this.#spent.clear();
+      this.#storeIsOurs();
     } catch (error) {
-      // What the store still has is a used token. Left there, the next start would send it again.
+      // What the store still has is a used token, or another session's. Left there, the next start would send it.
       try {
         await this.#clearStore();
       } catch {
@@ -378,11 +470,13 @@ export class Session {
 
   /**
    * The current refresh token. Under a lock another holder may have exchanged the one in
-   * memory, so the store says, and memory only when the store could not save.
+   * memory, so the store says, and memory only when the store could not save. What a store
+   * that could not be written still held at that moment is never used.
    */
   async #refreshToken(): Promise<string | undefined> {
     const held = this.#held;
     if (held !== undefined && this.#lock === undefined) return held.refreshToken;
+    if (this.#storeUnknown) return held?.refreshToken;
     const kept: unknown = await this.#store.load();
     if (isText(kept) && !this.#spent.has(kept)) return kept;
     return held !== undefined && !held.saved ? held.refreshToken : undefined;

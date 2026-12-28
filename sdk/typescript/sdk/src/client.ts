@@ -54,6 +54,7 @@ export class PublicClient {
   readonly origin: string;
   readonly #api: AuthApi;
   readonly #fetch: typeof globalThis.fetch | undefined;
+  readonly #allowInsecureHttp: boolean;
 
   /**
    * Throws a TypeError when the options hold a client secret or an Authorization header
@@ -78,6 +79,7 @@ export class PublicClient {
     });
     this.origin = http.origin;
     this.#fetch = options.fetch;
+    this.#allowInsecureHttp = options.allowInsecureHttp === true;
     const issuer = options.issuer ?? options.baseUrl.replace(/\/+$/, "");
     // The whole identification of a public application: its client ID, in the body. No header, no secret.
     this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId, refuseSecret);
@@ -154,9 +156,16 @@ export class PublicClient {
   /**
    * A session that refreshes and signs out through this client. Make one and keep it for
    * as long as the user is signed in (see Session). Unless the options say otherwise its
-   * `fetch` sends the access token to this client's origin only, with this client's fetch.
+   * `fetch` sends the access token to this client's origin only, with this client's fetch
+   * and its `allowInsecureHttp`.
    */
   session(options: Omit<SessionOptions, "api"> = {}): Session {
-    return new Session({ ...options, api: this, allowedOrigins: options.allowedOrigins ?? [this.origin], fetch: options.fetch ?? this.#fetch });
+    return new Session({
+      ...options,
+      api: this,
+      allowedOrigins: options.allowedOrigins ?? [this.origin],
+      allowInsecureHttp: options.allowInsecureHttp ?? this.#allowInsecureHttp,
+      fetch: options.fetch ?? this.#fetch ?? undefined,
+    });
   }
 }
