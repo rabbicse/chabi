@@ -22,9 +22,17 @@ type AuditServiceClient interface {
 	ListAuditEvents(ctx context.Context, in *ListAuditEventsRequest, opts ...grpc.CallOption) (*ListAuditEventsResponse, error)
 	// ExportAuditEvents reads the tenant's trail oldest first, for pulling into
 	// another system. It is the gRPC form of
-	// GET /api/v1/tenants/{tenant_id}/audit-events/export. Events of the last
-	// ten seconds are held back. A page holds at most 1000 events (500 by
-	// default); one with fewer events than the limit is the last one for now.
+	// GET /api/v1/tenants/{tenant_id}/audit-events/export. A page holds at most
+	// 1000 events (500 by default); one with fewer events than the limit is the
+	// last one for now.
+	//
+	// Events of the last ten seconds are held back. Differences between the
+	// clocks of instances and the time a write takes count together against
+	// those ten seconds; if they come to more, an event can be missed.
+	//
+	// Keep next_cursor to continue; store the cursor only after you have stored
+	// every line. With a cursor, from cannot go back before it; to read a window
+	// again, leave the cursor out.
 	ExportAuditEvents(ctx context.Context, in *ExportAuditEventsRequest, opts ...grpc.CallOption) (*ExportAuditEventsResponse, error)
 }
 
@@ -62,9 +70,17 @@ type AuditServiceServer interface {
 	ListAuditEvents(context.Context, *ListAuditEventsRequest) (*ListAuditEventsResponse, error)
 	// ExportAuditEvents reads the tenant's trail oldest first, for pulling into
 	// another system. It is the gRPC form of
-	// GET /api/v1/tenants/{tenant_id}/audit-events/export. Events of the last
-	// ten seconds are held back. A page holds at most 1000 events (500 by
-	// default); one with fewer events than the limit is the last one for now.
+	// GET /api/v1/tenants/{tenant_id}/audit-events/export. A page holds at most
+	// 1000 events (500 by default); one with fewer events than the limit is the
+	// last one for now.
+	//
+	// Events of the last ten seconds are held back. Differences between the
+	// clocks of instances and the time a write takes count together against
+	// those ten seconds; if they come to more, an event can be missed.
+	//
+	// Keep next_cursor to continue; store the cursor only after you have stored
+	// every line. With a cursor, from cannot go back before it; to read a window
+	// again, leave the cursor out.
 	ExportAuditEvents(context.Context, *ExportAuditEventsRequest) (*ExportAuditEventsResponse, error)
 }
 

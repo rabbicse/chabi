@@ -68,13 +68,17 @@ func (x *AuditExport) Lines() []AuditLine {
 // Events of the last 10 seconds are held back. An event gets its time from
 // the clock of the instance that made it and is stored a little later, so a
 // very recent one could still appear behind a cursor that a caller has already
-// passed. Instances whose clocks differ by more than that, or a slower write,
-// can still cause a missed event; a caller that needs certainty reads an
-// overlapping time window again and drops duplicates by ID.
+// passed. A difference between instance clocks and the time a write takes
+// count together against those 10 seconds; if they come to more, an event can
+// still be missed. A caller that needs certainty reads an overlapping time
+// window again, without a cursor, and drops duplicates by ID.
 //
 // The cursor is a position in the trail, not a snapshot: sent again later, it
-// returns what has been added since. It is bound to the tenant and to the type
-// and actor filters, but not to From and Until, so a caller may move its window.
+// returns what has been added since. A caller stores it only after it has
+// stored every event of the page. It is bound to the tenant and to the type
+// and actor filters, but not to From and Until, so a caller may move its
+// window forward. With a cursor, From cannot go back before it; to read a
+// window again, leave the cursor out.
 func (s *Service) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, cursor string, limit int) (*AuditExport, error) {
 	if limit == 0 {
 		limit = auditExportDefault

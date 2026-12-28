@@ -606,6 +606,8 @@ func (a *API) exportAuditEvents(w http.ResponseWriter, r *http.Request) error {
 		body.WriteByte('\n')
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
+	// A body cut short on the way must not pass for a shorter page.
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
 	if x.NextCursor != "" {
 		w.Header().Set("Next-Cursor", x.NextCursor)
 	}
@@ -613,11 +615,15 @@ func (a *API) exportAuditEvents(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// timeParam reads an optional time from the query. Zero means it was not sent.
+// timeParam reads an optional time from the query. Zero means it was not sent;
+// a parameter sent empty is refused, as an empty cursor is.
 func timeParam(q url.Values, name string) (time.Time, error) {
+	if !q.Has(name) {
+		return time.Time{}, nil
+	}
 	v := q.Get(name)
 	if v == "" {
-		return time.Time{}, nil
+		return time.Time{}, domain.Invalid(name, "must not be empty")
 	}
 	t, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {

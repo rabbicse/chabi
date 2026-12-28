@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,8 @@ func TestAuditExportErrorsUseTheEnvelope(t *testing.T) {
 		"limit=ten":      "limit",
 		"from=yesterday": "from",
 		"to=tomorrow":    "to",
+		"from=":          "from",
+		"to=":            "to",
 		"cursor=garbage": "cursor",
 		"cursor=":        "cursor",
 		"from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z": "to",
@@ -194,5 +197,25 @@ func TestAuditExportErrorsUseTheEnvelope(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || r.Body.Error.Details[field] == "" {
 			t.Fatalf("%s: %q %s", query, r.Header.Get("Content-Type"), r.Raw)
 		}
+	}
+}
+
+// The page is complete before it is written, so its length is declared: a body
+// cut on the way is then an error to every client, not a shorter page.
+func TestAuditExportDeclaresItsLength(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	for _, email := range []string{"ada@example.com", "bob@example.com", "cy@example.com", "dee@example.com"} {
+		h.user(client, email)
+	}
+	h.env.Clock.Advance(time.Minute)
+
+	r := h.do("GET", "/api/v1/tenants/"+tid+"/audit-events/export", adminKey, nil)
+	exportLines(t, r)
+	if len(r.Raw) <= 2048 {
+		t.Fatalf("a page of %d bytes is too small to show this", len(r.Raw))
+	}
+	if got := r.Header.Get("Content-Length"); got != strconv.Itoa(len(r.Raw)) {
+		t.Fatalf("Content-Length %q, the body has %d bytes", got, len(r.Raw))
 	}
 }
