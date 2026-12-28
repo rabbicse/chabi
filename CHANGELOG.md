@@ -295,7 +295,9 @@ breaking changes; they are marked **Breaking**.
 - **Example single sign-on setup (`examples/sso`):** a sign-in app and two web apps.
   Single sign-on is not ready: still being built and not independently reviewed. With
   `prompt=none`, its sign-in app sends a failure back to the application, at the
-  `redirect_to` in Chabi's error, instead of showing its own error page.
+  `redirect_to` in Chabi's error, instead of showing its own error page. A Python
+  walk-through (`examples/sso/api`) makes the same calls over REST or GraphQL, with no
+  browser.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi

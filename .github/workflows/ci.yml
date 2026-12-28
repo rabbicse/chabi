@@ -720,6 +720,11 @@ jobs:
           echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - name: Configure
         run: ./examples/setup.sh && ./examples/sso/configure.sh
+      - name: API walk-through (REST and GraphQL)
+        # Prints step names, statuses and error codes only.
+        run: |
+          python3 examples/sso/api/walkthrough.py
+          python3 examples/sso/api/walkthrough.py --transport graphql
       - name: Vet and test the Go programs
         working-directory: examples/sso
         run: go vet ./... && go test -race -count=1 ./...

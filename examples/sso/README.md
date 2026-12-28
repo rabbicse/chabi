@@ -63,6 +63,17 @@ environment before `run.sh`; both are used by all three programs. (Do not put th
   as the app sessions they opened.
 - Mobile apps are not part of this example yet.
 
+## Without a browser
+
+[`api/walkthrough.py`](api) goes through the same single sign-on with API calls only, in one
+Python file that plays the sign-in app's server and both apps' servers. It is not ready for
+production either. It needs Chabi, `setup.sh` and `configure.sh`, but not `run.sh`:
+
+```sh
+python3 examples/sso/api/walkthrough.py                       # REST
+python3 examples/sso/api/walkthrough.py --transport graphql   # the same through GraphQL
+```
+
 ## What the sign-in app must do
 
 Each rule below is done by the sign-in app, in `signin/` (with `internal/web/` for the
