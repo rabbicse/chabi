@@ -336,8 +336,11 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 		s.staleBrowser(w)
 		return
 	}
-	code := "login_required"
-	if tok := s.token(b); tok != "" {
+	code, silent := "login_required", promptNone(params)
+	// With prompt=none Chabi is asked also when there is no shared sign-in: the
+	// app expects the answer at its redirect_uri, and only Chabi knows whether
+	// that address is the app's.
+	if tok := s.token(b); tok != "" || silent {
 		auth, err := s.chabi.Authorize(r.Context(), params, Credentials{}, tok)
 		if err == nil {
 			s.sessions.TakeRequest(b, id)
@@ -346,6 +349,11 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		ce := asChabi(err)
 		noteCode(r, ce.Code)
+		if silent && leadsBack(ce.RedirectTo, params) {
+			s.sessions.TakeRequest(b, id)
+			seeOther(w, ce.RedirectTo)
+			return
+		}
 		if ce.Code != "login_required" && ce.Code != "account_selection_required" {
 			s.sessions.TakeRequest(b, id)
 			s.chabiFailed(w, r, ce)
@@ -353,8 +361,9 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		code = ce.Code
 	}
-	if promptNone(params) {
-		// prompt=none: the app asked for no page, so never show the form.
+	if silent {
+		// The app asked for no page, and Chabi gave no address that leads back
+		// to it: show an error, never the form.
 		s.sessions.TakeRequest(b, id)
 		s.fail(w, http.StatusBadRequest, "Sign-in needed", "The app asked to sign in without showing anything, and that is not possible now.", code)
 		return
@@ -497,18 +506,29 @@ func (s *server) signedIn(w http.ResponseWriter, r *http.Request, b *Browser, p 
 	s.redirect(w, r, p.Params, auth)
 }
 
-// redirect sends the browser to Chabi's redirect_to, and only when it is the
-// request's redirect_uri followed by a query. Otherwise it shows a page.
+// leadsBack reports whether to, a redirect_to from Chabi, is the request's
+// redirect_uri followed by a query, with no fragment, space or line break. It
+// is the one rule for sending a browser anywhere, for a code or an error.
+func leadsBack(to string, params url.Values) bool {
+	base := params.Get("redirect_uri")
+	return base != "" && strings.HasPrefix(to, base+"?") && !strings.ContainsAny(to, "\r\n\t #")
+}
+
+func seeOther(w http.ResponseWriter, to string) {
+	w.Header().Set("Location", to)
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// redirect sends the browser to Chabi's redirect_to if it leads back to the
+// app that asked. Otherwise it shows a page.
 func (s *server) redirect(w http.ResponseWriter, r *http.Request, params url.Values, auth *Authorization) {
-	to, base := auth.RedirectTo, params.Get("redirect_uri")
-	if base == "" || !strings.HasPrefix(to, base+"?") || strings.ContainsAny(to, "\r\n\t ") {
+	if !leadsBack(auth.RedirectTo, params) {
 		noteCode(r, "unexpected_redirect")
 		s.fail(w, http.StatusBadGateway, "Sign-in did not finish",
 			"Chabi's answer did not lead back to the app that asked.", "unexpected_redirect")
 		return
 	}
-	w.Header().Set("Location", to)
-	w.WriteHeader(http.StatusSeeOther)
+	seeOther(w, auth.RedirectTo)
 }
 
 // GET /: the account page.

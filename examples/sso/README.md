@@ -79,8 +79,8 @@ parts both programs share):
 | Refuse to be framed and load no scripts: `X-Frame-Options: DENY`, a `Content-Security-Policy` with `default-src 'none'` and `frame-ancestors 'none'`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every response; serve only https | `internal/web/web.go` (`Secure`), `internal/devtls/` |
 | Keep each authorization request separately (random request ID, bound to the browser session, single use, 10 minutes), so two tabs cannot mix them; accept only the parameters Chabi takes, each once, and forward them unchanged | `signin/session.go` (`AddRequest`, `TakeRequest`), `signin/server.go` (`checkRequest`, `authorize`) |
 | Send the old `sso_token` with the new credentials, so Chabi ends the old shared sign-in when another account signs in | `signin/server.go` (`login`, `mfa`) |
-| Show the login and MFA forms for `login_required`, `account_selection_required` and `mfa_required`; with `prompt=none`, show an error page instead of a form. Any other refusal (`consent_required`, say) gets a "Sign-in did not finish" page with the code | `signin/server.go` (`authorize`, `signedIn`, `chabiFailed`), `signin/pages.go` |
-| Redirect only to the `redirect_to` Chabi returned, and only when it is the request's `redirect_uri` followed by `?`; never redirect on an error, but show a page | `signin/server.go` (`redirect`, `fail`) |
+| Show the login and MFA forms for `login_required`, `account_selection_required` and `mfa_required`, but never with `prompt=none`: then ask Chabi even when the browser has no shared sign-in, and send the browser back to the app with the error, to the `redirect_to` in Chabi's error details. Show an error page if there is no such address or it breaks the next rule. Any other refusal (`consent_required`, say) gets a "Sign-in did not finish" page with the code | `signin/server.go` (`authorize`, `signedIn`, `chabiFailed`), `signin/pages.go` |
+| Redirect only to the `redirect_to` Chabi returned, with a code or with a `prompt=none` error, and only when it is the request's `redirect_uri` followed by `?`, with no fragment, space or line break; for anything else, show a page | `signin/server.go` (`leadsBack`, `redirect`, `authorize`, `fail`) |
 | Show which account is signed in, offer "Use another account" on the login form, and "Sign out everywhere" on its account page (`/`), which ends the shared sign-in at Chabi and keeps the token if that fails | `signin/pages.go`, `signin/server.go` (`account`, `logout`) |
 
 Each web app (`webapp/`) does its part of the contract: PKCE and `state` on every
@@ -101,3 +101,5 @@ Chabi running with `CHABI_MFA_KEY` set (one test uses two-step sign-in), `exampl
 ```sh
 cd examples/sso/e2e && npm ci && npx playwright test
 ```
+
+There are seven browser tests; all must pass, with none skipped.
