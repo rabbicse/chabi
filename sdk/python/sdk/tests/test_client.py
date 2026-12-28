@@ -717,6 +717,9 @@ class ClientTest(unittest.TestCase):
                     "client_\u017fecret",
                     "clientSecret",
                     "CLIENTSECRET",
+                    "sign_in_client_secret",
+                    "Sign_In_Client_\u017fecret",
+                    "signInClientSecret",
                 ):
                     with self.subTest(way=way, name=ascii(name)):
                         with self.assertRaises(ValueError) as caught:
@@ -770,6 +773,18 @@ class ClientTest(unittest.TestCase):
                 "/%2e%2e;/admin",
                 "/..%3b/admin",
                 "/..%3Bx/admin",
+                "/%252e%252e/admin",
+                "/%25252e./admin",
+                "/api/..%252f..%252fadmin",
+                "/..%00/admin",
+                "/..%00.png/admin",
+                "/..%20/admin",
+                "/%20../admin",
+                "/..%2520/admin",
+                "/..%09/admin",
+                "/..%3fx/admin",
+                "/..%23x/admin",
+                "/.%20/admin",
                 "/api?x=1#y",
                 "//evil.example/x",
                 "/\\evil.example/x",
@@ -787,7 +802,10 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(fake.requests, [])
 
             # Dots elsewhere are nobody's parent directory.
-            for path in ("/a..b/...", "/v1.2/x?next=/../y", "/users/a%2Fb", "/a;v=../b", "/x?y=/..;/z"):
+            for path in (
+                "/a..b/...", "/v1.2/x?next=/../y", "/users/a%2Fb", "/a;v=../b", "/x?y=/..;/z",
+                "/a%20b/%25", "/a%00..", "/x?y=/%252e%252e/", "/...%20/a..%20b",
+            ):
                 self.refused(lambda: client.request("GET", path), "not_found")
                 self.assertEqual(fake.requests[-1]["path"], "/auth" + path)
 

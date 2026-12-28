@@ -67,6 +67,12 @@ CUT_SHORT = {
     "an answer over the limit": b"HTTP/1.1 200 OK\r\nContent-Length: 9000000\r\n\r\nBODY-MARKER",
     "part of a chunk": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nBODY-MARKER",
     "no last chunk": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\nBODY-MARKER\r\n",
+    # The body is all there, and nothing says so.
+    "a length that is no number": b"HTTP/1.1 200 OK\r\nContent-Length: many\r\n\r\nBODY-MARKER",
+    "a negative length": b"HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nBODY-MARKER",
+    "an empty length": b"HTTP/1.1 503 Unavailable\r\nContent-Length:\r\n\r\nBODY-MARKER",
+    "chunks in another coding": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\nb\r\nBODY-MARKER\r\n",
+    "another coding and a length": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nContent-Length: 11\r\n\r\nBODY-MARKER",
 }
 
 
@@ -167,6 +173,9 @@ class HttpTest(unittest.TestCase):
             ("GET", b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n", b""),
             ("HEAD", b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", b""),
             ("HEAD", b"HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n", b""),
+            ("HEAD", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", b""),
+            ("GET", b"HTTP/1.1 204 No Content\r\nContent-Length: many\r\n\r\n", b""),
+            ("GET", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", b"hello"),
             ("GET", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", b""),
             ("GET", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", b"hello"),
             ("GET", b"HTTP/1.1 503 Unavailable\r\nContent-Length: 5\r\n\r\nhello", b"hello"),

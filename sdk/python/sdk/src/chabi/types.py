@@ -92,7 +92,10 @@ class Forwarded:
     ``ip`` is one IPv4 or IPv6 address, with no port and no zone. Chabi uses it only with
     ``CHABI_TRUST_PROXY_HEADERS=true``, and sees this server's address otherwise. Take it
     from the connection or from a proxy you run: what a user can write into a header is not
-    an address to pass on. ``user_agent`` is the user's ``User-Agent`` header; it is cut to
+    an address to pass on. This server has to reach Chabi directly, or through a proxy
+    that leaves ``X-Forwarded-For`` as it is: Chabi takes the last address in it, so behind a
+    proxy that adds the one it sees, that is this server's, and ``ip`` is ignored without a
+    word. ``user_agent`` is the user's ``User-Agent`` header; it is cut to
     512 characters.
     """
 

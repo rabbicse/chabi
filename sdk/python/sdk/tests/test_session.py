@@ -1331,6 +1331,42 @@ class SessionTest(unittest.TestCase):
                         self.assertIn(LOGOUT, shown(caught.exception))
                         self.assert_clean(caught.exception, tokens.access_token, tokens.refresh_token)
 
+            # What a store's error came out of is told too, and the caller's own error is left as it was.
+            class Wrapping(Store):
+                def load(self) -> str | None:
+                    try:
+                        raise OSError("load: disk")
+                    except OSError:
+                        raise Broken("load")
+
+                def clear(self) -> None:
+                    try:
+                        raise OSError("clear: disk")
+                    except OSError:
+                        raise Broken("clear")
+
+            for handling in (False, True):
+                with self.subTest(handling=handling):
+                    session = r.session(store=Wrapping(), lock=AppLock())
+                    session.adopt(r.sign_in())
+                    own = KeyError("something else")
+                    r.down = True
+                    with self.assertRaises(Broken) as caught:
+                        if handling:
+                            try:
+                                raise own
+                            except KeyError:
+                                session.sign_out()
+                        else:
+                            session.sign_out()
+                    r.down = False
+                    *before, logout, transport = causes(caught.exception)
+                    self.assertEqual([str(error) for error in before], ["load", "load: disk", "clear", "clear: disk"])
+                    self.assertIsInstance(logout, ChabiUnavailableError)
+                    self.assertIsInstance(transport, TransportFailure)
+                    self.assertIsNone(own.__cause__)
+                    self.assertIsNone(own.__context__)
+
             # A cause that an error came with is kept, and one error raised twice makes no ring.
             class Same(Store):
                 error = Broken("the same")

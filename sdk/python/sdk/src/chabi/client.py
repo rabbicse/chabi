@@ -62,7 +62,9 @@ class PublicClient(_Client):
     ``iss`` Chabi answers with: by default ``base_url`` without trailing slashes.
     ``timeout``, in seconds, is for each wait on the socket and not for a whole call.
     ``transport`` sends the requests in place of ``urllib``. It gets each request with a
-    path that it joins to its own base URL, and must not follow redirects.
+    path that it joins to its own base URL, and must not follow redirects. It must also raise
+    when it did not get the whole answer (fewer bytes than ``Content-Length``, no last chunk):
+    nothing here can tell that afterwards.
 
     It takes no client secret, and sends none.
     """
@@ -271,8 +273,9 @@ class ConfidentialClient(_Client):
     options are those of ``PublicClient``, and ``client_secret``: take it from the server's
     configuration, never from code. The program that has it must not leave the server.
 
-    The client ID and the secret go as HTTP Basic with every call but ``profile``,
-    ``authorize``, and ``request`` with a GET, with ``bearer`` or with ``identify=False``.
+    The client ID and the secret go as HTTP Basic with every call but ``profile`` and
+    ``authorize``. With ``request`` they go only with a POST, not with ``bearer`` or
+    ``identify=False``, and never to ``/api/v1/oauth/authorize``.
     The secret goes nowhere else, and ``repr()`` does not show it; ``vars()`` does, as of
     any Python object.
 
@@ -449,14 +452,18 @@ class ConfidentialClient(_Client):
         """Any other route that answers in Chabi's envelope, with the same errors.
 
         ``path`` starts with ``/`` and stays under the base URL. ``body`` is sent as JSON, as
-        it is. With ``bearer`` the call is the user's. Without it, it carries the client ID
-        and the secret as HTTP Basic, unless it is a GET (Chabi has no GET route that reads
-        them) or ``identify`` is false. Pass ``identify=False`` for a route that reads none:
-        ``/api/v1/oauth/authorize`` is one, and takes a ``client_id`` in the body.
+        it is. With ``bearer`` the call is the user's. Without it, a POST carries the client
+        ID and the secret as HTTP Basic; a call with another method does not, because Chabi
+        reads them from no such route. Pass ``identify=False`` for a POST route that reads
+        none. ``/api/v1/oauth/authorize`` is one, and never gets them: it takes a
+        ``client_id`` in the body.
 
-        A body that holds this client's secret is a ``ValueError``, and without ``bearer`` so
-        is one with a member ``client_secret``. Returns the ``data`` of the answer as received.
+        This client's secret in ``path``, also percent-encoded, is a ``ValueError``. So is a
+        ``body`` with a value or a member name that is the secret (a longer string that
+        contains it is not found), and without ``bearer`` one with a member
+        ``client_secret``. Returns the ``data`` of the answer as received.
         """
+        _ops.refuse_secret_in_path(path, self.__client_secret)
         request = _ops.build_request(
             self._identify if identify else None,
             method,

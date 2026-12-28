@@ -225,16 +225,77 @@ class ConfidentialTest(unittest.TestCase):
             self.refused(lambda: client.request("PUT", provider, body=body, bearer=token), "not_found", 404)
             self.assertEqual(last(fake, provider), body)
 
-    def test_a_get_request_carries_no_identification(self) -> None:
+    def test_the_secret_goes_only_with_a_post_to_a_route_that_reads_it(self) -> None:
         with server_side() as (fake, client):
-            # No GET route of Chabi reads who the application is.
+            # Only POST routes of Chabi read who the application is.
             self.refused(lambda: client.request("get", ME), "unauthenticated")
-            self.assertNotIn("authorization", fake.requests[-1]["headers"])
-            self.refused(lambda: client.request("DELETE", "/api/v1/nothing"), "not_found", 404)
+            self.assertFalse("authorization" in fake.requests[-1]["headers"], "the header was sent")
+            for method in ("GET", "PUT", "PATCH", "DELETE"):
+                with self.subTest(method=method):
+                    self.refused(lambda: client.request(method, "/api/v1/nothing", identify=True), "not_found", 404)
+                    self.assertEqual(fake.requests[-1]["method"], method)
+                    self.assertFalse("authorization" in fake.requests[-1]["headers"], "the header was sent")
+            self.refused(lambda: client.request("post", "/api/v1/nothing"), "invalid_json", 400)
             self.assertEqual(fake.requests[-1]["headers"]["authorization"], basic(fake.client_id, SECRET))
             self.assertEqual(fake.requests[-1]["body"], b"")
             client.request("POST", CONFIRM, body={"token": fake.email_token}, identify=False)
-            self.assertNotIn("authorization", fake.requests[-1]["headers"])
+            self.assertFalse("authorization" in fake.requests[-1]["headers"], "the header was sent")
+
+    def test_a_request_to_authorize_carries_no_secret(self) -> None:
+        with server_side() as (fake, client):
+            pkce = create_pkce()
+            body = {
+                **PAIR,
+                "client_id": fake.client_id,
+                "redirect_uri": REDIRECT,
+                "response_type": "code",
+                "state": "a state of its own",
+                "code_challenge": pkce.challenge,
+                "code_challenge_method": pkce.method,
+            }
+            ways: tuple[dict[str, Any], ...] = ({}, {"identify": True}, {"identify": False})
+            for options in ways:
+                answer = client.request("POST", AUTHORIZE, body=body, **options)
+                self.assertFalse("authorization" in fake.requests[-1]["headers"], "the header was sent")
+                self.assertEqual(last(fake, AUTHORIZE), body)
+            self.assertTrue(client.exchange_code(answer["code"], REDIRECT, pkce.verifier).access_token)
+
+            # The same route, written in another way.
+            for path in (
+                AUTHORIZE + "?x=1",
+                AUTHORIZE + "/",
+                AUTHORIZE + ";x=1",
+                "/api//v1/oauth/authorize",
+                "/api/v1/oauth/%61uthorize",
+                "/api/v1%2foauth%2Fauthorize",
+                "/API/v1/OAuth/Authorize",
+            ):
+                with self.subTest(path=path):
+                    with contextlib.suppress(ChabiApiError):
+                        client.request("POST", path, body=body)
+                    self.assertEqual(fake.requests[-1]["path"], path)
+                    self.assertFalse("authorization" in fake.requests[-1]["headers"], "the header was sent")
+
+    def test_a_request_path_does_not_hold_the_client_secret(self) -> None:
+        ways: tuple[dict[str, Any], ...] = ({}, {"identify": False}, {"bearer": "AT-MARKER"})
+        for secret, forms in (
+            (SECRET, (SECRET, "SECRET%2DMARKER", "SECRET%252DMARKER", "x" + SECRET + "y")),
+            ("a secret/+\u00e9", ("a%20secret%2F%2B%C3%A9", "a+secret%2F%2B%C3%A9", "a%2520secret%252F%252B%25C3%25A9")),
+        ):
+            with server_side(secret) as (fake, client):
+                for form in forms:
+                    for path in (f"/api/v1/x?token={form}", f"/api/v1/x/{form}/y"):
+                        if "+" in form and "?" not in path:
+                            continue  # a plus is a space in a query only
+                        for method in ("GET", "POST"):
+                            for options in ways:
+                                with self.subTest(form=forms.index(form), query="?" in path, method=method):
+                                    with self.assertRaises(ValueError) as caught:
+                                        client.request(method, path, **options)
+                                    self.assertFalse(form in shown(caught.exception), "the error shows it")
+                self.assertEqual(len(fake.requests), 0)
+                # A percent sign that is not the start of an escape is nobody's secret.
+                self.refused(lambda: client.request("GET", "/api/v1/x?q=100%25+%zz"), "not_found", 404)
 
     def test_introspection_reports_the_live_state(self) -> None:
         with server_side() as (fake, client):

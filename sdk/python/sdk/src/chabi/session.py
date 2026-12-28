@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import math
+import sys
 import threading
 import time
 import urllib.parse
@@ -120,12 +121,21 @@ def _joined(failures: list[Exception]) -> Exception:
     """The first of the failures, with the others behind it as its causes, for a traceback to show.
 
     Not as its context: raised while another error is handled, it would get that one instead.
+    A cause hides the context an error came with, so that is made a cause as well, unless it
+    is the error the caller of the session is handling: that one is not of these failures.
     """
+    handled = sys.exc_info()[1]
     last: BaseException = failures[0]
     seen = {id(last)}
     for error in failures[1:]:
-        while last.__cause__ is not None and id(last.__cause__) not in seen:
-            last = last.__cause__
+        while True:
+            behind = last.__cause__
+            if behind is None and not last.__suppress_context__ and last.__context__ is not handled:
+                behind = last.__context__
+            if behind is None or id(behind) in seen:
+                break
+            last.__cause__ = behind
+            last = behind
             seen.add(id(last))
         if id(error) not in seen:
             last.__cause__ = error

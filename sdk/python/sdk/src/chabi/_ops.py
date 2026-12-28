@@ -15,11 +15,12 @@ import base64
 import ipaddress
 import json
 import unicodedata
+import urllib.parse
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from ._version import __version__
-from ._wire import Request, Response, build, check_headers, read, to_json
+from ._wire import Request, Response, build, check_headers, decodings, read, to_json
 from .errors import ChabiUnavailableError
 from .pkce import Pkce, same_string
 from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, User
@@ -96,22 +97,25 @@ def _put_flag(body: dict[str, Any], name: str, value: object) -> None:
     body[name] = value
 
 
-def _names_client_secret(body: Any) -> bool:
-    """Whether Chabi would read a client secret from this JSON body.
+_CLIENT_SECRET = frozenset({"client_secret", "clientsecret"})
+# What the SSO routes call the secret of the application that shows the sign-in page.
+_SIGN_IN_CLIENT_SECRET = frozenset({"sign_in_client_secret", "signinclientsecret"})
+
+
+def _has_member(body: Any, names: frozenset[str]) -> bool:
+    """Whether Chabi would read a member of one of these names from this JSON body.
 
     Go matches the members of a JSON object without regard to case, by Unicode folding
-    (so U+017F, the long s, is an s); ``casefold`` folds at least as much for this name.
-    Only the members of the body itself are looked at: Chabi reads no nested one as the
-    secret. The camel-case name is refused too, as a slip for the same thing.
+    (so U+017F, the long s, is an s); ``casefold`` folds at least as much for these.
+    Only the members of the body itself are looked at: Chabi reads no nested one as a
+    secret. The camel-case names are there as slips for the same thing.
     """
-    return isinstance(body, dict) and any(
-        name.casefold() in ("client_secret", "clientsecret") for name in body
-    )
+    return isinstance(body, dict) and any(name.casefold() in names for name in body)
 
 
 def refuse_client_secret(body: Any) -> None:
     """Raise ``ValueError`` when Chabi would read a client secret from this JSON body."""
-    if _names_client_secret(body):
+    if _has_member(body, _CLIENT_SECRET | _SIGN_IN_CLIENT_SECRET):
         raise ValueError(
             "the public client does not send a client secret: it belongs on a server, "
             "never in code that runs on a user's device"
@@ -121,15 +125,27 @@ def refuse_client_secret(body: Any) -> None:
 def refuse_own_secret(body: Any, client_secret: str, bearer: str | None) -> None:
     """Raise ``ValueError`` for a JSON body that holds the client secret of a confidential client.
 
-    The secret itself is refused wherever it is in the body. A member that is named like one
-    is refused too, but not with ``bearer``: a management call can carry the secret of an
-    identity provider under that name.
+    The secret is found as a whole string: a value or the name of a member, at any depth. A
+    longer string that contains it is not looked into. A member ``client_secret`` is refused
+    too, whatever its value, but not with ``bearer``: a management call can carry the secret
+    of an identity provider under that name.
     """
-    if (bearer is None and _names_client_secret(body)) or to_json(client_secret) in to_json(body):
+    if (bearer is None and _has_member(body, _CLIENT_SECRET)) or to_json(client_secret) in to_json(body):
         raise ValueError(
             "the body holds a client secret: this client sends its own in the Authorization "
             "header, and nowhere else"
         )
+
+
+def refuse_secret_in_path(path: str, client_secret: str) -> None:
+    """Raise ``ValueError`` for a path or a query that holds the client secret, also percent-encoded.
+
+    Unlike a body, a path is written into logs on its way.
+    """
+    # In a query a plus is a space, for those who read it as a form.
+    for decode in (urllib.parse.unquote, urllib.parse.unquote_plus):
+        if any(client_secret in text for text in decodings(path, decode)):
+            raise ValueError("the path holds the client secret: it goes in the Authorization header, and nowhere else")
 
 
 def basic_authorization(client_id: str, client_secret: str) -> str:
@@ -306,6 +322,15 @@ def build_client_credentials(identify: Identify) -> Request:
     return build(*_TOKEN, form=form, authorization=authorization)
 
 
+def _is_authorize(path: str) -> bool:
+    """Whether this is the path of the authorize route, in any way that a server may read as it."""
+    route = [part for part in _AUTHORIZE[1].split("/") if part]
+    return any(
+        [part.split(";", 1)[0].casefold() for part in text.split("/") if part] == route
+        for text in decodings(path.split("?", 1)[0])
+    )
+
+
 def build_request(
     identify: Identify | None,
     method: str,
@@ -318,10 +343,11 @@ def build_request(
     """A call of any other route.
 
     With ``bearer`` the call is the user's. Without it, it carries the application's
-    identification, unless ``identify`` is ``None`` or the method is GET: no GET route of
-    Chabi reads who the application is, and a secret is not sent to a route that does not
-    read it. ``check_body`` gets the body, read back from the very text that is sent, and
-    raises to refuse it.
+    identification, unless ``identify`` is ``None`` or the method is GET. The part of it that
+    is an ``Authorization`` value holds the client secret: that goes only with a POST, and
+    never to the authorize route, whatever the caller asked for, because Chabi reads it
+    nowhere else. ``check_body`` gets the body, read back from the very text that is sent,
+    and raises to refuse it.
     """
     verb = method.upper()
     if verb not in _METHODS:
@@ -341,6 +367,8 @@ def build_request(
             text = to_json(identified)
         else:
             _, authorization = identify({})
+        if verb != "POST" or _is_authorize(path):
+            authorization = None
     if text is not None and check_body is not None:
         check_body(json.loads(text))
     return build(verb, path, json_text=text, bearer=bearer, authorization=authorization)

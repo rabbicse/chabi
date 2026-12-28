@@ -8,9 +8,10 @@ header value in an error: an error is often formatted into a log line.
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from .errors import ChabiUnavailableError, api_error
 
@@ -20,6 +21,12 @@ MAX_BODY_BYTES = 1 << 20
 _TOKEN_CHARS = frozenset(
     "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
+
+# What some servers drop around the name of a path segment, or drop with all that follows.
+_BLANK = "".join(map(chr, range(0x21))) + "\x7f"
+_DROPPED = re.compile(r"[;?#\x00-\x20\x7f]")
+
+_DECODINGS = 4
 
 
 @dataclass(frozen=True)
@@ -119,15 +126,27 @@ def to_json(body: Any) -> str:
     return json.dumps(body, separators=(",", ":"), allow_nan=False)
 
 
+def decodings(text: str, decode: Callable[[str], str] = urllib.parse.unquote) -> Iterator[str]:
+    """The text as it is, and as whoever decodes it once, twice and so on would read it."""
+    yield text
+    for _ in range(_DECODINGS):
+        decoded = decode(text)
+        if decoded == text:
+            return
+        yield decoded
+        text = decoded
+
+
 def check_path(path: str) -> None:
     """Raise ``ValueError`` for a path that could lead anywhere but below the base URL.
 
     The path is joined to the base URL and sent as it is, so a segment ``..`` would be
     resolved by whatever answers there: a base URL with a path of its own shares its
     host with something else, which must not get this request. A segment ``.`` or
-    ``..`` is refused wherever it is, also when it is percent-encoded or has something after
-    a ``;``, which some servers drop. So is a backslash, which some servers read as a
-    slash, and a ``#``, which starts a fragment.
+    ``..`` is refused wherever it is, also when it is percent-encoded, more than once too, and
+    when something follows that some servers drop: a ``;``, a space or a control character, an
+    encoded ``?`` or ``#``. So is a backslash, which some servers read as a slash, and a
+    ``#``, which starts a fragment.
     The path is not quoted in the error.
     Transports call this again before sending, for a request not made by ``build``.
     """
@@ -143,9 +162,10 @@ def check_path(path: str) -> None:
     before_query = path.split("?", 1)[0]
     if "\\" in before_query:
         raise ValueError("path must not contain a backslash")
-    segments = urllib.parse.unquote(before_query).replace("\\", "/").split("/")
-    if any(segment.split(";", 1)[0] in (".", "..") for segment in segments):
-        raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
+    for text in decodings(before_query):
+        for segment in text.replace("\\", "/").split("/"):
+            if _DROPPED.split(segment.lstrip(_BLANK), maxsplit=1)[0] in (".", ".."):
+                raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
 
 
 def check_headers(headers: Mapping[str, str]) -> None:

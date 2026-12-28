@@ -133,14 +133,32 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{host}"
 
 
+def _unknown_end(answer: Any) -> bool:
+    """Whether an answer says where it ends in a way that ``http.client`` does not read.
+
+    It would take such an answer to end where the connection does, so a cut one would pass
+    for a whole one: a ``Content-Length`` that is not a number, or any ``Transfer-Encoding``
+    but ``chunked`` alone. ``length`` is 0 for an answer that has no body, whatever its headers.
+    """
+    if answer.length == 0:
+        return False
+    coding = answer.headers.get("transfer-encoding")
+    if coding is not None:
+        return bool(coding.strip().lower() != "chunked")
+    return answer.length is None and answer.headers.get("content-length") is not None
+
+
 def send(url: str, request: Request, timeout: float, *, where: str | None = None) -> Response:
     """Send ``request`` to ``url`` and return the answer, whatever its status.
 
-    A redirect, no answer and an answer that cannot be read to its end all raise
+    A redirect, no answer, and an answer that cannot be read to its end or does not say in
+    a way ``http.client`` reads where that is, all raise
     ``ChabiUnavailableError("unavailable")``, whose message names the method and the
     path only (or ``where`` in place of the path) and whose cause is a ``TransportFailure``. At most
     ``MAX_BODY_BYTES + 1`` bytes of the answer are read. ``timeout`` is for each wait on the
-    socket, not for the whole call: an answer that trickles in can take longer.
+    socket, not for the whole call: an answer that trickles in can take longer. One case of
+    a cut answer cannot be told: when it has neither ``Content-Length`` nor
+    ``Transfer-Encoding``, it ends where the connection does.
 
     Only the scheme of ``url`` is checked here. A caller with a URL of its own (the
     key set fetch) calls ``assert_secure_url`` first; ``UrllibTransport`` does so
@@ -170,6 +188,8 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
                 redirect = True
             else:
                 headers = {name.lower(): value for name, value in answer.headers.items()}
+                if _unknown_end(answer):
+                    raise http.client.IncompleteRead(b"")
                 body = answer.read(MAX_BODY_BYTES + 1)
                 # read(amt) says nothing when the connection drops before Content-Length is reached
                 # (of a chunked body it does). `length` is what is still missing: 0 for an
