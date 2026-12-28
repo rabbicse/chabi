@@ -268,6 +268,40 @@ func TestRevocationEndpoint(t *testing.T) {
 				t.Fatalf("a token is in the audit trail: %s", all.Raw)
 			}
 		}
+
+		// The export has the same events, with only the session and the kind of token.
+		h.env.Clock.Advance(time.Minute)
+		export := "/api/v1/tenants/" + tenantID + "/audit-events/export"
+		whole := h.do("GET", export, adminKey, nil)
+		exportLines(t, whole)
+		for _, token := range []string{refresh, access2, refresh2, "chr_no-such-token"} {
+			if strings.Contains(whole.Raw, token) {
+				t.Fatalf("a token is in the audit export: %s", whole.Raw)
+			}
+		}
+		clientID, _, _ := strings.Cut(client, ":")
+		r := h.do("GET", export+"?type=token.revoked&actor_id="+clientID, adminKey, nil)
+		if lines := exportLines(t, r); len(lines) != 2 {
+			t.Fatalf("the export has %d revocations, want 2: %s", len(lines), r.Raw)
+		}
+		kinds := map[string]bool{}
+		for _, raw := range strings.Split(strings.TrimSuffix(r.Raw, "\n"), "\n") {
+			var l struct {
+				ActorType string            `json:"actor_type"`
+				TargetID  string            `json:"target_id"`
+				Metadata  map[string]string `json:"metadata"`
+			}
+			if err := json.Unmarshal([]byte(raw), &l); err != nil {
+				t.Fatal(err)
+			}
+			if l.ActorType != "application" || l.TargetID == "" || len(l.Metadata) != 2 || len(l.Metadata["session_id"]) != 36 {
+				t.Fatalf("exported revocation: %s", raw)
+			}
+			kinds[l.Metadata["token_type"]] = true
+		}
+		if len(kinds) != 2 || !kinds["refresh_token"] || !kinds["access_token"] {
+			t.Fatalf("kinds of token %v", kinds)
+		}
 	})
 }
 

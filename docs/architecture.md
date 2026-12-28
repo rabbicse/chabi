@@ -257,4 +257,4 @@ The pieces that planned features plug into already exist:
 | Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
 | More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
 | Passkeys in Android, iOS and Flutter apps, and passkey-only accounts (passkey sign-in for browsers and security keys as a second factor are built) | The `passkeys` table, `service/passkey.go` and `fido.Verifier.VerifyPasskey`. Native apps need their own origins and are untested; an account with no password would need a rule for what a passkey replaces, which the code does not have (a passkey never counts as a sign-in method) |
-| Webhooks, SIEM export | `service.audit`, the single place every security event passes through |
+| Webhooks | `service.audit`, the single place every security event passes through |

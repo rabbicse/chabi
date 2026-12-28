@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 
 	graphql "github.com/graph-gophers/graphql-go"
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
@@ -87,6 +88,8 @@ type caller struct {
 	basicID, basicSecret string
 	hasBasic             bool
 	origin               string
+	// exports counts the auditExport fields; fields of a query run in parallel.
+	exports atomic.Int32
 }
 
 type callerKey struct{}

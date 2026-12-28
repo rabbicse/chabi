@@ -40,6 +40,26 @@ breaking changes; they are marked **Breaking**.
     `introspection_endpoint` and `introspection_endpoint_auth_methods_supported`.
   - New audit event `token.revoked`, recorded when a revocation ends a session. Its actor
     is the application; the token is never recorded.
+- **Audit export. New, not independently reviewed.** Another system, such as a SIEM, can
+  pull a tenant's audit trail oldest first and come back later for what is new.
+  `GET /api/v1/tenants/{tenant_id}/audit-events/export` answers JSON Lines
+  (`application/x-ndjson`), one event per line; errors are the usual envelope. GraphQL has
+  `auditExport` and gRPC `AuditService.ExportAuditEvents`, which return the same events as
+  typed objects; a GraphQL request may contain one `auditExport` field. It needs the
+  credential the audit list needs: the root admin key or a tenant administrator.
+  - Filters: `from` (inclusive), `to` (exclusive), `type` and `actor_id`. A page holds 500
+    events unless `limit` (1 to 1000) says otherwise. The `Next-Cursor` response header
+    (`nextCursor`, `next_cursor`) is the place to continue from; browsers can read it
+    through CORS.
+  - Events of the last 10 seconds are held back. An event can still be missed if the
+    difference between the clocks of two instances and the time a write takes come to more
+    than that together; read an overlapping time window again, without the cursor, if that
+    matters, and drop duplicates by `id`.
+  - There is no migration. On MySQL, every page sorts all the events left in its range.
+  - See `docs/integration.md` for the loop a client runs.
+- The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
+  has the number of distinct names in `permission_count`. Before, it held the list as sent,
+  so a request that repeated one name could leave an event of about 1 MiB.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout
@@ -578,6 +598,10 @@ breaking changes; they are marked **Breaking**.
 - The full-stack example's web app is redesigned, and its README shows screenshots.
 
 ### Fixed
+
+- **`ListAuditEvents` over gRPC no longer fails on text that is not valid UTF-8.** One stored
+  event with such a user agent made every page that held it an `INTERNAL` error. The
+  invalid bytes are now answered as U+FFFD.
 
 - **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch
   public keys while holding a lock, so if the keys endpoint accepted connections but never

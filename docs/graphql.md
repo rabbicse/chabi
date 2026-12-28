@@ -86,6 +86,18 @@ arguments.
   for that page. The rules are those of REST ([API reference](api.md#pagination-and-filtering)):
   an empty, malformed or foreign cursor, or one together with a nonzero `offset`, is
   `validation_failed`.
+- **`auditExport`** (new, not independently reviewed) is not such a list. It reads the audit
+  trail oldest first, for [pulling it into another system](integration.md#pulling-the-audit-trail-into-a-siem):
+  `auditExport(tenantId, type, actorId, from, to, cursor, limit) { items { … } nextCursor }`,
+  with a `limit` of 1 to 1000 (default 500) and no `offset` or `total`. `nextCursor` is
+  `null` only when no cursor was sent and nothing matched. Unlike a list's, it does not say
+  that another page follows: a page with fewer items than `limit` is the last one for now.
+  The rules are those of the [REST export](api.md#audit-export); an empty `cursor` or a
+  `limit` below 1 is `validation_failed`, and `null` means not sent. `from` and `to` are
+  `String` arguments: anything but an RFC 3339 time is `validation_failed` on that argument,
+  and a number, such as Unix milliseconds, is refused as `invalid_query`. **One request may
+  contain one `auditExport` field.** If it has more, under aliases, one of them is answered
+  and the others fail with `validation_failed`.
 - **Updates** change only the arguments or input fields that are present. `null` is the
   same as leaving the value out.
 - **Timestamps** are the `Time` scalar: RFC 3339 strings in UTC.
@@ -227,6 +239,7 @@ mutation {
 | Nesting depth | 16 levels | `invalid_query` |
 | Fields after fragments are expanded | 2,000 | `invalid_query` |
 | Resolvers of one query running at once | 4 | The rest wait. |
+| `auditExport` fields in one request | 1 | `validation_failed` for each further one |
 
 The API's own types nest at most three levels. The depth allowance is for introspection
 queries.

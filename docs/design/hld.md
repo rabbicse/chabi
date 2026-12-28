@@ -249,7 +249,7 @@ Most are also explained in the [security model](../security.md#known-trade-offs)
 | MongoDB must be a replica set, and some changes to several records [can stop partway](../deployment.md#what-works-differently) | Repeat the change, or use an SQL database | No |
 | Email has no queue or retries | Let users request another email, and watch the logs for failures | No |
 | Sessions have no maximum age, because each refresh extends them | Use a short refresh-token lifetime, or revoke sessions | No |
-| Audit events are never removed automatically | Archive and delete old events in the database | [Export only](../roadmap.md) |
+| Audit events are never removed automatically | Copy them out with the [export](../integration.md#pulling-the-audit-trail-into-a-siem) (new, not independently reviewed), then delete old events in the database | No |
 | One signing key and issuer for all tenants | Run a separate Chabi for each tenant that needs its own | [Yes](../roadmap.md) |
 | Authenticator app codes can be phished, and tenants cannot require security keys | [Require MFA](../authentication.md#tenant-policy) in the tenant's policy, and ask users to add [security keys](../authentication.md#security-keys-webauthn) (new, not independently reviewed) | [Passkey sign-in is built](../authentication.md#passkey-sign-in) (new, not independently reviewed, alongside a password or other method); [more MFA features](../roadmap.md) |
 | `CHABI_MFA_KEY` cannot be changed while anyone uses MFA | Keep it safe, and [back it up](../deployment.md#the-mfa-key) | [Yes](../roadmap.md) |

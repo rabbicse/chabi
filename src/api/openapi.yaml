@@ -3500,6 +3500,76 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/audit-events/export:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Sessions and audit]
+      operationId: exportAuditEvents
+      summary: Export the audit trail as JSON Lines (new)
+      description: |
+        New, not independently reviewed. The audit events oldest first, one JSON object per
+        line, for a system that pulls them regularly. A success is **not** the Chabi envelope;
+        errors are.
+
+        Keep the `Next-Cursor` header and send it as `cursor` to continue; store the cursor only
+        after you have stored every line. A page shorter than `limit` is the last one for now:
+        ask again later with the same cursor to get only what is new.
+
+        Events of the last 10 seconds are held back, because an event is stored a little after
+        the time it carries. An event can still be missed if the difference between the clocks
+        of two instances and the time it takes to store the event come to more than that
+        together. If that matters, read an overlapping time window again, **without**
+        `cursor`: with a `cursor`, `from` cannot go back before it. An event is not promised to
+        come only once: overlapping windows return it again, so drop duplicates by `id`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - name: from
+          in: query
+          description: |
+            Only events at or after this time. An empty value answers `400 validation_failed`.
+            With a `cursor`, it cannot go back before the cursor; to read a window again, leave
+            `cursor` out.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: |
+            Only events before this time. Must be after `from`.
+            An empty value answers `400 validation_failed`.
+          schema: { type: string, format: date-time }
+        - name: type
+          in: query
+          description: Exact event type, for example `user.login.failed` or `token.reuse_detected`.
+          schema: { type: string }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: cursor
+          in: query
+          description: |
+            The `Next-Cursor` of an earlier page of this export. It belongs to the tenant and to
+            the `type` and `actor_id` it was made with; `from` and `to` may change, but `from`
+            cannot go back before the cursor: to read a window again, leave the cursor out. An
+            empty value or a cursor from elsewhere answers `400 validation_failed`.
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        "200":
+          description: Events, oldest first, one `AuditLine` per line. The body is empty when there are none.
+          headers:
+            Next-Cursor:
+              description: |
+                The position after the last line, or the `cursor` that was sent when there are no
+                lines. Absent only when no `cursor` was sent and nothing matched.
+              schema: { type: string }
+          content:
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/AuditLine" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/tenants/{tenant_id}/identity-providers:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -4556,3 +4626,19 @@ components:
         request_id: { type: string }
         metadata: { type: object, additionalProperties: { type: string } }
         created_at: { type: string, format: date-time }
+    AuditLine:
+      type: object
+      description: One line of the audit export. Every key is always present. New keys may be added at the end.
+      required: [id, type, created_at, tenant_id, actor_type, actor_id, target_id, ip, user_agent, request_id, metadata]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, example: user.login.succeeded }
+        created_at: { type: string, format: date-time, description: UTC with milliseconds., example: "2030-01-01T12:00:00.000Z" }
+        tenant_id: { type: string, format: uuid }
+        actor_type: { type: string, enum: [user, application, root, anonymous] }
+        actor_id: { type: string, description: Empty when there is none. }
+        target_id: { type: string, description: Empty when there is none. }
+        ip: { type: string }
+        user_agent: { type: string }
+        request_id: { type: string }
+        metadata: { type: object, additionalProperties: { type: string }, description: "`{}` when empty." }

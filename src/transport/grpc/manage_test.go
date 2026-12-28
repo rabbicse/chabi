@@ -1,13 +1,17 @@
 package grpcapi_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
@@ -313,5 +317,132 @@ func TestUserRoleAndSessionManagement(t *testing.T) {
 	}
 	if none := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Type: "user.deleted", ActorId: "someone-else"}))(t); none.GetTotal() != 0 {
 		t.Fatalf("actor filter: %v", none)
+	}
+}
+
+// ExportAuditEvents reads the trail of ListAuditEvents the other way round.
+func TestExportAuditEvents(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, c := h.tenant("acme")
+	h.user(c, "ada@example.com")
+	export := func(req *chabipb.ExportAuditEventsRequest) *chabipb.ExportAuditEventsResponse {
+		t.Helper()
+		req.TenantId = tid
+		return must(h.audit.ExportAuditEvents(h.root(), req))(t)
+	}
+	ids := func(events []*chabipb.AuditEvent) []string {
+		var out []string
+		for _, e := range events {
+			out = append(out, e.GetId())
+		}
+		return out
+	}
+
+	// The newest events are held back.
+	if r := export(&chabipb.ExportAuditEventsRequest{}); len(r.GetEvents()) != 0 || r.GetNextCursor() != "" {
+		t.Fatalf("events were not held back: %v", r)
+	}
+	h.env.Clock.Advance(11 * time.Second)
+
+	list := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Limit: 100}))(t)
+	want := ids(list.GetEvents())
+	slices.Reverse(want)
+	if len(want) < 3 {
+		t.Fatalf("too few events to page through: %v", list)
+	}
+	all := export(&chabipb.ExportAuditEventsRequest{})
+	if got := ids(all.GetEvents()); !slices.Equal(got, want) {
+		t.Fatalf("export %v, want the list reversed %v", got, want)
+	}
+	end := all.GetNextCursor()
+
+	// next_cursor continues where the page stopped.
+	first := export(&chabipb.ExportAuditEventsRequest{Limit: 2})
+	rest := export(&chabipb.ExportAuditEventsRequest{Cursor: proto.String(first.GetNextCursor())})
+	if got := append(ids(first.GetEvents()), ids(rest.GetEvents())...); len(first.GetEvents()) != 2 || !slices.Equal(got, want) {
+		t.Fatalf("paged export %v, want %v", got, want)
+	}
+	// With nothing new the same cursor comes back, and later finds what is new.
+	if r := export(&chabipb.ExportAuditEventsRequest{Cursor: &end}); len(r.GetEvents()) != 0 || r.GetNextCursor() != end {
+		t.Fatalf("export at the end: %v", r)
+	}
+	must(h.users.CreateUser(h.root(), &chabipb.CreateUserRequest{TenantId: tid, Email: "bob@example.com", Password: password}))(t)
+	h.env.Clock.Advance(11 * time.Second)
+	if r := export(&chabipb.ExportAuditEventsRequest{Cursor: &end}); len(r.GetEvents()) == 0 || r.GetNextCursor() == end {
+		t.Fatalf("export of the new events: %v", r)
+	}
+
+	// The filters reach the service.
+	typ, actor := all.GetEvents()[0].GetType(), all.GetEvents()[0].GetActorId()
+	byType := export(&chabipb.ExportAuditEventsRequest{Type: typ})
+	for _, e := range byType.GetEvents() {
+		if e.GetType() != typ {
+			t.Fatalf("type filter %q: %v", typ, byType)
+		}
+	}
+	if len(byType.GetEvents()) == 0 || len(export(&chabipb.ExportAuditEventsRequest{ActorId: actor}).GetEvents()) == 0 {
+		t.Fatalf("filters matched nothing: %v", byType)
+	}
+	at := func(year int) *timestamppb.Timestamp {
+		return timestamppb.New(time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC))
+	}
+	for _, req := range []*chabipb.ExportAuditEventsRequest{{Type: "no.such"}, {ActorId: "nobody"}, {From: at(2999)}, {To: at(2000)}} {
+		if r := export(req); len(r.GetEvents()) != 0 || r.GetNextCursor() != "" {
+			t.Errorf("%v: %v", req, r)
+		}
+	}
+
+	// A cursor and a limit are refused as ListAuditEvents refuses them; a
+	// limit of 0 is the default.
+	listCursor := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Limit: 1}))(t).GetNextCursor()
+	for name, req := range map[string]*chabipb.ExportAuditEventsRequest{
+		"limit 5000":   {Limit: 5000},
+		"limit 1001":   {Limit: 1001},
+		"limit -1":     {Limit: -1},
+		"empty cursor": {Cursor: proto.String("")},
+		"list cursor":  {Cursor: &listCursor},
+		"to before":    {From: at(2001), To: at(2000)},
+		"invalid from": {From: &timestamppb.Timestamp{Nanos: -1}},
+		"invalid to":   {To: &timestamppb.Timestamp{Seconds: 1 << 60}},
+	} {
+		req.TenantId = tid
+		t.Run(name, func(t *testing.T) {
+			_, err := h.audit.ExportAuditEvents(h.root(), req)
+			expect(t, err, codes.InvalidArgument, "validation_failed")
+		})
+	}
+	export(&chabipb.ExportAuditEventsRequest{Limit: 1000})
+}
+
+// A protobuf string must be valid UTF-8, so one stored event that is not must
+// not make its page impossible to send.
+func TestAuditEventsWithInvalidUTF8(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	if err := h.env.Store.AppendAuditEvent(t.Context(), &domain.AuditEvent{
+		ID: "bad-text", TenantID: tid, Type: "test.text", ActorType: "anonymous", UserAgent: "agent \xff",
+		Metadata: map[string]string{"name": "caf\xc3"}, CreatedAt: h.env.Clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.env.Clock.Advance(time.Minute)
+
+	check := func(name string, events []*chabipb.AuditEvent) {
+		t.Helper()
+		if len(events) != 1 || events[0].GetUserAgent() != "agent \uFFFD" || events[0].GetMetadata()["name"] != "caf\uFFFD" {
+			t.Errorf("%s: %v", name, events)
+		}
+	}
+	list, err := h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Type: "test.text"})
+	if err != nil {
+		t.Errorf("list: %v", err)
+	} else {
+		check("list", list.GetEvents())
+	}
+	page, err := h.audit.ExportAuditEvents(h.root(), &chabipb.ExportAuditEventsRequest{TenantId: tid, Type: "test.text"})
+	if err != nil {
+		t.Errorf("export: %v", err)
+	} else {
+		check("export", page.GetEvents())
 	}
 }

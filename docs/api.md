@@ -34,6 +34,7 @@ and do not use the envelope.
 | Tenants | `/api/v1/tenants` | Root admin key |
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
+| [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 
 ## Requests
 
@@ -70,9 +71,10 @@ Failure:
 Operations with nothing to return answer `204 No Content` (or `202 Accepted` for the
 email-sending endpoints) with an empty body.
 
-The endpoints under `/api/v1/oauth/` are the exception to the envelope: they use the
-OAuth 2.0 wire formats (RFC 6749) so that standard OAuth clients work with them. The
-token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
+Two groups of endpoints do not use the envelope. A successful
+[audit export](#audit-export) is JSON Lines; its errors are the envelope. The endpoints
+under `/api/v1/oauth/` use the OAuth 2.0 wire formats (RFC 6749) so that standard OAuth
+clients work with them. The token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
 authorization endpoint serves HTML or redirects.
 
 Two more routes there take a form-encoded body and answer without the envelope:
@@ -223,6 +225,44 @@ Filters are query parameters and are specific to each list:
 | Users | `email` (case-insensitive substring), `status` |
 | Sessions | `user_id`, `active=true` |
 | Audit events | `type` (exact), `actor_id` |
+
+## Audit export
+
+New, not independently reviewed. `GET /api/v1/tenants/{tenant_id}/audit-events/export` reads
+the audit trail oldest first, for a system that pulls it regularly. A success has the
+content type `application/x-ndjson` and one event per line:
+
+```json
+{"id":"…","type":"user.login.failed","created_at":"2030-01-01T12:00:00.000Z","tenant_id":"…","actor_type":"anonymous","actor_id":"","target_id":"…","ip":"203.0.113.7","user_agent":"…","request_id":"…","metadata":{"reason":"locked"}}
+```
+
+Every key is always present. New keys may be added at the end. An error is the usual
+envelope.
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | RFC 3339 times. `from` is inclusive, `to` is exclusive and must be later than `from`. |
+| `type`, `actor_id` | Exact matches, as on the list. |
+| `limit` | Lines on a page, 1 to 1000; 500 when left out. |
+| `cursor` | The `Next-Cursor` header of an earlier page. |
+
+- **`Next-Cursor`** is the position after the last line. When there are no lines, it is the
+  cursor you sent. It is absent only when you sent none and nothing matched. It does not
+  mean that another page follows: a page with fewer lines than `limit` is the last one for
+  now, and the same cursor returns later what has been added since.
+- **Store the cursor only after you have stored every line** of its page.
+- **A cursor belongs to its tenant, `type` and `actor_id`.** `from` and `to` may change, but
+  with a cursor, `from` cannot go back before it. To read a window again, leave the cursor
+  out.
+- **Events of the last 10 seconds are held back.** See
+  [the audit trail](security.md#audit-trail) for how an event can still be missed.
+- An empty `from`, `to` or `cursor`, a cursor from elsewhere (one of the audit list
+  included) and a `limit` out of range answer `400 validation_failed`. Leave out what you do
+  not use.
+
+[Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+has the loop to run. The same read exists as GraphQL `auditExport` and gRPC
+`AuditService.ExportAuditEvents`, which return typed events instead of lines.
 
 ## Request correlation
 

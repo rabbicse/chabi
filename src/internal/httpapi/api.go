@@ -232,6 +232,7 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)
 	a.handle("GET "+t+"/audit-events", a.listAuditEvents)
+	a.handle("GET "+t+"/audit-events/export", a.exportAuditEvents)
 
 	a.handle("PUT "+t+"/identity-providers/{provider}", a.setIdentityProvider)
 	a.handle("GET "+t+"/identity-providers", a.listIdentityProviders)

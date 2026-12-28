@@ -717,13 +717,35 @@ cross-tenant introspection and refresh.
 
 Security-relevant events are recorded per tenant with actor, target, IP address, user
 agent and request ID: sign-ins and failures, lockouts, refreshes, reuse detection,
-logouts, password and email changes, social sign-ins, links and failures
+logouts, token revocations, password and email changes, social sign-ins, links and failures
 (`user.external.*`), new, remembered and removed devices, skipped MFA steps, and every
 administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
 
 A failure to write an audit event is logged but does not fail the operation, so the
 trail is best-effort rather than transactional.
+
+**Export (new, not independently reviewed).** Another system can pull the trail oldest
+first with `GET /api/v1/tenants/{id}/audit-events/export`, GraphQL `auditExport` or gRPC
+`ExportAuditEvents`. [Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+shows how. For security, know this:
+
+- **Who may read it** is the same as for the list: the root admin key, or an administrator
+  of that tenant. A cursor is bound to its tenant and its `type` and `actor_id` filters, and
+  is refused elsewhere. There is no credential that can only read the audit trail, so
+  protect the one the export runs with like any other administrator credential.
+- **An event can be missed.** An event carries the time of the instance that made it, and is
+  stored a little later. The export holds back the events of the last 10 seconds so that
+  late ones can arrive. The difference between two instances' clocks and the time a write
+  takes count together against those 10 seconds. Instances whose clocks are more than 10
+  seconds apart can therefore cause a missed event, and so can a smaller difference with a
+  slow write. Keep the clocks in sync, and if a gap matters, read an overlapping time window
+  again **without** the cursor: with a cursor, `from` cannot go back before it.
+- **An event that was never written is not in the export either.** Watch the logs for
+  `audit event not recorded`.
+- **The lines hold personal data:** user IDs, IP addresses and user agents. They hold no
+  passwords, tokens or secrets. What the receiving system keeps, and for how long, is
+  outside Chabi's control: events of a deleted user stay in both places.
 
 ## Known trade-offs
 
