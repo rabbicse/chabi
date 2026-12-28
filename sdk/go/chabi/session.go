@@ -14,7 +14,7 @@ import (
 // defaultRefreshSkew is how long before its end an access token is refreshed.
 const defaultRefreshSkew = 30 * time.Second
 
-// SessionAPI is the two calls a session makes. A [PublicClient] is one.
+// SessionAPI is the two calls a session makes. Both clients are one.
 //
 // Every other call of the session waits for a running one, so both have to end at some
 // time. The context they get has the values of the caller's, but no end of its own.
@@ -86,8 +86,8 @@ type SessionConfig struct {
 // left with a token that is used up.
 //
 // The session calls its store, lock and API on goroutines of its own. A panic in one of them
-// ends the program, because the caller cannot recover it. (One in the HTTP client of a
-// PublicClient is an ErrUnavailable.) Do not call a session from inside them: the call would
+// ends the program, because the caller cannot recover it. (One in the HTTPClient of a client
+// of this package is an ErrUnavailable.) Do not call a session from inside them: it would
 // wait for itself. An error of theirs is returned as it is.
 type Session struct {
 	api   SessionAPI

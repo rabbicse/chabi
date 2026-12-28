@@ -203,6 +203,8 @@ type authAPI struct {
 	// identify is how the client says which application it is: members for the body, and
 	// the Authorization header.
 	identify func() (members map[string]string, authorization string)
+	// headers, when set, gives the headers that a call gets because of its context.
+	headers func(ctx context.Context) (map[string]string, error)
 	// checkBody gets the JSON text that Request is about to send, and may refuse it.
 	checkBody func(text []byte) error
 }
@@ -276,6 +278,17 @@ func (m members) mfaStep(s MFAStep) {
 	}
 }
 
+// call is where every call of a client goes through.
+func (a *authAPI) call(ctx context.Context, r request) (json.RawMessage, error) {
+	if a.headers != nil {
+		var err error
+		if r.header, err = a.headers(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return a.http.call(ctx, r)
+}
+
 // identified is a JSON call that says which application it is from.
 func (a *authAPI) identified(to route, body members) request {
 	own, authorization := a.identify()
@@ -286,7 +299,7 @@ func (a *authAPI) identified(to route, body members) request {
 }
 
 func (a *authAPI) post(ctx context.Context, to route, body members) (json.RawMessage, error) {
-	return a.http.call(ctx, a.identified(to, body))
+	return a.call(ctx, a.identified(to, body))
 }
 
 // postForTokens is post for a route that answers with tokens.
@@ -304,7 +317,7 @@ func (a *authAPI) token(ctx context.Context, form url.Values) (*Tokens, error) {
 	for name, value := range own {
 		form.Set(name, value)
 	}
-	answer, err := a.http.call(ctx, request{method: routeToken.method, path: routeToken.path, form: form, authorization: authorization})
+	answer, err := a.call(ctx, request{method: routeToken.method, path: routeToken.path, form: form, authorization: authorization})
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +384,7 @@ func (a *authAPI) Refresh(ctx context.Context, refreshToken Secret) (*Tokens, er
 	}
 	r := a.identified(routeRefresh, members{"refresh_token": refreshToken})
 	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(refreshToken.Reveal(), ended, a.refreshed) }
-	return a.refreshed(a.http.call(limited, r))
+	return a.refreshed(a.call(limited, r))
 }
 
 // refreshed reads the answer to a refresh. One with data in Chabi's envelope is Chabi's, and
@@ -403,7 +416,7 @@ func (a *authAPI) Profile(ctx context.Context, accessToken Secret) (*Profile, er
 	if err := needed(argument{"the access token", accessToken.Reveal()}); err != nil {
 		return nil, err
 	}
-	answer, err := a.http.call(ctx, request{method: routeProfile.method, path: routeProfile.path, authorization: bearer(accessToken)})
+	answer, err := a.call(ctx, request{method: routeProfile.method, path: routeProfile.path, authorization: bearer(accessToken)})
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +460,7 @@ func (a *authAPI) Authorize(ctx context.Context, r AuthorizeRequest) (*Authoriza
 
 	// Not post: for every kind of application this route reads the client ID in the body and
 	// no Authorization header, and a secret is not sent to a route that does not read it.
-	answer, err := a.http.call(ctx, request{method: routeAuthorize.method, path: routeAuthorize.path, json: body})
+	answer, err := a.call(ctx, request{method: routeAuthorize.method, path: routeAuthorize.path, json: body})
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +544,7 @@ func (a *authAPI) Request(ctx context.Context, method, path string, options Requ
 		}
 		r.json = text
 	}
-	return a.http.call(ctx, r)
+	return a.call(ctx, r)
 }
 
 // isObject reports whether text, which json.Marshal has written, is an object.

@@ -150,7 +150,12 @@ func secretBearing() map[string]any {
 		panic(err)
 	}
 	session.leftover = NewSecret("LEFTOVER-MARKER")
+	client, err := NewConfidentialClient(ClientConfig{BaseURL: "https://id.example.com", ClientID: "app"}, NewSecret("CLIENT-MARKER"))
+	if err != nil {
+		panic(err)
+	}
 	return map[string]any{
+		"ConfidentialClient": *client, "*ConfidentialClient": client,
 		"Secret": secret, "*Secret": &secret,
 		"Device": device, "*Device": &device,
 		"Tokens": tokens, "*Tokens": &tokens,
