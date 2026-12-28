@@ -180,10 +180,11 @@ Deleting an application deletes its sessions.
 | See where a user is signed in | `GET $T/sessions?user_id=…&active=true` |
 | Sign a device out | `DELETE $T/sessions/{id}` |
 | Review security events | `GET $T/audit-events?type=user.login.failed` |
+| [Pull the audit trail into another system](integration.md#pulling-the-audit-trail-into-a-siem) (new, not independently reviewed) | `GET $T/audit-events/export` |
 
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
 `token.reuse_detected`, `user.password.changed`, `user.password.reset`,
-`user.email.verified`, `user.mfa.*`, `session.revoked`, and `application.*`, `role.*`,
-`permission.*`, `user.role.*`, `tenant.*` for administrative changes. Each records the
-actor, target, IP address, user agent and request ID.
+`user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, and
+`application.*`, `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
+changes. Each records the actor, target, IP address, user agent and request ID.

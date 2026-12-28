@@ -10,6 +10,73 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **OPAQUE sign-in over GraphQL and gRPC. Experimental, off by default, not independently
+  reviewed.** An application that speaks GraphQL or gRPC can now sign up, sign in, reset a
+  password with a reset token and switch a signed-in user to a new record, as over REST.
+  Each fails with `not_found` while `CHABI_OPAQUE_KEY` is unset. No change for REST callers.
+  - GraphQL: the mutations `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`,
+    `finishOpaqueRegister`, `startOpaqueReset`, `finishOpaqueReset`, `startOpaqueSwitch` and
+    `finishOpaqueSwitch`. Protocol messages are base64url strings, as in REST.
+  - gRPC: `AuthService.StartOPAQUELogin`, `FinishOPAQUELogin`, `StartOPAQUERegister`,
+    `FinishOPAQUERegister`, `StartOPAQUEReset` and `FinishOPAQUEReset`, and
+    `AccountService.StartOPAQUESwitch` and `FinishOPAQUESwitch`. Protocol messages are
+    `bytes`.
+  - The authorization request takes an OPAQUE proof in both: `opaqueLoginId` and `ke3` in
+    GraphQL's `authorize`, `opaque_login_id` (field 24) and `ke3` (field 25) in gRPC's
+    `OAuthService.Authorize`.
+  - A tenant's MFA rule (see tenant policy below) applies after the proof in both, as over
+    REST: `mfa_enrollment_required` with an `enrollment_token`. An `enrollment_token` next to
+    the OPAQUE fields is `invalid_input`.
+- **Token revocation, and introspection without the envelope.** Two new REST routes for
+  OAuth client and resource-server libraries: `POST /api/v1/oauth/revoke` uses the request
+  and answer formats of RFC 7009, and `POST /api/v1/oauth/introspect` those of RFC 7662
+  (form-encoded request, no Chabi envelope, errors as `{"error", "error_description"}`).
+  Revocation is also the GraphQL mutation `revokeToken` and the gRPC RPC
+  `OAuthService.Revoke`. `POST /api/v1/auth/logout` and `POST /api/v1/auth/introspect` work
+  as before. Chabi makes no claim of conformance to either RFC; the known differences are
+  in [security.md](docs/security.md#token-revocation-and-introspection).
+  - **Revoking a refresh token or an unexpired access token ends the whole session,**
+    refresh token and all. Chabi's own API and both introspection routes refuse its access
+    tokens at once.
+  - **A service that verifies access tokens offline accepts the access token until it
+    expires,** exactly as after a sign-out.
+  - **Client-credentials tokens cannot be revoked.** They have no session; the application
+    they were issued to gets the new error `unsupported_token_type`, and they expire on
+    their own.
+  - A token that is unknown or belongs to another application, and an expired access
+    token, are answered with success and change nothing. To sign out, revoke the refresh
+    token: a used or expired one still ends its session.
+  - **Introspection answers gain four fields in every transport** when the token is active:
+    `aud`, `nbf`, `jti` and `token_type` (`Bearer`) in both REST routes; `audience`,
+    `notBefore`, `tokenId` and `tokenType` on GraphQL's `TokenIntrospection`; `audience`,
+    `not_before`, `token_id` and `token_type` on gRPC's `IntrospectResponse`. The plain
+    route needs a confidential application, reports access tokens only and has no `scope`
+    member.
+  - `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` gain
+    `revocation_endpoint`, `revocation_endpoint_auth_methods_supported`,
+    `introspection_endpoint` and `introspection_endpoint_auth_methods_supported`.
+  - New audit event `token.revoked`, recorded when a revocation ends a session. Its actor
+    is the application; the token is never recorded.
+- **Audit export. New, not independently reviewed.** Another system, such as a SIEM, can
+  pull a tenant's audit trail oldest first and come back later for what is new.
+  `GET /api/v1/tenants/{tenant_id}/audit-events/export` answers JSON Lines
+  (`application/x-ndjson`), one event per line; errors are the usual envelope. GraphQL has
+  `auditExport` and gRPC `AuditService.ExportAuditEvents`, which return the same events as
+  typed objects; a GraphQL request may contain one `auditExport` field. It needs the
+  credential the audit list needs: the root admin key or a tenant administrator.
+  - Filters: `from` (inclusive), `to` (exclusive), `type` and `actor_id`. A page holds 500
+    events unless `limit` (1 to 1000) says otherwise. The `Next-Cursor` response header
+    (`nextCursor`, `next_cursor`) is the place to continue from; browsers can read it
+    through CORS.
+  - Events of the last 10 seconds are held back. An event can still be missed if the
+    difference between the clocks of two instances and the time a write takes come to more
+    than that together; read an overlapping time window again, without the cursor, if that
+    matters, and drop duplicates by `id`.
+  - There is no migration. On MySQL, every page sorts all the events left in its range.
+  - See `docs/integration.md` for the loop a client runs.
+- The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
+  has the number of distinct names in `permission_count`. Before, it held the list as sent,
+  so a request that repeated one name could leave an event of about 1 MiB.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout
@@ -278,9 +345,9 @@ breaking changes; they are marked **Breaking**.
   user in again. RP-initiated logout and certification are still missing.
 - **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
   OPAQUE (RFC 9807), the user's device proves that it knows the password, and the password
-  is never sent to Chabi, even at sign-up. It is served over REST only, and is off unless
-  `CHABI_OPAQUE_KEY` is set: until then its routes answer `404 not_found`. MFA follows the
-  proof exactly as it follows a password.
+  is never sent to Chabi, even at sign-up. It is served over REST, GraphQL and gRPC (see the
+  entry above for the last two), and is off unless `CHABI_OPAQUE_KEY` is set: until then its
+  routes answer `404 not_found`. MFA follows the proof exactly as it follows a password.
   - **For apps:** new routes `POST /api/v1/auth/opaque/login/start` and `/login/finish`,
     `/api/v1/auth/opaque/register/start` and `/register/finish` (sign-up),
     `/api/v1/auth/opaque/reset/start` and `/reset/finish` (with a reset token), and
@@ -296,8 +363,7 @@ breaking changes; they are marked **Breaking**.
     be used. The credential identifier is `tenant_id:user_id`, so it stays the same
     through email changes and new registrations. Starting a reset or a switch counts
     towards the account lock, as a sign-in start does, and a locked account answers
-    `423 account_locked` there. GraphQL and gRPC do not have these
-    operations yet.
+    `423 account_locked` there.
   - **For operators:** new migrations add the `opaque_records` and `opaque_logins` tables
     (on MongoDB, an `opaque` field on user documents and an `opaque_logins` collection).
     Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost
@@ -585,6 +651,10 @@ breaking changes; they are marked **Breaking**.
 - The full-stack example's web app is redesigned, and its README shows screenshots.
 
 ### Fixed
+
+- **`ListAuditEvents` over gRPC no longer fails on text that is not valid UTF-8.** One stored
+  event with such a user agent made every page that held it an `INTERNAL` error. The
+  invalid bytes are now answered as U+FFFD.
 
 - **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch
   public keys while holding a lock, so if the keys endpoint accepted connections but never

@@ -68,6 +68,17 @@ func (a *api) client(ctx context.Context, req clientCredentials, requireConfiden
 	return a.gate.Client(ctx, id, secret, header(ctx, "origin"), requireConfidential)
 }
 
+// oauthClient is client for the OAuth RPCs that give every application that
+// cannot be identified the same answer, invalid_client. The gate decides
+// which failures those are.
+func (a *api) oauthClient(ctx context.Context, req clientCredentials, requireConfidential bool) (*domain.Application, error) {
+	id, secret := req.GetClientId(), req.GetClientSecret()
+	if u, p, ok := basicAuth(ctx); ok {
+		id, secret = u, p
+	}
+	return a.gate.OAuthClient(ctx, id, secret, header(ctx, "origin"), requireConfidential)
+}
+
 // paged is implemented by every list request.
 type paged interface {
 	GetLimit() int32

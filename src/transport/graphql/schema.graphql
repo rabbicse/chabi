@@ -136,6 +136,14 @@ type Query {
 
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int, cursor: String): AuditEventConnection
+  """
+  New, not independently reviewed. The tenant's audit trail oldest first, for pulling into another system. A page holds 500 events unless limit (1 to 1000) says otherwise; one with fewer than the limit is the last one for now. Keep nextCursor and send it again later to get what is new; store the cursor only after you have stored every event.
+
+  Events of the last ten seconds are held back. Clock differences between instances and the time a write takes count together against those ten seconds; if they come to more, an event can be missed. With a cursor, from cannot go back before it; to read a window again, leave the cursor out and drop duplicates by id.
+
+  from (inclusive) and to (exclusive) are RFC 3339 times. A request may contain one auditExport field; any other fails with validation_failed.
+  """
+  auditExport(tenantId: ID!, type: String, actorId: String, from: String, to: String, cursor: String, limit: Int): AuditExportPage
 }
 
 type Mutation {
@@ -199,8 +207,8 @@ type Mutation {
   Sets up an authenticator app while signing in, for a user whose tenant
   requires MFA (mfaRequired) and who has not set it up. Send the
   enrollment_token from the mfa_enrollment_required error of login, authorize
-  or ssoAuthorize (and the social sign-in), with the credentials of the
-  application that got it. No user token is needed, and no session is opened.
+  or ssoAuthorize (and the OPAQUE and social sign-ins), with the credentials of
+  the application that got it. No user token is needed, and no session is opened.
   Show otpauthUri as a QR code, then send the app's first code with the same
   enrollmentToken to loginMfa, authorize or ssoAuthorize, as the same
   application, within expiresIn seconds. Calling this again replaces the
@@ -235,6 +243,70 @@ type Mutation {
   works once. A passkey meets a tenant's mfaRequired rule. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
   """
   finishPasskeyLogin(challengeId: String!, credential: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
+
+  """
+  Starts a sign-in with OPAQUE: the client proves it knows the password without
+  sending it. Authenticates the application as login does. ke1 is the client's
+  first message, as base64url without padding. Returns ke2 for the client;
+  finish with finishOpaqueLogin within expiresIn seconds. Every start counts as
+  a sign-in attempt, and a locked account fails with account_locked. An unknown
+  email gets an answer too, and fails at the finish.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueLogin(email: String!, ke1: String!, clientId: String, clientSecret: String): OpaqueLoginStart
+
+  """
+  Finishes a sign-in with OPAQUE and answers as login does, mfa_required and
+  mfa_enrollment_required included. ke3 is the client's proof, as base64url
+  without padding. Use the
+  credentials of the application that started the sign-in. A loginId works
+  once: after a wrong proof, start again.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueLogin(loginId: String!, ke3: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
+
+  """
+  Starts a sign-up with OPAQUE. registrationRequest is the client's first
+  registration message, as base64url without padding. Finish with
+  finishOpaqueRegister within expiresIn seconds. The password never reaches the
+  server, so the application must apply its own password rules.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueRegister(email: String!, name: String, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  Finishes a sign-up with OPAQUE: creates the user and answers as register
+  does. record is what the client made from registrationResponse, as base64url
+  without padding. Use the credentials of the application that started the
+  sign-up.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueRegister(registrationId: String!, record: String!, clientId: String, clientSecret: String): User
+
+  """
+  Starts a password reset with OPAQUE, with the token from the reset email
+  (forgotPassword). registrationRequest is the client's first registration
+  message, as base64url without padding. The token is not used up until the
+  finish: finishOpaqueReset, within expiresIn seconds. Every start counts as a
+  sign-in attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueReset(token: String!, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  Finishes a password reset with OPAQUE and, as resetPassword does, revokes the
+  user's sessions. token is the one the reset was started with. record is what
+  the client made from registrationResponse, as base64url without padding.
+  Takes no application credentials. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueReset(token: String!, registrationId: String!, record: String!): Boolean
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -326,12 +398,49 @@ type Mutation {
   "The token endpoint: exchanges a grant for tokens."
   token(input: TokenInput!): Tokens
 
+  """
+  Ends the session a refresh token or an unexpired access token belongs to.
+  Succeeds, and changes nothing, for a token that is unknown or belongs to
+  another application and for an expired access token. A
+  client-credentials token is refused with unsupported_token_type. Rate
+  limited.
+
+  The application is identified by HTTP Basic credentials or by clientId and
+  clientSecret; a public application sends its clientId alone. An application
+  that cannot be identified is refused with invalid_client, whatever the
+  reason. tokenTypeHint is "refresh_token" or "access_token"; it only orders
+  the lookup, and any other value is ignored.
+  """
+  revokeToken(token: String!, tokenTypeHint: String, clientId: String, clientSecret: String): Boolean
+
   # ---- self-service (bearer access token) ----
 
   updateMe(name: String!, ifMatch: String): User
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
+
+  """
+  Starts registering a new OPAQUE record for the signed-in user, in place of
+  their password or earlier record. Needs a sign-in in the last 5 minutes
+  (recent_sign_in_required). registrationRequest is the client's first
+  registration message, as base64url without padding. Finish with
+  finishOpaqueSwitch within expiresIn seconds. Every start counts as a sign-in
+  attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueSwitch(registrationRequest: String!): OpaqueRegistration
+
+  """
+  Stores the signed-in user's new OPAQUE record and, as changePassword does,
+  revokes the user's other sessions. Needs a sign-in in the last 5 minutes.
+  record is what the client made from registrationResponse, as base64url
+  without padding. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueSwitch(registrationId: String!, record: String!): Boolean
 
   """
   Starts setting up an authenticator app. Confirm it with confirmTotp within
@@ -585,7 +694,9 @@ An authorization request (response type "code") together with the user's
 credentials, as collected by the application: either email and password or,
 to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
 webauthnChallengeId and webauthnCredential, or, for a user who signs in with a
-passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential.
+passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential,
+or, for a user who signs in with OPAQUE, opaqueLoginId and ke3 in place of email
+and password. OPAQUE is experimental, off by default, not independently reviewed.
 """
 input AuthorizeInput {
   clientId: String!
@@ -623,7 +734,7 @@ input AuthorizeInput {
   clientId). A right code turns MFA on, and the result carries ten
   recoveryCodes besides the code, shown only this once. Sending it with
   mfaToken, email, password or any other credential field fails with
-  invalid_request.
+  invalid_request (invalid_input with opaqueLoginId or ke3).
   """
   enrollmentToken: String
   "From beginWebauthnLogin. Send it with webauthnCredential and mfaToken, instead of mfaCode."
@@ -638,6 +749,22 @@ input AuthorizeInput {
   passkeyChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
   passkeyCredential: String
+  """
+  The loginId of startOpaqueLogin, started for this application. Send it with
+  ke3 and none of email, password, mfaToken, mfaCode or enrollmentToken: mixing,
+  or sending one without the other, fails with invalid_input and does not use the
+  sign-in up.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  opaqueLoginId: String
+  """
+  The client's OPAQUE proof, as base64url without padding, as in
+  finishOpaqueLogin. Send it with opaqueLoginId.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  ke3: String
   """
   The state and the code that finish a social sign-in started with
   startExternalLogin (with authorize). Send them together, with the same
@@ -1178,6 +1305,13 @@ type TokenIntrospection {
   issuer: String
   expiresAt: Time
   issuedAt: Time
+  "The token's aud claim. Empty unless active."
+  audience: [String!]!
+  notBefore: Time
+  "The token's jti claim."
+  tokenId: String
+  "\"Bearer\" for an active token."
+  tokenType: String
   """
   How the user signed in. Chabi puts these values in amr: pwd (a password,
   also with OPAQUE), otp (an authenticator app code), user (a security key or
@@ -1295,6 +1429,13 @@ type AuditEventConnection {
   nextCursor: String
 }
 
+type AuditExportPage {
+  "Oldest first."
+  items: [AuditEvent!]!
+  "Pass as cursor to get what follows. Null only when no cursor was sent and nothing matched."
+  nextCursor: String
+}
+
 """
 Options for adding a passkey. Returned once. New, not independently reviewed.
 """
@@ -1313,6 +1454,32 @@ type PasskeyLoginChallenge {
   "The PublicKeyCredentialRequestOptions as JSON, for navigator.credentials.get()."
   publicKey: String!
   "Seconds left to answer."
+  expiresIn: Int!
+}
+
+"""
+The server's answer to the start of an OPAQUE sign-in. Experimental, off by
+default, not independently reviewed.
+"""
+type OpaqueLoginStart {
+  "Names this sign-in in finishOpaqueLogin, or in authorize as opaqueLoginId."
+  loginId: String!
+  "The server's message for the client, as base64url without padding."
+  ke2: String!
+  "Seconds left to finish."
+  expiresIn: Int!
+}
+
+"""
+The server's answer to the start of an OPAQUE registration. Experimental, off
+by default, not independently reviewed.
+"""
+type OpaqueRegistration {
+  "Names this registration when it is finished."
+  registrationId: String!
+  "The server's message for the client, as base64url without padding."
+  registrationResponse: String!
+  "Seconds left to finish."
   expiresIn: Int!
 }
 

@@ -93,8 +93,7 @@ server settings, so never point them at a server that anything else uses.
 
 ## Rules for changes
 
-- Every REST operation exists in all three transports (the OPAQUE routes are, for now, the
-  one exception). API changes update
+- Every REST operation exists in all three transports. API changes update
   `src/api/openapi.yaml` (a test checks served routes against it),
   `transport/graphql/schema.graphql` and `transport/grpc/proto/`. Within `/api/v1`,
   changes are additive.
@@ -102,8 +101,8 @@ server settings, so never point them at a server that anything else uses.
   check.
 - Do not claim protocols, compliance or features that are not implemented and tested, in
   code comments or docs. OPAQUE sign-in is experimental (off by default, not independently
-  reviewed) and REST only; the protocol lives in `src/opaque`, which the core reaches only
-  through `internal/pake`. WebAuthn security keys (a second factor only; new, not
+  reviewed) and is in all three transports; the protocol lives in `src/opaque`, which the
+  core reaches only through `internal/pake`. WebAuthn security keys (a second factor only; new, not
   independently reviewed) are in all three transports; the protocol lives in
   `src/webauthn`, which the core reaches only through `internal/fido`. Passkey sign-in
   (new, not independently reviewed) is in all three transports, off unless `CHABI_PASSKEYS` is

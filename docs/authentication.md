@@ -142,6 +142,51 @@ application credentials, or with just a bearer access token. After that:
   self-contained tokens; it is why access tokens are short-lived. Where that window
   is unacceptable, use introspection (below).
 
+### Revoking a token
+
+`POST /api/v1/oauth/revoke` is a second way to end a session, for OAuth client libraries
+that read `revocation_endpoint` from the metadata. It uses the request and answer formats
+of RFC 7009: a form-encoded body, `200` with an empty body on success, and errors as
+`{"error", "error_description"}` instead of Chabi's envelope. The same operation is
+`revokeToken` in [GraphQL](graphql.md) and `OAuthService.Revoke` in [gRPC](grpc.md).
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/revoke \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "token=$REFRESH_TOKEN" -d "token_type_hint=refresh_token"
+```
+
+A confidential application sends its secret (HTTP Basic, or `client_id` and
+`client_secret` in the form); a public application sends `client_id` only. An application
+that cannot be identified gets `401 invalid_client`, whatever the reason. The form is read
+from the body only, never from the query string.
+
+What it does, and what it does not:
+
+- **Revoking a refresh token or an unexpired access token ends the whole session**,
+  refresh token and all. It does not revoke one access token and leave the session
+  alive. What follows is the list above: Chabi's API and introspection refuse the
+  session's access tokens at once, and offline verification accepts them until `exp`.
+- **An expired access token revokes nothing**, and the answer is still `200`. To sign out
+  reliably, revoke the refresh token. A used or expired refresh token of the session still
+  ends it, as with `logout`.
+- **A session that the tenant's [MFA rule](#what-turning-a-rule-on-does) stopped can still
+  be revoked**, with its refresh token or an unexpired access token. It then stays ended when
+  the rule is turned off.
+- **A token of another application is answered with `200` and left alone**, like a token
+  Chabi does not know. RFC 7009 describes refusing that request; Chabi does not, so that
+  the route cannot be used to find out which tokens exist. So `200` means "nothing more to
+  do", not "a session was ended".
+- **A client-credentials token cannot be revoked.** It has no session. The application it
+  was issued to gets `400 unsupported_token_type`; the token expires on its own.
+- `token_type_hint` only orders the lookup: `access_token` looks for an access token
+  first, and every other value is ignored. A wrong hint never changes the outcome.
+- A request over the rate limit gets Chabi's envelope with `429`, not the error object
+  above.
+
+A revocation that ends a session is audited as `token.revoked`, with the application as
+the actor.
+
 Other things that revoke sessions: password reset (all of them), password change (all
 but the current one), disabling a user (all), an administrator revoking one,
 refresh-token reuse (that one) and [removing a device](#known-devices) (all on that
@@ -161,6 +206,47 @@ credentials returns the token's state *now*: `active: false` if the session was 
 the user disabled, the tenant suspended, or the session no longer meets the tenant's
 [MFA rule](#what-turning-a-rule-on-does), and otherwise the user's current roles and
 permissions, with the session's `amr` and `auth_time`.
+
+The same check is served twice in REST, with the same answer:
+
+| Route | Request | Answer |
+|---|---|---|
+| `POST /api/v1/auth/introspect` | JSON | Chabi's envelope, the object in `data` |
+| `POST /api/v1/oauth/introspect` | Form-encoded, `token` in the body | The object itself, no envelope |
+
+The second uses the request and answer formats of RFC 7662, for resource-server
+libraries that read `introspection_endpoint` from the metadata:
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/introspect \
+  -u "$CLIENT_ID:$CLIENT_SECRET" -d "token=$ACCESS_TOKEN"
+```
+
+```json
+{"active":true,"sub":"…","tid":"…","client_id":"…","sid":"…","email":"…",
+ "roles":["…"],"permissions":["…"],"iss":"…","exp":1767000000,"iat":1766999100,
+ "aud":["…"],"nbf":1766999100,"jti":"…","token_type":"Bearer",
+ "amr":["pwd"],"auth_time":1766999100}
+```
+
+An active answer now also carries `aud` (always an array), `nbf`, `jti` and `token_type`
+(`Bearer`), and for a user's token [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time),
+on both routes and in GraphQL and gRPC. Anything that is not an active access token is
+answered with exactly `{"active":false}`.
+
+Limits of the plain route:
+
+- **Access tokens only.** A refresh token is answered with `{"active":false}`; asking
+  about one does not spend it.
+- **No `scope` member** (Chabi's access tokens carry no scope) and no `username`. `tid`,
+  `sid`, `email`, `roles` and `permissions` are Chabi's own members.
+- **Application credentials only.** The caller is a confidential application, for tokens
+  of its own tenant; a bearer token is not accepted to authorize the call. A public
+  application, a wrong secret or no credentials is `401 invalid_client`.
+- `token_type_hint` is accepted and ignored.
+- Both routes share the per-address rate limit of the sign-in routes, and a request over
+  it gets Chabi's envelope with `429`. A resource server that introspects every request
+  from one address will reach that limit.
 
 | | Local | Introspection |
 |---|---|---|
@@ -496,6 +582,7 @@ authorization request again with `enrollment_token` and `mfa_code` in place of `
 | 401 | `invalid_mfa_code` | Ask for another code. The same token still works until it expires. |
 | 401 | `invalid_mfa_token` | An `enrollment_token` was sent as `mfa_token`. |
 | 400 | `invalid_request` | Both tokens, or the `enrollment_token` with a security-key field, were sent. |
+| 400 | `invalid_input` | The `enrollment_token` was sent with an OPAQUE field in an authorization request. |
 | 409 | `mfa_not_started` | No setup is waiting, or it is older than 10 minutes. Call `/login/mfa/enroll` again. |
 | 409 | `mfa_busy` | Another request with the same token turned MFA on or changed the setup first. |
 | 403 | `mfa_unavailable` | Chabi has no `CHABI_MFA_KEY`. A user the rule covers cannot sign in. |
@@ -518,7 +605,8 @@ off](#if-a-user-loses-their-codes). The user is told by email. Turning on
 | A lower `max_failed_logins` or a longer `lockout_seconds` | Applies to the next wrong attempt. A user already at or over the new threshold is locked by their next wrong attempt. A running lock keeps its end time. |
 
 **Nothing is revoked by the change itself;** the checks refuse the sessions. Turning the
-rule off again brings back sessions that have not expired, with the same refresh tokens.
+rule off again brings back sessions that have not expired or been revoked, with the same
+refresh tokens.
 A shared sign-in ([single sign-on](configuration.md#single-sign-on-not-ready), not
 ready) opened without a second step is not used either: opening an application from it
 answers `login_required`, with no session and no code, and the sign-in that follows asks
@@ -1426,11 +1514,11 @@ cannot do.
 
 ## OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** With OPAQUE
+**Experimental, off by default, not independently reviewed.** With OPAQUE
 (RFC 9807), your app proves that the user knows the password without sending it, even at
 sign-up. Chabi stores a record that is not the password. It is off unless
 [`CHABI_OPAQUE_KEY`](configuration.md#opaque-sign-in-experimental) is set; until then its
-routes answer `404 not_found`. GraphQL and gRPC do not have it yet.
+routes answer `404 not_found`. It is served over REST, GraphQL and gRPC.
 
 Your app needs an OPAQUE client set up exactly as Chabi is: ristretto255 for the OPRF and
 the key exchange, SHA-512 for the hash, KDF and MAC, an empty context, no client or
@@ -1468,7 +1556,33 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 - **Chabi cannot check the new password,** so your app must refuse weak and breached
   passwords itself.
 
-The OPAQUE routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
+### Over GraphQL and gRPC
+
+The same operations are served over GraphQL and gRPC (experimental, off by default, not
+independently reviewed). The rules, the error codes and the rate limit are those of REST,
+and MFA follows the proof, with a tenant's [MFA rule](#tenant-policy) applied as after a
+password. While `CHABI_OPAQUE_KEY` is unset, each fails with `not_found`.
+Single sign-on does not take OPAQUE. The tests of the two transports use a stand-in
+protocol; one end-to-end test, `TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's
+own client.
+
+| REST | GraphQL mutation | gRPC |
+|---|---|---|
+| `/auth/opaque/login/start` | `startOpaqueLogin` | `AuthService.StartOPAQUELogin` |
+| `/auth/opaque/login/finish` | `finishOpaqueLogin` | `AuthService.FinishOPAQUELogin` |
+| `/auth/opaque/register/start` | `startOpaqueRegister` | `AuthService.StartOPAQUERegister` |
+| `/auth/opaque/register/finish` | `finishOpaqueRegister` | `AuthService.FinishOPAQUERegister` |
+| `/auth/opaque/reset/start` | `startOpaqueReset` | `AuthService.StartOPAQUEReset` |
+| `/auth/opaque/reset/finish` | `finishOpaqueReset` | `AuthService.FinishOPAQUEReset` |
+| `/users/me/opaque/start` | `startOpaqueSwitch` | `AccountService.StartOPAQUESwitch` |
+| `/users/me/opaque/finish` | `finishOpaqueSwitch` | `AccountService.FinishOPAQUESwitch` |
+| `opaque_login_id`, `ke3` of `/oauth/authorize` | `opaqueLoginId`, `ke3` of `authorize` | `opaque_login_id` (field 24), `ke3` (field 25) of `OAuthService.Authorize` |
+
+The protocol messages and records are base64url strings in GraphQL, as in REST, and raw
+`bytes` in gRPC. See [GraphQL](graphql.md#opaque-sign-in-experimental) and
+[gRPC](grpc.md#opaque-sign-in-experimental).
+
+The REST routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
 their limits in the [security model](security.md#opaque-sign-in-experimental).
 
 ## Authorization code flow with PKCE

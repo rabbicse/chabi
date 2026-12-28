@@ -26,7 +26,7 @@ and do not use the envelope.
 | Area | Base path | Caller |
 |---|---|---|
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
-| OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
+| OAuth 2.0: authorization code with PKCE, token endpoint, token revocation, introspection without the envelope | `/api/v1/oauth/authorize`, `/api/v1/oauth/token`, `/api/v1/oauth/revoke`, `/api/v1/oauth/introspect` | Application (a confidential one for introspection) |
 | [Single sign-on](authentication.md#single-sign-on-not-ready) (**not ready to use**, not independently reviewed) | `/api/v1/sso/authorize`, `/api/v1/sso/logout` | The server of the tenant's sign-in app, with its client secret |
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
@@ -35,6 +35,7 @@ and do not use the envelope.
 | Tenants | `/api/v1/tenants` | Root admin key |
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
+| [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 
 ## Requests
 
@@ -71,10 +72,28 @@ Failure:
 Operations with nothing to return answer `204 No Content` (or `202 Accepted` for the
 email-sending endpoints) with an empty body.
 
-The endpoints under `/api/v1/oauth/` are the exception to the envelope: they use the
-OAuth 2.0 wire formats (RFC 6749) so that standard OAuth clients work with them. The
-token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
+Two groups of endpoints do not use the envelope. A successful
+[audit export](#audit-export) is JSON Lines; its errors are the envelope. The endpoints
+under `/api/v1/oauth/` use the OAuth 2.0 wire formats (RFC 6749) so that standard OAuth
+clients work with them. The token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
 authorization endpoint serves HTML or redirects.
+
+Two more routes there take a form-encoded body and answer without the envelope:
+
+- `POST /api/v1/oauth/revoke` uses the request and answer formats of RFC 7009. Success
+  is `200` with an empty body.
+- `POST /api/v1/oauth/introspect` uses the request and answer formats of RFC 7662. The
+  answer is the same object that `POST /api/v1/auth/introspect` returns in `data`.
+
+Their errors are `{"error", "error_description"}` with `invalid_request` (`400`, no
+`token`), `invalid_client` (`401`, with `WWW-Authenticate: Basic realm="chabi"`) or, for
+revocation only, `unsupported_token_type` (`400`). Errors other than these three codes
+arrive in Chabi's usual envelope, as on the token endpoint: `429 rate_limited` for a
+request over the rate limit, `500 internal_error`, and the refusal of a header the route
+does not take. Both read the form from the body only, never from the query string. What
+they do, and how they differ from the RFCs, is in
+[authentication.md](authentication.md#revoking-a-token) and
+[security.md](security.md#token-revocation-and-introspection).
 
 ## Status codes
 
@@ -108,9 +127,10 @@ authorization endpoint serves HTML or redirects.
 | `invalid_json` | 400 | Not JSON, wrong types, unknown field, or more than one JSON value |
 | `unsupported_media_type` | 400 | `Content-Type` is not `application/json` |
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
-| `invalid_input` | 400 | The input contains characters the database cannot store |
+| `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token` |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation on a public application |
+| `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `invalid_passkey_registration` | 400 | The passkey's registration did not verify (or the authenticator did not verify the user), or was used, expired or unknown. Start again. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `passkey_not_discoverable` | 400 | The authenticator did not store a passkey it can offer at sign-in. Use another authenticator. |
@@ -221,6 +241,44 @@ Filters are query parameters and are specific to each list:
 | Sessions | `user_id`, `active=true` |
 | Audit events | `type` (exact), `actor_id` |
 
+## Audit export
+
+New, not independently reviewed. `GET /api/v1/tenants/{tenant_id}/audit-events/export` reads
+the audit trail oldest first, for a system that pulls it regularly. A success has the
+content type `application/x-ndjson` and one event per line:
+
+```json
+{"id":"…","type":"user.login.failed","created_at":"2030-01-01T12:00:00.000Z","tenant_id":"…","actor_type":"anonymous","actor_id":"","target_id":"…","ip":"203.0.113.7","user_agent":"…","request_id":"…","metadata":{"reason":"locked"}}
+```
+
+Every key is always present. New keys may be added at the end. An error is the usual
+envelope.
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | RFC 3339 times. `from` is inclusive, `to` is exclusive and must be later than `from`. |
+| `type`, `actor_id` | Exact matches, as on the list. |
+| `limit` | Lines on a page, 1 to 1000; 500 when left out. |
+| `cursor` | The `Next-Cursor` header of an earlier page. |
+
+- **`Next-Cursor`** is the position after the last line. When there are no lines, it is the
+  cursor you sent. It is absent only when you sent none and nothing matched. It does not
+  mean that another page follows: a page with fewer lines than `limit` is the last one for
+  now, and the same cursor returns later what has been added since.
+- **Store the cursor only after you have stored every line** of its page.
+- **A cursor belongs to its tenant, `type` and `actor_id`.** `from` and `to` may change, but
+  with a cursor, `from` cannot go back before it. To read a window again, leave the cursor
+  out.
+- **Events of the last 10 seconds are held back.** See
+  [the audit trail](security.md#audit-trail) for how an event can still be missed.
+- An empty `from`, `to` or `cursor`, a cursor from elsewhere (one of the audit list
+  included) and a `limit` out of range answer `400 validation_failed`. Leave out what you do
+  not use.
+
+[Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+has the loop to run. The same read exists as GraphQL `auditExport` and gRPC
+`AuditService.ExportAuditEvents`, which return typed events instead of lines.
+
 ## Request correlation
 
 Every response has an `X-Request-ID` header, repeated as `meta.request_id` and in
@@ -314,6 +372,9 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `PUT` and `DELETE` are idempotent by construction: assigning an assigned role, or
   setting the same permissions twice, changes nothing.
 - `POST /api/v1/auth/logout` with a refresh token always answers `204`.
+- `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for an
+  expired access token, for a token that belongs to another application, and for a
+  session that is already revoked. Sending the same revocation twice is safe.
 - Creation with a natural key (tenant slug, user email, application/role/permission
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same

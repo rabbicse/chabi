@@ -417,7 +417,7 @@ this code, remember:
 stateDiagram-v2
     [*] --> Active: sign in
     Active --> Active: refresh extends expires_at
-    Active --> Revoked: sign-out, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
+    Active --> Revoked: sign-out, token revoked, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
     Active --> Expired: expires_at passes
     Expired --> [*]: removed after 24 hours or more
     Revoked --> [*]: removed 24 hours or more after expires_at
@@ -456,6 +456,13 @@ Only the right application can trigger reuse detection. Signing out or revoking 
 session does not change its tokens, but they stop working because the session is
 checked too. Tokens are deleted along with their session.
 
+Token revocation (`RevokeToken`: `POST /api/v1/oauth/revoke`, `revokeToken`,
+`OAuthService.Revoke`) has no state of its own for the same reason: it revokes the
+session that the refresh token's record or the access token's `sid` names, and only for
+the application the token was issued to. No single token is revoked, and a
+client-credentials token, which has no session, is refused with
+`unsupported_token_type`.
+
 **Account lock**
 
 ```mermaid
@@ -484,7 +491,9 @@ does not use it, so a slow mail server can keep a background task running for lo
 
 ### 5.7 OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** The core
+**Experimental, off by default, not independently reviewed.** REST, GraphQL and gRPC call
+the same use cases. GraphQL takes protocol messages in REST's base64url form, decoded by the
+same function (`pake.DecodeText`); gRPC takes them as bytes. The core
 (`internal/service/opaque.go`) never imports the protocol: it calls the `pake.Server`
 interface in `internal/pake`, which the `src/opaque` module implements with an
 implementation of RFC 9807 that runs the RFC's test vectors. With no `CHABI_OPAQUE_KEY`,
@@ -1820,7 +1829,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Passkeys | `user.passkey.added`, `user.passkey.removed`, `user.passkey.login_failed` (with a fixed `reason`), **`user.passkey.clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
-| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
+| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
@@ -1836,6 +1845,24 @@ item, IP address, user agent, request ID and extra details. Cancelling a request
 not cancel its audit write, but Chabi gives the write at most 20 seconds (`auditTimeout`). If it
 fails or runs out of time, Chabi logs the event's type, its tenant and the error, not the
 whole event, and continues.
+
+**Export** (new, not independently reviewed). `Service.ExportAuditEvents` reads the trail in
+the exact reverse of the list's order: `created_at` ascending, ties by ID descending. It
+does not count matches.
+
+- **The cursor** is the position of the last event returned, bound to the tenant and the
+  `type` and `actor_id` filters, but not to `from` and `to`. The stores use the later of
+  `from` and the cursor's time as the lower bound of the read, so with a cursor `from`
+  cannot go back before it.
+- **The settle window.** Events of the last 10 seconds are never returned, whatever `to`
+  says. Clock differences between instances and the time a write takes count together
+  against it. An event that arrives later than that, behind a cursor already passed, is
+  missed by that cursor.
+- **Known limit:** the MySQL index on `(tenant_id, created_at)` orders ties by ID ascending,
+  so MySQL sorts all the events left in the range on every page. An index with the ID
+  descending would avoid it; there is none today. The read needed no migration.
+- **One line format.** `NewAuditLine` is the only place that turns an event into a line of
+  the REST export. GraphQL and gRPC return their usual audit event type.
 
 ## 12. Tests
 

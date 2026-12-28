@@ -134,8 +134,8 @@ database and key directory.
   secret never comes back), the shape of `authorization_url` for Google, the refusals that
   come before any provider call, and `404` and `403 social_login_unavailable` without the key.
   The real binary's exchange with a provider is therefore exercised only in process.
-- **OPAQUE sign-in (experimental).** The tests use the OPAQUE library's own client, set up
-  with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
+- **OPAQUE sign-in (experimental).** The end-to-end tests use the OPAQUE library's own
+  client, set up with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
   `CHABI_MFA_KEY`, and signs up, signs in (once per `login_id`; the password route refuses
   the user), switches to a new password, resets with an emailed token, signs in through the
   authorization code flow, and signs in with MFA after the proof. `TestOPAQUEAcrossInstances`
@@ -147,6 +147,15 @@ database and key directory.
   after two switches and after a reset, and checks that the OPRF evaluation in `ke2` stays
   the same, and differs for another account. The two-server tests on
   PostgreSQL, MySQL and MongoDB (below) run the same checks as `TestOPAQUEAcrossInstances`.
+  Over GraphQL and gRPC (experimental, off by default, not independently reviewed), the
+  tests in the two transport modules use a stand-in protocol (`internal/pake/paketest`),
+  because those modules do not depend on `src/opaque`. `TestOPAQUEOverGraphQLAndGRPC` uses
+  the library's own client against a real server process: it signs up over one of the two
+  and signs in over the other, finishes a sign-in started over REST once over gRPC, switches
+  over gRPC and then signs in over REST, checks that `ke2` has the same size for a known and
+  an unknown email over both, and checks `not_found` for a sign-in start without a key.
+  Reset, MFA, a tenant's MFA rule and the OPAQUE fields of `authorize` / `Authorize` are tested over GraphQL and
+  gRPC only with the stand-in.
 - **Single sign-on (not ready to use, not independently reviewed).** `TestSSOJourneys` runs one
   story over REST, GraphQL and gRPC (one subtest each). A user signs in for one application and
   opens a second one with `prompt=none`. The story then checks `prompt` and `max_age`, signs in
@@ -355,6 +364,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Feature | REST | GraphQL | gRPC |
 |---|---|---|---|
 | Authentication: register, sign in, refresh, sign out, introspection | `TestFullIntegrationFlow` | `TestSignUpSignInRefreshLogout` | `TestSignUpSignInRefreshLogout` |
+| Token revocation, and introspection without the envelope (REST only): formats, who may revoke, errors, rate limits, the MFA rule, the audit event | `TestRevocationEndpoint`, `TestRevocationUnderTheMFARule`, `TestPlainIntrospection`, `TestPlainIntrospectionNeedsAConfidentialClient`, `TestRevocationAndIntrospectionAreThrottled` | `TestRevokeToken` | `TestRevoke` |
 | Email: verification and password reset | `TestEmailFlowsOverHTTP`, `TestRequestEmailVerificationOverHTTP` | `TestEmailVerificationAndPasswordReset` | `TestEmailVerificationAndPasswordReset` |
 | OAuth 2.0 and OpenID Connect: authorization code with PKCE, ID tokens, userinfo | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` |
 | Self-service: profile, own sessions, password change | `TestFullIntegrationFlow` (profile), `TestSessionSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSessionSelfService` |
@@ -365,9 +375,10 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Roles and permissions | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Sessions: list and end a user's sessions as an administrator | `TestAdminSessionRevocation` (list and end), `TestManagementCRUD` (a disabled user has no active sessions) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Audit export (new): order, cursor, filters, the events held back, limits, errors, tenant isolation | `TestAuditExportOverREST`, `TestAuditExportIsTenantScoped`, `TestAuditExportErrorsUseTheEnvelope`, `TestAuditExportDeclaresItsLength` | `TestAuditExport`, `TestAuditExportTimes`, `TestOneAuditExportPerRequest`, `TestAuditExportContinuesFromREST`, `TestFailedAuditExportKeepsOtherFields`, `TestCrossTenantAccessIsDenied` | `TestExportAuditEvents`, `TestAuditEventsWithInvalidUTF8`, `TestCrossTenantAccessIsDenied` |
 | Security keys (WebAuthn; new): add, list, remove, sign in with `/auth/login/mfa` and `/oauth/authorize`, public clients, off without a verifier, rate limits, errors | `TestWebAuthnOverHTTP`, `TestWebAuthnAuthorizeOverHTTP`, `TestWebAuthnOffWithoutVerifier`, `TestLoginMFACodeOnlyIsUnchanged`, `TestWebAuthnRoutesAreRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` |
 | Sign in with Google or GitHub (new): provider administration, sign-in and sign-up, link and unlink, the authorization code flow, off without a key, rate limits, errors, the secret never shown | `TestSocialOverHTTP`, `TestSocialAuthorizeOverHTTP`, `TestSocialOffWithoutKey`, `TestSocialRoutesAreRateLimited`, `TestIdentityProvidersNeedTenantAdmin` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` |
-| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | Not offered | Not offered |
+| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | `TestOPAQUEGraphQLSignUpAndSignIn`, `TestOPAQUEGraphQLClient`, `TestOPAQUEGraphQLLockedAtStart`, `TestOPAQUEGraphQLSwitchAndReset`, `TestOPAQUEGraphQLBase64`, `TestOPAQUEGraphQLAuthorize`, `TestOPAQUEGraphQLMFAAfterTheProof`, `TestOPAQUEGraphQLUnderTheMFARule`, `TestOPAQUEGraphQLAndRESTShareASignIn`, `TestOPAQUEGraphQLNothingLogged`, `TestOPAQUEGraphQLOff`, `TestOPAQUEGraphQLThrottled` | `TestOPAQUEGRPCSignUpAndSignIn`, `TestOPAQUEGRPCClient`, `TestOPAQUEGRPCLockedAtStart`, `TestOPAQUEGRPCSwitchAndReset`, `TestOPAQUEGRPCAuthorize`, `TestOPAQUEGRPCMFAAfterTheProof`, `TestOPAQUEGRPCUnderTheMFARule`, `TestOPAQUEGRPCNothingLogged`, `TestOPAQUEGRPCOff`, `TestOPAQUEGRPCThrottled` |
 
 Notes:
 

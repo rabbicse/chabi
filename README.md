@@ -81,8 +81,9 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 
 > **The first stage is built, and it is experimental, off by default and not independently
 > reviewed.** Chabi's main sign-in still sends the password over HTTPS and stores only a
-> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST
-> only, when `CHABI_OPAQUE_KEY` is set. See [how sign-in works today](#how-sign-in-works-today).
+> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST,
+> GraphQL and gRPC, when `CHABI_OPAQUE_KEY` is set. See
+> [how sign-in works today](#how-sign-in-works-today).
 
 Most sign-in systems ask you to trust the server with your password, even if only for a
 moment. **With OPAQUE sign-in turned on, Chabi removes that trust and still requires a second step:**
@@ -101,8 +102,10 @@ of the author's [articles on signing in without sending the password](#backgroun
 a published protocol that hides the password from the server, even at sign-up. Chabi uses
 an implementation of RFC 9807 that runs the RFC's test vectors, in its own module
 (`src/opaque`). Apps need an OPAQUE client; see
-[OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental). Clients for apps are
-[not built yet](docs/roadmap.md#after-that).
+[OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental). There is an
+experimental TypeScript client for browsers and Node
+([`sdk/typescript/opaque`](sdk/typescript/opaque); not published, not independently
+reviewed). Clients for mobile apps are [not built yet](docs/roadmap.md#after-that).
 
 **What it does not solve:**
 - If someone steals Chabi's data and secrets, they could still guess weak passwords.
@@ -127,15 +130,16 @@ Users can add a second step (MFA).
 - [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github).
   Off unless `CHABI_SOCIAL_KEY` is set.
 - [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental), where the password
-  never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set, and REST only.
+  never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set.
 
 **Only for moving older apps to Chabi**
 - [Challenge-based sign-in](docs/legacy-tutorial-api.md). Off by default. A stolen verifier
   works like a password, and it refuses users who have MFA. Do not use it for new apps.
 
 **Not built yet, or not ready**
-- OPAQUE clients for browser and mobile apps, and OPAQUE over GraphQL and gRPC. Until these
-  exist, apps would have to bring their own OPAQUE client.
+- OPAQUE clients for mobile apps. Until they exist, those apps would have to bring their own
+  OPAQUE client. The TypeScript client for browsers and Node is experimental and not
+  published.
 - Single sign-on across a tenant's applications. Its API is built, but it is **not ready to use** and not
   independently reviewed.
 - Passkey sign-in for Android, iOS and Flutter apps, and passkey-only accounts. Passkey sign-in for browser apps is built (new, not independently reviewed).
@@ -687,7 +691,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified |
 | **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
-| **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
+| **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, over REST, GraphQL and gRPC. The only client for apps is an experimental TypeScript one, not published |
 | **Not ready to use** | Single sign-on across applications: built and tested, not independently reviewed |
 | **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs |
 

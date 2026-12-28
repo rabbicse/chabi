@@ -127,7 +127,7 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/email-verification/confirm", a.confirmEmail)
 	a.handle("POST /api/v1/auth/password/forgot", a.forgotPassword)
 	a.handle("POST /api/v1/auth/password/reset", a.resetPassword)
-	// OPAQUE (RFC 9807): REST only for now; not_found while CHABI_OPAQUE_KEY is unset.
+	// OPAQUE (RFC 9807; experimental): not_found while CHABI_OPAQUE_KEY is unset.
 	a.handle("POST /api/v1/auth/opaque/login/start", a.opaqueLoginStart)
 	a.handle("POST /api/v1/auth/opaque/login/finish", a.opaqueLoginFinish)
 	a.handle("POST /api/v1/auth/opaque/register/start", a.opaqueSignUpStart)
@@ -139,6 +139,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
 	a.handle("POST /api/v1/oauth/token", a.oauthToken)
+	a.handle("POST /api/v1/oauth/revoke", a.oauthRevoke)
+	a.handle("POST /api/v1/oauth/introspect", a.oauthIntrospect)
 	// Single sign-on: not ready to use, not independently reviewed.
 	a.handle("POST /api/v1/sso/authorize", a.ssoAuthorize)
 	a.handle("POST /api/v1/sso/logout", a.ssoLogout)
@@ -230,6 +232,7 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)
 	a.handle("GET "+t+"/audit-events", a.listAuditEvents)
+	a.handle("GET "+t+"/audit-events/export", a.exportAuditEvents)
 
 	a.handle("PUT "+t+"/identity-providers/{provider}", a.setIdentityProvider)
 	a.handle("GET "+t+"/identity-providers", a.listIdentityProviders)

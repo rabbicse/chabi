@@ -8,6 +8,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
@@ -313,6 +314,24 @@ type passkeyLoginChallenge struct {
 	ExpiresIn              int32
 }
 
+// opaqueLoginStart, opaqueRegistration: KE2 and RegistrationResponse are
+// base64url without padding. OPAQUE is experimental, off by default, not
+// independently reviewed.
+type opaqueLoginStart struct {
+	LoginID, KE2 string
+	ExpiresIn    int32
+}
+
+type opaqueRegistration struct {
+	RegistrationID, RegistrationResponse string
+	ExpiresIn                            int32
+}
+
+func newOpaqueRegistration(reg *service.OPAQUERegistration) *opaqueRegistration {
+	return &opaqueRegistration{RegistrationID: reg.RegistrationID,
+		RegistrationResponse: pake.EncodeText(reg.Response), ExpiresIn: i32(int64(reg.ExpiresIn))}
+}
+
 type passkey struct {
 	ID         graphql.ID
 	Name       string
@@ -352,6 +371,9 @@ type tokenIntrospection struct {
 	Roles, Permissions  []string
 	Issuer              *string
 	ExpiresAt, IssuedAt *graphql.Time
+	Audience            []string
+	NotBefore           *graphql.Time
+	TokenID, TokenType  *string
 	Amr                 *[]string
 	AuthTime            *graphql.Time
 }
@@ -361,6 +383,8 @@ func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
 		ClientID: optional(in.ClientID), SessionID: optional(graphql.ID(in.SessionID)), Email: optional(in.Email),
 		Roles: in.Roles, Permissions: in.Permissions, Issuer: optional(in.Issuer),
 		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt),
+		Audience: orEmpty(in.Audience), NotBefore: unixTime(in.NotBefore),
+		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType),
 		Amr: optionalList(in.AMR), AuthTime: unixTime(in.AuthTime)}
 }
 

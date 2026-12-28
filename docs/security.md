@@ -51,8 +51,11 @@ What Chabi does **not** give you yet, so you can plan around it:
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
   out of browsers (see below).
-- **Offline verification means delayed revocation.** A revoked session's access token
-  verifies until it expires; use introspection where that matters.
+- **Offline verification means delayed revocation.** A session ends by sign-out
+  (`/api/v1/auth/logout`) or by revoking its refresh token or an unexpired access token
+  (`/api/v1/oauth/revoke`).
+  Either way its access token verifies offline until it expires; use introspection where
+  that matters. See [token revocation and introspection](#token-revocation-and-introspection).
 - **Each instance has its own rate limit** unless Redis shares it, and the root admin
   key is a single shared secret. See [known trade-offs](#known-trade-offs).
 - **Safe defaults that need turning on**: email verification (and with it
@@ -528,7 +531,7 @@ Limits:
 ## OPAQUE sign-in (experimental)
 
 [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental) is **experimental, off by
-default and not independently reviewed**, and is served over REST only. Chabi uses an
+default and not independently reviewed**, and is served over REST, GraphQL and gRPC. Chabi uses an
 implementation of OPAQUE (RFC 9807) that runs the RFC's test vectors. The main
 protections are:
 
@@ -617,6 +620,46 @@ Its limits:
   Reuse revokes the session.
 - **Revocation.** Chabi's own endpoints and introspection check the session, user and
   tenant on every call. Offline verifiers learn of a revocation when the token expires.
+  That holds for both ways to end a session: sign-out and token revocation.
+
+### Token revocation and introspection
+
+`POST /api/v1/oauth/revoke` and `POST /api/v1/oauth/introspect` use the request and
+answer formats of RFC 7009 and RFC 7662, so that OAuth libraries can call them. Chabi
+does not claim more than that. The rules:
+
+- **A token is bound to its application.** Only the application a token was issued to can
+  revoke it. Any other application, in the same tenant or another, gets success and the
+  session lives.
+- **One answer for every application that cannot be identified.** A wrong secret, an
+  unknown or disabled application, an origin that is not allowed and a public application
+  where a confidential one is needed are all `invalid_client`, on all three transports.
+- **Body only.** The token and the credentials are read from the form body, never from
+  the query string: Chabi never reads them from the URL.
+- **Introspection needs a confidential application**, and answers exactly
+  `{"active":false}` for everything that is not an active access token of the caller's
+  tenant. Asking about a refresh token does not spend it.
+- **Audited without the token.** A revocation that ends a session records
+  `token.revoked` with the session and the kind of token. The token, its hash and its
+  `jti` are never logged or audited. A request that revokes nothing records nothing.
+- **Rate limited** per client address, with the same budget as sign-in.
+
+Known differences and limits:
+
+- Revoking a refresh token or an unexpired access token ends the whole session, refresh
+  token and all. One access token cannot be revoked while its session lives.
+- A resource server that verifies access tokens offline accepts them until `exp`. A
+  revocation is seen at once by Chabi's API and by both introspection routes.
+- An expired access token revokes nothing; revoke the refresh token to sign out.
+- Client-credentials tokens cannot be revoked (`unsupported_token_type`). They expire on
+  their own.
+- A token that belongs to another application is answered with success and left alone.
+  RFC 7009 section 2.1 describes refusing that request; Chabi does not, so that the
+  endpoint cannot be used to find out which tokens exist. `logout` has always done this.
+- Introspection reports access tokens only, has no `scope` member, and takes application
+  credentials only (no bearer token for the caller).
+- A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
+  object.
 
 ## OAuth 2.0 authorization code flow
 
@@ -685,7 +728,7 @@ cross-tenant introspection and refresh.
 
 Security-relevant events are recorded per tenant with actor, target, IP address, user
 agent and request ID: sign-ins and failures, lockouts, refreshes, reuse detection,
-logouts, password and email changes, social sign-ins, links and failures
+logouts, token revocations, password and email changes, social sign-ins, links and failures
 (`user.external.*`), new, remembered and removed devices, skipped MFA steps, and every
 administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
@@ -694,6 +737,28 @@ A failure to write an audit event is logged but does not fail the operation, so 
 trail is best-effort rather than transactional. Chabi gives each write at most 20 seconds,
 also when the client has gone. An event that is not written in that time is lost: the log
 has only its type, its tenant and the error.
+
+**Export (new, not independently reviewed).** Another system can pull the trail oldest
+first with `GET /api/v1/tenants/{id}/audit-events/export`, GraphQL `auditExport` or gRPC
+`ExportAuditEvents`. [Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+shows how. For security, know this:
+
+- **Who may read it** is the same as for the list: the root admin key, or an administrator
+  of that tenant. A cursor is bound to its tenant and its `type` and `actor_id` filters, and
+  is refused elsewhere. There is no credential that can only read the audit trail, so
+  protect the one the export runs with like any other administrator credential.
+- **An event can be missed.** An event carries the time of the instance that made it, and is
+  stored a little later. The export holds back the events of the last 10 seconds so that
+  late ones can arrive. The difference between two instances' clocks and the time a write
+  takes count together against those 10 seconds. Instances whose clocks are more than 10
+  seconds apart can therefore cause a missed event, and so can a smaller difference with a
+  slow write. Keep the clocks in sync, and if a gap matters, read an overlapping time window
+  again **without** the cursor: with a cursor, `from` cannot go back before it.
+- **An event that was never written is not in the export either.** Watch the logs for
+  `audit event not recorded`.
+- **The lines hold personal data:** user IDs, IP addresses and user agents. They hold no
+  passwords, tokens or secrets. What the receiving system keeps, and for how long, is
+  outside Chabi's control: events of a deleted user stay in both places.
 
 ## Known trade-offs
 
@@ -819,7 +884,8 @@ server-side secret.
 - **HTTPS everywhere** with HSTS; `Secure` cookies are dropped over plain HTTP.
 - **Refresh in one place** and merge concurrent refreshes, or rotation's reuse
   detection will sign users out (and teach them to ignore it).
-- **Sign out through Chabi** (`/api/v1/auth/logout`) so the session dies on the
+- **Sign out through Chabi** (`/api/v1/auth/logout`, or `/api/v1/oauth/revoke` with the
+  refresh token) so the session dies on the
   server, not just in one browser.
 - **Authorize on the server.** Hiding a button is presentation; the API checks the
   permission on every request.

@@ -90,9 +90,13 @@ type SessionFilter struct {
 	Now        time.Time
 }
 
+// AuditFilter narrows a tenant's audit events; a zero field matches all. From
+// is inclusive and Until exclusive; a zero time leaves that side open.
 type AuditFilter struct {
 	Type    string
 	ActorID string
+	From    time.Time
+	Until   time.Time
 }
 
 // Lookup holds the reads that sign-in makes on almost every request. It may
@@ -411,6 +415,10 @@ type Store interface {
 
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
+	// ExportAuditEvents returns up to limit events of the tenant, oldest first
+	// (created_at ascending, ties by ID descending: the reverse of ListAuditEvents),
+	// starting just past after when it is set. It does not count.
+	ExportAuditEvents(ctx context.Context, tenantID string, f AuditFilter, after *Cursor, limit int) ([]*domain.AuditEvent, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
 	// OPAQUE logins, WebAuthn challenges, external logins and idempotency

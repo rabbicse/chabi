@@ -53,10 +53,10 @@ Credentials travel in HTTP headers, exactly as for REST.
 |---|---|
 | Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`, `myExternalIdentities`, `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `beginMfaEnrollment`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
-| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
+| `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a user who [has to set up MFA first](#tenant-policy-and-enrolment-at-sign-in), `enrollmentToken` and `mfaCode` replace them. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. For an [OPAQUE sign-in](#opaque-sign-in-experimental) (experimental), `opaqueLoginId` and `ke3` replace them. |
 
 An OpenID Connect ID token is not accepted as a bearer credential.
 
@@ -86,6 +86,18 @@ arguments.
   for that page. The rules are those of REST ([API reference](api.md#pagination-and-filtering)):
   an empty, malformed or foreign cursor, or one together with a nonzero `offset`, is
   `validation_failed`.
+- **`auditExport`** (new, not independently reviewed) is not such a list. It reads the audit
+  trail oldest first, for [pulling it into another system](integration.md#pulling-the-audit-trail-into-a-siem):
+  `auditExport(tenantId, type, actorId, from, to, cursor, limit) { items { … } nextCursor }`,
+  with a `limit` of 1 to 1000 (default 500) and no `offset` or `total`. `nextCursor` is
+  `null` only when no cursor was sent and nothing matched. Unlike a list's, it does not say
+  that another page follows: a page with fewer items than `limit` is the last one for now.
+  The rules are those of the [REST export](api.md#audit-export); an empty `cursor` or a
+  `limit` below 1 is `validation_failed`, and `null` means not sent. `from` and `to` are
+  `String` arguments: anything but an RFC 3339 time is `validation_failed` on that argument,
+  and a number, such as Unix milliseconds, is refused as `invalid_query`. **One request may
+  contain one `auditExport` field.** If it has more, under aliases, one of them is answered
+  and the others fail with `validation_failed`.
 - **Updates** change only the arguments or input fields that are present. `null` is the
   same as leaving the value out.
 - **Timestamps** are the `Time` scalar: RFC 3339 strings in UTC.
@@ -230,6 +242,7 @@ mutation {
 | Nesting depth | 16 levels | `invalid_query` |
 | Fields after fragments are expanded | 2,000 | `invalid_query` |
 | Resolvers of one query running at once | 4 | The rest wait. |
+| `auditExport` fields in one request | 1 | `validation_failed` for each further one |
 
 The API's own types nest at most three levels. The depth allowance is for introspection
 queries.
@@ -238,14 +251,19 @@ queries.
 
 The fields that take credentials are rate limited per client address, with the budget
 set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
-`login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
+`login`, `loginMfa`, `beginMfaEnrollment`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
-`authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
+`authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
-`startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink`,
-`unlinkExternalIdentity`, and `ssoAuthorize` and `ssoLogout` (single sign-on, not ready to
-use). `myExternalIdentities` is not limited.
+`beginPasskeyLogin`, `finishPasskeyLogin`, `myPasskeys`, `beginPasskeyRegistration`,
+`confirmPasskeyRegistration`, `removePasskey`, `startExternalLogin`, `finishExternalLogin`,
+`startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity`, `startOpaqueLogin`,
+`finishOpaqueLogin`, `startOpaqueRegister`, `finishOpaqueRegister`, `startOpaqueReset`,
+`finishOpaqueReset`, `startOpaqueSwitch`, `finishOpaqueSwitch`, and `ssoAuthorize` and
+`ssoLogout` (single sign-on, not ready to use).
+`myExternalIdentities` is not limited, and neither are the administrator's `userPasskeys` and
+`removeUserPasskey`.
 
 The limit is counted **per field, not per HTTP request**. A document that repeats
 `login` under 25 aliases spends 25 units, and the budget is shared with the REST API.
@@ -436,7 +454,8 @@ mutation {
 ```
 
 When the tenant requires MFA of a user who has none, `login`, `authorize`, `ssoAuthorize`
-(single sign-on, not ready) and the social sign-in fail with `mfa_enrollment_required`, with `enrollment_token` and
+(single sign-on, not ready), the social sign-in and the
+[OPAQUE sign-in](#opaque-sign-in-experimental) (experimental) fail with `mfa_enrollment_required`, with `enrollment_token` and
 `expires_in` in `extensions.details`. Set up the authenticator app, then send its first
 code with the same token:
 
@@ -509,6 +528,41 @@ lists.
 - The new errors are `invalid_passkey`, `invalid_passkey_registration`,
   `passkey_not_discoverable`, `too_many_passkeys` and `passkey_exists`, and
   `webauthn_not_configured` for an application with no relying party.
+
+### OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed.** Sign-up, sign-in, reset and
+switch with OPAQUE, with the rules of the
+[REST flow](authentication.md#opaque-sign-in-experimental). It is off unless the server has
+`CHABI_OPAQUE_KEY`: every mutation and argument below then fails with `not_found`.
+
+- **Sign up:** `startOpaqueRegister(email, name, registrationRequest)`, then
+  `finishOpaqueRegister(registrationId, record)`, which returns the user.
+- **Sign in:** `startOpaqueLogin(email, ke1)` returns `loginId`, `ke2` and `expiresIn`.
+  `finishOpaqueLogin(loginId, ke3, deviceToken)` answers as `login` does. Or send
+  `opaqueLoginId` and `ke3` in the input of `authorize`, in place of `email` and `password`
+  (mixing them with `email`, `password`, `mfaToken`, `mfaCode` or `enrollmentToken`, or
+  sending one without the other, is `invalid_input`; mixing them with passkey, social or
+  security-key fields is
+  `invalid_request`, or `not_found` when that feature is off).
+- **Reset:** with the token from `forgotPassword`,
+  `startOpaqueReset(token, registrationRequest)`, then
+  `finishOpaqueReset(token, registrationId, record)`, which takes no application
+  credentials.
+- **Switch** (a signed-in user, within 5 minutes of signing in):
+  `startOpaqueSwitch(registrationRequest)`, then `finishOpaqueSwitch(registrationId, record)`.
+
+The first five also take `clientId` and `clientSecret`, or HTTP Basic. Protocol messages and
+records (`ke1`, `ke2`, `ke3`, `registrationRequest`, `registrationResponse`, `record`) are
+`String`s holding base64url without padding, as in REST. An argument may carry correct
+padding; anything else is `invalid_input`. The error codes and the rate limit are those of
+REST, and MFA follows the proof: `finishOpaqueLogin` fails with `mfa_required` and an
+`mfa_token`, or, when the [tenant requires MFA](#tenant-policy-and-enrolment-at-sign-in) of a
+user who has none, with `mfa_enrollment_required` and an `enrollment_token`, as `login` does.
+Single sign-on does not take OPAQUE.
+
+The tests in this module use a stand-in protocol. One end-to-end test,
+`TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's own client.
 
 ### Sign in with Google or GitHub
 
@@ -766,17 +820,34 @@ The operations and their rules are the same. The wire format differs in these wa
   `token` field uses GraphQL errors, with the same codes: `invalid_client` when the
   application cannot be authenticated, and `invalid_grant` for every unusable code or
   refresh token, without saying why.
+- **Token revocation.** REST's `/api/v1/oauth/revoke` takes a form and answers `200` with
+  an empty body or the OAuth 2.0 error format. `revokeToken` takes arguments, resolves to
+  `true`, and uses GraphQL errors with the same codes: `invalid_request` without a token,
+  `invalid_client` when the application cannot be identified, whatever the reason, and
+  `unsupported_token_type` for a client-credentials token. `tokenTypeHint` is a string,
+  not an enum, so an unknown hint is ignored as in REST. `true` does not say that a
+  session was ended; see [revoking a token](authentication.md#revoking-a-token).
 - **Unknown input.** REST answers `invalid_json` for an unknown body field. GraphQL
   refuses an unknown argument or input field with `invalid_query`, and nothing in the
   document runs.
+- **OPAQUE while it is off.** A document that the engine refuses (a missing argument, a
+  wrong type) is `invalid_query` whether OPAQUE is on or off. Otherwise, once the rate limit
+  allows the request (`rate_limited` if not), the
+  [OPAQUE](#opaque-sign-in-experimental) mutations and arguments answer `not_found` while it
+  is off.
 - **What cannot be changed.** REST rejects `email` and `password` in a user update and
   `slug` in a tenant update. `updateUser` and `updateTenant` have no such arguments.
 - **Content type.** A wrong `Content-Type` is `415` here and `400` for REST, and here
   the header may not be omitted.
 - **Token introspection.** `introspectToken` returns `subject`, `tenantId`,
-  `sessionId`, `issuer`, `expiresAt`, `issuedAt` and `authTime` (as `Time`) where REST
-  returns `sub`, `tid`, `sid`, `iss`, `exp`, `iat` and `auth_time` (as Unix seconds).
-  `amr` is the same list in both.
+  `sessionId`, `issuer`, `expiresAt`, `issuedAt`, `audience`, `notBefore`, `tokenId`,
+  `tokenType` and `authTime` (times as `Time`) where REST returns `sub`, `tid`, `sid`,
+  `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`, `token_type` and `auth_time` (times as Unix
+  seconds). `amr` has the same name and the same values in both. When the token is not
+  active, `audience` is an empty list, and `notBefore`, `tokenId`, `tokenType`, `amr` and
+  `authTime` are null. REST serves this check on two routes,
+  `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` (a form in, no
+  envelope); `introspectToken` is the one field for both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts
   them in `meta.pagination`.
 - **Conditional requests.** Tags and conditions are fields and arguments, not headers;

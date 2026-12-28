@@ -68,7 +68,7 @@ an OAuth endpoint serves a form, sets a cookie or redirects.
 
 Every operation in the versioned REST API is also served over GraphQL and gRPC, with the
 same rules, the same credentials and the same error codes. A token from one works with the
-others. The one exception is OPAQUE sign-in, which is REST only. The OpenID Connect
+others. The OpenID Connect
 discovery document and the JWKS are plain HTTP documents.
 
 **Proof:** the [testing guide](testing.md#which-test-covers-which-feature) names a test for
@@ -263,7 +263,7 @@ marks them.
   conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is
-  never sent to Chabi. REST only, and off unless `CHABI_OPAQUE_KEY` is set. The main
+  never sent to Chabi. Off unless `CHABI_OPAQUE_KEY` is set. The main
   sign-in sends the password over HTTPS and stores only a salted hash.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
