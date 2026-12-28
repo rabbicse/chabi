@@ -314,3 +314,44 @@ func TestAuditLineFormat(t *testing.T) {
 		t.Fatalf("unexpected lines %+v", lines)
 	}
 }
+
+// permissionsSet sets a role's permissions and returns what the audit event
+// says about them.
+func (w *world) permissionsSet(roleID string, names []string) map[string]string {
+	w.t.Helper()
+	w.Clock.Advance(time.Second)
+	_, err := w.Svc.SetRolePermissions(ctx, w.tenant.ID, roleID, names, service.Meta{})
+	must(w.t, err)
+	events, _, err := w.Svc.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{Type: "role.permissions_set"}, service.PageRequest{Limit: 1})
+	must(w.t, err)
+	return events[0].Metadata
+}
+
+// A request can repeat a name until its body is full, and name every
+// permission of the tenant. The event it leaves stays small.
+func TestRolePermissionsEventIsBounded(t *testing.T) {
+	w := newWorld(t, nil)
+	var names []string
+	for i := range 60 {
+		name := fmt.Sprintf("p%02d:%s", i, strings.Repeat("x", 96)) // 100 bytes, the longest allowed
+		_, err := w.Svc.CreatePermission(ctx, w.tenant.ID, name, "", service.Meta{})
+		must(t, err)
+		names = append(names, name)
+	}
+	role, err := w.Svc.CreateRole(ctx, w.tenant.ID, "big", "", nil, service.Meta{})
+	must(t, err)
+
+	if md := w.permissionsSet(role.ID, []string{names[1], names[0], names[1]}); md["permissions"] != names[1]+" "+names[0] || md["permission_count"] != "2" {
+		t.Fatalf("two names, one repeated: %v", md)
+	}
+	if md := w.permissionsSet(role.ID, slices.Repeat(names[:1], 10_000)); md["permissions"] != names[0] || md["permission_count"] != "1" {
+		t.Fatalf("one name repeated: %d bytes, count %q", len(md["permissions"]), md["permission_count"])
+	}
+	// 40 names and the spaces between them are 4039 bytes; one more is over 4096.
+	if md := w.permissionsSet(role.ID, names); md["permissions"] != strings.Join(names[:40], " ") || md["permission_count"] != "60" {
+		t.Fatalf("60 long names: %d bytes, count %q", len(md["permissions"]), md["permission_count"])
+	}
+	if md := w.permissionsSet(role.ID, nil); md["permissions"] != "" || md["permission_count"] != "0" {
+		t.Fatalf("no names: %v", md)
+	}
+}

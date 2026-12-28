@@ -409,6 +409,10 @@ for now. Leave `cursor`, `from` and `to` unset when you do not use them: a `curs
 set but empty is `INVALID_ARGUMENT` (`validation_failed`). The rules are those of the
 [REST export](api.md#audit-export).
 
+One response holds a whole page. A client that gets `RESOURCE_EXHAUSTED` because the page is
+larger than its receive limit (4 MiB by default in many gRPC libraries) should ask again
+with a lower `limit` and the same `cursor`, or raise that limit.
+
 ## Message conventions
 
 - **Lists** take `limit` (1 to 100; 0 or unset means 20) and `offset`, and return the

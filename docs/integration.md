@@ -197,25 +197,35 @@ The loop:
    fewer, it is the last one for now: wait, then start again with the same cursor.
 
 This script does that for a scheduler such as cron. Run one copy at a time. It keeps its
-state in the current directory:
+cursor in the current directory and puts each page in a file of its own in `pages/`, where
+another program can pick it up:
 
 ```bash
 #!/usr/bin/env bash
 # Needs CHABI (the server's URL), TENANT_ID and TOKEN.
 set -euo pipefail
 limit=1000
+n=0
+mkdir -p pages
 while :; do
   query=(--data-urlencode "limit=$limit")
   if [ -s cursor ]; then query+=(--data-urlencode "cursor=$(cat cursor)"); fi
+  # A failed download or a full disk stops the script here, with nothing stored.
   curl -sS --fail -G "$CHABI/api/v1/tenants/$TENANT_ID/audit-events/export" \
-    -H "Authorization: Bearer $TOKEN" "${query[@]}" -D headers -o page
-
-  cat page >> audit.jsonl   # store the lines first
-
+    -H "Authorization: Bearer $TOKEN" "${query[@]}" -D headers -o page.part
+  lines=$(wc -l < page.part)
   next=$(tr -d '\r' < headers | awk 'tolower($1) == "next-cursor:" { print $2 }')
-  if [ -n "$next" ]; then printf %s "$next" > cursor.new; mv cursor.new cursor; fi
+  if [ "$lines" -gt 0 ] && [ -z "$next" ]; then echo "no Next-Cursor" >&2; exit 1; fi
 
-  if [ "$(wc -l < page)" -lt "$limit" ]; then break; fi
+  # Store the page first: under its final name it is always complete.
+  if [ "$lines" -gt 0 ]; then
+    n=$((n + 1))
+    mv page.part "pages/$(date -u +%Y%m%dT%H%M%SZ)-$$-$(printf %05d "$n").jsonl"
+  fi
+  # Only then advance the cursor.
+  if [ -n "$next" ]; then printf %s "$next" > cursor.part; mv cursor.part cursor; fi
+
+  if [ "$lines" -lt "$limit" ]; then break; fi
 done
 ```
 

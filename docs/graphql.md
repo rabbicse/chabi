@@ -239,6 +239,7 @@ mutation {
 | Nesting depth | 16 levels | `invalid_query` |
 | Fields after fragments are expanded | 2,000 | `invalid_query` |
 | Resolvers of one query running at once | 4 | The rest wait. |
+| `auditExport` fields in one request | 1 | `validation_failed` for each further one |
 
 The API's own types nest at most three levels. The depth allowance is for introspection
 queries.

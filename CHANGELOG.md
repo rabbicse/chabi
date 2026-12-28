@@ -27,6 +27,9 @@ breaking changes; they are marked **Breaking**.
     matters, and drop duplicates by `id`.
   - There is no migration. On MySQL, every page sorts all the events left in its range.
   - See `docs/integration.md` for the loop a client runs.
+- The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
+  has the number of distinct names in `permission_count`. Before, it held the list as sent,
+  so a request that repeated one name could leave an event of about 1 MiB.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
