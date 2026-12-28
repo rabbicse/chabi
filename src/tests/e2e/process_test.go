@@ -82,11 +82,13 @@ func (b *logBuffer) String() string {
 // and 256 bits of URL-safe base64: chr_ (refresh token), chv_ (email
 // verification), chp_ (password reset), chc_ (authorization code), chs_
 // (client secret), chso_ (shared sign-in), chd_ (device), chl_ (OPAQUE login),
-// chx_ and chn_ (social sign-in state and nonce), wch_ (security key challenge)
-// and pch_ (passkey challenge). Access and ID tokens are JWTs. A password has no
-// form to find it by: a test whose requests could be logged names it with hide.
+// chx_ and chn_ (social sign-in state and nonce), wch_ (security key challenge),
+// pch_ (passkey challenge), and wrg_ and prg_ (security key and passkey
+// registration); wal_ is a security key sign-in in the service's tests. Access
+// and ID tokens are JWTs. A password has no form to find it by: a test whose
+// requests could be logged names it with hide.
 var (
-	opaqueToken = regexp.MustCompile(`(?:ch(?:so|[rvpcsdlxn])|[pw]ch)_[A-Za-z0-9_-]+`)
+	opaqueToken = regexp.MustCompile(`(?:ch(?:so|[rvpcsdlxn])|[pw]ch|[pw]rg|wal)_[A-Za-z0-9_-]+`)
 	jwtToken    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
@@ -276,9 +278,9 @@ func probe(client *http.Client, conn *grpc.ClientConn, p *process) string {
 
 func TestRedact(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln"
-	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","sso":"chso_q-1_Z","d":"chd_q","l":"chl_q","x":"chx_q","n":"chn_q-1","pk":"pch_q_2","wk":"wch_q-3","jwt":"` + jwt + `"}`
+	log := `{"msg":"Confirm:\n\nchv_AbC-12_x\n","k":"adminkey123","r":"chr_Zz09-_","p":"chp_q","c":"chc_q","s":"chs_q","sso":"chso_q-1_Z","d":"chd_q","l":"chl_q","x":"chx_q","n":"chn_q-1","pk":"pch_q_2","wk":"wch_q-3","pr":"prg_q-4","wr":"wrg_q_5","wa":"wal_q-6","jwt":"` + jwt + `"}`
 	got := redact(log, "adminkey123", "")
-	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "chso_", "chd_", "chl_", "chx_", "chn_", "pch_", "wch_", "q-1", "q_2", "q-3", "eyJ"} {
+	for _, secret := range []string{"chv_", "adminkey123", "chr_", "chp_", "chc_", "chs_", "chso_", "chd_", "chl_", "chx_", "chn_", "pch_", "wch_", "prg_", "wrg_", "wal_", "q-1", "q_2", "q-3", "q-4", "q_5", "q-6", "eyJ"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("redacted log still contains %q", secret)
 		}

@@ -132,9 +132,14 @@ func checkInstancesShareSSO(t *testing.T, pa, pb *process, adminKey string) {
 
 // checkSSODuringRedisOutage checks that single sign-on works on both servers
 // while Redis has stopped, and that what ended meanwhile stays ended once it
-// is back. redis is the connection of both servers. The story is set up with
-// A's own admin key.
-func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, _ string, redis *switchable) {
+// is back. redis is the connection of both servers.
+//
+// Shared sign-ins are never cached, so after the outage "the ended token"
+// only shows that single sign-on still works. The check that can fail because
+// of the cache is "the new secret": Redis still has a copy of the first
+// application from before the outage, with its old secret, and a server that
+// used it would refuse the new one.
+func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, adminKey string, redis *switchable) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -147,7 +152,7 @@ func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, _ string, redis *s
 
 	r := onA.signingIn(appA, "", "")
 	first := onA.opens("with Redis: sign in on A", r)
-	onA.tokens("with Redis: exchange the code on A", appA, r, first)
+	onA.tokens("with Redis: exchange the code on A", appA, r, first) // caches appA
 
 	redis.cut()
 	r = onB.request(appB, "", first.SSOToken)
@@ -158,6 +163,19 @@ func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, _ string, redis *s
 	tokA, _ := onA.tokens("without Redis: exchange the new code on A", appA, r, again)
 	onB.refused("without Redis: the replaced token on B", onB.signIn, onB.request(appB, "", first.SSOToken), "login_required")
 	onB.want("without Redis: shared logout on B", onB.d.logout(ctx, onB.signIn.appCreds, again.SSOToken, ""), "")
+	var rotated struct {
+		ClientSecret string `json:"client_secret"`
+	}
+	c.want(ctx, "without Redis: rotate the first application's secret on B", B, "POST",
+		"/api/v1/tenants/"+onB.tenantID+"/applications/"+appA.id+"/rotate-secret", adminKey, nil, http.StatusOK, &rotated)
+	if rotated.ClientSecret == "" || rotated.ClientSecret == appA.ClientSecret {
+		t.Fatal("without Redis: the first application's secret did not change")
+	}
+	appA.ClientSecret = rotated.ClientSecret
+	for i, on := range []instance{A, B} {
+		stories[i].a = appA
+		on.p.hide(stories[i].secrets()...)
+	}
 	onA.cannotRefresh("without Redis: refresh B's session on A", appB, tokB)
 	onA.cannotRefresh("without Redis: refresh A's session on A", appA, tokA)
 	onA.refused("without Redis: the ended token on A", onA.signIn, onA.request(appA, "", again.SSOToken), "login_required")
@@ -173,6 +191,10 @@ func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, _ string, redis *s
 		ended := func(when string) {
 			t.Helper()
 			s.refused(when+": the ended token on "+on.name, s.signIn, s.request(appB, "", again.SSOToken), "login_required")
+			// Once the secret is accepted, the made-up refresh token is refused;
+			// with the old copy the answer would be invalid_client.
+			_, e := s.d.refresh(ctx, appA.appCreds, "chr_unknown")
+			s.want(when+": the new secret on "+on.name, e, "invalid_refresh_token")
 		}
 		ended("just after Redis came back")
 		// Each request also gives the server a chance to try Redis again.
@@ -191,6 +213,10 @@ func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, _ string, redis *s
 // still has Redis and that copy. B must refuse single sign-on at once all the
 // same, because single sign-on reads the database. redis is alone's own
 // connection.
+//
+// One slow call to Redis makes B distrust its copies, and then the try proves
+// nothing. Only a try in which B counted a failed call is made again, with a
+// new tenant. B's refusals are checked in every try.
 func checkSSOIgnoresAnOldCopy(t *testing.T, pb, alone *process, adminKey string, redis *switchable) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -198,7 +224,27 @@ func checkSSOIgnoresAnOldCopy(t *testing.T, pb, alone *process, adminKey string,
 	B, C := instance{"B", pb}, instance{"C", alone}
 	c := &apiClient{t: t, http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}}}
 	defer c.http.CloseIdleConnections()
+	const tries = 3
+	for range tries {
+		if trySSOIgnoresAnOldCopy(ctx, t, c, B, C, adminKey, redis) {
+			return
+		}
+	}
+	t.Fatalf("calls from B to Redis failed in each of %d tries, so none shows that B ignores an old copy", tries)
+}
+
+// trySSOIgnoresAnOldCopy is one try. It returns false if B had no old copy
+// and a call from B to Redis failed during the try. Without such a failure, a
+// missing copy fails the test.
+func trySSOIgnoresAnOldCopy(ctx context.Context, t *testing.T, c *apiClient, B, C instance, adminKey string, redis *switchable) bool {
+	t.Helper()
 	const hits, misses, failures = `chabi_cache_lookups_total{result="hit"}`, `chabi_cache_lookups_total{result="miss"}`, "chabi_redis_failures_total"
+	start := metrics(t, c.http, B)
+	// onlyHits reports whether B looked something up between two readings, and
+	// found all of it in the cache.
+	onlyHits := func(from, to map[string]string) bool {
+		return to[misses] != "" && to[misses] == from[misses] && to[hits] != from[hits]
+	}
 	s := ssoStories(ctx, t, c, B)[0]
 
 	r := s.signingIn(s.b, "", "")
@@ -207,11 +253,14 @@ func checkSSOIgnoresAnOldCopy(t *testing.T, pb, alone *process, adminKey string,
 	before := metrics(t, c.http, B)
 	tok = s.refreshes("refresh on B", s.b, tok)
 	warm := metrics(t, c.http, B)
-	if warm[misses] == "" || warm[misses] != before[misses] || warm[hits] == before[hits] {
+	if !onlyHits(before, warm) {
+		if warm[failures] != start[failures] {
+			return false
+		}
 		t.Fatalf("B does not have the tenant and the application cached: %v, then %v", before, warm)
 	}
 
-	redis.cut()
+	redis.cut() // after the first try, it is cut already
 	connected := metrics(t, c.http, C)
 	s.setSignInApp("clear the sign-in app on C, without Redis", c, C, adminKey, "")
 	s.refused("use the token on B at once", s.signIn, s.request(s.b, "", got.SSOToken), "sso_not_allowed")
@@ -222,7 +271,11 @@ func checkSSOIgnoresAnOldCopy(t *testing.T, pb, alone *process, adminKey string,
 	if now := metrics(t, c.http, C); now[failures] == connected[failures] {
 		t.Fatalf("C did not lose Redis: %v, then %v", connected, now)
 	}
-	if after := metrics(t, c.http, B); after[misses] != warm[misses] || after[hits] == warm[hits] {
+	if after := metrics(t, c.http, B); !onlyHits(warm, after) {
+		if after[failures] != start[failures] {
+			return false
+		}
 		t.Fatalf("B no longer had the old copy of the tenant: %v, then %v", warm, after)
 	}
+	return true
 }
