@@ -263,6 +263,7 @@ test("a request body cannot carry the client secret", () =>
       "another case": { Client_Secret: "ANOTHER-MARKER" },
       "a long s": { "client_\u017fecret": "ANOTHER-MARKER" },
       "the camelCase name": { clientSecret: "ANOTHER-MARKER" },
+      "the name of the single sign-on routes": { sign_in_client_secret: "ANOTHER-MARKER" },
       "its own toJSON": { toJSON: () => ({ client_secret: "ANOTHER-MARKER" }) },
       "this client's secret under another name": { sign_in_client_secret: SECRET },
       "this client's secret further down": { deep: [{ er: SECRET }] },

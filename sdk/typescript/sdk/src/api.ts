@@ -50,8 +50,14 @@ export function connect(options: ClientOptions): { http: Http; issuer: string; c
   }
   assertFunction(options.fetch, "fetch");
   const http = createHttp({ baseUrl, fetch: options.fetch, timeoutMs: options.timeoutMs, allowInsecureHttp: options.allowInsecureHttp });
-  return { http, issuer: options.issuer ?? baseUrl.replace(/\/+$/, ""), clientId };
+  // Without the slashes at the end, as Chabi writes its issuer and as the verifier reads the option.
+  const issuer = (options.issuer ?? baseUrl).replace(/\/+$/, "");
+  if (issuer === "") throw new TypeError("issuer must be more than slashes");
+  return { http, issuer, clientId };
 }
+
+/** The names Chabi reads a client secret by (the second on the single sign-on routes), and each in camelCase. */
+const SECRET_NAMES: readonly string[] = ["CLIENT_SECRET", "SIGN_IN_CLIENT_SECRET", "CLIENTSECRET", "SIGNINCLIENTSECRET"];
 
 /**
  * Whether Chabi would read a client secret from this body. Go matches the members of a
@@ -60,7 +66,7 @@ export function connect(options: ClientOptions): { http: Http; issuer: string; c
  */
 export function namesClientSecret(body: unknown): boolean {
   if (typeof body !== "object" || body === null) return false;
-  return Object.keys(body).some((name) => ["CLIENT_SECRET", "CLIENTSECRET"].includes(name.toUpperCase()));
+  return Object.keys(body).some((name) => SECRET_NAMES.includes(name.toUpperCase()));
 }
 
 // ---- answers ----
@@ -388,8 +394,8 @@ export class AuthApi {
   }
 
   /**
-   * Any other route. With `bearer` the call is the user's; without it, it carries the
-   * application's identification, unless `identify` is false.
+   * Any other route that answers in the envelope. With `bearer` the call is the user's;
+   * without it, it carries the application's identification, unless `identify` is false.
    */
   async request<T>(
     method: Method,

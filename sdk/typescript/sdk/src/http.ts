@@ -70,6 +70,37 @@ export function assertFunction(value: unknown, name: string): void {
   if (value !== undefined && typeof value !== "function") throw new TypeError(`${name} must be a function`);
 }
 
+/** The value of an option that must be a finite number above 0, or `fallback` when it was not given. */
+export function positive(value: unknown, fallback: number, what: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new TypeError(`${what} must be a number above 0`);
+  return value;
+}
+
+/** The longest a timer can wait. One that is set to more ends at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Runs `run` for at most `timeoutMs` and then rejects with a TimeoutError. `run` gets a
+ * signal that is aborted at that moment, but the limit does not depend on it: a `fetch`
+ * that was passed in and does not heed its signal still cannot keep a caller waiting.
+ * The timer is gone as soon as `run` has settled.
+ */
+export function withinTime<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      const late = new Error("the time limit passed");
+      late.name = "TimeoutError";
+      reject(late);
+      abort.abort();
+    }, Math.min(timeoutMs, MAX_TIMER_MS));
+    run(abort.signal)
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
+  });
+}
+
 const REDIRECTS: readonly number[] = [301, 302, 303, 307, 308];
 
 /**
@@ -118,6 +149,13 @@ export async function readBody(response: Response): Promise<string | undefined> 
     return undefined;
   }
   if (response.body === null) return "";
+  if (response.body === undefined) {
+    // Not every platform's fetch gives the body as a stream. The text is whole by the time
+    // it can be measured, so here the limit bounds what is parsed and not what is received.
+    const text = await response.text();
+    const tooLarge = text.length > MAX_BODY_BYTES || new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES;
+    return tooLarge ? undefined : text;
+  }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -154,7 +192,7 @@ export function createHttp(options: HttpOptions): Http {
   const origin = base.origin;
   const basePath = base.pathname.replace(/\/+$/, "");
   const prefix = origin + basePath;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = positive(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs");
   // Read once and called as a plain function: a browser's fetch refuses to be called as a method of another object.
   const customFetch = options.fetch;
 
@@ -193,20 +231,24 @@ export function createHttp(options: HttpOptions): Http {
     const doFetch = customFetch ?? globalThis.fetch;
     let response: Response;
     let text: string | undefined;
-    let redirected = false;
+    let redirected: boolean;
     try {
-      response = await doFetch(url, {
-        method,
-        headers,
-        body: payload,
-        // Chabi never redirects, so a redirect is somebody else answering, and following
-        // a 307 or 308 would send the password or the secret again, to them.
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      redirected = isRedirect(response);
-      if (redirected) discard(response);
-      else text = await readBody(response);
+      ({ response, redirected, text } = await withinTime(timeoutMs, async (signal) => {
+        const answer = await doFetch(url, {
+          method,
+          headers,
+          body: payload,
+          // Chabi never redirects, so a redirect is somebody else answering, and following
+          // a 307 or 308 would send the password or the secret again, to them.
+          redirect: "manual",
+          signal,
+        });
+        const elsewhere = isRedirect(answer);
+        // Nobody reads a redirect, or an answer that came after the time limit.
+        const unread = elsewhere || signal.aborted;
+        if (unread) discard(answer);
+        return { response: answer, redirected: elsewhere, text: unread ? undefined : await readBody(answer) };
+      }));
     } catch (cause) {
       // The error keeps the name and the code of `cause`, not `cause`: see safeCause.
       throw new ChabiUnavailableError("unavailable", `${label}: no answer`, { cause });

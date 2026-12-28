@@ -411,6 +411,10 @@ test("the authorization answer must match the request", async () => {
       assert.equal(typeof (await client.signInWithPkce({ ...password(chabi), redirectUri: REDIRECT })).accessToken, "string");
       const slashed = new PublicClient({ baseUrl: `${chabi.url}//`, clientId: chabi.clientId, issuer: "https://id.example.com" });
       assert.equal(typeof (await slashed.signInWithPkce({ ...password(chabi), redirectUri: REDIRECT })).accessToken, "string");
+      // Chabi drops the slashes at the end of its CHABI_ISSUER, and so does the verifier.
+      const typed = new PublicClient({ baseUrl: chabi.url, clientId: chabi.clientId, issuer: "https://id.example.com//" });
+      assert.equal(typeof (await typed.signInWithPkce({ ...password(chabi), redirectUri: REDIRECT })).accessToken, "string");
+      assert.throws(() => new PublicClient({ baseUrl: chabi.url, clientId: chabi.clientId, issuer: "//" }), TypeError);
 
       const exchanges = sent(chabi, TOKEN).length;
       const assumed = new PublicClient({ baseUrl: chabi.url, clientId: chabi.clientId });
@@ -607,6 +611,9 @@ test("a request body cannot smuggle a client secret", () =>
       "upper case": () => ({ ...password(chabi), CLIENT_SECRET: "SECRET-MARKER" }),
       "a long s": () => ({ ...password(chabi), "client_\u017fecret": "SECRET-MARKER" }),
       "the camelCase name in another case": () => ({ ...password(chabi), CLIENTSECRET: "SECRET-MARKER" }),
+      "the name of the single sign-on routes": () => ({ sign_in_client_id: "app_1", sign_in_client_secret: "SECRET-MARKER" }),
+      "that name in another case": () => ({ "Sign_In_Client_\u017fecret": "SECRET-MARKER" }),
+      "that name in camelCase": () => ({ signInClientSecret: "SECRET-MARKER" }),
       "its own toJSON": () => ({ ...password(chabi), toJSON: () => ({ client_secret: "SECRET-MARKER" }) }),
       "a toJSON on its prototype": () => new Inherited(),
     };

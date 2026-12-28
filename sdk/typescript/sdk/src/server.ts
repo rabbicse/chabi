@@ -202,6 +202,9 @@ export class ConfidentialClient {
    *
    * Chabi answers for the tokens of every application of the same tenant. `active` alone
    * does not say that the token was made for this one: compare `clientId`.
+   *
+   * Every call comes from this server's address, and Chabi limits the calls from one
+   * address (`rate_limited`), so it is not for every request of a busy API.
    */
   async introspect(token: string): Promise<Introspection> {
     return this.#api.introspect(token, extraOf(undefined));
@@ -217,6 +220,14 @@ export class ConfidentialClient {
    * user's. Without it, it carries the application's identification, unless `identify`
    * is false. A body with a client secret in it is refused. Returns the `data` of the
    * answer as it was received.
+   *
+   * - **Only `data`, not `meta`.** A list comes one page at a time, and `total` and
+   *   `next_cursor` are in `meta`: a longer list is cut at the page size without a sign.
+   *   Ask with `?limit=&offset=` (at most 100 at a time) until a page has fewer entries
+   *   than its limit.
+   * - **Only routes that answer in Chabi's envelope.** One that does not, such as
+   *   `/api/v1/oauth/userinfo`, `/readyz` or a metadata document, fails with
+   *   `invalid_response`: call it with `fetch`.
    */
   async request<T = unknown>(
     method: Method,

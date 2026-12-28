@@ -26,9 +26,9 @@ export interface ClientOptions {
   /** Where Chabi is, e.g. "https://id.example.com". `http:` only for a loopback host or with `allowInsecureHttp`. */
   baseUrl: string;
   clientId: string;
-  /** The `iss` Chabi answers with. Default: `baseUrl` without trailing slashes. */
+  /** The `iss` Chabi answers with. Trailing slashes are dropped. Default: `baseUrl`. */
   issuer?: string;
-  /** The time limit of one call. Default 10 seconds. */
+  /** The time limit of one call, in milliseconds: a number above 0. Default 10000. */
   timeoutMs?: number;
   allowInsecureHttp?: boolean;
   fetch?: typeof globalThis.fetch;
@@ -128,6 +128,14 @@ export class PublicClient {
    * user's. Without it, a JSON object body gets this application's `client_id`; pass
    * `identify: false` for a route that takes none (Chabi refuses a member it does not
    * know). Returns the `data` of the answer as it was received.
+   *
+   * - **Only `data`, not `meta`.** A list comes one page at a time, and `total` and
+   *   `next_cursor` are in `meta`: a longer list is cut at the page size without a sign.
+   *   Ask with `?limit=&offset=` (at most 100 at a time) until a page has fewer entries
+   *   than its limit.
+   * - **Only routes that answer in Chabi's envelope.** One that does not, such as
+   *   `/api/v1/oauth/userinfo`, `/readyz` or a metadata document, fails with
+   *   `invalid_response`: call it with `fetch`.
    */
   request<T = unknown>(method: Method, path: string, options: { body?: unknown; bearer?: string; identify?: boolean } = {}): Promise<T> {
     return this.#api.request<T>(method, path, options);

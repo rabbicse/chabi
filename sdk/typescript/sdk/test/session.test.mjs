@@ -911,6 +911,39 @@ test("a failed action does not hold up the ones after it", () =>
     }
   }));
 
+test("a call that never ends does not hold up the session", { timeout: 20_000 }, () =>
+  withSession(async ({ chabi }) => {
+    let hang = false;
+    const client = new PublicClient({
+      baseUrl: chabi.url,
+      clientId: chabi.clientId,
+      timeoutMs: 150,
+      // It takes the signal and never looks at it, and never settles.
+      fetch: (...args) => (hang ? new Promise(() => {}) : fetch(...args)),
+    });
+    const unavailable = (error) => {
+      assert.ok(error instanceof ChabiUnavailableError, `expected a ChabiUnavailableError, got ${error?.name}: ${error?.message}`);
+      assert.equal(error.code, "unavailable");
+    };
+    const session = client.session();
+    const tokens = await client.login({ email: chabi.user.email, password: chabi.user.password });
+    await session.adopt(tokens);
+
+    hang = true;
+    const stuck = rejection(session.accessToken({ rejected: tokens.accessToken }));
+    const behind = session.hasSession();
+    unavailable(await stuck);
+    assert.equal(await behind, true, "the action behind it had its turn");
+
+    hang = false;
+    const next = await session.accessToken({ rejected: tokens.accessToken });
+    assert.ok(next !== tokens.accessToken, "the session goes on");
+
+    hang = true;
+    unavailable(await rejection(session.signOut()));
+    assert.equal(await session.hasSession(), false, "the sign-out ended too");
+  }));
+
 test("a session resumes from the store", () =>
   withSession(async ({ chabi, signIn, session: make }) => {
     const store = memoryStore();

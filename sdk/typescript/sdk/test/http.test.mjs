@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { inspect } from "node:util";
 import { ChabiApiError, ChabiUnavailableError } from "../dist/index.js";
@@ -265,6 +266,82 @@ test("no answer is unavailable", async () => {
     assert.equal(slow.cause.name, "TimeoutError");
     assert.ok(Date.now() - started < 350, "the call ended at the timeout, not at the answer");
   });
+});
+
+test("the time limit is checked when the client is made", async () => {
+  const make = (timeoutMs) => createHttp({ baseUrl: "https://id.example.com", timeoutMs, fetch: canned('{"data":1}') });
+  for (const bad of [Number.NaN, 0, -1, Number.POSITIVE_INFINITY, "1000", null]) {
+    assert.throws(() => make(bad), (e) => e instanceof TypeError && /timeoutMs/.test(e.message), String(bad));
+  }
+  // A timer holds no more than 31 bits of milliseconds, and one that is set to more ends at once.
+  for (const good of [undefined, 0.5, 1000, 2 ** 31, Number.MAX_VALUE]) assert.doesNotThrow(() => make(good), String(good));
+  const slow = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return new Response('{"data":1}');
+  };
+  assert.equal(await createHttp({ baseUrl: "https://id.example.com", timeoutMs: 2 ** 31, fetch: slow }).call("GET", "/x"), 1);
+});
+
+test("a fetch that ignores its time limit does not hold the call", { timeout: 20_000 }, async () => {
+  const never = () => new Promise(() => {});
+  /** Whether the body of the answer that came too late was let go. */
+  let released = false;
+  const lateBody = new ReadableStream({ cancel: () => void (released = true) });
+  const deaf = {
+    "it never settles": never,
+    "its body never ends": async () => new Response(new ReadableStream({ pull: never })),
+    "its text never ends": async () => ({ type: "default", redirected: false, status: 200, headers: new Headers(), body: undefined, text: never }),
+    "it answers too late": () => new Promise((resolve) => setTimeout(() => resolve(new Response(lateBody)), 300)),
+  };
+  for (const [what, fetch] of Object.entries(deaf)) {
+    const http = createHttp({ baseUrl: "https://id.example.com", timeoutMs: 100, fetch });
+    const started = performance.now();
+    const e = await rejection(http.call("POST", LOGIN, { body: { password: "PW-MARKER" } }));
+    const took = performance.now() - started;
+    assert.ok(e instanceof ChabiUnavailableError, `${what}: ${e}`);
+    assert.equal(e.code, "unavailable", what);
+    assert.equal(e.cause.name, "TimeoutError", what);
+    assert.ok(took >= 90 && took < 1500, `${what}: ended after about 100 ms (${took} ms)`);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(released, true, "the late answer does not keep its connection");
+});
+
+test("the time limit of a call that ended does not keep the process alive", () => {
+  const program = `
+    import { createHttp } from ${JSON.stringify(new URL("../dist/http.js", import.meta.url).href)};
+    const make = (fetch) => createHttp({ baseUrl: "https://id.example.com", timeoutMs: 60_000, fetch });
+    await make(async () => new Response('{"data":1}')).call("GET", "/x");
+    await make(async () => { throw new Error("no"); }).call("GET", "/x").catch(() => undefined);
+    console.log("done");
+  `;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", program], { timeout: 15_000, encoding: "utf8" });
+  assert.equal(run.stdout, "done\n", run.stderr);
+  assert.equal(run.signal, null, "it ended by itself");
+  assert.equal(run.status, 0);
+});
+
+test("an answer without a body stream is read as text", async () => {
+  // Some platforms' fetch leaves `body` undefined. `null` still means that there is no body.
+  const plain = (text, init = {}) => ({ type: "default", redirected: false, status: 200, headers: new Headers(), body: undefined, text: async () => text, ...init });
+  const call = (answer) => createHttp({ baseUrl: "https://id.example.com", fetch: async () => answer }).call("GET", "/x");
+
+  assert.deepEqual(await call(plain('{"data":{"id":1}}')), { id: 1 });
+  assert.equal(await call(plain("", { status: 204 })), undefined);
+  const refused = await rejection(call(plain('{"error":{"code":"invalid_credentials","message":"no"}}', { status: 401 })));
+  assert.ok(refused instanceof ChabiApiError, String(refused));
+  assert.equal(refused.code, "invalid_credentials");
+
+  // The limit is one of bytes, as for a stream: the second text has fewer characters than that.
+  const fits = `{"data":"${"x".repeat(MAX_BODY_BYTES - 11)}"}`;
+  assert.equal(fits.length, MAX_BODY_BYTES);
+  assert.equal((await call(plain(fits))).length, MAX_BODY_BYTES - 11);
+  for (const text of [`${fits} `, `{"data":"${"\u00e9".repeat(MAX_BODY_BYTES / 2)}"}`]) {
+    const large = await rejection(call(plain(text)));
+    assert.ok(large instanceof ChabiUnavailableError, String(large));
+    assert.equal(large.code, "invalid_response");
+    assert.match(large.message, /too large/);
+  }
 });
 
 test("a redirect is an error, not followed", () =>
