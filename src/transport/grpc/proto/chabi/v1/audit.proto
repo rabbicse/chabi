@@ -3,6 +3,7 @@ syntax = "proto3";
 package chabi.v1;
 
 import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
@@ -16,6 +17,12 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 service AuditService {
   // ListAuditEvents lists the tenant's audit events, optionally filtered.
   rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);
+  // ExportAuditEvents reads the tenant's trail oldest first, for pulling into
+  // another system. It is the gRPC form of
+  // GET /api/v1/tenants/{tenant_id}/audit-events/export. Events of the last
+  // ten seconds are held back. A page holds at most 1000 events (500 by
+  // default); one with fewer events than the limit is the last one for now.
+  rpc ExportAuditEvents(ExportAuditEventsRequest) returns (ExportAuditEventsResponse);
 }
 
 message ListAuditEventsRequest {
@@ -42,4 +49,32 @@ message ListAuditEventsResponse {
   int64 total = 2;
   // Send as cursor to get the next page. Empty on the last page.
   string next_cursor = 3;
+}
+
+message ExportAuditEventsRequest {
+  string tenant_id = 1;
+  // Page size, 1 to 1000. 0 means the default of 500.
+  int32 limit = 2;
+  // Filter: events of exactly this type, for example "user.logout". Empty
+  // means all types.
+  string type = 3;
+  // Filter: events caused by this actor (a user ID or client ID). Empty means
+  // all actors.
+  string actor_id = 4;
+  // Only events at or after this time. Unset means no lower bound.
+  google.protobuf.Timestamp from = 5;
+  // Only events before this time. Unset means no upper bound.
+  google.protobuf.Timestamp to = 6;
+  // The next_cursor of an earlier call with the same tenant, type and actor:
+  // the events that follow it. Leave it out on the first call; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 7;
+}
+
+message ExportAuditEventsResponse {
+  // Oldest first.
+  repeated AuditEvent events = 1;
+  // Keep it and send it as cursor to get what follows, now or later. Empty
+  // only when no cursor was sent and nothing matched.
+  string next_cursor = 2;
 }
