@@ -8,7 +8,8 @@ import (
 )
 
 // The results the clients return. Raw is Chabi's answer as it was received, so a member
-// this version does not name can still be read.
+// this version does not name can still be read. Where the answer holds a secret, Raw is a
+// Secret too.
 
 // User is a user as Chabi describes one.
 type User struct {
@@ -25,7 +26,10 @@ type Profile struct {
 
 // Device is the device of a sign-in, for an application that tracks devices. Token is set
 // only when the device is new: Chabi shows it once.
-type Device struct{ ID, Token string }
+type Device struct {
+	ID    string
+	Token Secret
+}
 
 func (d Device) shown() []shown { return []shown{{"ID", d.ID}} }
 
@@ -37,27 +41,29 @@ func (d Device) LogValue() slog.Value { return logShown(d.shown()) }
 
 // Tokens is what a sign-in or a refresh gives.
 //
-// fmt and log/slog do not show the tokens. Three things do:
-//   - reading the fields;
-//   - json.Marshal, because a backend that seals a session into its own storage needs
-//     them. slog's JSON handler uses it for a struct of the application's own with a
-//     Tokens inside;
-//   - fmt, for a struct of the application's own with a Tokens in an unexported field,
-//     where fmt cannot call Format: always when the field is not a pointer, and with %s
-//     and %q when it is. Give such a struct a Format or String method.
+// The tokens are of the type [Secret]: fmt does not show them, whatever the verb and
+// wherever the Tokens are, and neither does log/slog for a Tokens or *Tokens that is
+// logged as the value itself. json.Marshal does write them, so that a backend can seal a
+// session into its own storage. slog's JSON handler uses json.Marshal for a struct, slice or
+// map with Tokens inside, and so writes them into the log: log SessionID instead, or give
+// such a type a LogValue method.
+//
+// slog reports a nil *Tokens, *Device or *Authorization as a LogValue that panicked. The
+// program goes on, and nothing secret is in the report.
 type Tokens struct {
-	AccessToken, TokenType string
-	ExpiresIn              time.Duration
+	AccessToken Secret
+	TokenType   string
+	ExpiresIn   time.Duration
 	// ExpiresAt is when the access token ends, by the client's clock.
 	ExpiresAt        time.Time
-	RefreshToken     string
+	RefreshToken     Secret
 	RefreshExpiresIn time.Duration
 	SessionID, Scope string
 	// IDToken is there when the scope has "openid". The SDK does not verify it.
-	IDToken string
+	IDToken Secret
 	Device  *Device
 	User    *User
-	Raw     json.RawMessage
+	Raw     Secret
 }
 
 func (t Tokens) shown() []shown {
@@ -76,12 +82,14 @@ func (t Tokens) LogValue() slog.Value { return logShown(t.shown()) }
 // Authorization is the answer to an authorization request: a code to exchange for tokens.
 // What [Tokens] says about printing holds for it too.
 type Authorization struct {
-	Code, State, RedirectURI string
+	Code, State Secret
+	RedirectURI string
 	// RedirectTo is RedirectURI with the code, the state and the issuer in its query.
-	RedirectTo, Issuer string
-	ExpiresIn          time.Duration
-	Device             *Device
-	Raw                json.RawMessage
+	RedirectTo Secret
+	Issuer     string
+	ExpiresIn  time.Duration
+	Device     *Device
+	Raw        Secret
 }
 
 func (a Authorization) shown() []shown {

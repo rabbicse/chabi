@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // This file is the one place where the SDK talks to Chabi. It sends a request, reads the
@@ -25,8 +26,10 @@ import (
 const (
 	// maxAnswerBytes is the largest answer that is read. Chabi's own are far smaller.
 	maxAnswerBytes = 1 << 20
-	defaultTimeout = 10 * time.Second
-	userAgent      = "chabi-sdk-go/" + Version
+	// maxMessageBytes is how much of a message is kept. Chabi's own are shorter.
+	maxMessageBytes = 256
+	defaultTimeout  = 10 * time.Second
+	userAgent       = "chabi-sdk-go/" + Version
 )
 
 type httpOptions struct {
@@ -89,7 +92,7 @@ func newTransport(baseURL string, opts httpOptions) (*transport, error) {
 		opts.timeout = defaultTimeout
 	}
 	origin := originOf(u)
-	return &transport{origin: origin, prefix: origin + path, timeout: opts.timeout, client: newHTTPClient(opts.client)}, nil
+	return &transport{origin: origin, prefix: origin + escapePath(path), timeout: opts.timeout, client: newHTTPClient(opts.client)}, nil
 }
 
 // newHTTPClient is a client that follows no redirect: a copy of the application's own, or
@@ -165,9 +168,10 @@ func originOf(u *url.URL) string {
 	return (&url.URL{Scheme: u.Scheme, Host: host}).String()
 }
 
-// checkPath refuses a path that could lead out from under the base URL, or that is not one
-// that can be sent as it is. A base URL with a path shares its host with something else,
-// which must not get the call. A query is allowed, and its text may be anything.
+// checkPath refuses a path that could lead out from under the base URL, or that cannot be
+// sent. escapePath makes the rest ready. A base URL with a path shares its host with
+// something else, which must not get the call. A query is allowed, and its text may be
+// anything.
 //
 // It looks at the text and must run before url.Parse, which cuts a fragment off and would
 // hide what is around it. The errors never quote the path.
@@ -192,6 +196,20 @@ func checkPath(path string) error {
 	}
 	return nil
 }
+
+// escapePath percent-encodes the characters of a path that net/url would not send as they
+// are, and leaves the query. Without it, one of them makes net/url write the whole path
+// anew from its decoded form, and an encoded slash becomes a real one: another resource.
+func escapePath(path string) string {
+	path, query, found := strings.Cut(path, "?")
+	path = pathEscaper.Replace(path)
+	if found {
+		path += "?" + query
+	}
+	return path
+}
+
+var pathEscaper = strings.NewReplacer(`"`, "%22", "<", "%3C", ">", "%3E", "^", "%5E", "`", "%60", "{", "%7B", "|", "%7C", "}", "%7D")
 
 func isToken(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -237,22 +255,23 @@ func (r request) body() (body []byte, mediaType string, err error) {
 	return nil, "", nil
 }
 
-// build makes the HTTP request, or says why the call cannot be sent.
-func (t *transport) build(ctx context.Context, r request) (*http.Request, error) {
+// build makes the HTTP request and gives the text of its body, or says why the call cannot
+// be sent.
+func (t *transport) build(ctx context.Context, r request) (*http.Request, string, error) {
 	if !isToken(r.method) {
-		return nil, errors.New("chabi: the method is not one that can be sent")
+		return nil, "", errors.New("chabi: the method is not one that can be sent")
 	}
 	if err := checkPath(r.path); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	body, mediaType, err := r.body()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	header := http.Header{"User-Agent": {userAgent}}
 	for name, value := range r.header {
 		if err := checkHeader(name, value); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		header.Set(name, value)
 	}
@@ -264,7 +283,7 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, error)
 	header.Del("Authorization")
 	if r.authorization != "" {
 		if err := checkHeader("Authorization", r.authorization); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		header.Set("Authorization", r.authorization)
 	}
@@ -272,12 +291,12 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, error)
 	if mediaType != "" {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, r.method, t.prefix+r.path, reader)
+	req, err := http.NewRequestWithContext(ctx, r.method, t.prefix+escapePath(r.path), reader)
 	if err != nil { // err can quote the URL
-		return nil, errors.New("chabi: the request cannot be made")
+		return nil, "", errors.New("chabi: the request cannot be made")
 	}
 	req.Header = header
-	return req, nil
+	return req, string(body), nil
 }
 
 // call sends a request and reads the answer. For a form it returns the whole answer,
@@ -287,7 +306,7 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, error)
 func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error) {
 	limited, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
-	req, err := t.build(limited, r)
+	req, sentBody, err := t.build(limited, r)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +327,12 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": the answer did not arrive in full", causeOf(ctx, err))
 	}
-	return readAnswer(label, res, text, r.form != nil)
+	answer, err := readAnswer(label, res, text, r.form != nil)
+	var e *Error
+	if errors.As(err, &e) && (repeats(e.Message, r.authorization) || repeats(e.Message, sentBody)) {
+		e.Message = "the message repeats the request and is not shown"
+	}
+	return answer, err
 }
 
 // readAnswer reads the text of an answer that is not a redirect. With whole, a good answer
@@ -321,8 +345,8 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		return unavailable(CodeInvalidResponse, fmt.Sprintf("%s: the answer (status %d) %s", label, status, why), nil)
 	}
 	failure := func(code, message string, details map[string]string) *Error {
-		e := apiError(status, code, message, details)
-		e.RequestID = res.Header.Get("X-Request-ID")
+		e := apiError(status, code, shorten(message), details)
+		e.RequestID = shorten(res.Header.Get("X-Request-ID"))
 		e.RetryAfter = retryAfter(res.Header.Get("Retry-After"))
 		return e
 	}
@@ -348,7 +372,7 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 	switch e := decodeAny(answer["error"]).(type) {
 	case map[string]any:
 		code, _ := e["code"].(string)
-		if code == "" {
+		if !isCode(code) {
 			break
 		}
 		message, isText := e["message"].(string)
@@ -358,13 +382,13 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		err := failure(code, message, detailsOf(e["details"]))
 		if meta, _ := decodeAny(answer["meta"]).(map[string]any); meta != nil {
 			if id, isText := meta["request_id"].(string); isText {
-				err.RequestID = id
+				err.RequestID = shorten(id)
 			}
 		}
 		return nil, err
 	case string:
 		// The token endpoint's shape (RFC 6749 section 5.2).
-		if e == "" {
+		if !isCode(e) {
 			break
 		}
 		description, _ := decodeAny(answer["error_description"]).(string)
@@ -384,6 +408,44 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		return nil, invalid("is not the documented shape")
 	}
 	return data, nil
+}
+
+// isCode reports whether an error code of an answer can be one. Codes are printed, so text
+// that is none, such as a request that came back, is not kept as one.
+func isCode(code string) bool {
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return code != "" && len(code) <= 64
+}
+
+// shorten cuts text of an answer that errors print to maxMessageBytes, and puts a space
+// for what cannot be printed, line breaks among them.
+func shorten(text string) string {
+	cut := len(text) > maxMessageBytes
+	if cut {
+		text = text[:maxMessageBytes]
+	}
+	text = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(text, ""))
+	if cut {
+		text += "..."
+	}
+	return text
+}
+
+// repeats reports whether a message quotes what was sent from its beginning, as a server
+// does that echoes the request in its errors. It could show a password. It is a guard for
+// that one habit: a server that quotes some other part of a request is not noticed.
+func repeats(message, sent string) bool {
+	return len(sent) >= 8 && strings.Contains(message, sent[:min(len(sent), 16)])
 }
 
 // decodeAny decodes a member that may be missing or of any type. A number keeps its digits.

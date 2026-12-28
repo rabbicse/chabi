@@ -70,6 +70,7 @@ func TestErrorsKeepChabisCodeAndStatus(t *testing.T) {
 	matches(t, unavailable(CodeUnavailable, "m", nil), "ErrUnavailable")
 	matches(t, unavailable(CodeInvalidResponse, "m", nil), "ErrUnavailable")
 	matches(t, signedOut(nil), "ErrSignedOut")
+	matches(t, signedOut(apiError(401, CodeInvalidRefreshToken, "m", nil)), "ErrSignedOut", "ErrAPI")
 	matches(t, tokenRefused(CodeInvalidToken, "signature"), "ErrToken")
 	matches(t, forbidden(), "ErrForbidden")
 	matches(t, keysUnavailable(nil), "ErrKeysUnavailable")

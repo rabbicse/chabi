@@ -14,5 +14,6 @@
 //
 // The package never logs, reads the environment or touches a file. Its errors, and its
 // results when they are printed with fmt or logged with log/slog, do not show a token, a
-// password, a code or a secret. See [Tokens] for what that does not cover.
+// password, a code or a secret, with one exception: slog's JSON handler writes a struct,
+// slice or map that holds tokens with json.Marshal, which does write them. See [Secret].
 package chabi

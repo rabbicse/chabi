@@ -72,7 +72,7 @@ func failed(t *testing.T, err, kind error, code string) *Error {
 func noMarkerIn(t *testing.T, err error, markers ...string) {
 	t.Helper()
 	for ; err != nil; err = errors.Unwrap(err) {
-		forms := printed(err)
+		forms := printedWith(err, usualVerbs)
 		encoded, _ := json.Marshal(err)
 		forms["json.Marshal"] = string(encoded)
 		for form, text := range forms {
@@ -167,7 +167,7 @@ func TestBothErrorShapesAreRead(t *testing.T) {
 		t.Errorf("got %+v", *e)
 	}
 	_, err = tr.call(t.Context(), request{method: "POST", path: fakechabi.Register, json: map[string]any{"client_id": c.ClientID, "email": "new@example.com", "password": "short"}})
-	if e = failed(t, err, ErrAPI, CodeValidationFailed); e.Status != 422 || e.Details()["password"] != "must be at least 8 characters" {
+	if e = failed(t, err, ErrAPI, CodeValidationFailed); e.Status != 400 || e.Details()["password"] != "must be at least 8 characters" {
 		t.Errorf("got %v with %v", e, e.Details())
 	}
 	_, err = tr.call(t.Context(), request{method: "POST", path: fakechabi.Login, json: map[string]any{"client_id": c.ClientID, "email": c.MFAUser.Email, "password": c.MFAUser.Password}})
@@ -682,11 +682,119 @@ func TestFailedCallsDoNotCarrySecrets(t *testing.T) {
 	noMarkerIn(t, failed(t, err, ErrUnavailable, CodeInvalidResponse), "PW-MARKER", "SECRET-MARKER", "QUERY-MARKER")
 
 	// Chabi's own answer about a password: the details can be read and are not printed.
-	refused := canned(422, nil, `{"error":{"code":"validation_failed","message":"request validation failed","details":{"password":"PW-MARKER is too common"}}}`)
+	refused := canned(400, nil, `{"error":{"code":"validation_failed","message":"request validation failed","details":{"password":"PW-MARKER is too common"}}}`)
 	_, err = mustTransport(t, "https://id.example.com", httpOptions{client: refused}).call(t.Context(), r)
 	e := failed(t, err, ErrAPI, CodeValidationFailed)
 	noMarkerIn(t, e, "PW-MARKER", "SECRET-MARKER", "QUERY-MARKER")
 	if e.Details()["password"] != "PW-MARKER is too common" {
 		t.Errorf("the details are %v", e.Details())
 	}
+}
+
+func TestAPathKeepsItsEscapes(t *testing.T) {
+	c := fakechabi.New(t)
+	sentAs := func(baseURL, path, want string) {
+		t.Helper()
+		_, err := mustTransport(t, baseURL, httpOptions{}).call(t.Context(), request{method: "GET", path: path})
+		failed(t, err, ErrAPI, "route_not_found")
+		seen := c.Requests()
+		if got := seen[len(seen)-1].URI; got != want {
+			t.Errorf("%q under %q was sent as %q, want %q", path, baseURL, got, want)
+		}
+	}
+	sentAs(c.URL, "/a%2Fb|c", "/a%2Fb%7Cc")
+	sentAs(c.URL+"/x%2Fy|z", "/a%2Fb", "/x%2Fy%7Cz/a%2Fb")
+	sentAs(c.URL+"/x%2Fy", "/a|b", "/x%2Fy/a%7Cb")
+	// Every character that a path may hold, next to an encoded slash.
+	for char := '!'; char < 0x7f; char++ {
+		if strings.ContainsRune(`#%?\`, char) {
+			continue
+		}
+		want := string(char)
+		if strings.ContainsRune("\"<>^`{|}", char) {
+			want = fmt.Sprintf("%%%02X", char)
+		}
+		sentAs(c.URL, "/a%2Fb"+string(char)+"%2f", "/a%2Fb"+want+"%2f")
+		sentAs(c.URL, "/a"+string(char)+"?b="+string(char), "/a"+want+"?b="+string(char))
+	}
+}
+
+func TestAnErrorTextIsBounded(t *testing.T) {
+	call := func(status int, header map[string]string, answer any, r request) *Error {
+		t.Helper()
+		text, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = mustTransport(t, "https://id.example.com", httpOptions{client: canned(status, header, string(text))}).call(t.Context(), r)
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("got %v", err)
+		}
+		return e
+	}
+	object := func(code, message string) any {
+		return map[string]any{"error": map[string]any{"code": code, "message": message}}
+	}
+	get := request{method: "GET", path: "/x"}
+
+	long := strings.Repeat("\u00e9", 5000) + "MARKER"
+	for name, answer := range map[string]any{
+		"an envelope": object("internal_error", long), "the token endpoint": map[string]any{"error": "internal_error", "error_description": long},
+	} {
+		e := call(500, nil, answer, get)
+		if e.Code != CodeInternalError || len(e.Error()) > maxMessageBytes+100 || !strings.HasSuffix(e.Message, "\u00e9...") {
+			t.Errorf("%s: %d bytes, ending in %q", name, len(e.Error()), e.Message[max(0, len(e.Message)-10):])
+		}
+		noMarkerIn(t, e, "MARKER")
+	}
+	// A message of a usual length stays as it is, and one cannot start a new line in a log.
+	if e := call(400, nil, object("invalid_input", strings.Repeat("x", maxMessageBytes)), get); e.Message != strings.Repeat("x", maxMessageBytes) {
+		t.Error("a message of the limit was changed")
+	}
+	if e := call(400, nil, object("invalid_input", "a\r\nb\x1b[31m\u2028c \u00e9"), get); e.Message != "a  b [31m c \u00e9" {
+		t.Errorf("control characters came out as %q", e.Message)
+	}
+	// What is no error code is not kept as one, whatever it says.
+	for _, code := range []string{strings.Repeat("x", 65), "MARKER is wrong", "MARKER\n", `{"password":"MARKER"}`} {
+		for _, answer := range []any{object(code, "m"), map[string]any{"error": code}} {
+			e := call(400, nil, answer, get)
+			if e.Code != CodeUnexpected || e.Status != 400 {
+				t.Errorf("the code %.20q gave %v", code, e.Code)
+			}
+			noMarkerIn(t, e, "MARKER")
+		}
+	}
+	if e := call(500, map[string]string{"X-Request-ID": long}, object("internal_error", "m"), get); len(e.RequestID) > maxMessageBytes+3 {
+		t.Errorf("a request ID of %d bytes was kept", len(e.RequestID))
+	}
+
+	// An answer that repeats a short request inside a well-formed error.
+	const password = "PW-MARKER"
+	body := map[string]any{"email": "a@example.com", "password": password}
+	sent, _ := json.Marshal(body)
+	form := url.Values{"client_id": {"app"}, "refresh_token": {password}}
+	for name, c := range map[string]struct {
+		r    request
+		echo string
+	}{
+		"JSON":              {request{method: "POST", path: "/x", json: body}, string(sent)},
+		"JSON, cut short":   {request{method: "POST", path: "/x", json: body}, string(sent[:len(sent)-2])},
+		"a form":            {request{method: "POST", path: "/x", form: form}, form.Encode()},
+		"the Authorization": {request{method: "GET", path: "/x", authorization: "Bearer " + password}, "Bearer " + password},
+	} {
+		for _, answer := range []any{object("invalid_input", "cannot read "+c.echo), map[string]any{"error": "invalid_input", "error_description": c.echo}} {
+			e := call(400, nil, answer, c.r)
+			if e.Code != CodeInvalidInput || e.Message == "" {
+				t.Errorf("%s: got %q", name, e.Code)
+			}
+			noMarkerIn(t, e, password)
+		}
+	}
+}
+
+func TestATokenAnswerIsNeverEmpty(t *testing.T) {
+	// call gives nil for a 2xx answer without a body, and the text "null" for {"data":null}.
+	// The decoders of token answers must refuse both with invalid_response.
+	t.Skip("Task 7 adds the decoders: Login, LoginMFA, Refresh, ExchangeCode and Authorize against an empty 200 and against {\"data\":null}")
 }

@@ -3,9 +3,11 @@ package chabi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,33 +17,97 @@ import (
 type holder struct{ Value any }
 type hider struct{ value any }
 
-// printed is v in every form fmt and log/slog give it, by the name of the form.
-func printed(v any) map[string]string {
-	forms := map[string]string{}
-	for _, verb := range []string{"%v", "%+v", "%#v", "%q", "%s", "%x", "%X", "% x", "%d"} {
-		forms[verb] = fmt.Sprintf(verb, v)
+// The same with fields of the types themselves, which fmt treats differently from an any.
+type typedHolder struct {
+	Secret         Secret
+	SecretPtr      *Secret
+	Tokens         Tokens
+	TokensPtr      *Tokens
+	Device         Device
+	DevicePtr      *Device
+	Authorization  Authorization
+	List           []Tokens
+	ByName         map[string]*Tokens
+	SecretsByName  map[string]Secret
+	Authorizations []*Authorization
+}
+type typedHider struct {
+	secret         Secret
+	secretPtr      *Secret
+	tokens         Tokens
+	tokensPtr      *Tokens
+	device         Device
+	devicePtr      *Device
+	authorization  Authorization
+	list           []Tokens
+	byName         map[string]*Tokens
+	secretsByName  map[string]Secret
+	authorizations []*Authorization
+}
+
+// allVerbs are every letter as a verb, plain and with each flag. Those that fmt does not
+// know matter as much as the others: it prints the value to say so.
+var allVerbs = func() (verbs []string) {
+	for _, flag := range []string{"", "+", "#", " ", "0", "-", "40", ".3"} {
+		for c := 'A'; c <= 'z'; c++ {
+			if c <= 'Z' || c >= 'a' {
+				verbs = append(verbs, "%"+flag+string(c))
+			}
+		}
 	}
+	return append(verbs, "%!")
+}()
+
+// usualVerbs are enough for an error, which is text by the time it is printed.
+var usualVerbs = []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "% x", "%d", "%p", "%t", "%w"}
+
+// printed is v in every form fmt and log/slog give it, by the name of the form.
+func printed(v any) map[string]string { return printedWith(v, allVerbs) }
+
+func printedWith(v any, verbs []string) map[string]string {
+	forms := map[string]string{}
+	for _, verb := range verbs {
+		forms[verb] = fmt.Sprintf(verb, v)
+		forms["Errorf "+verb] = fmt.Errorf(verb, v).Error() // the one that knows %w
+	}
+	forms["Sprint"] = fmt.Sprint(v)
 	var text, encoded bytes.Buffer
 	slog.New(slog.NewTextHandler(&text, nil)).Info("m", "value", v)
 	slog.New(slog.NewJSONHandler(&encoded, nil)).Info("m", "value", v)
-	forms["slog text"], forms["slog JSON"] = text.String(), encoded.String()
+	forms["slog text"], forms[slogJSON] = text.String(), encoded.String()
 	return forms
 }
+
+const slogJSON = "slog JSON"
+
+// formsOf is a marker as it is and as fmt writes its bytes. It is kept: a test asks often.
+func formsOf(marker string) []string {
+	if forms, found := markerForms.Load(marker); found {
+		return forms.([]string)
+	}
+	b := []byte(marker)
+	forms := []string{
+		marker,
+		fmt.Sprintf("%x", b), fmt.Sprintf("%X", b), fmt.Sprintf("% x", b), fmt.Sprintf("% X", b),
+		strings.Trim(fmt.Sprintf("%d", b), "[]"),
+		strings.Trim(fmt.Sprintf("%o", b), "[]"),
+		strings.Trim(fmt.Sprintf("%b", b), "[]"),
+		strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%#v", b), "[]byte{"), "}"),
+	}
+	markerForms.Store(marker, forms)
+	return forms
+}
+
+var markerForms sync.Map
 
 // noMarker checks that none of the markers is in text: as it is, or as the bytes that fmt
 // writes for a []byte or for a verb such as %x.
 func noMarker(t *testing.T, where, text string, markers ...string) {
 	t.Helper()
 	for _, marker := range markers {
-		b := []byte(marker)
-		for _, form := range []string{
-			marker,
-			fmt.Sprintf("%x", b), fmt.Sprintf("%X", b), fmt.Sprintf("% x", b),
-			strings.Trim(fmt.Sprintf("%d", b), "[]"),
-			strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%#v", b), "[]byte{"), "}"),
-		} {
+		for _, form := range formsOf(marker) {
 			if strings.Contains(text, form) {
-				t.Errorf("%s: %s is in %s", where, marker, text)
+				t.Errorf("%s: %s is in %.200s", where, marker, text)
 				break
 			}
 		}
@@ -51,18 +117,20 @@ func noMarker(t *testing.T, where, text string, markers ...string) {
 // secretBearing are the values of the SDK that hold a secret, each secret marked with
 // "MARKER". Every type that gets a secret has a line here.
 func secretBearing() map[string]any {
-	device := Device{ID: "device-1", Token: "DEVICE-MARKER"}
+	secret := NewSecret("SECRET-MARKER")
+	device := Device{ID: "device-1", Token: NewSecret("DEVICE-MARKER")}
 	tokens := Tokens{
-		AccessToken: "ACCESS-MARKER", TokenType: "Bearer", ExpiresIn: 15 * time.Minute, ExpiresAt: time.Unix(1_800_000_000, 0),
-		RefreshToken: "REFRESH-MARKER", RefreshExpiresIn: 720 * time.Hour, SessionID: "session-1", Scope: "openid",
-		IDToken: "ID-MARKER", Device: &device, User: &User{ID: "user-1"}, Raw: json.RawMessage(`{"access_token":"RAW-MARKER"}`),
+		AccessToken: NewSecret("ACCESS-MARKER"), TokenType: "Bearer", ExpiresIn: 15 * time.Minute, ExpiresAt: time.Unix(1_800_000_000, 0),
+		RefreshToken: NewSecret("REFRESH-MARKER"), RefreshExpiresIn: 720 * time.Hour, SessionID: "session-1", Scope: "openid",
+		IDToken: NewSecret("ID-MARKER"), Device: &device, User: &User{ID: "user-1"}, Raw: NewSecret(`{"access_token":"RAW-MARKER"}`),
 	}
 	authorization := Authorization{
-		Code: "CODE-MARKER", State: "STATE-MARKER", RedirectURI: "https://app.example.com/cb",
-		RedirectTo: "https://app.example.com/cb?code=CODE-MARKER", Issuer: "https://id.example.com", ExpiresIn: time.Minute,
-		Device: &device, Raw: json.RawMessage(`{"code":"RAW-MARKER"}`),
+		Code: NewSecret("CODE-MARKER"), State: NewSecret("STATE-MARKER"), RedirectURI: "https://app.example.com/cb",
+		RedirectTo: NewSecret("https://app.example.com/cb?code=CODE-MARKER"), Issuer: "https://id.example.com", ExpiresIn: time.Minute,
+		Device: &device, Raw: NewSecret(`{"code":"RAW-MARKER"}`),
 	}
 	return map[string]any{
+		"Secret": secret, "*Secret": &secret,
 		"Device": device, "*Device": &device,
 		"Tokens": tokens, "*Tokens": &tokens,
 		"Authorization": authorization, "*Authorization": &authorization,
@@ -70,39 +138,155 @@ func secretBearing() map[string]any {
 }
 
 func TestNoValuePrintsASecret(t *testing.T) {
-	for name, v := range secretBearing() {
+	values := secretBearing()
+	secret, device := values["Secret"].(Secret), values["Device"].(Device)
+	tokens, authorization := values["Tokens"].(Tokens), values["Authorization"].(Authorization)
+	for name, v := range values {
 		for form, text := range printed(v) {
 			noMarker(t, name+", "+form, text, "MARKER")
 		}
-		for form, text := range printed(holder{v}) {
-			// slog's JSON handler writes a struct with json.Marshal, which does write the
-			// tokens: a backend that seals them into its own storage needs that.
-			if form != "slog JSON" {
-				noMarker(t, name+" in an exported field, "+form, text, "MARKER")
+	}
+	containers := map[string]any{
+		"[]Secret": []Secret{secret}, "*[]Secret": &[]Secret{secret}, "[1]*Secret": [1]*Secret{&secret},
+		"map of Secret": map[string]Secret{"k": secret}, "map of *Secret": map[string]*Secret{"k": &secret},
+		"[]Tokens": []Tokens{tokens}, "[]*Tokens": []*Tokens{&tokens},
+		"map of Tokens": map[string]Tokens{"k": tokens}, "map of *Tokens": map[string]*Tokens{"k": &tokens},
+		"typed exported fields": typedHolder{
+			secret, &secret, tokens, &tokens, device, &device, authorization, []Tokens{tokens},
+			map[string]*Tokens{"k": &tokens}, map[string]Secret{"k": secret}, []*Authorization{&authorization},
+		},
+		"typed unexported fields": typedHider{
+			secret, &secret, tokens, &tokens, device, &device, authorization, []Tokens{tokens},
+			map[string]*Tokens{"k": &tokens}, map[string]Secret{"k": secret}, []*Authorization{&authorization},
+		},
+	}
+	for name, v := range values {
+		containers[name+" in an exported field"] = holder{v}
+		containers[name+" in an unexported field"] = hider{v}
+		containers[name+" in an unexported field of a pointer"] = &hider{v}
+		containers[name+" two structs down"] = hider{holder{v}}
+	}
+	for name, v := range containers {
+		for form, text := range printed(v) {
+			if form != slogJSON { // see TestSlogsJSONHandlerWritesWhatJSONMarshalDoes
+				noMarker(t, name+", "+form, text, "MARKER")
 			}
 		}
-		// fmt cannot call a method of what is in an unexported field. A pointer, which is
-		// how the SDK returns its results, is printed as an address there, except by %s and
-		// %q: fmt follows it to say that the verb is wrong. The doc comment of Tokens says so.
-		if strings.HasPrefix(name, "*") {
-			for form, text := range printed(hider{v}) {
-				if form != "%s" && form != "%q" {
-					noMarker(t, name+" in an unexported field, "+form, text, "MARKER")
+	}
+
+	// Errors that wrap one of them, whichever verb was used for it.
+	for name, v := range values {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%w", "%p", "%d", "%t"} {
+			inner := fmt.Errorf("sign-in: "+verb, v)
+			for _, err := range []error{inner, fmt.Errorf("outer: %w", inner), errors.Join(inner, errors.New("x"))} {
+				for form, text := range printedWith(err, usualVerbs) {
+					noMarker(t, name+" in an error by "+verb+", "+form, text, "MARKER")
 				}
 			}
 		}
 	}
 
 	// What is left is of use in a log.
-	tokens := secretBearing()["*Tokens"]
-	for form, text := range map[string]string{"%v": fmt.Sprintf("%v", tokens), "slog JSON": printed(tokens)["slog JSON"]} {
+	for form, text := range map[string]string{"%v": fmt.Sprintf("%v", &tokens), slogJSON: printed(&tokens)[slogJSON]} {
 		if !strings.Contains(text, "session-1") {
 			t.Errorf("%s does not name the session: %s", form, text)
 		}
 	}
-	// A nil result can be printed.
+}
+
+// A known limit, stated in the comments of Secret and Tokens: slog's JSON handler writes a
+// struct, slice or map with json.Marshal, which writes the secrets, because a token store
+// needs that. slog asks only the value it was given for a LogValue.
+func TestSlogsJSONHandlerWritesWhatJSONMarshalDoes(t *testing.T) {
+	values := secretBearing()
+	tokens := values["*Tokens"].(*Tokens)
+	for name, v := range map[string]any{
+		"a struct": holder{tokens}, "a slice": []*Tokens{tokens}, "a map": map[string]*Tokens{"k": tokens}, "a struct with a Secret": holder{values["Secret"]},
+	} {
+		if text := printed(v)[slogJSON]; !strings.Contains(text, "MARKER") {
+			t.Errorf("%s: the limit is gone; correct the comments: %s", name, text)
+		}
+	}
+	// What the comments advise.
+	noMarker(t, "the value itself", printed(tokens)[slogJSON], "MARKER")
+}
+
+func TestNilAndZeroValuesArePrintedSafely(t *testing.T) {
+	var none Secret
+	if none.Reveal() != "" || NewSecret("").Reveal() != "" {
+		t.Error("an empty Secret is not empty")
+	}
+	for name, v := range map[string]any{
+		"a zero Secret": none, "a nil *Secret": (*Secret)(nil), "zero Tokens": Tokens{}, "a nil *Tokens": (*Tokens)(nil),
+		"a nil *Device": (*Device)(nil), "a nil *Authorization": (*Authorization)(nil), "a nil *Error": (*Error)(nil),
+	} {
+		forms := printed(v)
+		if forms["%v"] == "" || forms["slog text"] == "" {
+			t.Errorf("%s prints as nothing", name)
+		}
+		if name == "a nil *Error" && (strings.Contains(forms["slog text"], "panicked") || strings.Contains(forms[slogJSON], "panicked")) {
+			t.Errorf("%s: LogValue panicked", name)
+		}
+	}
 	if got := fmt.Sprintf("%v", (*Tokens)(nil)); got != "<nil>" {
 		t.Errorf("a nil *Tokens prints as %q", got)
+	}
+}
+
+func TestASecretIsRevealedOnlyOnRequest(t *testing.T) {
+	s := NewSecret("SECRET-MARKER")
+	if s.Reveal() != "SECRET-MARKER" {
+		t.Error("Reveal does not give the value")
+	}
+	for name, text := range map[string]string{
+		"String": s.String(), "GoString": s.GoString(), "LogValue": s.LogValue().String(), "%v": fmt.Sprintf("%v", s), "%q": fmt.Sprintf("%q", s),
+		"%d": fmt.Sprintf("%d", s), "a zero one": fmt.Sprintf("%s", Secret{}),
+	} {
+		if text != redacted {
+			t.Errorf("%s gives %q, want the fixed text", name, text)
+		}
+	}
+}
+
+func TestASecretInJSON(t *testing.T) {
+	type store struct {
+		S Secret  `json:"s"`
+		P *Secret `json:"p"`
+	}
+	for _, value := range []string{"", "plain", `quotes " and \ and <&>`, "\u00e9\n"} {
+		s := NewSecret(value)
+		encoded, err := json.Marshal(store{s, &s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, _ := json.Marshal(map[string]string{"s": value, "p": value})
+		var a, b any
+		json.Unmarshal(encoded, &a)
+		json.Unmarshal(plain, &b)
+		if fmt.Sprint(a) != fmt.Sprint(b) {
+			t.Errorf("a Secret is not written as a JSON string: %q", value)
+		}
+		var back store
+		if err := json.Unmarshal(encoded, &back); err != nil || back.S.Reveal() != value || back.P.Reveal() != value {
+			t.Errorf("%q did not survive the round trip: %v", value, err)
+		}
+	}
+	// Reading into one leaves its copies alone.
+	first := NewSecret("first")
+	second := first
+	if err := json.Unmarshal([]byte(`"second"`), &second); err != nil || first.Reveal() != "first" || second.Reveal() != "second" {
+		t.Error("reading into a copy changed the first")
+	}
+	// null is no value, as in a string field of a struct that is read anew.
+	if err := json.Unmarshal([]byte("null"), &second); err != nil || second.Reveal() != "" {
+		t.Errorf("null gave a value, or %v", err)
+	}
+	for _, text := range []string{"7", `{"x":"MARKER"}`, `["MARKER"]`, "true"} {
+		if err := json.Unmarshal([]byte(text), new(Secret)); err == nil {
+			t.Errorf("%s was read as a Secret", text)
+		} else {
+			noMarker(t, text, err.Error(), "MARKER")
+		}
 	}
 }
 
@@ -116,8 +300,9 @@ func TestTokensCanBeStoredAsJSON(t *testing.T) {
 	if err := json.Unmarshal(encoded, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.AccessToken != tokens.AccessToken || back.RefreshToken != tokens.RefreshToken || !back.ExpiresAt.Equal(tokens.ExpiresAt) ||
-		back.ExpiresIn != tokens.ExpiresIn || back.Device.Token != tokens.Device.Token || string(back.Raw) != string(tokens.Raw) {
+	if back.AccessToken.Reveal() != "ACCESS-MARKER" || back.RefreshToken.Reveal() != "REFRESH-MARKER" || back.IDToken.Reveal() != "ID-MARKER" ||
+		!back.ExpiresAt.Equal(tokens.ExpiresAt) || back.ExpiresIn != tokens.ExpiresIn || back.Device.Token.Reveal() != "DEVICE-MARKER" ||
+		back.Raw.Reveal() != tokens.Raw.Reveal() {
 		t.Error("the tokens did not survive json.Marshal and json.Unmarshal")
 	}
 }

@@ -12,14 +12,16 @@ import (
 
 // The kinds of error. Compare with errors.Is; errors.As with an [*Error] gives the rest.
 var (
-	// ErrAPI is an error answer from Chabi.
+	// ErrAPI is an error answer from Chabi. An ErrSignedOut matches it too when such an
+	// answer ended the session, so test for ErrSignedOut first.
 	ErrAPI = errors.New("chabi: an error answer")
 	// ErrMFARequired is the answer to a right password when the user has MFA: finish the
 	// sign-in with the token from Error.MFA and a code. It is an ErrAPI too.
 	ErrMFARequired = errors.New("chabi: multi-factor authentication is required")
 	// ErrUnavailable is no usable answer: see CodeUnavailable and CodeInvalidResponse.
 	ErrUnavailable = errors.New("chabi: no usable answer")
-	// ErrSignedOut is the end of a session: the user has to sign in again.
+	// ErrSignedOut is the end of a session: the user has to sign in again. The error wraps
+	// Chabi's answer when that ended it, and then matches ErrAPI as well.
 	ErrSignedOut = errors.New("chabi: signed out")
 	// ErrToken is an access token that was refused.
 	ErrToken = errors.New("chabi: the access token was not accepted")
@@ -56,7 +58,8 @@ type Error struct {
 	// Status is the HTTP status of the answer, or the one to answer with for a refused
 	// token (401), a missing permission (403) and missing keys (503). Otherwise it is 0.
 	Status int
-	// Message is for people and may change.
+	// Message is for people and may change. One from the server is cut to 256 bytes, and
+	// one that repeats the request is left out, but the text is still the server's.
 	Message string
 	// RequestID is Chabi's ID for the request, when it gave one.
 	RequestID string
@@ -93,7 +96,8 @@ func unavailable(code, message string, cause error) *Error {
 	return &Error{Code: code, Message: message, kind: kindUnavailable, cause: cause}
 }
 
-// signedOut is the end of a session; answer is what ended it, or nil.
+// signedOut is the end of a session; answer is what ended it, or nil. Through Unwrap the
+// error matches ErrAPI too when there is an answer.
 func signedOut(answer *Error) *Error {
 	e := &Error{Code: CodeSignedOut, Message: "the session has ended; sign in again", kind: kindSignedOut}
 	if answer != nil { // a nil *Error in an error would not be nil
@@ -188,7 +192,10 @@ func (e *Error) MFA() (token string, expiresIn time.Duration, ok bool) {
 func (e Error) Format(s fmt.State, verb rune) { formatText(s, verb, e.Error()) }
 
 // LogValue implements slog.LogValuer.
-func (e Error) LogValue() slog.Value {
+func (e *Error) LogValue() slog.Value {
+	if e == nil {
+		return slog.StringValue("<nil>")
+	}
 	return logShown([]shown{
 		{"code", e.Code}, {"status", e.Status}, {"message", e.Message}, {"request_id", e.RequestID}, {"retry_after", e.RetryAfter},
 	})

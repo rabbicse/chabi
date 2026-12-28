@@ -149,7 +149,7 @@ func TestRequestsAreCheckedAsChabiDoes(t *testing.T) {
 
 	register := map[string]any{"client_id": c.ClientID, "email": "new@example.com", "password": "short"}
 	r := post(t, c, Register, register)
-	expect(t, "a short password", r, 422, "validation_failed")
+	expect(t, "a short password", r, 400, "validation_failed")
 	if !strings.Contains(r.text, `"details":{"password":`) {
 		t.Errorf("no details in %s", r.text)
 	}
@@ -351,4 +351,91 @@ func TestTheControls(t *testing.T) {
 		}
 		cancel()
 	}
+}
+
+func TestLogoutNeedsATokenOfEitherKind(t *testing.T) {
+	c := New(t)
+	for name, body := range map[string]map[string]any{
+		"no token": {"client_id": c.ClientID}, "an empty token": {"client_id": c.ClientID, "refresh_token": ""}, "no application": {},
+	} {
+		expect(t, name, post(t, c, Logout, body), 401, "unauthenticated")
+	}
+	expect(t, "an unknown token", post(t, c, Logout, map[string]any{"client_id": c.ClientID, "refresh_token": "rt_unknown"}), 204, "")
+
+	// Without a refresh token the bearer token names the session, and the application is
+	// not asked for.
+	tokens := signIn(t, c)
+	logout := func(bearer string) reply {
+		req := newRequest(t, "POST", c.URL+Logout, "", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		return do(t, req)
+	}
+	expect(t, "a bearer token that is none", logout("x"), 401, "invalid_token")
+	expect(t, "a bearer token", logout(str(tokens, "access_token")), 204, "")
+	expect(t, "the token after that", get(t, c, Me, str(tokens, "access_token")), 401, "invalid_token")
+	expect(t, "the bearer token again", logout(str(tokens, "access_token")), 401, "invalid_token")
+}
+
+func TestAUserTokenNeedsALiveSessionOfItsUser(t *testing.T) {
+	c := NewWith(t, Options{ClientSecret: "secret"})
+	active := func(token string) any {
+		t.Helper()
+		r := post(t, c, Introspect, map[string]any{"client_id": c.ClientID, "client_secret": "secret", "token": token})
+		expect(t, "introspection", r, 200, "")
+		return r.data()["active"]
+	}
+	good := c.SignAccessToken(nil)
+	expect(t, "a token signed for a test", get(t, c, Me, good), 200, "")
+	if active(good) != true {
+		t.Error("a token signed for a test is not active")
+	}
+	for name, changes := range map[string]map[string]any{
+		"no session": {"sid": nil}, "an unknown session": {"sid": "other"}, "another user's session": {"sub": c.MFAUser.ID}, "no tenant": {"tid": nil},
+	} {
+		token := c.SignAccessToken(changes)
+		expect(t, name, get(t, c, Me, token), 401, "invalid_token")
+		if active(token) != false {
+			t.Errorf("%s: the token is active", name)
+		}
+	}
+
+	// The application's own token has no session. It is active, and is nobody's profile.
+	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.ClientID}, "client_secret": {"secret"}}
+	own := str(postForm(t, c, form).body, "access_token")
+	if active(own) != true {
+		t.Error("a client-credentials token is not active")
+	}
+	expect(t, "the application's own token", get(t, c, Me, own), 401, "invalid_token")
+
+	c.Disable(c.User.Email)
+	expect(t, "a disabled user's token", get(t, c, Me, good), 401, "invalid_token")
+	if active(good) != false {
+		t.Error("a disabled user's token is active")
+	}
+}
+
+func TestADisabledUserCannotSignIn(t *testing.T) {
+	c := New(t)
+	login := map[string]any{"client_id": c.ClientID, "email": c.User.Email, "password": c.User.Password}
+	first := post(t, c, Login, map[string]any{"client_id": c.ClientID, "email": c.MFAUser.Email, "password": c.MFAUser.Password})
+	details := first.body["error"].(map[string]any)["details"].(map[string]any)
+	challenge := sha256.Sum256([]byte("verifier"))
+	authorize := map[string]any{
+		"client_id": c.ClientID, "redirect_uri": "https://app.example.com/cb", "response_type": "code",
+		"code_challenge": base64.RawURLEncoding.EncodeToString(challenge[:]), "code_challenge_method": "S256",
+		"email": c.User.Email, "password": c.User.Password,
+	}
+	code := str(post(t, c, Authorize, authorize).data(), "code")
+	c.Disable(c.User.Email)
+	c.Disable(c.MFAUser.Email)
+
+	expect(t, "login", post(t, c, Login, login), 403, "account_disabled")
+	expect(t, "authorize", post(t, c, Authorize, authorize), 403, "account_disabled")
+	expect(t, "the second step", post(t, c, LoginMFA, map[string]any{"client_id": c.ClientID, "mfa_token": details["mfa_token"], "mfa_code": c.MFAUser.MFACode}), 401, "invalid_mfa_token")
+	expect(t, "a code from before", postForm(t, c, url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {c.ClientID}, "code": {code}, "redirect_uri": {"https://app.example.com/cb"}, "code_verifier": {"verifier"},
+	}), 400, "invalid_grant")
+	// Only who knows the password is told.
+	login["password"] = "wrong"
+	expect(t, "a wrong password", post(t, c, Login, login), 401, "invalid_credentials")
 }

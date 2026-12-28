@@ -46,6 +46,10 @@ const (
 // tenantID is the only tenant of the fake.
 const tenantID = "tenant-1"
 
+// testSession is the session of the tokens that AccessClaims describes. It is a live one
+// of User.
+const testSession = "session_test"
+
 // Options change what New starts with. The zero value is a public application.
 type Options struct {
 	ClientID     string // "app_test"
@@ -170,6 +174,7 @@ func NewWith(t testing.TB, options Options) *Chabi {
 	c.RotateKey(false)
 	c.User = c.AddUser(User{Email: "ada@example.com", Password: "correct horse battery", Name: "Ada", Roles: []string{"member"}, Permissions: []string{"notes:read"}})
 	c.MFAUser = c.AddUser(User{Email: "mfa@example.com", Password: "correct horse battery", Name: "Grace", MFACode: "123456"})
+	c.sessions[testSession] = &session{user: c.users[c.User.Email], live: true}
 
 	// A plain handler: http.ServeMux would clean ".." out of a path and redirect, and the
 	// tests are about what the SDK sends and whether it follows.
@@ -319,7 +324,8 @@ func (c *Chabi) AddUser(u User) User {
 	return u
 }
 
-// Disable makes Chabi refuse the user's next refresh with account_disabled.
+// Disable disables a user: sign-ins and refreshes are refused with account_disabled, and
+// Chabi no longer accepts the user's access tokens.
 func (c *Chabi) Disable(email string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -332,7 +338,7 @@ func (c *Chabi) AccessClaims(changes map[string]any) map[string]any {
 	now := time.Now().Unix()
 	return merge(map[string]any{
 		"iss": c.Issuer, "sub": c.User.ID, "aud": []string{c.ClientID}, "exp": now + c.ttl(), "iat": now, "nbf": now,
-		"jti": random("jti_"), "token_use": "access", "tid": tenantID, "client_id": c.ClientID, "email": c.User.Email,
+		"jti": random("jti_"), "token_use": "access", "tid": tenantID, "client_id": c.ClientID, "sid": testSession, "email": c.User.Email,
 		"roles": list(c.User.Roles), "permissions": list(c.User.Permissions),
 	}, changes)
 }
@@ -554,11 +560,14 @@ func (c *Chabi) answer(r *http.Request, body map[string]any, badBody bool) *answ
 		return &answer{status: to.status, header: map[string]string{"Location": to.location}}
 	}
 
-	if known := members[route]; known != nil {
-		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
-			return refuse(400, "unsupported_media_type", "Content-Type must be application/json")
+	// Chabi does not read an empty body at logout.
+	if known := members[route]; known != nil && !(route == Logout && r.ContentLength == 0) {
+		if contentType := r.Header.Get("Content-Type"); contentType != "" {
+			if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
+				return refuse(400, "unsupported_media_type", "Content-Type must be application/json")
+			}
 		}
-		if badBody {
+		if badBody || r.ContentLength == 0 {
 			return refuse(400, "invalid_json", "request body must be a valid JSON object: malformed JSON")
 		}
 		for name := range body {
@@ -641,7 +650,7 @@ func (c *Chabi) register(r *http.Request, body map[string]any) *answer {
 		return refused
 	}
 	if len(str(body, "password")) < 8 {
-		a := refuse(422, "validation_failed", "request validation failed")
+		a := refuse(400, "validation_failed", "request validation failed")
 		a.details = map[string]string{"password": "must be at least 8 characters"}
 		return a
 	}
@@ -661,7 +670,7 @@ func (c *Chabi) register(r *http.Request, body map[string]any) *answer {
 func (c *Chabi) signIn(email, password, mfaToken, mfaCode string) (*User, *answer) {
 	if mfaToken != "" || mfaCode != "" {
 		u := c.mfaTokens[mfaToken]
-		if u == nil {
+		if u == nil || u.Disabled {
 			return nil, refuse(401, "invalid_mfa_token", "the MFA token is invalid or expired")
 		}
 		if mfaCode != u.MFACode {
@@ -673,6 +682,9 @@ func (c *Chabi) signIn(email, password, mfaToken, mfaCode string) (*User, *answe
 	u := c.users[email]
 	if u == nil || u.Password != password {
 		return nil, refuse(401, "invalid_credentials", "invalid email or password")
+	}
+	if u.Disabled { // said only to who knows the password
+		return nil, refuse(403, "account_disabled", "account is disabled")
 	}
 	if u.MFACode != "" {
 		token := random("mfa_")
@@ -781,7 +793,17 @@ func (c *Chabi) refresh(r *http.Request, body map[string]any) *answer {
 	return &answer{status: 200, data: c.issue(c.sessions[id].user, id)}
 }
 
+// logout ends the session of a refresh token or, without one, of the bearer token
+// (src/internal/httpapi/handlers_auth.go, logout).
 func (c *Chabi) logout(r *http.Request, body map[string]any) *answer {
+	if str(body, "refresh_token") == "" {
+		claims, _, refused := c.bearer(r)
+		if refused != nil {
+			return refused
+		}
+		c.sessions[claims.SessionID].live = false
+		return &answer{status: 204}
+	}
 	if refused := c.client(r, body, false); refused != nil {
 		return refused
 	}
@@ -791,16 +813,37 @@ func (c *Chabi) logout(r *http.Request, body map[string]any) *answer {
 	return &answer{status: 204}
 }
 
-// claimsOf are the claims of an access token that Chabi would accept, or nil.
+// claimsOf are the claims of an access token that Chabi signed, or nil.
 func (c *Chabi) claimsOf(token string) *jwt.Claims {
 	claims, err := jwt.Verify(token, c.keySet().KeyFunc(), jwt.Validation{Issuer: c.Issuer})
 	if err != nil || claims.TokenUse != jwt.UseAccess {
 		return nil
 	}
-	if s := c.sessions[claims.SessionID]; claims.SessionID != "" && (s == nil || !s.live) {
+	return claims
+}
+
+// liveUser is the user of a token whose session and user are in good standing, or nil. A
+// token without a session has none (src/internal/service/auth.go, liveUser).
+func (c *Chabi) liveUser(claims *jwt.Claims) *User {
+	s := c.sessions[claims.SessionID]
+	if s == nil || !s.live || s.user.ID != claims.Subject || claims.TenantID != tenantID || s.user.Disabled {
 		return nil
 	}
-	return claims
+	return s.user
+}
+
+// bearer is the user access token of a request.
+func (c *Chabi) bearer(r *http.Request) (*jwt.Claims, *User, *answer) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return nil, nil, refuse(401, "unauthenticated", "authentication is required")
+	}
+	if claims := c.claimsOf(token); claims != nil {
+		if u := c.liveUser(claims); u != nil {
+			return claims, u, nil
+		}
+	}
+	return nil, nil, refuse(401, "invalid_token", "invalid or expired token")
 }
 
 func (c *Chabi) introspect(r *http.Request, body map[string]any) *answer {
@@ -809,7 +852,9 @@ func (c *Chabi) introspect(r *http.Request, body map[string]any) *answer {
 	}
 	claims := c.claimsOf(str(body, "token"))
 	// Every application of the token's tenant gets an answer (src/internal/service/auth.go, Introspect).
-	if claims == nil || claims.TenantID != tenantID {
+	// A token without a session is good only as the application's own.
+	if claims == nil || claims.TenantID != tenantID ||
+		claims.SessionID != "" && c.liveUser(claims) == nil || claims.SessionID == "" && claims.Subject != claims.ClientID {
 		return &answer{status: 200, data: map[string]any{"active": false}}
 	}
 	data := map[string]any{
@@ -822,20 +867,13 @@ func (c *Chabi) introspect(r *http.Request, body map[string]any) *answer {
 }
 
 func (c *Chabi) me(r *http.Request, _ map[string]any) *answer {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		return refuse(401, "unauthenticated", "authentication is required")
+	_, u, refused := c.bearer(r)
+	if refused != nil {
+		return refused
 	}
-	if claims := c.claimsOf(token); claims != nil {
-		for _, u := range c.users {
-			if u.ID == claims.Subject {
-				data := publicUser(u)
-				data["roles"], data["permissions"] = u.Roles, u.Permissions
-				return &answer{status: 200, data: data}
-			}
-		}
-	}
-	return refuse(401, "invalid_token", "invalid or expired token")
+	data := publicUser(u)
+	data["roles"], data["permissions"] = u.Roles, u.Permissions
+	return &answer{status: 200, data: data}
 }
 
 func (c *Chabi) authorize(_ *http.Request, body map[string]any) *answer {
@@ -901,7 +939,7 @@ func (c *Chabi) token(r *http.Request, body map[string]any) *answer {
 	invalid := bad(400, "invalid_grant", "the authorization code or refresh token is invalid, expired or already used")
 	switch grantType {
 	case "client_credentials":
-		access := c.sign(c.keys[len(c.keys)-1], c.AccessClaims(map[string]any{"sub": c.ClientID, "email": nil, "roles": nil, "permissions": nil}))
+		access := c.sign(c.keys[len(c.keys)-1], c.AccessClaims(map[string]any{"sub": c.ClientID, "sid": nil, "email": nil, "roles": nil, "permissions": nil}))
 		return &answer{status: 200, header: noStore, plain: map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": c.ttl()}}
 	case "refresh_token":
 		id, refused := c.spend(str(body, "refresh_token"))
@@ -914,7 +952,7 @@ func (c *Chabi) token(r *http.Request, body map[string]any) *answer {
 	g := c.codes[str(body, "code")]
 	delete(c.codes, str(body, "code")) // single use, whatever comes of it
 	challenge := sha256.Sum256([]byte(str(body, "code_verifier")))
-	if g == nil || g.redirectURI != str(body, "redirect_uri") || g.challenge != base64.RawURLEncoding.EncodeToString(challenge[:]) {
+	if g == nil || g.user.Disabled || g.redirectURI != str(body, "redirect_uri") || g.challenge != base64.RawURLEncoding.EncodeToString(challenge[:]) {
 		return invalid
 	}
 	tokens := c.issue(g.user, "")
