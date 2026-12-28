@@ -5,7 +5,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
-.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
+.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop test-sdk-typescript smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -64,6 +64,11 @@ test-interop: ## OPAQUE interop: the TypeScript client (Node + WASM) against rea
 	@command -v node >/dev/null 2>&1 || { echo "test-interop: Node.js is not installed" >&2; exit 2; }
 	cd ../sdk/typescript/opaque && npm ci && npm run build && npm test
 	cd tests && CHABI_TEST_OPAQUE_SDK=$(abspath ../sdk/typescript/opaque) go test -count=1 -race -v -run '^TestOPAQUEInterop$$' ./e2e/
+
+test-sdk-typescript: ## TypeScript SDK: build, unit tests, type checks, version check and pack check (needs Node.js 22 and npm; not published)
+	@command -v node >/dev/null 2>&1 || { echo "test-sdk-typescript: Node.js is not installed" >&2; exit 2; }
+	cd ../sdk/typescript/sdk && npm ci && npm run build && npm test && npm run typecheck && \
+		node scripts/check-version.mjs "$$(node -p 'require("./package.json").version')" && node scripts/pack-check.mjs
 
 smoke: ## Smoke-test a running server; needs SMOKE_URL, SMOKE_GRPC_ADDR, SMOKE_VERSION, SMOKE_ISSUER
 	@set -f; missing=""; \
