@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -252,7 +253,8 @@ def leads_back(redirect_to, req, code, issuer):
     if not isinstance(redirect_to, str):
         return False
     base, _, query = redirect_to.partition("?")
-    return base == req.app.redirect_uri and urllib.parse.parse_qs(query) == {
+    # An empty extra member counts too, so it is not dropped.
+    return base == req.app.redirect_uri and urllib.parse.parse_qs(query, keep_blank_values=True) == {
         "error": [code], "state": [req.state], "iss": [issuer]}
 
 
@@ -268,6 +270,10 @@ def walk(chabi, issuer, sign_in, app_a, app_b):
     sso_token = got["sso_token"]
     a = works("App A exchanges its code, with PKCE", chabi.exchange(app_a, req_a, got["code"]),
               "access_token", "refresh_token", "id_token")
+
+    # auth_time is in whole seconds. App B must open in a later second than the
+    # sign-in, or a wrong auth_time (when App B was opened) would look the same.
+    time.sleep(1.1)
 
     # The user opens App B. The sign-in app has the sso_token, so it asks for
     # nothing.

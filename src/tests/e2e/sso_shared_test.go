@@ -216,7 +216,9 @@ func checkSSODuringRedisOutage(t *testing.T, pa, pb *process, adminKey string, r
 //
 // One slow call to Redis makes B distrust its copies, and then the try proves
 // nothing. Only a try in which B counted a failed call is made again, with a
-// new tenant. B's refusals are checked in every try.
+// new tenant. A try that ends before C clears the sign-in app has checked no
+// refusal by B; every try that gets that far checks them, and the test passes
+// only after such a try.
 func checkSSOIgnoresAnOldCopy(t *testing.T, pb, alone *process, adminKey string, redis *switchable) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -260,7 +262,7 @@ func trySSOIgnoresAnOldCopy(ctx context.Context, t *testing.T, c *apiClient, B, 
 		t.Fatalf("B does not have the tenant and the application cached: %v, then %v", before, warm)
 	}
 
-	redis.cut() // after the first try, it is cut already
+	redis.cut() // does nothing if an earlier try got this far
 	connected := metrics(t, c.http, C)
 	s.setSignInApp("clear the sign-in app on C, without Redis", c, C, adminKey, "")
 	s.refused("use the token on B at once", s.signIn, s.request(s.b, "", got.SSOToken), "sso_not_allowed")
