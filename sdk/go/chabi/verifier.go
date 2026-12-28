@@ -47,6 +47,11 @@ type VerifierConfig struct {
 	HTTPClient *http.Client
 	// Now is the clock: time.Now by default.
 	Now func() time.Time
+	// OnError answers a request that the middleware does not let through: with [WriteError]
+	// by default. It gets the whole error, so that the application can log Error.Reason,
+	// which the caller must not be told. One of your own has to write the answer, which
+	// WriteError does: net/http makes an empty 200 of none.
+	OnError func(http.ResponseWriter, *http.Request, *Error)
 }
 
 // Verifier checks access tokens of one Chabi without asking it about each: it fetches the
@@ -56,8 +61,9 @@ type VerifierConfig struct {
 // It cannot know that a session was ended or a user disabled before the token expires.
 // Ask Chabi (introspection) where that matters.
 type Verifier struct {
-	rules tokenRules
-	keys  *keyCache
+	rules   tokenRules
+	keys    *keyCache
+	onError func(http.ResponseWriter, *http.Request, *Error)
 }
 
 // NewVerifier makes a verifier. It fetches nothing yet.
@@ -96,7 +102,11 @@ func NewVerifier(config VerifierConfig) (*Verifier, error) {
 		return nil, err
 	}
 	rules := tokenRules{issuer: issuer, audience: slices.Clone(config.Audience), algorithms: accepted, leeway: config.Leeway, now: now}
-	return &Verifier{rules: rules, keys: keys}, nil
+	onError := config.OnError
+	if onError == nil {
+		onError = func(w http.ResponseWriter, _ *http.Request, e *Error) { WriteError(w, e) }
+	}
+	return &Verifier{rules: rules, keys: keys, onError: onError}, nil
 }
 
 // Verify gives the claims of an access token. An error that is ErrToken says that the
