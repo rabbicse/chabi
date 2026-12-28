@@ -29,12 +29,16 @@ func (a *api) Authorize(ctx context.Context, req *chabipb.AuthorizeRequest) (*ch
 	if err != nil {
 		return nil, err
 	}
+	if err := a.opaqueProof(req.GetOpaqueLoginId(), req.GetKe3()); err != nil {
+		return nil, err
+	}
 	res, err := a.svc.AuthorizeUser(ctx, service.AuthorizeRequest{
 		ClientID: req.GetClientId(), RedirectURI: req.GetRedirectUri(), ResponseType: req.GetResponseType(),
 		State: req.GetState(), Scope: req.GetScope(), Nonce: req.GetNonce(),
 		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SignInInput{Email: req.GetEmail(), Password: req.GetPassword(),
+		OPAQUELoginID: req.GetOpaqueLoginId(), KE3: req.GetKe3(),
 		MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
 		ExternalState: req.GetExternalState(), ExternalCode: req.GetExternalCode(),
 		WebAuthnChallengeID: req.GetWebauthnChallengeId(), WebAuthnCredential: cred,

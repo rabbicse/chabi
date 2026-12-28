@@ -4,16 +4,24 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"log/slog"
 	"maps"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
@@ -36,6 +44,60 @@ func withOPAQUE(on bool) func(*setup) {
 	}
 }
 
+// auditStore records every audit event, to check that nothing secret reaches
+// the audit trail. It keeps an event's strings as they are: JSON would replace
+// bytes that are not UTF-8, and hide a raw protocol message.
+type auditStore struct {
+	store.Store
+	mu     sync.Mutex
+	events []string
+}
+
+func (s *auditStore) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
+	s.mu.Lock()
+	s.events = append(s.events, fmt.Sprintf("%+v", *e))
+	s.mu.Unlock()
+	return s.Store.AppendAuditEvent(ctx, e)
+}
+
+func (s *auditStore) all() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.events, "\n")
+}
+
+// note remembers values of a kind that must never reach the log or the audit
+// trail.
+func (h *harness) note(kind string, values ...string) {
+	h.seen[kind] = append(h.seen[kind], values...)
+}
+
+// noteBinary is note for a protocol message or a record, in every form it could
+// be written in.
+func (h *harness) noteBinary(kind string, b []byte) { h.note(kind, loggedForms(b)...) }
+
+// loggedForms are the ways a protocol message or a record could show in the log
+// or the audit trail: base64url, standard base64 (how a JSON log writes a
+// []byte), the raw bytes, and a string of them as JSON writes it, where each
+// byte that is not UTF-8 is U+FFFD, itself or as an escape. The base64 forms have
+// no padding, so a search finds the padded forms too.
+func loggedForms(b []byte) []string {
+	raw := string(b)
+	quoted := strconv.Quote(raw) // %q, and the text form of a protobuf message
+	return []string{
+		base64.RawURLEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		raw, string([]rune(raw)), inJSONLog(raw), inJSONLog(quoted[1 : len(quoted)-1]),
+	}
+}
+
+// inJSONLog is s as the server's JSON log writes it, without the quotes.
+func inJSONLog(s string) string {
+	var b strings.Builder
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("", "v", s)
+	_, v, _ := strings.Cut(b.String(), `"v":"`)
+	return strings.TrimSuffix(v, "\"}\n")
+}
+
 // startedRegistration is the answer of every RPC that starts a registration.
 type startedRegistration interface {
 	GetRegistrationId() string
@@ -51,6 +113,10 @@ func (h *harness) registered(r startedRegistration) (id string, record []byte) {
 	if !ok || r.GetRegistrationId() == "" || r.GetExpiresIn() != 300 {
 		h.t.Fatalf("not a registration: %v", r)
 	}
+	h.note("registration_id", r.GetRegistrationId())
+	h.noteBinary("registration_request", paketest.RegistrationRequest())
+	h.noteBinary("registration_response", r.GetRegistrationResponse())
+	h.noteBinary("record", record)
 	return r.GetRegistrationId(), record
 }
 
@@ -78,7 +144,9 @@ func (h *harness) resetToken(c client, email string) string {
 	if !ok || !strings.Contains(msg.Body, "chp_") {
 		h.t.Fatal("no reset email")
 	}
-	return strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
+	token := strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
+	h.note("reset token", token)
+	return token
 }
 
 // opaqueSignUp registers email with OPAQUE and returns the user's ID.
@@ -99,11 +167,26 @@ func (h *harness) opaqueSignUp(c client, email string) string {
 // proof the client works out from ke2, which must be the raw bytes.
 func (h *harness) opaqueStart(ctx context.Context, email string) (loginID string, ke3 []byte) {
 	h.t.Helper()
-	r := must(h.auth.StartOPAQUELogin(ctx, &chabipb.StartOPAQUELoginRequest{Email: email, Ke1: paketest.KE1()}))(h.t)
+	return h.opaqueStarted(must(h.auth.StartOPAQUELogin(ctx, &chabipb.StartOPAQUELoginRequest{Email: email, Ke1: paketest.KE1()}))(h.t))
+}
+
+// opaqueStartPublic is opaqueStart for the public application spa.
+func (h *harness) opaqueStartPublic(spa, email string) (loginID string, ke3 []byte) {
+	h.t.Helper()
+	return h.opaqueStarted(must(h.auth.StartOPAQUELogin(h.ctx(), &chabipb.StartOPAQUELoginRequest{
+		ClientId: spa, Email: email, Ke1: paketest.KE1()}))(h.t))
+}
+
+func (h *harness) opaqueStarted(r *chabipb.StartOPAQUELoginResponse) (loginID string, ke3 []byte) {
+	h.t.Helper()
 	ke3, ok := paketest.KE3(r.GetKe2(), paketest.KE1())
 	if !ok || r.GetLoginId() == "" || r.GetExpiresIn() != 120 {
 		h.t.Fatalf("not a started sign-in: %v", r)
 	}
+	h.note("login_id", r.GetLoginId())
+	h.noteBinary("ke1", paketest.KE1())
+	h.noteBinary("ke2", r.GetKe2())
+	h.noteBinary("ke3", ke3)
 	return r.GetLoginId(), ke3
 }
 
@@ -120,6 +203,29 @@ func (h *harness) opaqueSignIn(c client, email string) *chabipb.Tokens {
 		h.t.Fatalf("sign in: %v", r)
 	}
 	return r.GetTokens()
+}
+
+// opaqueAuthorize sends an authorization request for the public application
+// clientID, with the credentials that f sets and no others.
+func (h *harness) opaqueAuthorize(clientID string, f func(*chabipb.AuthorizeRequest)) (*chabipb.AuthorizeResponse, error) {
+	req := authorizeRequest(clientID)
+	req.Email, req.Password = "", ""
+	f(req)
+	return h.oauth.Authorize(h.ctx("origin", rpOrigin), req)
+}
+
+// opaquePair sets the OPAQUE fields of an authorization request.
+func opaquePair(loginID string, ke3 []byte) func(*chabipb.AuthorizeRequest) {
+	return func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId, r.Ke3 = loginID, ke3 }
+}
+
+// redeemed checks that the authorization code of az signs email in.
+func (h *harness) redeemed(clientID string, az *chabipb.AuthorizeResponse, email string) {
+	h.t.Helper()
+	tok := must(h.oauth.Token(h.ctx(), exchange(clientID, az.GetCode())))(h.t)
+	if me := must(h.account.GetMe(h.bearer(tok.GetTokens().GetAccessToken()), &chabipb.GetMeRequest{}))(h.t); me.GetUser().GetEmail() != email {
+		h.t.Fatalf("the code signed in %q, want %q", me.GetUser().GetEmail(), email)
+	}
 }
 
 // Who an RPC authenticates.
@@ -417,11 +523,153 @@ func TestOPAQUEGRPCSwitchAndReset(t *testing.T) {
 	h.opaqueSignIn(c, "ada@example.com")
 }
 
+// The authorization request takes opaque_login_id and ke3 in place of email and
+// password, and refuses a request that mixes them or sends half a pair.
+func TestOPAQUEGRPCAuthorize(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	tid, c := h.tenant("acme")
+	x := h.publicApp(tid)
+	y := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tid, Name: "second", Type: "public",
+		RedirectUris: []string{redirectURI}, AllowedOrigins: []string{rpOrigin}}))(t).GetApplication().GetClientId()
+	h.opaqueSignUp(c, "ada@example.com")
+
+	loginID, ke3 := h.opaqueStartPublic(x, "ada@example.com")
+	pair := opaquePair(loginID, ke3)
+	for name, f := range map[string]func(*chabipb.AuthorizeRequest){
+		"the pair, email and password": func(r *chabipb.AuthorizeRequest) { pair(r); r.Email, r.Password = "ada@example.com", password },
+		"the pair and an email":        func(r *chabipb.AuthorizeRequest) { pair(r); r.Email = "ada@example.com" },
+		"the pair and an MFA code":     func(r *chabipb.AuthorizeRequest) { pair(r); r.MfaToken, r.MfaCode = "x", "000000" },
+		"only a login ID":              func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId = loginID },
+		"only a ke3":                   func(r *chabipb.AuthorizeRequest) { r.Ke3 = ke3 },
+		"a login ID and a password":    func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId, r.Password = loginID, password },
+		"a ke3, email and password": func(r *chabipb.AuthorizeRequest) {
+			r.Ke3, r.Email, r.Password = ke3, "ada@example.com", password
+		},
+	} {
+		_, err := h.opaqueAuthorize(x, f)
+		t.Run(name, func(t *testing.T) { expect(t, err, codes.InvalidArgument, "invalid_input") })
+	}
+	// None of those used the sign-in up. It works once.
+	h.redeemed(x, must(h.opaqueAuthorize(x, pair))(t), "ada@example.com")
+	_, err := h.opaqueAuthorize(x, pair)
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+
+	// A wrong proof uses the sign-in up.
+	loginID, ke3 = h.opaqueStartPublic(x, "ada@example.com")
+	_, err = h.opaqueAuthorize(x, opaquePair(loginID, bytes.Repeat([]byte{1}, sha256.Size)))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	_, err = h.opaqueAuthorize(x, opaquePair(loginID, ke3))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+
+	// Empty is not sent: the password is checked, as before.
+	h.user(c, "bob@example.com")
+	withPassword := func(email string) func(*chabipb.AuthorizeRequest) {
+		return func(r *chabipb.AuthorizeRequest) {
+			r.OpaqueLoginId, r.Ke3, r.Email, r.Password = "", []byte{}, email, password
+		}
+	}
+	h.redeemed(x, must(h.opaqueAuthorize(x, withPassword("bob@example.com")))(t), "bob@example.com")
+	_, err = h.opaqueAuthorize(x, withPassword("ada@example.com"))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+
+	// Another application cannot finish the sign-in, and its attempt uses the
+	// sign-in up.
+	h.opaqueSignIn(c, "ada@example.com") // clears the count of attempts
+	loginID, ke3 = h.opaqueStartPublic(x, "ada@example.com")
+	_, err = h.opaqueAuthorize(y, opaquePair(loginID, ke3))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	_, err = h.opaqueAuthorize(x, opaquePair(loginID, ke3))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+}
+
+// MFA follows the proof exactly as it follows a password.
+func TestOPAQUEGRPCMFAAfterTheProof(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	h.opaqueSignUp(c, "ada@example.com")
+	secret, _ := h.enrol(h.opaqueSignIn(c, "ada@example.com").GetAccessToken())
+
+	loginID, ke3 := h.opaqueStart(h.basic(c), "ada@example.com")
+	r, err := h.opaqueFinish(c, loginID, ke3)
+	token := challenge(t, err)
+	if r != nil {
+		t.Fatalf("an answer next to mfa_required: %v", r)
+	}
+	in := must(h.auth.LoginMFA(h.basic(c), &chabipb.LoginMFARequest{MfaToken: token, MfaCode: totp(h, secret)}))(t)
+	if me := must(h.account.GetMe(h.bearer(in.GetTokens().GetAccessToken()), &chabipb.GetMeRequest{}))(t); me.GetUser().GetEmail() != "ada@example.com" {
+		t.Fatalf("not the tokens of the user who signed in: %v", me)
+	}
+
+	h.env.Clock.Advance(time.Minute) // a code works once
+	loginID, ke3 = h.opaqueStartPublic(spa, "ada@example.com")
+	az, err := h.opaqueAuthorize(spa, opaquePair(loginID, ke3))
+	token = challenge(t, err)
+	if az != nil {
+		t.Fatalf("an answer next to mfa_required: %v", az)
+	}
+	az = must(h.opaqueAuthorize(spa, func(r *chabipb.AuthorizeRequest) { r.MfaToken, r.MfaCode = token, totp(h, secret) }))(t)
+	h.redeemed(spa, az, "ada@example.com")
+}
+
+// No protocol message, record, ID or reset token reaches the log or the audit
+// trail. The helpers note every value they send and get.
+func TestOPAQUEGRPCNothingLogged(t *testing.T) {
+	audits := &auditStore{Store: memory.New()}
+	h := newHarness(t, func(s *setup) { withOPAQUE(true)(s); s.store = audits })
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	h.opaqueSignUp(c, "ada@example.com")
+
+	loginID, _ := h.opaqueStart(h.basic(c), "ada@example.com")
+	wrong := bytes.Repeat([]byte{0xfb}, sha256.Size)
+	h.noteBinary("ke3", wrong)
+	_, err := h.opaqueFinish(c, loginID, wrong)
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	ada := h.bearer(h.opaqueSignIn(c, "ada@example.com").GetAccessToken())
+	loginID, _ = h.opaqueStartPublic(spa, "ada@example.com")
+	_, err = h.opaqueAuthorize(spa, opaquePair(loginID, wrong))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	loginID, ke3 := h.opaqueStartPublic(spa, "ada@example.com")
+	must(h.opaqueAuthorize(spa, opaquePair(loginID, ke3)))(t)
+
+	id, record := h.registered(must(h.startSwitch(ada))(t))
+	must(h.account.FinishOPAQUESwitch(ada, &chabipb.FinishOPAQUESwitchRequest{RegistrationId: id, Record: record}))(t)
+	token := h.resetToken(c, "ada@example.com")
+	id, record = h.registered(must(h.startReset(h.basic(c), token))(t))
+	must(h.auth.FinishOPAQUEReset(h.ctx(), &chabipb.FinishOPAQUEResetRequest{Token: token, RegistrationId: id, Record: record}))(t)
+
+	logs, trail := h.logs.String(), audits.all()
+	if !strings.Contains(logs, "FinishOPAQUELogin") || trail == "" {
+		t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
+	}
+	for _, kind := range []string{"ke1", "ke2", "ke3", "registration_request", "registration_response", "record",
+		"login_id", "registration_id", "reset token"} {
+		if len(h.seen[kind]) == 0 {
+			t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
+		}
+	}
+	for kind, values := range h.seen {
+		for _, v := range values {
+			if v == "" {
+				t.Fatalf("an empty %s was noted", kind)
+			}
+			if strings.Contains(logs, v) {
+				t.Errorf("the log contains a %s: %q", kind, v)
+			}
+			if strings.Contains(trail, v) {
+				t.Errorf("the audit trail contains a %s: %q", kind, v)
+			}
+		}
+	}
+}
+
 // With no CHABI_OPAQUE_KEY every RPC is not_found, whoever asks: wrong
-// application credentials do not show that the server knows the RPC.
+// application credentials do not show that the server knows the RPC. So is
+// Authorize with an OPAQUE field.
 func TestOPAQUEGRPCOff(t *testing.T) {
 	h := newHarness(t, withOPAQUE(false))
-	_, c := h.tenant("acme")
+	tid, c := h.tenant("acme")
 	_, tok := h.user(c, "ada@example.com")
 	for who, ctx := range map[string]context.Context{"the application": h.basic(c), "nobody": h.ctx(), "the root key": h.root(),
 		"a user": h.bearer(tok.GetAccessToken()), "a wrong secret": h.basic(client{c.id, "wrong"})} {
@@ -436,6 +684,28 @@ func TestOPAQUEGRPCOff(t *testing.T) {
 			}
 		}
 	}
+
+	spa := h.publicApp(tid)
+	for who, id := range map[string]string{"the application": spa, "an unknown application": "no-such-client"} {
+		for name, f := range map[string]func(*chabipb.AuthorizeRequest){
+			"a login ID": func(r *chabipb.AuthorizeRequest) { r.OpaqueLoginId = "chl_x" },
+			"a ke3":      func(r *chabipb.AuthorizeRequest) { r.Ke3 = []byte("x") },
+			"the pair":   opaquePair("chl_x", []byte("x")),
+			"the pair, email and password": func(r *chabipb.AuthorizeRequest) {
+				opaquePair("chl_x", []byte("x"))(r)
+				r.Email, r.Password = "ada@example.com", password
+			},
+		} {
+			_, err := h.opaqueAuthorize(id, f)
+			t.Run("Authorize/"+name+"/for "+who, func(t *testing.T) { expect(t, err, codes.NotFound, "not_found") })
+		}
+	}
+	// Without those fields it answers as before.
+	h.redeemed(spa, must(h.oauth.Authorize(h.ctx(), authorizeRequest(spa)))(t), "ada@example.com")
+	bad := authorizeRequest(spa)
+	bad.Password = "not the password"
+	_, err := h.oauth.Authorize(h.ctx(), bad)
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
 }
 
 // The rate limit comes first, whether OPAQUE is on or off.

@@ -6,9 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
-	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,8 +52,9 @@ var (
 	regRequest = append([]byte("reg1:"), 0xfb, 0xff, 0xbf)
 )
 
-// auditStore records every audit event's metadata, to check that nothing
-// secret reaches the audit trail.
+// auditStore records every audit event, to check that nothing secret reaches
+// the audit trail. It keeps an event's strings as they are: JSON would replace
+// bytes that are not UTF-8, and hide a raw protocol message.
 type auditStore struct {
 	store.Store
 	mu     sync.Mutex
@@ -60,9 +62,8 @@ type auditStore struct {
 }
 
 func (s *auditStore) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
-	raw, _ := json.Marshal(e)
 	s.mu.Lock()
-	s.events = append(s.events, string(raw))
+	s.events = append(s.events, fmt.Sprintf("%+v", *e))
 	s.mu.Unlock()
 	return s.Store.AppendAuditEvent(ctx, e)
 }
@@ -81,7 +82,7 @@ type opaqueHarness struct {
 	audits   *auditStore
 	tenantID string
 	client   string
-	seen     []string // values that must never be logged or audited
+	seen     map[string][]string // by kind, values that must never be logged or audited
 }
 
 func newOPAQUEHarness(t *testing.T, on bool, mod func(*httpapi.Config)) *opaqueHarness {
@@ -93,7 +94,7 @@ func newOPAQUEHarness(t *testing.T, on bool, mod func(*httpapi.Config)) *opaqueH
 			o.OPAQUE, o.OPAQUEKey = stubPake{}, bytes.Repeat([]byte{7}, 32)
 		}
 	})
-	h := &opaqueHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}, audits: st}
+	h := &opaqueHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}, audits: st, seen: map[string][]string{}}
 	cfg := httpapi.Config{AdminKey: adminKey, Version: "test"}
 	if mod != nil {
 		mod(&cfg)
@@ -104,28 +105,70 @@ func newOPAQUEHarness(t *testing.T, on bool, mod func(*httpapi.Config)) *opaqueH
 	return h
 }
 
-// note remembers values that must never reach the log or the audit trail.
-func (h *opaqueHarness) note(values ...string) {
-	for _, v := range values {
-		if v != "" {
-			h.seen = append(h.seen, v)
-		}
+// note remembers values of a kind that must never reach the log or the audit
+// trail.
+func (h *opaqueHarness) note(kind string, values ...string) {
+	h.seen[kind] = append(h.seen[kind], values...)
+}
+
+// noteBinary is note for a protocol message or a record, sent or received as
+// text: in every form it could be written in.
+func (h *opaqueHarness) noteBinary(kind, text string) {
+	h.t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil {
+		h.t.Fatalf("%s %q is not base64url without padding: %v", kind, text, err)
+	}
+	h.note(kind, loggedForms(b)...)
+}
+
+// loggedForms are the ways a protocol message or a record could show in the log
+// or the audit trail: base64url, standard base64 (how a JSON log writes a
+// []byte), the raw bytes, and a string of them as JSON writes it, where each
+// byte that is not UTF-8 is U+FFFD, itself or as an escape. The base64 forms have
+// no padding, so a search finds the padded forms too.
+func loggedForms(b []byte) []string {
+	raw := string(b)
+	quoted := strconv.Quote(raw) // %q
+	return []string{
+		base64.RawURLEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		raw, string([]rune(raw)), inJSONLog(raw), inJSONLog(quoted[1 : len(quoted)-1]),
 	}
 }
 
-// checkNothingLogged fails if any value noted appears in the log or the audit trail.
-func (h *opaqueHarness) checkNothingLogged() {
+// inJSONLog is s as the server's JSON log writes it, without the quotes.
+func inJSONLog(s string) string {
+	var b strings.Builder
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("", "v", s)
+	_, v, _ := strings.Cut(b.String(), `"v":"`)
+	return strings.TrimSuffix(v, "\"}\n")
+}
+
+// checkNothingLogged fails if any value noted appears in the log or the audit
+// trail, or if no value was noted of kinds or of a kind that every sign-in and
+// registration has.
+func (h *opaqueHarness) checkNothingLogged(kinds ...string) {
 	h.t.Helper()
-	logs, audits := h.logs.String(), h.audits.all()
-	if !strings.Contains(logs, `"msg":"request"`) || audits == "" {
+	logs, trail := h.logs.String(), h.audits.all()
+	if !strings.Contains(logs, `"msg":"request"`) || trail == "" {
 		h.t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
 	}
-	for _, v := range h.seen {
-		if strings.Contains(logs, v) {
-			h.t.Errorf("the log contains a value of an OPAQUE request: %q", v)
+	for _, kind := range append(kinds, "ke1", "ke2", "ke3", "registration_request", "registration_response", "record", "login_id", "registration_id") {
+		if len(h.seen[kind]) == 0 {
+			h.t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
 		}
-		if strings.Contains(audits, v) {
-			h.t.Errorf("the audit trail contains a value of an OPAQUE request: %q", v)
+	}
+	for kind, values := range h.seen {
+		for _, v := range values {
+			if v == "" {
+				h.t.Fatalf("an empty %s was noted", kind)
+			}
+			if strings.Contains(logs, v) {
+				h.t.Errorf("the log contains a %s: %q", kind, v)
+			}
+			if strings.Contains(trail, v) {
+				h.t.Errorf("the audit trail contains a %s: %q", kind, v)
+			}
 		}
 	}
 }
@@ -146,7 +189,10 @@ func (h *opaqueHarness) registration(path, bearer string, body M) (id, record st
 		h.t.Fatalf("registration_response is not the server's answer: %s", r.Raw)
 	}
 	record = b64(append([]byte("rec:"), credID...))
-	h.note(id, record, b64(regRequest), resp)
+	h.note("registration_id", id)
+	h.noteBinary("registration_request", b64(regRequest))
+	h.noteBinary("registration_response", resp)
+	h.noteBinary("record", record)
 	return id, record
 }
 
@@ -176,7 +222,10 @@ func (h *opaqueHarness) start(email string) (loginID, ke3 string) {
 		h.t.Fatalf("ke2 is not the server's answer: %s", r.Raw)
 	}
 	ke3 = b64(stubProof(record, testKE1))
-	h.note(loginID, ke2, ke3, b64(testKE1))
+	h.note("login_id", loginID)
+	h.noteBinary("ke1", b64(testKE1))
+	h.noteBinary("ke2", ke2)
+	h.noteBinary("ke3", ke3)
 	return loginID, ke3
 }
 
@@ -326,8 +375,8 @@ func TestOPAQUESwitchAndReset(t *testing.T) {
 		t.Fatalf("a session from before the reset still works: %d", r.Status)
 	}
 	h.signIn("ada@example.com")
-	h.note(token)
-	h.checkNothingLogged()
+	h.note("reset token", token)
+	h.checkNothingLogged("reset token")
 }
 
 // The authorization request takes opaque_login_id and ke3 in place of email

@@ -35,6 +35,16 @@ func (a *api) opaqueUser(ctx context.Context) (*service.Principal, service.Meta,
 	return a.user(ctx)
 }
 
+// opaqueProof answers not_found when either OPAQUE field of an authorization
+// request is present while OPAQUE is off. An empty field counts as not sent;
+// the service refuses one without the other.
+func (a *api) opaqueProof(loginID string, ke3 []byte) error {
+	if loginID == "" && len(ke3) == 0 {
+		return nil
+	}
+	return a.opaqueOn()
+}
+
 // StartOPAQUELogin is the first sign-in request. Its errors, account_locked
 // included, are those of Login.
 // Experimental, off by default, not independently reviewed; NOT_FOUND unless

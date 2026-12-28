@@ -89,6 +89,13 @@ service OAuthService {
 // user's credentials: either email and password or, to finish signing in a
 // user who has MFA, mfa_token and mfa_code, or external_state and external_code. Mixing them is refused with
 // INVALID_ARGUMENT, reason "invalid_request".
+//
+// For a user who signs in with OPAQUE, opaque_login_id and ke3 take the place
+// of email and password. Mixing them with email, password, mfa_token or
+// mfa_code, or sending one without the other, is refused with
+// INVALID_ARGUMENT, reason "invalid_input". OPAQUE is experimental, off by
+// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+// set.
 message AuthorizeRequest {
   string client_id = 1;
   // Must exactly match one of the application's registered redirect URIs.
@@ -146,6 +153,18 @@ message AuthorizeRequest {
   // them as with a password.
   string passkey_challenge_id = 21;
   string passkey_credential_json = 22;
+  // The login_id of AuthService.StartOPAQUELogin, started for this
+  // application. Send it with ke3 and none of email, password, mfa_token or
+  // mfa_code: mixing, or sending one without the other, fails with
+  // "invalid_input" and does not use the sign-in up. The sign-in answers
+  // "mfa_required" as with a password. device_token works with them as with a
+  // password. Experimental, off by default, not independently reviewed;
+  // NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  string opaque_login_id = 24;
+  // The client's proof, as in FinishOPAQUELoginRequest. The OPAQUE message, as
+  // bytes. Send it with opaque_login_id. Experimental, off by default, not
+  // independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  bytes ke3 = 25;
 }
 
 message AuthorizeResponse {
