@@ -356,6 +356,96 @@ func TestOPAQUEGRPCSignUpAndSignIn(t *testing.T) {
 	expect(t, err, codes.InvalidArgument, "validation_failed")
 }
 
+// A sign-in lasts two minutes and a sign-up five, and a sign-up finishes once.
+func TestOPAQUEGRPCExpires(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	refused := func(name string, err error, code codes.Code, reason string) {
+		t.Run(name, func(t *testing.T) { expect(t, err, code, reason) })
+	}
+	h.opaqueSignUp(c, "ada@example.com")
+	early, ke3 := h.opaqueStart(h.basic(c), "ada@example.com")
+	late, _ := h.opaqueStart(h.basic(c), "ada@example.com") // the same ke1, so the same ke3
+	authorize, _ := h.opaqueStartPublic(spa, "ada@example.com")
+	h.env.Clock.Advance(service.OPAQUELoginTTL - time.Second)
+	must(h.opaqueFinish(c, early, ke3))(t)
+	h.env.Clock.Advance(time.Second)
+	_, err := h.opaqueFinish(c, late, ke3)
+	refused("an expired sign-in", err, codes.Unauthenticated, "invalid_credentials")
+	_, err = h.opaqueAuthorize(spa, opaquePair(authorize, ke3))
+	refused("Authorize with an expired sign-in", err, codes.Unauthenticated, "invalid_credentials")
+
+	finish := func(id string, record []byte) error {
+		_, err := h.auth.FinishOPAQUERegister(h.basic(c), &chabipb.FinishOPAQUERegisterRequest{RegistrationId: id, Record: record})
+		return err
+	}
+	earlyID, earlyRecord := h.opaqueRegistration(c, "bob@example.com")
+	lateID, lateRecord := h.opaqueRegistration(c, "grace@example.com")
+	h.env.Clock.Advance(service.OPAQUERegistrationTTL - time.Second)
+	if err := finish(earlyID, earlyRecord); err != nil {
+		t.Fatalf("a sign-up finished in time: %v", err)
+	}
+	refused("a sign-up finished again", finish(earlyID, earlyRecord), codes.InvalidArgument, "invalid_input")
+	h.env.Clock.Advance(time.Second)
+	refused("an expired sign-up", finish(lateID, lateRecord), codes.InvalidArgument, "invalid_input")
+	h.opaqueSignUp(c, "grace@example.com") // the expired one created nobody
+}
+
+// A disabled user is told so only after a right proof.
+func TestOPAQUEGRPCDisabledUser(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	id := h.opaqueSignUp(c, "ada@example.com")
+	setStatus := func(status string) {
+		t.Helper()
+		must(h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: id, Status: &status}))(t)
+	}
+	setStatus("disabled")
+	loginID, _ := h.opaqueStart(h.basic(c), "ada@example.com")
+	_, err := h.opaqueFinish(c, loginID, bytes.Repeat([]byte{1}, sha256.Size))
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	loginID, ke3 := h.opaqueStart(h.basic(c), "ada@example.com")
+	_, err = h.opaqueFinish(c, loginID, ke3)
+	expect(t, err, codes.PermissionDenied, "account_disabled")
+	loginID, ke3 = h.opaqueStartPublic(spa, "ada@example.com")
+	_, err = h.opaqueAuthorize(spa, opaquePair(loginID, ke3))
+	expect(t, err, codes.PermissionDenied, "account_disabled")
+	setStatus("active")
+	h.opaqueSignIn(c, "ada@example.com")
+}
+
+// A ke3 of the wrong length is a wrong proof: it uses the sign-in up.
+func TestOPAQUEGRPCWrongLengthProof(t *testing.T) {
+	h := newHarness(t, withOPAQUE(true))
+	tid, c := h.tenant("acme")
+	spa := h.publicApp(tid)
+	h.opaqueSignUp(c, "ada@example.com")
+	for name, change := range map[string]func(ke3 []byte) []byte{
+		"empty":     func([]byte) []byte { return nil },
+		"too short": func(ke3 []byte) []byte { return ke3[:len(ke3)-1] },
+		"too long":  func(ke3 []byte) []byte { return append(bytes.Clone(ke3), 0) },
+	} {
+		refused := func(step string, err error) {
+			t.Run(name+"/"+step, func(t *testing.T) { expect(t, err, codes.Unauthenticated, "invalid_credentials") })
+		}
+		loginID, ke3 := h.opaqueStart(h.basic(c), "ada@example.com")
+		_, err := h.opaqueFinish(c, loginID, change(ke3))
+		refused("finish", err)
+		_, err = h.opaqueFinish(c, loginID, ke3)
+		refused("finish, then the right one", err)
+		if len(change(ke3)) > 0 { // to Authorize, empty is not sent
+			loginID, ke3 = h.opaqueStartPublic(spa, "ada@example.com")
+			_, err = h.opaqueAuthorize(spa, opaquePair(loginID, change(ke3)))
+			refused("Authorize", err)
+			_, err = h.opaqueAuthorize(spa, opaquePair(loginID, ke3))
+			refused("Authorize, then the right one", err)
+		}
+		h.opaqueSignIn(c, "ada@example.com") // clears the count of attempts
+	}
+}
+
 // Every RPC that takes application credentials checks them and the origin, and
 // only the application that started a sign-in or a sign-up can finish it.
 func TestOPAQUEGRPCClient(t *testing.T) {
@@ -593,6 +683,56 @@ func TestOPAQUEGRPCAuthorize(t *testing.T) {
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
 }
 
+// Next to passkey, social or security-key fields, the OPAQUE pair or half of it
+// is invalid_request, or not_found while that other feature is off. It does not
+// use the sign-in up.
+func TestOPAQUEGRPCAuthorizeNextToOtherSignIns(t *testing.T) {
+	others := []struct {
+		name   string
+		fields func(*chabipb.AuthorizeRequest)
+		code   codes.Code // the answer without OPAQUE fields, while the feature is on
+		reason string
+	}{
+		{"passkey", func(r *chabipb.AuthorizeRequest) { r.PasskeyChallengeId, r.PasskeyCredentialJson = "pch_x", "{}" },
+			codes.Unauthenticated, "invalid_passkey"},
+		{"social", func(r *chabipb.AuthorizeRequest) { r.ExternalState, r.ExternalCode = "chx_x", "x" },
+			codes.InvalidArgument, "invalid_external_state"},
+		{"security key", func(r *chabipb.AuthorizeRequest) {
+			r.MfaToken, r.WebauthnChallengeId, r.WebauthnCredentialJson = "x", "wch_x", "{}"
+		}, codes.Unauthenticated, "invalid_mfa_token"},
+	}
+	for state, features := range map[string]struct {
+		setup  func(*setup)
+		on     bool
+		code   codes.Code
+		reason string
+	}{
+		"on":  {withSocialKey(func(s *setup) { withPasskeys(true)(s); withOPAQUE(true)(s) }), true, codes.InvalidArgument, "invalid_request"},
+		"off": {withOPAQUE(true), false, codes.NotFound, "not_found"},
+	} {
+		h := newHarness(t, features.setup)
+		tid, c := h.tenant("acme")
+		spa := h.publicApp(tid)
+		h.opaqueSignUp(c, "ada@example.com")
+		loginID, ke3 := h.opaqueStartPublic(spa, "ada@example.com")
+		for _, other := range others {
+			if features.on {
+				_, err := h.opaqueAuthorize(spa, other.fields)
+				t.Run(other.name+" alone", func(t *testing.T) { expect(t, err, other.code, other.reason) })
+			}
+			for name, opaque := range map[string]func(*chabipb.AuthorizeRequest){
+				"the pair":   opaquePair(loginID, ke3),
+				"a login ID": opaquePair(loginID, nil),
+				"a ke3":      opaquePair("", ke3),
+			} {
+				_, err := h.opaqueAuthorize(spa, func(r *chabipb.AuthorizeRequest) { other.fields(r); opaque(r) })
+				t.Run(name+" next to "+other.name+" fields, "+state, func(t *testing.T) { expect(t, err, features.code, features.reason) })
+			}
+		}
+		h.redeemed(spa, must(h.opaqueAuthorize(spa, opaquePair(loginID, ke3)))(t), "ada@example.com")
+	}
+}
+
 // MFA follows the proof exactly as it follows a password.
 func TestOPAQUEGRPCMFAAfterTheProof(t *testing.T) {
 	h := newHarness(t, withOPAQUE(true))
@@ -676,9 +816,8 @@ func TestOPAQUEGRPCNothingLogged(t *testing.T) {
 	}
 }
 
-// With no CHABI_OPAQUE_KEY every RPC is not_found, whoever asks: wrong
-// application credentials do not show that the server knows the RPC. So is
-// Authorize with an OPAQUE field.
+// With no CHABI_OPAQUE_KEY every RPC is not_found, whoever asks and with
+// whatever application credentials. So is Authorize with an OPAQUE field.
 func TestOPAQUEGRPCOff(t *testing.T) {
 	h := newHarness(t, withOPAQUE(false))
 	tid, c := h.tenant("acme")

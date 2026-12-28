@@ -611,7 +611,7 @@ func TestInternalErrorsAreMasked(t *testing.T) {
 		}
 		// The operator, unlike the caller, gets the cause and the request ID.
 		logs := h.logs.String()
-		if !strings.Contains(logs, "request_id="+requestID) || !strings.Contains(logs, "chabi-prod") {
+		if !strings.Contains(logs, `"request_id":"`+requestID+`"`) || !strings.Contains(logs, "chabi-prod") {
 			t.Fatalf("%s: the failure was not logged with its request ID:\n%s", name, logs)
 		}
 	}

@@ -152,9 +152,10 @@ database and key directory.
   because those modules do not depend on `src/opaque`. `TestOPAQUEOverGraphQLAndGRPC` uses
   the library's own client against a real server process: it signs up over one of the two
   and signs in over the other, finishes a sign-in started over REST once over gRPC, switches
-  over gRPC and then signs in over REST, and checks `not_found` for a sign-in start without
-  a key. Reset, MFA and the OPAQUE fields of `authorize` / `Authorize` are tested over
-  GraphQL and gRPC only with the stand-in.
+  over gRPC and then signs in over REST, checks that `ke2` has the same size for a known and
+  an unknown email over both, and checks `not_found` for a sign-in start without a key.
+  Reset, MFA and the OPAQUE fields of `authorize` / `Authorize` are tested over GraphQL and
+  gRPC only with the stand-in.
 - `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
   and keys are removed from a server log before a failure shows it, the log of a
   server that connects to a database over the network is withheld, and environment overrides reach the server.

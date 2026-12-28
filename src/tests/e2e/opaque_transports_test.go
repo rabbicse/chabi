@@ -316,6 +316,38 @@ func TestOPAQUEOverGraphQLAndGRPC(t *testing.T) {
 		}
 	})
 
+	// ke2 does not tell an unknown email from a known one by its size. No
+	// proof is made, so no Argon2id runs.
+	t.Run("ke2_size_for_an_unknown_email", func(t *testing.T) {
+		if !signedUp {
+			t.Fatal("needs the user of graphql_sign_up_grpc_sign_in")
+		}
+		o := all.in(t)
+		request, err := o.client().GenerateKE1([]byte(password))
+		if err != nil {
+			t.Fatal("the client cannot start")
+		}
+		ke1 := request.Serialize()
+		unknown, _ := newUser() // never signs up
+		overGraphQL := func(step, email string) []byte {
+			var out struct{ StartOpaqueLogin struct{ LoginID, KE2 string } }
+			o.mustGraphQL(ctx, step, startOpaqueLoginOp, map[string]string{"email": email, "ke1": b64url.EncodeToString(ke1)}, &out)
+			return o.decoded(step, out.StartOpaqueLogin.KE2)
+		}
+		overGRPC := func(step, email string) []byte {
+			r, err := o.auth.StartOPAQUELogin(ctx, &chabipb.StartOPAQUELoginRequest{
+				ClientId: o.clientID, ClientSecret: o.clientSecret, Email: email, Ke1: ke1})
+			o.mustGRPC(step, err)
+			return r.GetKe2()
+		}
+		for name, start := range map[string]func(step, email string) []byte{"GraphQL": overGraphQL, "gRPC": overGRPC} {
+			known, fake := start("a known email over "+name, email), start("an unknown email over "+name, unknown)
+			if len(known) == 0 || len(known) != len(fake) {
+				t.Errorf("over %s, ke2 is %d bytes for a known email and %d for an unknown one", name, len(known), len(fake))
+			}
+		}
+	})
+
 	t.Run("grpc_switch_then_rest_sign_in", func(t *testing.T) {
 		o := all.in(t)
 		email, password := newUser()

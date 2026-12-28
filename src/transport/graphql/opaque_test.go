@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/fido/fidotest"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -123,12 +126,35 @@ func (e *opaqueEnv) note(kind string, values ...string) {
 	e.seen[kind] = append(e.seen[kind], values...)
 }
 
-// noteBinary is note for a protocol message or a record: as text, as raw bytes,
-// and as the log writes raw bytes, with escapes.
+// noteBinary is note for a protocol message or a record, sent or received as
+// text, in the forms of loggedForms.
 func (e *opaqueEnv) noteBinary(kind, text string) {
 	e.t.Helper()
-	raw := string(e.decoded(text))
-	e.note(kind, text, raw, strings.Trim(strconv.Quote(raw), `"`))
+	e.note(kind, loggedForms(e.decoded(text))...)
+}
+
+// loggedForms are the ways a protocol message or a record could show in the log
+// or the audit trail: base64url, standard base64 (how a JSON log writes a
+// []byte), hex, decimal (%v of a []byte), the raw bytes, and a string of them as
+// JSON writes it, where each byte that is not UTF-8 is U+FFFD, itself or as an
+// escape. The base64 forms have no padding, so a search finds the padded forms
+// too.
+func loggedForms(b []byte) []string {
+	raw := string(b)
+	quoted := strconv.Quote(raw) // %q
+	return []string{
+		base64.RawURLEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		hex.EncodeToString(b), strings.Trim(fmt.Sprint(b), "[]"),
+		raw, string([]rune(raw)), inJSONLog(raw), inJSONLog(quoted[1 : len(quoted)-1]),
+	}
+}
+
+// inJSONLog is s as the server's JSON log writes it, without the quotes.
+func inJSONLog(s string) string {
+	var b strings.Builder
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("", "v", s)
+	_, v, _ := strings.Cut(b.String(), `"v":"`)
+	return strings.TrimSuffix(v, "\"}\n")
 }
 
 // decoded is the bytes of a binary value of an answer, which is never padded.
@@ -156,6 +182,11 @@ func (e *opaqueEnv) registered(field string, r result) (id, record string) {
 	e.noteBinary("registrationRequest", pake.EncodeText(paketest.RegistrationRequest()))
 	e.noteBinary("registrationResponse", r.str(field+".registrationResponse"))
 	e.noteBinary("record", record)
+	stored, err := paketest.Server{}.CheckRecord(upload)
+	if err != nil {
+		e.t.Fatalf("the record would be refused: %v", err)
+	}
+	e.noteBinary("stored record", pake.EncodeText(stored))
 	return id, record
 }
 
@@ -388,6 +419,92 @@ func TestOPAQUEGraphQLSignUpAndSignIn(t *testing.T) {
 		M{"email": "not an email", "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())}), "validation_failed")
 }
 
+// A sign-in lasts two minutes and a sign-up five, and a sign-up finishes once.
+func TestOPAQUEGraphQLExpires(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	spa := e.publicApp(e.tenant)
+	e.signUp("ada@example.com")
+	early, ke3 := e.start(e.client, "ada@example.com")
+	late, _ := e.start(e.client, "ada@example.com") // the same ke1, so the same ke3
+	authorize, _ := e.startPublic(spa, "ada@example.com")
+	e.env.Clock.Advance(service.OPAQUELoginTTL - time.Second)
+	e.ok(e.finish(e.client, early, ke3))
+	e.env.Clock.Advance(time.Second)
+	if r := e.finish(e.client, late, ke3); r.codeAt("finishOpaqueLogin") != "invalid_credentials" || r.at("finishOpaqueLogin") != nil {
+		t.Errorf("an expired sign-in: got %s, want invalid_credentials", r.Raw)
+	}
+	if r := e.authorize(spa, M{"opaqueLoginId": authorize, "ke3": ke3}); r.codeAt("authorize") != "invalid_credentials" || r.at("authorize") != nil {
+		t.Errorf("authorize with an expired sign-in: got %s, want invalid_credentials", r.Raw)
+	}
+
+	finish := func(id, record string) result {
+		t.Helper()
+		return e.gql(e.client, finishOpaqueRegisterMutation, M{"registrationId": id, "record": record})
+	}
+	earlyID, earlyRecord := e.registration("bob@example.com")
+	lateID, lateRecord := e.registration("grace@example.com")
+	e.env.Clock.Advance(service.OPAQUERegistrationTTL - time.Second)
+	e.ok(finish(earlyID, earlyRecord))
+	if r := finish(earlyID, earlyRecord); r.codeAt("finishOpaqueRegister") != "invalid_input" || r.at("finishOpaqueRegister") != nil {
+		t.Errorf("a sign-up finished again: got %s, want invalid_input", r.Raw)
+	}
+	e.env.Clock.Advance(time.Second)
+	if r := finish(lateID, lateRecord); r.codeAt("finishOpaqueRegister") != "invalid_input" || r.at("finishOpaqueRegister") != nil {
+		t.Errorf("an expired sign-up: got %s, want invalid_input", r.Raw)
+	}
+	e.signUp("grace@example.com") // the expired one created nobody
+}
+
+// A disabled user is told so only after a right proof.
+func TestOPAQUEGraphQLDisabledUser(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	spa := e.publicApp(e.tenant)
+	id := e.signUp("ada@example.com")
+	setStatus := func(status string) {
+		t.Helper()
+		e.ok(e.gql(adminKey, `mutation($t: ID!, $id: ID!, $s: String) { updateUser(tenantId: $t, id: $id, status: $s) { id } }`,
+			M{"t": e.tenant, "id": id, "s": status}))
+	}
+	setStatus("disabled")
+	loginID, _ := e.start(e.client, "ada@example.com")
+	e.fails(e.finish(e.client, loginID, pake.EncodeText(bytes.Repeat([]byte{1}, sha256.Size))), "invalid_credentials")
+	loginID, ke3 := e.start(e.client, "ada@example.com")
+	e.fails(e.finish(e.client, loginID, ke3), "account_disabled")
+	loginID, ke3 = e.startPublic(spa, "ada@example.com")
+	e.fails(e.authorize(spa, M{"opaqueLoginId": loginID, "ke3": ke3}), "account_disabled")
+	setStatus("active")
+	e.signIn("ada@example.com")
+}
+
+// A ke3 of the wrong length is a wrong proof: it uses the sign-in up.
+func TestOPAQUEGraphQLWrongLengthProof(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	spa := e.publicApp(e.tenant)
+	e.signUp("ada@example.com")
+	for name, change := range map[string]func(ke3 []byte) []byte{
+		"empty":     func([]byte) []byte { return nil },
+		"too short": func(ke3 []byte) []byte { return ke3[:len(ke3)-1] },
+		"too long":  func(ke3 []byte) []byte { return append(ke3, 0) },
+	} {
+		loginID, ke3 := e.start(e.client, "ada@example.com")
+		wrong := pake.EncodeText(change(e.decoded(ke3)))
+		for _, proof := range []string{wrong, ke3} {
+			if r := e.finish(e.client, loginID, proof); r.codeAt("finishOpaqueLogin") != "invalid_credentials" || r.at("finishOpaqueLogin") != nil {
+				t.Errorf("%s, sending %q: got %s, want invalid_credentials", name, proof, r.Raw)
+			}
+		}
+		if wrong != "" { // to authorize, empty is not sent
+			loginID, ke3 = e.startPublic(spa, "ada@example.com")
+			for _, proof := range []string{wrong, ke3} {
+				if r := e.authorize(spa, M{"opaqueLoginId": loginID, "ke3": proof}); r.codeAt("authorize") != "invalid_credentials" || r.at("authorize") != nil {
+					t.Errorf("authorize, %s, sending %q: got %s, want invalid_credentials", name, proof, r.Raw)
+				}
+			}
+		}
+		e.signIn("ada@example.com") // clears the count of attempts
+	}
+}
+
 // Every field that takes application credentials checks them and the origin,
 // and only the application that started a sign-in or a sign-up can finish it.
 func TestOPAQUEGraphQLClient(t *testing.T) {
@@ -512,6 +629,8 @@ func TestOPAQUEGraphQLSwitchAndReset(t *testing.T) {
 	token := e.resetToken("ada@example.com")
 	e.fails(e.startReset("", token), "invalid_client")
 	e.fails(e.startReset(e.client, "chp_made-up"), "invalid_verification_token")
+	_, foreign := e.harness.tenant("other")
+	e.fails(e.startReset(foreign, token), "invalid_verification_token")
 	id, record = e.registered("startOpaqueReset", e.startReset(e.client, token))
 	e.fails(finishReset("chp_another", id, record), "invalid_input")
 	const me = `{ me { user { email } } }`
@@ -618,6 +737,49 @@ func TestOPAQUEGraphQLAuthorize(t *testing.T) {
 	e.fails(e.authorize(x, pair), "invalid_credentials")
 }
 
+// Next to passkey, social or security-key fields, the OPAQUE pair or half of it
+// is invalid_request, or not_found while that other feature is off. It does not
+// use the sign-in up.
+func TestOPAQUEGraphQLAuthorizeNextToOtherSignIns(t *testing.T) {
+	others := []struct {
+		name   string
+		fields M
+		alone  string // the answer without OPAQUE fields, while the feature is on
+	}{
+		{"passkey", M{"passkeyChallengeId": "pch_x", "passkeyCredential": "{}"}, "invalid_passkey"},
+		{"social", M{"externalState": "chx_x", "externalCode": "x"}, "invalid_external_state"},
+		{"security key", M{"mfaToken": "x", "webauthnChallengeId": "wch_x", "webauthnCredential": "{}"}, "invalid_mfa_token"},
+	}
+	for on, want := range map[bool]string{true: "invalid_request", false: "not_found"} {
+		e := newOpaqueEnv(t, true, func(s *setup) {
+			opaque := s.Service
+			s.Service = func(o *service.Options) {
+				opaque(o)
+				if on {
+					o.WebAuthn, o.Passkeys, o.SocialKey = fidotest.Verifier{}, true, bytes.Repeat([]byte("s"), 32)
+				}
+			}
+		})
+		spa := e.publicApp(e.tenant)
+		e.signUp("ada@example.com")
+		loginID, ke3 := e.startPublic(spa, "ada@example.com")
+		pair := M{"opaqueLoginId": loginID, "ke3": ke3}
+		for _, other := range others {
+			if on {
+				e.fails(e.authorize(spa, other.fields), other.alone)
+			}
+			for name, opaque := range map[string]M{"the pair": pair, "a login ID": {"opaqueLoginId": loginID}, "a ke3": {"ke3": ke3}} {
+				in := maps.Clone(other.fields)
+				maps.Copy(in, opaque)
+				if r := e.authorize(spa, in); len(r.Errors) != 1 || r.codeAt("authorize") != want || r.at("authorize") != nil {
+					t.Errorf("%s next to %s fields, on=%v: got %s, want %s", name, other.name, on, r.Raw, want)
+				}
+			}
+		}
+		e.redeem(spa, e.authorize(spa, pair), "ada@example.com")
+	}
+}
+
 // MFA follows the proof exactly as it follows a password.
 func TestOPAQUEGraphQLMFAAfterTheProof(t *testing.T) {
 	e := newOpaqueEnv(t, true, nil)
@@ -674,8 +836,9 @@ func TestOPAQUEGraphQLAndRESTShareASignIn(t *testing.T) {
 	e.fails(e.finish(e.client, loginID, ke3), "invalid_credentials")
 }
 
-// No protocol message, record, ID or reset token reaches the log or the audit
-// trail. The helpers note every value they send and get.
+// No protocol message, record, ID or reset token reaches the transport's log or
+// the audit trail. The helpers note every value they send and get. The service's
+// own log is not checked: testutil discards it.
 func TestOPAQUEGraphQLNothingLogged(t *testing.T) {
 	audits := &auditStore{Store: memory.New()}
 	e := newOpaqueEnv(t, true, func(s *setup) { s.Store = audits })
@@ -697,10 +860,10 @@ func TestOPAQUEGraphQLNothingLogged(t *testing.T) {
 	e.ok(e.gql("", finishOpaqueResetMutation, M{"token": token, "registrationId": id, "record": record}))
 
 	logs, trail := e.logs.String(), audits.all()
-	if !strings.Contains(logs, "msg=request") || trail == "" {
+	if !strings.Contains(logs, `"msg":"request"`) || trail == "" {
 		t.Fatal("the log or the audit trail is empty, so the check would prove nothing")
 	}
-	for _, kind := range []string{"ke1", "ke2", "ke3", "registrationRequest", "registrationResponse", "record",
+	for _, kind := range []string{"ke1", "ke2", "ke3", "registrationRequest", "registrationResponse", "record", "stored record",
 		"loginId", "registrationId", "reset token"} {
 		if len(e.seen[kind]) == 0 {
 			t.Errorf("no %s was noted, so the check would prove nothing for it", kind)
@@ -722,8 +885,7 @@ func TestOPAQUEGraphQLNothingLogged(t *testing.T) {
 }
 
 // With no CHABI_OPAQUE_KEY every field is not_found, whoever asks and whatever
-// the arguments: wrong application credentials do not show that the server
-// knows the field. So is authorize with an OPAQUE field.
+// the values of the arguments. So is authorize with an OPAQUE field.
 func TestOPAQUEGraphQLOff(t *testing.T) {
 	e := newOpaqueEnv(t, false, nil)
 	_, access, _ := e.user(e.client, "ada@example.com")
