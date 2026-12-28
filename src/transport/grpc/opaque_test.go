@@ -27,8 +27,8 @@ import (
 )
 
 // withOPAQUE turns OPAQUE on, with a stand-in for the protocol, or leaves it
-// off, next to whatever a setup already configures. MaxFailedLogins stays the
-// 3 of testutil.
+// off, next to whatever a setup already configures. MaxFailedLogins stays what
+// the setup had, 3 in testutil.
 func withOPAQUE(on bool) func(*setup) {
 	return func(s *setup) {
 		prev := s.service
@@ -507,6 +507,9 @@ func TestOPAQUEGRPCSwitchAndReset(t *testing.T) {
 	_, err = h.startReset(h.ctx(), token)
 	expect(t, err, codes.Unauthenticated, "invalid_client")
 	_, err = h.startReset(h.basic(c), "chp_made-up")
+	expect(t, err, codes.InvalidArgument, "invalid_verification_token")
+	_, foreign := h.tenant("other")
+	_, err = h.startReset(h.basic(foreign), token)
 	expect(t, err, codes.InvalidArgument, "invalid_verification_token")
 	id, record = h.registered(must(h.startReset(h.basic(c), token))(t))
 	expect(t, finishReset("chp_another", id, record), codes.InvalidArgument, "invalid_input")
