@@ -1,0 +1,274 @@
+/**
+ * @chabi/sdk/verify: checks Chabi access tokens in the service that receives them,
+ * without a call to Chabi per request. The rules are those of Chabi's own guard
+ * (`src/guard`), and one more: the token must say it is an access token.
+ *
+ * `jose` checks the signature and the registered claims. Which algorithms are accepted,
+ * which key may verify which algorithm, and when the key set is fetched are decided
+ * here and in `./jwks.js`, before `jose` sees the token.
+ *
+ * New, not independently reviewed, not published yet.
+ */
+import { decodeProtectedHeader, errors, importJWK, jwtVerify } from "jose";
+import { TokenError } from "./errors.js";
+import { ALGORITHMS, KeyCache } from "./jwks.js";
+import type { Algorithm } from "./jwks.js";
+
+export type { Algorithm } from "./jwks.js";
+
+/** A longer token is refused without being parsed. */
+export const MAX_TOKEN_BYTES = 16 * 1024;
+
+/** The most leeway a verifier can be given for `exp` and `nbf`. */
+export const MAX_LEEWAY_SECONDS = 300;
+
+/** How many imported keys are kept. A key set of Chabi holds a handful. */
+const MAX_IMPORTED_KEYS = 64;
+
+/** Three runs of base64url characters with a dot between them, and nothing else. Only the last, the signature, may be empty. */
+const COMPACT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
+
+/** The claims whose name is given as the reason when `jose` refuses one. */
+const CLAIM_REASONS: readonly string[] = ["iss", "aud", "sub", "exp", "nbf", "iat"];
+
+export interface VerifierOptions {
+  /** The `iss` of the tokens to accept: Chabi's issuer. Trailing slashes are dropped. */
+  issuer: string;
+  /** The application the tokens must be for (its client ID), or several: `aud` must hold one of them. */
+  audience: string | string[];
+  /** Where the key set is served. Default: the issuer + "/.well-known/jwks.json". */
+  jwksUrl?: string;
+  /** The algorithms to accept. Default, and the most that can be listed: RS256, RS384, RS512. */
+  algorithms?: Algorithm[];
+  /** How long fetched keys are used without asking again. Default 300. */
+  cacheTtlSeconds?: number;
+  /** How far the clocks of Chabi and this service may differ. Default 0, at most 300. */
+  leewaySeconds?: number;
+  /** The time limit of one fetch of the key set. Default 5000. */
+  timeoutMs?: number;
+  /** How long a verification with a known but stale key waits for a fetch of the key set. Default 1000. */
+  staleWaitMs?: number;
+  /** Allows a key set over plain HTTP from a host that is not this machine. */
+  allowInsecureHttp?: boolean;
+  fetch?: typeof globalThis.fetch;
+  /** The time in milliseconds. Default `Date.now`. */
+  now?: () => number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The members of a list that are strings; `[]` when it is not a list. */
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((member): member is string => typeof member === "string") : [];
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    for (const member of Object.values(value)) deepFreeze(member);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/**
+ * What a verified access token says. A member the token does not have, or has with
+ * another type, is undefined (`roles` and `permissions`: empty). `raw` is the whole
+ * payload as it was signed, frozen.
+ */
+export class Claims {
+  readonly iss: string;
+  readonly sub: string;
+  readonly aud: string[];
+  /** Seconds since 1970. */
+  readonly exp: number;
+  readonly nbf?: number;
+  readonly iat?: number;
+  readonly jti?: string;
+  /** The session the token belongs to; a client-credentials token has none. */
+  readonly sid?: string;
+  /** The tenant. */
+  readonly tid?: string;
+  readonly clientId?: string;
+  readonly email?: string;
+  readonly roles: string[];
+  readonly permissions: string[];
+  readonly raw: Readonly<Record<string, unknown>>;
+
+  /** `payload` is a payload that has been verified: `iss`, `sub` and `exp` are there and of the right type. */
+  constructor(payload: Record<string, unknown>) {
+    const text = (name: string): string | undefined => (typeof payload[name] === "string" ? (payload[name] as string) : undefined);
+    const number = (name: string): number | undefined => (typeof payload[name] === "number" ? (payload[name] as number) : undefined);
+
+    this.iss = payload.iss as string;
+    this.sub = payload.sub as string;
+    this.aud = typeof payload.aud === "string" ? [payload.aud] : strings(payload.aud);
+    this.exp = payload.exp as number;
+    this.nbf = number("nbf");
+    this.iat = number("iat");
+    this.jti = text("jti");
+    this.sid = text("sid");
+    this.tid = text("tid");
+    this.clientId = text("client_id");
+    this.email = text("email");
+    this.roles = strings(payload.roles);
+    this.permissions = strings(payload.permissions);
+    this.raw = deepFreeze(payload);
+  }
+}
+
+export interface Verifier {
+  /**
+   * The claims of an access token of the configured issuer for the configured
+   * application. Rejects with a TokenError (`token_expired` for a token that is sound
+   * and past its time, `invalid_token` for everything else), or with a
+   * KeysUnavailableError when the keys could not be fetched and none are known: that is
+   * an outage, not a verdict on the token.
+   */
+  verify(token: string): Promise<Claims>;
+}
+
+function invalid(reason: string): TokenError {
+  return new TokenError("invalid_token", reason);
+}
+
+/**
+ * The refusal for what `jose` threw. Nothing of the thrown error is kept, neither as the
+ * cause nor in the reason: it can hold the payload of the token. The reason is one of a
+ * fixed set of words.
+ */
+function refusal(thrown: unknown): TokenError {
+  if (thrown instanceof errors.JWTExpired) return new TokenError("token_expired", "exp");
+  if (thrown instanceof errors.JWTClaimValidationFailed) {
+    const claim: unknown = thrown.claim;
+    return invalid(typeof claim === "string" && CLAIM_REASONS.includes(claim) ? claim : "claims");
+  }
+  if (thrown instanceof errors.JWSSignatureVerificationFailed) return invalid("signature");
+  if (thrown instanceof errors.JOSEAlgNotAllowed) return invalid("algorithm");
+  if (thrown instanceof errors.JWSInvalid || thrown instanceof errors.JWTInvalid) return invalid("malformed");
+  return invalid("verification");
+}
+
+function positive(value: unknown, fallback: number, what: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new TypeError(`${what} must be a number above 0`);
+  return value;
+}
+
+/**
+ * Makes a verifier. Throws a TypeError when the options cannot be used: no issuer, no
+ * audience, an algorithm other than RS256, RS384 and RS512, a leeway outside 0 to 300
+ * seconds, or a key set URL over plain HTTP that was not allowed.
+ */
+export function createVerifier(options: VerifierOptions): Verifier {
+  if (!isRecord(options)) throw new TypeError("createVerifier needs options");
+
+  if (typeof options.issuer !== "string") throw new TypeError("issuer is required");
+  const issuer = options.issuer.replace(/\/+$/, "");
+  if (issuer === "") throw new TypeError("issuer is required");
+
+  // Without an audience, a token that Chabi issued to any other application would pass.
+  const audience = typeof options.audience === "string" ? [options.audience] : options.audience;
+  if (!Array.isArray(audience) || audience.length === 0 || !audience.every((one) => typeof one === "string" && one !== "")) {
+    throw new TypeError("audience is required: the client ID the tokens must be for, or a list of them");
+  }
+
+  const algorithms: readonly Algorithm[] = options.algorithms === undefined ? ALGORITHMS : options.algorithms;
+  if (!Array.isArray(algorithms) || algorithms.length === 0 || !algorithms.every((one) => ALGORITHMS.includes(one))) {
+    throw new TypeError("algorithms must be a list of RS256, RS384 and RS512, and not empty");
+  }
+  const accepted: ReadonlySet<unknown> = new Set(algorithms);
+
+  const leewaySeconds = options.leewaySeconds ?? 0;
+  if (typeof leewaySeconds !== "number" || !(leewaySeconds >= 0 && leewaySeconds <= MAX_LEEWAY_SECONDS)) {
+    throw new TypeError(`leewaySeconds must be between 0 and ${MAX_LEEWAY_SECONDS}`);
+  }
+
+  const staleWaitMs = options.staleWaitMs ?? 1000;
+  if (typeof staleWaitMs !== "number" || !Number.isFinite(staleWaitMs) || staleWaitMs < 0) {
+    throw new TypeError("staleWaitMs must be a number, 0 or above");
+  }
+
+  const now = options.now ?? Date.now;
+  const cache = new KeyCache({
+    url: options.jwksUrl ?? `${issuer}/.well-known/jwks.json`,
+    fetch: options.fetch,
+    cacheTtlMs: positive(options.cacheTtlSeconds, 300, "cacheTtlSeconds") * 1000,
+    timeoutMs: positive(options.timeoutMs, 5000, "timeoutMs"),
+    staleWaitMs,
+    allowInsecureHttp: options.allowInsecureHttp === true,
+    now,
+  });
+
+  /**
+   * Imported keys by key ID and algorithm, each with the key material it was made
+   * from: when the key set comes back with other material under the same ID, the key
+   * is imported again, so an imported key never outlives the set it came from.
+   */
+  const imported = new Map<string, { n: string; e: string; key: Awaited<ReturnType<typeof importJWK>> }>();
+
+  async function importKey(kid: string, alg: Algorithm, jwk: JsonWebKey): Promise<Awaited<ReturnType<typeof importJWK>>> {
+    const slot = `${alg} ${kid}`;
+    const known = imported.get(slot);
+    if (known !== undefined && known.n === jwk.n && known.e === jwk.e) return known.key;
+    // The key is imported for this one algorithm, whatever the entry says or leaves out.
+    const key = await importJWK({ kty: "RSA", n: jwk.n, e: jwk.e }, alg);
+    if (imported.size >= MAX_IMPORTED_KEYS) imported.clear();
+    imported.set(slot, { n: jwk.n as string, e: jwk.e as string, key });
+    return key;
+  }
+
+  async function verify(token: string): Promise<Claims> {
+    // 1. The size, before anything reads the token.
+    if (typeof token !== "string" || token === "" || token.length > MAX_TOKEN_BYTES) throw invalid("size");
+    // A token is header.payload.signature in base64url. A string with anything else in
+    // it (a space, a line break, "Bearer ") is not one, however a decoder might read it.
+    if (!COMPACT.test(token)) throw invalid("malformed");
+
+    // 2. The header. The algorithm is checked before any key is looked up or fetched: a
+    // token that names "none", an HMAC or any other algorithm costs no request to Chabi.
+    let header: { alg?: unknown; kid?: unknown };
+    try {
+      header = decodeProtectedHeader(token);
+    } catch {
+      throw invalid("malformed");
+    }
+    const alg = header.alg;
+    if (typeof alg !== "string" || !accepted.has(alg)) throw invalid("algorithm");
+    const algorithm = alg as Algorithm;
+    const kid = header.kid;
+    if (typeof kid !== "string" || kid === "") throw invalid("kid");
+
+    // 3. The key published for this key ID and this algorithm. A KeysUnavailableError
+    // passes through as it is: no keys is an outage, not an invalid token.
+    const jwk = await cache.key(kid, algorithm);
+    if (jwk === undefined) throw invalid("unknown key");
+
+    // 4. The signature and the registered claims.
+    let payload: Record<string, unknown>;
+    try {
+      const key = await importKey(kid, algorithm, jwk);
+      const verified = await jwtVerify(token, key, {
+        algorithms: [algorithm],
+        issuer,
+        audience,
+        clockTolerance: leewaySeconds,
+        currentDate: new Date(now()),
+        requiredClaims: ["exp", "sub", "iss", "aud"],
+      });
+      payload = verified.payload;
+    } catch (thrown) {
+      throw refusal(thrown);
+    }
+    if (typeof payload.sub !== "string" || payload.sub === "") throw invalid("sub");
+
+    // 5. An ID token has the same issuer, audience, key and algorithm. Only this tells them apart.
+    if (payload.token_use !== "access") throw invalid("token_use");
+
+    // 6.
+    return new Claims(payload);
+  }
+
+  return { verify };
+}
