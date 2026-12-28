@@ -125,6 +125,12 @@ test("register, login, profile, logout", () =>
     assert.deepEqual(last(chabi, LOGIN).body, { ...password(chabi), client_id: chabi.clientId });
   }));
 
+test("the public client takes a function as fetch, or nothing", async () => {
+  const options = { baseUrl: "https://id.example.com", clientId: "app_test" };
+  for (const fetch of [null, 7, {}, "fetch"]) assert.throws(() => new PublicClient({ ...options, fetch }), /^TypeError: fetch must be a function/);
+  assert.ok(new PublicClient({ ...options, fetch: undefined }).session());
+});
+
 test("the public client refuses a client secret", async () => {
   const options = { baseUrl: "https://id.example.com", clientId: "app_test" };
   assert.ok(new PublicClient(options));

@@ -271,7 +271,8 @@ export async function startFakeChabi(options = {}) {
     },
     "POST /api/v1/oauth/authorize": (req, body) => {
       // The client ID in the body is all this route reads about the application (handlers_oauth.go, authorize).
-      if (body.client_id !== clientId) throw new Fail(401, "invalid_client", "client authentication failed");
+      // An unknown one is a bad request and not a failed authentication (src/internal/service/mfa.go, checkAuthorizeRequest).
+      if (body.client_id !== clientId) throw new Fail(400, "invalid_client", "client_id does not name an active application");
       if (body.response_type !== "code" || body.code_challenge_method !== "S256" || !body.code_challenge) {
         throw new Fail(400, "invalid_request", "response_type must be code and code_challenge_method S256");
       }
@@ -392,6 +393,8 @@ export async function startFakeChabi(options = {}) {
 
       if (path === "/.well-known/jwks.json") {
         jwksFetches++;
+        const moved = redirects.get(path)?.shift();
+        if (moved) return send(moved.status, undefined, { Location: moved.location });
         if (jwksStall) {
           stalled.push(res);
           return;

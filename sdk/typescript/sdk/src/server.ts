@@ -100,6 +100,10 @@ function extraOf(call: Call | undefined): CallExtra {
  *
  * The last argument of a call takes `forwarded`, the address and the agent of the user it
  * is made for. Without it Chabi sees this server's address and the SDK's name.
+ *
+ * It belongs on a server and nowhere else: whoever has the program has the secret. The
+ * constructor refuses a page of a browser, and only that. It does not notice a web worker,
+ * a service worker or a mobile app, so keep this entry out of those yourself.
  */
 export class ConfidentialClient {
   readonly #api: AuthApi;

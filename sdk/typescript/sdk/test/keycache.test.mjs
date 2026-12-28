@@ -392,24 +392,44 @@ test("keys are not fetched over plain HTTP", () => {
 });
 
 test("the JWKS fetch does not follow a redirect", async () => {
-  // A server that answers 307 to the fake's key set: followed, the keys would be taken from there.
-  const chabi = await startFakeChabi();
-  const target = createServer((req, res) => {
-    res.writeHead(307, { Location: chabi.url + JWKS });
-    res.end();
-  });
-  await new Promise((resolve) => target.listen(0, "127.0.0.1", resolve));
+  // Followed, the keys would be taken from the other server, which has a set of its own.
+  const other = await startFakeChabi();
   try {
-    const cache = new KeyCache({
-      url: `http://127.0.0.1:${target.address().port}/jwks`,
-      cacheTtlMs: TTL, timeoutMs: 2000, staleWaitMs: 20, allowInsecureHttp: false, now: Date.now,
-    });
-    assertUnavailable(await rejection(cache.key("key-1", "RS256")));
-    assert.equal(chabi.jwks.fetches, 0);
+    for (const status of [301, 302, 303, 307, 308]) {
+      await withCache(async ({ chabi, cache, clock }) => {
+        const attempts = () => chabi.requests.filter((r) => r.path === JWKS).length;
+        chabi.redirectNext(JWKS, status, `${other.url}${JWKS}?hint=LOCATION-MARKER`);
+        const error = await rejection(cache.key("key-1", "RS256"));
+        assertUnavailable(error, String(status));
+        const shown = inspect(error, { depth: Infinity, showHidden: true });
+        for (const marker of ["LOCATION-MARKER", other.url]) assert.equal(shown.includes(marker), false, shown);
+
+        // A failed fetch like any other: the next one can work, and keys that are known are kept.
+        const { n } = await cache.key("key-1", "RS256");
+        assert.equal(attempts(), 2);
+        clock.t += TTL;
+        chabi.redirectNext(JWKS, status, other.url + JWKS);
+        assert.equal((await cache.key("key-1", "RS256")).n, n);
+        assert.equal(attempts(), 3);
+      }, { staleWaitMs: 1000 });
+    }
+    assert.equal(other.requests.length, 0, "the other server was not called at all");
   } finally {
-    target.closeAllConnections();
-    await new Promise((resolve) => target.close(resolve));
-    await chabi.close();
+    await other.close();
+  }
+
+  // What a browser's fetch answers for a redirect, and a fetch that followed one against its orders.
+  const { publicJwk } = rsaKey();
+  const set = JSON.stringify({ keys: [{ kty: "RSA", kid: "key-1", alg: "RS256", n: publicJwk.n, e: publicJwk.e }] });
+  const hidden = { type: "opaqueredirect", status: 0, redirected: false, headers: new Headers(), body: null };
+  const followed = Object.defineProperty(new Response(set), "redirected", { value: true });
+  for (const answer of [hidden, followed]) {
+    const modes = [];
+    await withCache(async ({ cache }) => assertUnavailable(await rejection(cache.key("key-1", "RS256"))), {
+      fetch: async (_url, init) => (modes.push(init.redirect), answer),
+    });
+    // Some platforms refuse "error" with a TypeError.
+    assert.deepEqual(modes, ["manual"]);
   }
 });
 

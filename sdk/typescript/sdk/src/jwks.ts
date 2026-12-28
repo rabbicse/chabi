@@ -5,7 +5,7 @@
  * (`src/guard/guard.go`). The signature check is elsewhere.
  */
 import { KeysUnavailableError, safeCause } from "./errors.js";
-import { assertSecureUrl, readBody } from "./http.js";
+import { assertSecureUrl, discard, isRedirect, readBody } from "./http.js";
 
 export type Algorithm = "RS256" | "RS384" | "RS512";
 
@@ -310,11 +310,11 @@ export class KeyCache {
       method: "GET",
       headers: { Accept: "application/json" },
       // As for every call of the SDK: a redirect is somebody else answering.
-      redirect: "error",
+      redirect: "manual",
       signal,
     });
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
+    if (isRedirect(response) || response.status !== 200) {
+      discard(response);
       throw undefined;
     }
     const text = await readBody(response);

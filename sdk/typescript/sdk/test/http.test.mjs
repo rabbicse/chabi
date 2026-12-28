@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { inspect } from "node:util";
 import { ChabiApiError, ChabiUnavailableError } from "../dist/index.js";
-import { createHttp, assertSecureUrl, MAX_BODY_BYTES } from "../dist/http.js";
+import { createHttp, assertSecureUrl, isRedirect, MAX_BODY_BYTES } from "../dist/http.js";
 import { startFakeChabi } from "./fake-chabi.mjs";
 
 const LOGIN = "/api/v1/auth/login";
@@ -272,8 +272,29 @@ test("a redirect is an error, not followed", () =>
     const e = await rejection(http.call("POST", "/redirect", { body: { ...credentials(chabi), password: "PW-MARKER" } }));
     assert.ok(e instanceof ChabiUnavailableError, `got ${e?.name}: ${e?.code}`);
     assert.equal(e.code, "unavailable");
+    assert.match(e.message, /redirect/);
     assert.deepEqual(chabi.requests.map((r) => r.path), ["/redirect"]);
   }));
+
+test("a redirect is known in every form an answer can show it", async () => {
+  const plain = { type: "basic", status: 200, redirected: false };
+  for (const status of [200, 204, 300, 304, 305, 306, 400, 401, 500]) assert.equal(isRedirect({ ...plain, status }), false, String(status));
+  for (const status of [301, 302, 303, 307, 308]) assert.equal(isRedirect({ ...plain, status }), true, String(status));
+  // What a browser's fetch answers for a redirect, and a fetch that followed one against its orders.
+  const hidden = { type: "opaqueredirect", status: 0, redirected: false, headers: new Headers(), body: null };
+  const followed = Object.defineProperty(new Response(JSON.stringify({ data: { id: 1 } })), "redirected", { value: true });
+  for (const answer of [hidden, followed]) {
+    assert.equal(isRedirect(answer), true);
+    const modes = [];
+    const http = createHttp({ baseUrl: "https://id.example.com", fetch: async (_url, init) => (modes.push(init.redirect), answer) });
+    const e = await rejection(http.call("GET", "/x"));
+    assert.ok(e instanceof ChabiUnavailableError, String(e));
+    assert.equal(e.code, "unavailable");
+    assert.match(e.message, /redirect/);
+    // Some platforms refuse "error" with a TypeError.
+    assert.deepEqual(modes, ["manual"]);
+  }
+});
 
 test("credentials are not sent over plain HTTP", async () => {
   assert.throws(() => createHttp({ baseUrl: "http://id.example.com" }), TypeError);
@@ -318,9 +339,9 @@ test("errors do not carry secrets", () =>
       http.call("POST", "/redirect?hint=QS-MARKER", { body: { ...credentials(chabi), password: "PW-MARKER" }, bearer: "AT-MARKER" }),
     );
     assert.ok(redirected instanceof ChabiUnavailableError);
-    assert.equal(redirected.message, "POST /redirect: no answer");
+    assert.equal(redirected.message, "POST /redirect: the answer was a redirect, which is not followed");
     clean(redirected, "PW-MARKER", "AT-MARKER", "QS-MARKER");
-    assert.deepEqual(redirected.toJSON(), { name: "ChabiUnavailableError", code: "unavailable", message: "POST /redirect: no answer" });
+    assert.deepEqual(redirected.toJSON(), { name: "ChabiUnavailableError", code: "unavailable", message: redirected.message });
 
     // A timeout, with a client secret in the Authorization header and a refresh token in the form.
     chabi.delay("/api/v1/oauth/token", 300);

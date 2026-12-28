@@ -1167,6 +1167,23 @@ test("sign-out takes every step when the lock fails", () =>
     assert.equal(await moved.accessToken(), next.accessToken);
   }));
 
+test("adopt takes nothing when the lock fails without running it", () =>
+  withSession(async ({ signIn, session: make }) => {
+    const store = memoryStore();
+    const broken = new Error("the lock is broken");
+    let lock = (run) => run();
+    const session = make({ store, lock: (run) => lock(run) });
+    const before = await signIn();
+    await session.adopt(before);
+    lock = async () => {
+      throw broken;
+    };
+    assert.equal(await rejection(session.adopt(await signIn())), broken);
+    lock = (run) => run();
+    assert.equal(await session.accessToken(), before.accessToken);
+    assert.equal(await store.load(), before.refreshToken);
+  }));
+
 test("an action that is still running is waited for when the lock gives up", () =>
   withSession(async ({ chabi, signIn, session: make, expire }) => {
     const unhandled = [];

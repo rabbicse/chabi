@@ -6,7 +6,7 @@
  * New, not independently reviewed, not published yet.
  */
 import { ChabiApiError, ChabiUnavailableError, SignedOutError } from "./errors.js";
-import { assertHeader, assertSecureUrl } from "./http.js";
+import { assertFunction, assertHeader, assertSecureUrl, discard, isRedirect } from "./http.js";
 import { memoryStore } from "./store.js";
 import type { TokenStore } from "./store.js";
 import type { Tokens } from "./types.js";
@@ -63,8 +63,6 @@ interface Held {
 /** The answers to a refresh that end the session. Every other failure leaves it as it was. */
 const REFUSED: readonly string[] = ["invalid_refresh_token", "refresh_token_reused", "invalid_grant"];
 
-const REDIRECTS: readonly number[] = [301, 302, 303, 307, 308];
-
 function isText(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
@@ -103,10 +101,6 @@ function originOf(entry: unknown, allowInsecureHttp: boolean): string {
   return url.origin;
 }
 
-function assertFunction(value: unknown, name: string): void {
-  if (value !== undefined && typeof value !== "function") throw new TypeError(`${name} must be a function`);
-}
-
 /** Whether the body can be sent a second time, after a 401. A stream cannot. */
 function isReplayable(body: unknown): boolean {
   return (
@@ -119,11 +113,6 @@ function isReplayable(body: unknown): boolean {
     body instanceof Blob ||
     body instanceof FormData
   );
-}
-
-/** Lets go of an answer nobody will read, so that its connection is free again. */
-function discard(response: Response): void {
-  response.body?.cancel().catch(() => undefined);
 }
 
 /**
@@ -190,7 +179,8 @@ export class Session {
   /**
    * Starts the session with the tokens of a sign-in, in place of the one before, which is
    * not signed out. When the store cannot save, this rejects with the store's error and
-   * the session works from memory.
+   * the new session works from memory. When the `lock` fails without having run what it was
+   * given, the new tokens were not taken, and the session before is still the one held.
    */
   async adopt(tokens: Tokens): Promise<void> {
     const held = usable(tokens);
@@ -312,17 +302,14 @@ export class Session {
     const doFetch = this.#fetch ?? globalThis.fetch;
     let response: Response;
     try {
-      // "manual", not "follow": whether a platform drops the Authorization header when a
-      // redirect leaves the origin depends on its version, and the body goes along anyway.
       response = await doFetch(url.href, { ...request, headers, redirect: "manual" });
     } catch (cause) {
       if (request.signal?.aborted) throw request.signal.reason;
       // The origin only: a path or a query can hold a secret. The error keeps no more of `cause` than its name and code.
       throw new ChabiUnavailableError("unavailable", `${url.origin}: no answer`, { cause });
     }
-    // A browser answers "manual" with an opaque response of status 0; Node answers with the redirect itself.
-    const redirect = response.type === "opaqueredirect" || REDIRECTS.includes(response.status);
-    if (response.redirected || (redirect && request.redirect !== "manual")) {
+    // With "manual" the application gets the redirect itself, but never the answer of one that was followed.
+    if (response.redirected || (isRedirect(response) && request.redirect !== "manual")) {
       discard(response);
       throw new ChabiUnavailableError("unavailable", `${url.origin}: the answer was a redirect, which is not followed`);
     }

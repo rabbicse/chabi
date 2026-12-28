@@ -10,7 +10,7 @@
  */
 import { ChabiUnavailableError } from "./errors.js";
 import type { ClientOptions } from "./client.js";
-import { createHttp } from "./http.js";
+import { assertFunction, createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
@@ -48,6 +48,7 @@ export function connect(options: ClientOptions): { http: Http; issuer: string; c
   if (options.issuer !== undefined && (typeof options.issuer !== "string" || options.issuer === "")) {
     throw new TypeError("issuer must be a string that is not empty");
   }
+  assertFunction(options.fetch, "fetch");
   const http = createHttp({ baseUrl, fetch: options.fetch, timeoutMs: options.timeoutMs, allowInsecureHttp: options.allowInsecureHttp });
   return { http, issuer: options.issuer ?? baseUrl.replace(/\/+$/, ""), clientId };
 }

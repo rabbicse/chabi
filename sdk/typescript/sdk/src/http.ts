@@ -65,6 +65,31 @@ export function assertHeader(name: string, value: unknown): void {
   }
 }
 
+/** Refuses an option that is there and is not a function. */
+export function assertFunction(value: unknown, name: string): void {
+  if (value !== undefined && typeof value !== "function") throw new TypeError(`${name} must be a function`);
+}
+
+const REDIRECTS: readonly number[] = [301, 302, 303, 307, 308];
+
+/**
+ * Whether the answer to a request sent with `redirect: "manual"` is a redirect. Node
+ * answers with the redirect itself and a browser with an opaque response of status 0;
+ * `redirected` is a fetch that followed one against its orders.
+ *
+ * The SDK asks for "manual" and not "error", which some platforms refuse. Never "follow":
+ * whether the Authorization header is dropped when a redirect leaves the origin depends
+ * on the platform, and the body of a 307 or 308 goes along anyway.
+ */
+export function isRedirect(response: Response): boolean {
+  return response.redirected || response.type === "opaqueredirect" || REDIRECTS.includes(response.status);
+}
+
+/** Lets go of an answer nobody will read, so that its connection is free again. */
+export function discard(response: Response): void {
+  response.body?.cancel().catch(() => undefined);
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -168,6 +193,7 @@ export function createHttp(options: HttpOptions): Http {
     const doFetch = customFetch ?? globalThis.fetch;
     let response: Response;
     let text: string | undefined;
+    let redirected = false;
     try {
       response = await doFetch(url, {
         method,
@@ -175,14 +201,19 @@ export function createHttp(options: HttpOptions): Http {
         body: payload,
         // Chabi never redirects, so a redirect is somebody else answering, and following
         // a 307 or 308 would send the password or the secret again, to them.
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
       });
-      text = await readBody(response);
+      redirected = isRedirect(response);
+      if (redirected) discard(response);
+      else text = await readBody(response);
     } catch (cause) {
       // The error keeps the name and the code of `cause`, not `cause`: see safeCause.
       throw new ChabiUnavailableError("unavailable", `${label}: no answer`, { cause });
     }
+
+    // Where it leads is not said: that is for whoever answered to choose.
+    if (redirected) throw new ChabiUnavailableError("unavailable", `${label}: the answer was a redirect, which is not followed`);
 
     const status = response.status;
     const ok = status >= 200 && status < 300;

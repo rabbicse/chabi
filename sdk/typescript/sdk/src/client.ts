@@ -145,7 +145,7 @@ export class PublicClient {
       api: this,
       allowedOrigins: options.allowedOrigins ?? [this.origin],
       allowInsecureHttp: options.allowInsecureHttp ?? this.#allowInsecureHttp,
-      fetch: options.fetch ?? this.#fetch ?? undefined,
+      fetch: options.fetch ?? this.#fetch,
     });
   }
 }

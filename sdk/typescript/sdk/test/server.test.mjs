@@ -139,6 +139,7 @@ test("HTTP Basic carries the client ID and the secret as Chabi reads them", asyn
   assert.throws(() => new ConfidentialClient(), TypeError);
   assert.throws(() => new ConfidentialClient({ ...options, baseUrl: "http://id.example.com" }), TypeError, "credentials are not sent over plain HTTP");
   assert.throws(() => new ConfidentialClient({ ...options, issuer: "" }), TypeError);
+  for (const fetch of [null, 7, {}, "fetch"]) assert.throws(() => new ConfidentialClient({ ...options, fetch }), /^TypeError: fetch must be a function/);
 });
 
 test("the client secret stays in the Authorization header", async () => {
@@ -228,6 +229,30 @@ test("the client secret stays in the Authorization header", async () => {
     for (const marker of [SECRET, basic]) assert.equal(form.includes(marker), false, form);
   }
 });
+
+test("a call with the client secret does not follow a redirect", () =>
+  withClient(async (chabi, client) => {
+    const other = await startFakeChabi(); // the same host, another port: another origin
+    try {
+      const count = chabi.requests.length;
+      const calls = { [LOGIN]: () => client.login(password(chabi)), [TOKEN]: () => client.clientCredentials(), [INTROSPECT]: () => client.introspect("TOKEN-MARKER") };
+      for (const status of [301, 302, 303, 307, 308]) {
+        for (const [path, call] of Object.entries(calls)) {
+          chabi.redirectNext(path, status, `${other.url}${path}?code=LOCATION-MARKER`);
+          const error = await rejection(call());
+          assert.ok(error instanceof ChabiUnavailableError, `${status} ${path}: ${error}`);
+          assert.equal(error.code, "unavailable");
+          assert.match(error.message, /redirect/);
+          assertClean(error, SECRET, "LOCATION-MARKER", "TOKEN-MARKER", new URL(other.url).host);
+          assert.deepEqual(readBasic(last(chabi, path).headers.authorization), { id: chabi.clientId, secret: SECRET });
+        }
+      }
+      assert.equal(chabi.requests.length, count + 15);
+      assert.equal(other.requests.length, 0, "the other server was not called at all");
+    } finally {
+      await other.close();
+    }
+  }));
 
 test("a request body cannot carry the client secret", () =>
   withClient(async (chabi, client) => {
@@ -466,4 +491,9 @@ test("PKCE as a confidential application", () =>
     // The answer is checked as it is for a public application.
     chabi.alterNext(AUTHORIZE, (data) => ({ ...data, iss: "https://elsewhere.example.com" }));
     assert.equal((await rejection(client.authorize({ ...password(chabi), redirectUri: REDIRECT, pkce }))).code, "invalid_response");
+
+    // An unknown application is a bad request here, not a failed authentication.
+    const unknown = new ConfidentialClient({ baseUrl: chabi.url, clientId: "app_other", clientSecret: SECRET });
+    const refused = await rejection(unknown.authorize({ ...password(chabi), redirectUri: REDIRECT, pkce }));
+    assert.deepEqual([refused.status, refused.code], [400, "invalid_client"]);
   }));
