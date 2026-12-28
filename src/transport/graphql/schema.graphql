@@ -233,6 +233,27 @@ type Mutation {
   finishOpaqueRegister(registrationId: String!, record: String!, clientId: String, clientSecret: String): User
 
   """
+  Starts a password reset with OPAQUE, with the token from the reset email
+  (forgotPassword). registrationRequest is the client's first registration
+  message, as base64url without padding. The token is not used up until the
+  finish: finishOpaqueReset, within expiresIn seconds. Every start counts as a
+  sign-in attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueReset(token: String!, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  Finishes a password reset with OPAQUE and, as resetPassword does, revokes the
+  user's sessions. token is the one the reset was started with. record is what
+  the client made from registrationResponse, as base64url without padding.
+  Takes no application credentials. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueReset(token: String!, registrationId: String!, record: String!): Boolean
+
+  """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
   presenting one twice revokes the session.
   """
@@ -342,6 +363,28 @@ type Mutation {
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
+
+  """
+  Starts registering a new OPAQUE record for the signed-in user, in place of
+  their password or earlier record. Needs a sign-in in the last 5 minutes
+  (recent_sign_in_required). registrationRequest is the client's first
+  registration message, as base64url without padding. Finish with
+  finishOpaqueSwitch within expiresIn seconds. Every start counts as a sign-in
+  attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueSwitch(registrationRequest: String!): OpaqueRegistration
+
+  """
+  Stores the signed-in user's new OPAQUE record and, as changePassword does,
+  revokes the user's other sessions. Needs a sign-in in the last 5 minutes.
+  record is what the client made from registrationResponse, as base64url
+  without padding. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueSwitch(registrationId: String!, record: String!): Boolean
 
   """
   Starts setting up an authenticator app. Confirm it with confirmTotp within

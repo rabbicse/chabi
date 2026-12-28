@@ -5,13 +5,15 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/service"
 )
 
-// OPAQUE sign-up and sign-in (experimental, off by default, not independently
-// reviewed), as REST serves them under /api/v1/auth/opaque/. Every field here
-// fails with not_found unless CHABI_OPAQUE_KEY is set, before anything else is
-// checked (after the rate limit, as REST's middleware runs first): not even
-// wrong application credentials show that the server knows the field.
+// OPAQUE sign-up, sign-in, reset and switch (experimental, off by default, not
+// independently reviewed), as REST serves them under /api/v1/auth/opaque/ and
+// /api/v1/users/me/opaque/. Every field here fails with not_found unless
+// CHABI_OPAQUE_KEY is set, before anything else is checked (after the rate
+// limit, as REST's middleware runs first): not even wrong application
+// credentials show that the server knows the field.
 //
 // Protocol messages and records travel as text, in the form REST uses:
 // base64url. An argument may carry correct padding; an answer never does. Any
@@ -19,7 +21,7 @@ import (
 // does not use the sign-in up.
 //
 // Nothing here may be logged: ke1, ke2, ke3, registration requests and
-// responses, records, login or registration IDs.
+// responses, records, login or registration IDs, reset tokens.
 
 func (r *resolver) opaqueOn() error {
 	if !r.svc.OPAQUEEnabled() {
@@ -43,6 +45,18 @@ func (r *resolver) opaqueClient(ctx context.Context, a clientArgs) (*caller, *do
 		return nil, nil, err
 	}
 	return c, app, nil
+}
+
+// opaqueUser applies the credential rate limit, answers not_found while OPAQUE
+// is off, then identifies the user.
+func (r *resolver) opaqueUser(ctx context.Context) (*service.Principal, service.Meta, error) {
+	if _, err := r.throttled(ctx); err != nil {
+		return nil, service.Meta{}, err
+	}
+	if err := r.opaqueOn(); err != nil {
+		return nil, service.Meta{}, err
+	}
+	return r.user(ctx)
 }
 
 // opaqueBytes decodes the binary argument named arg, in the text form of
@@ -137,4 +151,75 @@ func (r *resolver) FinishOpaqueRegister(ctx context.Context, args struct {
 		return nil, err
 	}
 	return newUser(u), nil
+}
+
+// StartOpaqueReset is the first request of a password reset with a reset
+// token. The token is not used up until the finish.
+func (r *resolver) StartOpaqueReset(ctx context.Context, args struct {
+	clientArgs
+	Token, RegistrationRequest string
+}) (*opaqueRegistration, error) {
+	c, app, err := r.opaqueClient(ctx, args.clientArgs)
+	if err != nil {
+		return nil, err
+	}
+	request, err := opaqueBytes("registrationRequest", args.RegistrationRequest)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := r.svc.OPAQUEResetStart(ctx, app, args.Token, request, c.meta)
+	if err != nil {
+		return nil, err
+	}
+	return newOpaqueRegistration(reg), nil
+}
+
+// FinishOpaqueReset answers as resetPassword does. Like it, it authenticates
+// no application: the token is enough.
+func (r *resolver) FinishOpaqueReset(ctx context.Context, args struct {
+	Token, RegistrationID, Record string
+}) (*bool, error) {
+	c, err := r.throttled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.opaqueOn(); err != nil {
+		return nil, err
+	}
+	record, err := opaqueBytes("record", args.Record)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.OPAQUEResetFinish(ctx, args.Token, args.RegistrationID, record, c.meta))
+}
+
+// StartOpaqueSwitch is the first request of registering a new record for the
+// signed-in user.
+func (r *resolver) StartOpaqueSwitch(ctx context.Context, args struct{ RegistrationRequest string }) (*opaqueRegistration, error) {
+	p, m, err := r.opaqueUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	request, err := opaqueBytes("registrationRequest", args.RegistrationRequest)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := r.svc.OPAQUERegisterStart(ctx, p, request, m)
+	if err != nil {
+		return nil, err
+	}
+	return newOpaqueRegistration(reg), nil
+}
+
+// FinishOpaqueSwitch answers as changePassword does.
+func (r *resolver) FinishOpaqueSwitch(ctx context.Context, args struct{ RegistrationID, Record string }) (*bool, error) {
+	p, m, err := r.opaqueUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	record, err := opaqueBytes("record", args.Record)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.OPAQUERegisterFinish(ctx, p, args.RegistrationID, record, m))
 }

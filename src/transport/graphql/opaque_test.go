@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
@@ -32,6 +33,20 @@ const (
 		finishOpaqueRegister(registrationId: $registrationId, record: $record, clientId: $clientId, clientSecret: $clientSecret) {
 			id tenantId email name status emailVerified lockedUntil lastLoginAt createdAt updatedAt etag
 		}
+	}`
+	startOpaqueResetMutation = `mutation($token: String!, $registrationRequest: String!, $clientId: String, $clientSecret: String) {
+		startOpaqueReset(token: $token, registrationRequest: $registrationRequest, clientId: $clientId, clientSecret: $clientSecret) {
+			registrationId registrationResponse expiresIn
+		}
+	}`
+	finishOpaqueResetMutation = `mutation($token: String!, $registrationId: String!, $record: String!) {
+		finishOpaqueReset(token: $token, registrationId: $registrationId, record: $record)
+	}`
+	startOpaqueSwitchMutation = `mutation($registrationRequest: String!) {
+		startOpaqueSwitch(registrationRequest: $registrationRequest) { registrationId registrationResponse expiresIn }
+	}`
+	finishOpaqueSwitchMutation = `mutation($registrationId: String!, $record: String!) {
+		finishOpaqueSwitch(registrationId: $registrationId, record: $record)
 	}`
 )
 
@@ -80,18 +95,46 @@ func (e *opaqueEnv) decoded(text string) []byte {
 	return b
 }
 
-// registration starts a sign-up and returns the registration ID and the
-// record the client would upload.
-func (e *opaqueEnv) registration(email string) (id, record string) {
+// registered reads r, the answer of the field that starts a registration, and
+// returns the registration ID and the record the client would upload.
+func (e *opaqueEnv) registered(field string, r result) (id, record string) {
 	e.t.Helper()
-	r := e.ok(e.gql(e.client, startOpaqueRegisterMutation,
-		M{"email": email, "name": "Ada", "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())}))
-	upload, ok := paketest.Upload(e.decoded(r.str("startOpaqueRegister.registrationResponse")))
-	id = r.str("startOpaqueRegister.registrationId")
-	if !ok || id == "" || r.num("startOpaqueRegister.expiresIn") != 300 {
+	e.ok(r)
+	upload, ok := paketest.Upload(e.decoded(r.str(field + ".registrationResponse")))
+	id = r.str(field + ".registrationId")
+	if !ok || id == "" || r.num(field+".expiresIn") != 300 {
 		e.t.Fatalf("not a registration: %s", r.Raw)
 	}
 	return id, pake.EncodeText(upload)
+}
+
+// registration starts a sign-up.
+func (e *opaqueEnv) registration(email string) (id, record string) {
+	e.t.Helper()
+	return e.registered("startOpaqueRegister", e.gql(e.client, startOpaqueRegisterMutation,
+		M{"email": email, "name": "Ada", "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())}))
+}
+
+func (e *opaqueEnv) startReset(auth, token string) result {
+	e.t.Helper()
+	return e.gql(auth, startOpaqueResetMutation,
+		M{"token": token, "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())})
+}
+
+func (e *opaqueEnv) startSwitch(auth string) result {
+	e.t.Helper()
+	return e.gql(auth, startOpaqueSwitchMutation, M{"registrationRequest": pake.EncodeText(paketest.RegistrationRequest())})
+}
+
+// resetToken asks for a password reset and reads the token from the email.
+func (e *opaqueEnv) resetToken(email string) string {
+	e.t.Helper()
+	e.ok(e.gql(e.client, `mutation($email: String!) { forgotPassword(email: $email) }`, M{"email": email}))
+	msg, ok := e.env.Mail.Last(email)
+	if !ok || !strings.Contains(msg.Body, "chp_") {
+		e.t.Fatal("no reset email")
+	}
+	return strings.Fields(msg.Body[strings.Index(msg.Body, "chp_"):])[0]
 }
 
 // signUp registers email with OPAQUE and returns the user's ID.
@@ -137,12 +180,19 @@ func (e *opaqueEnv) signIn(email string) string {
 	return r.str("finishOpaqueLogin.tokens.accessToken")
 }
 
-// opaqueField is a well-formed use of one OPAQUE field, and the name of its
-// binary argument.
+// Who a field authenticates.
+const (
+	byApplication = "application"
+	byUser        = "user"
+	byNobody      = "nobody" // the arguments are enough
+)
+
+// opaqueField is a well-formed use of one OPAQUE field, who it authenticates,
+// and the name of its binary argument.
 type opaqueField struct {
-	name, doc string
-	vars      M
-	binary    string
+	name, doc, by string
+	vars          M
+	binary        string
 }
 
 // with is the field's variables with others added or replaced.
@@ -152,17 +202,25 @@ func (f opaqueField) with(extra M) M {
 	return v
 }
 
-// opaqueClientFields are the fields that take application credentials.
-func opaqueClientFields() []opaqueField {
-	record := pake.EncodeText([]byte("rec:\xfb\xff"))
+// opaqueFields are all the OPAQUE fields.
+func opaqueFields() []opaqueField {
+	request, record := pake.EncodeText(paketest.RegistrationRequest()), pake.EncodeText([]byte("rec:\xfb\xff"))
 	return []opaqueField{
-		{"startOpaqueLogin", startOpaqueLoginMutation,
+		{"startOpaqueLogin", startOpaqueLoginMutation, byApplication,
 			M{"email": "ada@example.com", "ke1": pake.EncodeText(paketest.KE1())}, "ke1"},
-		{"finishOpaqueLogin", finishOpaqueLoginMutation,
+		{"finishOpaqueLogin", finishOpaqueLoginMutation, byApplication,
 			M{"loginId": "chl_x", "ke3": pake.EncodeText(bytes.Repeat([]byte{0xfb}, sha256.Size))}, "ke3"},
-		{"startOpaqueRegister", startOpaqueRegisterMutation,
-			M{"email": "new@example.com", "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())}, "registrationRequest"},
-		{"finishOpaqueRegister", finishOpaqueRegisterMutation,
+		{"startOpaqueRegister", startOpaqueRegisterMutation, byApplication,
+			M{"email": "new@example.com", "registrationRequest": request}, "registrationRequest"},
+		{"finishOpaqueRegister", finishOpaqueRegisterMutation, byApplication,
+			M{"registrationId": "x", "record": record}, "record"},
+		{"startOpaqueReset", startOpaqueResetMutation, byApplication,
+			M{"token": "chp_x", "registrationRequest": request}, "registrationRequest"},
+		{"finishOpaqueReset", finishOpaqueResetMutation, byNobody,
+			M{"token": "chp_x", "registrationId": "x", "record": record}, "record"},
+		{"startOpaqueSwitch", startOpaqueSwitchMutation, byUser,
+			M{"registrationRequest": request}, "registrationRequest"},
+		{"finishOpaqueSwitch", finishOpaqueSwitchMutation, byUser,
 			M{"registrationId": "x", "record": record}, "record"},
 	}
 }
@@ -207,8 +265,8 @@ func TestOPAQUEGraphQLSignUpAndSignIn(t *testing.T) {
 		M{"email": "not an email", "registrationRequest": pake.EncodeText(paketest.RegistrationRequest())}), "validation_failed")
 }
 
-// Every field authenticates the application and checks its origin, and only
-// the application that started a sign-in or a sign-up can finish it.
+// Every field that takes application credentials checks them and the origin,
+// and only the application that started a sign-in or a sign-up can finish it.
 func TestOPAQUEGraphQLClient(t *testing.T) {
 	e := newOpaqueEnv(t, true, nil)
 	cid, _, _ := strings.Cut(e.client, ":")
@@ -216,9 +274,12 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 	// From the allowed origin each field gets as far as its arguments allow:
 	// "" is an answer without errors.
 	allowed := map[string]string{"startOpaqueLogin": "", "finishOpaqueLogin": "invalid_credentials",
-		"startOpaqueRegister": "", "finishOpaqueRegister": "invalid_input"}
+		"startOpaqueRegister": "", "finishOpaqueRegister": "invalid_input", "startOpaqueReset": "invalid_verification_token"}
 	checked := 0
-	for _, f := range opaqueClientFields() {
+	for _, f := range opaqueFields() {
+		if f.by != byApplication {
+			continue
+		}
 		checked++
 		e.fails(e.gql("", f.doc, f.vars), "invalid_client")
 		e.fails(e.gql("", f.doc, f.with(M{"clientId": cid, "clientSecret": "wrong"})), "invalid_client")
@@ -235,8 +296,8 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 			t.Errorf("%s from the allowed origin: got %s, want %s", f.name, r.Raw, want)
 		}
 	}
-	if checked != 4 {
-		t.Fatalf("checked %d fields, want the 4 that take application credentials", checked)
+	if checked != 5 {
+		t.Fatalf("checked %d fields, want the 5 that take application credentials", checked)
 	}
 
 	e.signUp("ada@example.com")
@@ -282,6 +343,65 @@ func TestOPAQUEGraphQLLockedAtStart(t *testing.T) {
 	if len(want) == 0 || !maps.Equal(got, want) {
 		t.Fatalf("details of a locked start: %v, want those of a locked login: %v", got, want)
 	}
+
+	// A registration start for an existing user is a password guess too.
+	_, access, _ := e.user(e.client, "carol@example.com")
+	token := e.resetToken("carol@example.com")
+	for range 3 {
+		e.registered("startOpaqueReset", e.startReset(e.client, token))
+	}
+	for name, r := range map[string]result{"reset": e.startReset(e.client, token), "switch": e.startSwitch(access)} {
+		if got := e.fails(r, "account_locked").Errors[0].Extensions.Details; !maps.Equal(got, want) {
+			t.Errorf("details of a locked %s start: %v, want those of a locked login: %v", name, got, want)
+		}
+	}
+}
+
+// Switching (signed in, recently) and resetting with a reset token.
+func TestOPAQUEGraphQLSwitchAndReset(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	_, access, _ := e.user(e.client, "ada@example.com") // a password user
+	finishSwitch := func(auth, id, record string) result {
+		t.Helper()
+		return e.gql(auth, finishOpaqueSwitchMutation, M{"registrationId": id, "record": record})
+	}
+	id, record := e.registered("startOpaqueSwitch", e.startSwitch(access))
+	if r := e.ok(finishSwitch(access, id, record)); r.at("finishOpaqueSwitch") != true {
+		t.Fatalf("finish of a switch: %s", r.Raw)
+	}
+	e.fails(e.gql(e.client, loginMutation, M{"email": "ada@example.com", "password": password}), "invalid_credentials")
+	access = e.signIn("ada@example.com")
+	e.fails(finishSwitch(access, id, record), "invalid_input")
+
+	// Only a user who signed in recently may switch.
+	id, record = e.registered("startOpaqueSwitch", e.startSwitch(access))
+	e.env.Clock.Advance(service.RecentSignIn + time.Second)
+	for auth, code := range map[string]string{access: "recent_sign_in_required", "": "unauthenticated", adminKey: "forbidden"} {
+		e.fails(e.startSwitch(auth), code)
+		e.fails(finishSwitch(auth, id, record), code)
+	}
+
+	// A reset: the registration is bound to the token it started with.
+	finishReset := func(token, id, record string) result {
+		t.Helper()
+		return e.gql("", finishOpaqueResetMutation, M{"token": token, "registrationId": id, "record": record})
+	}
+	token := e.resetToken("ada@example.com")
+	e.fails(e.startReset("", token), "invalid_client")
+	e.fails(e.startReset(e.client, "chp_made-up"), "invalid_verification_token")
+	id, record = e.registered("startOpaqueReset", e.startReset(e.client, token))
+	e.fails(finishReset("chp_another", id, record), "invalid_input")
+	const me = `{ me { user { email } } }`
+	e.ok(e.gql(access, me, nil))
+	if r := e.ok(finishReset(token, id, record)); r.at("finishOpaqueReset") != true {
+		t.Fatalf("finish of a reset: %s", r.Raw)
+	}
+	e.fails(finishReset(token, id, record), "invalid_verification_token")
+	e.fails(e.startReset(e.client, token), "invalid_verification_token")
+	if r := e.gql(access, me, nil); len(r.Errors) != 1 || r.at("me") != nil {
+		t.Fatalf("a session from before the reset still works: %s", r.Raw)
+	}
+	e.signIn("ada@example.com")
 }
 
 // Every binary argument is base64url, padding optional; the standard alphabet
@@ -306,7 +426,9 @@ func TestOPAQUEGraphQLBase64(t *testing.T) {
 	r := e.ok(e.gql(e.client, startOpaqueLoginMutation, M{"email": "ada@example.com", "ke1": padded}))
 	e.decoded(r.str("startOpaqueLogin.ke2")) // not padded either way
 
-	for _, f := range opaqueClientFields() {
+	_, access, _ := e.user(e.client, "bob@example.com")
+	auth := map[string]string{byApplication: e.client, byUser: access, byNobody: ""}
+	for _, f := range opaqueFields() {
 		for name, bad := range map[string]string{
 			"the standard alphabet, padded":   std,
 			"the standard alphabet, unpadded": strings.TrimRight(std, "="),
@@ -315,7 +437,7 @@ func TestOPAQUEGraphQLBase64(t *testing.T) {
 			"a line break":                    text[:2] + "\n" + text[2:],
 			"padding in the middle":           text[:2] + "=" + text[2:],
 		} {
-			r := e.gql(e.client, f.doc, f.with(M{f.binary: bad}))
+			r := e.gql(auth[f.by], f.doc, f.with(M{f.binary: bad}))
 			if len(r.Errors) != 1 || r.codeAt(f.name) != "invalid_input" || r.at(f.name) != nil {
 				t.Errorf("%s, %s: got %s, want invalid_input", f.name, name, r.Raw)
 			} else if want := f.binary + " must be base64url"; !strings.Contains(r.Errors[0].Message, want) {
@@ -333,13 +455,17 @@ func TestOPAQUEGraphQLOff(t *testing.T) {
 	_, access, _ := e.user(e.client, "ada@example.com")
 	cid, secret, _ := strings.Cut(e.client, ":")
 	for who, auth := range map[string]string{"the application": e.client, "nobody": "", "the root key": adminKey, "a user": access} {
-		for _, f := range opaqueClientFields() {
-			for name, extra := range map[string]M{
-				"well formed":    {"clientId": cid, "clientSecret": secret},
-				"unknown client": {"clientId": "no-such-client", "clientSecret": "wrong"},
-				"wrong secret":   {"clientId": cid, "clientSecret": "wrong"},
-				"not base64url":  {"clientId": cid, "clientSecret": secret, f.binary: "+/+/"},
-			} {
+		for _, f := range opaqueFields() {
+			rows := map[string]M{"well formed": nil, "not base64url": {f.binary: "+/+/"}}
+			if f.by == byApplication {
+				rows = map[string]M{
+					"well formed":    {"clientId": cid, "clientSecret": secret},
+					"unknown client": {"clientId": "no-such-client", "clientSecret": "wrong"},
+					"wrong secret":   {"clientId": cid, "clientSecret": "wrong"},
+					"not base64url":  {"clientId": cid, "clientSecret": secret, f.binary: "+/+/"},
+				}
+			}
+			for name, extra := range rows {
 				r := e.gql(auth, f.doc, f.with(extra))
 				if len(r.Errors) != 1 || r.codeAt(f.name) != "not_found" || r.at(f.name) != nil {
 					t.Errorf("%s, %s, as %s: got %s, want not_found", f.name, name, who, r.Raw)
@@ -352,13 +478,16 @@ func TestOPAQUEGraphQLOff(t *testing.T) {
 // The rate limit comes first, whether OPAQUE is on or off.
 func TestOPAQUEGraphQLThrottled(t *testing.T) {
 	for _, on := range []bool{true, false} {
-		for _, f := range opaqueClientFields() {
-			e := newOpaqueEnv(t, on, func(s *setup) { s.API.Limiter = fixedLimiter(1) })
-			if r := e.gql(e.client, loginMutation, M{"email": "a@example.com", "password": "p"}); r.codeAt("login") != "invalid_credentials" {
+		e := newOpaqueEnv(t, on, nil)
+		_, access, _ := e.user(e.client, "ada@example.com")
+		for _, f := range opaqueFields() {
+			limited := *e.harness // a server of its own for each field, with a budget of one
+			limited.srv = e.serve(func(s *setup) { s.API.Limiter = fixedLimiter(1) })
+			if r := limited.gql(e.client, loginMutation, M{"email": "a@example.com", "password": "p"}); r.codeAt("login") != "invalid_credentials" {
 				t.Fatalf("first request: %s", r.Raw)
 			}
-			for who, auth := range map[string]string{"nobody": "", "the application": e.client, "the root key": adminKey} {
-				if r := e.gql(auth, f.doc, f.vars); len(r.Errors) != 1 || r.codeAt(f.name) != "rate_limited" {
+			for who, auth := range map[string]string{"nobody": "", "the application": e.client, "the root key": adminKey, "a user": access} {
+				if r := limited.gql(auth, f.doc, f.vars); len(r.Errors) != 1 || r.codeAt(f.name) != "rate_limited" {
 					t.Errorf("on=%v, %s, as %s: got %s, want rate_limited", on, f.name, who, r.Raw)
 				}
 			}
