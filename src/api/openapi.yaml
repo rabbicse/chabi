@@ -1273,7 +1273,20 @@ paths:
         `401 mfa_required`) to sign in. The answer then carries `sso_token`, shown only
         this once. Send `sso_token` alone to get a code for another application from the
         same shared sign-in; the answer has no `sso_token`. The answer is `login_required`
-        when the token is unknown, ended or expired, and for `prompt=none` without one.
+        when the token is unknown, ended or expired.
+
+        `prompt=none` works with `sso_token` alone: it answers with a code and nobody is
+        asked anything. Without a token, or with `email` and `password` or an MFA step, it
+        answers `login_required`, and no password is checked. With any other value beside
+        `none` it answers `invalid_request`.
+
+        `login_required`, `account_selection_required` and `consent_required` carry
+        `redirect_to` in `error.details`: `redirect_uri` with `error`, `iss` and, if the
+        request had one, `state` appended, which is where the application expects the
+        error (as OpenID Connect Core section 3.1.2.6 describes). Chabi redirects nobody;
+        the sign-in app may send the browser there or, unless the request had
+        `prompt=none`, show its sign-in form. No other error carries it.
+
         Device fields, OPAQUE, WebAuthn and social sign-in are not accepted.
       security: [{ clientBasic: [] }, {}]
       requestBody:
@@ -1315,7 +1328,8 @@ paths:
           description: |
             `invalid_request`, `invalid_redirect_uri`, `login_required`,
             `account_selection_required`, `consent_required`, `sso_not_allowed`, or a
-            malformed body.
+            malformed body. `login_required`, `account_selection_required` and
+            `consent_required` have `redirect_to` in `error.details`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

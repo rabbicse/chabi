@@ -22,13 +22,22 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with
 // the reason "rate_limited".
 service SSOService {
-  // Authorize returns an authorization code for the target application. The
-  // user signs in with email and password (or mfa_token and mfa_code), which
-  // also returns an sso_token, or presents an sso_token from an earlier
-  // sign-in. Error reasons include "login_required",
-  // "account_selection_required", "consent_required", "sso_not_allowed",
-  // "origin_not_allowed", "invalid_client" and "invalid_request"; a sign-in
-  // that needs MFA is reported as by OAuthService.Authorize.
+  // Authorize is not ready to use, like the rest of this service. It returns
+  // an authorization code for the target application. The user signs in with
+  // email and password (or mfa_token and mfa_code), which also returns an
+  // sso_token, or presents an sso_token from an earlier sign-in. Error reasons
+  // include "login_required", "account_selection_required",
+  // "consent_required", "sso_not_allowed", "origin_not_allowed",
+  // "invalid_client" and "invalid_request"; a sign-in that needs MFA is
+  // reported as by OAuthService.Authorize.
+  //
+  // prompt "none" works with sso_token alone; without a token, or with a
+  // sign-in, it fails with "login_required" and no password is checked.
+  // "login_required", "account_selection_required" and "consent_required"
+  // carry redirect_to in the ErrorInfo metadata: redirect_uri with error, iss
+  // and, if the request had one, state appended, which is where the
+  // application expects the error. Chabi redirects nobody; the sign-in app may
+  // send the browser there. No other error carries it.
   rpc Authorize(SSOAuthorizeRequest) returns (SSOAuthorizeResponse);
 
   // Logout ends the shared sign-in named by sso_token and the sessions it

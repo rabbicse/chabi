@@ -350,6 +350,13 @@ type Mutation {
   and mfaCode) to sign in, which returns ssoToken once; send only ssoToken to
   get a code for another application. Refused with origin_not_allowed when the
   request has an Origin header. Rate limited.
+
+  prompt "none" works with ssoToken alone; without a token, or with a sign-in,
+  it fails with login_required and no password is checked. login_required,
+  account_selection_required and consent_required carry redirect_to in
+  extensions.details: redirectUri with error, iss and, if the request had one,
+  state appended, which is where the application expects the error. Chabi
+  redirects nobody; the sign-in app may send the browser there.
   """
   ssoAuthorize(input: SSOAuthorizeInput!): SSOAuthorization
 
