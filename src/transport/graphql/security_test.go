@@ -94,6 +94,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"removeWebauthnCredential": true, "beginWebauthnLogin": true,
 		"myPasskeys": true, "beginPasskeyRegistration": true, "confirmPasskeyRegistration": true, "removePasskey": true,
 		"beginPasskeyLogin": true, "finishPasskeyLogin": true,
+		"startOpaqueLogin": true, "finishOpaqueLogin": true, "startOpaqueRegister": true, "finishOpaqueRegister": true,
 		// Not_found while passkeys are off, which is how this test serves; TestPasskeyGraphQLAdmin covers their privileges.
 		"userPasskeys": true, "removeUserPasskey": true,
 		"startExternalLogin": true, "finishExternalLogin": true, "myExternalIdentities": true, "startExternalLink": true,

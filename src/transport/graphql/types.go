@@ -8,6 +8,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
@@ -256,6 +257,24 @@ type passkeyRegistration struct {
 type passkeyLoginChallenge struct {
 	ChallengeID, PublicKey string
 	ExpiresIn              int32
+}
+
+// opaqueLoginStart, opaqueRegistration: KE2 and RegistrationResponse are
+// base64url without padding. OPAQUE is experimental, off by default, not
+// independently reviewed.
+type opaqueLoginStart struct {
+	LoginID, KE2 string
+	ExpiresIn    int32
+}
+
+type opaqueRegistration struct {
+	RegistrationID, RegistrationResponse string
+	ExpiresIn                            int32
+}
+
+func newOpaqueRegistration(reg *service.OPAQUERegistration) *opaqueRegistration {
+	return &opaqueRegistration{RegistrationID: reg.RegistrationID,
+		RegistrationResponse: pake.EncodeText(reg.Response), ExpiresIn: i32(int64(reg.ExpiresIn))}
 }
 
 type passkey struct {
