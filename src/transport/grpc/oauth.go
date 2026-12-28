@@ -9,8 +9,8 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// OAuthService: the authorization code flow with PKCE, the token endpoint
-// and userinfo.
+// OAuthService: the authorization code flow with PKCE, the token endpoint,
+// token revocation and userinfo.
 
 // Failures of the Token RPC that happen before a grant is looked at.
 var (
@@ -87,6 +87,22 @@ func (a *api) Token(ctx context.Context, req *chabipb.TokenRequest) (*chabipb.To
 		return nil, err
 	}
 	return &chabipb.TokenResponse{Tokens: tokensMsg(tokens), Scope: scope}, nil
+}
+
+// Revoke ends the session behind a refresh token or an access token of the
+// calling application. The service decides what the token is and whose; a
+// token it does not revoke is answered like one it does.
+func (a *api) Revoke(ctx context.Context, req *chabipb.RevokeRequest) (*chabipb.RevokeResponse, error) {
+	// Every application that cannot be identified gets one answer,
+	// invalid_client, as at the REST revocation endpoint.
+	app, err := a.oauthClient(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.RevokeToken(ctx, app, req.GetToken(), req.GetTokenTypeHint(), meta(ctx)); err != nil {
+		return nil, err
+	}
+	return &chabipb.RevokeResponse{}, nil
 }
 
 func (a *api) UserInfo(ctx context.Context, _ *chabipb.UserInfoRequest) (*chabipb.UserInfoResponse, error) {

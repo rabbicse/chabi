@@ -125,6 +125,8 @@ service AuthService {
   // session, user and tenant are still in good standing. Only a confidential
   // application may call it, and only for tokens of its own tenant. A token
   // that is invalid for any reason yields active = false, not an error.
+  // Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+  // operation in another HTTP format.
   rpc Introspect(IntrospectRequest) returns (IntrospectResponse);
 
   // RequestEmailVerification sends the verification email again. It succeeds
@@ -376,6 +378,15 @@ message IntrospectResponse {
   google.protobuf.Timestamp expires_at = 10;
   // The "iat" claim.
   google.protobuf.Timestamp issued_at = 11;
+  // Numbers 12 and 13 belong to the sign-in method fields.
+  // The "aud" claim.
+  repeated string audience = 14;
+  // The "nbf" claim.
+  google.protobuf.Timestamp not_before = 15;
+  // The "jti" claim.
+  string token_id = 16;
+  // "Bearer".
+  string token_type = 17;
 }
 
 message RequestEmailVerificationRequest {

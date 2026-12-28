@@ -290,11 +290,19 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	_, err = h.auth.Login(h.basic(clientB), &chabipb.LoginRequest{Email: "admin@example.com", Password: password})
 	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	// Tenant A's application cannot end a session of tenant B, and the
+	// answer does not say that the token exists.
+	for _, token := range []string{victimTok.GetRefreshToken(), victimTok.GetAccessToken()} {
+		for _, hint := range []string{"", "access_token", "refresh_token"} {
+			must(h.oauth.Revoke(h.basic(clientA), &chabipb.RevokeRequest{Token: token, TokenTypeHint: hint}))(t)
+		}
+	}
 
 	// Nothing above harmed the victim.
 	if me := must(h.account.GetMe(h.bearer(victimTok.GetAccessToken()), &chabipb.GetMeRequest{}))(t); me.GetUser().GetStatus() != "active" {
 		t.Fatalf("victim: %v", me)
 	}
+	must(h.auth.Refresh(h.basic(clientB), &chabipb.RefreshRequest{RefreshToken: victimTok.GetRefreshToken()}))(t)
 	if list := must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tidB}))(t); list.GetTotal() != 1 {
 		t.Fatalf("tenant B's users changed: %v", list)
 	}
@@ -369,8 +377,12 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 20 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 20", len(credential))
+	if len(credential) != 21 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 21", len(credential))
+	}
+	services := len(credential)
+	if m := chabipb.File_chabi_v1_oauth_proto.Services().ByName("OAuthService").Methods().ByName("Revoke"); m == nil {
+		t.Fatal("OAuthService.Revoke is not among the throttled RPCs")
 	}
 	// So are the account RPCs that take the current password or an MFA code.
 	account := map[protoreflect.Name]bool{"BeginTOTP": true, "ConfirmTOTP": true, "RegenerateRecoveryCodes": true,
@@ -387,8 +399,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 			unlimited = append(unlimited, m)
 		}
 	}
-	if len(credential) != 20+len(account) {
-		t.Fatalf("found %d of the %d account RPCs", len(credential)-20, len(account))
+	if len(credential) != services+len(account) {
+		t.Fatalf("found %d of the %d account RPCs", len(credential)-services, len(account))
 	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {

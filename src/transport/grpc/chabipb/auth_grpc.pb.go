@@ -108,6 +108,8 @@ type AuthServiceClient interface {
 	// session, user and tenant are still in good standing. Only a confidential
 	// application may call it, and only for tokens of its own tenant. A token
 	// that is invalid for any reason yields active = false, not an error.
+	// Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+	// operation in another HTTP format.
 	Introspect(ctx context.Context, in *IntrospectRequest, opts ...grpc.CallOption) (*IntrospectResponse, error)
 	// RequestEmailVerification sends the verification email again. It succeeds
 	// whether or not the address belongs to an account.
@@ -362,6 +364,8 @@ type AuthServiceServer interface {
 	// session, user and tenant are still in good standing. Only a confidential
 	// application may call it, and only for tokens of its own tenant. A token
 	// that is invalid for any reason yields active = false, not an error.
+	// Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+	// operation in another HTTP format.
 	Introspect(context.Context, *IntrospectRequest) (*IntrospectResponse, error)
 	// RequestEmailVerification sends the verification email again. It succeeds
 	// whether or not the address belongs to an account.

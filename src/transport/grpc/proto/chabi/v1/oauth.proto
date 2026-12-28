@@ -7,8 +7,8 @@ import "chabi/v1/types.proto";
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
 // OAuthService is the OAuth 2.0 authorization code flow with PKCE, the token
-// endpoint and the OpenID Connect userinfo endpoint. It is the gRPC form of
-// the REST routes under /api/v1/oauth.
+// endpoint, token revocation and the OpenID Connect userinfo endpoint. It is
+// the gRPC form of the REST routes under /api/v1/oauth.
 //
 // The flow is API-only: the application collects the user's email and
 // password itself and obtains the authorization code with one call to
@@ -56,6 +56,29 @@ service OAuthService {
   // code or refresh token is unusable, with no hint about why, and
   // INVALID_ARGUMENT with reason "unsupported_grant_type".
   rpc Token(TokenRequest) returns (TokenResponse);
+
+  // Revoke ends the session behind a refresh token or an access token of the
+  // calling application: the session's refresh tokens stop working and its
+  // access tokens are refused from then on. It is the gRPC form of
+  // POST /api/v1/oauth/revoke.
+  //
+  // The application authenticates as for Token (Basic authorization
+  // metadata, or client_id and client_secret). A public application sends
+  // client_id alone.
+  //
+  // A token that is unknown, malformed, expired or already revoked, and a
+  // token of another application or another tenant, gets the same empty
+  // answer as one that was revoked, and nothing is changed for it. To end a
+  // session reliably, revoke its refresh token: an expired access token
+  // revokes nothing.
+  //
+  // Error reasons specific to this RPC: "invalid_request" when token is
+  // empty and "unsupported_token_type" for a client_credentials token of the
+  // calling application, which has no session and expires on its own (both
+  // INVALID_ARGUMENT), and "invalid_client" (UNAUTHENTICATED) when the
+  // application cannot be identified, whatever the reason, including an
+  // "origin" metadata entry that is not one of its allowed_origins.
+  rpc Revoke(RevokeRequest) returns (RevokeResponse);
 
   // UserInfo returns the claims about the user behind the access token sent
   // as "authorization: Bearer <access token>".
@@ -165,6 +188,19 @@ message TokenResponse {
   // authorization_code grant: the scope of the authorization request.
   string scope = 2;
 }
+
+message RevokeRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The refresh token or access token whose session is to end.
+  string token = 3;
+  // Optional: "access_token" makes the server try the token as an access
+  // token first. It only orders the lookup; any other value is ignored.
+  string token_type_hint = 4;
+}
+
+message RevokeResponse {}
 
 message UserInfoRequest {}
 

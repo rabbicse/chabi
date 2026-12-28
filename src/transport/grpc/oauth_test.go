@@ -1,6 +1,7 @@
 package grpcapi_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"net/url"
@@ -314,5 +315,124 @@ func TestOpenIDConnect(t *testing.T) {
 	// No openid scope, no ID token.
 	if tok := must(h.oauth.Token(h.ctx(), exchange(spa, signIn(t, h, spa))))(t).GetTokens(); tok.GetIdToken() != "" {
 		t.Fatal("ID token issued without the openid scope")
+	}
+}
+
+// Revoke ends the session behind a refresh token or an access token of the
+// calling application, with the error codes REST and GraphQL give.
+func TestRevoke(t *testing.T) {
+	h, _, backend, spa := pkceSetup(t)
+	signInBackend := func() *chabipb.Tokens {
+		t.Helper()
+		return must(h.auth.Login(h.basic(backend), &chabipb.LoginRequest{Email: "ada@example.com", Password: password}))(t).GetTokens()
+	}
+	me := func(access string) error {
+		_, err := h.account.GetMe(h.bearer(access), &chabipb.GetMeRequest{})
+		return err
+	}
+	revoked := func(ctx context.Context, req *chabipb.RevokeRequest) {
+		t.Helper()
+		if res := must(h.oauth.Revoke(ctx, req))(t); !proto.Equal(res, &chabipb.RevokeResponse{}) {
+			t.Fatalf("revoke answered %v, want an empty message", res)
+		}
+	}
+	ended := func(tok *chabipb.Tokens) {
+		t.Helper()
+		_, err := h.auth.Refresh(h.basic(backend), &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()})
+		expect(t, err, codes.Unauthenticated, "invalid_refresh_token")
+		expect(t, me(tok.GetAccessToken()), codes.Unauthenticated, "invalid_token")
+	}
+
+	// By refresh token, by access token, and with a hint that means nothing.
+	tok := signInBackend()
+	if err := me(tok.GetAccessToken()); err != nil {
+		t.Fatal(err)
+	}
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: tok.GetRefreshToken()})
+	ended(tok)
+
+	tok = signInBackend()
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: tok.GetAccessToken()})
+	ended(tok)
+
+	tok = signInBackend()
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: tok.GetRefreshToken(), TokenTypeHint: "banana"})
+	ended(tok)
+
+	// The hint only orders the lookup: a wrong one changes nothing. Here the
+	// credentials travel in the request, not in the metadata.
+	tok = signInBackend()
+	revoked(h.ctx(), &chabipb.RevokeRequest{ClientId: backend.id, ClientSecret: backend.secret,
+		Token: tok.GetRefreshToken(), TokenTypeHint: "access_token"})
+	ended(tok)
+
+	// An unknown token is answered like a revoked one.
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: "chr_never-issued"})
+	_, err := h.oauth.Revoke(h.basic(backend), &chabipb.RevokeRequest{})
+	expect(t, err, codes.InvalidArgument, "invalid_request")
+
+	// A public application revokes its own tokens, identified by its client
+	// ID alone, from an allowed origin or from no browser at all.
+	spaTok := must(h.oauth.Token(h.ctx(), exchange(spa, signIn(t, h, spa))))(t).GetTokens()
+
+	// Every application that cannot be identified gets the same answer, and
+	// nothing is revoked for it.
+	rt := spaTok.GetRefreshToken()
+	message := ""
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		req  *chabipb.RevokeRequest
+	}{
+		{"no client", h.ctx(), &chabipb.RevokeRequest{Token: rt}},
+		{"unknown client", h.ctx(), &chabipb.RevokeRequest{Token: rt, ClientId: "chc_unknown"}},
+		{"wrong secret", h.ctx(), &chabipb.RevokeRequest{Token: rt, ClientId: backend.id, ClientSecret: "wrong"}},
+		// Basic credentials win over the request fields, as everywhere else.
+		{"wrong secret in Basic", h.basic(client{backend.id, "wrong"}), &chabipb.RevokeRequest{Token: rt, ClientId: backend.id, ClientSecret: backend.secret}},
+		{"no secret", h.ctx(), &chabipb.RevokeRequest{Token: rt, ClientId: backend.id}},
+		{"disallowed origin", h.ctx("origin", "https://evil.example"), &chabipb.RevokeRequest{Token: rt, ClientId: spa}},
+		// The client is identified before the request is looked at.
+		{"no client and no token", h.ctx(), &chabipb.RevokeRequest{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := h.oauth.Revoke(tc.ctx, tc.req)
+			md := expect(t, err, codes.Unauthenticated, "invalid_client")
+			if res != nil || len(md) != 1 || md["request_id"] == "" {
+				t.Fatalf("got %v with %v", res, md)
+			}
+			if message == "" {
+				message = status.Convert(err).Message()
+			}
+			if got := status.Convert(err).Message(); got != message || got != "client authentication failed" {
+				t.Fatalf("the message says which check refused: %q", got)
+			}
+		})
+	}
+	// A token of another application is not revoked, whoever asks.
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: rt})
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: spaTok.GetAccessToken()})
+	revoked(h.basic(backend), &chabipb.RevokeRequest{Token: spaTok.GetAccessToken(), TokenTypeHint: "access_token"})
+	if err := me(spaTok.GetAccessToken()); err != nil {
+		t.Fatalf("another application ended the session: %v", err)
+	}
+
+	revoked(h.ctx("origin", "https://app.example.com"), &chabipb.RevokeRequest{Token: rt, ClientId: spa})
+	expect(t, me(spaTok.GetAccessToken()), codes.Unauthenticated, "invalid_token")
+	_, err = h.oauth.Token(h.ctx(), &chabipb.TokenRequest{GrantType: "refresh_token", ClientId: spa, RefreshToken: rt})
+	expect(t, err, codes.InvalidArgument, "invalid_grant")
+
+	// A client-credentials token has no session to end. Only its own
+	// application is told so.
+	cc := must(h.oauth.Token(h.basic(backend), &chabipb.TokenRequest{GrantType: "client_credentials"}))(t).GetTokens().GetAccessToken()
+	_, err = h.oauth.Revoke(h.basic(backend), &chabipb.RevokeRequest{Token: cc})
+	expect(t, err, codes.InvalidArgument, "unsupported_token_type")
+	revoked(h.ctx(), &chabipb.RevokeRequest{Token: cc, ClientId: spa})
+
+	// The log does not carry a token.
+	logs := h.logs.String()
+	for _, token := range []string{tok.GetRefreshToken(), tok.GetAccessToken(), rt, spaTok.GetAccessToken(), cc} {
+		if strings.Contains(logs, token) {
+			t.Fatal("a token was logged")
+		}
 	}
 }
