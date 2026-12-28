@@ -38,7 +38,10 @@ jobs:
       - name: Test (race detector, coverage)
         run: ../.github/scripts/go-test.sh -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Coverage summary
-        run: go tool cover -func=coverage.out | tail -n 1
+        # pipefail keeps a failing go tool cover from being hidden by tail.
+        run: |
+          set -o pipefail
+          go tool cover -func=coverage.out | tail -n 1
       - name: Fuzz security-sensitive parsers (short)
         run: |
           go test -run '^$' -fuzz FuzzVerify -fuzztime 20s ./jwt/
@@ -608,12 +611,14 @@ jobs:
         # The environment overrides web/.env, so OPAQUE_SIGN_IN=false and
         # PASSKEY_SIGN_IN=false win. A skipped test would look like a pass, so
         # the step fails unless both switched-off tests passed and nothing was
-        # skipped or failed.
+        # skipped or failed. pipefail keeps Playwright's own exit status, which
+        # tee would hide.
         working-directory: examples/fullstack/e2e
         env:
           E2E_OPAQUE: "off"
           E2E_PASSKEYS: "off"
         run: |
+          set -o pipefail
           npx playwright test -g "switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
           grep -Eq '^ *2 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the two switched-off tests did not both pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-off.txt"; then echo "a test was skipped or failed"; exit 1; fi
