@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"math"
 	"net/url"
 	"strconv"
@@ -83,6 +84,14 @@ var (
 // token, or may have replaced it, ends the shared sign-in, with every session
 // opened from it: nobody was given the new token, so no later logout could. A
 // use that fails returns no new token, and leaves the shared sign-in as it was.
+//
+// login_required, account_selection_required and consent_required carry
+// redirect_to in their details once the target application and its redirect
+// URI have been accepted: the redirect URI with error, the request's state and
+// iss, where the application expects the answer (OpenID Connect Core section
+// 3.1.2.6). Chabi redirects nobody; the sign-in app may send the browser
+// there, under the rule it follows for a success: only to an address that
+// Chabi returned. No other error carries it.
 func (s *Service) SSOAuthorize(ctx context.Context, signInApp *domain.Application, req AuthorizeRequest, in SSOInput, origin string, m Meta) (*SSOAuthorization, error) {
 	if origin != "" {
 		return nil, domain.ErrOriginNotAllowed
@@ -97,15 +106,46 @@ func (s *Service) SSOAuthorize(ctx context.Context, signInApp *domain.Applicatio
 	}
 	signingIn := in.SignIn.any()
 	if err := ssoPrompt(req, signingIn); err != nil {
-		return nil, err
+		return nil, s.ssoPromptError(req, err)
 	}
 	// Device tokens belong to the app on the user's device, not to the sign-in
 	// app's server, so a remembered device never skips the MFA step here.
 	m.DeviceToken, m.RememberDevice = "", false
+	var a *SSOAuthorization
 	if signingIn {
-		return s.ssoSignIn(ctx, signIn, tenant, target, req, in, m)
+		a, err = s.ssoSignIn(ctx, signIn, tenant, target, req, in, m)
+	} else {
+		a, err = s.ssoUse(ctx, signIn, target, req, in.SSOToken, m)
 	}
-	return s.ssoUse(ctx, signIn, target, req, in.SSOToken, m)
+	if err != nil {
+		return nil, s.ssoPromptError(req, err)
+	}
+	return a, nil
+}
+
+// ssoPromptError adds redirect_to to the details of the three prompt errors,
+// in a copy: the values in domain are shared by every request. Any other
+// error is returned as it is. Call it only once ssoTarget has accepted req,
+// or the address could be one that nobody registered.
+func (s *Service) ssoPromptError(req AuthorizeRequest, err error) error {
+	var de *domain.Error
+	if !errors.As(err, &de) {
+		return err
+	}
+	switch de.Code {
+	case domain.ErrLoginRequired.Code, domain.ErrAccountSelectionRequired.Code, domain.ErrConsentRequired.Code:
+	default:
+		return err
+	}
+	redirect, rerr := s.RedirectURL(req, url.Values{"error": {de.Code}})
+	if rerr != nil {
+		return err
+	}
+	e := *de
+	e.Details = make(map[string]string, len(de.Details)+1)
+	maps.Copy(e.Details, de.Details)
+	e.Details["redirect_to"] = redirect
+	return &e
 }
 
 // SSOLogout ends the shared sign-in that ssoToken names, then revokes every
