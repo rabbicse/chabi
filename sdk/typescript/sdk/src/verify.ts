@@ -10,7 +10,7 @@
  * New, not independently reviewed, not published yet.
  */
 import { decodeProtectedHeader, errors, importJWK, jwtVerify } from "jose";
-import { TokenError } from "./errors.js";
+import { ForbiddenError, TokenError } from "./errors.js";
 import { ALGORITHMS, KeyCache } from "./jwks.js";
 import type { Algorithm } from "./jwks.js";
 
@@ -116,6 +116,37 @@ export class Claims {
     this.permissions = strings(payload.permissions);
     this.raw = deepFreeze(payload);
   }
+
+  hasPermission(permission: string): boolean {
+    return this.permissions.includes(permission);
+  }
+
+  hasRole(role: string): boolean {
+    return this.roles.includes(role);
+  }
+
+  /** These claims, when the token carries every one of `permissions`; else throws a ForbiddenError. */
+  requirePermissions(...permissions: string[]): this {
+    if (!permissions.every((permission) => this.hasPermission(permission))) throw new ForbiddenError();
+    return this;
+  }
+
+  /** These claims, when the token carries at least one of `roles`; else, and with no role listed, throws a ForbiddenError. */
+  requireAnyRole(...roles: string[]): this {
+    if (!roles.some((role) => this.hasRole(role))) throw new ForbiddenError();
+    return this;
+  }
+}
+
+/**
+ * The token of an `Authorization: Bearer <token>` header value: the scheme in any case,
+ * one or more spaces, and a token without white space. Anything else is undefined.
+ * The token is not checked; that is `verify`.
+ */
+export function bearerToken(authorization: string | null | undefined): string | undefined {
+  // Not a string (a list of header values, say) is not turned into one.
+  if (typeof authorization !== "string") return undefined;
+  return /^Bearer +(\S+)$/i.exec(authorization)?.[1];
 }
 
 export interface Verifier {
@@ -127,6 +158,11 @@ export interface Verifier {
    * an outage, not a verdict on the token.
    */
   verify(token: string): Promise<Claims>;
+  /**
+   * `verify` for the value of a request's Authorization header. Without a bearer token
+   * in it, rejects with a TokenError of code `missing_token`.
+   */
+  authenticate(authorization: string | null | undefined): Promise<Claims>;
 }
 
 function invalid(reason: string): TokenError {
@@ -270,5 +306,11 @@ export function createVerifier(options: VerifierOptions): Verifier {
     return new Claims(payload);
   }
 
-  return { verify };
+  async function authenticate(authorization: string | null | undefined): Promise<Claims> {
+    const token = bearerToken(authorization);
+    if (token === undefined) throw new TokenError("missing_token", "no bearer token");
+    return verify(token);
+  }
+
+  return { verify, authenticate };
 }
