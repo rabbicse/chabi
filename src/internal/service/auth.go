@@ -68,6 +68,12 @@ type Introspection struct {
 	Issuer      string   `json:"iss,omitempty"`
 	ExpiresAt   int64    `json:"exp,omitempty"`
 	IssuedAt    int64    `json:"iat,omitempty"`
+	// The members below are set only on an active answer. Audience is
+	// always a JSON array.
+	Audience  []string `json:"aud,omitempty"`
+	NotBefore int64    `json:"nbf,omitempty"`
+	TokenID   string   `json:"jti,omitempty"`
+	TokenType string   `json:"token_type,omitempty"`
 }
 
 // AuthenticateClient identifies the calling application. Confidential
@@ -743,7 +749,8 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		return inactive, nil
 	}
 	out := &Introspection{Active: true, Subject: c.Subject, TenantID: c.TenantID, ClientID: c.ClientID,
-		SessionID: c.SessionID, Issuer: c.Issuer, ExpiresAt: c.ExpiresAt, IssuedAt: c.IssuedAt}
+		SessionID: c.SessionID, Issuer: c.Issuer, ExpiresAt: c.ExpiresAt, IssuedAt: c.IssuedAt,
+		Audience: []string(c.Audience), NotBefore: c.NotBefore, TokenID: c.ID, TokenType: "Bearer"}
 	if c.SessionID == "" {
 		// Client-credentials token: valid while its application is.
 		owner, err := s.store.GetApplicationByClientID(ctx, c.ClientID)
