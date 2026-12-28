@@ -26,7 +26,7 @@ and do not use the envelope.
 | Area | Base path | Caller |
 |---|---|---|
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
-| OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
+| OAuth 2.0: authorization code with PKCE, token endpoint, token revocation, introspection without the envelope | `/api/v1/oauth/authorize`, `/api/v1/oauth/token`, `/api/v1/oauth/revoke`, `/api/v1/oauth/introspect` | Application (a confidential one for introspection) |
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
@@ -74,6 +74,21 @@ OAuth 2.0 wire formats (RFC 6749) so that standard OAuth clients work with them.
 token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
 authorization endpoint serves HTML or redirects.
 
+Two more routes there take a form-encoded body and answer without the envelope:
+
+- `POST /api/v1/oauth/revoke` uses the request and answer formats of RFC 7009. Success
+  is `200` with an empty body.
+- `POST /api/v1/oauth/introspect` uses the request and answer formats of RFC 7662. The
+  answer is the same object that `POST /api/v1/auth/introspect` returns in `data`.
+
+Their errors are `{"error", "error_description"}` with `invalid_request` (`400`, no
+`token`), `invalid_client` (`401`, with `WWW-Authenticate: Basic realm="chabi"`) or, for
+revocation only, `unsupported_token_type` (`400`). A request over the rate limit is the
+exception: it gets the envelope with `429 rate_limited`, as on the token endpoint. Both
+read the form from the body only, never from the query string. What they do, and how
+they differ from the RFCs, is in [authentication.md](authentication.md#revoking-a-token)
+and [security.md](security.md#token-revocation-and-introspection).
+
 ## Status codes
 
 | Status | Meaning |
@@ -109,6 +124,7 @@ authorization endpoint serves HTML or redirects.
 | `invalid_input` | 400 | The input contains characters the database cannot store |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation on a public application |
+| `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `invalid_passkey_registration` | 400 | The passkey's registration did not verify (or the authenticator did not verify the user), or was used, expired or unknown. Start again. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `passkey_not_discoverable` | 400 | The authenticator did not store a passkey it can offer at sign-in. Use another authenticator. |
@@ -293,6 +309,9 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `PUT` and `DELETE` are idempotent by construction: assigning an assigned role, or
   setting the same permissions twice, changes nothing.
 - `POST /api/v1/auth/logout` with a refresh token always answers `204`.
+- `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for one
+  that is expired or belongs to another application, and for a session that is already
+  revoked. Sending the same revocation twice is safe.
 - Creation with a natural key (tenant slug, user email, application/role/permission
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same

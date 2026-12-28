@@ -138,6 +138,48 @@ application credentials, or with just a bearer access token. After that:
   self-contained tokens; it is why access tokens are short-lived. Where that window
   is unacceptable, use introspection (below).
 
+### Revoking a token
+
+`POST /api/v1/oauth/revoke` is a second way to end a session, for OAuth client libraries
+that read `revocation_endpoint` from the metadata. It uses the request and answer formats
+of RFC 7009: a form-encoded body, `200` with an empty body on success, and errors as
+`{"error", "error_description"}` instead of Chabi's envelope. The same operation is
+`revokeToken` in [GraphQL](graphql.md) and `OAuthService.Revoke` in [gRPC](grpc.md).
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/revoke \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "token=$REFRESH_TOKEN" -d "token_type_hint=refresh_token"
+```
+
+A confidential application sends its secret (HTTP Basic, or `client_id` and
+`client_secret` in the form); a public application sends `client_id` only. An application
+that cannot be identified gets `401 invalid_client`, whatever the reason. The form is read
+from the body only, never from the query string.
+
+What it does, and what it does not:
+
+- **Revoking any token of a session ends the whole session**, refresh token and all. It
+  does not revoke one access token and leave the session alive. What follows is the list
+  above: Chabi's API and introspection refuse the session's access tokens at once, and
+  offline verification accepts them until `exp`.
+- **An expired access token revokes nothing**, and the answer is still `200`. To sign out
+  reliably, revoke the refresh token. A used or expired refresh token of the session still
+  ends it, as with `logout`.
+- **A token of another application is answered with `200` and left alone**, like a token
+  Chabi does not know. RFC 7009 describes refusing that request; Chabi does not, so that
+  the route cannot be used to find out which tokens exist. So `200` means "nothing more to
+  do", not "a session was ended".
+- **A client-credentials token cannot be revoked.** It has no session. The application it
+  was issued to gets `400 unsupported_token_type`; the token expires on its own.
+- `token_type_hint` only orders the lookup: `access_token` looks for an access token
+  first, and every other value is ignored. A wrong hint never changes the outcome.
+- A request over the rate limit gets Chabi's envelope with `429`, not the error object
+  above.
+
+A revocation that ends a session is audited as `token.revoked`, with the application as
+the actor.
+
 Other things that revoke sessions: password reset (all of them), password change (all
 but the current one), disabling a user (all), an administrator revoking one,
 refresh-token reuse (that one) and [removing a device](#known-devices) (all on that
@@ -156,6 +198,45 @@ key rotation looks like — but not more than once every 30 seconds or so.
 credentials returns the token's state *now*: `active: false` if the session was revoked,
 the user disabled, or the tenant suspended, and the user's current roles and
 permissions otherwise.
+
+The same check is served twice in REST, with the same answer:
+
+| Route | Request | Answer |
+|---|---|---|
+| `POST /api/v1/auth/introspect` | JSON | Chabi's envelope, the object in `data` |
+| `POST /api/v1/oauth/introspect` | Form-encoded, `token` in the body | The object itself, no envelope |
+
+The second uses the request and answer formats of RFC 7662, for resource-server
+libraries that read `introspection_endpoint` from the metadata:
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/introspect \
+  -u "$CLIENT_ID:$CLIENT_SECRET" -d "token=$ACCESS_TOKEN"
+```
+
+```json
+{"active":true,"sub":"…","tid":"…","client_id":"…","sid":"…","email":"…",
+ "roles":["…"],"permissions":["…"],"iss":"…","exp":1767000000,"iat":1766999100,
+ "aud":["…"],"nbf":1766999100,"jti":"…","token_type":"Bearer"}
+```
+
+An active answer now also carries `aud` (always an array), `nbf`, `jti` and `token_type`
+(`Bearer`), on both routes and in GraphQL and gRPC. Anything that is not an active access
+token is answered with exactly `{"active":false}`.
+
+Limits of the plain route:
+
+- **Access tokens only.** A refresh token is answered with `{"active":false}`; asking
+  about one does not spend it.
+- **No `scope` member** (Chabi's access tokens carry no scope) and no `username`. `tid`,
+  `sid`, `email`, `roles` and `permissions` are Chabi's own members.
+- **Application credentials only.** The caller is a confidential application, for tokens
+  of its own tenant; a bearer token is not accepted to authorize the call. A public
+  application, a wrong secret or no credentials is `401 invalid_client`.
+- `token_type_hint` is accepted and ignored.
+- Both routes share the per-address rate limit of the sign-in routes, and a request over
+  it gets Chabi's envelope with `429`. A resource server that introspects every request
+  from one address will reach that limit.
 
 | | Local | Introspection |
 |---|---|---|

@@ -57,8 +57,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   the dependency.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can
   carry authority of their own.
-- **Token revocation endpoint** (RFC 7009) and RFC 7662-format introspection alongside
-  the current enveloped one.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
 - **Webhooks and audit export** for SIEM integration.
 - **An admin console** (web UI) over the management API.

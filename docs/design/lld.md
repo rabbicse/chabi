@@ -350,7 +350,7 @@ this code, remember:
 stateDiagram-v2
     [*] --> Active: sign in
     Active --> Active: refresh extends expires_at
-    Active --> Revoked: sign-out, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
+    Active --> Revoked: sign-out, token revoked, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
     Active --> Expired: expires_at passes
     Expired --> [*]: removed after 24 hours or more
     Revoked --> [*]: removed 24 hours or more after expires_at
@@ -388,6 +388,13 @@ stateDiagram-v2
 Only the right application can trigger reuse detection. Signing out or revoking a
 session does not change its tokens, but they stop working because the session is
 checked too. Tokens are deleted along with their session.
+
+Token revocation (`RevokeToken`: `POST /api/v1/oauth/revoke`, `revokeToken`,
+`OAuthService.Revoke`) has no state of its own for the same reason: it revokes the
+session that the refresh token's record or the access token's `sid` names, and only for
+the application the token was issued to. No single token is revoked, and a
+client-credentials token, which has no session, is refused with
+`unsupported_token_type`.
 
 **Account lock**
 
@@ -1677,7 +1684,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Passkeys | `user.passkey.added`, `user.passkey.removed`, `user.passkey.login_failed` (with a fixed `reason`), **`user.passkey.clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
-| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
+| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 

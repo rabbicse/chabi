@@ -108,6 +108,11 @@ to. Ones used in the examples:
 > explicitly, and reject tokens whose `token_use` claim is `id`: ID tokens are signed by
 > the same keys. OpenID Connect and OAuth client libraries can discover Chabi through
 > `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server`.
+> Both documents name the token revocation endpoint (`revocation_endpoint`,
+> `/api/v1/oauth/revoke`) and the introspection endpoint (`introspection_endpoint`,
+> `/api/v1/oauth/introspect`), which use the request and answer formats of RFC 7009 and
+> RFC 7662. See [revoking a token](authentication.md#revoking-a-token) for what they do
+> and where they differ.
 
 ## Browser-only and mobile applications
 

@@ -10,6 +10,35 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Token revocation, and introspection without the envelope.** Two new REST routes for
+  OAuth client and resource-server libraries: `POST /api/v1/oauth/revoke` uses the request
+  and answer formats of RFC 7009, and `POST /api/v1/oauth/introspect` those of RFC 7662
+  (form-encoded request, no Chabi envelope, errors as `{"error", "error_description"}`).
+  Revocation is also the GraphQL mutation `revokeToken` and the gRPC RPC
+  `OAuthService.Revoke`. `POST /api/v1/auth/logout` and `POST /api/v1/auth/introspect` work
+  as before. Chabi makes no claim of conformance to either RFC; the known differences are
+  in [security.md](docs/security.md#token-revocation-and-introspection).
+  - **Revoking any token of a session ends the whole session,** refresh token and all.
+    Chabi's own API and both introspection routes refuse its access tokens at once.
+  - **A service that verifies access tokens offline accepts the access token until it
+    expires,** exactly as after a sign-out.
+  - **Client-credentials tokens cannot be revoked.** They have no session; the application
+    they were issued to gets the new error `unsupported_token_type`, and they expire on
+    their own.
+  - A token that is unknown, expired or belongs to another application is answered with
+    success and changes nothing. An expired access token revokes nothing: revoke the
+    refresh token to sign out.
+  - **Introspection answers gain four fields in every transport** when the token is active:
+    `aud`, `nbf`, `jti` and `token_type` (`Bearer`) in both REST routes; `audience`,
+    `notBefore`, `tokenId` and `tokenType` on GraphQL's `TokenIntrospection`; `audience`,
+    `not_before`, `token_id` and `token_type` on gRPC's `IntrospectResponse`. The plain
+    route needs a confidential application, reports access tokens only and has no `scope`
+    member.
+  - `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` gain
+    `revocation_endpoint`, `revocation_endpoint_auth_methods_supported`,
+    `introspection_endpoint` and `introspection_endpoint_auth_methods_supported`.
+  - New audit event `token.revoked`, recorded when a revocation ends a session. Its actor
+    is the application; the token is never recorded.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added

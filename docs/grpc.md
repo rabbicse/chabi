@@ -186,7 +186,7 @@ Registration, sign-in and tokens. Caller: an application.
 | `FinishExternalLogin` | `POST /api/v1/auth/external/{provider}/finish` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
 | `Logout` | `POST /api/v1/auth/logout` |
-| `Introspect` | `POST /api/v1/auth/introspect` |
+| `Introspect` | `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` |
 | `RequestEmailVerification` | `POST /api/v1/auth/email-verification/request` |
 | `ConfirmEmail` | `POST /api/v1/auth/email-verification/confirm` |
 | `ForgotPassword` | `POST /api/v1/auth/password/forgot` |
@@ -195,15 +195,21 @@ Registration, sign-in and tokens. Caller: an application.
 `Logout` works in two ways: with a refresh token and application credentials, or with
 an empty `refresh_token` and the user's access token as bearer credential.
 
+`Introspect` is the one operation behind both REST introspection routes; the second
+route is only another REST encoding of it (form in, no envelope), so there is no second
+RPC. An active answer also carries `audience`, `not_before`, `token_id` and `token_type`
+(`Bearer`); they are unset when `active` is false.
+
 ### OAuthService
 
-The OAuth 2.0 authorization code flow with PKCE, the token endpoint and OpenID Connect
-userinfo.
+The OAuth 2.0 authorization code flow with PKCE, the token endpoint, token revocation
+and OpenID Connect userinfo.
 
 | RPC | REST |
 |---|---|
 | `Authorize` | `POST /api/v1/oauth/authorize` |
 | `Token` | `POST /api/v1/oauth/token` |
+| `Revoke` | `POST /api/v1/oauth/revoke` |
 | `UserInfo` | `GET /api/v1/oauth/userinfo` |
 
 `Authorize` takes the authorization request (`client_id`, `redirect_uri`,
@@ -620,9 +626,10 @@ The operations and their rules are the same. The wire formats differ in these wa
   messages and report errors as every other RPC does, with a status and `ErrorInfo`.
   The REST endpoints use the OAuth 2.0 and OpenID Connect JSON formats instead.
 - **Field names.** Token introspection and userinfo use descriptive names
-  (`subject`, `tenant_id`, `session_id`, `issuer`, `expires_at`, `issued_at`) where
-  REST uses the claim names (`sub`, `tid`, `sid`, `iss`, `exp`, `iat`), and the two
-  times are timestamps rather than Unix seconds.
+  (`subject`, `tenant_id`, `session_id`, `issuer`, `expires_at`, `issued_at`,
+  `audience`, `not_before`, `token_id`) where REST uses the claim names (`sub`, `tid`,
+  `sid`, `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`), and the times are timestamps rather
+  than Unix seconds.
 - **`Retry-After`.** The value of that REST header is `retry_after_seconds` in the
   error metadata.
 - **CORS** does not exist in gRPC. Browser calls reach Chabi through a gateway, which

@@ -53,7 +53,7 @@ Credentials travel in HTTP headers, exactly as for REST.
 |---|---|
 | Self-service: `me`, `mySessions`, `updateMe`, `changePassword`, `revokeMySession`, `userinfo`, `myMfa`, `beginTotp`, `confirmTotp`, `regenerateRecoveryCodes`, `disableMfa`, `myWebauthnCredentials`, `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`, `myExternalIdentities`, `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity` | `Authorization: Bearer <access token>` |
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant` and `updateTenant` need the root admin key. |
-| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
+| Application: `register`, `login`, `loginMfa`, `beginWebauthnLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
 | `confirmEmail`, `resetPassword` | None; the emailed token is the credential. |
 | `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. |
@@ -237,7 +237,7 @@ The fields that take credentials are rate limited per client address, with the b
 set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `login`, `loginMfa`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
-`authorize`, `token`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
+`authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
 `regenerateRecoveryCodes`, `disableMfa`, `beginWebauthnLogin`, `myWebauthnCredentials`,
 `beginWebauthnRegistration`, `confirmWebauthnRegistration`, `removeWebauthnCredential`,
 `startExternalLogin`, `finishExternalLogin`, `startExternalLink`, `finishExternalLink` and
@@ -719,6 +719,13 @@ The operations and their rules are the same. The wire format differs in these wa
   `token` field uses GraphQL errors, with the same codes: `invalid_client` when the
   application cannot be authenticated, and `invalid_grant` for every unusable code or
   refresh token, without saying why.
+- **Token revocation.** REST's `/api/v1/oauth/revoke` takes a form and answers `200` with
+  an empty body or the OAuth 2.0 error format. `revokeToken` takes arguments, resolves to
+  `true`, and uses GraphQL errors with the same codes: `invalid_request` without a token,
+  `invalid_client` when the application cannot be identified, whatever the reason, and
+  `unsupported_token_type` for a client-credentials token. `tokenTypeHint` is a string,
+  not an enum, so an unknown hint is ignored as in REST. `true` does not say that a
+  session was ended; see [revoking a token](authentication.md#revoking-a-token).
 - **Unknown input.** REST answers `invalid_json` for an unknown body field. GraphQL
   refuses an unknown argument or input field with `invalid_query`, and nothing in the
   document runs.
@@ -727,8 +734,13 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Content type.** A wrong `Content-Type` is `415` here and `400` for REST, and here
   the header may not be omitted.
 - **Token introspection.** `introspectToken` returns `subject`, `tenantId`,
-  `sessionId`, `issuer`, `expiresAt` and `issuedAt` (as `Time`) where REST returns
-  `sub`, `tid`, `sid`, `iss`, `exp` and `iat` (as Unix seconds).
+  `sessionId`, `issuer`, `expiresAt`, `issuedAt`, `audience`, `notBefore`, `tokenId` and
+  `tokenType` (times as `Time`) where REST returns `sub`, `tid`, `sid`, `iss`, `exp`,
+  `iat`, `aud`, `nbf`, `jti` and `token_type` (times as Unix seconds). `audience` is an
+  empty list, and the other three are null, when the token is not active. REST serves
+  this check on two routes, `POST /api/v1/auth/introspect` and
+  `POST /api/v1/oauth/introspect` (a form in, no envelope); `introspectToken` is the one
+  field for both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts
   them in `meta.pagination`.
 - **Conditional requests.** Tags and conditions are fields and arguments, not headers;

@@ -48,8 +48,10 @@ What Chabi does **not** give you yet, so you can plan around it:
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
   out of browsers (see below).
-- **Offline verification means delayed revocation.** A revoked session's access token
-  verifies until it expires; use introspection where that matters.
+- **Offline verification means delayed revocation.** A session ends by sign-out
+  (`/api/v1/auth/logout`) or by revoking one of its tokens (`/api/v1/oauth/revoke`).
+  Either way its access token verifies offline until it expires; use introspection where
+  that matters. See [token revocation and introspection](#token-revocation-and-introspection).
 - **Each instance has its own rate limit** unless Redis shares it, and the root admin
   key is a single shared secret. See [known trade-offs](#known-trade-offs).
 - **Safe defaults that need turning on**: email verification (and with it
@@ -589,6 +591,46 @@ Its limits:
   Reuse revokes the session.
 - **Revocation.** Chabi's own endpoints and introspection check the session, user and
   tenant on every call. Offline verifiers learn of a revocation when the token expires.
+  That holds for both ways to end a session: sign-out and token revocation.
+
+### Token revocation and introspection
+
+`POST /api/v1/oauth/revoke` and `POST /api/v1/oauth/introspect` use the request and
+answer formats of RFC 7009 and RFC 7662, so that OAuth libraries can call them. Chabi
+does not claim more than that. The rules:
+
+- **A token is bound to its application.** Only the application a token was issued to can
+  revoke it. Any other application, in the same tenant or another, gets success and the
+  session lives.
+- **One answer for every application that cannot be identified.** A wrong secret, an
+  unknown or disabled application, an origin that is not allowed and a public application
+  where a confidential one is needed are all `invalid_client`, on all three transports.
+- **Body only.** The token and the credentials are read from the form body, never from
+  the query string, so they do not end up in URLs and access logs.
+- **Introspection needs a confidential application**, and answers exactly
+  `{"active":false}` for everything that is not an active access token of the caller's
+  tenant. Asking about a refresh token does not spend it.
+- **Audited without the token.** A revocation that ends a session records
+  `token.revoked` with the session and the kind of token. The token, its hash and its
+  `jti` are never logged or audited. A request that revokes nothing records nothing.
+- **Rate limited** per client address, with the same budget as sign-in.
+
+Known differences and limits:
+
+- Revoking any token of a session ends the whole session, refresh token and all. One
+  access token cannot be revoked while its session lives.
+- A resource server that verifies access tokens offline accepts them until `exp`. A
+  revocation is seen at once by Chabi's API and by both introspection routes.
+- An expired access token revokes nothing; revoke the refresh token to sign out.
+- Client-credentials tokens cannot be revoked (`unsupported_token_type`). They expire on
+  their own.
+- A token that belongs to another application is answered with success and left alone.
+  RFC 7009 section 2.1 describes refusing that request; Chabi does not, so that the
+  endpoint cannot be used to find out which tokens exist. `logout` has always done this.
+- Introspection reports access tokens only, has no `scope` member, and takes application
+  credentials only (no bearer token for the caller).
+- A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
+  object.
 
 ## OAuth 2.0 authorization code flow
 
@@ -778,7 +820,8 @@ server-side secret.
 - **HTTPS everywhere** with HSTS; `Secure` cookies are dropped over plain HTTP.
 - **Refresh in one place** and merge concurrent refreshes, or rotation's reuse
   detection will sign users out (and teach them to ignore it).
-- **Sign out through Chabi** (`/api/v1/auth/logout`) so the session dies on the
+- **Sign out through Chabi** (`/api/v1/auth/logout`, or `/api/v1/oauth/revoke` with the
+  refresh token) so the session dies on the
   server, not just in one browser.
 - **Authorize on the server.** Hiding a button is presentation; the API checks the
   permission on every request.
