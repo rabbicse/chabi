@@ -639,6 +639,7 @@ class VerifyTest(unittest.TestCase):
                 "claims",
                 "token_use",
                 "verification",
+                "no bearer token",
             ),
         )
 

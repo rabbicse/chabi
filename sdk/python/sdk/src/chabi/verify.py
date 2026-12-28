@@ -10,7 +10,7 @@ token string, which algorithms are accepted, which key may verify which algorith
 (``chabi.jwks``), the types of the claims, and that the token is an access token.
 
 A refusal is a ``TokenError``. Its ``str()`` is its code and nothing else; ``reason``
-is one word of ``REASONS`` for the server's own records, never a value from the token.
+is one of ``REASONS``, for the server's own records, never a value from the token.
 """
 
 from __future__ import annotations
@@ -26,10 +26,18 @@ from typing import Any, Callable, Mapping, Sequence
 
 import jwt
 
-from .errors import TokenError
+from .errors import ForbiddenError, TokenError
 from .jwks import ALGORITHMS, KeyCache
 
-__all__ = ["ALGORITHMS", "MAX_LEEWAY", "MAX_TOKEN_BYTES", "REASONS", "Claims", "Verifier"]
+__all__ = [
+    "ALGORITHMS",
+    "MAX_LEEWAY",
+    "MAX_TOKEN_BYTES",
+    "REASONS",
+    "Claims",
+    "Verifier",
+    "bearer_token",
+]
 
 # The longest token that is looked at, in bytes, as in src/jwt.
 MAX_TOKEN_BYTES = 16 * 1024
@@ -53,11 +61,15 @@ REASONS: tuple[str, ...] = (
     "claims",
     "token_use",
     "verification",
+    "no bearer token",
 )
 
 _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _SEGMENT = "[A-Za-z0-9_-]+"
 _FORM = re.compile(rf"({_SEGMENT})\.({_SEGMENT})\.({_SEGMENT})")
+
+# The value of an Authorization header that carries a bearer token.
+_BEARER = re.compile(r"bearer +(\S+)", re.IGNORECASE)
 
 _HEADER_NAMES = frozenset({"alg", "typ", "kid"})
 
@@ -99,6 +111,45 @@ class Claims:
     roles: tuple[str, ...]
     permissions: tuple[str, ...]
     raw: Mapping[str, Any]
+
+    def has_permission(self, permission: str) -> bool:
+        """Whether the token carries exactly this permission; case counts."""
+        return permission in self.permissions
+
+    def has_role(self, role: str) -> bool:
+        """Whether the token carries exactly this role; case counts."""
+        return role in self.roles
+
+    def require_permissions(self, *permissions: str) -> Claims:
+        """These claims if they carry every one of ``permissions``; with none named, always.
+
+        Raises ``ForbiddenError`` (answer 403).
+        """
+        if not all(self.has_permission(one) for one in permissions):
+            raise ForbiddenError()
+        return self
+
+    def require_any_role(self, *roles: str) -> Claims:
+        """These claims if they carry at least one of ``roles``; with none named, never.
+
+        Raises ``ForbiddenError`` (answer 403).
+        """
+        if not any(self.has_role(one) for one in roles):
+            raise ForbiddenError()
+        return self
+
+
+def bearer_token(authorization: str | None) -> str | None:
+    """The token of an ``Authorization`` header value ``Bearer <token>``, else ``None``.
+
+    The scheme is read in any letter case and is followed by one or more spaces. A
+    token holds no white space, and nothing may come before the scheme or after the
+    token.
+    """
+    if not isinstance(authorization, str):
+        return None
+    match = _BEARER.fullmatch(authorization)
+    return None if match is None else match.group(1)
 
 
 def _refused(reason: str, code: str = "invalid_token") -> TokenError:
@@ -315,6 +366,17 @@ class Verifier:
             allow_insecure_http=allow_insecure_http,
             now=now,
         )
+
+    def authenticate(self, authorization: str | None) -> Claims:
+        """The claims of the access token in an ``Authorization`` header value.
+
+        Raises ``TokenError`` with code ``missing_token`` when there is no bearer
+        token, and otherwise what ``verify`` raises.
+        """
+        token = bearer_token(authorization)
+        if token is None:
+            raise TokenError("missing_token", "no bearer token")
+        return self.verify(token)
 
     def verify(self, token: str) -> Claims:
         """The claims of ``token`` if it is a valid access token for this service.
