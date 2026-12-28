@@ -5,6 +5,49 @@ function hide(target: object, name: string, value: unknown): void {
   Object.defineProperty(target, name, { value, enumerable: false, writable: false, configurable: false });
 }
 
+/** How far a chain of causes is followed for a code. */
+const MAX_CAUSE_DEPTH = 5;
+
+/** A member of a foreign error, or undefined when reading it throws. */
+function read(value: unknown, name: string): unknown {
+  try {
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A stand-in for an error that came from outside the SDK (a failed fetch, a broken
+ * stream), holding its `name` and `code` and nothing else.
+ *
+ * The original is never kept: util.inspect prints a cause in full, and a fetch error
+ * can quote a header value in its message, hold the unparsed bytes of an answer, or
+ * carry the request. The name is that of the error itself; the code is its own or the
+ * first one down its chain of causes (where Node puts ECONNREFUSED). Either is kept
+ * only when it is a short plain identifier.
+ */
+export function safeCause(original: unknown): Error {
+  const safe = new Error("the request failed; only the name and the code of the failure are kept");
+  const name = read(original, "name");
+  if (typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(name)) safe.name = name;
+  let link = original;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && link !== undefined && link !== null; depth++) {
+    const code = read(link, "code");
+    if (typeof code === "string" && /^[A-Z][A-Z0-9_]{0,39}$/.test(code)) {
+      (safe as Error & { code?: string }).code = code;
+      break;
+    }
+    link = read(link, "cause");
+  }
+  return safe;
+}
+
+/** The options of an error whose cause comes from outside the SDK: the cause is replaced by its stand-in. */
+function withSafeCause(options: { cause?: unknown } | undefined): { cause?: unknown } | undefined {
+  return options !== undefined && "cause" in options ? { cause: safeCause(options.cause) } : undefined;
+}
+
 /**
  * The base of every error the SDK raises. `code` is the stable part: Chabi's code,
  * unchanged, or one of the SDK's own.
@@ -79,8 +122,9 @@ export class MfaRequiredError extends ChabiApiError {
  * documented shape, or its `state` or `iss` did not match the request.
  */
 export class ChabiUnavailableError extends ChabiError {
+  /** `cause` is not kept: the error holds a stand-in with the cause's name and code (see safeCause). */
   constructor(code: "unavailable" | "invalid_response", message: string, options?: { cause?: unknown }) {
-    super(code, message, options);
+    super(code, message, withSafeCause(options));
   }
 }
 
@@ -122,7 +166,8 @@ export class KeysUnavailableError extends ChabiError {
   readonly status = 503 as const;
 
   constructor(message = "the identity server's keys are not available", options?: { cause?: unknown }) {
-    super("identity_unavailable", message, options);
+    // As in ChabiUnavailableError: a stand-in for the cause, never the cause.
+    super("identity_unavailable", message, withSafeCause(options));
   }
 }
 

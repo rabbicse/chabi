@@ -51,6 +51,18 @@ export function assertSecureUrl(url: URL, allowInsecureHttp: boolean, what: stri
   throw new TypeError(`${what} must use https; http is accepted only for a loopback host or with allowInsecureHttp`);
 }
 
+/**
+ * Refuses a header that cannot be sent, before fetch sees it. fetch would refuse it too,
+ * with an error that quotes the value: a token with a line break in it would be printed
+ * by whatever logs the error. These messages name the header and never the value.
+ */
+function assertHeader(name: string, value: unknown): void {
+  if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) throw new TypeError("a header name is not one that can be sent");
+  if (typeof value !== "string" || !/^[\t\x20-\x7e\x80-\xff]*$/.test(value)) {
+    throw new TypeError(`the ${name} header holds a character that cannot be sent (a line break, a control character or one above U+00FF)`);
+  }
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -138,6 +150,7 @@ export function createHttp(options: HttpOptions): Http {
     headers["Accept"] = "application/json";
     if (bearer !== undefined) headers["Authorization"] = `Bearer ${bearer}`;
     if (authorization !== undefined) headers["Authorization"] = authorization;
+    for (const [name, value] of Object.entries(headers)) assertHeader(name, value);
     let payload: string | undefined;
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -162,6 +175,7 @@ export function createHttp(options: HttpOptions): Http {
       });
       text = await readBody(response);
     } catch (cause) {
+      // The error keeps the name and the code of `cause`, not `cause`: see safeCause.
       throw new ChabiUnavailableError("unavailable", `${label}: no answer`, { cause });
     }
 

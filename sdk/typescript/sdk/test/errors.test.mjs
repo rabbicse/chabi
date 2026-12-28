@@ -92,7 +92,7 @@ test("errors do not carry secrets", () => {
       json: JSON.stringify(e),
       spread: JSON.stringify({ ...e }),
       nested: JSON.stringify({ error: e }),
-      inspect: inspect(e, { depth: 5 }),
+      inspect: inspect(e, { depth: Infinity }),
       stack: e.stack,
     };
     for (const [form, text] of Object.entries(forms)) {
@@ -116,9 +116,25 @@ test("errors do not carry secrets", () => {
   // The session's end names its cause without printing what the cause keeps private.
   const signedOut = new SignedOutError(withPassword);
   assert.equal(signedOut.cause, withPassword);
-  for (const text of [String(signedOut), JSON.stringify(signedOut), inspect(signedOut, { depth: 5 }), signedOut.stack]) {
+  for (const text of [String(signedOut), JSON.stringify(signedOut), inspect(signedOut, { depth: Infinity }), signedOut.stack]) {
     assert.ok(!text.includes("PW-MARKER"));
   }
+
+  // The two errors that stand for an outage take a cause from outside the SDK (a fetch error,
+  // which can hold the request or the bytes of an answer). They keep its name and code only.
+  const outside = Object.assign(new TypeError("fetch failed for Bearer AT-MARKER", { cause: Object.assign(new Error("AT-MARKER"), { code: "ECONNREFUSED" }) }), {
+    data: "AT-MARKER",
+  });
+  for (const e of [new ChabiUnavailableError("unavailable", "no answer", { cause: outside }), new KeysUnavailableError(undefined, { cause: outside })]) {
+    assert.notEqual(e.cause, outside);
+    assert.equal(e.cause.name, "TypeError");
+    assert.equal(e.cause.code, "ECONNREFUSED");
+    for (const text of [String(e), JSON.stringify(e), inspect(e, { depth: Infinity, showHidden: true }), e.stack]) {
+      assert.ok(!text.includes("AT-MARKER"), `${e.name} carries its cause: ${text}`);
+    }
+  }
+  assert.equal(new ChabiUnavailableError("unavailable", "no answer").cause, undefined);
+  assert.equal(new KeysUnavailableError().cause, undefined);
 });
 
 test("token errors have the statuses the examples use", () => {

@@ -219,7 +219,11 @@ test("no answer is unavailable", async () => {
   assert.ok(e instanceof ChabiUnavailableError);
   assert.equal(e.code, "unavailable");
   assert.equal(e.message, "POST /api/v1/auth/login: no answer");
+  // What failed is named by `cause`, a stand-in that holds the name and the code and nothing else.
   assert.ok(e.cause instanceof Error);
+  assert.equal(e.cause.name, "TypeError");
+  assert.equal(e.cause.code, "ECONNREFUSED");
+  assert.equal(e.cause.cause, undefined);
 
   await withFake(async (chabi) => {
     chabi.delay(LOGIN, 400);
@@ -228,6 +232,7 @@ test("no answer is unavailable", async () => {
     const slow = await rejection(http.call("POST", LOGIN, { body: credentials(chabi) }));
     assert.ok(slow instanceof ChabiUnavailableError);
     assert.equal(slow.code, "unavailable");
+    assert.equal(slow.cause.name, "TimeoutError");
     assert.ok(Date.now() - started < 350, "the call ended at the timeout, not at the answer");
   });
 });
@@ -271,7 +276,8 @@ test("credentials are not sent over plain HTTP", async () => {
 test("errors do not carry secrets", () =>
   withFake(async (chabi, http) => {
     const clean = (e, ...markers) => {
-      const forms = [String(e), e.message, JSON.stringify(e), inspect(e, { depth: 8 }), String(e.stack), String(e.cause?.message), String(e.cause?.cause?.message)];
+      // util.inspect follows `cause` and every enumerable member, however deep: that is what a logger prints.
+      const forms = [String(e), e.message, JSON.stringify(e), JSON.stringify({ ...e }), inspect(e, { depth: Infinity }), String(e.stack)];
       for (const marker of markers) {
         for (const form of forms) assert.equal(form.includes(marker), false, `${marker} in ${form}`);
       }
@@ -310,6 +316,106 @@ test("errors do not carry secrets", () =>
     assert.equal(refused.details.password, "PW-MARKER is too common");
     clean(refused, "PW-MARKER");
   }));
+
+test("a header value that cannot be sent is refused without being quoted", () =>
+  withFake(async (chabi) => {
+    let fetched = 0;
+    const http = createHttp({ baseUrl: chabi.url, fetch: (...args) => (fetched++, fetch(...args)) });
+    const calls = [
+      { bearer: "AT\nMARKER" },
+      { bearer: "AT\rMARKER" },
+      { bearer: "AT\0MARKER" },
+      { bearer: "MARKER\u2603" },
+      { authorization: "Basic x\r\nMARKER" },
+      { authorization: "Basic MARKER\n" },
+      { headers: { "X-Forwarded-For": "203.0.113.7\r\nX-MARKER: 1" } },
+      { headers: { "User-Agent": "MARKER\u0001" } },
+      { headers: { "X-MARKER\r\nX-Other": "1" } },
+      { headers: { "X MARKER": "1" } },
+      { headers: { "": "MARKER" } },
+    ];
+    for (const options of calls) {
+      const e = await rejection(http.call("GET", "/api/v1/auth/me", options));
+      assert.ok(e instanceof TypeError, `${JSON.stringify(options)} gave ${e?.name}: ${e?.message}`);
+      for (const form of [String(e), e.message, JSON.stringify(e), String(e.stack), inspect(e, { depth: Infinity, showHidden: true })]) {
+        assert.equal(form.includes("MARKER"), false, `the value is in ${form}`);
+      }
+    }
+    assert.equal(fetched, 0, "nothing was handed to fetch");
+    assert.equal(chabi.requests.length, 0, "nothing was sent");
+
+    // What can be sent still is: a tab, and the bytes above ASCII that a header may hold.
+    await http.call("POST", LOGIN, { body: credentials(chabi), headers: { "X-Note": "a\tb \u00e9" } });
+    assert.equal(chabi.requests.length, 1);
+  }));
+
+test("a failed fetch's error is not kept as the cause", async () => {
+  const everyForm = (e) => [String(e), e.message, JSON.stringify(e), String(e.stack), inspect(e, { depth: Infinity, showHidden: true }), inspect(e.cause, { depth: Infinity, showHidden: true })];
+
+  // What undici and other fetches hang on their errors: the unparsed bytes of the answer, the request, a nested cause.
+  const inner = Object.assign(new Error("parse error near MARKER"), { code: "HPE_INVALID_CONSTANT", data: "HTTP/1.1 200 OK\r\n\r\n{\"access_token\":\"MARKER\"}" });
+  const thrown = Object.assign(new TypeError("fetch failed for Bearer MARKER", { cause: inner }), {
+    data: Buffer.from("MARKER"),
+    request: { headers: { authorization: "Bearer MARKER" } },
+    response: { body: "MARKER" },
+  });
+  const failing = createHttp({ baseUrl: "https://id.example.com", fetch: async () => Promise.reject(thrown) });
+  const e = await rejection(failing.call("POST", LOGIN, { body: { password: "p" }, bearer: "MARKER" }));
+  assert.ok(e instanceof ChabiUnavailableError);
+  assert.equal(e.code, "unavailable");
+  assert.notEqual(e.cause, thrown);
+  assert.ok(e.cause instanceof Error);
+  assert.equal(e.cause.name, "TypeError");
+  assert.equal(e.cause.code, "HPE_INVALID_CONSTANT", "the code is read from the chain of causes");
+  assert.equal(e.cause.cause, undefined);
+  assert.equal(e.cause.data, undefined);
+  assert.deepEqual(Object.keys(e.cause).sort(), ["code", "name"]);
+  for (const form of everyForm(e)) assert.equal(form.includes("MARKER"), false, `MARKER in ${form}`);
+
+  // A code on the error itself wins over a deeper one.
+  const own = Object.assign(new Error("x", { cause: inner }), { code: "ECONNRESET" });
+  const reset = await rejection(createHttp({ baseUrl: "https://id.example.com", fetch: () => Promise.reject(own) }).call("GET", "/x"));
+  assert.equal(reset.cause.code, "ECONNRESET");
+  assert.equal(reset.cause.name, "Error");
+
+  // A name or a code that is not a plain identifier is not kept: it could be anything.
+  const odd = [
+    "Bearer MARKER",
+    { message: "MARKER", name: "Bearer MARKER", code: "token=MARKER" },
+    Object.assign(new Error("MARKER"), { name: "MARKER leaked", code: 23 }),
+    Object.assign(new Error("MARKER"), { name: "E".repeat(200), code: "C".repeat(200) }),
+    { get name() { throw new Error("MARKER"); }, get code() { throw new Error("MARKER"); }, get cause() { throw new Error("MARKER"); } },
+    null,
+    undefined,
+  ];
+  for (const value of odd) {
+    const http = createHttp({ baseUrl: "https://id.example.com", fetch: () => Promise.reject(value) });
+    const failed = await rejection(http.call("GET", "/x", { bearer: "MARKER" }));
+    assert.ok(failed instanceof ChabiUnavailableError);
+    assert.ok(failed.cause instanceof Error);
+    assert.equal(failed.cause.name, "Error");
+    assert.equal(failed.cause.code, undefined);
+    for (const form of everyForm(failed)) assert.equal(form.includes("MARKER"), false, `MARKER in ${form}`);
+  }
+
+  // A cause chain that never ends is not followed forever.
+  const loop = new Error("MARKER");
+  loop.cause = loop;
+  const looped = await rejection(createHttp({ baseUrl: "https://id.example.com", fetch: () => Promise.reject(loop) }).call("GET", "/x"));
+  assert.equal(looped.cause.code, undefined);
+
+  // The same holds when the answer breaks off while its body is read.
+  const body = new ReadableStream({
+    pull(controller) {
+      controller.error(Object.assign(new Error("terminated after MARKER"), { code: "UND_ERR_SOCKET", data: "MARKER" }));
+    },
+  });
+  const cut = createHttp({ baseUrl: "https://id.example.com", fetch: async () => new Response(body, { status: 200 }) });
+  const broken = await rejection(cut.call("GET", "/x"));
+  assert.equal(broken.code, "unavailable");
+  assert.equal(broken.cause.code, "UND_ERR_SOCKET");
+  for (const form of everyForm(broken)) assert.equal(form.includes("MARKER"), false, `MARKER in ${form}`);
+});
 
 // The fake is what the other tests stand on, so the parts of it they rely on are pinned here.
 
