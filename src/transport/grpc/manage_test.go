@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
@@ -411,4 +412,37 @@ func TestExportAuditEvents(t *testing.T) {
 		})
 	}
 	export(&chabipb.ExportAuditEventsRequest{Limit: 1000})
+}
+
+// A protobuf string must be valid UTF-8, so one stored event that is not must
+// not make its page impossible to send.
+func TestAuditEventsWithInvalidUTF8(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	if err := h.env.Store.AppendAuditEvent(t.Context(), &domain.AuditEvent{
+		ID: "bad-text", TenantID: tid, Type: "test.text", ActorType: "anonymous", UserAgent: "agent \xff",
+		Metadata: map[string]string{"name": "caf\xc3"}, CreatedAt: h.env.Clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.env.Clock.Advance(time.Minute)
+
+	check := func(name string, events []*chabipb.AuditEvent) {
+		t.Helper()
+		if len(events) != 1 || events[0].GetUserAgent() != "agent \uFFFD" || events[0].GetMetadata()["name"] != "caf\uFFFD" {
+			t.Errorf("%s: %v", name, events)
+		}
+	}
+	list, err := h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Type: "test.text"})
+	if err != nil {
+		t.Errorf("list: %v", err)
+	} else {
+		check("list", list.GetEvents())
+	}
+	page, err := h.audit.ExportAuditEvents(h.root(), &chabipb.ExportAuditEventsRequest{TenantId: tid, Type: "test.text"})
+	if err != nil {
+		t.Errorf("export: %v", err)
+	} else {
+		check("export", page.GetEvents())
+	}
 }

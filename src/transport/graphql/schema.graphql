@@ -129,9 +129,13 @@ type Query {
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int, cursor: String): AuditEventConnection
   """
-  The tenant's audit trail oldest first, for pulling into another system. Events of the last ten seconds are held back. Keep nextCursor and send it again later to get what is new; store the cursor only after you have stored every line. Clock differences between instances and the time a write takes count together against the ten seconds. With a cursor, from cannot go back before it; to read a window again, leave the cursor out.
+  New, not independently reviewed. The tenant's audit trail oldest first, for pulling into another system. A page holds 500 events unless limit (1 to 1000) says otherwise; one with fewer than the limit is the last one for now. Keep nextCursor and send it again later to get what is new; store the cursor only after you have stored every event.
+
+  Events of the last ten seconds are held back. Clock differences between instances and the time a write takes count together against those ten seconds; if they come to more, an event can be missed. With a cursor, from cannot go back before it; to read a window again, leave the cursor out and drop duplicates by id.
+
+  from (inclusive) and to (exclusive) are RFC 3339 times. A request may contain one auditExport field; any other fails with validation_failed.
   """
-  auditExport(tenantId: ID!, type: String, actorId: String, from: Time, to: Time, cursor: String, limit: Int): AuditExportPage
+  auditExport(tenantId: ID!, type: String, actorId: String, from: String, to: String, cursor: String, limit: Int): AuditExportPage
 }
 
 type Mutation {

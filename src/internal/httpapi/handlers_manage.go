@@ -621,7 +621,12 @@ func timeParam(q url.Values, name string) (time.Time, error) {
 	if !q.Has(name) {
 		return time.Time{}, nil
 	}
-	v := q.Get(name)
+	return ParseTime(name, q.Get(name))
+}
+
+// ParseTime reads the RFC 3339 time v of the field name. GraphQL reads its
+// times with it too, so both answer the same.
+func ParseTime(name, v string) (time.Time, error) {
 	if v == "" {
 		return time.Time{}, domain.Invalid(name, "must not be empty")
 	}

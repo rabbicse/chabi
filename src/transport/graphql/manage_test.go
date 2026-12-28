@@ -259,7 +259,7 @@ func TestAuditExport(t *testing.T) {
 	h := newHarness(t, nil)
 	tid, client := h.tenant("acme")
 	h.user(client, "ada@example.com")
-	const export = `query($t: ID!, $type: String, $actor: String, $from: Time, $to: Time, $cursor: String, $limit: Int) {
+	const export = `query($t: ID!, $type: String, $actor: String, $from: String, $to: String, $cursor: String, $limit: Int) {
 		auditExport(tenantId: $t, type: $type, actorId: $actor, from: $from, to: $to, cursor: $cursor, limit: $limit) { items { id type actorId metadata createdAt } nextCursor } }`
 	run := func(vars M) result {
 		t.Helper()
@@ -351,5 +351,89 @@ func TestFailedAuditExportKeepsOtherFields(t *testing.T) {
 	}`, M{"t": tid}), "validation_failed")
 	if r.codeAt("auditExport") != "validation_failed" || r.at("auditExport") != nil || r.num("auditEvents.total") == 0 {
 		t.Fatalf("a failed export changed the rest of the answer: %s", r.Raw)
+	}
+}
+
+// from and to follow the rules of REST: an RFC 3339 string, or
+// validation_failed on that argument. A number is refused, not read as seconds.
+func TestAuditExportTimes(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	h.env.Clock.Advance(time.Minute)
+	for _, arg := range []string{"from", "to"} {
+		query := `query($t: ID!, $at: String) { auditExport(tenantId: $t, ` + arg + `: $at) { items { id } } }`
+		for _, bad := range []string{"yesterday", "", "1767225600000", "2030-01-01"} {
+			r := h.fails(h.gql(adminKey, query, M{"t": tid, "at": bad}), "validation_failed")
+			if r.Errors[0].Extensions.Details[arg] == "" {
+				t.Errorf("%s: %q: no detail for the argument: %s", arg, bad, r.Raw)
+			}
+		}
+		h.fails(h.gql(adminKey, query, M{"t": tid, "at": 1767225600000}), "invalid_query")
+		h.ok(h.gql(adminKey, query, M{"t": tid, "at": nil}))
+	}
+
+	// A bound keeps its fraction and its offset.
+	at := h.env.Clock.Now().Add(-time.Minute)
+	east := at.In(time.FixedZone("", 6*3600)).Format(time.RFC3339Nano)
+	later := at.Add(time.Microsecond).Format(time.RFC3339Nano)
+	const count = `query($t: ID!, $at: String) { auditExport(tenantId: $t, from: $at) { items { id } } }`
+	if r := h.ok(h.gql(adminKey, count, M{"t": tid, "at": east})); len(r.at("auditExport.items").([]any)) == 0 {
+		t.Errorf("from at the events, with an offset: %s", r.Raw)
+	}
+	if r := h.ok(h.gql(adminKey, count, M{"t": tid, "at": later})); len(r.at("auditExport.items").([]any)) != 0 {
+		t.Errorf("from just after the events: %s", r.Raw)
+	}
+}
+
+// One request reads one page of the export, however many aliases it has.
+func TestOneAuditExportPerRequest(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	r := h.gql(adminKey, `query($t: ID!) {
+		a: auditExport(tenantId: $t) { nextCursor }
+		b: auditExport(tenantId: $t) { nextCursor }
+		c: auditExport(tenantId: $t) { nextCursor }
+	}`, M{"t": tid})
+	answered := 0
+	for _, alias := range []string{"a", "b", "c"} {
+		if r.at(alias) != nil {
+			answered++
+		} else if r.codeAt(alias) != "validation_failed" {
+			t.Errorf("%s: %q", alias, r.codeAt(alias))
+		}
+	}
+	if answered != 1 || len(r.Errors) != 2 {
+		t.Fatalf("%d of 3 exports were answered: %s", answered, r.Raw)
+	}
+	h.ok(h.gql(adminKey, `query($t: ID!) { auditExport(tenantId: $t) { nextCursor } }`, M{"t": tid}))
+}
+
+// The cursor of a REST page continues the same export here.
+func TestAuditExportContinuesFromREST(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	h.user(client, "ada@example.com")
+	h.user(client, "bob@example.com")
+	h.env.Clock.Advance(time.Minute)
+	const typ = "user.registered"
+
+	req, _ := http.NewRequest("GET", h.srv.URL+"/api/v1/tenants/"+tid+"/audit-events/export?limit=1&type="+typ, nil)
+	req.Header.Set("Authorization", "Bearer "+adminKey)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	cursor := res.Header.Get("Next-Cursor")
+	if res.StatusCode != 200 || cursor == "" {
+		t.Fatalf("REST export: %d, cursor %q", res.StatusCode, cursor)
+	}
+
+	const export = `query($t: ID!, $type: String, $cursor: String) { auditExport(tenantId: $t, type: $type, cursor: $cursor) { items { id } } }`
+	all := h.ok(h.gql(adminKey, export, M{"t": tid, "type": typ}))
+	rest := h.ok(h.gql(adminKey, export, M{"t": tid, "type": typ, "cursor": cursor}))
+	if len(all.at("auditExport.items").([]any)) != 2 || len(rest.at("auditExport.items").([]any)) != 1 ||
+		rest.str("auditExport.items.0.id") != all.str("auditExport.items.1.id") {
+		t.Fatalf("after the REST page: %s, want the second of %s", rest.Raw, all.Raw)
 	}
 }

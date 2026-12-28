@@ -15,8 +15,8 @@ breaking changes; they are marked **Breaking**.
   `GET /api/v1/tenants/{tenant_id}/audit-events/export` answers JSON Lines
   (`application/x-ndjson`), one event per line; errors are the usual envelope. GraphQL has
   `auditExport` and gRPC `AuditService.ExportAuditEvents`, which return the same events as
-  typed objects. It needs the credential the audit list needs: the root admin key or a
-  tenant administrator.
+  typed objects; a GraphQL request may contain one `auditExport` field. It needs the
+  credential the audit list needs: the root admin key or a tenant administrator.
   - Filters: `from` (inclusive), `to` (exclusive), `type` and `actor_id`. A page holds 500
     events unless `limit` (1 to 1000) says otherwise. The `Next-Cursor` response header
     (`nextCursor`, `next_cursor`) is the place to continue from; browsers can read it
@@ -511,6 +511,10 @@ breaking changes; they are marked **Breaking**.
 - The full-stack example's web app is redesigned, and its README shows screenshots.
 
 ### Fixed
+
+- **`ListAuditEvents` over gRPC no longer fails on text that is not valid UTF-8.** One stored
+  event with such a user agent made every page that held it an `INTERNAL` error. The
+  invalid bytes are now answered as U+FFFD.
 
 - **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch
   public keys while holding a lock, so if the keys endpoint accepted connections but never

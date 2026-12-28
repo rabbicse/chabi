@@ -6,6 +6,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
@@ -562,12 +563,16 @@ type auditExportPage struct {
 func (r *resolver) AuditExport(ctx context.Context, args struct {
 	TenantID              graphql.ID
 	Type, ActorID, Cursor *string
-	From, To              *graphql.Time
+	From, To              *string
 	Limit                 *int32
 }) (*auditExportPage, error) {
 	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
 	if err != nil {
 		return nil, err
+	}
+	// A page can hold 1000 events, so aliases must not multiply it.
+	if callerFrom(ctx).exports.Add(1) > 1 {
+		return nil, domain.Invalid("auditExport", "may be asked for only once in a request")
 	}
 	// As on auditEvents, a limit of 0 and an empty cursor are refused, not read
 	// as absent; the service reads them as "not sent".
@@ -577,7 +582,17 @@ func (r *resolver) AuditExport(ctx context.Context, args struct {
 	if args.Cursor != nil && *args.Cursor == "" {
 		return nil, domain.Invalid("cursor", "must not be empty")
 	}
-	f := store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID), From: deref(args.From).Time, Until: deref(args.To).Time}
+	f := store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID)}
+	if args.From != nil {
+		if f.From, err = httpapi.ParseTime("from", *args.From); err != nil {
+			return nil, err
+		}
+	}
+	if args.To != nil {
+		if f.Until, err = httpapi.ParseTime("to", *args.To); err != nil {
+			return nil, err
+		}
+	}
 	x, err := r.svc.ExportAuditEvents(ctx, tenantID, f, deref(args.Cursor), int(deref(args.Limit)))
 	if err != nil {
 		return nil, err
