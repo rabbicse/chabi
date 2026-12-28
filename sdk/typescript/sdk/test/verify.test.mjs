@@ -585,6 +585,19 @@ test("null is an absent claim, as it is for Chabi's guard", LIMIT, async () => {
   });
 });
 
+test("a typ header that is not a string is refused, as Chabi's guard refuses it", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v }) => {
+    const payload = b64url(payloadOf(await chabi.signAccessToken()));
+    const withTyp = (typ) => signSegments(chabi, b64url({ ...RS256_HEADER, typ }), payload);
+    for (const typ of [5, 0, true, false, {}, ["JWT"]]) {
+      await refused(v.verify(withTyp(typ)), "invalid_token", "malformed");
+    }
+    assert.equal(chabi.jwks.fetches, 0, "refused before the key set is asked for");
+    // The guard does not look at the value: any string, null and no member at all pass.
+    for (const typ of ["JWT", "at+jwt", "", null, undefined]) assert.ok(await v.verify(withTyp(typ)), `typ ${typ}`);
+  });
+});
+
 test("the list of audiences is copied when the verifier is made", LIMIT, async () => {
   await withVerifier(async ({ chabi, verifier }) => {
     const audience = ["a"];

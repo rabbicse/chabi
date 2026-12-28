@@ -311,12 +311,14 @@ export function createVerifier(options: VerifierOptions): Verifier {
 
     // 2. The header. The algorithm is checked before any key is looked up or fetched: a
     // token that names "none", an HMAC or any other algorithm costs no request to Chabi.
-    let header: { alg?: unknown; kid?: unknown };
+    let header: { alg?: unknown; kid?: unknown; typ?: unknown };
     try {
       header = decodeProtectedHeader(token);
     } catch {
       throw invalid("malformed");
     }
+    // Chabi's guard reads `typ` as a string and looks no further: absent, null or any string.
+    if (header.typ !== undefined && header.typ !== null && typeof header.typ !== "string") throw invalid("malformed");
     const alg = header.alg;
     if (typeof alg !== "string" || !accepted.has(alg)) throw invalid("algorithm");
     const algorithm = alg as Algorithm;
