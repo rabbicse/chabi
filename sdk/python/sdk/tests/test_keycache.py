@@ -53,6 +53,32 @@ def wait_until(condition: Callable[[], bool], limit: float = 5.0) -> bool:
     return condition()
 
 
+class Skew:
+    """The cache's clock for its real waits, which a test moves ahead without waiting."""
+
+    def __init__(self) -> None:
+        self.by = 0.0
+
+    def __call__(self) -> float:
+        return time.monotonic() + self.by
+
+
+def fetch_threads() -> list[threading.Thread]:
+    """The threads that are fetching a key set now."""
+    return [thread for thread in threading.enumerate() if thread.name == "chabi-jwks"]
+
+
+def ended(threads: list[threading.Thread], limit: float = 10.0) -> bool:
+    for thread in threads:
+        thread.join(limit)
+    return not any(thread.is_alive() for thread in threads)
+
+
+def idle(cache: KeyCache) -> bool:
+    """Wait until the cache has no fetch running and has recorded how the last one ended."""
+    return wait_until(lambda: cache._current is None)
+
+
 def key_set_requests(fake: FakeChabi) -> int:
     """Every request for the key set, also those answered by ``fail_next``."""
     return sum(1 for request in list(fake.requests) if request["path"] == JWKS_PATH)
@@ -165,9 +191,10 @@ class KeyCacheTest(unittest.TestCase):
                 began = time.monotonic()
                 self.assert_key(cache.key("key-1", "RS256"), "key-1")
                 self.assertLess(time.monotonic() - began, 0.02 + 0.5)
+                # The fetch may outlast the short wait. Let it end before the clock
+                # moves, or the next step would find it running and start none.
+                self.assertTrue(idle(cache))
             # It did try, and not on every call: 301, 301 + 33 and the hour later.
-            self.assertTrue(wait_until(lambda: fake.jwks.fetches == 4))
-            time.sleep(0.1)
             self.assertEqual(fake.jwks.fetches, 4)
 
             # With no key at all there is nothing to fall back on: 503, never 401.
@@ -248,40 +275,161 @@ class KeyCacheTest(unittest.TestCase):
                 return Response(200, {}, late)
 
             clock = Clock()
+            skew = Skew()
             try:
-                # No keys: the caller is answered at the limit, and the next one fetches again.
-                empty = make(fake, clock, timeout=0.2)
-                with mock.patch("chabi.jwks.send", hung):
-                    began = time.monotonic()
-                    self.assert_unavailable(empty)
-                    self.assertLess(time.monotonic() - began, 0.2 + FETCH_GRACE + 0.5)
-                    self.assertEqual(calls, [0.2])
-                    self.assert_unavailable(empty)
-                    self.assertEqual(calls, [0.2, 0.2])
+                with mock.patch("chabi.jwks._monotonic", skew):
+                    # No keys: the caller is answered at the limit, and the next one fetches
+                    # again. Every fetch of this cache hangs, so its short time limit is
+                    # never the limit of a real fetch.
+                    empty = make(fake, clock, timeout=0.2)
+                    with mock.patch("chabi.jwks.send", hung):
+                        began = time.monotonic()
+                        self.assert_unavailable(empty)
+                        waited = time.monotonic() - began
+                        self.assertGreaterEqual(waited, 0.2 + FETCH_GRACE - 0.05)
+                        self.assertLess(waited, 0.2 + FETCH_GRACE + 3.0)
+                        self.assertTrue(wait_until(lambda: calls == [0.2]))
+                        self.assert_unavailable(empty)
+                        self.assertTrue(wait_until(lambda: calls == [0.2, 0.2]))
 
-                # With keys: the old key keeps working, the hung fetch counts as a failed
-                # one, and the next fetch starts when the floor allows it.
-                cache = make(fake, clock, timeout=0.2, stale_wait=0.05)
-                self.assert_key(cache.key("key-1", "RS256"), "key-1")
-                new = fake.jwks.rotate(keep_old=False)
-                clock.t += 301
-                del calls[:]
-                with mock.patch("chabi.jwks.send", hung):
+                    # With keys: the old key keeps working, the hung fetch counts as a
+                    # failed one, and the next fetch starts when the floor allows it.
+                    cache = make(fake, clock, stale_wait=0.05)
                     self.assert_key(cache.key("key-1", "RS256"), "key-1")
-                    self.assertEqual(len(calls), 1)
-                    time.sleep(0.2 + FETCH_GRACE + 0.1)
-                    # Past the limit, the fetch is over: this call marks it failed.
+                    new = fake.jwks.rotate(keep_old=False)
+                    clock.t += 301
+                    del calls[:]
+                    with mock.patch("chabi.jwks.send", hung):
+                        self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                        self.assertTrue(wait_until(lambda: len(calls) == 1))
+                        hanging = fetch_threads()
+                        self.assertGreaterEqual(len(hanging), 3)
+                        # Just short of the limit it is still the fetch that is running.
+                        clock.t += 5.0 + FETCH_GRACE - 0.5
+                        skew.by += 5.0 + FETCH_GRACE - 0.5
+                        self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                        self.assertIsNotNone(cache._current)
+                        # Past the limit, the fetch is over: this call marks it failed.
+                        clock.t += 0.5
+                        skew.by += 0.5
+                        self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                        self.assertIsNone(cache._current)
+                        self.assertIsNone(cache.key(new, "RS256"))
+                        self.assertEqual(len(calls), 1)
+                    # The floor is counted from the limit.
+                    clock.t += 29.9
+                    self.assertIsNone(cache.key(new, "RS256"))
+                    clock.t += 0.1
+                    self.assert_key(cache.key(new, "RS256"), new)
+                    self.assertIsNone(cache.key("key-1", "RS256"))
+                    # The hung fetch answers at last, with the old keys, while another fetch
+                    # runs: nobody is listening, and it does not end the fetch that runs.
+                    fake.jwks.stall(True)
+                    clock.t += 301
+                    before = fake.jwks.fetches
+                    self.assert_key(cache.key(new, "RS256"), new)
+                    self.assertTrue(wait_until(lambda: fake.jwks.fetches == before + 1))
+                    running = cache._current
+                    self.assertIsNotNone(running)
+                    release.set()
+                    self.assertTrue(ended(hanging))
+                    self.assertIs(cache._current, running)
+                    fake.jwks.stall(False)
+                    self.assertTrue(idle(cache))
+                    self.assert_key(cache.key(new, "RS256"), new)
+                    self.assertIsNone(cache.key("key-1", "RS256"))
+            finally:
+                release.set()
+
+    def test_a_fetch_given_up_on_failed_at_its_time_limit_not_when_that_was_noticed(self) -> None:
+        # As src/guard, where a hung fetch ends at its time limit whether or not anybody
+        # asks: after an idle hour the floor is long over, and a new key is fetched at once.
+        release = threading.Event()
+        calls: list[float] = []
+
+        def hung(url: str, request: Any, timeout: float) -> Response:
+            calls.append(timeout)
+            release.wait(30)
+            return Response(503, {}, b"")
+
+        with FakeChabi() as fake:
+            clock = Clock()
+            skew = Skew()
+            try:
+                with mock.patch("chabi.jwks._monotonic", skew):
+                    cache = make(fake, clock, stale_wait=0.02)
+                    self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                    clock.t += 301
+                    with mock.patch("chabi.jwks.send", hung):
+                        self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                        self.assertTrue(wait_until(lambda: len(calls) == 1))
+                    # Nobody asks for an hour, and the fetch never answers.
+                    clock.t += 3600
+                    skew.by += 3600
+                    new = fake.jwks.rotate()
+                    self.assert_key(cache.key(new, "RS256"), new)
+                    self.assertEqual(fake.jwks.fetches, 2)
+            finally:
+                release.set()
+
+    def test_an_answer_after_the_time_limit_is_a_failed_fetch(self) -> None:
+        # What a slow fetch does to the cache must not depend on whether somebody
+        # happened to ask while it ran: past its limit it has failed, whatever it brings.
+        release = threading.Event()
+        calls: list[float] = []
+        with FakeChabi() as fake:
+            clock = Clock()
+            skew = Skew()
+            late: list[bytes] = []
+
+            def slow(url: str, request: Any, timeout: float) -> Response:
+                calls.append(timeout)
+                release.wait(30)
+                return Response(200, {}, late[0])
+
+            try:
+                with mock.patch("chabi.jwks._monotonic", skew):
+                    cache = make(fake, clock, stale_wait=0.02)
+                    self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                    new = fake.jwks.rotate(keep_old=False)
+                    late.append(json.dumps(fake.jwks.document()).encode())
+                    clock.t += 301
+                    with mock.patch("chabi.jwks.send", slow):
+                        self.assert_key(cache.key("key-1", "RS256"), "key-1")
+                        self.assertTrue(wait_until(lambda: len(calls) == 1))
+                        running = fetch_threads()
+                        self.assertGreaterEqual(len(running), 1)
+                        # The limit passes with nobody asking, and then the answer comes.
+                        clock.t += 5.0 + FETCH_GRACE
+                        skew.by += 5.0 + FETCH_GRACE
+                        release.set()
+                        self.assertTrue(ended(running))
+                    self.assertIsNone(cache._current)
                     self.assert_key(cache.key("key-1", "RS256"), "key-1")
                     self.assertIsNone(cache.key(new, "RS256"))
-                    self.assertEqual(len(calls), 1)
-                clock.t += 30
-                self.assert_key(cache.key(new, "RS256"), new)
-                self.assertIsNone(cache.key("key-1", "RS256"))
-                # The hung fetch answers at last, with the old keys: nobody is listening.
-                release.set()
-                time.sleep(0.3)
-                self.assert_key(cache.key(new, "RS256"), new)
-                self.assertIsNone(cache.key("key-1", "RS256"))
+                    self.assertEqual(fake.jwks.fetches, 1)
+                    # It failed at its limit: the floor runs from there.
+                    clock.t += 29.9
+                    self.assertIsNone(cache.key(new, "RS256"))
+                    clock.t += 0.1
+                    self.assert_key(cache.key(new, "RS256"), new)
+                    self.assertEqual(fake.jwks.fetches, 2)
+
+                    # An answer inside the limit is taken as before.
+                    release.clear()
+                    del calls[:]
+                    newer = fake.jwks.rotate(keep_old=False)
+                    late[0] = json.dumps(fake.jwks.document()).encode()
+                    clock.t += 301
+                    with mock.patch("chabi.jwks.send", slow):
+                        self.assert_key(cache.key(new, "RS256"), new)
+                        self.assertTrue(wait_until(lambda: len(calls) == 1))
+                        running = fetch_threads()
+                        skew.by += 5.0 + FETCH_GRACE - 0.5
+                        release.set()
+                        self.assertTrue(ended(running))
+                    self.assert_key(cache.key(newer, "RS256"), newer)
+                    self.assertIsNone(cache.key(new, "RS256"))
             finally:
                 release.set()
 
@@ -329,6 +477,15 @@ class KeyCacheTest(unittest.TestCase):
                 b'{"keys": "key-1"}',
                 b'{"keys": [7]}',
                 b'{"keys": [{"kty": "RSA", "kid": 7}]}',
+                # What Go's decoder refuses and Python's reads when asked nicely: a byte
+                # order mark, UTF-16 and UTF-32, and numbers that are not JSON.
+                b"\xef\xbb\xbf" + good,
+                good.decode().encode("utf-16"),
+                good.decode().encode("utf-16-le"),
+                good.decode().encode("utf-32"),
+                good[:-1] + b', "x": NaN}',
+                good[:-1] + b', "x": Infinity}',
+                good[:-1] + b', "x": -Infinity}',
                 # A real key set, one byte over the limit: only its size is wrong.
                 good + b" " * (MAX_BODY_BYTES + 1 - len(good)),
             ):

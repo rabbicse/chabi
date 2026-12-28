@@ -27,6 +27,10 @@ from .errors import KeysUnavailableError
 
 ALGORITHMS: tuple[str, ...] = ("RS256", "RS384", "RS512")
 
+# The clock of the real waits: how long a caller waits and when a fetch is given up on.
+# A name of its own, so that a test can move it without waiting.
+_monotonic = time.monotonic
+
 # The shortest time between two fetches of the key set once a fetch has worked,
 # whether the last fetch worked or not. Tokens with made-up key IDs cannot be
 # used to hammer Chabi, and an outage is not retried on every request.
@@ -208,14 +212,20 @@ class CacheState:
         return self._have_keys
 
 
+def _not_json(name: str) -> Any:
+    raise ValueError("not JSON")
+
+
 class _Fetch:
     """One fetch of the key set, shared by every caller that needs it."""
 
-    __slots__ = ("done", "started")
+    __slots__ = ("done", "started", "deadline", "failed_at")
 
-    def __init__(self) -> None:
+    def __init__(self, limit: float, now: float) -> None:
         self.done = threading.Event()  # set when the fetch has ended
-        self.started = time.monotonic()
+        self.started = _monotonic()
+        self.deadline = self.started + limit  # past this it is given up on
+        self.failed_at = now + limit  # the same moment on the cache's clock
 
 
 class KeyCache:
@@ -272,7 +282,7 @@ class KeyCache:
             # Both waits are counted from the start of the fetch, not from this call:
             # while a fetch hangs, only the callers of its first moments wait for it.
             limit = self._stale_wait if found.known else self._timeout + FETCH_GRACE
-            left = fetch.started + limit - time.monotonic()
+            left = fetch.started + limit - _monotonic()
             if not fetch.done.wait(max(left, 0.0)) and found.known:
                 return found.key
         with self._lock:
@@ -284,7 +294,7 @@ class KeyCache:
 
     def _start(self) -> None:
         """Start the fetch that ``lookup`` asked for. The caller holds the lock."""
-        fetch = _Fetch()
+        fetch = _Fetch(self._timeout + FETCH_GRACE, self._now())
         self._current = fetch
         started = False
         try:
@@ -305,14 +315,20 @@ class KeyCache:
         waiting, for ever. Whatever that fetch answers later is ignored.
         """
         fetch = self._current
-        if fetch is not None and time.monotonic() - fetch.started >= self._timeout + FETCH_GRACE:
+        if fetch is not None and _monotonic() >= fetch.deadline:
             self._end(fetch, None)
 
     def _end(self, fetch: _Fetch, document: Any) -> None:
         """Record how ``fetch`` ended, unless it was given up on. The caller holds the lock."""
         if self._current is fetch:
             self._current = None
-            if document is None:
+            if _monotonic() >= fetch.deadline:
+                # Past its time limit a fetch has failed, whatever it brings, and it
+                # failed at the limit: not when a caller noticed, which may be an hour
+                # later, and not when its answer came. What the cache holds, and when it
+                # may fetch again, then does not depend on who happened to ask meanwhile.
+                self._state.failed(min(fetch.failed_at, self._now()))
+            elif document is None:
                 self._state.failed(self._now())
             else:
                 self._state.fetched(document, self._now())
@@ -332,7 +348,10 @@ class KeyCache:
             answer = send(self._url, self._request, self._timeout)
             if answer.status != 200 or len(answer.body) > MAX_BODY_BYTES:
                 return None
-            document = json.loads(answer.body)
+            # Strict UTF-8, as Go's decoder reads it: json.loads on bytes would also
+            # take UTF-16, UTF-32 and a byte order mark, and on any input the numbers
+            # NaN and Infinity, which are not JSON.
+            document = json.loads(answer.body.decode("utf-8"), parse_constant=_not_json)
         except Exception:  # noqa: BLE001
             # No answer, bytes that are not UTF-8, text that is not JSON, JSON nested
             # too deep: each is a failed fetch, and none of them is kept.

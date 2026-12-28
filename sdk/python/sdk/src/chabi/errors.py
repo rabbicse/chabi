@@ -141,7 +141,7 @@ class ForbiddenError(ChabiError):
 
 
 class KeysUnavailableError(ChabiError):
-    """The signing keys could not be fetched and none are cached: answer 503."""
+    """The signing keys could not be fetched and no fetch has ever worked: answer 503."""
 
     status: int = 503
 
