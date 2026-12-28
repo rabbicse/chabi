@@ -384,8 +384,10 @@ class Verifier:
     def verify(self, token: str) -> Claims:
         """The claims of ``token`` if it is a valid access token for this service.
 
-        Raises ``TokenError`` (``invalid_token`` or ``token_expired``; answer 401) and
-        ``KeysUnavailableError`` (the keys could not be fetched; answer 503).
+        Raises ``TokenError`` (answer 401) and ``KeysUnavailableError`` (the token's key is not
+        cached and the keys could not be fetched; answer 503). The code of a ``TokenError`` is
+        ``token_expired`` for a token that was good for this service and is past its time,
+        and ``invalid_token`` for any other.
         """
         if (
             not isinstance(token, str)
@@ -415,7 +417,7 @@ class Verifier:
         if not isinstance(kid, str) or not kid:
             raise _refused("kid")
 
-        # KeysUnavailableError passes through: no keys is not a bad token.
+        # KeysUnavailableError passes through: an outage is not a bad token.
         jwk = self._cache.key(kid, alg)
         if jwk is None:
             raise _refused("unknown key")
@@ -452,29 +454,38 @@ class Verifier:
         if not isinstance(signed, dict) or not _well_typed(signed):
             raise _refused("claims")
 
-        payload, refusal = _attempt(
-            lambda: jwt.decode(
-                token,
-                key,
-                algorithms=[alg],
-                audience=list(self._audiences),
-                leeway=self._leeway,
-                options={
-                    "require": ["exp", "sub", "iss", "aud"],
-                    # Compared below: PyJWT 2.10.0 accepted any part of the issuer
-                    # (CVE-2024-53861).
-                    "verify_iss": False,
-                    # A null "nbf" is an absent one, as in Go; PyJWT would
-                    # refuse it. "iat" says when a token was made, not when it may be
-                    # used: src/jwt ignores it. The types of "iat" and "jti" are
-                    # checked above.
-                    "verify_nbf": signed.get("nbf") is not None,
-                    "verify_iat": False,
-                    "verify_jti": False,
-                },
-            ),
-            "verification",
-        )
+        def claims_of(expiry: bool) -> tuple[Any, TokenError | None]:
+            return _attempt(
+                lambda: jwt.decode(
+                    token,
+                    key,
+                    algorithms=[alg],
+                    audience=list(self._audiences),
+                    leeway=self._leeway,
+                    options={
+                        "require": ["exp", "sub", "iss", "aud"],
+                        "verify_exp": expiry,
+                        # Compared below: PyJWT 2.10.0 accepted any part of the issuer
+                        # (CVE-2024-53861).
+                        "verify_iss": False,
+                        # A null "nbf" is an absent one, as in Go; PyJWT would
+                        # refuse it. "iat" says when a token was made, not when it may be
+                        # used: src/jwt ignores it. The types of "iat" and "jti" are
+                        # checked above.
+                        "verify_nbf": signed.get("nbf") is not None,
+                        "verify_iat": False,
+                        "verify_jti": False,
+                    },
+                ),
+                "verification",
+            )
+
+        payload, refusal = claims_of(expiry=True)
+        # "Expired" is said last, of a token that is good in every other way: the caller may
+        # answer it with a refresh, which does not help a token that was never good here.
+        expired = refusal if refusal is not None and refusal.code == "token_expired" else None
+        if expired is not None:
+            payload, refusal = claims_of(expiry=False)
         if refusal is not None:
             raise refusal
         if not isinstance(payload, dict) or not _well_typed(payload):
@@ -487,6 +498,8 @@ class Verifier:
         # client who signed in; it is not a credential for an API.
         if payload.get("token_use") != "access":
             raise _refused("token_use")
+        if expired is not None:
+            raise expired
 
         audience = payload["aud"]
         return Claims(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from chabi import KeysUnavailableError
 from chabi.jwks import ALGORITHMS, MIN_REFETCH, CacheState, Lookup, decodes, usable_keys
 
 from tests.keys import rsa_key
@@ -215,6 +216,35 @@ class JwksTest(unittest.TestCase):
         self.assertTrue(state.has_keys)
         self.assertEqual(state.lookup("k1", "RS256", 29.9), Lookup(None, False, False, False))
         self.assertEqual(state.lookup("k1", "RS256", 30.0), Lookup(None, False, True, True))
+
+    def test_a_missing_key_is_unknown_only_after_a_fetch_that_worked(self) -> None:
+        state = CacheState(300.0)
+
+        def unavailable(kid: str) -> None:
+            with self.assertRaises(KeysUnavailableError):
+                state.answer(kid, "RS256")
+
+        unavailable("k1")
+        state.lookup("k1", "RS256", 0.0)
+        state.failed(0.0)
+        unavailable("k1")
+        state.lookup("k1", "RS256", 1.0)
+        state.fetched(document(jwk("k1", alg="RS256")), 1.0)
+        self.assertEqual(state.answer("k1", "RS256"), kept("k1", "RS256"))
+        self.assertIsNone(state.answer("k2", "RS256"))
+
+        # A fetch that has not ended has said nothing yet, and one that failed never will.
+        self.assertTrue(state.lookup("k2", "RS256", 40.0).start_fetch)
+        unavailable("k2")
+        state.failed(40.0)
+        unavailable("k2")
+        self.assertEqual(state.answer("k1", "RS256"), kept("k1", "RS256"))
+        # Asking again before the floor starts nothing and changes nothing.
+        self.assertFalse(state.lookup("k2", "RS256", 69.9).start_fetch)
+        unavailable("k2")
+        self.assertTrue(state.lookup("k2", "RS256", 70.0).start_fetch)
+        state.fetched(document(), 70.0)
+        self.assertIsNone(state.answer("k1", "RS256"))
 
     def test_find_reads_the_cache_and_changes_nothing(self) -> None:
         state = CacheState(300.0)

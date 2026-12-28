@@ -423,6 +423,39 @@ class ConfidentialClient(_Client):
         request = _ops.build_exchange_code(self._identify, code, redirect_uri, verifier)
         return _ops.read_exchange_code(self._send(request, forwarded), time.time())
 
+    def sign_in_with_pkce(
+        self,
+        redirect_uri: str,
+        *,
+        email: str | None = None,
+        password: str | None = None,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        scope: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Tokens:
+        """``authorize`` and ``exchange_code`` in one call, with a fresh PKCE pair that never leaves it.
+
+        As ``PublicClient.sign_in_with_pkce``. The secret goes with the exchange only.
+        """
+        pkce = create_pkce()
+        authorization = self.authorize(
+            redirect_uri,
+            pkce,
+            email=email,
+            password=password,
+            mfa_token=mfa_token,
+            mfa_code=mfa_code,
+            scope=scope,
+            device_token=device_token,
+            remember_device=remember_device,
+            forwarded=forwarded,
+        )
+        tokens = self.exchange_code(authorization.code, redirect_uri, pkce.verifier, forwarded=forwarded)
+        return _ops.with_device(tokens, authorization)
+
     def introspect(self, token: str) -> Introspection:
         """What Chabi says about an access token now, also after a sign-out or a change of roles.
 

@@ -465,6 +465,46 @@ class ConfidentialTest(unittest.TestCase):
                     client.authorize(REDIRECT, create_pkce(), email=EMAIL, password=PASSWORD)
                 self.assertEqual(caught.exception.code, "invalid_response")
 
+    def test_pkce_sign_in_as_a_confidential_application(self) -> None:
+        with server_side() as (fake, client):
+            fake.track_devices = True
+            user = Forwarded("203.0.113.9", "UA")
+            tokens = client.sign_in_with_pkce(
+                REDIRECT, email=EMAIL, password=PASSWORD, scope="openid", forwarded=user
+            )
+            self.assertEqual(client.profile(tokens.access_token).email, EMAIL)
+            self.assertTrue(tokens.id_token)
+            assert tokens.device is not None
+            self.assertTrue(tokens.device.token)
+
+            asked, exchanged = fake.requests[:2]
+            self.assertEqual((asked["path"], exchanged["path"]), (AUTHORIZE, TOKEN))
+            # The secret goes to the route that reads it, and not to the other one.
+            self.assertFalse("authorization" in asked["headers"], "the header was sent")
+            self.assertNotIn(SECRET.encode(), asked["body"] + exchanged["body"])
+            self.assertEqual(body_of(asked)["client_id"], fake.client_id)
+            self.assertEqual(exchanged["headers"]["authorization"], basic(fake.client_id, SECRET))
+            self.assertNotIn("client_id", body_of(exchanged))
+            for request in (asked, exchanged):
+                headers = request["headers"]
+                self.assertEqual((headers["x-forwarded-for"], headers["user-agent"]), ("203.0.113.9", "UA"))
+
+            with self.assertRaises(MfaRequiredError) as step:
+                client.sign_in_with_pkce(REDIRECT, email=MFA_EMAIL, password=PASSWORD)
+            second = client.sign_in_with_pkce(
+                REDIRECT, mfa_token=step.exception.mfa_token, mfa_code=fake.mfa_code, remember_device=True
+            )
+            self.assertEqual(client.profile(second.access_token).email, MFA_EMAIL)
+            self.assertIs(last(fake, AUTHORIZE)["remember_device"], True)
+
+            count = len(sent(fake, TOKEN))
+            fake.alter_next(AUTHORIZE, lambda data: {**data, "state": "another"})
+            with self.assertRaises(ChabiUnavailableError):
+                client.sign_in_with_pkce(REDIRECT, email=EMAIL, password=PASSWORD)
+            self.assertEqual(len(sent(fake, TOKEN)), count)
+            # A session is for the user of one device, and this client has no user.
+            self.assertFalse(hasattr(client, "session"))
+
     def test_the_options_are_checked_when_the_client_is_made(self) -> None:
         good = {"base_url": "https://id.example.com", "client_id": "app", "client_secret": SECRET}
         for error, arguments in (

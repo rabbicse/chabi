@@ -150,11 +150,11 @@ class KeyCacheTest(unittest.TestCase):
             # A fetch that fails counts the same as one that works.
             fake.jwks.fail(True)
             clock.t = start + 60
-            self.assertIsNone(cache.key("made-up", "RS256"))
+            self.assert_unavailable(cache, "made-up")
             self.assertEqual(fake.jwks.fetches, 3)
             for i in range(100):
                 clock.t = start + 60 + i * 0.299
-                self.assertIsNone(cache.key(f"third-{i}", "RS256"))
+                self.assert_unavailable(cache, f"third-{i}")
             self.assertEqual(fake.jwks.fetches, 3)
             self.assert_key(cache.key("key-1", "RS256"), "key-1")
 
@@ -225,6 +225,32 @@ class KeyCacheTest(unittest.TestCase):
         self.assert_unavailable(gone)
         clock.t += 301
         self.assert_key(empty.key("key-1", "RS256"), "key-1")
+
+    def test_a_key_that_could_not_be_asked_for_is_an_outage_and_not_an_unknown_key(self) -> None:
+        # The key may have been published since the last fetch that worked: nobody can say
+        # that the token is bad.
+        with FakeChabi() as fake:
+            clock = Clock()
+            cache = make(fake, clock)
+            self.assert_key(cache.key("key-1", "RS256"), "key-1")
+            self.assertIsNone(cache.key("made-up", "RS256"))
+            new = fake.jwks.rotate()
+            fake.jwks.fail(True)
+            clock.t += 30
+            self.assert_unavailable(cache, new)
+            self.assertEqual(fake.jwks.fetches, 2)
+            # Neither the new key nor made-up ones cause a fetch each, and the known one works.
+            for number in range(50):
+                self.assert_unavailable(cache, f"made-up-{number}")
+            self.assert_unavailable(cache, new)
+            self.assert_key(cache.key("key-1", "RS256"), "key-1")
+            self.assertEqual(fake.jwks.fetches, 2)
+            # Once a fetch works again, what it does not have is unknown.
+            fake.jwks.fail(False)
+            clock.t += 30
+            self.assert_key(cache.key(new, "RS256"), new)
+            self.assertIsNone(cache.key("made-up", "RS256"))
+            self.assertEqual(fake.jwks.fetches, 3)
 
     def test_a_stale_key_waits_only_briefly_for_a_slow_fetch(self) -> None:
         with FakeChabi() as fake:
@@ -319,11 +345,11 @@ class KeyCacheTest(unittest.TestCase):
                         skew.by += 3.0
                         self.assert_key(cache.key("key-1", "RS256"), "key-1")
                         self.assertIsNone(cache._current)
-                        self.assertIsNone(cache.key(new, "RS256"))
+                        self.assert_unavailable(cache, new)
                         self.assertEqual(len(calls), 1)
                     # The floor is counted from the limit.
                     clock.t += 29.9
-                    self.assertIsNone(cache.key(new, "RS256"))
+                    self.assert_unavailable(cache, new)
                     clock.t += 0.1
                     self.assert_key(cache.key(new, "RS256"), new)
                     self.assertIsNone(cache.key("key-1", "RS256"))
@@ -411,11 +437,11 @@ class KeyCacheTest(unittest.TestCase):
                         self.assertTrue(ended(running))
                     self.assertIsNone(cache._current)
                     self.assert_key(cache.key("key-1", "RS256"), "key-1")
-                    self.assertIsNone(cache.key(new, "RS256"))
+                    self.assert_unavailable(cache, new)
                     self.assertEqual(fake.jwks.fetches, 1)
                     # It failed at its limit: the floor runs from there.
                     clock.t += 29.9
-                    self.assertIsNone(cache.key(new, "RS256"))
+                    self.assert_unavailable(cache, new)
                     clock.t += 0.1
                     self.assert_key(cache.key(new, "RS256"), new)
                     self.assertEqual(fake.jwks.fetches, 2)
@@ -540,7 +566,7 @@ class KeyCacheTest(unittest.TestCase):
                 # The floor applies as after any failed fetch.
                 clock.t += 29
                 verify()
-                self.assertIsNone(cache.key("made-up", "RS256"))
+                self.assert_unavailable(cache, "made-up")
                 self.assertEqual(len(fake.requests), number)
             # A key set without a usable key replaces the keys: the token's key is gone,
             # which is an unknown key and not an outage.
@@ -611,7 +637,7 @@ class KeyCacheTest(unittest.TestCase):
             # The same with keys: an unknown key ID after a failed fetch marks nothing.
             fake.jwks.fail(True)
             clock.t += 30
-            self.assertIsNone(cache.key("made-up", "RS256"))
+            self.assert_unavailable(cache, "made-up")
             fake.jwks.fail(False)
             new = fake.jwks.rotate()
             clock.t += 30

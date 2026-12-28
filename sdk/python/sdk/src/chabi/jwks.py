@@ -1,7 +1,8 @@
 """Which published keys may verify a token, and what the key cache decides.
 
 The key set is read in the format of RFC 7517; the rules are those of Chabi's
-own verifier (``src/jwt`` and ``src/guard``).
+own verifier (``src/jwt`` and ``src/guard``), with one difference: a key that the cache does
+not have is an unknown one only when the newest fetch worked, and an outage otherwise.
 
 ``usable_keys``, ``KeySet`` and ``CacheState`` do no I/O, take no lock and read
 no clock: their caller fetches the key set, holds the lock and passes the time
@@ -165,6 +166,7 @@ class CacheState:
         self._cache_ttl = cache_ttl
         self._keys = KeySet({})
         self._have_keys = False  # a fetch has worked
+        self._newest_worked = False  # the newest fetch has ended, and it worked
         self._fetched_at = float("-inf")  # when the keys were fetched
         self._attempted_at = float("-inf")  # when the last fetch ended, even if it failed
         self._fetching = False
@@ -179,12 +181,14 @@ class CacheState:
         )
         if start:
             self._fetching = True
+            self._newest_worked = False
         return Lookup(key, known, start, self._fetching)
 
     def fetched(self, document: Any, now: float) -> None:
         """A fetch ended with this document: it replaces the set."""
         self._keys = usable_keys(document)
         self._have_keys = True
+        self._newest_worked = True
         self._fetched_at = now
         self._attempted_at = now
         self._fetching = False
@@ -197,6 +201,18 @@ class CacheState:
     def find(self, kid: str, alg: str) -> Mapping[str, Any] | None:
         """The cached key for this pair, fresh or stale. Changes nothing, marks no fetch."""
         return self._keys.find(kid, alg)
+
+    def answer(self, kid: str, alg: str) -> Mapping[str, Any] | None:
+        """What the cache says of this pair when no fetch is waited for: its key, or ``None`` when there is none.
+
+        Only a fetch that worked can say that there is none. When the newest one failed, the
+        key may have been published since the last one that worked: that is an outage, and
+        ``KeysUnavailableError``, not a bad token.
+        """
+        key = self.find(kid, alg)
+        if key is None and not self._newest_worked:
+            raise KeysUnavailableError()
+        return key
 
     def fresh(self, now: float) -> bool:
         """Whether the last fetch that worked is younger than the cache lifetime."""
@@ -265,8 +281,9 @@ class KeyCache:
     def key(self, kid: str, alg: str) -> Mapping[str, Any] | None:
         """The key published for this pair, or None when the key set has none.
 
-        Raises ``KeysUnavailableError`` when no fetch has ever worked: nothing says
-        the token is bad, so the answer to the caller is 503 and not 401.
+        Only a fetch that worked can say that there is none. When the cache does not have
+        the key and the newest fetch failed, this raises ``KeysUnavailableError``: nothing
+        says the token is bad, so the answer to the caller is 503 and not 401.
         A key that is known keeps being returned while a fetch fails or is slow.
         """
         with self._lock:
@@ -288,9 +305,7 @@ class KeyCache:
         with self._lock:
             self._give_up_when_overdue()
             # A read only: looking up again here could mark a fetch that nobody runs.
-            if not self._state.has_keys:
-                raise KeysUnavailableError()
-            return self._state.find(kid, alg)
+            return self._state.answer(kid, alg)
 
     def _start(self) -> None:
         """Start the fetch that ``lookup`` asked for. The caller holds the lock."""

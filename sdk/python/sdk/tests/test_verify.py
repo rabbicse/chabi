@@ -320,6 +320,33 @@ class VerifyTest(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=repr(leeway)):
                     Verifier(fake.issuer, fake.client_id, leeway=leeway)  # type: ignore[arg-type]
 
+    def test_only_a_token_that_was_good_is_expired(self) -> None:
+        # "token_expired" tells a client to refresh. A token that was never good for this
+        # service is not made good by a refresh, so it is invalid, expired or not.
+        with FakeChabi() as fake:
+            verifier = Verifier(fake.issuer, fake.client_id, leeway=5)
+            now = int(time.time())
+            past = {"exp": now - 60, "iat": now - 960, "nbf": now - 960}
+            self.refuse(verifier, fake.sign_access_token(**past), "exp", code="token_expired")
+            for wrong, reason in (
+                ({"iss": "https://other.example.com"}, "iss"),
+                ({"iss": None}, "iss"),
+                ({"aud": ["app_other"]}, "aud"),
+                ({"aud": None}, "aud"),
+                ({"sub": ""}, "sub"),
+                ({"sub": None}, "sub"),
+                ({"token_use": "id"}, "token_use"),
+                ({"token_use": None}, "token_use"),
+                ({"nbf": now + 60}, "nbf"),
+                ({"roles": "admin"}, "claims"),
+            ):
+                with self.subTest(wrong=wrong):
+                    claims = {**payload_of(fake.sign_access_token()), **past, **wrong}
+                    self.refuse(verifier, sign(fake, claims), reason)
+            self.refuse(verifier, fake.sign_id_token(exp=now - 60), "token_use")
+            stranger, _ = fresh_rsa_key()
+            self.refuse(verifier, fake.sign_access_token(key=stranger, **past), "signature")
+
     def test_an_issue_time_in_the_future_is_not_refused(self) -> None:
         # src/jwt and the TypeScript SDK ignore "iat"; "nbf" is the claim that says "not yet".
         with FakeChabi() as fake:
@@ -436,9 +463,16 @@ class VerifyTest(unittest.TestCase):
                 self.assertTrue(idle())
             # It did ask again each time, and the outage did not cost the tokens.
             self.assertEqual(fake.jwks.fetches, fetched + 3)
-            # A key ID nobody has seen is an unknown key during the outage, not a 503.
+            # A key ID nobody has seen may be a new key: during the outage nobody can tell.
+            for step in (1, 31, 1):
+                clock.t += step
+                with self.assertRaises(KeysUnavailableError):
+                    verifier.verify(fake.sign_access_token(kid="made-up"))
+            self.assertEqual(fake.jwks.fetches, fetched + 4)
+            fake.jwks.fail(False)
             clock.t += 31
             self.refuse(verifier, fake.sign_access_token(kid="made-up"), "unknown key")
+            self.assertEqual(verifier.verify(token).sub, "usr_1")
 
     def test_garbage_is_invalid_token(self) -> None:
         with FakeChabi() as fake:
