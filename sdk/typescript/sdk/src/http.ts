@@ -1,0 +1,215 @@
+/**
+ * The one place the SDK talks to Chabi. It sends a request, reads the envelope
+ * (`{ data, meta }` or `{ error, meta }`) or the token endpoint's RFC 6749 shapes, and
+ * raises the typed errors. Both clients sit on it; it is not exported from any entry.
+ */
+import { apiError, ChabiUnavailableError } from "./errors.js";
+
+/** The largest answer that is read. Chabi's own answers are far smaller. */
+export const MAX_BODY_BYTES = 1 << 20;
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+export interface HttpOptions {
+  baseUrl: string;
+  fetch?: typeof globalThis.fetch;
+  timeoutMs?: number;
+  allowInsecureHttp?: boolean;
+}
+
+export interface CallOptions {
+  /** Sent as JSON. */
+  body?: unknown;
+  /** Sent as application/x-www-form-urlencoded (the token endpoint). */
+  form?: Record<string, string>;
+  /** Sent as `Authorization: Bearer …`. */
+  bearer?: string;
+  /** Sent as the `Authorization` header, as it is. */
+  authorization?: string;
+  /** Extra headers. They cannot replace `Accept`, `Content-Type` or `Authorization`. */
+  headers?: Record<string, string>;
+}
+
+export interface Http {
+  /** Scheme, host and port of the base URL. */
+  readonly origin: string;
+  call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+}
+
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname.endsWith(".localhost");
+}
+
+/**
+ * Refuses a URL that would carry credentials or keys in the clear: `https:` always
+ * passes, `http:` only for a loopback host or when the application allowed it. The
+ * message names `what` and never the URL, which can hold a password.
+ */
+export function assertSecureUrl(url: URL, allowInsecureHttp: boolean, what: string): void {
+  if (url.protocol === "https:") return;
+  if (url.protocol === "http:" && (allowInsecureHttp || isLoopback(url.hostname))) return;
+  throw new TypeError(`${what} must use https; http is accepted only for a loopback host or with allowInsecureHttp`);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `error.details` as strings: what is not a string or a number is left out. */
+function stringDetails(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined;
+  const details: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === "string") details[key] = item;
+    else if (typeof item === "number") details[key] = String(item);
+  }
+  return details;
+}
+
+/** `Retry-After` as whole seconds; the date form and anything else is not guessed at. */
+function retryAfterSeconds(header: string | null): number | undefined {
+  return header !== null && /^\d{1,9}$/.test(header.trim()) ? Number(header.trim()) : undefined;
+}
+
+/** The body as text, or undefined when it is larger than MAX_BODY_BYTES. */
+async function readBody(response: Response): Promise<string | undefined> {
+  const declared = Number(response.headers.get("content-length"));
+  if (declared > MAX_BODY_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function createHttp(options: HttpOptions): Http {
+  let base: URL;
+  try {
+    base = new URL(options.baseUrl);
+  } catch {
+    throw new TypeError("the base URL is not a URL");
+  }
+  if (base.username !== "" || base.password !== "") throw new TypeError("the base URL must not hold a user name or a password");
+  if (base.search !== "" || base.hash !== "") throw new TypeError("the base URL must not have a query or a fragment");
+  assertSecureUrl(base, options.allowInsecureHttp === true, "the base URL");
+
+  const origin = base.origin;
+  const prefix = origin + base.pathname.replace(/\/+$/, "");
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // Read once and called as a plain function: a browser's fetch refuses to be called as a method of another object.
+  const customFetch = options.fetch;
+
+  async function call<T>(method: string, path: string, callOptions: CallOptions = {}): Promise<T> {
+    const { body, form, bearer, authorization } = callOptions;
+    if (!path.startsWith("/")) throw new TypeError("the path must start with /");
+    if (body !== undefined && form !== undefined) throw new TypeError("a call takes a body or a form, not both");
+    if (bearer !== undefined && authorization !== undefined) throw new TypeError("a call takes a bearer token or an Authorization header, not both");
+    const hasBody = body !== undefined || form !== undefined;
+    if (hasBody && (method === "GET" || method === "HEAD")) throw new TypeError(`a ${method} call takes no body`);
+
+    const url = new URL(prefix + path);
+    if (url.origin !== origin) throw new TypeError("the path must stay on the base URL");
+    // What an error says about the call: the method and the path. Not the query, a header or the body.
+    const label = `${method} ${url.pathname}`;
+
+    const headers: Record<string, string> = { ...callOptions.headers };
+    for (const name of Object.keys(headers)) {
+      if (/^(accept|content-type|authorization)$/i.test(name)) delete headers[name];
+    }
+    headers["Accept"] = "application/json";
+    if (bearer !== undefined) headers["Authorization"] = `Bearer ${bearer}`;
+    if (authorization !== undefined) headers["Authorization"] = authorization;
+    let payload: string | undefined;
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      payload = JSON.stringify(body);
+    } else if (form !== undefined) {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      payload = new URLSearchParams(form).toString();
+    }
+
+    const doFetch = customFetch ?? globalThis.fetch;
+    let response: Response;
+    let text: string | undefined;
+    try {
+      response = await doFetch(url, {
+        method,
+        headers,
+        body: payload,
+        // Chabi never redirects, so a redirect is somebody else answering, and following
+        // a 307 or 308 would send the password or the secret again, to them.
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      text = await readBody(response);
+    } catch (cause) {
+      throw new ChabiUnavailableError("unavailable", `${label}: no answer`, { cause });
+    }
+
+    const status = response.status;
+    const ok = status >= 200 && status < 300;
+    const invalid = (why: string) => new ChabiUnavailableError("invalid_response", `${label}: the answer (status ${status}) ${why}`);
+    const failure = (code: string, message: string, details?: Record<string, string>, requestId?: string) =>
+      apiError({
+        status,
+        code,
+        message,
+        details,
+        requestId: requestId ?? response.headers.get("x-request-id") ?? undefined,
+        retryAfter: retryAfterSeconds(response.headers.get("retry-after")),
+      });
+
+    if (text === undefined) throw invalid("is too large");
+    if (text === "") {
+      if (ok) return undefined as T;
+      throw failure("unexpected", `${label}: status ${status} with no error`);
+    }
+
+    let answer: unknown;
+    try {
+      answer = JSON.parse(text);
+    } catch {
+      throw invalid("is not JSON");
+    }
+    if (!isObject(answer)) throw invalid("is not a JSON object");
+
+    const error = answer["error"];
+    if (isObject(error) && typeof error["code"] === "string" && error["code"] !== "") {
+      const meta = answer["meta"];
+      const requestId = isObject(meta) && typeof meta["request_id"] === "string" ? meta["request_id"] : undefined;
+      const message = typeof error["message"] === "string" ? error["message"] : error["code"];
+      throw failure(error["code"], message, stringDetails(error["details"]), requestId);
+    }
+    if (typeof error === "string" && error !== "") {
+      // The token endpoint's shape (RFC 6749 section 5.2).
+      const description = answer["error_description"];
+      throw failure(error, typeof description === "string" && description !== "" ? description : error);
+    }
+    if (!ok) throw failure("unexpected", `${label}: status ${status} with no error code`);
+
+    if (form !== undefined) return answer as T;
+    if (!("data" in answer)) throw invalid("is not the documented shape");
+    return answer["data"] as T;
+  }
+
+  return { origin, call };
+}
