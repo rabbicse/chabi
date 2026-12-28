@@ -12,8 +12,10 @@ import (
 // independently reviewed), as REST serves them under /api/v1/auth/opaque/ and
 // /api/v1/users/me/opaque/. Every RPC here fails with not_found unless
 // CHABI_OPAQUE_KEY is set, before anything else is checked (after the rate
-// limit, which is an interceptor, as REST's middleware runs first): not even
-// wrong application credentials show that the server knows the RPC.
+// limit, which is an interceptor, as REST's middleware runs first): while
+// OPAQUE is off, neither the caller nor the content of the request changes the
+// answer. (gRPC itself refuses a request that protobuf cannot decode, on or
+// off.)
 //
 // Protocol messages and records travel as bytes, unchanged in both directions.
 //

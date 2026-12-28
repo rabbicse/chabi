@@ -274,9 +274,9 @@ breaking changes; they are marked **Breaking**.
   user in again. RP-initiated logout and certification are still missing.
 - **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
   OPAQUE (RFC 9807), the user's device proves that it knows the password, and the password
-  is never sent to Chabi, even at sign-up. It is served over REST only, and is off unless
-  `CHABI_OPAQUE_KEY` is set: until then its routes answer `404 not_found`. MFA follows the
-  proof exactly as it follows a password.
+  is never sent to Chabi, even at sign-up. It is served over REST, GraphQL and gRPC (see the
+  entry above for the last two), and is off unless `CHABI_OPAQUE_KEY` is set: until then its
+  routes answer `404 not_found`. MFA follows the proof exactly as it follows a password.
   - **For apps:** new routes `POST /api/v1/auth/opaque/login/start` and `/login/finish`,
     `/api/v1/auth/opaque/register/start` and `/register/finish` (sign-up),
     `/api/v1/auth/opaque/reset/start` and `/reset/finish` (with a reset token), and
@@ -292,8 +292,7 @@ breaking changes; they are marked **Breaking**.
     be used. The credential identifier is `tenant_id:user_id`, so it stays the same
     through email changes and new registrations. Starting a reset or a switch counts
     towards the account lock, as a sign-in start does, and a locked account answers
-    `423 account_locked` there. GraphQL and gRPC do not have these
-    operations yet.
+    `423 account_locked` there.
   - **For operators:** new migrations add the `opaque_records` and `opaque_logins` tables
     (on MongoDB, an `opaque` field on user documents and an `opaque_logins` collection).
     Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost

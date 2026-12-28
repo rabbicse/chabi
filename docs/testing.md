@@ -134,8 +134,8 @@ database and key directory.
   secret never comes back), the shape of `authorization_url` for Google, the refusals that
   come before any provider call, and `404` and `403 social_login_unavailable` without the key.
   The real binary's exchange with a provider is therefore exercised only in process.
-- **OPAQUE sign-in (experimental).** The tests use the OPAQUE library's own client, set up
-  with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
+- **OPAQUE sign-in (experimental).** The end-to-end tests use the OPAQUE library's own
+  client, set up with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
   `CHABI_MFA_KEY`, and signs up, signs in (once per `login_id`; the password route refuses
   the user), switches to a new password, resets with an emailed token, signs in through the
   authorization code flow, and signs in with MFA after the proof. `TestOPAQUEAcrossInstances`

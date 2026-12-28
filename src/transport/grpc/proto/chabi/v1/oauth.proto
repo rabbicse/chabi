@@ -153,6 +153,9 @@ message AuthorizeRequest {
   // them as with a password.
   string passkey_challenge_id = 21;
   string passkey_credential_json = 22;
+
+  // Field 23 is not used: it is left for enrollment_token.
+
   // The login_id of AuthService.StartOPAQUELogin, started for this
   // application. Send it with ke3 and none of email, password, mfa_token or
   // mfa_code: mixing, or sending one without the other, fails with

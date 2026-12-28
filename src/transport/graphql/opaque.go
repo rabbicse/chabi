@@ -13,8 +13,9 @@ import (
 // /api/v1/users/me/opaque/. Every field here, and every OPAQUE argument of
 // authorize, fails with not_found unless CHABI_OPAQUE_KEY is set, before
 // anything else is checked (after the rate limit, as REST's middleware runs
-// first): not even wrong application credentials show that the server knows
-// the field.
+// first): while OPAQUE is off, neither the caller nor the values of the
+// arguments change the answer. (A document that the engine refuses is
+// invalid_query, on or off.)
 //
 // Protocol messages and records travel as text, in the form REST uses:
 // base64url. An argument may carry correct padding; an answer never does. Any

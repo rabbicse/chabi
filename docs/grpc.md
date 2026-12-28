@@ -316,8 +316,10 @@ has `CHABI_OPAQUE_KEY`: the eight RPCs above, and the OPAQUE fields of `Authoriz
 - **Sign in:** `StartOPAQUELogin` (`email`, `ke1`) returns `login_id`, `ke2` and
   `expires_in`. `FinishOPAQUELogin` (`login_id`, `ke3`, `device_token`) answers as `Login`
   does. Or send `opaque_login_id` (field 24) and `ke3` (field 25) in `AuthorizeRequest`, in
-  place of `email` and `password` (mixing them with other credential fields, or sending one
-  without the other, is `INVALID_ARGUMENT`, reason `invalid_input`).
+  place of `email` and `password` (mixing them with `email`, `password`, `mfa_token` or
+  `mfa_code`, or sending one without the other, is `INVALID_ARGUMENT`, reason
+  `invalid_input`; mixing them with passkey, social or security-key fields is
+  `INVALID_ARGUMENT`, reason `invalid_request`, or `NOT_FOUND` when that feature is off).
 - **Reset:** with the token from `ForgotPassword`, `StartOPAQUEReset`, then
   `FinishOPAQUEReset`, which takes no application credentials.
 - **Switch** (a signed-in user, within 5 minutes of signing in): `StartOPAQUESwitch`, then
@@ -653,8 +655,9 @@ The operations and their rules are the same. The wire formats differ in these wa
   being rejected: a tenant's `slug`, an application's `type`, a user's `email` and
   password.
 - **OPAQUE messages** are `bytes`, where REST uses base64url strings
-  ([OPAQUE sign-in](#opaque-sign-in-experimental)). A message that does not decode is refused
-  by gRPC whether OPAQUE is on or off.
+  ([OPAQUE sign-in](#opaque-sign-in-experimental)). A request that protobuf cannot decode is
+  refused by gRPC whether OPAQUE is on or off. An invalid OPAQUE message in a request that
+  can be decoded is reason `not_found` while OPAQUE is off.
 - **`limit`.** `0` means the default page size. REST rejects `limit=0`.
 - **`SetRolePermissions`.** An empty `permissions` list removes all permissions from
   the role. REST requires the `permissions` member to be present, to tell an empty

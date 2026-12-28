@@ -477,8 +477,9 @@ switch with OPAQUE, with the rules of the
 - **Sign in:** `startOpaqueLogin(email, ke1)` returns `loginId`, `ke2` and `expiresIn`.
   `finishOpaqueLogin(loginId, ke3, deviceToken)` answers as `login` does. Or send
   `opaqueLoginId` and `ke3` in the input of `authorize`, in place of `email` and `password`
-  (mixing them with other credential fields, or sending one without the other, is
-  `invalid_input`).
+  (mixing them with `email`, `password`, `mfaToken` or `mfaCode`, or sending one without the
+  other, is `invalid_input`; mixing them with passkey, social or security-key fields is
+  `invalid_request`, or `not_found` when that feature is off).
 - **Reset:** with the token from `forgotPassword`,
   `startOpaqueReset(token, registrationRequest)`, then
   `finishOpaqueReset(token, registrationId, record)`, which takes no application
@@ -763,7 +764,8 @@ The operations and their rules are the same. The wire format differs in these wa
   refuses an unknown argument or input field with `invalid_query`, and nothing in the
   document runs.
 - **OPAQUE while it is off.** A document that the engine refuses (a missing argument, a
-  wrong type) is `invalid_query` whether OPAQUE is on or off. Otherwise the
+  wrong type) is `invalid_query` whether OPAQUE is on or off. Otherwise, once the rate limit
+  allows the request (`rate_limited` if not), the
   [OPAQUE](#opaque-sign-in-experimental) mutations and arguments answer `not_found` while it
   is off.
 - **What cannot be changed.** REST rejects `email` and `password` in a user update and

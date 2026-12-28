@@ -1347,7 +1347,9 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 The same operations are served over GraphQL and gRPC (experimental, off by default, not
 independently reviewed). The rules, the error codes and the rate limit are those of REST,
 and MFA follows the proof. While `CHABI_OPAQUE_KEY` is unset, each fails with `not_found`.
-Single sign-on does not take OPAQUE.
+Single sign-on does not take OPAQUE. The tests of the two transports use a stand-in
+protocol; one end-to-end test, `TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's
+own client.
 
 | REST | GraphQL mutation | gRPC |
 |---|---|---|
