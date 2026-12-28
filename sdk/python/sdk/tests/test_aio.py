@@ -14,6 +14,7 @@ import hmac
 import os
 import random
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ from unittest import mock
 import httpx
 from cryptography.hazmat.primitives import serialization
 
+import chabi.aio
 from chabi import (
     ChabiApiError,
     ChabiUnavailableError,
@@ -499,7 +501,7 @@ class HttpxTransportTest(AioCase):
     async def test_no_answer_in_time_is_unavailable(self) -> None:
         with FakeChabi() as fake:
             fake.hold(LOGIN)
-            client = AsyncPublicClient(fake.url, fake.client_id, timeout=0.05)
+            client = AsyncPublicClient(fake.url, fake.client_id, timeout=0.5)
             with self.assertRaises(ChabiUnavailableError) as caught:
                 await client.login(EMAIL, PASSWORD)
             fake.release(LOGIN)
@@ -507,6 +509,52 @@ class HttpxTransportTest(AioCase):
             cause = caught.exception.__cause__
             assert isinstance(cause, TransportFailure)
             self.assertEqual(cause.name, "ReadTimeout")
+
+    async def test_the_certificates_and_the_proxy_are_read_off_the_event_loop(self) -> None:
+        here = threading.get_ident()
+        go = threading.Event()
+        built: list[int] = []
+        looked: list[int] = []
+        clients: list[httpx.AsyncClient] = []
+        make, look, client_class = ssl.create_default_context, chabi.aio.proxy_for, httpx.AsyncClient
+
+        def certificates(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+            built.append(threading.get_ident())
+            go.wait(2)  # reading them takes a while
+            return make(*args, **kwargs)
+
+        def proxy(url: str) -> str | None:
+            looked.append(threading.get_ident())
+            return look(url)
+
+        class Client(client_class):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                clients.append(self)
+
+        chabi.aio._tls.cache_clear()
+        self.addCleanup(chabi.aio._tls.cache_clear)
+        with (
+            FakeChabi() as fake,
+            mock.patch("ssl.create_default_context", certificates),
+            mock.patch("chabi.aio.proxy_for", proxy),
+            mock.patch("httpx.AsyncClient", Client),
+        ):
+            transport = HttpxTransport(fake.url)
+            calls = [asyncio.create_task(transport(build("GET", "/x"))) for _ in range(20)]
+            while not built:
+                await asyncio.sleep(0.001)
+            calls[0].cancel()
+            await asyncio.wait([calls[0]])
+            go.set()
+            await soon(asyncio.gather(*calls[1:]))
+            await soon(transport(build("GET", "/x")))
+
+        self.assertTrue(calls[0].cancelled())
+        self.assertEqual(len(built), 1, "once, also for calls that start together")
+        self.assertNotIn(here, built + looked)
+        self.assertEqual(len(clients), 20, "none for the caller that was cancelled")
+        self.assertTrue(all(client.is_closed for client in clients))
 
     async def test_the_transport_checks_what_it_is_given(self) -> None:
         for url in ("http://id.example.com", "ftp://id.example.com", "https://u:p@id.example.com", "x"):
@@ -860,18 +908,49 @@ class AsyncSessionTest(AioCase):
             self.assertEqual((await session.fetch("GET", r.fake.url + ME)).status, 200)
             self.assertEqual((len(sent(r.fake, ME)), r.refreshes()), (2, 1))
 
+            eve = await r.sign_in(EVE)
             r.expire()
             r.fake.hold(REFRESH)
-            asked = asyncio.create_task(session.fetch("POST", r.fake.url + ME, body=b"x"))
+            running = asyncio.create_task(session.access_token())
             await arrived(r.fake, REFRESH, 2)
-            other = asyncio.create_task(session.adopt(await r.sign_in(EVE)))
+            other = asyncio.create_task(session.adopt(eve))
+            await turns()  # the adopt waits for its turn, ahead of the fetch
+            asked = asyncio.create_task(session.fetch("POST", r.fake.url + ME, body=b"x"))
+            await turns()
             r.fake.release(REFRESH)
+            await running
             await other
-            with contextlib.suppress(SignedOutError):
+            with self.assertRaises(SignedOutError):
                 await asked
-            for request in sent(r.fake, ME)[2:]:
-                token = request["headers"]["authorization"].removeprefix("Bearer ")
-                self.assertNotEqual(payload_of(token)["email"], EVE)
+            self.assertEqual(len(sent(r.fake, ME)), 2, "nothing was sent")
+
+    async def test_a_request_of_one_user_never_goes_out_as_the_next(self) -> None:
+        async with rig() as r:
+            session = r.session()
+            ada, eve = await r.sign_in(), await r.sign_in(EVE)
+
+            # Made before the next user is there, and run after.
+            await session.adopt(ada)
+            waiting = session.fetch("GET", r.fake.url + ME)
+            await session.adopt(eve)
+            with self.assertRaises(SignedOutError):
+                await waiting
+
+            await session.adopt(ada)
+            asked = asyncio.create_task(session.fetch("GET", r.fake.url + ME))
+            await session.adopt(eve)
+            with self.assertRaises(SignedOutError):
+                await asked
+
+            # The next user's adopt is about to take effect when the request is made.
+            await session.adopt(ada)
+            other = asyncio.create_task(session.adopt(eve))
+            await turns(1)
+            asked = asyncio.create_task(session.fetch("GET", r.fake.url + ME))
+            await other
+            with self.assertRaises(SignedOutError):
+                await asked
+            self.assertEqual(sent(r.fake, ME), [])
 
     async def test_a_cancelled_caller_does_not_lose_the_rotated_token(self) -> None:
         async with rig() as r:
@@ -880,12 +959,13 @@ class AsyncSessionTest(AioCase):
             old = await r.sign_in()
             await session.adopt(old)
             r.expire()
-            r.fake.delay(REFRESH, 0.1)
+            r.fake.hold(REFRESH)
             task = asyncio.create_task(session.access_token())
-            await asyncio.sleep(0.02)
+            await arrived(r.fake, REFRESH)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+            r.fake.release(REFRESH)
             new = await session.access_token()
             self.assertNotEqual(new, old.access_token)
             self.assertEqual(r.refreshes(), 1)

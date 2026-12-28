@@ -17,10 +17,11 @@ import asyncio
 import contextlib
 import functools
 import ssl
+import threading
 import time
 from contextlib import AbstractAsyncContextManager
 from functools import partial
-from typing import Any, AsyncGenerator, Awaitable, Callable, Mapping, Protocol, Sequence, TypeVar, cast
+from typing import Any, AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Protocol, Sequence, TypeVar, cast
 
 try:
     import httpx
@@ -70,11 +71,26 @@ AsyncTransport = Callable[[Request], Awaitable[Response]]
 # -- sending --------------------------------------------------------------
 
 
+_tls_lock = threading.Lock()  # lru_cache alone lets first calls that come together each build one
+
+
 @functools.lru_cache(maxsize=None)
 def _tls() -> ssl.SSLContext:
     # The system's certificates, as for `urllib`. httpx would take those of a package. Reading
     # them takes a while, so they are read once.
     return ssl.create_default_context()
+
+
+def _prepare(url: str) -> tuple[ssl.SSLContext, str | None]:
+    """What a client of our own needs that can block: the certificates and the proxy.
+
+    For a thread of its own. It makes nothing that has to be closed, so a caller that is
+    cancelled meanwhile leaves nothing behind.
+    """
+    with _tls_lock:
+        context = _tls()
+    # On some systems and versions of Python the proxy rules look the host up.
+    return context, proxy_for(url)
 
 
 async def _send(
@@ -98,8 +114,9 @@ async def _send(
                 # Not kept: a kept connection can be closed by the other side just as the next
                 # request goes out, and nobody could say whether that one arrived.
                 # Without trust_env httpx reads neither .netrc nor the proxies of the environment.
+                context, proxy = await asyncio.to_thread(_prepare, url)
                 client = await stack.enter_async_context(
-                    httpx.AsyncClient(verify=_tls(), trust_env=False, proxy=proxy_for(url))
+                    httpx.AsyncClient(verify=context, trust_env=False, proxy=proxy)
                 )
             # Made here and not by the client, whose own headers and cookies stay out of it.
             outgoing = httpx.Request(
@@ -662,20 +679,23 @@ class AsyncSession(SessionRules):
         """Ends the session here first, and then at Chabi, as ``Session.sign_out``."""
         await self._exclusive(self._ending())
 
-    async def fetch(
+    def fetch(
         self,
         method: str,
         url: str,
         *,
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
-    ) -> Response:
+    ) -> Coroutine[Any, Any, Response]:
         """Sends a request with the access token, to a URL whose origin is in ``allowed_origins``.
 
-        As ``Session.fetch``, but a ``body`` without a ``Content-Type`` header gets none, and
-        a character that does not belong in a URL is percent-encoded.
+        Await what it returns. As ``Session.fetch``, but a ``body`` without a ``Content-Type``
+        header gets none, and a character that does not belong in a URL is percent-encoded.
+
+        The session held at this call, not at the first ``await``, is the one the request is
+        sent as: this is a plain function that reads it and returns the coroutine.
         """
-        return await _take(self._fetching(method, url, headers, body))
+        return _take(self._fetching(method, url, headers, body))
 
     async def _exclusive(self, steps: Steps[_T]) -> _T:
         """Takes the steps alone, to their end, also when the caller is cancelled meanwhile."""

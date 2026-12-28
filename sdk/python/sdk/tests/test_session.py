@@ -20,7 +20,7 @@ from chabi import ChabiApiError, ChabiUnavailableError, SignedOutError, Tokens
 from chabi._http import TransportFailure, UrllibTransport
 from chabi._wire import MAX_BODY_BYTES, Request, Response
 from chabi.client import PublicClient
-from chabi.session import MemoryTokenStore, Session
+from chabi.session import MemoryTokenStore, Session, steps_ended
 from tests.fake_chabi import FakeChabi
 from tests.test_client import EMAIL, LOGOUT, ME, PASSWORD, REDIRECT, REFRESH, body_of, sent, shown
 from tests.test_http import CUT_SHORT, answering
@@ -514,6 +514,32 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(len(attempts), 1)
             session.access_token()
             self.assertEqual(len(attempts), 2)
+
+    def test_an_interrupt_between_the_steps_leaves_the_lock(self) -> None:
+        with rig() as r:
+            lock = AppLock()
+            session = r.session(lock=lock)
+            session.adopt(r.sign_in())
+            r.expire()
+            r.fake.fail_next(REFRESH, 503)
+            looks: list[None] = []
+
+            def interrupted(steps: Any) -> bool:
+                # Ctrl-C while the failure of a call is on its way to the steps.
+                looks.append(None)
+                if len(looks) == 1:
+                    raise KeyboardInterrupt
+                return steps_ended(steps)
+
+            with mock.patch("chabi.session.steps_ended", interrupted):
+                try:
+                    session.access_token()
+                except KeyboardInterrupt:
+                    self.assertFalse(lock.held())
+                else:
+                    self.fail("the interrupt was lost")
+            session.access_token()
+            self.assertEqual(r.refreshes(), 2)
 
     def test_a_refused_refresh_signs_out_and_a_failed_one_does_not(self) -> None:
         with rig() as r:

@@ -193,7 +193,24 @@ def steps_ended(steps: Steps[Any]) -> bool:
 
 def run_steps(steps: Steps[_T]) -> _T:
     """Makes the calls of these steps, one after the other, and returns what comes of them."""
-    raised: BaseException | None = None
+    try:
+        return _drive(steps, None)
+    except BaseException as error:
+        if steps_ended(steps):
+            raise
+        left = error
+    # Ctrl-C landed where _drive could not hand it to the steps. They still wait at a call,
+    # perhaps with the application's lock held, so they get it now. This cannot close every
+    # window: an interrupt just as the lock has been entered, or a second one while the
+    # first is being handled, can still leave it held.
+    try:
+        _drive(steps, left)
+        raise left
+    finally:
+        del left
+
+
+def _drive(steps: Steps[_T], raised: BaseException | None) -> _T:
     value: Any = None
     while True:
         try:
@@ -316,7 +333,18 @@ class SessionRules:
     def _fetching(
         self, method: str, url: str, headers: Mapping[str, str] | None, body: bytes | None
     ) -> Steps[Response]:
-        before = self._held  # read before anything is waited for
+        # Not a generator itself: whose request this is, is read now and not when the steps
+        # are first taken, which for asyncio can be after another user has signed in.
+        return self._fetch_as(self._held, method, url, headers, body)
+
+    def _fetch_as(
+        self,
+        before: _Held | None,
+        method: str,
+        url: str,
+        headers: Mapping[str, str] | None,
+        body: bytes | None,
+    ) -> Steps[Response]:
         if not isinstance(url, str) or not url.isascii():
             raise ValueError("url must be an absolute URL, percent-encoded")
         # Only what is in _origins gets a request, and plain http was judged when that was made.
