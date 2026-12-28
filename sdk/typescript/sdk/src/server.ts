@@ -1,0 +1,250 @@
+/**
+ * "@chabi/sdk/server": the client for a confidential application, one that runs on a
+ * server and holds a client secret. It identifies itself with HTTP Basic, and can also
+ * ask Chabi for the live state of a token and for a token of its own. RefreshGate is for
+ * such a server when it holds the sessions of many users.
+ *
+ * It must not run in a browser: a bundle made for one gets server.browser.ts in place of
+ * this file, and the constructor refuses a page that got this one all the same.
+ *
+ * New, not independently reviewed, not published yet.
+ */
+import { AuthApi, connect, namesClientSecret } from "./api.js";
+import type { CallExtra, Credentials, DeviceOptions, Method } from "./api.js";
+import type { ClientOptions } from "./client.js";
+import { assertHeader } from "./http.js";
+import type { Pkce } from "./pkce.js";
+import type { Authorization, Introspection, Profile, Tokens, User } from "./types.js";
+import { VERSION } from "./version.js";
+
+export { RefreshGate } from "./refresh-gate.js";
+export type { RefreshCall, RefreshGateOptions } from "./refresh-gate.js";
+
+export interface ServerOptions extends ClientOptions {
+  /** The secret Chabi gave when the application was made. Take it from the server's configuration, never from code. */
+  clientSecret: string;
+}
+
+/**
+ * The user a call is made for, as the application's own server saw them. Chabi keeps the
+ * address and the agent in its audit log and with the session, and limits sign-ins per
+ * address.
+ */
+export interface Forwarded {
+  /**
+   * The user's address: one IPv4 or IPv6 address, with no port and no zone. Chabi uses it
+   * only with `CHABI_TRUST_PROXY_HEADERS=true`; otherwise it sees this server's address.
+   * Take it from the connection or from a proxy you run: what a user can write into a
+   * header is not an address to pass on.
+   */
+  ip?: string;
+  /** The user's `User-Agent` header. Cut to 512 characters. */
+  userAgent?: string;
+}
+
+/** What each call takes as its last argument. */
+interface Call {
+  forwarded?: Forwarded;
+}
+
+const MAX_AGENT_LENGTH = 512;
+
+const OWN_AGENT = `chabi-sdk-typescript/${VERSION}`;
+
+/**
+ * Refuses a text that would reach Chabi through HTTP Basic as another one, or not at all.
+ * Chabi decodes the header, reads it as UTF-8 and splits it at the first colon
+ * (src/internal/httpapi/api.go, client), with no percent-decoding. So everything arrives
+ * as it is but a lone surrogate, which UTF-8 cannot hold. Control characters are refused
+ * too: RFC 7617 does not allow them, and the usual one is a line break read from a file.
+ */
+function assertBasic(value: unknown, name: string): asserts value is string {
+  if (typeof value !== "string" || value === "") throw new TypeError(`${name} must be a string that is not empty`);
+  if (/[\p{Cc}\p{Cs}]/u.test(value)) {
+    throw new TypeError(`${name} holds a character that cannot be sent (a line break, another control character or half of a surrogate pair)`);
+  }
+}
+
+function basic(clientId: string, clientSecret: string): string {
+  let bytes = "";
+  for (const byte of new TextEncoder().encode(`${clientId}:${clientSecret}`)) bytes += String.fromCharCode(byte);
+  return `Basic ${btoa(bytes)}`;
+}
+
+function isAddress(value: string): boolean {
+  if (/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(value)) return true;
+  // The platform's own parser, for a text that cannot be anything but the inside of the brackets.
+  return /^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$/.test(value) && URL.canParse(`http://[${value}]/`);
+}
+
+/** The headers a call adds. The errors name the option and never its value, which a user wrote. */
+function extraOf(call: Call | undefined): CallExtra {
+  const headers: Record<string, string> = { "User-Agent": OWN_AGENT };
+  const forwarded: unknown = call?.forwarded;
+  if (forwarded === undefined) return { headers };
+  if (typeof forwarded !== "object" || forwarded === null) throw new TypeError("forwarded must be an object with ip and userAgent");
+  const { ip, userAgent } = forwarded as { ip?: unknown; userAgent?: unknown };
+  if (ip !== undefined) {
+    // Chabi reads what follows the last comma and passes over what is not an address, so it
+    // would take a list, or a text that is not one, for another address without a word.
+    if (typeof ip !== "string" || !isAddress(ip)) throw new TypeError("forwarded.ip must be one IPv4 or IPv6 address, with no port and no zone");
+    headers["X-Forwarded-For"] = ip;
+  }
+  if (userAgent !== undefined && userAgent !== "") {
+    assertHeader("User-Agent", userAgent); // all of it, not only the part that is sent
+    headers["User-Agent"] = (userAgent as string).slice(0, MAX_AGENT_LENGTH);
+  }
+  return { headers };
+}
+
+/**
+ * One for the whole server: it keeps nothing about a user. The client ID and the secret go
+ * as HTTP Basic with every call but `profile`, `authorize`, and `request` with `bearer` or
+ * with `identify: false`, and the secret goes nowhere else.
+ *
+ * The last argument of a call takes `forwarded`, the address and the agent of the user it
+ * is made for. Without it Chabi sees this server's address and the SDK's name.
+ *
+ * It belongs on a server and nowhere else: whoever has the program has the secret. The
+ * constructor refuses a page of a browser, and only that. It does not notice a web worker,
+ * a service worker or a mobile app, so keep this entry out of those yourself.
+ */
+export class ConfidentialClient {
+  readonly #api: AuthApi;
+  readonly #baseUrl: string;
+  readonly #clientId: string;
+  readonly #clientSecret: string;
+
+  /**
+   * Throws in a page of a browser, and a TypeError when the client ID or the secret is
+   * missing or cannot be sent as it is: an ID with a colon, or either with a control
+   * character.
+   */
+  constructor(options: ServerOptions) {
+    // Both: Deno had a `window` for years. Node.js, Bun and workers have neither.
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      throw new Error("@chabi/sdk/server holds a client secret and must not run in a browser");
+    }
+    if (typeof options !== "object" || options === null) throw new TypeError("the client takes an object of options");
+    const { http, issuer, clientId } = connect(options);
+    const clientSecret: unknown = options.clientSecret;
+    assertBasic(clientId, "clientId");
+    if (clientId.includes(":")) throw new TypeError("clientId must not hold a colon: HTTP Basic ends the client ID there");
+    assertBasic(clientSecret, "clientSecret");
+    this.#baseUrl = options.baseUrl;
+    this.#clientId = clientId;
+    this.#clientSecret = clientSecret;
+    this.#api = new AuthApi(
+      http,
+      (body) => ({ body, authorization: basic(this.#clientId, this.#clientSecret) }),
+      issuer,
+      clientId,
+      (body) => this.#refuseSecret(body),
+    );
+  }
+
+  /** Refuses a body with a client secret in it, by the name Chabi reads one from or by being this client's. */
+  #refuseSecret(body: unknown): void {
+    if (namesClientSecret(body) || JSON.stringify(body).includes(JSON.stringify(this.#clientSecret))) {
+      throw new TypeError("the body holds a client secret: this client sends its own in the Authorization header, and nowhere else");
+    }
+  }
+
+  async register(input: { email: string; password: string; name?: string }, call?: Call): Promise<User> {
+    return this.#api.register(input, extraOf(call));
+  }
+
+  /** Rejects with MfaRequiredError when the user has MFA: finish with `loginMfa`. */
+  async login(input: { email: string; password: string; deviceToken?: string }, call?: Call): Promise<Tokens> {
+    return this.#api.login(input, extraOf(call));
+  }
+
+  /**
+   * The second step. After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be
+   * tried again with another code. A code that was accepted has used up both.
+   */
+  async loginMfa(input: { mfaToken: string; mfaCode: string } & DeviceOptions, call?: Call): Promise<Tokens> {
+    return this.#api.loginMfa(input, extraOf(call));
+  }
+
+  /** One use of a refresh token: the answer holds the next one, and a second use of this one ends the session. */
+  async refresh(refreshToken: string, call?: Call): Promise<Tokens> {
+    return this.#api.refresh(refreshToken, extraOf(call));
+  }
+
+  async logout(refreshToken: string, call?: Call): Promise<void> {
+    return this.#api.logout(refreshToken, extraOf(call));
+  }
+
+  async profile(accessToken: string, call?: Call): Promise<Profile> {
+    return this.#api.profile(accessToken, extraOf(call));
+  }
+
+  /**
+   * Asks for an authorization code. The answer's `state` and `iss` are checked before it is
+   * returned. Chabi takes the client ID from the body here and reads no secret, so none is
+   * sent; `exchangeCode` sends it.
+   */
+  async authorize(
+    input: Credentials & DeviceOptions & { redirectUri: string; pkce: Pkce; scope?: string; nonce?: string },
+    call?: Call,
+  ): Promise<Authorization> {
+    return this.#api.authorize(input, extraOf(call));
+  }
+
+  async exchangeCode(input: { code: string; redirectUri: string; verifier: string }, call?: Call): Promise<Tokens> {
+    return this.#api.exchangeCode(input, extraOf(call));
+  }
+
+  /**
+   * What Chabi says about an access token now, after a sign-out or a change of roles too.
+   * A token that is not good for anything is `{ active: false }` and not an error.
+   *
+   * Chabi answers for the tokens of every application of the same tenant. `active` alone
+   * does not say that the token was made for this one: compare `clientId`.
+   *
+   * Every call comes from this server's address, and Chabi limits the calls from one
+   * address (`rate_limited`), so it is not for every request of a busy API.
+   */
+  async introspect(token: string): Promise<Introspection> {
+    return this.#api.introspect(token, extraOf(undefined));
+  }
+
+  /** An access token of the application itself: no user, no roles and no refresh token. */
+  async clientCredentials(): Promise<Tokens> {
+    return this.#api.clientCredentials(extraOf(undefined));
+  }
+
+  /**
+   * Any other route of Chabi, with the same errors. With `bearer` the call is the
+   * user's. Without it, it carries the application's identification, unless `identify`
+   * is false. A body with a client secret in it is refused. Returns the `data` of the
+   * answer as it was received.
+   *
+   * - **Only `data`, not `meta`.** A list comes one page at a time, and `total` and
+   *   `next_cursor` are in `meta`: a longer list is cut at the page size without a sign.
+   *   Ask with `?limit=&offset=` (at most 100 at a time) until a page has fewer entries
+   *   than its limit.
+   * - **Only routes that answer in Chabi's envelope.** One that does not, such as
+   *   `/api/v1/oauth/userinfo`, `/readyz` or a metadata document, fails with
+   *   `invalid_response`: call it with `fetch`.
+   */
+  async request<T = unknown>(
+    method: Method,
+    path: string,
+    options: { body?: unknown; bearer?: string; identify?: boolean } = {},
+    call?: Call,
+  ): Promise<T> {
+    return this.#api.request<T>(method, path, options, extraOf(call));
+  }
+
+  /** What a logged client shows. */
+  toJSON(): { baseUrl: string; clientId: string } {
+    return { baseUrl: this.#baseUrl, clientId: this.#clientId };
+  }
+
+  /** The same for the console of Node.js, Deno and Bun, which asks this and not `toJSON`. */
+  [Symbol.for("nodejs.util.inspect.custom")](): { baseUrl: string; clientId: string } {
+    return this.toJSON();
+  }
+}
