@@ -43,7 +43,9 @@ type SessionConfig struct {
 	//
 	// With it, the store says who is signed in: AccessToken and SignOut act on the session
 	// whose refresh token is in the store, also when another process has signed another user
-	// in since. That is so as well after this session could not write its own token there. An
+	// in since. That is so as well after this session could not write its own token there,
+	// unless it could not read the store after that either: then it goes on with its own token
+	// until it can write, which may take the place of what another process has put there. An
 	// access token in memory is used until it is about to expire or is refused, also when
 	// another process has signed out.
 	Lock func(ctx context.Context, run func(context.Context) error) error
@@ -74,15 +76,19 @@ type SessionConfig struct {
 // A refresh is never tried again by itself. After a failure that does not end the session
 // (no answer, 429, 5xx) the session is kept as it was, and the next call sends the same
 // refresh token again. The limit of that: when Chabi did exchange the token and only its
-// answer was lost, the next call is a second use, and the user has to sign in again.
+// answer was lost, the next call is a second use, and the user has to sign in again. When the
+// HTTP client is still busy with the call that failed, the next one waits for that answer in
+// place of sending the token beside it: see ClientConfig.HTTPClient.
 //
 // A refresh does not stop when the context of the call that began it ends: the caller goes,
 // and the next token is still saved. A program that is about to exit should therefore call
 // HasSession(context.Background()) first, which waits for that. Otherwise the store may be
 // left with a token that is used up.
 //
-// Do not call a session from inside its own store, lock or API: the call would wait for
-// itself. An error of those is returned as it is.
+// The session calls its store, lock and API on goroutines of its own. A panic in one of them
+// ends the program, because the caller cannot recover it. (One in the HTTP client of a
+// PublicClient is an ErrUnavailable.) Do not call a session from inside them: the call would
+// wait for itself. An error of theirs is returned as it is.
 type Session struct {
 	api   SessionAPI
 	store TokenStore
@@ -179,7 +185,8 @@ func (s *Session) LogValue() slog.Value { return slog.StringValue("chabi.Session
 //
 // When the store cannot save, the error is the store's, and the new session goes on from
 // memory. When the Lock fails without having run what it was given, or ctx ends while
-// something else is still running, the new tokens are not taken.
+// something else is still running, the new tokens are not taken. Once that has begun, the end
+// of ctx stops nothing, and Adopt returns when the store and the Lock have.
 func (s *Session) Adopt(ctx context.Context, t *Tokens) error {
 	fresh := heldOf(t)
 	if fresh == nil {
@@ -239,8 +246,9 @@ func (s *Session) HasSession(ctx context.Context) (bool, error) {
 // others when there are more (errors.Join).
 //
 // For the same reason the end of ctx stops nothing here, and SignOut returns only when all
-// is done. With a PublicClient that is after two calls to Chabi at most, each with its time
-// limit, besides what was waiting already.
+// is done. Only the calls to Chabi have a time limit: with a PublicClient there are two at
+// most, besides what was waiting already. The store and the Lock have none from here, so
+// SignOut waits for as long as they take.
 func (s *Session) SignOut(ctx context.Context) error {
 	s.turn <- struct{}{}
 	return <-s.start(ctx, true, func(ctx context.Context) error {
@@ -323,6 +331,18 @@ func (s *Session) locked(ctx context.Context, regardless bool, action func(conte
 		defer close(ended)
 		outcome = action(ctx)
 	}
+	// A lock that ends its own goroutine (runtime.Goexit) does not come back here, and is
+	// waited out as well.
+	defer func() {
+		switch {
+		case !taken.CompareAndSwap(false, true):
+			<-ended
+		case regardless:
+			once(ctx)
+		default:
+			close(ended)
+		}
+	}()
 	failure := s.lock(ctx, func(ctx context.Context) error {
 		if taken.CompareAndSwap(false, true) {
 			once(context.WithoutCancel(ctx)) // the lock's context may end too
@@ -375,6 +395,11 @@ func (s *Session) current(ctx context.Context, rejected Secret) (*heldTokens, er
 			return s.failure.err
 		}
 		current, err = s.refresh(ctx)
+		// The answer to a refresh that was given up can have come long ago (see lateRefreshes).
+		// Its access token has ended then, but not its refresh token.
+		if err == nil && !current.expiresAt.After(s.now()) {
+			current, err = s.refresh(ctx)
+		}
 		return err
 	})
 	if err != nil {

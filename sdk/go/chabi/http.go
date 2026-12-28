@@ -70,6 +70,9 @@ type request struct {
 	// Never add Idempotency-Key: net/http sends a POST that has one again when the
 	// connection breaks, and a refresh token must not be sent twice.
 	header map[string]string
+	// givenUp, when set, is called when the call is given up while its answer may still come,
+	// with where that will be sent.
+	givenUp func(ended <-chan outcome[json.RawMessage])
 }
 
 func newTransport(baseURL string, opts httpOptions) (*transport, error) {
@@ -319,27 +322,47 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	label := r.method + " " + path
 
 	// An application's own transport may not look at the context, and must not hold the caller:
-	// a Session would be stuck. What it brings after that is dropped.
-	type outcome struct {
-		data json.RawMessage
-		err  error
-	}
-	ended := make(chan outcome, 1)
-	go func() {
-		data, err := t.send(ctx, req, label, r.form != nil, secretsIn(r, body))
-		ended <- outcome{data, err}
-	}()
+	// a Session would be stuck. What it brings after that is dropped, unless givenUp takes it.
+	broken := unavailable(CodeUnavailable, label+": the HTTP client panicked", errPanicked)
+	whole, secrets := r.form != nil, secretsIn(r, body)
+	ended := apart(broken, func() (json.RawMessage, error) { return t.send(ctx, req, label, whole, secrets) })
 	select {
 	case o := <-ended:
-		return o.data, o.err
+		return o.value, o.err
 	case <-limited.Done():
 		select {
 		case o := <-ended: // both were ready, and an answer may hold the next refresh token
-			return o.data, o.err
+			return o.value, o.err
 		default:
+		}
+		if r.givenUp != nil {
+			r.givenUp(ended)
 		}
 		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, limited.Err()))
 	}
+}
+
+// outcome is what a function returned.
+type outcome[T any] struct {
+	value T
+	err   error
+}
+
+// apart runs do on a goroutine of its own, and sends what it returned. In do an application's
+// own transport is called. When that panics, or ends its goroutine (runtime.Goexit), the error
+// is broken: the application could not recover there, and its program would end.
+func apart[T any](broken error, do func() (T, error)) <-chan outcome[T] {
+	ended := make(chan outcome[T], 1)
+	go func() {
+		o := outcome[T]{err: broken}
+		defer func() {
+			// What it panicked with is not kept: it can quote what was sent.
+			_ = recover()
+			ended <- o
+		}()
+		o.value, o.err = do()
+	}()
+	return ended
 }
 
 // send sends the request of a call and reads the answer. ctx is the caller's, without the
@@ -661,6 +684,7 @@ var (
 	errTLS              = errors.New("tls")
 	errConnectionClosed = errors.New("connection closed")
 	errNetwork          = errors.New("network")
+	errPanicked         = errors.New("panic")
 )
 
 // causeOf is what an error of http.Client is reported as. The error itself is not kept: it

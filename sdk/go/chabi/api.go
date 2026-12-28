@@ -58,6 +58,12 @@ type ClientConfig struct {
 	// other than this computer.
 	AllowInsecureHTTP bool
 	// HTTPClient makes the calls. It is copied, and the copy follows no redirect.
+	//
+	// Its transport has to end a request when the context of the request ends, as that of
+	// net/http does. A call ends by its time limit all the same, but the transport may then
+	// still send a refresh token, or have its answer. While it is busy with a refresh, no other
+	// one with the same token is sent: a transport that never ends such a request keeps the
+	// session from refreshing until the user signs in again. A panic in it is an ErrUnavailable.
 	HTTPClient *http.Client
 	// Now is the clock: time.Now by default.
 	Now func() time.Time
@@ -192,6 +198,8 @@ type authAPI struct {
 	now              func() time.Time
 	// insecure is ClientConfig.AllowInsecureHTTP.
 	insecure bool
+	// late has the refreshes that were given up and may still be answered.
+	late lateRefreshes
 	// identify is how the client says which application it is: members for the body, and
 	// the Authorization header.
 	identify func() (members map[string]string, authorization string)
@@ -268,13 +276,17 @@ func (m members) mfaStep(s MFAStep) {
 	}
 }
 
-// post is a JSON call that says which application it is from.
-func (a *authAPI) post(ctx context.Context, to route, body members) (json.RawMessage, error) {
+// identified is a JSON call that says which application it is from.
+func (a *authAPI) identified(to route, body members) request {
 	own, authorization := a.identify()
 	for name, value := range own {
 		body[name] = value
 	}
-	return a.http.call(ctx, request{method: to.method, path: to.path, json: body, authorization: authorization})
+	return request{method: to.method, path: to.path, json: body, authorization: authorization}
+}
+
+func (a *authAPI) post(ctx context.Context, to route, body members) (json.RawMessage, error) {
+	return a.http.call(ctx, a.identified(to, body))
 }
 
 // postForTokens is post for a route that answers with tokens.
@@ -344,11 +356,36 @@ func (a *authAPI) LoginMFA(ctx context.Context, step MFAStep) (*Tokens, error) {
 // an answer too (the time ran out, ctx ended): Chabi may have used the token up, and to send
 // it again then signs the user out. [Session] takes care of when to refresh, and of an answer
 // without a refresh token, which is no error here.
+//
+// When a call was given up and ClientConfig.HTTPClient is still busy with it, the next call
+// with the same token does not send it again: it waits for that answer, for the time of one
+// call. When the answer has come since, it is what the next call gets.
 func (a *authAPI) Refresh(ctx context.Context, refreshToken Secret) (*Tokens, error) {
 	if err := needed(argument{"the refresh token", refreshToken.Reveal()}); err != nil {
 		return nil, err
 	}
-	return a.postForTokens(ctx, routeRefresh, members{"refresh_token": refreshToken})
+	limited, cancel := context.WithTimeout(ctx, a.http.timeout)
+	defer cancel()
+	if tokens, err, found := a.late.take(ctx, limited, refreshToken.Reveal()); found {
+		return tokens, err
+	}
+	r := a.identified(routeRefresh, members{"refresh_token": refreshToken})
+	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(refreshToken.Reveal(), ended, a.refreshed) }
+	return a.refreshed(a.http.call(limited, r))
+}
+
+// refreshed reads the answer to a refresh. One with data in Chabi's envelope is Chabi's, and
+// says with its 200 that the refresh token is used up, also when there are no tokens in it.
+func (a *authAPI) refreshed(answer json.RawMessage, err error) (*Tokens, error) {
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := tokensOf(answer, a.now())
+	var e *Error
+	if errors.As(err, &e) && isObject(answer) {
+		e.tokenUsedUp = true
+	}
+	return tokens, err
 }
 
 // Logout ends the session that the refresh token belongs to.
@@ -356,6 +393,7 @@ func (a *authAPI) Logout(ctx context.Context, refreshToken Secret) error {
 	if err := needed(argument{"the refresh token", refreshToken.Reveal()}); err != nil {
 		return err
 	}
+	a.late.forget(refreshToken.Reveal())
 	_, err := a.post(ctx, routeLogout, members{"refresh_token": refreshToken})
 	return err
 }

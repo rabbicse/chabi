@@ -171,18 +171,9 @@ func (c *keyCache) start(ctx context.Context) *keyFetch {
 // at ctx, and must not keep the cache from trying again. What load brings after that is
 // dropped. Such a transport keeps one goroutine per attempt until it returns.
 func (c *keyCache) loadInTime(ctx context.Context) (keySet, error) {
-	type outcome struct {
-		keys keySet
-		err  error
-	}
-	ended := make(chan outcome, 1)
-	go func() {
-		keys, err := c.load(ctx)
-		ended <- outcome{keys, err}
-	}()
 	select {
-	case o := <-ended:
-		return o.keys, o.err
+	case o := <-apart(errPanicked, func() (keySet, error) { return c.load(ctx) }):
+		return o.value, o.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

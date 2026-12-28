@@ -20,8 +20,9 @@ var (
 	ErrMFARequired = errors.New("chabi: multi-factor authentication is required")
 	// ErrUnavailable is no usable answer: see CodeUnavailable and CodeInvalidResponse.
 	ErrUnavailable = errors.New("chabi: no usable answer")
-	// ErrSignedOut is the end of a session: the user has to sign in again. The error wraps
-	// Chabi's answer when that ended it, and then matches ErrAPI as well.
+	// ErrSignedOut is the end of a session: the user has to sign in again. Test for it before
+	// the other kinds: the error wraps the answer of Chabi that ended the session, when there
+	// is one, and then matches ErrAPI too, or ErrUnavailable for an answer without tokens.
 	ErrSignedOut = errors.New("chabi: signed out")
 	// ErrToken is an access token that was refused.
 	ErrToken = errors.New("chabi: the access token was not accepted")
@@ -67,8 +68,11 @@ type Error struct {
 	// RetryAfter is the Retry-After header of the answer, or 0.
 	RetryAfter time.Duration
 
-	kind  kind
-	cause error
+	kind kind
+	// tokenUsedUp is set for the answer to a refresh that used the refresh token up and brought
+	// no tokens. See endsSession.
+	tokenUsedUp bool
+	cause       error
 	// hidden gives the parts that are never printed, or is nil. They are behind a function
 	// because fmt cannot call Format for an error in an unexported field of another struct:
 	// there it prints the fields, also those behind a pointer, but a function as an address.
@@ -208,10 +212,17 @@ func (e *Error) LogValue() slog.Value {
 //
 // A disabled account is among them because Chabi has used the token up before it looks at
 // the account (src/internal/service/auth.go, Refresh): to send it again would look like
-// theft. A wrong client secret (invalid_client) is not: it says nothing about the user.
+// theft. So has it when it answers with 200 but there are no tokens in the answer. A wrong
+// client secret (invalid_client) is not: it says nothing about the user.
 func endsSession(err error) *Error {
 	var answer *Error
-	if !errors.As(err, &answer) || answer.kind != kindAPI {
+	if !errors.As(err, &answer) {
+		return nil
+	}
+	if answer.tokenUsedUp {
+		return answer
+	}
+	if answer.kind != kindAPI {
 		return nil
 	}
 	switch answer.Code {
