@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -789,6 +790,97 @@ func TestAnErrorTextIsBounded(t *testing.T) {
 				t.Errorf("%s: got %q", name, e.Code)
 			}
 			noMarkerIn(t, e, password)
+		}
+	}
+}
+
+func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
+	const token, secret = "eyJhbGci.TOKEN-MARKER.c2ln", `p "w"/é&MARKER+1` // MARKER is in both
+	basic := base64.StdEncoding.EncodeToString([]byte("app:CLIENT-MARKER"))
+	post := func(body any) request { return request{method: "POST", path: "/x", json: body} }
+	form := func(name, value string) request {
+		return request{method: "POST", path: "/x", form: url.Values{"client_id": {"app"}, name: {value}}}
+	}
+	jsonOf := func(html bool) string {
+		var b strings.Builder
+		encoder := json.NewEncoder(&b)
+		encoder.SetEscapeHTML(html)
+		if err := encoder.Encode(secret); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	answers := func(r request, status int, code, message string) (errs []*Error) {
+		t.Helper()
+		for _, answer := range []any{
+			map[string]any{"error": map[string]any{"code": code, "message": message}, "meta": map[string]any{"request_id": message}},
+			map[string]any{"error": code, "error_description": message},
+		} {
+			text, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mustTransport(t, "https://id.example.com", httpOptions{client: canned(status, map[string]string{"X-Request-ID": message}, string(text))}).call(t.Context(), r)
+			var e *Error
+			if !errors.As(err, &e) {
+				t.Fatalf("got %v", err)
+			}
+			errs = append(errs, e)
+		}
+		return errs
+	}
+
+	for name, c := range map[string]struct {
+		r    request
+		echo string
+	}{
+		"a bearer token without its scheme": {request{method: "GET", path: "/x", authorization: "Bearer " + token}, token},
+		"a bearer token in lower case":      {request{method: "GET", path: "/x", authorization: "Bearer " + token}, strings.ToLower(token)},
+		"the Basic value alone":             {request{method: "POST", path: "/x", authorization: "Basic " + basic}, basic},
+		"the client secret alone":           {request{method: "POST", path: "/x", authorization: "Basic " + basic}, "CLIENT-MARKER"},
+		"a client secret in the form":       {form("client_secret", "MARKER"), "MARKER"},
+		"a refresh token alone, JSON":       {post(map[string]any{"client_id": "app", "refresh_token": token}), token},
+		"a refresh token alone, a form":     {form("refresh_token", token), token},
+		"a code":                            {form("code", token), token},
+		"a verifier":                        {form("code_verifier", token), token},
+		"a password":                        {post(map[string]any{"password": secret}), secret},
+		"an MFA code":                       {post(map[string]any{"mfa_code": "493817"}), "493817"},
+		"a code that is a number":           {post(map[string]any{"code": 493817}), "493817"},
+		"a member this SDK does not know":   {post(map[string]any{"new_thing": "MARKER"}), "MARKER"},
+		"a member further in":               {post(map[string]any{"a": []any{map[string]any{"password": "MARKER"}}, "email": "a@example.com"}), "MARKER"},
+		"JSON text of the caller":           {post(json.RawMessage(`{"password":"MARKER"}`)), "MARKER"},
+		"a value of the query":              {request{method: "GET", path: "/x?token=MARKER%2B1&q=1"}, "MARKER+1"},
+		"JSON with other spaces and order":  {post(map[string]any{"email": "a@example.com", "password": secret}), `{ "password": ` + jsonOf(true) + `, "email": "a@example.com" }`},
+		"JSON that escapes less":            {post(map[string]any{"password": secret}), jsonOf(false)},
+		"JSON in ASCII":                     {post(map[string]any{"password": secret}), strings.ReplaceAll(jsonOf(false), "é", `\u00E9`)},
+		"escaped as in a form":              {post(map[string]any{"password": secret}), url.QueryEscape(secret)},
+		"escaped as in a path":              {post(map[string]any{"password": secret}), strings.ToLower(url.PathEscape(secret))},
+		"after the part that is kept":       {form("refresh_token", token), strings.Repeat("x", maxMessageBytes-12-len("read : ")) + token},
+	} {
+		for _, e := range answers(c.r, 400, "invalid_input", "read "+c.echo+": no") {
+			if e.Code != CodeInvalidInput || e.Message != "status 400; the message repeats a secret of the request and is not shown" || e.RequestID != "" {
+				t.Errorf("%s: got %q, %q, %q", name, e.Code, e.Message, e.RequestID)
+			}
+			noMarkerIn(t, e, "MARKER", "marker", "493817", basic)
+		}
+	}
+	// A token in place of the code.
+	for _, e := range answers(form("refresh_token", "rt_MARKER"), 400, "rt_MARKER", "m") {
+		if e.Code != CodeUnexpected {
+			t.Errorf("a token was taken for the code: %v", e)
+		}
+		noMarkerIn(t, e, "MARKER")
+	}
+
+	// What is no secret can be named, or the messages would be of no use.
+	public := map[string]any{
+		"client_id": "app_1", "email": "a@example.com", "name": "Ada", "redirect_uri": "https://app.example.com/cb", "scope": "openid", "grant_type": "password",
+		"password": "", "token": nil, "remember_device": true,
+	}
+	const message = "no app_1, a@example.com, Ada, https://app.example.com/cb, openid or password; true or null"
+	for _, e := range answers(post(public), 400, "invalid_input", message) {
+		if e.Message != message || e.RequestID != message {
+			t.Errorf("got %q, %q", e.Message, e.RequestID)
 		}
 	}
 }

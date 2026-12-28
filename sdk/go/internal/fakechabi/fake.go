@@ -883,8 +883,11 @@ func (c *Chabi) authorize(_ *http.Request, body map[string]any) *answer {
 	if str(body, "client_id") != c.ClientID {
 		return refuse(400, "invalid_client", "client_id does not name an active application")
 	}
-	if str(body, "response_type") != "code" || str(body, "code_challenge_method") != "S256" || str(body, "code_challenge") == "" {
-		return refuse(400, "invalid_request", "response_type must be code and code_challenge_method S256")
+	if str(body, "response_type") != "code" {
+		return refuse(400, "unsupported_response_type", "only response_type=code is supported")
+	}
+	if str(body, "code_challenge_method") != "S256" || str(body, "code_challenge") == "" {
+		return refuse(400, "invalid_request", "code_challenge is required and code_challenge_method must be S256")
 	}
 	to, err := url.Parse(str(body, "redirect_uri"))
 	if err != nil || to.Host == "" {

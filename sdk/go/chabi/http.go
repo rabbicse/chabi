@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +13,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf16"
 )
 
 // This file is the one place where the SDK talks to Chabi. It sends a request, reads the
@@ -255,23 +258,22 @@ func (r request) body() (body []byte, mediaType string, err error) {
 	return nil, "", nil
 }
 
-// build makes the HTTP request and gives the text of its body, or says why the call cannot
-// be sent.
-func (t *transport) build(ctx context.Context, r request) (*http.Request, string, error) {
+// build makes the HTTP request and gives its body, or says why the call cannot be sent.
+func (t *transport) build(ctx context.Context, r request) (*http.Request, []byte, error) {
 	if !isToken(r.method) {
-		return nil, "", errors.New("chabi: the method is not one that can be sent")
+		return nil, nil, errors.New("chabi: the method is not one that can be sent")
 	}
 	if err := checkPath(r.path); err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	body, mediaType, err := r.body()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	header := http.Header{"User-Agent": {userAgent}}
 	for name, value := range r.header {
 		if err := checkHeader(name, value); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		header.Set(name, value)
 	}
@@ -283,7 +285,7 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, string
 	header.Del("Authorization")
 	if r.authorization != "" {
 		if err := checkHeader("Authorization", r.authorization); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		header.Set("Authorization", r.authorization)
 	}
@@ -293,10 +295,10 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, string
 	}
 	req, err := http.NewRequestWithContext(ctx, r.method, t.prefix+escapePath(r.path), reader)
 	if err != nil { // err can quote the URL
-		return nil, "", errors.New("chabi: the request cannot be made")
+		return nil, nil, errors.New("chabi: the request cannot be made")
 	}
 	req.Header = header
-	return req, string(body), nil
+	return req, body, nil
 }
 
 // call sends a request and reads the answer. For a form it returns the whole answer,
@@ -306,7 +308,7 @@ func (t *transport) build(ctx context.Context, r request) (*http.Request, string
 func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error) {
 	limited, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
-	req, sentBody, err := t.build(limited, r)
+	req, body, err := t.build(limited, r)
 	if err != nil {
 		return nil, err
 	}
@@ -327,26 +329,37 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": the answer did not arrive in full", causeOf(ctx, err))
 	}
-	answer, err := readAnswer(label, res, text, r.form != nil)
-	var e *Error
-	if errors.As(err, &e) && (repeats(e.Message, r.authorization) || repeats(e.Message, sentBody)) {
-		e.Message = "the message repeats the request and is not shown"
-	}
-	return answer, err
+	return readAnswer(label, res, text, r.form != nil, secretsIn(r, body))
 }
 
 // readAnswer reads the text of an answer that is not a redirect. With whole, a good answer
-// is returned as it is and not taken out of the envelope.
-func readAnswer(label string, res *http.Response, text []byte, whole bool) (json.RawMessage, error) {
+// is returned as it is and not taken out of the envelope. No error quotes one of the
+// secrets, which are what the request sent.
+func readAnswer(label string, res *http.Response, text []byte, whole bool, secrets []string) (json.RawMessage, error) {
 	status := res.StatusCode
 	ok := status >= 200 && status < 300
 	// What the answer said is not repeated: it is not known to be Chabi's.
 	invalid := func(why string) error {
 		return unavailable(CodeInvalidResponse, fmt.Sprintf("%s: the answer (status %d) %s", label, status, why), nil)
 	}
+	// What a server says is looked at before it is cut: half a secret is not noticed.
+	message := func(said string) string {
+		if quotes(said, secrets) {
+			return fmt.Sprintf("status %d; the message repeats a secret of the request and is not shown", status)
+		}
+		return shorten(said)
+	}
+	requestID := func(said string) string {
+		if quotes(said, secrets) {
+			return ""
+		}
+		return shorten(said)
+	}
+	// A code is compared as a whole: a short password may well be a part of a good one.
+	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) }
 	failure := func(code, message string, details map[string]string) *Error {
-		e := apiError(status, code, shorten(message), details)
-		e.RequestID = shorten(res.Header.Get("X-Request-ID"))
+		e := apiError(status, code, message, details)
+		e.RequestID = requestID(res.Header.Get("X-Request-ID"))
 		e.RetryAfter = retryAfter(res.Header.Get("Retry-After"))
 		return e
 	}
@@ -358,7 +371,7 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		if ok {
 			return nil, nil
 		}
-		return nil, failure(CodeUnexpected, fmt.Sprintf("%s: status %d with no error", label, status), nil)
+		return nil, failure(CodeUnexpected, shorten(fmt.Sprintf("%s: status %d with no error", label, status)), nil)
 	}
 	// A map and not a struct: encoding/json matches a struct's members in any letter case.
 	var answer map[string]json.RawMessage
@@ -375,14 +388,14 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		if !isCode(code) {
 			break
 		}
-		message, isText := e["message"].(string)
+		said, isText := e["message"].(string)
 		if !isText {
-			message = code
+			said = code
 		}
-		err := failure(code, message, detailsOf(e["details"]))
+		err := failure(code, message(said), detailsOf(e["details"]))
 		if meta, _ := decodeAny(answer["meta"]).(map[string]any); meta != nil {
 			if id, isText := meta["request_id"].(string); isText {
-				err.RequestID = shorten(id)
+				err.RequestID = requestID(id)
 			}
 		}
 		return nil, err
@@ -395,10 +408,10 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool) (json
 		if description == "" {
 			description = e
 		}
-		return nil, failure(e, description, nil)
+		return nil, failure(e, message(description), nil)
 	}
 	if !ok {
-		return nil, failure(CodeUnexpected, fmt.Sprintf("%s: status %d with no error code", label, status), nil)
+		return nil, failure(CodeUnexpected, shorten(fmt.Sprintf("%s: status %d with no error code", label, status)), nil)
 	}
 	if whole {
 		return text, nil
@@ -441,11 +454,107 @@ func shorten(text string) string {
 	return text
 }
 
-// repeats reports whether a message quotes what was sent from its beginning, as a server
-// does that echoes the request in its errors. It could show a password. It is a guard for
-// that one habit: a server that quotes some other part of a request is not noticed.
-func repeats(message, sent string) bool {
-	return len(sent) >= 8 && strings.Contains(message, sent[:min(len(sent), 16)])
+// publicMembers are the members of a request that an error may show. The value of every
+// other one counts as a secret, also of one that this SDK does not know.
+var publicMembers = map[string]bool{
+	"client_id": true, "email": true, "name": true, "redirect_uri": true, "scope": true, "grant_type": true, "response_type": true,
+	"code_challenge": true, "code_challenge_method": true,
+}
+
+// secretsIn are the values a request sent that no error may show: the credentials of its
+// Authorization header, together and the password of Basic alone, and what its body and
+// its query have in members that are not public.
+func secretsIn(r request, body []byte) []string {
+	var secrets []string
+	add := func(value string) {
+		if value != "" {
+			secrets = append(secrets, value)
+		}
+	}
+	scheme, credentials, found := strings.Cut(r.authorization, " ")
+	if !found {
+		credentials = scheme
+	}
+	credentials = strings.TrimLeft(credentials, " ")
+	add(credentials)
+	if strings.EqualFold(scheme, "Basic") {
+		if pair, err := base64.StdEncoding.DecodeString(credentials); err == nil {
+			_, password, _ := strings.Cut(string(pair), ":")
+			add(password)
+		}
+	}
+	_, query, _ := strings.Cut(r.path, "?")
+	values, _ := url.ParseQuery(query)
+	for _, form := range []url.Values{values, r.form} {
+		for name, list := range form {
+			if !publicMembers[name] {
+				for _, value := range list {
+					add(value)
+				}
+			}
+		}
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			add(v)
+		case json.Number:
+			add(v.String())
+		case []any:
+			for _, member := range v {
+				walk(member)
+			}
+		case map[string]any:
+			for name, member := range v {
+				if !publicMembers[name] {
+					walk(member)
+				}
+			}
+		}
+	}
+	if r.json != nil {
+		walk(decodeAny(body))
+	}
+	return secrets
+}
+
+// quotes reports whether a text has one of the secrets in it, whole: as it is, or escaped
+// for JSON or for a URL, in any letter case. A part of a secret is not noticed.
+func quotes(text string, secrets []string) bool {
+	text = strings.ToLower(text)
+	for _, secret := range secrets {
+		for _, spelling := range spellings(secret) {
+			if strings.Contains(text, strings.ToLower(spelling)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// spellings are a text as it is, as programs write it inside a JSON string (with "<", ">"
+// and "&" escaped as encoding/json does, without that, and in ASCII only), and as they
+// write it in a form and in a path.
+func spellings(text string) []string {
+	var b strings.Builder
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	encoder.Encode(text) // a string can always be written
+	plain := strings.Trim(b.String(), "\n")
+	plain = plain[1 : len(plain)-1]
+	html, _ := json.Marshal(text)
+	var ascii strings.Builder
+	for _, r := range plain {
+		if r < 0x80 {
+			ascii.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.AppendRune(nil, r) {
+			fmt.Fprintf(&ascii, `\u%04x`, unit)
+		}
+	}
+	return []string{text, plain, string(html[1 : len(html)-1]), ascii.String(), url.QueryEscape(text), url.PathEscape(text)}
 }
 
 // decodeAny decodes a member that may be missing or of any type. A number keeps its digits.

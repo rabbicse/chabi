@@ -59,7 +59,8 @@ type Error struct {
 	// token (401), a missing permission (403) and missing keys (503). Otherwise it is 0.
 	Status int
 	// Message is for people and may change. One from the server is cut to 256 bytes, and
-	// one that repeats the request is left out, but the text is still the server's.
+	// one with a secret of the request in it is replaced (the package's comment says which
+	// are noticed), but the text is still the server's.
 	Message string
 	// RequestID is Chabi's ID for the request, when it gave one.
 	RequestID string

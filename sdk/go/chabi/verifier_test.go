@@ -131,6 +131,7 @@ func TestAVerifierIsRefusedWhenItCannotBeSafe(t *testing.T) {
 		"HS256":                    func(c *VerifierConfig) { c.Algorithms = []string{"HS256"} },
 		"another letter case":      func(c *VerifierConfig) { c.Algorithms = []string{"rs256"} },
 		"no name":                  func(c *VerifierConfig) { c.Algorithms = []string{""} },
+		"a list of no algorithms":  func(c *VerifierConfig) { c.Algorithms = []string{} },
 		"a negative leeway":        func(c *VerifierConfig) { c.Leeway = -1 },
 		"too much leeway":          func(c *VerifierConfig) { c.Leeway = 300*time.Second + 1 },
 		"a negative time limit":    func(c *VerifierConfig) { c.Timeout = -1 },
@@ -304,7 +305,7 @@ func TestExpiryAndNotBeforeAreEnforced(t *testing.T) {
 		refuses(t, "a second before the start", v, token("nbf", leeway+1), CodeInvalidToken, "nbf")
 	}
 	v := at(0)
-	refuses(t, "an exp of 0", v, signed(t, c, RS512, nil, map[string]any{"exp": 0}), CodeTokenExpired, "exp")
+	refuses(t, "an exp of 0", v, signed(t, c, RS512, nil, map[string]any{"exp": 0, "nbf": nil}), CodeTokenExpired, "exp")
 	refuses(t, "no exp", v, signed(t, c, RS512, nil, map[string]any{"exp": nil}), CodeInvalidToken, "exp")
 	refuses(t, "an exp of null", v, signed(t, c, RS512, nil, map[string]any{"exp": json.RawMessage("null")}), CodeInvalidToken, "exp")
 	refuses(t, "no sub", v, signed(t, c, RS512, nil, map[string]any{"sub": nil, "nbf": nil}), CodeInvalidToken, "sub")
@@ -313,6 +314,17 @@ func TestExpiryAndNotBeforeAreEnforced(t *testing.T) {
 	// Not one that has merely expired: it is for somebody else or not signed.
 	expired := token("exp", -1)
 	refuses(t, "expired, with another signature", v, expired[:strings.LastIndex(expired, ".")+1]+strings.Repeat("A", 342), CodeInvalidToken, "signature")
+	// Expired is said only of a token that was good: a refresh would not help the others.
+	expiredWith := func(claim string, value any) string {
+		return signed(t, c, RS512, nil, map[string]any{"exp": now.Unix() - 1, "nbf": nil, claim: value})
+	}
+	refuses(t, "an expired token that was good", v, expiredWith("nbf", now.Unix()-600), CodeTokenExpired, "exp")
+	refuses(t, "an expired token of another issuer", v, expiredWith("iss", "https://id.example.com"), CodeInvalidToken, "iss")
+	refuses(t, "an expired token for another application", v, expiredWith("aud", "other"), CodeInvalidToken, "aud")
+	refuses(t, "an expired token with no user", v, expiredWith("sub", nil), CodeInvalidToken, "sub")
+	refuses(t, "an expired ID token", v, c.SignIDToken(map[string]any{"exp": now.Unix() - 1}), CodeInvalidToken, "token_use")
+	refuses(t, "an expired token that has not begun", v, expiredWith("nbf", now.Unix()+600), CodeInvalidToken, "nbf")
+	refuses(t, "an ID token that has not begun", v, c.SignIDToken(map[string]any{"nbf": now.Unix() + 600}), CodeInvalidToken, "token_use")
 }
 
 func TestTamperedTokensAreRefused(t *testing.T) {
@@ -443,6 +455,15 @@ func TestAnOutageDoesNotTurnValidTokensIntoInvalidOnes_Verifier(t *testing.T) {
 		outage(t, v, t.Context(), known, syscall.ECONNREFUSED)
 		// What needs no key is still a verdict.
 		refuses(t, "malformed", v, "x", CodeInvalidToken, "malformed")
+		fetches := server.fetches // none is running
+		unsigned, signature := known[:strings.LastIndex(known, ".")+1], known[strings.LastIndex(known, ".")+1:]
+		last := strings.IndexByte(base64URLAlphabet, signature[len(signature)-1])
+		refuses(t, "no signature", v, unsigned, CodeInvalidToken, "malformed")
+		refuses(t, "a signature of an impossible length", v, unsigned+"A", CodeInvalidToken, "malformed")
+		refuses(t, "a signature with bits that no byte uses", v, known[:len(known)-1]+string(base64URLAlphabet[last|1]), CodeInvalidToken, "malformed")
+		refuses(t, "a signature shorter than any key", v, unsigned+signature[:340], CodeInvalidToken, "signature")
+		refuses(t, "a payload of an impossible length", v, strings.Split(known, ".")[0]+".A."+signature, CodeInvalidToken, "malformed")
+		server.fetched(t, fetches)
 
 		server.becomes(set("known"))
 		accepts(t, "after the outage", v, known)

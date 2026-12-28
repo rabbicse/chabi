@@ -26,12 +26,12 @@ type VerifierConfig struct {
 	// JWKSURL is where the signing keys are. The default is the issuer with
 	// /.well-known/jwks.json.
 	JWKSURL string
-	// Algorithms are the ones to accept, of RS256, RS384 and RS512. The default is all
-	// three.
+	// Algorithms are the ones to accept, of RS256, RS384 and RS512. The default, nil, is
+	// all three; a list that is empty is refused.
 	Algorithms []string
 	// CacheTTL is how long fetched keys are used without asking again: 5 minutes by
-	// default. There are at least 30 seconds between two fetches, so a shorter time has no
-	// effect.
+	// default. Once there are keys, there are at least 30 seconds between two fetches, so a
+	// shorter time has no effect.
 	CacheTTL time.Duration
 	// Leeway is how far the clocks of Chabi and of this computer may be apart when a token
 	// begins and ends: 0 by default, and at most 300 seconds.
@@ -81,7 +81,10 @@ func NewVerifier(config VerifierConfig) (*Verifier, error) {
 			return nil, errors.New("chabi: a verifier accepts RS256, RS384 and RS512 only")
 		}
 	}
-	if len(config.Algorithms) > 0 {
+	if config.Algorithms != nil {
+		if len(config.Algorithms) == 0 { // as a filter may leave it: not a wish for all
+			return nil, errors.New("chabi: a verifier needs an algorithm to accept; leave the list nil for all three")
+		}
 		accepted = slices.Clone(config.Algorithms)
 	}
 	if config.Leeway < 0 || config.Leeway > maxLeeway {

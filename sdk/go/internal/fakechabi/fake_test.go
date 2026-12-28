@@ -243,6 +243,9 @@ func TestTheCodeFlow(t *testing.T) {
 
 	request["mfa_token"] = "x"
 	expect(t, "both steps at once", post(t, c, Authorize, request), 400, "invalid_request")
+	delete(request, "mfa_token")
+	request["response_type"] = "token"
+	expect(t, "another response type", post(t, c, Authorize, request), 400, "unsupported_response_type")
 }
 
 func TestTokensAndTheKeySet(t *testing.T) {
