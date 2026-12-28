@@ -108,6 +108,15 @@ class ChabiUnavailableError(ChabiError):
         return f"{self.code}: {self.message}" if self.message else self.code
 
 
+class SpentRefreshError(ChabiUnavailableError):
+    """Chabi answered a refresh with success and no access token that can be used.
+
+    The refresh token is used up all the same, so this ends a session: sent again, the
+    token would look stolen. Applications see it as the ``ChabiUnavailableError`` it is,
+    with ``code`` ``invalid_response``; the class only marks it for the session and the gate.
+    """
+
+
 class SignedOutError(ChabiError):
     """There is no session, or not the one the call was made for.
 

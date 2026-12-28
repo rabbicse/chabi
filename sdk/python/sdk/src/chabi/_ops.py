@@ -21,7 +21,7 @@ from typing import Any, Callable, Mapping
 
 from ._version import __version__
 from ._wire import Request, Response, build, check_headers, decodings, read, to_json
-from .errors import ChabiUnavailableError
+from .errors import ChabiApiError, ChabiUnavailableError, SpentRefreshError
 from .pkce import Pkce, same_string
 from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, User
 
@@ -397,7 +397,23 @@ def read_login_mfa(response: Response, now: float) -> Tokens:
 
 
 def read_refresh(response: Response, now: float) -> Tokens:
-    return to_tokens(read(response), now)
+    answer = read(response)
+    # Chabi's own success, and no access token in it: the refresh token is used up all the
+    # same. Anything that is not Chabi's envelope has raised above, or has no data object.
+    if response.status == 200 and isinstance(answer, dict):
+        access_token = answer.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise SpentRefreshError(
+                "invalid_response", "the answer to the refresh has no access token that can be used"
+            )
+    return to_tokens(answer, now)
+
+
+def ends_session(error: object) -> bool:
+    """Whether a refresh that raised this has left nothing to go on with."""
+    if isinstance(error, ChabiApiError):
+        return error.code in SESSION_ENDING_CODES
+    return isinstance(error, SpentRefreshError)
 
 
 def read_logout(response: Response) -> None:

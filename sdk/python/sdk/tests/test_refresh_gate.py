@@ -22,7 +22,7 @@ from chabi.session import RefreshGate
 from tests.fake_chabi import FakeChabi
 from tests.test_client import EMAIL, PASSWORD, REFRESH, last, sent, shown
 from tests.test_confidential import OWN_AGENT, server_side
-from tests.test_session import REFUSALS, WAIT, Call
+from tests.test_session import NO_ACCESS_TOKEN, REFUSALS, WAIT, Call
 
 THREADS = 20
 
@@ -264,6 +264,18 @@ class RefreshGateTest(unittest.TestCase):
                     self.assertIs(caught.exception, failure)
                 self.assertEqual(len(asked), 2)
                 self.assertEqual(len(gate._entries), 0)
+
+    def test_a_refresh_answer_without_an_access_token_is_none_for_the_gate(self) -> None:
+        with server_side() as (fake, client):
+            gate = RefreshGate(client.refresh)
+            for count, (name, change) in enumerate(NO_ACCESS_TOKEN.items(), start=1):
+                with self.subTest(name):
+                    token = client.login(EMAIL, PASSWORD).refresh_token
+                    assert token is not None
+                    fake.alter_next(REFRESH, change)
+                    self.assertIsNone(gate.refresh(token))
+                    self.assertIsNone(gate.refresh(token))
+                    self.assertEqual(len(sent(fake, REFRESH)), count, "the token is used up")
 
     def test_all_who_wait_for_a_failed_refresh_get_its_error(self) -> None:
         by_hand = ByHand()

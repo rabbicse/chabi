@@ -76,7 +76,7 @@ from tests.test_client import (
 from tests.test_confidential import INTROSPECT, OWN_AGENT, SECRET, basic, server_side
 from tests.test_http import CUT_SHORT, answering, closed_port
 from tests.test_refresh_gate import tokens_of
-from tests.test_session import EVE, REFUSALS, Broken, repeated_refresh
+from tests.test_session import EVE, NO_ACCESS_TOKEN, REFUSALS, Broken, repeated_refresh
 from tests.test_verify import as_bytes, b64, compact, payload_of
 
 WAIT = 10.0
@@ -678,6 +678,21 @@ class AsyncSessionTest(AioCase):
                     await self.signed_out(session.access_token())
                     self.assertEqual(r.refreshes(), count, "nothing is left to send")
 
+    async def test_a_refresh_answer_without_an_access_token_ends_the_session_async(self) -> None:
+        for name, change in NO_ACCESS_TOKEN.items():
+            with self.subTest(name):
+                async with rig() as r:
+                    store = Store()
+                    session = r.session(store=store)
+                    await session.adopt(await r.sign_in())
+                    r.expire()
+                    r.fake.alter_next(REFRESH, change)
+                    await self.signed_out(session.access_token())
+                    self.assertIsNone(store.kept())
+                    self.assertFalse(await session.has_session())
+                    await self.signed_out(session.access_token())
+                    self.assertEqual(r.refreshes(), 1)
+
     async def test_a_refresh_token_is_never_sent_twice_async(self) -> None:
         # `rig` checks the rule at the end, over 200 steps of 8 tasks, some of them cancelled.
         async with rig() as r:
@@ -1025,6 +1040,16 @@ class AsyncRefreshGateTest(AioCase):
                 await gate.refresh("another", forwarded=Forwarded(ip="nowhere"))
             self.assertIsNone(await gate.refresh("another"))
             self.assertEqual(gate._tasks, set())
+
+    async def test_a_refresh_answer_without_an_access_token_is_none_for_the_gate_async(self) -> None:
+        with server_side() as (fake, _):
+            client = AsyncConfidentialClient(fake.url, fake.client_id, SECRET)
+            gate = AsyncRefreshGate(client.refresh)
+            token = str((await client.login(EMAIL, PASSWORD)).refresh_token)
+            fake.alter_next(REFRESH, NO_ACCESS_TOKEN["missing"])
+            self.assertIsNone(await gate.refresh(token))
+            self.assertIsNone(await gate.refresh(token))
+            self.assertEqual(len(sent(fake, REFRESH)), 1)
 
     async def test_a_cancelled_caller_does_not_break_off_the_refresh_of_the_gate(self) -> None:
         with server_side() as (fake, _):

@@ -24,7 +24,7 @@ from functools import partial
 from typing import Any, Callable, ContextManager, Generator, Mapping, Protocol, Sequence, TypeVar, cast
 
 from ._http import assert_secure_url, origin_of, send
-from ._ops import SESSION_ENDING_CODES, forwarded_headers, need
+from ._ops import ends_session, forwarded_headers, need
 from ._wire import MAX_BODY_BYTES, Request, Response, check_headers
 from .errors import ChabiApiError, ChabiError, ChabiUnavailableError, SignedOutError
 from .types import Forwarded, Tokens
@@ -440,10 +440,11 @@ class SessionRules:
         try:
             fresh = _usable((yield partial(self._api.refresh, token)))
         except Exception as error:
-            if not isinstance(error, ChabiApiError) or error.code not in SESSION_ENDING_CODES:
+            if not ends_session(error):
                 self._failure = _Failure(_again(error))
                 raise
-            refusal = error
+            # An answer without tokens is no refusal: there is no error of Chabi's to show.
+            refusal = error if isinstance(error, ChabiApiError) else None
         except BaseException:
             # Ctrl-C is this thread's own. For those who wait, the answer is lost.
             self._failure = _Failure(ChabiUnavailableError("unavailable", "the refresh was interrupted"))
@@ -575,7 +576,8 @@ class Session(SessionRules):
     (no connection, a time-out, 429, 5xx) the session is kept as it was, and the next call
     of ``access_token`` sends the same refresh token again. The limit of that: when Chabi did
     exchange the token and only its answer was lost, the next call is a second use, and the
-    user has to sign in again.
+    user has to sign in again. A success from Chabi without a usable access token or
+    refresh token ends the session at once: the token is used up.
 
     Do not call a session from inside its own store, lock or api, or from a signal handler:
     the call would wait for itself.
@@ -799,7 +801,7 @@ class GateRules:
 
     def _settle(self, key: str, entry: Shared, tokens: object, failure: Exception | None) -> None:
         """Records how a refresh ended: with new tokens, with a refusal, or with a failure."""
-        if isinstance(failure, ChabiApiError) and failure.code in SESSION_ENDING_CODES:
+        if ends_session(failure):
             tokens = None
         elif failure is not None:
             self._fail(key, entry, failure)
@@ -887,7 +889,8 @@ class RefreshGate(GateRules):
 
         ``None`` means that Chabi refused the token (``invalid_refresh_token``,
         ``refresh_token_reused`` or ``invalid_grant``) or has disabled the account
-        (``account_disabled``), as for a ``Session``. Any other failure is raised, to all who
+        (``account_disabled``), or answered with success and no usable access token, which
+        uses the token up as well; all as for a ``Session``. Any other failure is raised, to all who
         waited for it, and not remembered: keep the session as it is, and the next call asks
         Chabi again. A wrong client secret (``invalid_client``) is one of these. The limit of
         that: after a time-out, a lost answer or a 5xx, Chabi may have used the token up

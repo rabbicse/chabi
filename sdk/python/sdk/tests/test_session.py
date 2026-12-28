@@ -260,6 +260,50 @@ class Bare:
         self._api.logout(refresh_token)
 
 
+def without_access_token(value: object) -> Callable[[Any], Any]:
+    return lambda data: {**data, "access_token": value}
+
+
+# What Chabi's envelope can hold in place of a usable access token.
+NO_ACCESS_TOKEN: dict[str, Callable[[Any], Any]] = {
+    "missing": lambda data: {name: value for name, value in data.items() if name != "access_token"},
+    "null": without_access_token(None),
+    "empty": without_access_token(""),
+    "not a string": without_access_token(7),
+    "an empty object": lambda data: {},
+}
+
+# Answers with status 200 that do not say Chabi used the token.
+NOT_CHABIS: dict[str, bytes] = {
+    "a gateway's page": b"<html><body>Sign in to the network</body></html>",
+    "a cut body": b'{"data":{"access_token":"a',
+    "other JSON": b'{"status":"ok"}',
+    "no data object": b'{"data":null,"meta":{}}',
+    "nothing": b"",
+}
+
+
+class Gateway:
+    """An api on a client whose first refresh is answered by something on the way, not by Chabi."""
+
+    def __init__(self, api: Rig, body: bytes) -> None:
+        answers = [Response(200, {}, body)]
+        up = UrllibTransport(api.fake.url)
+
+        def transport(request: Request) -> Response:
+            if request.path == REFRESH and answers:
+                return answers.pop()
+            return up(request)
+
+        self._client = PublicClient(api.fake.url, api.fake.client_id, transport=transport)
+
+    def refresh(self, refresh_token: str) -> Tokens:
+        return self._client.refresh(refresh_token)
+
+    def logout(self, refresh_token: str) -> None:
+        self._client.logout(refresh_token)
+
+
 class SessionTest(unittest.TestCase):
     def assert_clean(self, error: BaseException, *markers: str | None) -> None:
         text = shown(error)
@@ -730,6 +774,36 @@ class SessionTest(unittest.TestCase):
             self.assertIsNone(store.load(), "the token was used: it must not be sent again")
             self.assertFalse(session.has_session())
             self.assertEqual(r.refreshes(), 1)
+
+    def test_a_refresh_answer_without_an_access_token_ends_the_session(self) -> None:
+        for name, change in NO_ACCESS_TOKEN.items():
+            with self.subTest(name), rig() as r:
+                store = MemoryTokenStore()
+                session = r.session(store=store)
+                session.adopt(r.sign_in())
+                r.expire()
+                r.fake.alter_next(REFRESH, change)
+                self.signed_out(session.access_token)
+                self.assertIsNone(store.load(), "the token was used: it must not be sent again")
+                self.assertFalse(session.has_session())
+                self.signed_out(session.access_token)
+                self.assertEqual(r.refreshes(), 1)
+
+    def test_an_answer_to_a_refresh_that_is_not_chabis_keeps_the_session(self) -> None:
+        for name, body in NOT_CHABIS.items():
+            with self.subTest(name), rig() as r:
+                store = MemoryTokenStore()
+                session = Session(Gateway(r, body), store=store, now=r.now)
+                tokens = r.sign_in()
+                session.adopt(tokens)
+                r.expire()
+                with self.assertRaises(ChabiUnavailableError) as caught:
+                    session.access_token()
+                self.assertEqual(caught.exception.code, "invalid_response")
+                self.assertTrue(session.has_session())
+                self.assertEqual(store.load(), tokens.refresh_token)
+                session.access_token()
+                self.assertEqual(r.refresh_tokens(), [tokens.refresh_token])
 
     def test_sign_out_revokes_the_newest_refresh_token(self) -> None:
         with rig() as r:
