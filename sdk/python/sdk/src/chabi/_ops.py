@@ -1,0 +1,463 @@
+"""The operations the clients share: what each one sends, and how its answer is read. No I/O.
+
+``build_<operation>`` makes the request and ``read_<operation>`` turns the answer into a
+result; the blocking and the ``asyncio`` clients only send what lies between. Chabi
+refuses a JSON body with a member it does not know, so every body is built member by
+member. No error here holds an argument or a value of an answer: it names the argument
+or the member.
+
+New, not independently reviewed, not published yet.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from typing import Any, Callable, Mapping
+
+from ._wire import Request, Response, build, read, to_json
+from .errors import ChabiUnavailableError
+from .pkce import Pkce, same_string
+from .types import Authorization, DeviceGrant, Introspection, Profile, Tokens, User
+
+Identify = Callable[[dict[str, Any]], tuple[dict[str, Any], str | None]]
+"""How a client says which application it is: from the body of a call, the body to send
+and the ``Authorization`` value, if it has one."""
+
+_REGISTER = ("POST", "/api/v1/auth/register")
+_LOGIN = ("POST", "/api/v1/auth/login")
+_LOGIN_MFA = ("POST", "/api/v1/auth/login/mfa")
+_REFRESH = ("POST", "/api/v1/auth/refresh")
+_LOGOUT = ("POST", "/api/v1/auth/logout")
+_PROFILE = ("GET", "/api/v1/users/me")
+_AUTHORIZE = ("POST", "/api/v1/oauth/authorize")
+_TOKEN = ("POST", "/api/v1/oauth/token")
+
+ROUTES: tuple[tuple[str, str], ...] = (
+    _REGISTER,
+    _LOGIN,
+    _LOGIN_MFA,
+    _REFRESH,
+    _LOGOUT,
+    _PROFILE,
+    _AUTHORIZE,
+    _TOKEN,
+)
+"""Every route the builders use."""
+
+_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+
+# Chabi's integers are 64 bits wide; a longer one would not fit the float of a time.
+_MAX_COUNT = (1 << 63) - 1
+
+
+# -- what the application passed in ---------------------------------------
+
+
+def need(value: object, name: str) -> str:
+    """``value`` when it is a string that is not empty. The error names it and does not show it."""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if not value:
+        raise ValueError(f"{name} must not be empty")
+    return value
+
+
+def _put_text(body: dict[str, Any], name: str, value: object) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    body[name] = value
+
+
+def _put_flag(body: dict[str, Any], name: str, value: object) -> None:
+    if value is None:
+        return
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be True or False")
+    body[name] = value
+
+
+def refuse_client_secret(body: Any) -> None:
+    """Raise ``ValueError`` when Chabi would read a client secret from this JSON body.
+
+    Go matches the members of a JSON object without regard to case, by Unicode folding
+    (so U+017F, the long s, is an s); ``casefold`` folds at least as much for this name.
+    Only the members of the body itself are looked at: Chabi reads no nested one as the
+    secret. The camel-case name is refused too, as a slip for the same thing.
+    """
+    if isinstance(body, dict) and any(
+        name.casefold() in ("client_secret", "clientsecret") for name in body
+    ):
+        raise ValueError(
+            "the public client does not send a client secret: it belongs on a server, "
+            "never in code that runs on a user's device"
+        )
+
+
+# -- requests -------------------------------------------------------------
+
+
+def _post(identify: Identify, route: tuple[str, str], body: dict[str, Any]) -> Request:
+    """A JSON call that carries the application's identification."""
+    identified, authorization = identify(body)
+    return build(*route, body=identified, authorization=authorization)
+
+
+def build_register(identify: Identify, email: str, password: str, name: str | None = None) -> Request:
+    body: dict[str, Any] = {"email": need(email, "email"), "password": need(password, "password")}
+    _put_text(body, "name", name)
+    return _post(identify, _REGISTER, body)
+
+
+def build_login(
+    identify: Identify, email: str, password: str, *, device_token: str | None = None
+) -> Request:
+    body: dict[str, Any] = {"email": need(email, "email"), "password": need(password, "password")}
+    _put_text(body, "device_token", device_token)
+    return _post(identify, _LOGIN, body)
+
+
+def build_login_mfa(
+    identify: Identify,
+    mfa_token: str,
+    mfa_code: str,
+    *,
+    device_token: str | None = None,
+    remember_device: bool | None = None,
+) -> Request:
+    body: dict[str, Any] = {
+        "mfa_token": need(mfa_token, "mfa_token"),
+        "mfa_code": need(mfa_code, "mfa_code"),
+    }
+    _put_text(body, "device_token", device_token)
+    _put_flag(body, "remember_device", remember_device)
+    return _post(identify, _LOGIN_MFA, body)
+
+
+def build_refresh(identify: Identify, refresh_token: str) -> Request:
+    return _post(identify, _REFRESH, {"refresh_token": need(refresh_token, "refresh_token")})
+
+
+def build_logout(identify: Identify, refresh_token: str) -> Request:
+    return _post(identify, _LOGOUT, {"refresh_token": need(refresh_token, "refresh_token")})
+
+
+def build_profile(access_token: str) -> Request:
+    return build(*_PROFILE, bearer=need(access_token, "access_token"))
+
+
+def build_authorize(
+    client_id: str,
+    state: str,
+    redirect_uri: str,
+    pkce: Pkce,
+    *,
+    email: str | None = None,
+    password: str | None = None,
+    mfa_token: str | None = None,
+    mfa_code: str | None = None,
+    scope: str | None = None,
+    nonce: str | None = None,
+    device_token: str | None = None,
+    remember_device: bool | None = None,
+) -> Request:
+    """The authorization request. ``read_authorize`` needs the same ``state``.
+
+    It takes the client ID and no ``Identify``: for every kind of application this route
+    reads ``client_id`` from the body and no ``Authorization`` header, and a secret is not
+    sent to a route that does not read it.
+    """
+    if not isinstance(pkce, Pkce):
+        raise TypeError("pkce must be the pair that create_pkce made")
+    if pkce.method != "S256":
+        raise ValueError("pkce.method must be S256")
+    body: dict[str, Any] = {
+        "client_id": client_id,
+        "redirect_uri": need(redirect_uri, "redirect_uri"),
+        "response_type": "code",
+        "state": state,
+        "code_challenge": need(pkce.challenge, "pkce.challenge"),
+        "code_challenge_method": "S256",
+    }
+    # Chabi refuses a request that mixes the two steps, so the second goes without the password.
+    first = {"email": email, "password": password}
+    second = {"mfa_token": mfa_token, "mfa_code": mfa_code}
+    given = {name for name, value in {**first, **second}.items() if value is not None}
+    if given == set(first):
+        credentials = first
+    elif given == set(second):
+        credentials = second
+    else:
+        raise ValueError("give either email and password, or mfa_token and mfa_code")
+    for name, value in credentials.items():
+        body[name] = need(value, name)
+    _put_text(body, "scope", scope)
+    _put_text(body, "nonce", nonce)
+    _put_text(body, "device_token", device_token)
+    _put_flag(body, "remember_device", remember_device)
+    return build(*_AUTHORIZE, body=body)
+
+
+def build_exchange_code(identify: Identify, code: str, redirect_uri: str, verifier: str) -> Request:
+    form, authorization = identify(
+        {
+            "grant_type": "authorization_code",
+            "code": need(code, "code"),
+            "redirect_uri": need(redirect_uri, "redirect_uri"),
+            "code_verifier": need(verifier, "verifier"),
+        }
+    )
+    return build(*_TOKEN, form=form, authorization=authorization)
+
+
+def build_request(
+    identify: Identify | None,
+    method: str,
+    path: str,
+    *,
+    body: Any = None,
+    bearer: str | None = None,
+    check_body: Callable[[Any], None] | None = None,
+) -> Request:
+    """A call of any other route.
+
+    With ``bearer`` the call is the user's. Without it, it carries the application's
+    identification, unless ``identify`` is ``None``. ``check_body`` gets the body, read
+    back from the very text that is sent, and raises to refuse it.
+    """
+    verb = method.upper()
+    if verb not in _METHODS:
+        raise ValueError("method must be GET, POST, PUT, PATCH or DELETE")
+    if body is not None and verb == "GET":
+        raise ValueError("a GET request has no body")
+    # The application's object is turned into JSON once, here. From then on only the text
+    # counts: an object cannot show one body to the check and another one to the encoder.
+    text = None if body is None else to_json(body)
+    authorization = None
+    if bearer is not None:
+        need(bearer, "bearer")
+    elif identify is not None:
+        members = None if text is None else json.loads(text)
+        if isinstance(members, dict):
+            identified, authorization = identify(members)
+            text = to_json(identified)
+        else:
+            _, authorization = identify({})
+    if text is not None and check_body is not None:
+        check_body(json.loads(text))
+    return build(verb, path, json_text=text, bearer=bearer, authorization=authorization)
+
+
+# -- answers --------------------------------------------------------------
+
+
+def read_register(response: Response) -> User:
+    return to_user(read(response))
+
+
+def read_login(response: Response, now: float) -> Tokens:
+    return to_tokens(read(response), now)
+
+
+def read_login_mfa(response: Response, now: float) -> Tokens:
+    return to_tokens(read(response), now)
+
+
+def read_refresh(response: Response, now: float) -> Tokens:
+    return to_tokens(read(response), now)
+
+
+def read_logout(response: Response) -> None:
+    read(response)
+
+
+def read_profile(response: Response) -> Profile:
+    return to_profile(read(response))
+
+
+def read_authorize(response: Response, state: str, issuer: str) -> Authorization:
+    """The authorization, when it answers the request that ``state`` was sent with.
+
+    An answer with another ``state``, or from another issuer, is not the answer to this
+    request, and its code must not be exchanged: it is refused as ``invalid_response``.
+    """
+    answer = to_authorization(read(response))
+    if not same_string(answer.state, state):
+        raise ChabiUnavailableError(
+            "invalid_response", "the state of the authorization is not the state of the request"
+        )
+    if not same_string(answer.iss, issuer):
+        raise ChabiUnavailableError("invalid_response", "the authorization is from another issuer")
+    return answer
+
+
+def read_exchange_code(response: Response, now: float) -> Tokens:
+    return to_tokens(read(response, plain=True), now)
+
+
+def with_device(tokens: Tokens, authorization: Authorization) -> Tokens:
+    """The tokens of a code, with the device of its authorization.
+
+    Chabi names the device in the authorization answer and not in the token answer, and
+    shows the token of a new device only once: without this it would be lost.
+    """
+    if tokens.device is not None or authorization.device is None:
+        return tokens
+    return replace(tokens, device=authorization.device)
+
+
+def read_request(response: Response) -> Any:
+    return read(response)
+
+
+# -- from an answer to a result -------------------------------------------
+
+
+def _invalid(member: str) -> ChabiUnavailableError:
+    return ChabiUnavailableError(
+        "invalid_response",
+        f"the answer is not the documented shape: {member} is missing or of the wrong type",
+    )
+
+
+def _object(value: Any, what: str) -> Mapping[str, Any]:
+    if not isinstance(value, dict):
+        raise _invalid(what)
+    return value
+
+
+def _text(raw: Mapping[str, Any], name: str) -> str:
+    """A member that has to be there: a string that is not empty."""
+    value = raw.get(name)
+    if not isinstance(value, str) or not value:
+        raise _invalid(name)
+    return value
+
+
+def _optional_text(raw: Mapping[str, Any], name: str) -> str | None:
+    """A member that may be absent, null or empty, and is a string when it is there."""
+    value = raw.get(name)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise _invalid(name)
+    return value
+
+
+def _optional_count(raw: Mapping[str, Any], name: str) -> int | None:
+    value = raw.get(name)
+    if value is None:
+        return None
+    # A bool is an int to Python, and not to JSON.
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= _MAX_COUNT:
+        raise _invalid(name)
+    return value
+
+
+def _count(raw: Mapping[str, Any], name: str) -> int:
+    value = _optional_count(raw, name)
+    if value is None:
+        raise _invalid(name)
+    return value
+
+
+def _texts(raw: Mapping[str, Any], name: str) -> tuple[str, ...]:
+    """A list of strings; absent or null is the empty one."""
+    value = raw.get(name)
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise _invalid(name)
+    return tuple(value)
+
+
+def _device(raw: Mapping[str, Any]) -> DeviceGrant | None:
+    if raw.get("device") is None:
+        return None
+    device = _object(raw["device"], "device")
+    return DeviceGrant(id=_text(device, "id"), token=_optional_text(device, "token"))
+
+
+def to_user(answer: Any) -> User:
+    raw = _object(answer, "the user")
+    return User(
+        id=_text(raw, "id"),
+        email=_text(raw, "email"),
+        name=_optional_text(raw, "name") or "",
+        email_verified=raw.get("email_verified") is True,
+        raw=raw,
+    )
+
+
+def to_profile(answer: Any) -> Profile:
+    user = to_user(answer)
+    return Profile(
+        id=user.id,
+        email=user.email,
+        name=user.name,
+        email_verified=user.email_verified,
+        raw=user.raw,
+        roles=_texts(user.raw, "roles"),
+        permissions=_texts(user.raw, "permissions"),
+    )
+
+
+def to_tokens(answer: Any, now: float) -> Tokens:
+    """``now`` is the client's clock, in seconds since the epoch, when the answer arrived."""
+    raw = _object(answer, "the tokens")
+    access_token = _text(raw, "access_token")
+    expires_in = _count(raw, "expires_in")
+    # Every caller sends the access token as a bearer token: one of another kind is not one.
+    if (_optional_text(raw, "token_type") or "bearer").lower() != "bearer":
+        raise _invalid("token_type")
+    return Tokens(
+        access_token=access_token,
+        token_type="Bearer",
+        expires_in=expires_in,
+        expires_at=now + expires_in,
+        refresh_token=_optional_text(raw, "refresh_token"),
+        refresh_expires_in=_optional_count(raw, "refresh_expires_in"),
+        session_id=_optional_text(raw, "session_id"),
+        scope=_optional_text(raw, "scope"),
+        id_token=_optional_text(raw, "id_token"),
+        device=_device(raw),
+        user=None if raw.get("user") is None else to_user(raw["user"]),
+        raw=raw,
+    )
+
+
+def to_authorization(answer: Any) -> Authorization:
+    raw = _object(answer, "the authorization")
+    return Authorization(
+        code=_text(raw, "code"),
+        state=_text(raw, "state"),
+        redirect_uri=_optional_text(raw, "redirect_uri") or "",
+        redirect_to=_optional_text(raw, "redirect_to") or "",
+        expires_in=_optional_count(raw, "expires_in") or 0,
+        iss=_text(raw, "iss"),
+        device=_device(raw),
+        raw=raw,
+    )
+
+
+def to_introspection(answer: Any) -> Introspection:
+    raw = _object(answer, "the introspection")
+    active = raw.get("active")
+    if not isinstance(active, bool):
+        raise _invalid("active")
+    return Introspection(
+        active=active,
+        sub=_optional_text(raw, "sub"),
+        tid=_optional_text(raw, "tid"),
+        client_id=_optional_text(raw, "client_id"),
+        sid=_optional_text(raw, "sid"),
+        email=_optional_text(raw, "email"),
+        roles=_texts(raw, "roles"),
+        permissions=_texts(raw, "permissions"),
+        iss=_optional_text(raw, "iss"),
+        exp=_optional_count(raw, "exp"),
+        iat=_optional_count(raw, "iat"),
+        raw=raw,
+    )

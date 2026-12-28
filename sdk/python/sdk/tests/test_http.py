@@ -63,7 +63,7 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(fake.requests[-1]["headers"]["authorization"], "Bearer " + data["access_token"])
             with self.assertRaises(ChabiApiError) as caught:
                 read(transport(build("GET", "/api/v1/users/me", bearer="nope")))
-            self.assertEqual((caught.exception.status, caught.exception.code), (401, "unauthenticated"))
+            self.assertEqual((caught.exception.status, caught.exception.code), (401, "invalid_token"))
             self.assertTrue(caught.exception.request_id)
 
             # 204, a form, the token endpoint's error shape, and an answer that is not JSON.
@@ -311,7 +311,7 @@ class HttpTest(unittest.TestCase):
         with FakeChabi() as fake:
             transport = UrllibTransport(fake.url)
             with mock.patch.object(_http, "_SEND") as sender:
-                for path in (".evil.example/x", "@evil.example/x", ":1/x", "", "x"):
+                for path in (".evil.example/x", "@evil.example/x", ":1/x", "", "x", "//evil.example/x", "/../x"):
                     with self.assertRaises(ValueError) as caught:
                         transport(Request("GET", path, {"Authorization": "Bearer AT-MARKER"}, None))
                     self.assert_no_marker(shown(caught.exception))

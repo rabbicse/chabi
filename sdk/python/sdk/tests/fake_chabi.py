@@ -11,12 +11,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Callable
 
 import jwt
 
@@ -32,6 +33,37 @@ _FAIL_CODES = {
     423: "account_locked",
     429: "rate_limited",
 }
+
+_CLIENT = ("client_id", "client_secret")
+_DEVICE = ("device_token", "remember_device")
+# The members each JSON route knows. Chabi refuses any other one.
+_MEMBERS = {
+    "/api/v1/auth/register": (*_CLIENT, "email", "password", "name"),
+    "/api/v1/auth/login": (*_CLIENT, "email", "password", "device_token"),
+    "/api/v1/auth/login/mfa": (*_CLIENT, "mfa_token", "mfa_code", *_DEVICE),
+    "/api/v1/auth/refresh": (*_CLIENT, "refresh_token"),
+    "/api/v1/auth/logout": (*_CLIENT, "refresh_token"),
+    "/api/v1/auth/introspect": (*_CLIENT, "token"),
+    "/api/v1/auth/email-verification/confirm": ("token",),
+    "/api/v1/oauth/authorize": (
+        "client_id",
+        "redirect_uri",
+        "response_type",
+        "state",
+        "scope",
+        "nonce",
+        "prompt",
+        "max_age",
+        "code_challenge",
+        "code_challenge_method",
+        "email",
+        "password",
+        "mfa_token",
+        "mfa_code",
+        *_DEVICE,
+    ),
+}
+_MEMBER_TYPES = {"remember_device": bool, "max_age": int}
 
 
 def published_kid(kid: str, alg: str) -> str:
@@ -142,6 +174,8 @@ class FakeChabi:
         self.redirect_uris = ["https://app.example.com/callback", "http://localhost:3000/callback"]
         self.authorize_overrides: dict[str, Any] = {}
         self.garbage = b"not json"
+        self.track_devices = False
+        self.email_token = "evt_test"
         self.requests: list[dict[str, Any]] = []
         self.jwks = Jwks()
         self.url = ""
@@ -153,6 +187,8 @@ class FakeChabi:
         self._mfa_tokens: dict[str, str] = {}
         self._codes: dict[str, dict[str, Any]] = {}
         self._fail_next: dict[str, list[tuple[int, dict[str, str]]]] = {}
+        self._alter_next: dict[str, list[Callable[[Any], Any]]] = {}
+        self._devices: dict[str, dict[str, str]] = {}
         self._delays: dict[str, float] = {}
         self._request_number = 0
         self._server: ThreadingHTTPServer | None = None
@@ -202,6 +238,7 @@ class FakeChabi:
         name: str = "",
         roles: tuple[str, ...] = (),
         permissions: tuple[str, ...] = (),
+        email_verified: bool = True,
     ) -> str:
         with self._lock:
             user_id = f"usr_{len(self._users) + 1}"
@@ -210,7 +247,7 @@ class FakeChabi:
                 "email": email,
                 "password": password,
                 "name": name,
-                "email_verified": True,
+                "email_verified": email_verified,
                 "mfa": mfa,
                 "roles": list(roles),
                 "permissions": list(permissions),
@@ -221,6 +258,11 @@ class FakeChabi:
         """The next request to ``path`` gets ``status`` and an error envelope."""
         with self._lock:
             self._fail_next.setdefault(path, []).append((status, dict(headers or {})))
+
+    def alter_next(self, path: str, change: Callable[[Any], Any]) -> None:
+        """The next answer of ``path`` that is not an error carries ``change(data)`` for its data."""
+        with self._lock:
+            self._alter_next.setdefault(path, []).append(change)
 
     def delay(self, path: str, seconds: float) -> None:
         """Every request to ``path`` waits this long before it is handled."""
@@ -330,6 +372,13 @@ class FakeChabi:
                     status, {"error": {"code": code, "message": "injected failure"}}, headers=extra
                 )
             answer = self._route(handler.command, path, query, headers, body)
+            with self._lock:
+                changes = self._alter_next.get(path)
+                change = changes.pop(0) if changes else None
+            if change is not None:
+                plain = path == "/api/v1/oauth/token"
+                data = change(answer.payload if plain else answer.payload["data"])
+                answer.payload = data if plain else {"data": data}
         except _Answer as caught:
             answer = caught
         self._write(handler, answer, request_id)
@@ -377,7 +426,7 @@ class FakeChabi:
                 raise _error(404, "not_found", "no such route")
             if path == "/api/v1/oauth/token":
                 return self._token(headers, body)
-            payload = _json(body)
+            payload = _json(path, headers, body)
             if path == "/api/v1/auth/register":
                 return self._register(headers, payload)
             if path == "/api/v1/auth/login":
@@ -388,6 +437,8 @@ class FakeChabi:
                 return self._refresh_route(headers, payload)
             if path == "/api/v1/auth/logout":
                 return self._logout(headers, payload)
+            if path == "/api/v1/auth/email-verification/confirm":
+                return self._confirm_email(payload)
             if path == "/api/v1/auth/introspect":
                 return self._introspect(headers, payload)
             if path == "/api/v1/oauth/authorize":
@@ -409,6 +460,9 @@ class FakeChabi:
     def _user_of(self, token: str) -> dict[str, Any] | None:
         claims = self._claims(token)
         if claims is None or claims.get("token_use") != "access":
+            return None
+        session = self._sessions.get(str(claims.get("sid")))
+        if session is not None and not session["open"]:
             return None
         for user in self._users.values():
             if user["id"] == claims.get("sub"):
@@ -438,8 +492,14 @@ class FakeChabi:
             raise _error(400, "validation_failed", "invalid input", {"email": "must be an email address"})
         if email in self._users:
             raise _error(409, "email_taken", "that email address is already registered")
-        self.add_user(email, password, name=str(body.get("name") or ""))
+        self.add_user(email, password, name=str(body.get("name") or ""), email_verified=False)
         return _Answer(201, {"data": _public(self._users[email])})
+
+    def _confirm_email(self, body: dict[str, Any]) -> _Answer:
+        """One of the two routes that take no ``client_id`` at all."""
+        if body.get("token") != self.email_token:
+            raise _error(400, "invalid_verification_token", "verification token is invalid or expired")
+        return _Answer(204)
 
     def _check_password(self, body: dict[str, Any]) -> dict[str, Any]:
         user = self._users.get(str(body.get("email")))
@@ -469,17 +529,38 @@ class FakeChabi:
     def _login(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         self._client(headers, body)
         user = self._check_password(body)
-        return _Answer(200, {"data": {**self._issue(user), "user": _public(user)}})
+        return self._signed_in(user, body)
 
     def _login_mfa(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         self._client(headers, body)
         user = self._check_mfa(body)
-        return _Answer(200, {"data": {**self._issue(user), "user": _public(user)}})
+        return self._signed_in(user, body)
+
+    def _signed_in(self, user: dict[str, Any], body: dict[str, Any]) -> _Answer:
+        return _Answer(
+            200, {"data": {**self._issue(user), **self._device(user, body), "user": _public(user)}}
+        )
+
+    def _device(self, user: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+        """The device of a sign-in. Its token is in the answer that made the device, and never again."""
+        if not self.track_devices:
+            return {}
+        known = self._devices.get(str(body.get("device_token")))
+        if known is not None and known["user"] == user["email"]:
+            return {"device": {"id": known["id"]}}
+        token = "chd_" + secrets.token_urlsafe(24)
+        device_id = f"dev_{len(self._devices) + 1}"
+        self._devices[token] = {"id": device_id, "user": user["email"]}
+        return {"device": {"id": device_id, "token": token}}
+
+    def _open_session(self, user: dict[str, Any]) -> str:
+        session_id = f"ses_{len(self._sessions) + 1}"
+        self._sessions[session_id] = {"user": user["email"], "open": True}
+        return session_id
 
     def _issue(self, user: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
         if session_id is None:
-            session_id = f"ses_{len(self._sessions) + 1}"
-            self._sessions[session_id] = {"user": user["email"], "open": True}
+            session_id = self._open_session(user)
         refresh_token = "rt_" + secrets.token_urlsafe(32)
         self._refresh[refresh_token] = {"session": session_id, "used": False}
         access_token = self.sign_access_token(
@@ -538,27 +619,41 @@ class FakeChabi:
 
     def _me(self, headers: dict[str, str]) -> _Answer:
         authorization = headers.get("authorization", "")
-        user = self._user_of(authorization[7:]) if authorization.startswith("Bearer ") else None
+        token = authorization[7:] if authorization.startswith("Bearer ") else ""
+        if not token:
+            raise _error(401, "unauthenticated", "authentication required")
+        user = self._user_of(token)
         if user is None:
-            raise _error(401, "unauthenticated", "authentication is required")
+            raise _error(401, "invalid_token", "token is invalid or expired")
         return _Answer(
             200,
             {"data": {**_public(user), "roles": user["roles"], "permissions": user["permissions"]}},
         )
 
     def _authorize(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
-        self._client(headers, body)
+        # The application is the client_id of the body: this route reads no Authorization header.
+        if body.get("client_id") != self.client_id:
+            raise _error(400, "invalid_client", "client_id does not name an active application")
         redirect_uri = body.get("redirect_uri")
         if redirect_uri not in self.redirect_uris:
             raise _error(400, "invalid_redirect_uri", "the redirect URI is not registered")
-        if body.get("response_type") != "code" or body.get("code_challenge_method") != "S256":
-            raise _error(400, "invalid_request", "response_type code and S256 are required")
-        if not body.get("code_challenge"):
-            raise _error(400, "invalid_request", "code_challenge is required")
-        user = self._check_mfa(body) if body.get("mfa_token") else self._check_password(body)
+        if (body.get("response_type") or "code") != "code":
+            raise _error(400, "unsupported_response_type", "only response_type=code is supported")
+        if body.get("code_challenge_method") != "S256":
+            raise _error(400, "invalid_request", "code_challenge_method must be S256")
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", str(body.get("code_challenge") or "")) is None:
+            raise _error(400, "invalid_request", "code_challenge must be a base64url-encoded SHA-256 digest")
+        if not body.get("mfa_token") and not body.get("mfa_code"):
+            user = self._check_password(body)
+        elif not body.get("mfa_token") or body.get("email") or body.get("password"):
+            raise _error(400, "invalid_request", "send either email and password, or mfa_token and mfa_code")
+        else:
+            user = self._check_mfa(body)
         code = "code_" + secrets.token_urlsafe(24)
         self._codes[code] = {
             "user": user["email"],
+            "session": self._open_session(user),
+            "used": False,
             "redirect_uri": redirect_uri,
             "challenge": body["code_challenge"],
             "scope": str(body.get("scope") or ""),
@@ -573,6 +668,7 @@ class FakeChabi:
             "redirect_to": f"{redirect_uri}?{query}",
             "expires_in": 60,
             "iss": self.issuer,
+            **self._device(user, body),
         }
         data.update(self.authorize_overrides)
         return _Answer(200, {"data": data})
@@ -586,7 +682,8 @@ class FakeChabi:
                 status, {"error": code, "error_description": description}, headers=no_store
             )
 
-        form = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
+        is_form = headers.get("content-type", "").split(";")[0] == "application/x-www-form-urlencoded"
+        form = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace"))) if is_form else {}
         grant = form.get("grant_type", "")
         if grant not in ("authorization_code", "refresh_token", "client_credentials"):
             return fail(400, "unsupported_grant_type", "the grant type is not supported")
@@ -610,15 +707,22 @@ class FakeChabi:
             except _Answer:
                 return fail(400, "invalid_grant", unusable)
             return _Answer(200, tokens, headers=no_store)
-        grant_record = self._codes.pop(form.get("code", ""), None)
-        if grant_record is None or grant_record["redirect_uri"] != form.get("redirect_uri"):
+        grant_record = self._codes.get(form.get("code", ""))
+        if grant_record is None:
+            return fail(400, "invalid_grant", unusable)
+        # The code is spent whatever comes next, and every failure ends the session it opened.
+        session = self._sessions[grant_record["session"]]
+        replayed, grant_record["used"] = grant_record["used"], True
+        if replayed or grant_record["redirect_uri"] != form.get("redirect_uri"):
+            session["open"] = False
             return fail(400, "invalid_grant", unusable)
         digest = hashlib.sha256(form.get("code_verifier", "").encode("ascii", "replace")).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         if not secrets.compare_digest(challenge, str(grant_record["challenge"])):
+            session["open"] = False
             return fail(400, "invalid_grant", unusable)
         user = self._users[grant_record["user"]]
-        tokens = self._issue(user)
+        tokens = self._issue(user, grant_record["session"])
         scope = grant_record["scope"]
         if scope:
             tokens["scope"] = scope
@@ -640,14 +744,33 @@ def _error(status: int, code: str, message: str, details: dict[str, str] | None 
     return _Answer(status, {"error": error}, headers=headers)
 
 
-def _json(body: bytes) -> dict[str, Any]:
+def _json(path: str, headers: dict[str, str], body: bytes) -> dict[str, Any]:
+    """The body as Chabi's ``decode`` reads it: JSON, one object, no member it does not know.
+
+    Go matches the names of members without regard to case, by Unicode folding.
+    """
+    if headers.get("content-type", "application/json").split(";")[0] != "application/json":
+        raise _error(400, "unsupported_media_type", "Content-Type must be application/json")
     try:
         payload = json.loads(body.decode("utf-8"))
     except ValueError:
         raise _error(400, "invalid_json", "the body is not valid JSON") from None
     if not isinstance(payload, dict):
         raise _error(400, "invalid_json", "the body must be a JSON object")
-    return payload
+    members = _MEMBERS.get(path)
+    if members is None:
+        return payload
+    known: dict[str, Any] = {}
+    for name, value in payload.items():
+        member = name.casefold()
+        if member not in members:
+            raise _error(400, "invalid_json", f'request body must be a valid JSON object: unknown field "{name}"')
+        if value is None:
+            continue
+        if type(value) is not _MEMBER_TYPES.get(member, str):
+            raise _error(400, "invalid_json", "request body must be a valid JSON object: malformed JSON")
+        known[member] = value
+    return known
 
 
 def _public(user: dict[str, Any]) -> dict[str, Any]:
@@ -656,4 +779,5 @@ def _public(user: dict[str, Any]) -> dict[str, Any]:
         "email": user["email"],
         "name": user["name"],
         "email_verified": user["email_verified"],
+        "status": "active",
     }

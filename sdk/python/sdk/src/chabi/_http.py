@@ -15,8 +15,8 @@ import urllib.parse
 import urllib.request
 from typing import IO, Any, Callable
 
-from ._wire import MAX_BODY_BYTES, Request, Response, check_headers
-from .errors import ChabiUnavailableError
+from ._wire import MAX_BODY_BYTES, Request, Response, check_headers, check_path
+from .errors import ChabiError, ChabiUnavailableError
 
 Transport = Callable[[Request], Response]
 
@@ -171,6 +171,24 @@ def send(url: str, request: Request, timeout: float) -> Response:
     return Response(status, headers, body)
 
 
+def exchange(transport: Transport, request: Request) -> Response:
+    """The answer that ``transport`` gives to ``request``.
+
+    An application can bring a transport of its own, and what that one raises may quote
+    the request, or carry it. Any error that is not the SDK's own is therefore replaced
+    by ``ChabiUnavailableError("unavailable")`` with a ``TransportFailure`` as its cause.
+    """
+    try:
+        return transport(request)
+    except ChabiError:
+        raise
+    except Exception as error:  # noqa: BLE001
+        failure = _failure(error)
+    # Raised outside the except block, so that __context__ is not the original.
+    where = f"{request.method} {request.path.split('?', 1)[0]}"
+    raise ChabiUnavailableError("unavailable", f"no answer to {where}") from failure
+
+
 class UrllibTransport:
     """Sends requests to one Chabi. ``origin`` is its scheme, host and port."""
 
@@ -196,8 +214,7 @@ class UrllibTransport:
         self._timeout = timeout
 
     def __call__(self, request: Request) -> Response:
-        # A request not made by build(): a path such as ".evil.example" or "@host"
+        # For a request not made by build(): a path such as ".evil.example" or "@host"
         # would be read as part of the host.
-        if not request.path.startswith("/"):
-            raise ValueError("path must start with /")
+        check_path(request.path)
         return send(self._base + request.path, request, self._timeout)

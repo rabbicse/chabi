@@ -190,9 +190,28 @@ class WireTest(unittest.TestCase):
             build("POST", "/x", body={}, form={})
         with self.assertRaises(TypeError):
             build("GET", "/x", bearer="a", authorization="Basic b")
-        for path in ("x", "", "https://evil.example.com/x", "/a b", "/a\r\nHost: evil", "/a\x00"):
-            with self.assertRaises(ValueError):
+        for path in (
+            "x",
+            "",
+            "https://evil.example.com/x",
+            "/a b",
+            "/a\r\nHost: evil",
+            "/a\x00",
+            "//evil.example.com/x",
+            "/..",
+            "/a/../b",
+            "/a/./b",
+            "/%2e%2E/b",
+            "/a%2f..%2fb",
+            "/a%5c..%5cb",
+            "/a\\b",
+        ):
+            with self.assertRaises(ValueError, msg=path):
                 build("GET", path)
+        self.assertEqual(build("GET", "/a..b/...?next=/../c").path, "/a..b/...?next=/../c")
+        self.assertEqual(build("POST", "/x", json_text='{"a": 1}').body, b'{"a": 1}')
+        with self.assertRaises(TypeError):
+            build("POST", "/x", body={}, json_text="{}")
         for method in ("", "GET /x", "G\r\nET"):
             with self.assertRaises(ValueError):
                 build(method, "/x")

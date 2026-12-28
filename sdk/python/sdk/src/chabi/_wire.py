@@ -53,6 +53,7 @@ def build(
     path: str,
     *,
     body: Any = None,
+    json_text: str | None = None,
     form: Mapping[str, str] | None = None,
     bearer: str | None = None,
     authorization: str | None = None,
@@ -60,26 +61,26 @@ def build(
 ) -> Request:
     """The request for one call.
 
-    ``body`` is sent as JSON, ``form`` as a URL-encoded form; ``bearer`` is an access
-    token, ``authorization`` a whole header value. A header value with a line break
-    is refused, so a value cannot add a header of its own.
+    ``body`` is sent as JSON, ``json_text`` is JSON already and is sent as it is,
+    ``form`` is sent as a URL-encoded form; ``bearer`` is an access token,
+    ``authorization`` a whole header value. A header value with a line break is
+    refused, so a value cannot add a header of its own.
     """
-    if body is not None and form is not None:
-        raise TypeError("give body or form, not both")
+    if sum(given is not None for given in (body, json_text, form)) > 1:
+        raise TypeError("give one of body, json_text and form")
     if bearer is not None and authorization is not None:
         raise TypeError("give bearer or authorization, not both")
     verb = method.upper()
     if not (verb.isascii() and verb.isalpha()):
         raise ValueError("method must be letters only")
-    if not path.startswith("/"):
-        raise ValueError("path must start with /")
-    if not path.isascii() or any(ch <= " " or ch == "\x7f" for ch in path):
-        raise ValueError("path must not contain spaces, control or non-ASCII characters")
+    check_path(path)
 
     out: dict[str, str] = {"Accept": "application/json"}
     data: bytes | None = None
     if body is not None:
-        data = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        json_text = to_json(body)
+    if json_text is not None:
+        data = json_text.encode("utf-8")
         out["Content-Type"] = "application/json"
     elif form is not None:
         try:
@@ -105,6 +106,35 @@ def build(
         out[name] = value
     check_headers(out)
     return Request(verb, path, out, data)
+
+
+def to_json(body: Any) -> str:
+    """The JSON text of a request body. All of it is ASCII; NaN and infinity are refused."""
+    return json.dumps(body, separators=(",", ":"), allow_nan=False)
+
+
+def check_path(path: str) -> None:
+    """Raise ``ValueError`` for a path that could lead anywhere but below the base URL.
+
+    The path is joined to the base URL and sent as it is, so a segment ``..`` would be
+    resolved by whatever answers there: a base URL with a path of its own shares its
+    host with something else, which must not get this request. A segment ``.`` or
+    ``..`` is refused wherever it is, also when it is percent-encoded, and so is a
+    backslash, which some servers read as a slash. The path is not quoted in the error.
+    Transports call this again before sending, for a request not made by ``build``.
+    """
+    if not path.startswith("/"):
+        raise ValueError("path must start with /")
+    if not path.isascii() or any(ch <= " " or ch == "\x7f" for ch in path):
+        raise ValueError("path must not contain spaces, control or non-ASCII characters")
+    if path.startswith("//"):
+        raise ValueError("path must start with one /, not with a host")
+    before_query = path.split("?", 1)[0]
+    if "\\" in before_query:
+        raise ValueError("path must not contain a backslash")
+    segments = urllib.parse.unquote(before_query).replace("\\", "/").split("/")
+    if "." in segments or ".." in segments:
+        raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
 
 
 def check_headers(headers: Mapping[str, str]) -> None:
