@@ -1,0 +1,128 @@
+package chabi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// maxLeeway is the most a verifier can be told to forgive.
+const maxLeeway = 300 * time.Second
+
+// VerifierConfig is what a [Verifier] is made from. Issuer and Audience are required; the
+// zero value of every other field is its default.
+type VerifierConfig struct {
+	// Issuer is Chabi's issuer, the "iss" of the tokens to accept. Slashes at its end are
+	// dropped, as Chabi does. The comparison is exact.
+	Issuer string
+	// Audience is the client ID of the application the tokens must be for, or several. One
+	// of them must be in the token. Without this check, a token for any other application
+	// of the same Chabi would pass.
+	Audience []string
+	// JWKSURL is where the signing keys are. The default is the issuer with
+	// /.well-known/jwks.json.
+	JWKSURL string
+	// Algorithms are the ones to accept, of RS256, RS384 and RS512. The default is all
+	// three.
+	Algorithms []string
+	// CacheTTL is how long fetched keys are used without asking again: 5 minutes by
+	// default. There are at least 30 seconds between two fetches, so a shorter time has no
+	// effect.
+	CacheTTL time.Duration
+	// Leeway is how far the clocks of Chabi and of this computer may be apart when a token
+	// begins and ends: 0 by default, and at most 300 seconds.
+	Leeway time.Duration
+	// Timeout is for one fetch of the keys, to the end of the answer: 5 seconds by default.
+	Timeout time.Duration
+	// AllowInsecureHTTP allows keys to be fetched over plain http from a host other than
+	// this computer. Whoever can change that traffic can make tokens that pass.
+	AllowInsecureHTTP bool
+	// HTTPClient fetches the keys. It is copied, and the copy follows no redirect. Its
+	// transport must give up when the context of a request ends: one that does not keeps a
+	// goroutine for every fetch until it returns.
+	HTTPClient *http.Client
+	// Now is the clock: time.Now by default.
+	Now func() time.Time
+}
+
+// Verifier checks access tokens of one Chabi without asking it about each: it fetches the
+// signing keys and keeps them. It can be used by several goroutines at once. Make one and
+// keep it, because the keys are kept in it.
+//
+// It cannot know that a session was ended or a user disabled before the token expires.
+// Ask Chabi (introspection) where that matters.
+type Verifier struct {
+	rules tokenRules
+	keys  *keyCache
+}
+
+// NewVerifier makes a verifier. It fetches nothing yet.
+func NewVerifier(config VerifierConfig) (*Verifier, error) {
+	issuer := strings.TrimRight(config.Issuer, "/")
+	if issuer == "" {
+		return nil, errors.New("chabi: a verifier needs an issuer")
+	}
+	if len(config.Audience) == 0 || slices.Contains(config.Audience, "") {
+		return nil, errors.New("chabi: a verifier needs an audience: the client ID that the tokens must be for")
+	}
+	accepted := []string{RS256, RS384, RS512}
+	for _, alg := range config.Algorithms {
+		if !slices.Contains(accepted, alg) {
+			return nil, errors.New("chabi: a verifier accepts RS256, RS384 and RS512 only")
+		}
+	}
+	if len(config.Algorithms) > 0 {
+		accepted = slices.Clone(config.Algorithms)
+	}
+	if config.Leeway < 0 || config.Leeway > maxLeeway {
+		return nil, errors.New("chabi: the leeway must be between 0 and 300 seconds")
+	}
+	now := config.Now
+	if now == nil {
+		now = time.Now
+	}
+	url := config.JWKSURL
+	if url == "" {
+		url = issuer + "/.well-known/jwks.json"
+	}
+	keys, err := newKeyCache(keyCacheOptions{
+		url: url, ttl: config.CacheTTL, timeout: config.Timeout, allowInsecureHTTP: config.AllowInsecureHTTP, client: config.HTTPClient, now: now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rules := tokenRules{issuer: issuer, audience: slices.Clone(config.Audience), algorithms: accepted, leeway: config.Leeway, now: now}
+	return &Verifier{rules: rules, keys: keys}, nil
+}
+
+// Verify gives the claims of an access token. An error that is ErrToken says that the
+// token is not to be accepted: with the code CodeTokenExpired it was good and has expired,
+// and otherwise the code is CodeInvalidToken. Error.Reason says more, for the application's
+// own log. ErrKeysUnavailable is no verdict: Chabi's keys could not be had, or ctx ended
+// first, so answer with a 503 and not a 401.
+func (v *Verifier) Verify(ctx context.Context, token string) (*Claims, error) {
+	return verifyJWS(ctx, token, v.rules, v.keys.key)
+}
+
+// Claims is what a verified access token says. A claim that the token does not have is the
+// zero value.
+type Claims struct {
+	Issuer string
+	// Subject is the user's ID or, in a token from the client-credentials grant, the
+	// application's client ID.
+	Subject                        string
+	Audience                       []string
+	ExpiresAt, NotBefore, IssuedAt time.Time
+	// ID is the token's own.
+	ID string
+	// SessionID is empty in a token from the client-credentials grant.
+	SessionID                 string
+	TenantID, ClientID, Email string
+	Roles, Permissions        []string
+	// Raw is the whole payload of the token.
+	Raw json.RawMessage
+}
