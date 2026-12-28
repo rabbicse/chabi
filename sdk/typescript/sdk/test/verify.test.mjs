@@ -289,8 +289,18 @@ test("expiry and not-before are enforced", LIMIT, async () => {
     await refused(v.verify(await chabi.signAccessToken({ sub: "" })), "invalid_token", "sub");
     await refused(v.verify(await chabi.signAccessToken({ sub: 7 })), "invalid_token", "claims");
 
-    // An expired token of another issuer is invalid, not expired: only a token that is otherwise good is worth refreshing.
-    await refused(v.verify(await chabi.signAccessToken({ exp: t - 1, iss: "https://other.example.com" })), "invalid_token", "iss");
+    // An expired token that is wrong in another way is invalid, not expired: only a token that is otherwise good is worth refreshing.
+    const exp = t - 1;
+    await refused(v.verify(await chabi.signAccessToken({ exp, iss: "https://other.example.com" })), "invalid_token", "iss");
+    await refused(v.verify(await chabi.signAccessToken({ exp, aud: "app_other" })), "invalid_token", "aud");
+    await refused(v.verify(await chabi.signAccessToken({ exp, sub: "" })), "invalid_token", "sub");
+    await refused(v.verify(await chabi.signAccessToken({ exp, token_use: undefined })), "invalid_token", "token_use");
+    const idToken = await chabi.signIdToken({ exp });
+    await refused(v.verify(idToken), "invalid_token", "token_use");
+    // The signature comes before all of it: nothing is said about the claims of a token that Chabi did not sign.
+    const [head, body] = idToken.split(".");
+    const [, , otherSignature] = (await chabi.signAccessToken({ exp })).split(".");
+    await refused(v.verify([head, body, otherSignature].join(".")), "invalid_token", "signature");
 
     const lenient = verifier({ leewaySeconds: 120 });
     assert.ok(await lenient.verify(await chabi.signAccessToken({ nbf: t + 60 })));

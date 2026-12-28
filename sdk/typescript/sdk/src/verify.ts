@@ -209,6 +209,15 @@ function invalid(reason: string): TokenError {
   return new TokenError("invalid_token", reason);
 }
 
+/** The reason to refuse a payload for what `jose` does not check, or undefined when there is none. */
+function flaw(payload: Record<string, unknown>): string | undefined {
+  if (!wellTyped(payload)) return "claims";
+  if (typeof payload.sub !== "string" || payload.sub === "") return "sub";
+  // An ID token has the same issuer, audience, key and algorithm. Only this tells them apart.
+  if (payload.token_use !== "access") return "token_use";
+  return undefined;
+}
+
 /**
  * The refusal for what `jose` threw. Nothing of the thrown error is kept, neither as the
  * cause nor in the reason: it can hold the payload of the token. The reason is one of a
@@ -218,10 +227,13 @@ function refusal(thrown: unknown): TokenError {
   // Chabi's guard reads the claims before it looks at any of them, so a claim of the
   // wrong type is the refusal, whatever else is wrong. `jose` has checked the signature
   // by the time it reports on a claim.
-  if ((thrown instanceof errors.JWTExpired || thrown instanceof errors.JWTClaimValidationFailed) && !wellTyped(thrown.payload)) {
-    return invalid("claims");
+  if (thrown instanceof errors.JWTClaimValidationFailed && !wellTyped(thrown.payload)) return invalid("claims");
+  if (thrown instanceof errors.JWTExpired) {
+    // `jose` looks at `exp` last, after the signature, the issuer and the audience.
+    // "Expired" tells a client to refresh, so the token must be good in every other way.
+    const reason = flaw(thrown.payload);
+    return reason === undefined ? new TokenError("token_expired", "exp") : invalid(reason);
   }
-  if (thrown instanceof errors.JWTExpired) return new TokenError("token_expired", "exp");
   if (thrown instanceof errors.JWTClaimValidationFailed) {
     const claim: unknown = thrown.claim;
     return invalid(typeof claim === "string" && CLAIM_REASONS.includes(claim) ? claim : "claims");
@@ -341,11 +353,10 @@ export function createVerifier(options: VerifierOptions): Verifier {
     } catch (thrown) {
       throw refusal(thrown);
     }
-    if (!wellTyped(payload)) throw invalid("claims");
-    if (typeof payload.sub !== "string" || payload.sub === "") throw invalid("sub");
 
-    // 5. An ID token has the same issuer, audience, key and algorithm. Only this tells them apart.
-    if (payload.token_use !== "access") throw invalid("token_use");
+    // 5. The types of the claims, the subject, and that it is an access token.
+    const reason = flaw(payload);
+    if (reason !== undefined) throw invalid(reason);
 
     // 6.
     return new Claims(payload);
