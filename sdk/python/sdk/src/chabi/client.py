@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable, ContextManager, Sequence
 
 from . import _ops
-from ._http import Transport, UrllibTransport, exchange
+from ._http import BaseUrl, Transport, UrllibTransport, exchange
 from ._wire import Request, Response, add_headers
 from .pkce import Pkce, create_pkce, random_token
 from .session import Session, TokenStore
@@ -24,27 +24,19 @@ from .types import Authorization, Forwarded, Introspection, Profile, Tokens, Use
 __all__ = ["ConfidentialClient", "PublicClient"]
 
 
-class _Client:
-    """What both clients are made with."""
+class ClientRules:
+    """What every client is made with, blocking or ``asyncio``. No I/O."""
 
     def __init__(
-        self,
-        base_url: str,
-        client_id: str,
-        *,
-        issuer: str | None = None,
-        timeout: float = 10.0,
-        allow_insecure_http: bool = False,
-        transport: Transport | None = None,
+        self, base_url: str, client_id: str, *, issuer: str | None, timeout: float, allow_insecure_http: bool
     ) -> None:
         self._client_id = _ops.need(client_id, "client_id")
-        # Made with a transport of the application's own too: it checks base_url and timeout.
-        own = UrllibTransport(
+        # Checked here, because an application can bring a transport of its own.
+        base = BaseUrl(
             _ops.need(base_url, "base_url"), timeout=timeout, allow_insecure_http=allow_insecure_http
         )
-        self._origin = own.origin
+        self._origin = base.origin
         self._issuer = base_url.rstrip("/") if issuer is None else _ops.need(issuer, "issuer")
-        self._transport: Transport = own if transport is None else transport
         self._timeout = timeout
         self._allow_insecure_http = allow_insecure_http
 
@@ -54,7 +46,66 @@ class _Client:
         return self._origin
 
 
-class PublicClient(_Client):
+class PublicRules(ClientRules):
+    """A public application names itself by its client ID alone."""
+
+    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        # The whole identification of a public application. No header, no secret.
+        return {**body, "client_id": self._client_id}, None
+
+    def _other(self, method: str, path: str, body: Any, bearer: str | None, identify: bool) -> Request:
+        return _ops.build_request(
+            self._identify if identify else None,
+            method,
+            path,
+            body=body,
+            bearer=bearer,
+            check_body=_ops.refuse_client_secret,
+        )
+
+
+class ConfidentialRules(ClientRules):
+    """A confidential application has a secret, which goes in the ``Authorization`` header and nowhere else."""
+
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        client_secret: str,
+        *,
+        issuer: str | None,
+        timeout: float,
+        allow_insecure_http: bool,
+    ) -> None:
+        super().__init__(
+            base_url, client_id, issuer=issuer, timeout=timeout, allow_insecure_http=allow_insecure_http
+        )
+        _ops.basic_authorization(client_id, client_secret)  # refuses what cannot be sent
+        self._base_url = base_url
+        self.__client_secret = client_secret
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(base_url={self._base_url!r}, client_id={self._client_id!r})"
+
+    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        return body, _ops.basic_authorization(self._client_id, self.__client_secret)
+
+    def _other(self, method: str, path: str, body: Any, bearer: str | None, identify: bool) -> Request:
+        _ops.refuse_secret_in_path(path, self.__client_secret)
+        return _ops.build_request(
+            self._identify if identify else None,
+            method,
+            path,
+            body=body,
+            bearer=bearer,
+            check_body=lambda sent: _ops.refuse_own_secret(sent, self.__client_secret, bearer),
+        )
+
+    def _made_for(self, request: Request, forwarded: Forwarded | None) -> Request:
+        return add_headers(request, _ops.forwarded_headers(forwarded))
+
+
+class PublicClient(PublicRules):
     """Talks to one Chabi as one public application.
 
     ``base_url`` is where Chabi is, such as ``https://id.example.com``; plain ``http`` is
@@ -69,9 +120,24 @@ class PublicClient(_Client):
     It takes no client secret, and sends none.
     """
 
-    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-        # The whole identification of a public application. No header, no secret.
-        return {**body, "client_id": self._client_id}, None
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        *,
+        issuer: str | None = None,
+        timeout: float = 10.0,
+        allow_insecure_http: bool = False,
+        transport: Transport | None = None,
+    ) -> None:
+        super().__init__(
+            base_url, client_id, issuer=issuer, timeout=timeout, allow_insecure_http=allow_insecure_http
+        )
+        self._transport: Transport = (
+            UrllibTransport(base_url, timeout=timeout, allow_insecure_http=allow_insecure_http)
+            if transport is None
+            else transport
+        )
 
     def _send(self, request: Request) -> Response:
         return exchange(self._transport, request)
@@ -227,15 +293,7 @@ class PublicClient(_Client):
         route that takes none (Chabi refuses a member it does not know). A body with a
         client secret is a ``ValueError``. Returns the ``data`` of the answer as received.
         """
-        request = _ops.build_request(
-            self._identify if identify else None,
-            method,
-            path,
-            body=body,
-            bearer=bearer,
-            check_body=_ops.refuse_client_secret,
-        )
-        return _ops.read_request(self._send(request))
+        return _ops.read_request(self._send(self._other(method, path, body, bearer, identify)))
 
     def session(
         self,
@@ -266,7 +324,7 @@ class PublicClient(_Client):
         )
 
 
-class ConfidentialClient(_Client):
+class ConfidentialClient(ConfidentialRules):
     """Talks to one Chabi as one confidential application: one that runs on a server.
 
     One is enough for the whole server, from any thread: it keeps nothing about a user. The
@@ -298,23 +356,19 @@ class ConfidentialClient(_Client):
         super().__init__(
             base_url,
             client_id,
+            client_secret,
             issuer=issuer,
             timeout=timeout,
             allow_insecure_http=allow_insecure_http,
-            transport=transport,
         )
-        _ops.basic_authorization(client_id, client_secret)  # refuses what cannot be sent
-        self._base_url = base_url
-        self.__client_secret = client_secret
-
-    def __repr__(self) -> str:
-        return f"ConfidentialClient(base_url={self._base_url!r}, client_id={self._client_id!r})"
-
-    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-        return body, _ops.basic_authorization(self._client_id, self.__client_secret)
+        self._transport: Transport = (
+            UrllibTransport(base_url, timeout=timeout, allow_insecure_http=allow_insecure_http)
+            if transport is None
+            else transport
+        )
 
     def _send(self, request: Request, forwarded: Forwarded | None = None) -> Response:
-        return exchange(self._transport, add_headers(request, _ops.forwarded_headers(forwarded)))
+        return exchange(self._transport, self._made_for(request, forwarded))
 
     def register(
         self, email: str, password: str, name: str | None = None, *, forwarded: Forwarded | None = None
@@ -496,13 +550,5 @@ class ConfidentialClient(_Client):
         contains it is not found), and without ``bearer`` one with a member
         ``client_secret``. Returns the ``data`` of the answer as received.
         """
-        _ops.refuse_secret_in_path(path, self.__client_secret)
-        request = _ops.build_request(
-            self._identify if identify else None,
-            method,
-            path,
-            body=body,
-            bearer=bearer,
-            check_body=lambda sent: _ops.refuse_own_secret(sent, self.__client_secret, bearer),
-        )
+        request = self._other(method, path, body, bearer, identify)
         return _ops.read_request(self._send(request, forwarded))

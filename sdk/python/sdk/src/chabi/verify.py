@@ -158,6 +158,13 @@ def bearer_token(authorization: str | None) -> str | None:
     return None if match is None else match.group(1)
 
 
+def need_bearer(authorization: str | None) -> str:
+    token = bearer_token(authorization)
+    if token is None:
+        raise TokenError("missing_token", "no bearer token")
+    return token
+
+
 def _refused(reason: str, code: str = "invalid_token") -> TokenError:
     return TokenError(code, reason)
 
@@ -285,28 +292,156 @@ def _attempt(call: Callable[[], Any], other: str) -> tuple[Any, TokenError | Non
         return None, _refused(other)
 
 
+def _header(token: str, algorithms: Sequence[str]) -> tuple[str, str]:
+    """The key ID and the algorithm that a token names, before any key is looked up or fetched."""
+    if (
+        not isinstance(token, str)
+        or not token
+        or len(token) > MAX_TOKEN_BYTES
+        or len(token.encode("utf-8", "surrogatepass")) > MAX_TOKEN_BYTES
+    ):
+        raise _refused("size")
+    if not _well_formed(token):
+        raise _refused("malformed")
+
+    header, refusal = _attempt(lambda: jwt.get_unverified_header(token), "malformed")
+    if refusal is not None:
+        raise _refused("malformed")
+    head = token.split(".")[0]
+    if not isinstance(header, dict) or not _plain_json(head) or _stray(header, _HEADER_NAMES):
+        raise _refused("malformed")
+    kind = header.get("typ")
+    if kind is not None and not isinstance(kind, str):
+        raise _refused("malformed")
+    # The algorithm is settled before the key cache is touched: a token that names
+    # another one causes no request for keys.
+    alg = header.get("alg")
+    if not isinstance(alg, str) or alg not in algorithms:
+        raise _refused("algorithm")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise _refused("kid")
+    return kid, alg
+
+
+def _claims(
+    token: str,
+    jwk: Mapping[str, Any] | None,
+    alg: str,
+    issuer: str,
+    audiences: Sequence[str],
+    leeway: float,
+) -> Claims:
+    """The claims of a token that ``_header`` read, with the key found for it: ``None`` when there is none."""
+    if jwk is None:
+        raise _refused("unknown key")
+    key, refusal = _attempt(lambda: jwt.PyJWK(dict(jwk), algorithm=alg).key, "verification")
+    if refusal is not None:
+        raise _refused("verification")
+
+    # The signature first, and nothing else: the types of the claims are checked
+    # after the signature and before anything compares a claim. PyJWT would read
+    # an "exp" of "1700000000", 1.5 or true as a number.
+    signed, refusal = _attempt(
+        lambda: jwt.decode(
+            token,
+            key,
+            algorithms=[alg],
+            options={
+                "verify_signature": True,
+                "verify_exp": False,
+                "verify_nbf": False,
+                "verify_iat": False,
+                "verify_aud": False,
+                "verify_iss": False,
+                "verify_sub": False,
+                "verify_jti": False,
+                "require": [],
+            },
+        ),
+        "verification",
+    )
+    if refusal is not None:
+        raise refusal
+    if not _plain_json(token.split(".")[1]):
+        raise _refused("malformed")
+    if not isinstance(signed, dict) or not _well_typed(signed):
+        raise _refused("claims")
+
+    def claims_of(expiry: bool) -> tuple[Any, TokenError | None]:
+        return _attempt(
+            lambda: jwt.decode(
+                token,
+                key,
+                algorithms=[alg],
+                audience=list(audiences),
+                leeway=leeway,
+                options={
+                    "require": ["exp", "sub", "iss", "aud"],
+                    "verify_exp": expiry,
+                    # Compared below: PyJWT 2.10.0 accepted any part of the issuer
+                    # (CVE-2024-53861).
+                    "verify_iss": False,
+                    # A null "nbf" is an absent one, as in Go; PyJWT would
+                    # refuse it. "iat" says when a token was made, not when it may be
+                    # used: src/jwt ignores it. The types of "iat" and "jti" are
+                    # checked above.
+                    "verify_nbf": signed.get("nbf") is not None,
+                    "verify_iat": False,
+                    "verify_jti": False,
+                },
+            ),
+            "verification",
+        )
+
+    payload, refusal = claims_of(expiry=True)
+    # "Expired" is said last, of a token that is good in every other way: the caller may
+    # answer it with a refresh, which does not help a token that was never good here.
+    expired = refusal if refusal is not None and refusal.code == "token_expired" else None
+    if expired is not None:
+        payload, refusal = claims_of(expiry=False)
+    if refusal is not None:
+        raise refusal
+    if not isinstance(payload, dict) or not _well_typed(payload):
+        raise _refused("claims")
+    if payload.get("iss") != issuer:
+        raise _refused("iss")
+    if not payload.get("sub"):
+        raise _refused("sub")
+    # An ID token is signed by the same keys for the same audience. It tells a
+    # client who signed in; it is not a credential for an API.
+    if payload.get("token_use") != "access":
+        raise _refused("token_use")
+    if expired is not None:
+        raise expired
+
+    audience = payload["aud"]
+    return Claims(
+        iss=payload["iss"],
+        sub=payload["sub"],
+        aud=(audience,) if isinstance(audience, str) else tuple(audience),
+        exp=payload["exp"],
+        nbf=payload.get("nbf"),
+        iat=payload.get("iat"),
+        jti=payload.get("jti"),
+        sid=payload.get("sid"),
+        tid=payload.get("tid"),
+        client_id=payload.get("client_id"),
+        email=payload.get("email"),
+        roles=tuple(payload.get("roles") or ()),
+        permissions=tuple(payload.get("permissions") or ()),
+        raw=MappingProxyType(payload),
+    )
+
+
 def _seconds(value: Any) -> bool:
     return (
         isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
     )
 
 
-class Verifier:
-    """Verifies access tokens of one Chabi for one or more applications.
-
-    ``issuer`` is Chabi's ``CHABI_ISSUER``; ``audience`` is the client ID, or the
-    client IDs, of the applications whose tokens this service accepts. One verifier
-    is made once and shared by every thread: it holds the key cache.
-
-    ``leeway`` (seconds, at most ``MAX_LEEWAY``) tolerates a clock difference for
-    ``exp`` and ``nbf``, which are checked against the system clock. ``iat`` must be a
-    number and is not compared with any clock, as in src/jwt.
-
-    ``now`` is the clock of the key cache only: how old the keys are and how long ago
-    the last fetch was. It is ``time.monotonic`` by default, so that a wall clock set
-    back does not keep the cache from fetching again; any clock that only moves
-    forward will do, and its starting point does not matter.
-    """
+class VerifierRules:
+    """What a verifier is made with and decides, whoever fetches the keys. No I/O."""
 
     def __init__(
         self,
@@ -361,7 +496,7 @@ class Verifier:
         self._audiences: tuple[str, ...] = audiences
         self._algorithms: tuple[str, ...] = chosen
         self._leeway = float(leeway)
-        self._cache = KeyCache(
+        self._make_cache(
             jwks_url,
             cache_ttl=float(cache_ttl),
             timeout=float(timeout),
@@ -370,16 +505,43 @@ class Verifier:
             now=now,
         )
 
+    def _make_cache(self, url: str, **settings: Any) -> None:
+        raise NotImplementedError
+
+    def _header(self, token: str) -> tuple[str, str]:
+        return _header(token, self._algorithms)
+
+    def _claims(self, token: str, jwk: Mapping[str, Any] | None, alg: str) -> Claims:
+        return _claims(token, jwk, alg, self._issuer, self._audiences, self._leeway)
+
+
+class Verifier(VerifierRules):
+    """Verifies access tokens of one Chabi for one or more applications.
+
+    ``issuer`` is Chabi's ``CHABI_ISSUER``; ``audience`` is the client ID, or the
+    client IDs, of the applications whose tokens this service accepts. One verifier
+    is made once and shared by every thread: it holds the key cache.
+
+    ``leeway`` (seconds, at most ``MAX_LEEWAY``) tolerates a clock difference for
+    ``exp`` and ``nbf``, which are checked against the system clock. ``iat`` must be a
+    number and is not compared with any clock, as in src/jwt.
+
+    ``now`` is the clock of the key cache only: how old the keys are and how long ago
+    the last fetch was. It is ``time.monotonic`` by default, so that a wall clock set
+    back does not keep the cache from fetching again; any clock that only moves
+    forward will do, and its starting point does not matter.
+    """
+
+    def _make_cache(self, url: str, **settings: Any) -> None:
+        self._cache = KeyCache(url, **settings)
+
     def authenticate(self, authorization: str | None) -> Claims:
         """The claims of the access token in an ``Authorization`` header value.
 
         Raises ``TokenError`` with code ``missing_token`` when there is no bearer
         token, and otherwise what ``verify`` raises.
         """
-        token = bearer_token(authorization)
-        if token is None:
-            raise TokenError("missing_token", "no bearer token")
-        return self.verify(token)
+        return self.verify(need_bearer(authorization))
 
     def verify(self, token: str) -> Claims:
         """The claims of ``token`` if it is a valid access token for this service.
@@ -389,132 +551,6 @@ class Verifier:
         ``token_expired`` for a token that was good for this service and is past its time,
         and ``invalid_token`` for any other.
         """
-        if (
-            not isinstance(token, str)
-            or not token
-            or len(token) > MAX_TOKEN_BYTES
-            or len(token.encode("utf-8", "surrogatepass")) > MAX_TOKEN_BYTES
-        ):
-            raise _refused("size")
-        if not _well_formed(token):
-            raise _refused("malformed")
-
-        header, refusal = _attempt(lambda: jwt.get_unverified_header(token), "malformed")
-        if refusal is not None:
-            raise _refused("malformed")
-        head, body, _ = token.split(".")
-        if not isinstance(header, dict) or not _plain_json(head) or _stray(header, _HEADER_NAMES):
-            raise _refused("malformed")
-        kind = header.get("typ")
-        if kind is not None and not isinstance(kind, str):
-            raise _refused("malformed")
-        # The algorithm is settled before the key cache is touched: a token that names
-        # another one causes no request for keys.
-        alg = header.get("alg")
-        if not isinstance(alg, str) or alg not in self._algorithms:
-            raise _refused("algorithm")
-        kid = header.get("kid")
-        if not isinstance(kid, str) or not kid:
-            raise _refused("kid")
-
+        kid, alg = self._header(token)
         # KeysUnavailableError passes through: an outage is not a bad token.
-        jwk = self._cache.key(kid, alg)
-        if jwk is None:
-            raise _refused("unknown key")
-        key, refusal = _attempt(lambda: jwt.PyJWK(dict(jwk), algorithm=alg).key, "verification")
-        if refusal is not None:
-            raise _refused("verification")
-
-        # The signature first, and nothing else: the types of the claims are checked
-        # after the signature and before anything compares a claim. PyJWT would read
-        # an "exp" of "1700000000", 1.5 or true as a number.
-        signed, refusal = _attempt(
-            lambda: jwt.decode(
-                token,
-                key,
-                algorithms=[alg],
-                options={
-                    "verify_signature": True,
-                    "verify_exp": False,
-                    "verify_nbf": False,
-                    "verify_iat": False,
-                    "verify_aud": False,
-                    "verify_iss": False,
-                    "verify_sub": False,
-                    "verify_jti": False,
-                    "require": [],
-                },
-            ),
-            "verification",
-        )
-        if refusal is not None:
-            raise refusal
-        if not _plain_json(body):
-            raise _refused("malformed")
-        if not isinstance(signed, dict) or not _well_typed(signed):
-            raise _refused("claims")
-
-        def claims_of(expiry: bool) -> tuple[Any, TokenError | None]:
-            return _attempt(
-                lambda: jwt.decode(
-                    token,
-                    key,
-                    algorithms=[alg],
-                    audience=list(self._audiences),
-                    leeway=self._leeway,
-                    options={
-                        "require": ["exp", "sub", "iss", "aud"],
-                        "verify_exp": expiry,
-                        # Compared below: PyJWT 2.10.0 accepted any part of the issuer
-                        # (CVE-2024-53861).
-                        "verify_iss": False,
-                        # A null "nbf" is an absent one, as in Go; PyJWT would
-                        # refuse it. "iat" says when a token was made, not when it may be
-                        # used: src/jwt ignores it. The types of "iat" and "jti" are
-                        # checked above.
-                        "verify_nbf": signed.get("nbf") is not None,
-                        "verify_iat": False,
-                        "verify_jti": False,
-                    },
-                ),
-                "verification",
-            )
-
-        payload, refusal = claims_of(expiry=True)
-        # "Expired" is said last, of a token that is good in every other way: the caller may
-        # answer it with a refresh, which does not help a token that was never good here.
-        expired = refusal if refusal is not None and refusal.code == "token_expired" else None
-        if expired is not None:
-            payload, refusal = claims_of(expiry=False)
-        if refusal is not None:
-            raise refusal
-        if not isinstance(payload, dict) or not _well_typed(payload):
-            raise _refused("claims")
-        if payload.get("iss") != self._issuer:
-            raise _refused("iss")
-        if not payload.get("sub"):
-            raise _refused("sub")
-        # An ID token is signed by the same keys for the same audience. It tells a
-        # client who signed in; it is not a credential for an API.
-        if payload.get("token_use") != "access":
-            raise _refused("token_use")
-        if expired is not None:
-            raise expired
-
-        audience = payload["aud"]
-        return Claims(
-            iss=payload["iss"],
-            sub=payload["sub"],
-            aud=(audience,) if isinstance(audience, str) else tuple(audience),
-            exp=payload["exp"],
-            nbf=payload.get("nbf"),
-            iat=payload.get("iat"),
-            jti=payload.get("jti"),
-            sid=payload.get("sid"),
-            tid=payload.get("tid"),
-            client_id=payload.get("client_id"),
-            email=payload.get("email"),
-            roles=tuple(payload.get("roles") or ()),
-            permissions=tuple(payload.get("permissions") or ()),
-            raw=MappingProxyType(payload),
-        )
+        return self._claims(token, self._cache.key(kid, alg), alg)

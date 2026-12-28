@@ -22,6 +22,9 @@ Transport = Callable[[Request], Response]
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
+# What `urllib` adds to every request by itself. Without it an answer can come compressed.
+_DEFAULT_HEADERS = {"Accept-Encoding": "identity"}
+
 
 class TransportFailure(Exception):
     """Why no answer came: the class name of the transport's error and its errno.
@@ -40,7 +43,8 @@ class TransportFailure(Exception):
         self.errno = errno
 
 
-def _failure(error: BaseException) -> TransportFailure:
+def failure_of(error: BaseException) -> TransportFailure:
+    """What is kept of a transport's error."""
     name = type(error).__name__
     reason = error.reason if isinstance(error, urllib.error.URLError) else None
     if isinstance(reason, BaseException):
@@ -65,20 +69,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _proxies() -> dict[str, str]:
+    """The proxies of the environment that are used: the one for HTTPS.
+
+    No proxy for plain HTTP, ever. Plain HTTP goes to this machine (or to a host the caller
+    allowed), and urllib does not leave localhost out of HTTP_PROXY by itself: a proxy from
+    the environment would be sent the password or the token in the clear. HTTPS keeps the
+    environment's proxy, which sees only the host name.
+    """
+    return {scheme: proxy for scheme, proxy in urllib.request.getproxies().items() if scheme == "https"}
+
+
+def proxy_for(url: str) -> str | None:
+    """The proxy for a request to this URL, for a transport other than ``urllib``: by the same rules."""
+    parts = urllib.parse.urlsplit(url)
+    proxy = _proxies().get(parts.scheme)
+    if not proxy or urllib.request.proxy_bypass(parts.netloc):
+        return None
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
 def _opener() -> urllib.request.OpenerDirector:
     # Built by hand, not with build_opener: no handler for file:, ftp: or data: URLs.
     director = urllib.request.OpenerDirector()
-    # No proxy for plain HTTP, ever. Plain HTTP goes to this machine (or to a host the
-    # caller allowed), and urllib does not leave localhost out of HTTP_PROXY by itself:
-    # a proxy from the environment would be sent the password or the token in the
-    # clear. HTTPS keeps the environment's proxy, which sees only the host name.
-    proxies = {
-        scheme: proxy
-        for scheme, proxy in urllib.request.getproxies().items()
-        if scheme == "https"
-    }
     for handler in (
-        urllib.request.ProxyHandler(proxies),
+        urllib.request.ProxyHandler(_proxies()),
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
         urllib.request.HTTPDefaultErrorHandler(),
@@ -148,6 +163,48 @@ def _unknown_end(answer: Any) -> bool:
     return answer.length is None and answer.headers.get("content-length") is not None
 
 
+def check_outgoing(url: str, request: Request) -> None:
+    """What every way of sending checks first. Only the scheme of the URL, see ``send``."""
+    check_headers(request.headers)
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("the URL must be an http or https URL")
+
+
+def wire_headers(request: Request) -> list[tuple[bytes, bytes]]:
+    """The headers of a request as bytes, for a transport other than ``urllib``: encoded as that one does."""
+    given = {name.lower() for name in request.headers}
+    defaults = {name: value for name, value in _DEFAULT_HEADERS.items() if name.lower() not in given}
+    return [
+        (name.encode("ascii"), value.encode("latin-1"))
+        for name, value in {**defaults, **request.headers}.items()
+    ]
+
+
+def place_of(request: Request, where: str | None = None) -> str:
+    """What an error says of a request: the method, and the path without the query or ``where`` in its place."""
+    return f"{request.method} {request.path.split('?', 1)[0] if where is None else where}"
+
+
+def is_redirect(status: int) -> bool:
+    return 300 <= status < 400
+
+
+def redirected(place: str) -> ChabiUnavailableError:
+    return ChabiUnavailableError("unavailable", f"unexpected redirect answering {place}")
+
+
+def unanswered(place: str, cause: TransportFailure) -> ChabiUnavailableError:
+    """The error to raise when no answer came.
+
+    Raise it outside the ``except`` block, or the transport's error is its ``__context__``
+    after all. And raise it without a name of its own: a local variable of the frame that
+    raises an error keeps that frame, and the request, until the garbage collector runs.
+    """
+    error = ChabiUnavailableError("unavailable", f"no answer to {place}")
+    error.__cause__ = cause
+    return error
+
+
 def send(url: str, request: Request, timeout: float, *, where: str | None = None) -> Response:
     """Send ``request`` to ``url`` and return the answer, whatever its status.
 
@@ -164,10 +221,8 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
     key set fetch) calls ``assert_secure_url`` first; ``UrllibTransport`` does so
     when it is made.
     """
-    check_headers(request.headers)
-    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
-        raise ValueError("the URL must be an http or https URL")
-    where = f"{request.method} {request.path.split('?', 1)[0] if where is None else where}"
+    check_outgoing(url, request)
+    place = place_of(request, where)
     outgoing = urllib.request.Request(
         url, data=request.body, headers=dict(request.headers), method=request.method
     )
@@ -186,7 +241,7 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
             answer = refused.with_traceback(None)
         with answer:
             status = int(answer.status)
-            if 300 <= status < 400:
+            if is_redirect(status):
                 redirect = True
             else:
                 headers = {name.lower(): value for name, value in answer.headers.items()}
@@ -201,12 +256,11 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
     except Exception as error:  # noqa: BLE001
         # Whatever the transport raised (URLError, a timeout, a TLS error, a broken
         # answer), the caller gets one error, and not this one as its cause.
-        failure = _failure(error)
+        failure = failure_of(error)
     if failure is not None:
-        # Raised outside the except block, so that __context__ is not the original.
-        raise ChabiUnavailableError("unavailable", f"no answer to {where}") from failure
+        raise unanswered(place, failure)
     if redirect:
-        raise ChabiUnavailableError("unavailable", f"unexpected redirect answering {where}")
+        raise redirected(place)
     return Response(status, headers, body)
 
 
@@ -222,14 +276,12 @@ def exchange(transport: Transport, request: Request) -> Response:
     except ChabiError:
         raise
     except Exception as error:  # noqa: BLE001
-        failure = _failure(error)
-    # Raised outside the except block, so that __context__ is not the original.
-    where = f"{request.method} {request.path.split('?', 1)[0]}"
-    raise ChabiUnavailableError("unavailable", f"no answer to {where}") from failure
+        failure = failure_of(error)
+    raise unanswered(place_of(request), failure)
 
 
-class UrllibTransport:
-    """Sends requests to one Chabi. ``origin`` is its scheme, host and port."""
+class BaseUrl:
+    """A base URL and a time limit that were checked. ``origin`` is its scheme, host and port."""
 
     origin: str
 
@@ -241,13 +293,19 @@ class UrllibTransport:
             raise ValueError("base_url must not contain a query or a fragment")
         if not (math.isfinite(timeout) and timeout > 0):
             raise ValueError("timeout must be a positive number of seconds")
-        parts = urllib.parse.urlsplit(base_url)
         self.origin = origin_of(base_url)
-        self._base = self.origin + parts.path.rstrip("/")
+        self._base = self.origin + urllib.parse.urlsplit(base_url).path.rstrip("/")
         self._timeout = timeout
 
-    def __call__(self, request: Request) -> Response:
+    def _url(self, request: Request) -> str:
         # For a request not made by build(): a path such as ".evil.example" or "@host"
         # would be read as part of the host.
         check_path(request.path)
-        return send(self._base + request.path, request, self._timeout)
+        return self._base + request.path
+
+
+class UrllibTransport(BaseUrl):
+    """Sends requests to one Chabi. ``origin`` is its scheme, host and port."""
+
+    def __call__(self, request: Request) -> Response:
+        return send(self._url(request), request, self._timeout)

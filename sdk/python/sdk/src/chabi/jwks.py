@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
 from ._http import assert_secure_url, send
-from ._wire import MAX_BODY_BYTES, Request
+from ._wire import MAX_BODY_BYTES, Request, Response
 from .errors import KeysUnavailableError
 
 ALGORITHMS: tuple[str, ...] = ("RS256", "RS384", "RS512")
@@ -232,6 +232,29 @@ def _not_json(name: str) -> Any:
     raise ValueError("not JSON")
 
 
+def key_set_request(url: str, allow_insecure_http: bool) -> Request:
+    """The request for the key set at this URL, or ``ValueError`` when keys must not come from there."""
+    # Keys fetched over plain HTTP can be replaced by whoever is on the path.
+    assert_secure_url(url, allow_insecure_http, "jwks_url")
+    return Request("GET", urllib.parse.urlsplit(url).path or "/", {"Accept": "application/json"}, None)
+
+
+def key_set_of(answer: Response) -> Any:
+    """The answer as a key set document, or ``None`` when the fetch that it ends has failed."""
+    if answer.status != 200 or len(answer.body) > MAX_BODY_BYTES:
+        return None
+    try:
+        # Strict UTF-8, which is stricter than Go's decoder: that one puts U+FFFD
+        # for invalid bytes inside a string. json.loads on bytes would also take
+        # UTF-16, UTF-32 and a byte order mark, and on any input the numbers NaN
+        # and Infinity, which are not JSON.
+        document = json.loads(answer.body.decode("utf-8"), parse_constant=_not_json)
+    except Exception:  # noqa: BLE001
+        # Bytes that are not UTF-8, text that is not JSON, JSON nested too deep.
+        return None
+    return document if decodes(document) else None
+
+
 class _Fetch:
     """One fetch of the key set, shared by every caller that needs it."""
 
@@ -266,11 +289,8 @@ class KeyCache:
         allow_insecure_http: bool,
         now: Callable[[], float],
     ) -> None:
-        # Keys fetched over plain HTTP can be replaced by whoever is on the path.
-        assert_secure_url(url, allow_insecure_http, "jwks_url")
+        self._request = key_set_request(url, allow_insecure_http)
         self._url = url
-        parts = urllib.parse.urlsplit(url)
-        self._request = Request("GET", parts.path or "/", {"Accept": "application/json"}, None)
         self._timeout = timeout
         self._stale_wait = stale_wait
         self._now = now
@@ -360,16 +380,6 @@ class KeyCache:
     def _download(self) -> Any:
         """The answer as a key set document, or None when the fetch failed."""
         try:
-            answer = send(self._url, self._request, self._timeout)
-            if answer.status != 200 or len(answer.body) > MAX_BODY_BYTES:
-                return None
-            # Strict UTF-8, which is stricter than Go's decoder: that one puts U+FFFD
-            # for invalid bytes inside a string. json.loads on bytes would also take
-            # UTF-16, UTF-32 and a byte order mark, and on any input the numbers NaN
-            # and Infinity, which are not JSON.
-            document = json.loads(answer.body.decode("utf-8"), parse_constant=_not_json)
+            return key_set_of(send(self._url, self._request, self._timeout))
         except Exception:  # noqa: BLE001
-            # No answer, bytes that are not UTF-8, text that is not JSON, JSON nested
-            # too deep: each is a failed fetch, and none of them is kept.
-            return None
-        return document if decodes(document) else None
+            return None  # no answer
