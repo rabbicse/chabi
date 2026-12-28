@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 from .errors import ChabiUnavailableError, api_error
@@ -98,14 +98,20 @@ def build(
         out["Authorization"] = "Bearer " + bearer
     elif authorization is not None:
         out["Authorization"] = authorization
+    return add_headers(Request(verb, path, out, data), headers or {})
+
+
+def add_headers(request: Request, headers: Mapping[str, str]) -> Request:
+    """The request with these headers too. One that it has already, or that ``check_headers`` refuses, is a ``ValueError``."""
+    out = dict(request.headers)
     seen = {name.lower() for name in out}
-    for name, value in (headers or {}).items():
+    for name, value in headers.items():
         if name.lower() in seen:
             raise ValueError("a header is given twice")
         seen.add(name.lower())
         out[name] = value
     check_headers(out)
-    return Request(verb, path, out, data)
+    return replace(request, headers=out)
 
 
 def to_json(body: Any) -> str:

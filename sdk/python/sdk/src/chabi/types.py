@@ -85,7 +85,16 @@ class Introspection:
 
 @dataclass(frozen=True)
 class Forwarded:
-    """The end user's address and user agent, passed on by a confidential client."""
+    """The user a call is made for, as the application's own server saw them.
+
+    Chabi keeps both with the session and in its audit log, and limits sign-ins per address.
+
+    ``ip`` is one IPv4 or IPv6 address, with no port and no zone. Chabi uses it only with
+    ``CHABI_TRUST_PROXY_HEADERS=true``, and sees this server's address otherwise. Take it
+    from the connection or from a proxy you run: what a user can write into a header is not
+    an address to pass on. ``user_agent`` is the user's ``User-Agent`` header; it is cut to
+    512 characters.
+    """
 
     ip: str | None = None
     user_agent: str | None = None

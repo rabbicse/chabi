@@ -11,14 +11,18 @@ New, not independently reviewed, not published yet.
 
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
+import unicodedata
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from ._wire import Request, Response, build, read, to_json
+from ._version import __version__
+from ._wire import Request, Response, build, check_headers, read, to_json
 from .errors import ChabiUnavailableError
 from .pkce import Pkce, same_string
-from .types import Authorization, DeviceGrant, Introspection, Profile, Tokens, User
+from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, User
 
 Identify = Callable[[dict[str, Any]], tuple[dict[str, Any], str | None]]
 """How a client says which application it is: from the body of a call, the body to send
@@ -29,6 +33,7 @@ _LOGIN = ("POST", "/api/v1/auth/login")
 _LOGIN_MFA = ("POST", "/api/v1/auth/login/mfa")
 _REFRESH = ("POST", "/api/v1/auth/refresh")
 _LOGOUT = ("POST", "/api/v1/auth/logout")
+_INTROSPECT = ("POST", "/api/v1/auth/introspect")
 _PROFILE = ("GET", "/api/v1/users/me")
 _AUTHORIZE = ("POST", "/api/v1/oauth/authorize")
 _TOKEN = ("POST", "/api/v1/oauth/token")
@@ -39,6 +44,7 @@ ROUTES: tuple[tuple[str, str], ...] = (
     _LOGIN_MFA,
     _REFRESH,
     _LOGOUT,
+    _INTROSPECT,
     _PROFILE,
     _AUTHORIZE,
     _TOKEN,
@@ -52,6 +58,9 @@ SESSION_ENDING_CODES = frozenset(
 
 ``account_disabled`` is one of them because Chabi spends the refresh token before it looks
 at the account: sent again, the token would look stolen."""
+
+_OWN_AGENT = f"chabi-sdk-python/{__version__}"
+_MAX_AGENT = 512
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
@@ -87,21 +96,89 @@ def _put_flag(body: dict[str, Any], name: str, value: object) -> None:
     body[name] = value
 
 
-def refuse_client_secret(body: Any) -> None:
-    """Raise ``ValueError`` when Chabi would read a client secret from this JSON body.
+def _names_client_secret(body: Any) -> bool:
+    """Whether Chabi would read a client secret from this JSON body.
 
     Go matches the members of a JSON object without regard to case, by Unicode folding
     (so U+017F, the long s, is an s); ``casefold`` folds at least as much for this name.
     Only the members of the body itself are looked at: Chabi reads no nested one as the
     secret. The camel-case name is refused too, as a slip for the same thing.
     """
-    if isinstance(body, dict) and any(
+    return isinstance(body, dict) and any(
         name.casefold() in ("client_secret", "clientsecret") for name in body
-    ):
+    )
+
+
+def refuse_client_secret(body: Any) -> None:
+    """Raise ``ValueError`` when Chabi would read a client secret from this JSON body."""
+    if _names_client_secret(body):
         raise ValueError(
             "the public client does not send a client secret: it belongs on a server, "
             "never in code that runs on a user's device"
         )
+
+
+def refuse_own_secret(body: Any, client_secret: str, bearer: str | None) -> None:
+    """Raise ``ValueError`` for a JSON body that holds the client secret of a confidential client.
+
+    The secret itself is refused wherever it is in the body. A member that is named like one
+    is refused too, but not with ``bearer``: a management call can carry the secret of an
+    identity provider under that name.
+    """
+    if (bearer is None and _names_client_secret(body)) or to_json(client_secret) in to_json(body):
+        raise ValueError(
+            "the body holds a client secret: this client sends its own in the Authorization "
+            "header, and nowhere else"
+        )
+
+
+def basic_authorization(client_id: str, client_secret: str) -> str:
+    """The ``Authorization`` value of HTTP Basic. ``ValueError`` for what Chabi would read as something else.
+
+    Chabi decodes it, reads it as UTF-8 and splits it at the first colon, with no
+    percent-decoding. A control character is refused as well: the usual one is the line
+    break at the end of a file that the secret was read from.
+    """
+    for name, value in (("client_id", client_id), ("client_secret", client_secret)):
+        if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in need(value, name)):
+            raise ValueError(f"{name} holds a line break or another character that cannot be sent")
+    if ":" in client_id:
+        raise ValueError("client_id must not hold a colon: HTTP Basic ends the client ID there")
+    pair = f"{client_id}:{client_secret}".encode("utf-8")
+    return "Basic " + base64.b64encode(pair).decode("ascii")
+
+
+def _is_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return "%" not in value  # an IPv6 zone: it means something on one machine only, and Chabi refuses it
+
+
+def forwarded_headers(forwarded: Forwarded | None) -> dict[str, str]:
+    """The headers of a confidential client that say who the call is made for. No error shows a value: a user wrote it."""
+    headers = {"User-Agent": _OWN_AGENT}
+    if forwarded is None:
+        return headers
+    if not isinstance(forwarded, Forwarded):
+        raise TypeError("forwarded must be a Forwarded, with ip and user_agent")
+    if forwarded.ip is not None:
+        if not isinstance(forwarded.ip, str):
+            raise TypeError("forwarded.ip must be a string")
+        # Chabi takes what follows the last comma, and ignores what is not an address: a
+        # list or a slip would silently become another address.
+        if not _is_address(forwarded.ip):
+            raise ValueError("forwarded.ip must be one IPv4 or IPv6 address, with no port and no zone")
+        headers["X-Forwarded-For"] = forwarded.ip
+    if forwarded.user_agent is not None:
+        if not isinstance(forwarded.user_agent, str):
+            raise TypeError("forwarded.user_agent must be a string")
+        if forwarded.user_agent:
+            # All of it is checked, not only the part that is sent.
+            check_headers({"User-Agent": forwarded.user_agent})
+            headers["User-Agent"] = forwarded.user_agent[:_MAX_AGENT]
+    return headers
 
 
 # -- requests -------------------------------------------------------------
@@ -150,6 +227,10 @@ def build_refresh(identify: Identify, refresh_token: str) -> Request:
 
 def build_logout(identify: Identify, refresh_token: str) -> Request:
     return _post(identify, _LOGOUT, {"refresh_token": need(refresh_token, "refresh_token")})
+
+
+def build_introspect(identify: Identify, token: str) -> Request:
+    return _post(identify, _INTROSPECT, {"token": need(token, "token")})
 
 
 def build_profile(access_token: str) -> Request:
@@ -220,6 +301,11 @@ def build_exchange_code(identify: Identify, code: str, redirect_uri: str, verifi
     return build(*_TOKEN, form=form, authorization=authorization)
 
 
+def build_client_credentials(identify: Identify) -> Request:
+    form, authorization = identify({"grant_type": "client_credentials"})
+    return build(*_TOKEN, form=form, authorization=authorization)
+
+
 def build_request(
     identify: Identify | None,
     method: str,
@@ -232,8 +318,10 @@ def build_request(
     """A call of any other route.
 
     With ``bearer`` the call is the user's. Without it, it carries the application's
-    identification, unless ``identify`` is ``None``. ``check_body`` gets the body, read
-    back from the very text that is sent, and raises to refuse it.
+    identification, unless ``identify`` is ``None`` or the method is GET: no GET route of
+    Chabi reads who the application is, and a secret is not sent to a route that does not
+    read it. ``check_body`` gets the body, read back from the very text that is sent, and
+    raises to refuse it.
     """
     verb = method.upper()
     if verb not in _METHODS:
@@ -246,7 +334,7 @@ def build_request(
     authorization = None
     if bearer is not None:
         need(bearer, "bearer")
-    elif identify is not None:
+    elif identify is not None and verb != "GET":
         members = None if text is None else json.loads(text)
         if isinstance(members, dict):
             identified, authorization = identify(members)
@@ -281,6 +369,10 @@ def read_logout(response: Response) -> None:
     read(response)
 
 
+def read_introspect(response: Response) -> Introspection:
+    return to_introspection(read(response))
+
+
 def read_profile(response: Response) -> Profile:
     return to_profile(read(response))
 
@@ -302,6 +394,10 @@ def read_authorize(response: Response, state: str, issuer: str) -> Authorization
 
 
 def read_exchange_code(response: Response, now: float) -> Tokens:
+    return to_tokens(read(response, plain=True), now)
+
+
+def read_client_credentials(response: Response, now: float) -> Tokens:
     return to_tokens(read(response, plain=True), now)
 
 

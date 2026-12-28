@@ -18,7 +18,7 @@ import jwt
 from chabi import ChabiApiError, ChabiUnavailableError, MfaRequiredError, Tokens, _ops
 from chabi._http import TransportFailure, UrllibTransport
 from chabi._wire import Request, Response
-from chabi.client import PublicClient
+from chabi.client import ConfidentialClient, PublicClient
 from chabi.pkce import create_pkce
 from tests.fake_chabi import FakeChabi
 
@@ -626,6 +626,8 @@ class ClientTest(unittest.TestCase):
 
     def test_the_routes_are_the_ones_the_builders_use(self) -> None:
         with signed_up() as (fake, client):
+            with self.assertRaises(ChabiApiError):
+                ConfidentialClient(fake.url, fake.client_id, "not the secret").introspect("none")
             tokens = client.login(EMAIL, PASSWORD)
             client.register("new@example.com", PASSWORD)
             client.profile(tokens.access_token)

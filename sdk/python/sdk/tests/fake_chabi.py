@@ -169,6 +169,8 @@ class FakeChabi:
     def __init__(self) -> None:
         self.client_id = "app_test"
         self.client_secret = "fake-client-secret"
+        # The application is confidential: it has to show its secret, and may introspect tokens.
+        self.confidential = False
         self.tenant_id = "tnt_test"
         self.mfa_code = "123456"
         self.redirect_uris = ["https://app.example.com/callback", "http://localhost:3000/callback"]
@@ -519,13 +521,18 @@ class FakeChabi:
     # -- who is calling ---------------------------------------------------
 
     def _client(self, headers: dict[str, str], body: dict[str, Any], need_secret: bool = False) -> None:
-        authorization = headers.get("authorization", "")
-        if authorization.startswith("Basic "):
-            expected = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
-            if not secrets.compare_digest(authorization[6:], expected):
-                raise _error(401, "invalid_client", "client authentication failed")
-            return
-        if need_secret or body.get("client_id") != self.client_id:
+        """HTTP Basic first, then the members of the body, as `client` in src/internal/httpapi/api.go."""
+        client_id, secret = body.get("client_id"), body.get("client_secret")
+        scheme, _, encoded = headers.get("authorization", "").partition(" ")
+        if scheme.lower() == "basic":
+            try:
+                given = base64.b64decode(encoded, validate=True).decode("utf-8")
+            except ValueError:
+                given = ""
+            if ":" in given:
+                client_id, _, secret = given.partition(":")
+        right = secret == self.client_secret if self.confidential else not need_secret
+        if client_id != self.client_id or not right:
             raise _error(401, "invalid_client", "client authentication failed")
 
     def _user_of(self, token: str) -> dict[str, Any] | None:
@@ -548,7 +555,8 @@ class FakeChabi:
             if key is None:
                 return None
             claims: dict[str, Any] = jwt.decode(
-                token, key, algorithms=[alg], audience=self.client_id, issuer=self.issuer
+                # Chabi's own routes do not look at the audience: any application's token is one.
+                token, key, algorithms=[alg], issuer=self.issuer, options={"verify_aud": False}
             )
             return claims
         except jwt.PyJWTError:
@@ -681,16 +689,23 @@ class FakeChabi:
 
     def _introspect(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         self._client(headers, body, need_secret=True)
+        inactive = _Answer(200, {"data": {"active": False}})
         claims = self._claims(str(body.get("token")))
-        if claims is None or claims.get("token_use") != "access":
-            return _Answer(200, {"data": {"active": False}})
-        session = self._sessions.get(str(claims.get("sid")))
-        if session is not None and not session["open"]:
-            return _Answer(200, {"data": {"active": False}})
-        names = ("sub", "tid", "client_id", "sid", "email", "roles", "permissions", "iss", "exp", "iat")
-        return _Answer(
-            200, {"data": {"active": True, **{n: claims[n] for n in names if claims.get(n)}}}
-        )
+        # Of the application only the tenant is compared: src/internal/service/auth.go, Introspect.
+        if claims is None or claims.get("token_use") == "id" or claims.get("tid") != self.tenant_id:
+            return inactive
+        live = {name: claims.get(name) for name in ("sub", "tid", "client_id", "sid", "iss", "exp", "iat")}
+        if claims.get("sid") is None:
+            if claims.get("sub") != claims.get("client_id"):
+                return inactive
+        else:
+            session = self._sessions.get(claims["sid"])
+            user = self._users[session["user"]] if session is not None and session["open"] else None
+            if user is None or user["id"] != claims.get("sub"):
+                return inactive
+            # What the user has now, not what the token says.
+            live.update({name: user[name] for name in ("email", "roles", "permissions")})
+        return _Answer(200, {"data": {"active": True, **{name: value for name, value in live.items() if value}}})
 
     def _me(self, headers: dict[str, str]) -> _Answer:
         authorization = headers.get("authorization", "")
