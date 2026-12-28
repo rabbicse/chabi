@@ -27,7 +27,7 @@ const (
 // one.
 func TestWebAuthn(t *testing.T) {
 	p := startProcess(t, map[string]string{"CHABI_MFA_KEY": randomHex(t, 24)})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	S := instance{"the server", p}
 	c := &apiClient{t: t, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}}

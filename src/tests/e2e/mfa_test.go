@@ -34,7 +34,8 @@ func totpCode(secret []byte, step int64) string {
 // are refused as "the next code": that is its replay rule, not a fault. These
 // tests cannot move the servers' clock, so if two of the steps from step-1 to
 // step+3 have the same digits, totpStep waits for the next step and looks
-// again. That wait is 30 seconds, about once in a hundred thousand runs.
+// again. For one repeated pair that wait is up to four steps (about two
+// minutes), about once in a hundred thousand runs.
 func totpStep(t *testing.T, secret []byte) int64 {
 	t.Helper()
 	step, ok := settledStep(secret, time.Now, time.Sleep)
@@ -96,7 +97,7 @@ func TestTOTPStepWaitsOutRepeatedDigits(t *testing.T) {
 // the step, the server and a status code.
 func checkInstancesShareMFA(t *testing.T, pa, pb *process, adminKey string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	A, B := instance{"A", pa}, instance{"B", pb}
 	c := &apiClient{t: t, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}}

@@ -42,6 +42,23 @@ func TestTOTPSkipsRepeatedDigits(t *testing.T) {
 	}
 }
 
+// TOTP must also move on when the steps either side of the current one have the
+// same digits: the previous step's code, offered after the current one, would
+// match the later step and be accepted.
+func TestTOTPSkipsDigitsRepeatedAroundTheStep(t *testing.T) {
+	const s = 60820354 // found by search
+	secret := TOTPCollisionSecret
+	if security.TOTPCode(secret, s-1) != security.TOTPCode(secret, s+1) || security.TOTPCode(secret, s) == security.TOTPCode(secret, s+1) {
+		t.Fatalf("steps %d and %d are not the only repeat around %d", s-1, s+1, s)
+	}
+	clock := NewClock()
+	clock.Set(time.Unix(s*int64(totpPeriod/time.Second), 0))
+	code := TOTP(clock, secret)
+	if got := security.TOTPStep(clock.Now()); got != s+1 || code != security.TOTPCode(secret, s+1) {
+		t.Fatalf("TOTP stayed at step %d, want %d", got, s+1)
+	}
+}
+
 // The real-clock form waits until no step it may use repeats another's digits.
 func TestTOTPStepNowWaitsOutRepeatedDigits(t *testing.T) {
 	at := TOTPCollision(t)

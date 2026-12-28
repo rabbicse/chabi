@@ -17,13 +17,15 @@ const totpPeriod = 30 * time.Second
 // security.MatchTOTP), so the same digits are refused one step later: that is
 // the replay rule, and TestSameDigitsInNextStepAreRefusedOnce pins it. A test
 // that uses a code, moves the clock on one step and uses "the next code" would
-// fail there. So while the current and the next step have the same digits,
-// TOTP first moves the clock on one step.
+// fail there. A test may also offer the previous step's code and expect it to
+// be refused as older, which fails if the next step has those digits. So while
+// the next step repeats the digits of the current or the previous step, TOTP
+// first moves the clock on one step.
 func TOTP(clock *Clock, secret []byte) string {
 	for {
 		step := security.TOTPStep(clock.Now())
-		code := security.TOTPCode(secret, step)
-		if code != security.TOTPCode(secret, step+1) {
+		code, next := security.TOTPCode(secret, step), security.TOTPCode(secret, step+1)
+		if code != next && security.TOTPCode(secret, step-1) != next {
 			return code
 		}
 		clock.Advance(totpPeriod)
@@ -35,8 +37,9 @@ func TOTP(clock *Clock, secret []byte) string {
 // uses the codes of the steps around it in order (step-1, step, step+1, or a
 // later one last). If two of the steps from step-1 to step+3 have the same
 // digits, using the earlier code could spend the later one too (see TOTP), so
-// it first waits for the next step and looks again. That wait is 30 seconds,
-// about once in a hundred thousand runs.
+// it first waits for the next step and looks again, until no step it may use
+// repeats another's digits. For one repeated pair that is up to four steps
+// (about two minutes), about once in a hundred thousand runs.
 func TOTPStepNow(t testing.TB, secret []byte) int64 {
 	t.Helper()
 	step, ok := settledTOTPStep(secret, time.Now, time.Sleep)
