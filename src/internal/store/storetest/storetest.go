@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +91,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"AuthorizationCodes":                testAuthorizationCodes,
 		"LegacyCredentials":                 testLegacyCredentials,
 		"Audit":                             testAudit,
+		"AuditTimeFilter":                   testAuditTimeFilter,
+		"AuditExport":                       testAuditExport,
 		"TenantIsolation":                   testIsolation,
 		"CascadeAndExpiry":                  testCascade,
 		"HostileInputIsStored":              testHostileInput,
@@ -691,6 +694,155 @@ func testAudit(t *testing.T, f fixture) {
 	_, total, _ = f.st.ListAuditEvents(ctx, tn.ID, store.AuditFilter{Type: "user.locked", ActorID: "u1"}, store.Page{Limit: 10})
 	if total != 1 {
 		t.Fatalf("filtered total=%d", total)
+	}
+}
+
+// auditIDs is the IDs of events, in order.
+func auditIDs(events []*domain.AuditEvent) []string {
+	ids := make([]string, len(events))
+	for i, e := range events {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+func testAuditTimeFilter(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	var ids []string // oldest first
+	for i := 0; i < 5; i++ {
+		typ := "a.b"
+		if i%2 == 1 {
+			typ = "c.d"
+		}
+		e := &domain.AuditEvent{ID: security.NewID(), TenantID: tn.ID, Type: typ, ActorType: "user", ActorID: "u1",
+			CreatedAt: ts(time.Duration(i) * time.Minute)}
+		must(t, f.st.AppendAuditEvent(ctx, e))
+		ids = append(ids, e.ID)
+	}
+	at := func(m int) time.Time { return ts(time.Duration(m) * time.Minute) }
+	for _, c := range []struct {
+		name   string
+		filter store.AuditFilter
+		want   []string // newest first
+	}{
+		{"from and until", store.AuditFilter{From: at(1), Until: at(3)}, []string{ids[2], ids[1]}},
+		{"from only", store.AuditFilter{From: at(3)}, []string{ids[4], ids[3]}},
+		{"until only", store.AuditFilter{Until: at(1)}, []string{ids[0]}},
+		{"type and time", store.AuditFilter{Type: "c.d", From: at(2), Until: at(5)}, []string{ids[3]}},
+	} {
+		list, total, err := f.st.ListAuditEvents(ctx, tn.ID, c.filter, store.Page{Limit: 10})
+		must(t, err)
+		if got := auditIDs(list); total != len(c.want) || !slices.Equal(got, c.want) {
+			t.Fatalf("%s: total=%d got %v, want %v", c.name, total, got, c.want)
+		}
+	}
+}
+
+// testAuditExport walks the trail oldest first. It must be the exact reverse
+// of the list, so that nothing is skipped or repeated at a page boundary.
+func testAuditExport(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	other := f.tenant("beta")
+	// Three events share one created_at, so the ID decides their order. They
+	// are not appended in time order.
+	seconds := []int{3, 2, 0, 2, 4, 1, 2}
+	for i, sec := range seconds {
+		typ, actor := "a.b", "u1"
+		if i%2 == 1 {
+			typ = "c.d"
+		}
+		if i%3 == 0 {
+			actor = "u2"
+		}
+		must(t, f.st.AppendAuditEvent(ctx, &domain.AuditEvent{ID: security.NewID(), TenantID: tn.ID, Type: typ, ActorType: "user",
+			ActorID: actor, Metadata: map[string]string{"k": "v"}, CreatedAt: ts(time.Duration(sec) * time.Second)}))
+	}
+	foreign := &domain.AuditEvent{ID: security.NewID(), TenantID: other.ID, Type: "a.b", ActorType: "user", ActorID: "u1", CreatedAt: ts(2 * time.Second)}
+	must(t, f.st.AppendAuditEvent(ctx, foreign))
+
+	export := func(tenantID string, filter store.AuditFilter, after *store.Cursor, limit int) []*domain.AuditEvent {
+		t.Helper()
+		events, err := f.st.ExportAuditEvents(ctx, tenantID, filter, after, limit)
+		must(t, err)
+		for _, e := range events {
+			if e.TenantID != tenantID {
+				t.Fatalf("export of %s returned an event of %s", tenantID, e.TenantID)
+			}
+		}
+		return events
+	}
+	after := func(e *domain.AuditEvent) *store.Cursor { return &store.Cursor{CreatedAt: e.CreatedAt, ID: e.ID} }
+
+	all := export(tn.ID, store.AuditFilter{}, nil, 0)
+	listed, _, err := f.st.ListAuditEvents(ctx, tn.ID, store.AuditFilter{}, store.Page{Limit: 100})
+	must(t, err)
+	want := auditIDs(listed)
+	slices.Reverse(want)
+	if len(all) != 7 || !slices.Equal(auditIDs(all), want) {
+		t.Fatalf("export %v, want the reverse of the list %v", auditIDs(all), want)
+	}
+	if all[0].Metadata["k"] != "v" || !all[0].CreatedAt.Equal(ts(0)) || all[0].ActorType != "user" {
+		t.Fatalf("event not read back: %+v", all[0])
+	}
+
+	for _, limit := range []int{1, 2, 3} {
+		var walked []*domain.AuditEvent
+		var at *store.Cursor
+		for i := 0; i < 10; i++ {
+			events := export(tn.ID, store.AuditFilter{}, at, limit)
+			if len(events) > limit {
+				t.Fatalf("limit %d returned %d events", limit, len(events))
+			}
+			if len(events) == 0 {
+				break
+			}
+			walked = append(walked, events...)
+			at = after(events[len(events)-1])
+		}
+		if !slices.Equal(auditIDs(walked), want) {
+			t.Fatalf("limit %d walked %v, want %v", limit, auditIDs(walked), want)
+		}
+	}
+
+	matching := func(events []*domain.AuditEvent, keep func(*domain.AuditEvent) bool) []string {
+		var out []*domain.AuditEvent
+		for _, e := range events {
+			if keep(e) {
+				out = append(out, e)
+			}
+		}
+		return auditIDs(out)
+	}
+	for _, c := range []struct {
+		name   string
+		filter store.AuditFilter
+		keep   func(*domain.AuditEvent) bool
+	}{
+		{"type", store.AuditFilter{Type: "a.b"}, func(e *domain.AuditEvent) bool { return e.Type == "a.b" }},
+		{"actor", store.AuditFilter{ActorID: "u2"}, func(e *domain.AuditEvent) bool { return e.ActorID == "u2" }},
+		{"time", store.AuditFilter{From: ts(2 * time.Second), Until: ts(4 * time.Second)}, func(e *domain.AuditEvent) bool {
+			return !e.CreatedAt.Before(ts(2*time.Second)) && e.CreatedAt.Before(ts(4*time.Second))
+		}},
+	} {
+		got, wantAll := auditIDs(export(tn.ID, c.filter, nil, 0)), matching(all, c.keep)
+		if len(wantAll) == 0 || !slices.Equal(got, wantAll) {
+			t.Fatalf("%s filter: got %v, want %v", c.name, got, wantAll)
+		}
+		got, wantRest := auditIDs(export(tn.ID, c.filter, after(all[2]), 0)), matching(all[3:], c.keep)
+		if !slices.Equal(got, wantRest) {
+			t.Fatalf("%s filter after a cursor: got %v, want %v", c.name, got, wantRest)
+		}
+	}
+
+	// The cursor names a position, not an event: all[2] is the first of the
+	// three tied events, and every ID sorts before "zzzz".
+	got := auditIDs(export(tn.ID, store.AuditFilter{}, &store.Cursor{CreatedAt: ts(2 * time.Second), ID: "zzzz"}, 0))
+	if !slices.Equal(got, want[2:]) {
+		t.Fatalf("after a position with no event: got %v, want %v", got, want[2:])
+	}
+
+	if none := export(security.NewID(), store.AuditFilter{}, nil, 0); none == nil || len(none) != 0 {
+		t.Fatalf("unknown tenant: got %#v, want an empty slice", none)
 	}
 }
 
