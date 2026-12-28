@@ -44,8 +44,8 @@ var stubProof = paketest.Proof
 
 var (
 	b64 = base64.RawURLEncoding.EncodeToString
-	// testKE1 encodes to both "-" and "_" in base64url ("+" and "/" in the
-	// standard alphabet), and its length needs padding.
+	// testKE1 encodes to a "_" in base64url ("/" in the standard alphabet),
+	// and its length needs padding.
 	testKE1 = append([]byte("ke1:"), 0xfb, 0xff, 0xbf)
 	// regRequest likewise.
 	regRequest = append([]byte("reg1:"), 0xfb, 0xff, 0xbf)

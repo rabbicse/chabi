@@ -54,7 +54,9 @@ func TestTextEncoding(t *testing.T) {
 	if got, ok := pake.DecodeText("-_8"); !ok || !bytes.Equal(got, []byte{0xfb, 0xff}) {
 		t.Errorf(`DecodeText("-_8") = %x, %v`, got, ok)
 	}
-	for _, bad := range []string{"+_8", "+/8", "+/8="} {
+	// The unused trailing bits of "-_9" are not zero: with "-_8" it would be a
+	// second text for the same bytes.
+	for _, bad := range []string{"+_8", "+/8", "+/8=", "-_9", "-_9="} {
 		if got, ok := pake.DecodeText(bad); ok {
 			t.Errorf("DecodeText(%q) = %x, want refused", bad, got)
 		}
