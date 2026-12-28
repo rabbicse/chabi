@@ -86,6 +86,11 @@ test("every permission and any role", LIMIT, () => {
   assert.equal(claims.hasRole("editor"), true);
   assert.equal(claims.hasRole("admin"), false);
   assert.equal(claims.hasRole("edit"), false);
+  // Names are compared as they are written: the case matters.
+  assert.equal(claims.hasRole("Editor"), false);
+  assert.equal(claims.hasPermission("Notes:Read"), false);
+  forbidden(() => claims.requireAnyRole("Editor"), "editor");
+  forbidden(() => claims.requirePermissions("Notes:Read"), "notes:read");
 
   assert.equal(claims.requirePermissions("notes:read", "notes:write"), claims);
   assert.equal(claims.requirePermissions(), claims);
@@ -99,4 +104,17 @@ test("every permission and any role", LIMIT, () => {
   const none = claimsWith(undefined, undefined);
   forbidden(() => none.requirePermissions("notes:read"), "notes:read");
   forbidden(() => none.requireAnyRole("editor"), "editor");
+});
+
+test("the lists of the claims cannot be changed", LIMIT, () => {
+  for (const aud of ["app", ["app"]]) {
+    const claims = new Claims({ iss: "https://id.example.com", sub: "user-1", aud, exp: 2_000_000_000, roles: ["editor"], permissions: [] });
+    for (const list of [claims.roles, claims.permissions, claims.aud]) {
+      assert.throws(() => list.push("admin"), TypeError);
+    }
+    assert.throws(() => (claims.roles[0] = "admin"), TypeError);
+    forbidden(() => claims.requireAnyRole("admin"), "admin");
+    forbidden(() => claims.requirePermissions("admin"), "admin");
+    assert.deepEqual(claims.aud, ["app"]);
+  }
 });

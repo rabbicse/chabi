@@ -113,8 +113,8 @@ function deepFreeze<T>(value: T): T {
 /**
  * What a verified access token says. A member the token does not have, or has as null,
  * is undefined (`roles` and `permissions`: empty); a token with a member of another
- * type than the one here does not verify. `raw` is the whole payload as it was signed,
- * frozen.
+ * type than the one here does not verify. `raw` is the whole payload as it was signed.
+ * The lists and `raw` are frozen.
  */
 export class Claims {
   readonly iss: string;
@@ -142,7 +142,7 @@ export class Claims {
 
     this.iss = payload.iss as string;
     this.sub = payload.sub as string;
-    this.aud = typeof payload.aud === "string" ? [payload.aud] : strings(payload.aud);
+    this.aud = Object.freeze(typeof payload.aud === "string" ? [payload.aud] : strings(payload.aud)) as string[];
     this.exp = payload.exp as number;
     this.nbf = number("nbf");
     this.iat = number("iat");
@@ -151,8 +151,8 @@ export class Claims {
     this.tid = text("tid");
     this.clientId = text("client_id");
     this.email = text("email");
-    this.roles = strings(payload.roles);
-    this.permissions = strings(payload.permissions);
+    this.roles = Object.freeze(strings(payload.roles)) as string[];
+    this.permissions = Object.freeze(strings(payload.permissions)) as string[];
     this.raw = deepFreeze(payload);
   }
 

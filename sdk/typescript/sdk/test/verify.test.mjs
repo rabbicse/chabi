@@ -504,36 +504,67 @@ const signPayload = (chabi, payload) => signSegments(chabi, b64url(RS256_HEADER)
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/** The segment with the lowest bit of its last character flipped: a bit that no byte uses, so a lenient decoder reads the same bytes. */
-function flipUnusedBit(segment) {
-  assert.ok(segment.length % 4 === 2 || segment.length % 4 === 3, "the segment has unused bits");
-  const flipped = segment.slice(0, -1) + ALPHABET[ALPHABET.indexOf(segment.at(-1)) ^ 1];
-  assert.notEqual(flipped, segment);
-  assert.deepEqual(Buffer.from(flipped, "base64url"), Buffer.from(segment, "base64url"));
-  return flipped;
+/**
+ * The segment written the other ways a lenient decoder reads as the same bytes: with the
+ * lowest and with the highest of the unused bits of its last character flipped.
+ */
+function otherSpellings(segment) {
+  const rest = segment.length % 4;
+  assert.ok(rest === 2 || rest === 3, "the segment has unused bits");
+  // 4 bits are unused after 2 characters of a group, 2 after 3.
+  return [1, rest === 2 ? 8 : 2].map((bit) => {
+    const flipped = segment.slice(0, -1) + ALPHABET[ALPHABET.indexOf(segment.at(-1)) ^ bit];
+    assert.notEqual(flipped, segment);
+    assert.deepEqual(Buffer.from(flipped, "base64url"), Buffer.from(segment, "base64url"));
+    return flipped;
+  });
 }
 
-/** base64url of `value` with a filler member long enough to leave unused bits in the last character. */
-function withUnusedBits(value) {
+/** base64url of `value` with a filler member long enough to make the length `rest` modulo 4. */
+function withRest(value, rest) {
   for (let filler = ""; ; filler += "x") {
     const segment = b64url({ ...value, filler });
-    if (segment.length % 4 !== 0) return segment;
+    if (segment.length % 4 === rest) return segment;
   }
+}
+
+/** The segment lengthened to 1 modulo 4, a length that no bytes are written as. "A" stands for six zero bits. */
+function oneTooLong(segment) {
+  let longer = segment;
+  while (longer.length % 4 !== 1) longer += "A";
+  return longer;
 }
 
 test("a segment that is not canonical base64url is refused", LIMIT, async () => {
   await withVerifier(async ({ chabi, v }) => {
     const claims = payloadOf(await chabi.signAccessToken());
-    const header = withUnusedBits(RS256_HEADER);
-    const payload = withUnusedBits(claims);
-    const token = signSegments(chabi, header, payload);
-    assert.ok(await v.verify(token), "the canonical form verifies");
 
-    const [, , signature] = token.split(".");
-    await refused(v.verify(`${header}.${payload}.${flipUnusedBit(signature)}`), "invalid_token", "malformed");
-    // Signed over the altered text, so only the encoding is wrong.
-    await refused(v.verify(signSegments(chabi, header, flipUnusedBit(payload))), "invalid_token", "malformed");
-    await refused(v.verify(signSegments(chabi, flipUnusedBit(header), payload)), "invalid_token", "malformed");
+    // The key set has not been asked for: a length that cannot be is refused before that.
+    const header = b64url(RS256_HEADER);
+    const [, payload, signature] = signPayload(chabi, claims).split(".");
+    await refused(v.verify(`${header}.${payload}.${oneTooLong(signature)}`), "invalid_token", "malformed");
+    await refused(v.verify(signSegments(chabi, header, oneTooLong(payload))), "invalid_token", "malformed");
+    await refused(v.verify(signSegments(chabi, oneTooLong(header), payload)), "invalid_token", "malformed");
+    assert.equal(chabi.jwks.fetches, 0);
+
+    for (const rest of [2, 3]) {
+      const header = withRest(RS256_HEADER, rest);
+      const payload = withRest(claims, rest);
+      const token = signSegments(chabi, header, payload);
+      assert.ok(await v.verify(token), "the canonical form verifies");
+
+      const [, , signature] = token.split(".");
+      for (const other of otherSpellings(signature)) {
+        await refused(v.verify(`${header}.${payload}.${other}`), "invalid_token", "malformed");
+      }
+      // Signed over the altered text, so only the encoding is wrong.
+      for (const other of otherSpellings(payload)) {
+        await refused(v.verify(signSegments(chabi, header, other)), "invalid_token", "malformed");
+      }
+      for (const other of otherSpellings(header)) {
+        await refused(v.verify(signSegments(chabi, other, payload)), "invalid_token", "malformed");
+      }
+    }
   });
 });
 
