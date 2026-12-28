@@ -14,9 +14,9 @@ import (
 // wrong application credentials show that the server knows the field.
 //
 // Protocol messages and records travel as text, in the form REST uses:
-// base64url without padding, which an argument may have and an answer never
-// does. An argument that is anything else is invalid_input before the service
-// is called, so a bad ke3 does not use the sign-in up.
+// base64url. An argument may carry correct padding; an answer never does. Any
+// other argument is invalid_input before the service is called, so a bad ke3
+// does not use the sign-in up.
 //
 // Nothing here may be logged: ke1, ke2, ke3, registration requests and
 // responses, records, login or registration IDs.

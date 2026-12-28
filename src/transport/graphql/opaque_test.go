@@ -208,11 +208,15 @@ func TestOPAQUEGraphQLSignUpAndSignIn(t *testing.T) {
 }
 
 // Every field authenticates the application and checks its origin, and only
-// the application that started a sign-in can finish it.
+// the application that started a sign-in or a sign-up can finish it.
 func TestOPAQUEGraphQLClient(t *testing.T) {
 	e := newOpaqueEnv(t, true, nil)
 	cid, _, _ := strings.Cut(e.client, ":")
 	spa := e.publicApp(e.tenant)
+	// From the allowed origin each field gets as far as its arguments allow:
+	// "" is an answer without errors.
+	allowed := map[string]string{"startOpaqueLogin": "", "finishOpaqueLogin": "invalid_credentials",
+		"startOpaqueRegister": "", "finishOpaqueRegister": "invalid_input"}
 	checked := 0
 	for _, f := range opaqueClientFields() {
 		checked++
@@ -221,9 +225,14 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 		e.fails(e.gql(cid+":wrong", f.doc, f.vars), "invalid_client")
 		public := f.with(M{"clientId": spa})
 		e.fails(e.gql("", f.doc, public, "Origin", "https://evil.example"), "origin_not_allowed")
-		switch code := e.gql("", f.doc, public, "Origin", opaqueOrigin).codeAt(f.name); code {
-		case "origin_not_allowed", "invalid_client", "internal_error":
-			t.Errorf("%s from the allowed origin: got %s", f.name, code)
+		want, known := allowed[f.name]
+		if !known {
+			t.Fatalf("no expected outcome for %s", f.name)
+		}
+		if r := e.gql("", f.doc, public, "Origin", opaqueOrigin); want == "" {
+			e.ok(r)
+		} else if len(r.Errors) != 1 || r.codeAt(f.name) != want || r.at(f.name) != nil {
+			t.Errorf("%s from the allowed origin: got %s, want %s", f.name, r.Raw, want)
 		}
 	}
 	if checked != 4 {
@@ -246,6 +255,15 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 		if r := e.finish(e.client, loginID, ke3); r.codeAt("finishOpaqueLogin") != "invalid_credentials" || r.at("finishOpaqueLogin") != nil {
 			t.Errorf("the owner, after %s application: got %s, want invalid_credentials", who, r.Raw)
 		}
+	}
+	for email, other := range map[string]string{"eve@example.com": foreign, "sam@example.com": sibling} {
+		id, record := e.registration(email)
+		finish := M{"registrationId": id, "record": record}
+		if r := e.gql(other, finishOpaqueRegisterMutation, finish); r.codeAt("finishOpaqueRegister") != "invalid_input" || r.at("finishOpaqueRegister") != nil {
+			t.Errorf("sign-up of %s by another application: got %s, want invalid_input", email, r.Raw)
+		}
+		// Only the application was wrong: the owner still finishes it.
+		e.ok(e.gql(e.client, finishOpaqueRegisterMutation, finish))
 	}
 }
 
