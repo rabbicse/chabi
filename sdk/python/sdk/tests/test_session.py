@@ -265,12 +265,17 @@ def without_access_token(value: object) -> Callable[[Any], Any]:
 
 
 # What Chabi's envelope can hold in place of a usable access token.
-NO_ACCESS_TOKEN: dict[str, Callable[[Any], Any]] = {
+UNUSABLE_ANSWERS: dict[str, Callable[[Any], Any]] = {
     "missing": lambda data: {name: value for name, value in data.items() if name != "access_token"},
     "null": without_access_token(None),
     "empty": without_access_token(""),
     "not a string": without_access_token(7),
     "an empty object": lambda data: {},
+    # An access token, in an answer that cannot be used for another reason.
+    "no expires_in": lambda data: {name: value for name, value in data.items() if name != "expires_in"},
+    "another kind of token": lambda data: {**data, "token_type": "mac"},
+    "a user that is none": lambda data: {**data, "user": "x"},
+    "a bad refresh_expires_in": lambda data: {**data, "refresh_expires_in": "soon"},
 }
 
 # Answers with status 200 that do not say Chabi used the token.
@@ -802,7 +807,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(r.refreshes(), 1)
 
     def test_a_refresh_answer_without_an_access_token_ends_the_session(self) -> None:
-        for name, change in NO_ACCESS_TOKEN.items():
+        for name, change in UNUSABLE_ANSWERS.items():
             with self.subTest(name), rig() as r:
                 store = MemoryTokenStore()
                 session = r.session(store=store)
@@ -830,6 +835,47 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(store.load(), tokens.refresh_token)
                 session.access_token()
                 self.assertEqual(r.refresh_tokens(), [tokens.refresh_token])
+
+    def test_a_request_made_during_a_sign_out_never_goes_out_as_the_next_user(self) -> None:
+        class InTurn(Turnstile):
+            """A mutex that lets the calls in one by one, in the order they came."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self._turn = 0
+
+            def __enter__(self) -> None:
+                with self._changed:
+                    ticket = self._arrivals
+                    self._arrivals += 1
+                    self._changed.notify_all()
+                    if not self._changed.wait_for(lambda: self._turn == ticket, WAIT):
+                        raise AssertionError("no turn")
+
+            def __exit__(self, *exc: object) -> None:
+                with self._changed:
+                    self._turn += 1
+                    self._changed.notify_all()
+
+        with rig() as r:
+            session = r.session()
+            session.adopt(r.sign_in())
+            eve = r.sign_in(EVE)
+            turns = InTurn()
+            session._mutex = turns  # type: ignore[assignment]
+            r.fake.hold(LOGOUT)
+            out = Call(session.sign_out)
+            self.assertTrue(r.fake.wait_for(LOGOUT))  # nothing is held by now
+            other = Call(lambda: session.adopt(eve))
+            self.assertTrue(turns.wait_for(2))
+            asked = Call(lambda: session.fetch("POST", r.fake.url + ME, body=b"x"))
+            self.assertTrue(turns.wait_for(3))
+            r.fake.release(LOGOUT)
+            out.result()
+            other.result()
+            self.assertIsInstance(asked.error(), SignedOutError)
+            self.assertEqual(sent(r.fake, ME), [], "nothing was sent")
+            self.assertEqual(session.fetch("GET", r.fake.url + ME).status, 200)
 
     def test_sign_out_revokes_the_newest_refresh_token(self) -> None:
         with rig() as r:
@@ -1250,12 +1296,18 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(session.access_token(), token)
             self.assertEqual(r.refresh_tokens(), [tokens.refresh_token])
             self.assertNotIn(store.load(), (None, tokens.refresh_token))
+            # A request made while nothing is held yet is sent as whom the store says.
+            again = r.sign_in()
+            assert again.refresh_token is not None
+            resumed = MemoryTokenStore()
+            resumed.save(again.refresh_token)
+            self.assertEqual(r.session(store=resumed).fetch("GET", r.fake.url + ME).status, 200)
 
             for nothing in (None, "", 7):
                 empty = r.session(store=mock.Mock(**{"load.return_value": nothing}))
                 self.assertFalse(empty.has_session())
                 self.signed_out(empty.access_token)
-            self.assertEqual(r.refreshes(), 1)
+            self.assertEqual(r.refreshes(), 2)
 
     def test_with_a_lock_the_refresh_token_is_read_from_the_store(self) -> None:
         with rig() as r:

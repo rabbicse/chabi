@@ -287,6 +287,8 @@ class SessionRules:
         self._held: _Held | None = None
         # The era of the last session that began here.
         self._eras = 0
+        # How many sessions were adopted: for `fetch`, when nothing was held as it was called.
+        self._adopts = 0
         # Refresh tokens the store may still have and this session must not take from it:
         # those it used up, and what a store that could not be written still held of a
         # session before.
@@ -335,10 +337,13 @@ class SessionRules:
     ) -> Steps[Response]:
         # Not a generator itself: whose request this is, is read now and not when the steps
         # are first taken, which for asyncio can be after another user has signed in.
-        return self._fetch_as(self._held, method, url, headers, body)
+        # The count first: `_adopt` raises it after its tokens are held, so an adopt that is
+        # missing from `before` here shows in the count later.
+        return self._fetch_as(self._adopts, self._held, method, url, headers, body)
 
     def _fetch_as(
         self,
+        adopts: int,
         before: _Held | None,
         method: str,
         url: str,
@@ -374,8 +379,9 @@ class SessionRules:
             return answer
 
         first: _Held = yield self._current
-        # What was asked for as one user is not done as another. A session that held nothing yet has no other.
-        if before is not None and first.era != before.era:
+        # What was asked for as one user is not done as another. With nothing held (before the
+        # first sign-in, after a restart, during a sign-out) only an adopt brings another one.
+        if self._adopts != adopts if before is None else first.era != before.era:
             raise SignedOutError()
         answer = yield from attempt(first.access_token)
         if answer.status != 401:
@@ -416,6 +422,8 @@ class SessionRules:
     def _adopt(self, held: _Held) -> Steps[None]:
         self._eras += 1
         held.era = self._eras
+        self._held = held
+        self._adopts += 1  # after the tokens are held, see `_fetching`
         yield from self._keep(held)
 
     def _have(self, rejected: str | None, known: _Failure | None) -> Steps[_Held]:
@@ -838,6 +846,10 @@ class GateRules:
             # None above all: it would read as a refusal.
             self._fail(key, entry, TypeError("the refresh function of a RefreshGate must return Tokens"))
             return
+        elif not isinstance(tokens.refresh_token, str) or not tokens.refresh_token:
+            # As for a session: the token is used up and there is no next one. Handed out, the
+            # application would keep the old one and send it again.
+            tokens = None
         entry.until = self._now() + self._remember
         # After a `forget` the key can be that of a newer refresh, which stays where it is.
         if self._entries.get(key) is entry:
@@ -917,8 +929,9 @@ class RefreshGate(GateRules):
 
         ``None`` means that Chabi refused the token (``invalid_refresh_token``,
         ``refresh_token_reused`` or ``invalid_grant``) or has disabled the account
-        (``account_disabled``), or answered with success and no usable access token, which
-        uses the token up as well; all as for a ``Session``. Any other failure is raised, to all who
+        (``account_disabled``), or answered with success and no usable access token and next
+        refresh token, which uses the token up as well; all as for a ``Session``. Tokens from
+        ``refresh`` without a refresh token are ``None`` too. Any other failure is raised, to all who
         waited for it, and not remembered: keep the session as it is, and the next call asks
         Chabi again. A wrong client secret (``invalid_client``) is one of these. The limit of
         that: after a time-out, a lost answer or a 5xx, Chabi may have used the token up

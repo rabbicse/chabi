@@ -155,7 +155,8 @@ class LiveTests(unittest.TestCase):
             verifier, f"{header}.{payload}.{signature[:middle]}{changed}{signature[middle + 1:]}", "signature"
         )
         unsigned = segment({**decoded(header), "alg": "none"})
-        self.refused(verifier, f"{unsigned}.{payload}.", None)
+        self.refused(verifier, f"{unsigned}.{payload}.{signature}", "algorithm")
+        self.refused(verifier, f"{unsigned}.{payload}.")
         for garbage in ("garbage", "a.b.c", "", tokens.access_token + "x.y"):
             with self.subTest(garbage=garbage[:20]):
                 self.refused(verifier, garbage)

@@ -40,10 +40,11 @@ FORBIDDEN = (
     "pickle",
     "sqlite3",
     "keyring",
-    "os.environ",
-    "import logging",
     "print(",
 )
+# As whole words, so that no form of import or call slips by: `from logging import`,
+# `os.getenv`, `from os import environ`.
+FORBIDDEN_WORDS = ("logging", "getenv", "environ")
 
 
 def run(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -75,6 +76,12 @@ class PackageTest(unittest.TestCase):
             for path in files
             for word in FORBIDDEN
             if word in path.read_text(encoding="utf-8")
+        ]
+        found += [
+            f"{path.name}: {word}"
+            for path in files
+            for word in FORBIDDEN_WORDS
+            if re.search(rf"\b{word}\b", path.read_text(encoding="utf-8"))
         ]
         self.assertEqual(found, [])
 

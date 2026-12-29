@@ -14,6 +14,7 @@ import time
 import types
 import unittest
 import weakref
+from dataclasses import replace
 from typing import Any, Callable
 
 from chabi import ChabiApiError, ChabiUnavailableError, Forwarded, Tokens
@@ -22,7 +23,7 @@ from chabi.session import RefreshGate
 from tests.fake_chabi import FakeChabi
 from tests.test_client import EMAIL, PASSWORD, REFRESH, last, sent, shown
 from tests.test_confidential import OWN_AGENT, server_side
-from tests.test_session import NO_ACCESS_TOKEN, REFUSALS, WAIT, Call
+from tests.test_session import UNUSABLE_ANSWERS, REFUSALS, WAIT, Call
 
 THREADS = 20
 
@@ -265,10 +266,32 @@ class RefreshGateTest(unittest.TestCase):
                 self.assertEqual(len(asked), 2)
                 self.assertEqual(len(gate._entries), 0)
 
+    def test_tokens_without_a_next_refresh_token_are_none_for_the_gate(self) -> None:
+        with server_side() as (fake, client):
+            gate = RefreshGate(client.refresh)
+            changes: tuple[Callable[[Any], Any], ...] = (
+                lambda data: {name: value for name, value in data.items() if name != "refresh_token"},
+                lambda data: {**data, "refresh_token": ""},
+                lambda data: {**data, "refresh_token": None},
+            )
+            for count, change in enumerate(changes, start=1):
+                token = client.login(EMAIL, PASSWORD).refresh_token
+                assert token is not None
+                fake.alter_next(REFRESH, change)
+                self.assertIsNone(gate.refresh(token))
+                self.assertIsNone(gate.refresh(token))
+                self.assertEqual(len(sent(fake, REFRESH)), count, "the token is used up")
+
+            # Also from a function of the application's own.
+            signed_in = client.login(EMAIL, PASSWORD)
+            for missing in (None, ""):
+                own = RefreshGate(lambda _: replace(signed_in, refresh_token=missing))
+                self.assertIsNone(own.refresh("rt_own"))
+
     def test_a_refresh_answer_without_an_access_token_is_none_for_the_gate(self) -> None:
         with server_side() as (fake, client):
             gate = RefreshGate(client.refresh)
-            for count, (name, change) in enumerate(NO_ACCESS_TOKEN.items(), start=1):
+            for count, (name, change) in enumerate(UNUSABLE_ANSWERS.items(), start=1):
                 with self.subTest(name):
                     token = client.login(EMAIL, PASSWORD).refresh_token
                     assert token is not None

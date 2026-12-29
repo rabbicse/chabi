@@ -109,7 +109,7 @@ class ChabiUnavailableError(ChabiError):
 
 
 class SpentRefreshError(ChabiUnavailableError):
-    """Chabi answered a refresh with success and no access token that can be used.
+    """Chabi answered a refresh with success, and its data cannot be used as tokens.
 
     The refresh token is used up all the same, so this ends a session: sent again, the
     token would look stolen. Applications see it as the ``ChabiUnavailableError`` it is,
@@ -120,7 +120,8 @@ class SpentRefreshError(ChabiUnavailableError):
 class SignedOutError(ChabiError):
     """There is no session, or not the one the call was made for.
 
-    When Chabi ended it, ``__cause__`` is the ``ChabiApiError`` that did. It can also mean
+    When Chabi ended it with a refusal, ``__cause__`` is that ``ChabiApiError``. There is no
+    cause when Chabi answered a refresh with success and no tokens to go on with. It can also mean
     that another user has signed in since, so do not answer it with ``sign_out``: that would
     end the new user's session. Look at ``has_session`` first, and ask for a sign-in only
     when there is none.

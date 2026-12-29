@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable
 from unittest import mock
@@ -78,7 +79,7 @@ from tests.test_client import (
 from tests.test_confidential import INTROSPECT, OWN_AGENT, SECRET, basic, server_side
 from tests.test_http import CUT_SHORT, answering, closed_port
 from tests.test_refresh_gate import tokens_of
-from tests.test_session import EVE, NO_ACCESS_TOKEN, REFUSALS, Broken, repeated_refresh
+from tests.test_session import EVE, NOT_CHABIS, UNUSABLE_ANSWERS, REFUSALS, Broken, repeated_refresh
 from tests.test_verify import as_bytes, b64, compact, payload_of
 
 WAIT = 10.0
@@ -542,8 +543,11 @@ class HttpxTransportTest(AioCase):
         ):
             transport = HttpxTransport(fake.url)
             calls = [asyncio.create_task(transport(build("GET", "/x"))) for _ in range(20)]
-            while not built:
-                await asyncio.sleep(0.001)
+            async def begun() -> None:
+                while not built:
+                    await asyncio.sleep(0.001)
+
+            await soon(begun())
             calls[0].cancel()
             await asyncio.wait([calls[0]])
             go.set()
@@ -555,6 +559,59 @@ class HttpxTransportTest(AioCase):
         self.assertNotIn(here, built + looked)
         self.assertEqual(len(clients), 20, "none for the caller that was cancelled")
         self.assertTrue(all(client.is_closed for client in clients))
+
+    async def test_a_full_default_thread_pool_does_not_hold_up_a_request(self) -> None:
+        go = threading.Event()
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(2))
+        with FakeChabi() as fake:
+            busy = [loop.run_in_executor(None, go.wait, 3 * WAIT) for _ in range(2)]
+            try:
+                await soon(HttpxTransport(fake.url, timeout=2)(build("GET", "/x")))
+            finally:
+                go.set()
+                await asyncio.gather(*busy)
+
+    async def test_certificates_or_a_proxy_that_take_too_long_are_unavailable(self) -> None:
+        go = threading.Event()
+
+        def proxy(url: str) -> str | None:
+            go.wait(3 * WAIT)
+            return None
+
+        with FakeChabi() as fake, mock.patch("chabi.aio.proxy_for", proxy):
+            try:
+                with self.assertRaises(ChabiUnavailableError) as caught:
+                    await soon(HttpxTransport(fake.url, timeout=0.3)(build("GET", "/x")))
+            finally:
+                go.set()
+            self.assertEqual(caught.exception.code, "unavailable")
+            self.assertEqual(fake.requests, [])
+
+    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
+    async def test_a_forked_process_has_threads_of_its_own(self) -> None:
+        code = (
+            "import asyncio, os, sys\n"
+            "from chabi.aio import HttpxTransport\n"
+            "from chabi._wire import build\n"
+            "from tests.fake_chabi import FakeChabi\n"
+            "with FakeChabi() as fake:\n"
+            "    ask = lambda: asyncio.run(HttpxTransport(fake.url, timeout=5)(build('GET', '/x')))\n"
+            "    ask()\n"
+            "    child = os.fork()\n"
+            "    if child == 0:\n"
+            "        status = 1\n"
+            "        try:\n"
+            "            ask()\n"
+            "            status = 0\n"
+            "        finally:\n"
+            "            os._exit(status)\n"
+            "    sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))\n"
+        )
+        done = await asyncio.to_thread(
+            subprocess.run, [sys.executable, "-c", code], capture_output=True, timeout=60
+        )
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
 
     async def test_the_transport_checks_what_it_is_given(self) -> None:
         for url in ("http://id.example.com", "ftp://id.example.com", "https://u:p@id.example.com", "x"):
@@ -727,7 +784,7 @@ class AsyncSessionTest(AioCase):
                     self.assertEqual(r.refreshes(), count, "nothing is left to send")
 
     async def test_a_refresh_answer_without_an_access_token_ends_the_session_async(self) -> None:
-        for name, change in NO_ACCESS_TOKEN.items():
+        for name, change in UNUSABLE_ANSWERS.items():
             with self.subTest(name):
                 async with rig() as r:
                     store = Store()
@@ -740,6 +797,52 @@ class AsyncSessionTest(AioCase):
                     self.assertFalse(await session.has_session())
                     await self.signed_out(session.access_token())
                     self.assertEqual(r.refreshes(), 1)
+
+    async def test_an_answer_to_a_refresh_that_is_not_chabis_keeps_the_session_async(self) -> None:
+        for name, body in NOT_CHABIS.items():
+            with self.subTest(name):
+                async with rig() as r:
+                    answers = [Response(200, {}, body)]
+                    up = HttpxTransport(r.fake.url)
+
+                    async def transport(request: Request) -> Response:
+                        if request.path == REFRESH and answers:
+                            return answers.pop()
+                        return await up(request)
+
+                    client = AsyncPublicClient(r.fake.url, r.fake.client_id, transport=transport)
+                    store = Store()
+                    session = AsyncSession(client, store=store, now=r.now)
+                    tokens = await r.sign_in()
+                    await session.adopt(tokens)
+                    r.expire()
+                    with self.assertRaises(ChabiUnavailableError) as caught:
+                        await session.access_token()
+                    self.assertEqual(caught.exception.code, "invalid_response")
+                    self.assertTrue(await session.has_session())
+                    self.assertEqual(store.kept(), tokens.refresh_token)
+                    await session.access_token()
+                    self.assertEqual(r.refresh_tokens(), [tokens.refresh_token])
+
+    async def test_a_request_made_during_a_sign_out_never_goes_out_as_the_next_user_async(self) -> None:
+        async with rig() as r:
+            session = r.session()
+            await session.adopt(await r.sign_in())
+            eve = await r.sign_in(EVE)
+            r.fake.hold(LOGOUT)
+            out = asyncio.create_task(session.sign_out())
+            await arrived(r.fake, LOGOUT)  # nothing is held by now
+            other = asyncio.create_task(session.adopt(eve))
+            await turns()
+            asked = asyncio.create_task(session.fetch("POST", r.fake.url + ME, body=b"x"))
+            await turns()
+            r.fake.release(LOGOUT)
+            await out
+            await other
+            with self.assertRaises(SignedOutError):
+                await asked
+            self.assertEqual(sent(r.fake, ME), [], "nothing was sent")
+            self.assertEqual((await session.fetch("GET", r.fake.url + ME)).status, 200)
 
     async def test_a_refresh_token_is_never_sent_twice_async(self) -> None:
         # `rig` checks the rule at the end, over 200 steps of 8 tasks, some of them cancelled.
@@ -1126,10 +1229,23 @@ class AsyncRefreshGateTest(AioCase):
             client = AsyncConfidentialClient(fake.url, fake.client_id, SECRET)
             gate = AsyncRefreshGate(client.refresh)
             token = str((await client.login(EMAIL, PASSWORD)).refresh_token)
-            fake.alter_next(REFRESH, NO_ACCESS_TOKEN["missing"])
+            fake.alter_next(REFRESH, UNUSABLE_ANSWERS["missing"])
             self.assertIsNone(await gate.refresh(token))
             self.assertIsNone(await gate.refresh(token))
             self.assertEqual(len(sent(fake, REFRESH)), 1)
+
+            # Also an answer with an access token: one that cannot be used otherwise, and one
+            # with no next refresh token.
+            changes: tuple[Callable[[Any], Any], ...] = (
+                UNUSABLE_ANSWERS["no expires_in"],
+                lambda data: {name: value for name, value in data.items() if name != "refresh_token"},
+            )
+            for count, change in enumerate(changes, start=2):
+                token = str((await client.login(EMAIL, PASSWORD)).refresh_token)
+                fake.alter_next(REFRESH, change)
+                self.assertIsNone(await gate.refresh(token))
+                self.assertIsNone(await gate.refresh(token))
+                self.assertEqual(len(sent(fake, REFRESH)), count)
 
     async def test_a_cancelled_caller_does_not_break_off_the_refresh_of_the_gate(self) -> None:
         with server_side() as (fake, _):

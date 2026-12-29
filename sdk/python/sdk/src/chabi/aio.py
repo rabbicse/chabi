@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager
 from functools import partial
 from typing import Any, AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Protocol, Sequence, TypeVar, cast
@@ -71,7 +73,24 @@ AsyncTransport = Callable[[Request], Awaitable[Response]]
 # -- sending --------------------------------------------------------------
 
 
-_tls_lock = threading.Lock()  # lru_cache alone lets first calls that come together each build one
+_pool: ThreadPoolExecutor
+"""Threads of our own for what blocks before a request. The loop's default pool is the
+application's: full of calls that wait for the loop, it would never run ours."""
+
+_tls_lock: threading.Lock
+"""``lru_cache`` alone lets first calls that come together each build a context."""
+
+
+def _own_threads() -> None:
+    global _pool, _tls_lock
+    _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chabi-aio")
+    _tls_lock = threading.Lock()
+
+
+_own_threads()
+# A forked process has none of the pool's threads, and nobody to let go of the lock.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_own_threads)
 
 
 @functools.lru_cache(maxsize=None)
@@ -114,7 +133,9 @@ async def _send(
                 # Not kept: a kept connection can be closed by the other side just as the next
                 # request goes out, and nobody could say whether that one arrived.
                 # Without trust_env httpx reads neither .netrc nor the proxies of the environment.
-                context, proxy = await asyncio.to_thread(_prepare, url)
+                # Bounded: nothing has been sent yet, so giving up is safe.
+                preparing = asyncio.get_running_loop().run_in_executor(_pool, _prepare, url)
+                context, proxy = await asyncio.wait_for(preparing, timeout)
                 client = await stack.enter_async_context(
                     httpx.AsyncClient(verify=context, trust_env=False, proxy=proxy)
                 )

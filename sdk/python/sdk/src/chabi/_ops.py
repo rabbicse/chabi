@@ -398,15 +398,16 @@ def read_login_mfa(response: Response, now: float) -> Tokens:
 
 def read_refresh(response: Response, now: float) -> Tokens:
     answer = read(response)
-    # Chabi's own success, and no access token in it: the refresh token is used up all the
-    # same. Anything that is not Chabi's envelope has raised above, or has no data object.
-    if response.status == 200 and isinstance(answer, dict):
-        access_token = answer.get("access_token")
-        if not isinstance(access_token, str) or not access_token:
-            raise SpentRefreshError(
-                "invalid_response", "the answer to the refresh has no access token that can be used"
-            )
-    return to_tokens(answer, now)
+    # Anything that is not Chabi's envelope has raised above, or has no data object.
+    if response.status != 200 or not isinstance(answer, dict):
+        return to_tokens(answer, now)
+    # Chabi's own success: the refresh token is used up, whether the answer can be used or not.
+    try:
+        return to_tokens(answer, now)
+    except ChabiUnavailableError as error:
+        message = error.message
+    # Raised outside the except block, which would keep the first error on this one.
+    raise SpentRefreshError("invalid_response", message)
 
 
 def ends_session(error: object) -> bool:
