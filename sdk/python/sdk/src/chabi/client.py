@@ -1,0 +1,613 @@
+"""The blocking clients.
+
+``PublicClient`` is for an application that runs on a user's device (a desktop app, a
+command-line tool) and so cannot keep a secret. It names itself by its client ID alone,
+and signs a user in with the authorization code flow and PKCE (the S256 method of
+RFC 7636) or with the password route. ``ConfidentialClient`` is for one that runs on a
+server and has a client secret.
+
+New, not independently reviewed, not published yet.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable, ContextManager, Sequence
+
+from . import _ops
+from ._http import BaseUrl, Transport, UrllibTransport, exchange
+from ._wire import Request, Response, add_headers
+from .pkce import Pkce, create_pkce, random_token
+from .session import Session, TokenStore
+from .types import Authorization, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
+
+__all__ = ["ConfidentialClient", "PublicClient"]
+
+
+class ClientRules:
+    """What every client is made with, blocking or ``asyncio``. No I/O."""
+
+    def __init__(
+        self, base_url: str, client_id: str, *, issuer: str | None, timeout: float, allow_insecure_http: bool
+    ) -> None:
+        self._client_id = _ops.need(client_id, "client_id")
+        # Checked here, because an application can bring a transport of its own.
+        base = BaseUrl(
+            _ops.need(base_url, "base_url"), timeout=timeout, allow_insecure_http=allow_insecure_http
+        )
+        self._origin = base.origin
+        # As Chabi and Verifier write it: without a trailing slash.
+        self._issuer = (base_url if issuer is None else _ops.need(issuer, "issuer")).rstrip("/")
+        self._timeout = timeout
+        self._allow_insecure_http = allow_insecure_http
+
+    @property
+    def origin(self) -> str:
+        """The scheme, host and port of ``base_url``."""
+        return self._origin
+
+
+class PublicRules(ClientRules):
+    """A public application names itself by its client ID alone."""
+
+    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        # The whole identification of a public application. No header, no secret.
+        return {**body, "client_id": self._client_id}, None
+
+    def _other(self, method: str, path: str, body: Any, bearer: str | None, identify: bool) -> Request:
+        return _ops.build_request(
+            self._identify if identify else None,
+            method,
+            path,
+            body=body,
+            bearer=bearer,
+            check_body=_ops.refuse_client_secret,
+        )
+
+
+class ConfidentialRules(ClientRules):
+    """A confidential application has a secret, which goes in the ``Authorization`` header and nowhere else."""
+
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        client_secret: str,
+        *,
+        issuer: str | None,
+        timeout: float,
+        allow_insecure_http: bool,
+    ) -> None:
+        super().__init__(
+            base_url, client_id, issuer=issuer, timeout=timeout, allow_insecure_http=allow_insecure_http
+        )
+        _ops.basic_authorization(client_id, client_secret)  # refuses what cannot be sent
+        self._base_url = base_url
+        self.__client_secret = client_secret
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(base_url={self._base_url!r}, client_id={self._client_id!r})"
+
+    def _identify(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        return body, _ops.basic_authorization(self._client_id, self.__client_secret)
+
+    def _other(self, method: str, path: str, body: Any, bearer: str | None, identify: bool) -> Request:
+        _ops.refuse_secret_in_path(path, self.__client_secret)
+        return _ops.build_request(
+            self._identify if identify else None,
+            method,
+            path,
+            body=body,
+            bearer=bearer,
+            check_body=lambda sent: _ops.refuse_own_secret(sent, self.__client_secret, bearer),
+        )
+
+    def _made_for(self, request: Request, forwarded: Forwarded | None) -> Request:
+        return add_headers(request, _ops.forwarded_headers(forwarded))
+
+
+class PublicClient(PublicRules):
+    """Talks to one Chabi as one public application.
+
+    ``base_url`` is where Chabi is, such as ``https://id.example.com``; plain ``http`` is
+    accepted only for a loopback host or with ``allow_insecure_http``. ``issuer`` is the
+    ``iss`` Chabi answers with: by default ``base_url`` without trailing slashes.
+    ``timeout``, in seconds, is for each wait on the socket and not for a whole call.
+    ``transport`` sends the requests in place of ``urllib``. It gets each request with a
+    path that it joins to its own base URL, and must not follow redirects. It must also raise
+    when it did not get the whole answer (fewer bytes than ``Content-Length``, no last chunk):
+    nothing here can tell that afterwards.
+
+    It takes no client secret, and sends none.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        *,
+        issuer: str | None = None,
+        timeout: float = 10.0,
+        allow_insecure_http: bool = False,
+        transport: Transport | None = None,
+    ) -> None:
+        super().__init__(
+            base_url, client_id, issuer=issuer, timeout=timeout, allow_insecure_http=allow_insecure_http
+        )
+        self._transport: Transport = (
+            UrllibTransport(base_url, timeout=timeout, allow_insecure_http=allow_insecure_http)
+            if transport is None
+            else transport
+        )
+
+    def _send(self, request: Request) -> Response:
+        return exchange(self._transport, request)
+
+    def register(self, email: str, password: str, name: str | None = None) -> User:
+        """Makes an account."""
+        return _ops.read_register(self._send(_ops.build_register(self._identify, email, password, name)))
+
+    def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
+        request = _ops.build_login(self._identify, email, password, device_token=device_token)
+        return _ops.read_login(self._send(request), time.time())
+
+    def login_mfa(
+        self,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        *,
+        enrollment_token: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+    ) -> Tokens:
+        """The second step of ``login``, and the last one of setting up MFA.
+
+        Give the ``mfa_token`` of an ``MfaRequiredError``, or, after ``begin_mfa_enrollment``,
+        the ``enrollment_token``; with the code in ``mfa_code``. After an enrollment the result
+        has the ``recovery_codes``: show them to the user, they are not given again.
+
+        After a wrong code (``invalid_mfa_code``) the same ``mfa_token`` can be tried again
+        with another code. An accepted code spends both: when the call fails after that,
+        for example because the answer was lost, start again with ``login``.
+        """
+        request = _ops.build_login_mfa(
+            self._identify,
+            mfa_token,
+            mfa_code,
+            enrollment_token=enrollment_token,
+            device_token=device_token,
+            remember_device=remember_device,
+        )
+        return _ops.read_login_mfa(self._send(request), time.time())
+
+    def begin_mfa_enrollment(self, enrollment_token: str) -> TotpSetup:
+        """Starts setting up MFA for the user of an ``MfaEnrollmentRequiredError``.
+
+        Show ``otpauth_uri`` to the user as a QR code, then finish with the same
+        ``enrollment_token`` and the app's first code, in ``login_mfa``, ``authorize`` or
+        ``sign_in_with_pkce``. That answer has the ``recovery_codes``, shown this once. Calling
+        this again replaces the secret that waits.
+        """
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(self._send(request))
+
+    def refresh(self, refresh_token: str) -> Tokens:
+        """Uses a refresh token, once: the answer holds the next one.
+
+        A second use of the same token ends the session, so this call is never repeated by
+        itself, and an application must not repeat it either.
+        """
+        request = _ops.build_refresh(self._identify, refresh_token)
+        return _ops.read_refresh(self._send(request), time.time())
+
+    def logout(self, refresh_token: str) -> None:
+        """Ends the session of a refresh token."""
+        _ops.read_logout(self._send(_ops.build_logout(self._identify, refresh_token)))
+
+    def profile(self, access_token: str) -> Profile:
+        """The user of an access token, with roles and permissions."""
+        return _ops.read_profile(self._send(_ops.build_profile(access_token)))
+
+    def authorize(
+        self,
+        redirect_uri: str,
+        pkce: Pkce,
+        *,
+        email: str | None = None,
+        password: str | None = None,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        enrollment_token: str | None = None,
+        scope: str | None = None,
+        nonce: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+    ) -> Authorization:
+        """Asks for an authorization code, to be used with ``exchange_code``.
+
+        Give either ``email`` and ``password``; or, after an ``MfaRequiredError``, ``mfa_token``
+        and ``mfa_code``; or, after ``begin_mfa_enrollment``, ``enrollment_token`` and
+        ``mfa_code`` (the answer then has the ``recovery_codes``); anything else is a
+        ``ValueError``. The ``state`` is made here, and an answer that does not repeat it, or
+        that names another issuer, is refused as ``invalid_response``.
+        """
+        state = random_token()
+        request = _ops.build_authorize(
+            self._client_id,
+            state,
+            redirect_uri,
+            pkce,
+            email=email,
+            password=password,
+            mfa_token=mfa_token,
+            mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
+            scope=scope,
+            nonce=nonce,
+            device_token=device_token,
+            remember_device=remember_device,
+        )
+        return _ops.read_authorize(self._send(request), state, self._issuer)
+
+    def exchange_code(self, code: str, redirect_uri: str, verifier: str) -> Tokens:
+        """Exchanges an authorization code, once, for tokens.
+
+        ``verifier`` is the one whose challenge went with ``authorize``. An ``id_token`` in
+        the answer is not verified here, nor is its ``nonce`` compared.
+        """
+        request = _ops.build_exchange_code(self._identify, code, redirect_uri, verifier)
+        return _ops.read_exchange_code(self._send(request), time.time())
+
+    def sign_in_with_pkce(
+        self,
+        redirect_uri: str,
+        *,
+        email: str | None = None,
+        password: str | None = None,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        enrollment_token: str | None = None,
+        scope: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+    ) -> Tokens:
+        """``authorize`` and ``exchange_code`` in one call, with a fresh PKCE pair that never leaves it.
+
+        Raises ``MfaRequiredError`` for a user with MFA: call it again with ``mfa_token`` and
+        ``mfa_code`` in place of ``email`` and ``password``. After a wrong code
+        (``invalid_mfa_code``) the same ``mfa_token`` can be tried again; an accepted one
+        spends it, so a failure after that, for example in the exchange, means starting
+        again with the email and the password.
+
+        After ``begin_mfa_enrollment``, give ``enrollment_token`` and ``mfa_code`` instead; the
+        result then has the ``recovery_codes``. A failure in the exchange loses them: MFA is on
+        by then, so the user signs in with a code and makes new ones. To keep them whatever the
+        exchange does, call ``authorize`` and ``exchange_code`` yourself.
+
+        With ``openid`` in ``scope`` the result has an ``id_token``. It is not verified, and
+        no ``nonce`` is sent; use ``authorize`` and ``exchange_code`` to send one.
+        """
+        pkce = create_pkce()
+        authorization = self.authorize(
+            redirect_uri,
+            pkce,
+            email=email,
+            password=password,
+            mfa_token=mfa_token,
+            mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
+            scope=scope,
+            device_token=device_token,
+            remember_device=remember_device,
+        )
+        tokens = self.exchange_code(authorization.code, redirect_uri, pkce.verifier)
+        return _ops.with_authorization(tokens, authorization)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        bearer: str | None = None,
+        identify: bool = True,
+    ) -> Any:
+        """Any other route that answers in Chabi's envelope, with the same errors.
+
+        ``path`` starts with ``/`` and stays under the base URL. ``body`` is sent as JSON.
+        With ``bearer`` the call is the user's and the body goes as it is. Without it, a
+        JSON object gets this application's ``client_id``; pass ``identify=False`` for a
+        route that takes none (Chabi refuses a member it does not know). A body with a
+        client secret is a ``ValueError``. Returns the ``data`` of the answer as received.
+        """
+        return _ops.read_request(self._send(self._other(method, path, body, bearer, identify)))
+
+    def session(
+        self,
+        *,
+        store: TokenStore | None = None,
+        refresh_skew: float = 30.0,
+        allowed_origins: Sequence[str] | None = None,
+        lock: ContextManager[Any] | None = None,
+        now: Callable[[], float] = time.time,
+    ) -> Session:
+        """A session that refreshes and signs out through this client.
+
+        Make one and keep it for as long as the user is signed in; see ``Session`` for the
+        arguments. Its ``fetch`` sends the access token to this client's origin only, or to
+        ``allowed_origins`` when they are given: list ``origin`` too if it is one of them.
+        It has this client's ``timeout``, and uses ``urllib`` also when the client has a
+        transport of its own.
+        """
+        return Session(
+            self,
+            store=store,
+            refresh_skew=refresh_skew,
+            allowed_origins=(self.origin,) if allowed_origins is None else allowed_origins,
+            lock=lock,
+            timeout=self._timeout,
+            allow_insecure_http=self._allow_insecure_http,
+            now=now,
+        )
+
+
+class ConfidentialClient(ConfidentialRules):
+    """Talks to one Chabi as one confidential application: one that runs on a server.
+
+    One is enough for the whole server, from any thread: it keeps nothing about a user. The
+    options are those of ``PublicClient``, and ``client_secret``: take it from the server's
+    configuration, never from code. The program that has it must not leave the server.
+
+    The client ID and the secret go as HTTP Basic with every call but ``profile`` and
+    ``authorize``. With ``request`` they go only with a POST, not with ``bearer`` or
+    ``identify=False``, and never to ``/api/v1/oauth/authorize``.
+    The secret goes nowhere else, and ``repr()`` does not show it; ``vars()`` does, as of
+    any Python object.
+
+    ``forwarded`` names the user a call is made for: see ``Forwarded``. A value that cannot
+    be passed on is a ``ValueError``. Without it Chabi sees this server's address, and the
+    SDK's name as the user agent.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        client_secret: str,
+        *,
+        issuer: str | None = None,
+        timeout: float = 10.0,
+        allow_insecure_http: bool = False,
+        transport: Transport | None = None,
+    ) -> None:
+        super().__init__(
+            base_url,
+            client_id,
+            client_secret,
+            issuer=issuer,
+            timeout=timeout,
+            allow_insecure_http=allow_insecure_http,
+        )
+        self._transport: Transport = (
+            UrllibTransport(base_url, timeout=timeout, allow_insecure_http=allow_insecure_http)
+            if transport is None
+            else transport
+        )
+
+    def _send(self, request: Request, forwarded: Forwarded | None = None) -> Response:
+        return exchange(self._transport, self._made_for(request, forwarded))
+
+    def register(
+        self, email: str, password: str, name: str | None = None, *, forwarded: Forwarded | None = None
+    ) -> User:
+        """Makes an account."""
+        request = _ops.build_register(self._identify, email, password, name)
+        return _ops.read_register(self._send(request, forwarded))
+
+    def login(
+        self,
+        email: str,
+        password: str,
+        *,
+        device_token: str | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Tokens:
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
+        request = _ops.build_login(self._identify, email, password, device_token=device_token)
+        return _ops.read_login(self._send(request, forwarded), time.time())
+
+    def login_mfa(
+        self,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        *,
+        enrollment_token: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Tokens:
+        """The second step of ``login``, and the last one of setting up MFA.
+
+        Give the ``mfa_token`` of an ``MfaRequiredError``, or, after ``begin_mfa_enrollment``,
+        the ``enrollment_token``; with the code in ``mfa_code``. After an enrollment the result
+        has the ``recovery_codes``: show them to the user, they are not given again.
+
+        After a wrong code (``invalid_mfa_code``) the same ``mfa_token`` can be tried again
+        with another code. An accepted code spends both.
+        """
+        request = _ops.build_login_mfa(
+            self._identify,
+            mfa_token,
+            mfa_code,
+            enrollment_token=enrollment_token,
+            device_token=device_token,
+            remember_device=remember_device,
+        )
+        return _ops.read_login_mfa(self._send(request, forwarded), time.time())
+
+    def begin_mfa_enrollment(
+        self, enrollment_token: str, *, forwarded: Forwarded | None = None
+    ) -> TotpSetup:
+        """Starts setting up MFA for the user of an ``MfaEnrollmentRequiredError``.
+
+        Show ``otpauth_uri`` to the user as a QR code, then finish with the same
+        ``enrollment_token`` and the app's first code, in ``login_mfa``, ``authorize`` or
+        ``sign_in_with_pkce``. That answer has the ``recovery_codes``, shown this once. Calling
+        this again replaces the secret that waits.
+        """
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(self._send(request, forwarded))
+
+    def refresh(self, refresh_token: str, *, forwarded: Forwarded | None = None) -> Tokens:
+        """Uses a refresh token, once: the answer holds the next one.
+
+        A second use of the same token ends the session, so this call is never repeated by
+        itself, and an application must not repeat it either.
+        """
+        request = _ops.build_refresh(self._identify, refresh_token)
+        return _ops.read_refresh(self._send(request, forwarded), time.time())
+
+    def logout(self, refresh_token: str, *, forwarded: Forwarded | None = None) -> None:
+        """Ends the session of a refresh token."""
+        _ops.read_logout(self._send(_ops.build_logout(self._identify, refresh_token), forwarded))
+
+    def profile(self, access_token: str, *, forwarded: Forwarded | None = None) -> Profile:
+        """The user of an access token, with roles and permissions."""
+        return _ops.read_profile(self._send(_ops.build_profile(access_token), forwarded))
+
+    def authorize(
+        self,
+        redirect_uri: str,
+        pkce: Pkce,
+        *,
+        email: str | None = None,
+        password: str | None = None,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        enrollment_token: str | None = None,
+        scope: str | None = None,
+        nonce: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Authorization:
+        """Asks for an authorization code, to be used with ``exchange_code``.
+
+        As ``PublicClient.authorize``. Chabi reads the client ID from the body here, and no
+        secret, so none is sent: ``exchange_code`` sends it.
+        """
+        state = random_token()
+        request = _ops.build_authorize(
+            self._client_id,
+            state,
+            redirect_uri,
+            pkce,
+            email=email,
+            password=password,
+            mfa_token=mfa_token,
+            mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
+            scope=scope,
+            nonce=nonce,
+            device_token=device_token,
+            remember_device=remember_device,
+        )
+        return _ops.read_authorize(self._send(request, forwarded), state, self._issuer)
+
+    def exchange_code(
+        self, code: str, redirect_uri: str, verifier: str, *, forwarded: Forwarded | None = None
+    ) -> Tokens:
+        """Exchanges an authorization code, once, for tokens.
+
+        ``verifier`` is the one whose challenge went with ``authorize``. An ``id_token`` in
+        the answer is not verified here, nor is its ``nonce`` compared.
+        """
+        request = _ops.build_exchange_code(self._identify, code, redirect_uri, verifier)
+        return _ops.read_exchange_code(self._send(request, forwarded), time.time())
+
+    def sign_in_with_pkce(
+        self,
+        redirect_uri: str,
+        *,
+        email: str | None = None,
+        password: str | None = None,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
+        enrollment_token: str | None = None,
+        scope: str | None = None,
+        device_token: str | None = None,
+        remember_device: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Tokens:
+        """``authorize`` and ``exchange_code`` in one call, with a fresh PKCE pair that never leaves it.
+
+        As ``PublicClient.sign_in_with_pkce``. The secret goes with the exchange only.
+        """
+        pkce = create_pkce()
+        authorization = self.authorize(
+            redirect_uri,
+            pkce,
+            email=email,
+            password=password,
+            mfa_token=mfa_token,
+            mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
+            scope=scope,
+            device_token=device_token,
+            remember_device=remember_device,
+            forwarded=forwarded,
+        )
+        tokens = self.exchange_code(authorization.code, redirect_uri, pkce.verifier, forwarded=forwarded)
+        return _ops.with_authorization(tokens, authorization)
+
+    def introspect(self, token: str) -> Introspection:
+        """What Chabi says about an access token now, also after a sign-out or a change of roles.
+
+        A token that is not good for anything is an answer with ``active`` false, not an error.
+
+        Chabi answers for the tokens of every application of this one's tenant. ``active``
+        alone does not say that the token was made for this application: compare
+        ``client_id``.
+        """
+        return _ops.read_introspect(self._send(_ops.build_introspect(self._identify, token)))
+
+    def client_credentials(self) -> Tokens:
+        """An access token of the application itself: no user, no roles and no refresh token."""
+        request = _ops.build_client_credentials(self._identify)
+        return _ops.read_client_credentials(self._send(request), time.time())
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        bearer: str | None = None,
+        identify: bool = True,
+        forwarded: Forwarded | None = None,
+    ) -> Any:
+        """Any other route that answers in Chabi's envelope, with the same errors.
+
+        ``path`` starts with ``/`` and stays under the base URL. ``body`` is sent as JSON, as
+        it is. With ``bearer`` the call is the user's. Without it, a POST carries the client
+        ID and the secret as HTTP Basic; a call with another method does not, because Chabi
+        reads them from no such route. Pass ``identify=False`` for a POST route that reads
+        none. ``/api/v1/oauth/authorize`` is one, and never gets them: it takes a
+        ``client_id`` in the body.
+
+        This client's secret in ``path``, also percent-encoded, is a ``ValueError``. So is a
+        ``body`` with a value or a member name that is the secret (a longer string that
+        contains it is not found), and without ``bearer`` one with a member
+        ``client_secret``. Returns the ``data`` of the answer as received.
+        """
+        request = self._other(method, path, body, bearer, identify)
+        return _ops.read_request(self._send(request, forwarded))

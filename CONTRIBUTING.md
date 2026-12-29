@@ -119,6 +119,10 @@ published or tagged, so it has no tag in the table and no `go get` path. Release
 0.2.0 used the old layout, with the core module at the root and tags without the `src/`
 prefix.
 
+The Python SDK under `sdk/python/sdk` carries the release's version: the release commit sets
+`version` in its `pyproject.toml` and `__version__` in `src/chabi/_version.py`, and the release
+fails otherwise. It gets no tag of its own, and **the release does not publish it**.
+
 Pushing a `vX.Y.Z` tag runs the release workflow, which builds binaries and a
 container image and uses that version's section of `CHANGELOG.md` as the release
 notes (the release fails if the section is missing). Move the `Unreleased` entries

@@ -169,6 +169,9 @@ written with the Go SDK (new, not independently reviewed, not published yet).
 [`sdk/typescript/sdk/contract/server.mjs`](../sdk/typescript/sdk/contract/server.mjs) is the
 same contract written with the TypeScript SDK (new, not independently reviewed, not published).
 
+[`sdk/python/sdk/contract/server.py`](../sdk/python/sdk/contract/server.py) is the same
+contract written with the Python SDK (new, not independently reviewed, not published).
+
 ## Verifying a token correctly
 
 Whatever library you use, all six checks are required:

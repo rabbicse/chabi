@@ -14,6 +14,12 @@ breaking changes; they are marked **Breaking**.
   independently reviewed, not published yet). `MfaEnrollmentRequiredError` carries the
   `enrollmentToken`; both clients have `beginMfaEnrollment`; `loginMfa`, `authorize` and
   `signInWithPkce` take `enrollmentToken` with `mfaCode`; results have `recoveryCodes`.
+- **A Python SDK** ([`sdk/python/sdk`](sdk/python/sdk), import name `chabi`), **new, not
+  independently reviewed, not published**: install it from a checkout. `chabi.verify` verifies
+  access tokens offline in an API. `chabi.client` and `chabi.session` sign users in, refresh
+  with each refresh token used once, and sign out; they also set up MFA during a sign-in for a
+  tenant that requires it. `chabi.aio` has the same classes for
+  `asyncio`. CI runs a new job for it, against a real Chabi.
 - **OPAQUE sign-in over GraphQL and gRPC. Experimental, off by default, not independently
   reviewed.** An application that speaks GraphQL or gRPC can now sign up, sign in, reset a
   password with a reset token and switch a signed-in user to a new record, as over REST.

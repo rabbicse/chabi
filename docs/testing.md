@@ -37,6 +37,7 @@ make -C src cover         # coverage of the core module
 make -C src fuzz          # 30 seconds each on the token parser and the password verifier
 make -C src lint-openapi  # validate api/openapi.yaml (needs Node.js)
 make -C src vuln          # govulncheck on every module
+make -C src test-sdk-python  # Python SDK (not published): unit tests, type check, wheel check; needs Python 3.10+
 ```
 
 ### Integration tests: PostgreSQL, PgBouncer, MySQL, MongoDB and Redis
@@ -323,6 +324,7 @@ this page does not record them.
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
 | Example single sign-on (not ready to use) | The API walk-through over REST and over GraphQL against a real Chabi, then vet and Go tests with `-race` against a fake Chabi, then the browser tests in Chromium against a real one. The job fails if a browser test is skipped. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
+| Python SDK | For `sdk/python/sdk` (not published): the unit tests against a fake Chabi, `mypy --strict`, a check of the built wheel, the live tests against a real Chabi, where a skip is a failure, and `examples/verify.py` against the SDK's contract application. The unit tests run again on Python 3.10 with the oldest supported dependencies. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
 | Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |
 

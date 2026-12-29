@@ -5,7 +5,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests ../sdk/go
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
-.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop test-sdk-go test-sdk-typescript smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
+.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop test-sdk-go test-sdk-typescript test-sdk-python smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -73,6 +73,11 @@ test-sdk-typescript: ## TypeScript SDK: build, unit tests, type checks, version 
 	@command -v node >/dev/null 2>&1 || { echo "test-sdk-typescript: Node.js is not installed" >&2; exit 2; }
 	cd ../sdk/typescript/sdk && npm ci && npm run build && npm test && npm run typecheck && \
 		node scripts/check-version.mjs "$$(node -p 'require("./package.json").version')" && node scripts/pack-check.mjs
+
+test-sdk-python: ## Python SDK: unit tests, type check and the wheel check (needs Python 3.10+; not published)
+	@command -v python3 >/dev/null 2>&1 || { echo "test-sdk-python: python3 is not installed" >&2; exit 2; }
+	cd ../sdk/python/sdk && python3 -m venv .venv && . .venv/bin/activate && pip install -q -r requirements-dev.txt \
+	  && PYTHONPATH=src python -m unittest discover -s tests -t . && mypy --strict src && python scripts/wheel_check.py
 
 smoke: ## Smoke-test a running server; needs SMOKE_URL, SMOKE_GRPC_ADDR, SMOKE_VERSION, SMOKE_ISSUER
 	@set -f; missing=""; \

@@ -34,10 +34,11 @@ How to add Chabi to an application, in any language. For complete programs, see
 
 ## SDKs (not published yet)
 
-There are SDKs for Go and for TypeScript and JavaScript in the repository. They are **new, not
-independently reviewed, and not published yet**: install them from a checkout, as the READMEs
-of the [Go SDK](../sdk/go/README.md) and the
-[TypeScript SDK](../sdk/typescript/sdk/README.md) say. You do not need them: steps 5 and 6 below
+There are SDKs for Go, for TypeScript and JavaScript, and for Python in the repository. They are
+**new, not independently reviewed, and not published yet**: install them from a checkout, as the
+READMEs of the [Go SDK](../sdk/go/README.md), the
+[TypeScript SDK](../sdk/typescript/sdk/README.md) and the
+[Python SDK](../sdk/python/sdk/README.md) say. You do not need them: steps 5 and 6 below
 work with any HTTP client and JWT library, and a Go service can also use
 [`guard`](../src/guard).
 
@@ -67,6 +68,22 @@ try {
 }
 ```
 
+```python
+from chabi import MfaEnrollmentRequiredError, MfaRequiredError
+from chabi.client import ConfidentialClient
+
+client = ConfidentialClient("https://id.example.com", client_id, client_secret)
+try:
+    tokens = client.login(email, password)
+except MfaRequiredError as need:
+    tokens = client.login_mfa(need.mfa_token, mfa_code)
+except MfaEnrollmentRequiredError as need:  # the tenant requires MFA: set it up first
+    setup = client.begin_mfa_enrollment(need.enrollment_token)  # show setup.otpauth_uri
+    tokens = client.login_mfa(enrollment_token=need.enrollment_token, mfa_code=first_code)
+tokens = client.refresh(tokens.refresh_token)  # each refresh token works once
+client.logout(tokens.refresh_token)
+```
+
 Protecting an endpoint (step 6):
 
 ```go
@@ -86,6 +103,18 @@ const verifier = createVerifier({ issuer: "https://id.example.com", audience: "a
 const claims = await verifier.authenticate(request.headers.get("authorization"));
 claims.requirePermissions("notes:read");
 const author = claims.email;
+```
+
+```python
+from chabi import ForbiddenError, KeysUnavailableError, TokenError
+from chabi.verify import Verifier
+
+verifier = Verifier("https://id.example.com", client_id)  # one for the process
+try:
+    claims = verifier.authenticate(authorization_header)
+    claims.require_permissions("notes:read")
+except (TokenError, ForbiddenError, KeysUnavailableError) as error:
+    status, code = error.status, error.code  # 401, 403 or 503
 ```
 
 ## Step 5: sign-in
@@ -155,7 +184,7 @@ to. Ones used in the examples:
 |---|---|---|
 | Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. Or `chabi.Verifier` of the Go SDK, from a checkout (not published yet), see [SDKs](#sdks-not-published-yet). |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`; or `@chabi/sdk/verify` from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
-| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
+| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`; or `chabi.verify` of the Python SDK from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | Supply the JWKS keys yourself; lower `ClockSkew` from its 5-minute default. |
 | PHP | `firebase/php-jwt` | Check `iss` and `aud` yourself; the library does not. |
