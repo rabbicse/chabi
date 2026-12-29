@@ -2,10 +2,10 @@
 # Run from this directory (src/), or from the repository root with `make -C src <task>`.
 SHELL := /bin/sh
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests
+MODULES := . cache/redis store/mongodb opaque webauthn transport/graphql transport/grpc cmd/chabi adapters/gin tests ../sdk/go
 EXAMPLES := ../examples/golang/standard-library ../examples/golang/gin ../examples/golang/pkce ../examples/fullstack/api
 
-.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
+.PHONY: help build run test test-unit test-integration test-functional test-e2e test-browser test-interop test-sdk-go smoke test-race cover fuzz vet fmt fmt-check check-deps lint-openapi proto vuln check docker clean
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -65,6 +65,10 @@ test-interop: ## OPAQUE interop: the TypeScript client (Node + WASM) against rea
 	cd ../sdk/typescript/opaque && npm ci && npm run build && npm test
 	cd tests && CHABI_TEST_OPAQUE_SDK=$(abspath ../sdk/typescript/opaque) go test -count=1 -race -v -run '^TestOPAQUEInterop$$' ./e2e/
 
+test-sdk-go: ## Go SDK: format, vet (also with the tag live) and tests (-race); not published
+	@out="$$(gofmt -l ../sdk/go)"; if [ -n "$$out" ]; then echo "not formatted:"; echo "$$out"; exit 1; fi
+	cd ../sdk/go && go vet ./... && go vet -tags live ./... && go test -count=1 -race ./...
+
 smoke: ## Smoke-test a running server; needs SMOKE_URL, SMOKE_GRPC_ADDR, SMOKE_VERSION, SMOKE_ISSUER
 	@set -f; missing=""; \
 	[ -n "$$SMOKE_URL" ] || missing="$$missing SMOKE_URL"; \
@@ -88,11 +92,11 @@ fuzz: ## Fuzz the token parser and password verifier for 30s each
 vet: ## Run go vet in every module and example
 	@for m in $(MODULES) $(EXAMPLES); do (cd $$m && go vet ./...) || exit 1; done
 
-fmt: ## Format all Go code, examples included
-	gofmt -w . ../examples
+fmt: ## Format all Go code, the Go SDK and the examples included
+	gofmt -w . ../examples ../sdk/go
 
 fmt-check: ## Fail if any Go file is not gofmt-formatted
-	@out="$$(gofmt -l . ../examples)"; if [ -n "$$out" ]; then echo "not formatted:"; echo "$$out"; exit 1; fi
+	@out="$$(gofmt -l . ../examples ../sdk/go)"; if [ -n "$$out" ]; then echo "not formatted:"; echo "$$out"; exit 1; fi
 
 check-deps: ## Fail if the core module has any third-party dependency
 	@n="$$(go list -m all | wc -l | tr -d ' ')"; \
