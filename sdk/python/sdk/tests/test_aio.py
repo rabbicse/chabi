@@ -717,7 +717,7 @@ class HttpxTransportTest(AioCase):
         code = "import sys; sys.modules['httpx'] = None; import chabi.aio"
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("ImportError: chabi.aio needs httpx: install chabi-sdk[async]", done.stderr)
+        self.assertIn("ImportError: chabi.aio needs httpx: install the async extra of chabi-sdk", done.stderr)
         # The rest of the package does not need it.
         code = (
             "import sys; sys.modules['httpx'] = None; "

@@ -62,8 +62,9 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
 - **Webhooks and audit export** for SIEM integration.
 - **An admin console** (web UI) over the management API.
-- **Published SDKs** for languages other than Go; today the other languages are served
-  by documented examples.
+- **Publishing the SDKs.** A Python SDK is in the repository (`sdk/python/sdk`: new, not
+  independently reviewed, not published). SDKs for other languages are planned; today those
+  languages are served by documented examples.
 
 ## Process and assurance
 

@@ -101,7 +101,6 @@ class PackageTest(unittest.TestCase):
         extras = one(r"^\[project\.optional-dependencies\]\n(.*?)(?=^\[)")
         self.assertEqual(re.findall(r"^([\w-]+)\s*=", extras, re.MULTILINE), ["async"])
 
-    @unittest.expectedFailure  # until the README is written
     def test_the_readme_says_it_is_not_published(self) -> None:
         first = "\n".join((PACKAGE / "README.md").read_text(encoding="utf-8").splitlines()[:10])
         self.assertIn("not published", first)

@@ -1,0 +1,209 @@
+# Chabi SDK for Python
+
+`chabi` verifies Chabi's access tokens in an API, and signs users in from a server, a
+command-line tool or a desktop program. Python 3.10 or newer.
+
+**New, not independently reviewed, not published.** Install it from a checkout of this
+repository:
+
+```sh
+pip install ./sdk/python/sdk             # or, with the asyncio classes:
+pip install "./sdk/python/sdk[async]"
+```
+
+The only dependency is `PyJWT[crypto]`; the `async` extra adds `httpx`.
+
+## Protect an API
+
+Make one `Verifier` for the process and share it between threads. It checks a token offline,
+against the keys Chabi publishes (the key set format of RFC 7517), which it caches.
+
+```python
+from chabi.verify import Verifier
+
+verifier = Verifier("https://id.example.com", "app_0123")  # CHABI_ISSUER, your client ID
+
+claims = verifier.authenticate(authorization_header)  # "Bearer <token>"
+claims.require_permissions("notes:write")             # ForbiddenError: answer 403
+```
+
+It accepts RS256, RS384 and RS512, and checks the signature, `exp`, `nbf`, the issuer, that
+the audience is one you named, the types of the claims, and that the token is an access token
+(an ID token is refused).
+
+| Error | Answer | Codes |
+|---|---|---|
+| `TokenError` | 401 | `missing_token`, `invalid_token`, `token_expired` |
+| `ForbiddenError` | 403 | `forbidden` |
+| `KeysUnavailableError` | 503 | `identity_unavailable`: no key, and none could be fetched |
+
+`error.reason` of a `TokenError` is for your own records; do not send it to the caller. With
+keys cached, verification goes on while Chabi is down.
+
+Offline verification does not see a sign-out or a change of roles: a token stays good until it
+expires. Where that matters, ask Chabi with `ConfidentialClient.introspect(token)`. It answers
+for the tokens of every application of your tenant, so compare `client_id` as well as `active`.
+
+A FastAPI dependency (not shipped):
+
+```python
+from fastapi import HTTPException, Request
+from chabi import KeysUnavailableError, TokenError
+from chabi.verify import Claims
+
+def current_user(request: Request) -> Claims:
+    try:
+        return verifier.authenticate(request.headers.get("Authorization"))
+    except (TokenError, KeysUnavailableError) as error:
+        raise HTTPException(error.status, error.code)
+```
+
+A Flask decorator (not shipped):
+
+```python
+import functools
+from flask import g, request
+from chabi import KeysUnavailableError, TokenError
+
+def signed_in(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        try:
+            g.claims = verifier.authenticate(request.headers.get("Authorization"))
+        except (TokenError, KeysUnavailableError) as error:
+            return {"error": {"code": error.code}}, error.status
+        return view(*args, **kwargs)
+    return wrapper
+```
+
+## Sign users in from a server
+
+A server holds a client secret and uses `ConfidentialClient`. Take the secret from the
+server's configuration, never from code.
+
+```python
+from chabi import Forwarded, MfaRequiredError
+from chabi.client import ConfidentialClient
+
+client = ConfidentialClient("https://id.example.com", "app_0123", client_secret)
+user = Forwarded(ip=caller_ip, user_agent=caller_agent)
+
+try:
+    tokens = client.login(email, password, forwarded=user)
+except MfaRequiredError as need:  # ask the user for a code
+    tokens = client.login_mfa(need.mfa_token, ask_for_code(), forwarded=user)
+```
+
+`Forwarded` names the user a call is made for. Chabi takes the address from it only with
+`CHABI_TRUST_PROXY_HEADERS` set, which is safe only when nothing but your own servers can reach
+Chabi. Without it, all your users share one address for Chabi's rate limits.
+
+A browser sends several requests at once with the same expiring session, and a refresh token
+works once. `RefreshGate` makes them share one refresh:
+
+```python
+from chabi.session import RefreshGate
+
+gate = RefreshGate(client.refresh)  # one for the process
+tokens = gate.refresh(refresh_token, session_id, forwarded=user)
+if tokens is None:
+    ...  # sign in again
+```
+
+A gate is per process. With several workers or machines, send all requests of one session to
+the same one (sticky sessions), or serialize them with a shared lock of your own; otherwise the
+second use of a token ends the session. At sign-out, call `client.logout` and then
+`gate.forget(session_id)`.
+
+## Command-line and desktop programs
+
+A program on a user's device cannot keep a secret: use `PublicClient`, which takes none.
+`sign_in_with_pkce` runs the authorization code flow with the S256 method of RFC 7636, and a
+`Session` keeps the tokens fresh.
+
+```python
+from chabi.client import PublicClient
+
+client = PublicClient("https://id.example.com", "app_0123")
+tokens = client.sign_in_with_pkce("com.example.app:/callback", email=email, password=password)
+
+session = client.session(allowed_origins=["https://api.example.com"])
+session.adopt(tokens)
+response = session.fetch("GET", "https://api.example.com/notes")  # status, headers, body
+session.sign_out()
+```
+
+`session.fetch` sends the access token to `allowed_origins` only (by default Chabi's own),
+refreshes it when it is about to expire or after a 401, follows no redirect and refuses an
+answer of more than 1 MiB. It is for API calls, not downloads. `session.access_token()` gives
+the token to another HTTP library.
+
+## Where the refresh token lives
+
+A `Session` keeps its refresh token in a `TokenStore`, three methods: `load() -> str | None`,
+`save(refresh_token)` and `clear()`. The default, `MemoryTokenStore`, is in memory and is the
+only store shipped: **the SDK never writes a file**, and the user signs in again after a
+restart.
+
+An application that writes a persistent store takes on the protection of a long-lived
+credential: whoever reads it is signed in as that user until the session ends. The operating
+system's keyring is the place for it, not a plain file. `save` has to replace the token before
+it returns, because the one before is used up.
+
+## asyncio
+
+`chabi.aio` has `AsyncVerifier`, `AsyncPublicClient`, `AsyncConfidentialClient`,
+`AsyncSession` and `AsyncRefreshGate`, with the same names and arguments; what sends or waits
+is a coroutine. Install the `async` extra. An object belongs to one event loop.
+
+```python
+from chabi.aio import AsyncPublicClient
+
+async def main() -> None:
+    client = AsyncPublicClient("https://id.example.com", "app_0123")
+    session = client.session()
+    tokens = await client.login(email, password)
+    await session.adopt(tokens)
+```
+
+- A caller that is cancelled does not interrupt a refresh: it runs to its end and is saved.
+- `httpx` logs the method and URL of every request at level INFO, under the logger `httpx`. A
+  secret in the query of a URL given to `fetch` would be in those lines.
+- `httpx` looks host names up on the event loop's default thread pool. When your own blocking
+  work fills that pool, requests to a host name end as `unavailable` after `timeout`.
+
+## Errors
+
+Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on the message.
+
+| Class | When |
+|---|---|
+| `ChabiApiError` | Chabi answered with an error: `status`, `code` (Chabi's, unchanged), `message`, `details`, `request_id`, `retry_after` |
+| `MfaRequiredError` | A `ChabiApiError` with `code` `mfa_required`: `mfa_token`, `expires_in` |
+| `ChabiUnavailableError` | No usable answer: `unavailable` (network, time-out, redirect) or `invalid_response` |
+| `SignedOutError` | `signed_out`: there is no session, or not the one the call was made for. The cause is Chabi's refusal, when there was one |
+| `TokenError` | 401: `missing_token`, `invalid_token`, `token_expired` |
+| `ForbiddenError` | 403: `forbidden` |
+| `KeysUnavailableError` | 503: `identity_unavailable` |
+
+`chabi.Codes` holds the known codes. `/api/v1` may add some, so treat another string as an
+error you do not know. No error's message holds a token, a password or a secret; `details` and
+`mfa_token` can, so do not log them. A wrong argument is a `ValueError` or `TypeError`.
+
+## Things to know
+
+- **A refresh is never retried.** Chabi's refresh tokens work once, and a second use ends the
+  session. When the answer to a refresh is lost, the user may have to sign in again.
+- Use one `Session` per stored refresh token. Several over one store (several processes, say)
+  must get the same `lock`.
+- Plain `http` is refused except for a loopback host, or with `allow_insecure_http`.
+- Token times are checked against the system clock: keep it right.
+- The `id_token` of a sign-in is returned unchecked, and `Verifier` does not accept it.
+- A route without a method here goes through `request(method, path, body=..., bearer=...)`.
+
+## Tests
+
+`make -C src test-sdk-python` runs the unit tests against a fake Chabi, `mypy --strict` and a
+check of the built wheel. CI also runs the live tests in `tests/live` against a real Chabi,
+where a skipped test is a failure, and `examples/verify.py` against
+[`contract/server.py`](contract/server.py).

@@ -32,6 +32,41 @@ How to add Chabi to an application, in any language. For complete programs, see
 | Introspect a token (optional) | Your server → Chabi | Yes |
 | Manage users, roles, applications | Admin tooling → Chabi | Admin credential |
 
+## SDKs (not published yet)
+
+For Python there is an SDK in [`sdk/python/sdk`](../sdk/python/sdk/README.md): **new, not
+independently reviewed, not published**. Install it from a checkout with
+`pip install ./sdk/python/sdk`. It does the calls of the steps below for you.
+
+In the server that signs users in:
+
+```python
+from chabi import MfaRequiredError
+from chabi.client import ConfidentialClient
+
+client = ConfidentialClient("https://id.example.com", client_id, client_secret)
+try:
+    tokens = client.login(email, password)
+except MfaRequiredError as need:
+    tokens = client.login_mfa(need.mfa_token, mfa_code)
+tokens = client.refresh(tokens.refresh_token)  # each refresh token works once
+client.logout(tokens.refresh_token)
+```
+
+In the API that checks access tokens:
+
+```python
+from chabi import ForbiddenError, KeysUnavailableError, TokenError
+from chabi.verify import Verifier
+
+verifier = Verifier("https://id.example.com", client_id)  # one for the process
+try:
+    claims = verifier.authenticate(authorization_header)
+    claims.require_permissions("notes:read")
+except (TokenError, ForbiddenError, KeysUnavailableError) as error:
+    status, code = error.status, error.code  # 401, 403 or 503
+```
+
 ## Step 5: sign-in
 
 Your backend exposes its own `/login` and forwards to Chabi with its credentials:
@@ -99,7 +134,7 @@ to. Ones used in the examples:
 |---|---|---|
 | Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
-| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
+| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. Or `chabi.verify` from a checkout (not published). |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | Supply the JWKS keys yourself; lower `ClockSkew` from its 5-minute default. |
 | PHP | `firebase/php-jwt` | Check `iss` and `aud` yourself; the library does not. |

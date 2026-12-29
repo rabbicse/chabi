@@ -156,6 +156,9 @@ Errors are `{"error": {"code": "...", "message": "..."}}`. Chabi's own error cod
 passed through unchanged; the examples add `missing_token`, `invalid_token`,
 `token_expired` (all `401`) and `forbidden` (`403`).
 
+[`sdk/python/sdk/contract/server.py`](../sdk/python/sdk/contract/server.py) is the same
+contract written with the Python SDK (new, not independently reviewed, not published).
+
 ## Verifying a token correctly
 
 Whatever library you use, all six checks are required:

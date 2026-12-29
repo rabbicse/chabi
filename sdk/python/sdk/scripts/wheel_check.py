@@ -37,7 +37,7 @@ assert importlib.util.find_spec("httpx") is None, "httpx is installed without th
 try:
     import chabi.aio
 except ImportError as error:
-    assert str(error) == "chabi.aio needs httpx: install chabi-sdk[async]", str(error)
+    assert str(error) == "chabi.aio needs httpx: install the async extra of chabi-sdk", str(error)
 else:
     raise AssertionError("chabi.aio was imported without httpx")
 """

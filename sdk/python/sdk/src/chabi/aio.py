@@ -5,7 +5,7 @@ and the same rules; what is said there holds here, and only what differs is said
 method that sends something or waits is a coroutine. All of it is for one event loop: an
 object that was used in one must not be used in another.
 
-It needs ``httpx``, which ``pip install chabi-sdk[async]`` brings. ``httpx`` logs the method
+It needs ``httpx``, which the extra ``async`` of the package brings. ``httpx`` logs the method
 and the URL of every request at the level INFO, under the name ``httpx``.
 
 New, not independently reviewed, not published yet.
@@ -28,7 +28,7 @@ from typing import Any, AsyncGenerator, Awaitable, Callable, Coroutine, Mapping,
 try:
     import httpx
 except ImportError as missing:
-    raise ImportError("chabi.aio needs httpx: install chabi-sdk[async]") from missing
+    raise ImportError("chabi.aio needs httpx: install the async extra of chabi-sdk") from missing
 
 from . import _ops
 from ._http import (
