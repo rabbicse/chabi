@@ -2,7 +2,7 @@
 // server with its own pages that keeps each browser's sso_token, encrypted,
 // and calls POST /api/v1/sso/authorize and /api/v1/sso/logout.
 //
-// Not ready: single sign-on is still being built and has not been
+// Not ready: single sign-on has not been
 // independently reviewed.
 package main
 

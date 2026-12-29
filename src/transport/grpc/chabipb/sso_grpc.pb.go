@@ -18,13 +18,29 @@ const _ = grpc.SupportPackageIsVersion7
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type SSOServiceClient interface {
-	// Authorize returns an authorization code for the target application. The
-	// user signs in with email and password (or mfa_token and mfa_code), which
-	// also returns an sso_token, or presents an sso_token from an earlier
-	// sign-in. Error reasons include "login_required",
+	// Authorize is not ready to use, like the rest of this service. It returns
+	// an authorization code for the target application. The user signs in with
+	// email and password (or mfa_token and mfa_code, or enrollment_token and
+	// mfa_code), which also returns an sso_token, or presents an sso_token from
+	// an earlier sign-in. Error reasons include "login_required",
 	// "account_selection_required", "consent_required", "sso_not_allowed",
 	// "origin_not_allowed", "invalid_client" and "invalid_request"; a sign-in
-	// that needs MFA is reported as by OAuthService.Authorize.
+	// that needs MFA, or needs the user to set it up, is reported as by
+	// OAuthService.Authorize.
+	//
+	// prompt "none" works with sso_token alone; without a token, or with a
+	// sign-in, it fails with "login_required" and no password is checked. With any
+	// other value beside "none" it fails with "invalid_request". If the user
+	// signed in more than max_age seconds ago, or max_age is 0, sso_token alone
+	// fails with "login_required", also with prompt "none". So does the sso_token
+	// of a sign-in without a second factor, while the tenant's MFA rule covers
+	// the user.
+	//
+	// "login_required", "account_selection_required" and "consent_required"
+	// carry redirect_to in the ErrorInfo metadata: redirect_uri with error, iss
+	// and, if the request had one, state appended, which is where the
+	// application expects the error. Chabi redirects nobody; the sign-in app may
+	// send the browser there. No other error carries it.
 	Authorize(ctx context.Context, in *SSOAuthorizeRequest, opts ...grpc.CallOption) (*SSOAuthorizeResponse, error)
 	// Logout ends the shared sign-in named by sso_token and the sessions it
 	// opened. An empty or unknown sso_token does nothing (the call still
@@ -62,13 +78,29 @@ func (c *sSOServiceClient) Logout(ctx context.Context, in *SSOLogoutRequest, opt
 // All implementations should embed UnimplementedSSOServiceServer
 // for forward compatibility
 type SSOServiceServer interface {
-	// Authorize returns an authorization code for the target application. The
-	// user signs in with email and password (or mfa_token and mfa_code), which
-	// also returns an sso_token, or presents an sso_token from an earlier
-	// sign-in. Error reasons include "login_required",
+	// Authorize is not ready to use, like the rest of this service. It returns
+	// an authorization code for the target application. The user signs in with
+	// email and password (or mfa_token and mfa_code, or enrollment_token and
+	// mfa_code), which also returns an sso_token, or presents an sso_token from
+	// an earlier sign-in. Error reasons include "login_required",
 	// "account_selection_required", "consent_required", "sso_not_allowed",
 	// "origin_not_allowed", "invalid_client" and "invalid_request"; a sign-in
-	// that needs MFA is reported as by OAuthService.Authorize.
+	// that needs MFA, or needs the user to set it up, is reported as by
+	// OAuthService.Authorize.
+	//
+	// prompt "none" works with sso_token alone; without a token, or with a
+	// sign-in, it fails with "login_required" and no password is checked. With any
+	// other value beside "none" it fails with "invalid_request". If the user
+	// signed in more than max_age seconds ago, or max_age is 0, sso_token alone
+	// fails with "login_required", also with prompt "none". So does the sso_token
+	// of a sign-in without a second factor, while the tenant's MFA rule covers
+	// the user.
+	//
+	// "login_required", "account_selection_required" and "consent_required"
+	// carry redirect_to in the ErrorInfo metadata: redirect_uri with error, iss
+	// and, if the request had one, state appended, which is where the
+	// application expects the error. Chabi redirects nobody; the sign-in app may
+	// send the browser there. No other error carries it.
 	Authorize(context.Context, *SSOAuthorizeRequest) (*SSOAuthorizeResponse, error)
 	// Logout ends the shared sign-in named by sso_token and the sessions it
 	// opened. An empty or unknown sso_token does nothing (the call still

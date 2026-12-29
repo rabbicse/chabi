@@ -101,8 +101,14 @@ type socialWorld struct {
 
 func newSocialSignInWorld(t *testing.T, mods ...func(*service.Options)) *socialWorld {
 	t.Helper()
+	return newSocialSignInWorldOn(t, memory.New(), mods...)
+}
+
+// newSocialSignInWorldOn is newSocialSignInWorld on base.
+func newSocialSignInWorldOn(t *testing.T, base store.Store, mods ...func(*service.Options)) *socialWorld {
+	t.Helper()
 	fake := socialtest.New(t)
-	rec := &recordingStore{Store: memory.New()}
+	rec := &recordingStore{Store: base}
 	env := testutil.NewEnv(t, rec, func(o *service.Options) {
 		for _, mod := range mods {
 			mod(o)
@@ -946,7 +952,7 @@ func TestAuthorizeNeverMixesExternal(t *testing.T) {
 		}
 	}
 	req, _ := authRequest(w.app)
-	const secondStep = "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential"
+	const secondStep = "send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else"
 	for name, in := range cases {
 		_, err := w.Svc.AuthorizeUser(ctx, req, in, appOrigin, meta)
 		var de *domain.Error

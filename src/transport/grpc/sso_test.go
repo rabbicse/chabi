@@ -1,6 +1,8 @@
 package grpcapi_test
 
 import (
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -275,4 +277,79 @@ func TestSSOCrossTenantGRPC(t *testing.T) {
 	expect(t, err, codes.NotFound, "not_found")
 	_, err = h.users.EndUserSSO(admin, &chabipb.EndUserSSORequest{TenantId: w.tenantID, Id: uid})
 	expect(t, err, codes.NotFound, "not_found")
+}
+
+// wantPromptRedirect fails unless the ErrorInfo metadata holds exactly the
+// request ID and redirect_to: the request's redirect URI with login_required,
+// the issuer and the state.
+func wantPromptRedirect(t *testing.T, step string, md map[string]string) {
+	t.Helper()
+	u, err := url.Parse(md["redirect_to"])
+	if err != nil || len(md) != 2 || md["request_id"] == "" {
+		t.Fatalf("%s: %d metadata entries, want exactly request_id and a redirect_to that is a URL", step, len(md))
+	}
+	want := url.Values{"error": {"login_required"}, "iss": {"https://id.test"}, "state": {"xyz-state"}}
+	if q := u.Query(); !reflect.DeepEqual(q, want) {
+		t.Fatalf("%s: redirect_to must have exactly error=login_required, iss and state", step)
+	}
+	if u.RawQuery = ""; u.String() != redirectURI {
+		t.Fatalf("%s: redirect_to does not go to the request's redirect URI", step)
+	}
+}
+
+// loginFailures counts the tenant's user.login.failed audit events.
+func (w *ssoWorld) loginFailures() (n int) {
+	w.h.t.Helper()
+	list := must(w.h.audit.ListAuditEvents(w.h.root(), &chabipb.ListAuditEventsRequest{TenantId: w.tenantID, Limit: 100}))(w.h.t)
+	for _, e := range list.GetEvents() {
+		if e.GetType() == "user.login.failed" {
+			n++
+		}
+	}
+	return n
+}
+
+// prompt=none works with a shared sign-in alone. Without one it is refused,
+// before any password is checked, and the refusal says where the application
+// expects it. Single sign-on is not ready to use.
+func TestSSOPromptNoneGRPC(t *testing.T) {
+	w := ssoSetup(t, nil)
+	basic := w.h.basic(w.signIn)
+	send := func(prompt, token, pw string) (*chabipb.SSOAuthorizeResponse, error) {
+		return w.h.sso.Authorize(basic, w.request(func(r *chabipb.SSOAuthorizeRequest) {
+			r.Prompt, r.SsoToken = prompt, token
+			if pw != "" {
+				r.Email, r.Password = "ada@example.com", pw
+			}
+		}))
+	}
+	tok := must(send("", "", password))(t).GetSsoToken()
+
+	silent := must(send("none", tok, ""))(t)
+	if silent.GetCode() == "" {
+		t.Fatal("prompt=none with a shared sign-in returned no code")
+	}
+	if silent.GetSsoToken() != "" {
+		t.Fatal("prompt=none with a shared sign-in returned an sso_token")
+	}
+
+	// The wrong password would be recorded if it were checked.
+	for step, pw := range map[string]string{"no token": "", "right password": password, "wrong password": "not the password"} {
+		_, err := send("none", "", pw)
+		wantPromptRedirect(t, step, expect(t, err, codes.InvalidArgument, "login_required"))
+	}
+	if n := w.loginFailures(); n != 0 {
+		t.Fatalf("%d user.login.failed events: prompt=none checked a password", n)
+	}
+	_, err := send("none login", tok, "")
+	if md := expect(t, err, codes.InvalidArgument, "invalid_request"); len(md) != 1 || md["request_id"] == "" {
+		t.Fatalf("prompt=none with another value: %d metadata entries, want only request_id", len(md))
+	}
+
+	// The audit list does show a password that was checked.
+	_, err = send("", "", "not the password")
+	expect(t, err, codes.Unauthenticated, "invalid_credentials")
+	if n := w.loginFailures(); n != 1 {
+		t.Fatalf("%d user.login.failed events after a wrong password, want 1", n)
+	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 // Single sign-on settings, and the checks that every session opened from a
-// shared sign-in goes through. Single sign-on itself is not served yet.
+// shared sign-in goes through. Single sign-on is not ready to use.
 
 // errSSOEnded means that the shared sign-in a session was opened from has
 // ended or is missing, so the session counts as ended too. Callers report it

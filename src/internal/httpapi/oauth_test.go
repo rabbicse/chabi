@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -420,23 +422,75 @@ func TestAuthorizeDefences(t *testing.T) {
 	h.expect(h.authorize(authBody(clientID, "ada@example.com", password)), 423, "account_locked")
 }
 
+// TestOAuthMetadata covers both metadata documents. The two rules it holds:
+// the introspection endpoint never offers "none" as a client authentication
+// method, and every endpoint a document names is a route this server serves.
 func TestOAuthMetadata(t *testing.T) {
 	h := newHarness(t, nil)
-	res, err := http.Get(h.srv.URL + "/.well-known/oauth-authorization-server")
-	if err != nil {
-		t.Fatal(err)
+	served := map[string]bool{}
+	for _, r := range httpapi.New(h.env.Svc, httpapi.Config{MetricsEnabled: true}, testutil.Logger()).Routes() {
+		served[r] = true
 	}
-	defer res.Body.Close()
-	var m map[string]any
-	json.NewDecoder(res.Body).Decode(&m)
-	if m["issuer"] != "https://id.test" || m["authorization_endpoint"] != "https://id.test/api/v1/oauth/authorize" ||
-		m["token_endpoint"] != "https://id.test/api/v1/oauth/token" || m["jwks_uri"] != "https://id.test/.well-known/jwks.json" {
-		t.Fatalf("metadata: %v", m)
+	const issuer = "https://id.test"
+	read := func(t *testing.T, path string) map[string]any {
+		t.Helper()
+		res, err := http.Get(h.srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var m map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
 	}
-	if methods, _ := json.Marshal(m["code_challenge_methods_supported"]); string(methods) != `["S256"]` {
-		t.Fatalf("only S256 may be advertised, got %s", methods)
+	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
+		t.Run(path, func(t *testing.T) {
+			m := read(t, path)
+			if m["issuer"] != issuer || m["authorization_endpoint"] != issuer+"/api/v1/oauth/authorize" ||
+				m["token_endpoint"] != issuer+"/api/v1/oauth/token" || m["jwks_uri"] != issuer+"/.well-known/jwks.json" {
+				t.Fatalf("metadata: %v", m)
+			}
+			if methods, _ := json.Marshal(m["code_challenge_methods_supported"]); string(methods) != `["S256"]` {
+				t.Fatalf("only S256 may be advertised, got %s", methods)
+			}
+			if m["revocation_endpoint"] != issuer+"/api/v1/oauth/revoke" {
+				t.Fatalf("revocation_endpoint = %v", m["revocation_endpoint"])
+			}
+			if m["introspection_endpoint"] != issuer+"/api/v1/oauth/introspect" {
+				t.Fatalf("introspection_endpoint = %v", m["introspection_endpoint"])
+			}
+			if methods, _ := json.Marshal(m["revocation_endpoint_auth_methods_supported"]); string(methods) != `["client_secret_basic","client_secret_post","none"]` {
+				t.Fatalf("revocation_endpoint_auth_methods_supported = %s", methods)
+			}
+			// Introspection needs a confidential application, so "none" must
+			// never be offered for it.
+			if methods, _ := json.Marshal(m["introspection_endpoint_auth_methods_supported"]); string(methods) != `["client_secret_basic","client_secret_post"]` {
+				t.Fatalf("introspection_endpoint_auth_methods_supported = %s", methods)
+			}
+			endpoints := 0
+			for name, v := range m {
+				if !strings.HasSuffix(name, "_endpoint") {
+					continue
+				}
+				endpoints++
+				u, _ := v.(string)
+				route, ok := strings.CutPrefix(u, issuer)
+				if !ok {
+					t.Errorf("%s = %q is not under the issuer", name, u)
+					continue
+				}
+				if !served["POST "+route] && !served["GET "+route] {
+					t.Errorf("%s names %s, which is not served", name, route)
+				}
+			}
+			if endpoints < 4 {
+				t.Fatalf("only %d endpoints found in %v", endpoints, m)
+			}
+		})
 	}
-	if _, oidc := m["id_token_signing_alg_values_supported"]; oidc {
+	if _, oidc := read(t, "/.well-known/oauth-authorization-server")["id_token_signing_alg_values_supported"]; oidc {
 		t.Fatal("metadata claims OpenID Connect support that does not exist")
 	}
 }

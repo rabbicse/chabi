@@ -38,7 +38,10 @@ jobs:
       - name: Test (race detector, coverage)
         run: ../.github/scripts/go-test.sh -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Coverage summary
-        run: go tool cover -func=coverage.out | tail -n 1
+        # pipefail keeps a failing go tool cover from being hidden by tail.
+        run: |
+          set -o pipefail
+          go tool cover -func=coverage.out | tail -n 1
       - name: Fuzz security-sensitive parsers (short)
         run: |
           go test -run '^$' -fuzz FuzzVerify -fuzztime 20s ./jwt/
@@ -155,6 +158,7 @@ jobs:
             TestPostgresConformance TestPgBouncerConformance \
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
+            TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
@@ -168,6 +172,9 @@ jobs:
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
+            TestPostgresSSORules TestPostgresSSORules/Flow TestPostgresSSORules/TimeLimitsAtTheEdge TestPostgresSSORules/LogoutDuringUse TestPostgresSSORules/LogoutDuringRenewal TestPostgresSSORules/LogoutDuringExchange TestPostgresSSORules/TwoRenewalsAtOnce TestPostgresSSORules/ManyRenewalsAtOnce TestPostgresSSORules/ChangeDuringSignIn TestPostgresSSORules/SecurityChangeDuringUse TestPostgresSSORules/LogoutAgainstManyUses TestPostgresSSORules/MFARule TestPostgresSSORules/MFARule/rule_on_before_code TestPostgresSSORules/UndeliveredToken TestPostgresSSORules/UndeliveredToken/renewal_answer_lost TestPostgresSSORules/UndeliveredToken/renewal_not_stored TestPostgresSSORules/UndeliveredToken/renewal_cancelled_while_storing TestPostgresSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestPostgresSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestPgBouncerSSORules TestPgBouncerSSORules/Flow TestPgBouncerSSORules/TimeLimitsAtTheEdge TestPgBouncerSSORules/LogoutDuringUse TestPgBouncerSSORules/LogoutDuringRenewal TestPgBouncerSSORules/LogoutDuringExchange TestPgBouncerSSORules/TwoRenewalsAtOnce TestPgBouncerSSORules/ManyRenewalsAtOnce TestPgBouncerSSORules/ChangeDuringSignIn TestPgBouncerSSORules/SecurityChangeDuringUse TestPgBouncerSSORules/LogoutAgainstManyUses TestPgBouncerSSORules/MFARule TestPgBouncerSSORules/MFARule/rule_on_before_code TestPgBouncerSSORules/UndeliveredToken TestPgBouncerSSORules/UndeliveredToken/renewal_answer_lost TestPgBouncerSSORules/UndeliveredToken/renewal_not_stored TestPgBouncerSSORules/UndeliveredToken/renewal_cancelled_while_storing TestPgBouncerSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestPgBouncerSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestMySQLSSORules TestMySQLSSORules/Flow TestMySQLSSORules/TimeLimitsAtTheEdge TestMySQLSSORules/LogoutDuringUse TestMySQLSSORules/LogoutDuringRenewal TestMySQLSSORules/LogoutDuringExchange TestMySQLSSORules/TwoRenewalsAtOnce TestMySQLSSORules/ManyRenewalsAtOnce TestMySQLSSORules/ChangeDuringSignIn TestMySQLSSORules/SecurityChangeDuringUse TestMySQLSSORules/LogoutAgainstManyUses TestMySQLSSORules/MFARule TestMySQLSSORules/MFARule/rule_on_before_code TestMySQLSSORules/UndeliveredToken TestMySQLSSORules/UndeliveredToken/renewal_answer_lost TestMySQLSSORules/UndeliveredToken/renewal_not_stored TestMySQLSSORules/UndeliveredToken/renewal_cancelled_while_storing TestMySQLSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestMySQLSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
             TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
             TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
             TestMySQLWebAuthnMigrationResumes TestMySQLWebAuthnMigrationResumes/after_0_statements TestMySQLWebAuthnMigrationResumes/after_1_statements TestMySQLWebAuthnMigrationResumes/after_2_statements TestMySQLWebAuthnMigrationResumes/after_3_statements TestMySQLWebAuthnMigrationResumes/after_4_statements TestMySQLWebAuthnMigrationResumes/after_5_statements \
@@ -186,6 +193,8 @@ jobs:
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
+            TestMongoSSORules TestMongoSSORules/Flow TestMongoSSORules/TimeLimitsAtTheEdge TestMongoSSORules/LogoutDuringUse TestMongoSSORules/LogoutDuringRenewal TestMongoSSORules/LogoutDuringExchange TestMongoSSORules/TwoRenewalsAtOnce TestMongoSSORules/ManyRenewalsAtOnce TestMongoSSORules/ChangeDuringSignIn TestMongoSSORules/SecurityChangeDuringUse TestMongoSSORules/LogoutAgainstManyUses TestMongoSSORules/MFARule TestMongoSSORules/MFARule/rule_on_before_code TestMongoSSORules/UndeliveredToken TestMongoSSORules/UndeliveredToken/renewal_answer_lost TestMongoSSORules/UndeliveredToken/renewal_not_stored TestMongoSSORules/UndeliveredToken/renewal_cancelled_while_storing TestMongoSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestMongoSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestMongoSSOLogoutHoldsAcrossAStepDown \
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes TestMongoConformance/Devices TestMongoConformance/DeviceSessions TestMongoConformance/DeviceRemovalRace TestMongoConformance/TenantMFARememberDays \
             TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
@@ -208,10 +217,23 @@ jobs:
             TestPostgresConformance/MFASpentTokens TestPostgresConformance/MFASpendRace TestPgBouncerConformance/MFASpentTokens TestPgBouncerConformance/MFASpendRace \
             TestMySQLConformance/MFASpentTokens TestMySQLConformance/MFASpendRace TestMongoConformance/MFASpentTokens TestMongoConformance/MFASpendRace TestMongoOldMFARecordHasNothingSpent \
             TestMySQLMFATokensMigrationResumes TestMySQLMFATokensMigrationResumes/after_0_statements TestMySQLMFATokensMigrationResumes/after_1_statements \
+            TestPostgresConformance/AuditTimeFilter TestPostgresConformance/AuditExport TestPgBouncerConformance/AuditTimeFilter TestPgBouncerConformance/AuditExport TestMySQLConformance/AuditTimeFilter TestMySQLConformance/AuditExport \
+            TestMongoConformance/AuditTimeFilter TestMongoConformance/AuditExport \
+            TestPostgresConformance/TenantPolicy TestPostgresConformance/SessionAuthMethods TestPostgresConformance/SSOSessionAuthMethods \
+            TestPgBouncerConformance/TenantPolicy TestPgBouncerConformance/SessionAuthMethods TestPgBouncerConformance/SSOSessionAuthMethods \
+            TestMySQLConformance/TenantPolicy TestMySQLConformance/SessionAuthMethods TestMySQLConformance/SSOSessionAuthMethods \
+            TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
+            TestMongoConformance/TenantPolicy TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoOldSessionHasNoAuthMethods \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
             TestRedisWithEachDatabase/mongodb/cache-aside TestRedisWithEachDatabase/mongodb/write-through \
+            TestRedisWithEachDatabase/postgres/cache-aside/SSO TestRedisWithEachDatabase/postgres/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/postgres/write-through/SSO TestRedisWithEachDatabase/postgres/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/write-through/SSORedisOutage \
+            TestRedisWithEachDatabase/mysql/cache-aside/SSO TestRedisWithEachDatabase/mysql/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/mysql/write-through/SSO TestRedisWithEachDatabase/mysql/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/write-through/SSORedisOutage \
+            TestRedisWithEachDatabase/mongodb/cache-aside/SSO TestRedisWithEachDatabase/mongodb/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mongodb/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/mongodb/write-through/SSO TestRedisWithEachDatabase/mongodb/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mongodb/write-through/SSORedisOutage \
             TestRateLimitIsSharedThroughRedis TestStartsWhileRedisIsDown
       - name: Remove PgBouncer and MongoDB
         if: always()
@@ -647,12 +669,14 @@ jobs:
         # The environment overrides web/.env, so OPAQUE_SIGN_IN=false and
         # PASSKEY_SIGN_IN=false win. A skipped test would look like a pass, so
         # the step fails unless both switched-off tests passed and nothing was
-        # skipped or failed.
+        # skipped or failed. pipefail keeps Playwright's own exit status, which
+        # tee would hide.
         working-directory: examples/fullstack/e2e
         env:
           E2E_OPAQUE: "off"
           E2E_PASSKEYS: "off"
         run: |
+          set -o pipefail
           npx playwright test -g "switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
           grep -Eq '^ *2 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the two switched-off tests did not both pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-off.txt"; then echo "a test was skipped or failed"; exit 1; fi
@@ -732,9 +756,8 @@ jobs:
         run: grep -v -E 'password|TOTP|otpauth' "$RUNNER_TEMP/console-setup.txt" || true
 
   sso-example:
-    # The single sign-on example (not ready: still being built and not
-    # independently reviewed): the sign-in app and two web apps against a real
-    # Chabi, driven by Playwright.
+    # The single sign-on example (not ready: not independently reviewed): the
+    # sign-in app and two web apps against a real Chabi, driven by Playwright.
     name: Example single sign-on (Go + browser)
     runs-on: ubuntu-latest
     env:
@@ -764,6 +787,11 @@ jobs:
           echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - name: Configure
         run: ./examples/setup.sh && ./examples/sso/configure.sh
+      - name: API walk-through (REST and GraphQL)
+        # Prints step names, statuses and error codes only.
+        run: |
+          python3 examples/sso/api/walkthrough.py
+          python3 examples/sso/api/walkthrough.py --transport graphql
       - name: Vet and test the Go programs
         working-directory: examples/sso
         run: go vet ./... && go test -race -count=1 ./...
@@ -782,12 +810,15 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Browser tests
-        # A skipped test would look like a pass, so the step fails unless all
-        # six passed and nothing was skipped, failed or flaky.
+        # Playwright's own exit status counts (pipefail). A skipped test would
+        # look like a pass, so the step also fails unless all seven passed and
+        # nothing was skipped, failed or flaky.
         working-directory: examples/sso/e2e
+        shell: bash
         run: |
+          set -o pipefail
           npx playwright test --reporter=list | tee "$RUNNER_TEMP/pw.txt"
-          grep -Eq '^ *6 passed' "$RUNNER_TEMP/pw.txt" || { echo "the six browser tests did not all pass"; exit 1; }
+          grep -Eq '^ *7 passed' "$RUNNER_TEMP/pw.txt" || { echo "the seven browser tests did not all pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw.txt"; then echo "a test was skipped or failed"; exit 1; fi
       - name: Logs
         if: failure()

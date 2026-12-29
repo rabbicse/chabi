@@ -10,8 +10,9 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // /api/v1/tenants and /api/v1/tenants/{tenant_id}.
 //
 // Creating, listing and updating tenants needs the root admin key, sent as
-// "authorization: Bearer <admin key>". GetTenant is also open to an
-// administrator of that tenant, with their access token.
+// "authorization: Bearer <admin key>". GetTenant, GetTenantPolicy and
+// UpdateTenantPolicy are also open to an administrator of that tenant, with
+// their access token.
 service TenantService {
   // CreateTenant creates a tenant together with its built-in "chabi:admin"
   // permission and "chabi-admin" role. Root only.
@@ -31,6 +32,35 @@ service TenantService {
   // single sign-on (not ready to use; not independently reviewed), or clears
   // the setting when application_id is empty. Root only.
   rpc SetTenantSSOApplication(SetTenantSSOApplicationRequest) returns (SetTenantSSOApplicationResponse);
+
+  // GetTenantPolicy returns the tenant's policy. Root, or an administrator of
+  // the tenant. It is the gRPC form of GET /api/v1/tenants/{tenant_id}/policy.
+  rpc GetTenantPolicy(GetTenantPolicyRequest) returns (GetTenantPolicyResponse);
+
+  // UpdateTenantPolicy changes the tenant's policy: root, or an administrator
+  // of the tenant (who still cannot use UpdateTenant). Fields left unset keep
+  // their value. A tenant can be stricter than the server, never looser: each
+  // number is 0 (follow the server) or inside its range in limits, and a
+  // value outside it fails with INVALID_ARGUMENT, reason "validation_failed",
+  // naming the field in the error metadata. Requiring MFA ("admins" or "all")
+  // needs CHABI_MFA_KEY (PERMISSION_DENIED, "mfa_unavailable", without it).
+  // if_match takes the tenant's etag. Each change is audited as
+  // tenant.policy.updated with the old and new values.
+  //
+  // What a change does: with mfa_required on, a covered user without MFA is
+  // asked to set it up at the next sign-in (UNAUTHENTICATED,
+  // "mfa_enrollment_required"; see AuthService.BeginMFAEnrollment), cannot
+  // turn MFA off (PERMISSION_DENIED, "mfa_required_by_policy"), and a session
+  // of a covered user that was opened without a second factor stops at its
+  // next check by Chabi without being revoked: turning the rule off again
+  // brings it back. Access tokens that an application verifies itself stay
+  // valid until they expire. "admins" covers the users who hold chabi:admin
+  // at the time of each check. A longer password_min_length applies to
+  // passwords set from now on. A lower max_failed_logins or a longer
+  // lockout_seconds applies from the next wrong attempt and never shortens a
+  // lock that is running. It is the gRPC form of
+  // PATCH /api/v1/tenants/{tenant_id}/policy.
+  rpc UpdateTenantPolicy(UpdateTenantPolicyRequest) returns (UpdateTenantPolicyResponse);
 }
 
 message CreateTenantRequest {
@@ -100,3 +130,31 @@ message SetTenantSSOApplicationRequest {
 }
 
 message SetTenantSSOApplicationResponse {}
+
+message GetTenantPolicyRequest {
+  string tenant_id = 1;
+}
+
+message GetTenantPolicyResponse {
+  TenantPolicy policy = 1;
+}
+
+// UpdateTenantPolicyRequest changes only the fields that are set.
+message UpdateTenantPolicyRequest {
+  string tenant_id = 1;
+  // "off", "admins" or "all".
+  optional string mfa_required = 2;
+  // 0, or inside limits.password_min_length.
+  optional int32 password_min_length = 3;
+  // 0, or inside limits.max_failed_logins.
+  optional int32 max_failed_logins = 4;
+  // 0, or inside limits.lockout_seconds.
+  optional int32 lockout_seconds = 5;
+  // Entity tag precondition: the tenant's etag (or "*"). Unset means no
+  // condition; supplied but empty is validation_failed.
+  optional string if_match = 6;
+}
+
+message UpdateTenantPolicyResponse {
+  TenantPolicy policy = 1;
+}

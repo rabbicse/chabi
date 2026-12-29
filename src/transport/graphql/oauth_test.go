@@ -271,3 +271,103 @@ func TestClientCredentialsGrant(t *testing.T) {
 		t.Fatalf("unsupported grant: %s", r.Raw)
 	}
 }
+
+const revokeMutation = `mutation($token: String!, $hint: String, $id: String, $secret: String) {
+	revokeToken(token: $token, tokenTypeHint: $hint, clientId: $id, clientSecret: $secret)
+}`
+
+// revokeToken ends the session behind a refresh token or an access token of
+// the calling application, with the error codes REST and gRPC give.
+func TestRevokeToken(t *testing.T) {
+	h, _, spa, backend := pkceSetup(t)
+	backendID, backendSecret, _ := strings.Cut(backend, ":")
+	const me = `{ me { user { id } } }`
+	const refreshMutation = `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`
+	signInBackend := func() (access, refresh string) {
+		t.Helper()
+		l := h.ok(h.gql(backend, loginMutation, M{"email": "ada@example.com", "password": password}))
+		return l.str("login.tokens.accessToken"), l.str("login.tokens.refreshToken")
+	}
+	revoked := func(r result) {
+		t.Helper()
+		if h.ok(r).at("revokeToken") != true {
+			t.Fatalf("revokeToken: %s", r.Raw)
+		}
+	}
+	ended := func(access, refresh string) {
+		t.Helper()
+		h.fails(h.gql(backend, refreshMutation, M{"rt": refresh}), "invalid_refresh_token")
+		h.fails(h.gql(access, me, nil), "invalid_token")
+	}
+
+	// By refresh token, by access token, and with a hint that means nothing.
+	access, refresh := signInBackend()
+	h.ok(h.gql(access, me, nil))
+	revoked(h.gql(backend, revokeMutation, M{"token": refresh}))
+	ended(access, refresh)
+
+	access, refresh = signInBackend()
+	revoked(h.gql(backend, revokeMutation, M{"token": access}))
+	ended(access, refresh)
+
+	access, refresh = signInBackend()
+	revoked(h.gql(backend, revokeMutation, M{"token": refresh, "hint": "banana"}))
+	ended(access, refresh)
+
+	// The hint only orders the lookup: a wrong one changes nothing.
+	access, refresh = signInBackend()
+	revoked(h.gql(backend, revokeMutation, M{"token": refresh, "hint": "access_token"}))
+	ended(access, refresh)
+
+	// An unknown token is answered like a revoked one.
+	revoked(h.gql(backend, revokeMutation, M{"token": "chr_never-issued"}))
+	h.fails(h.gql(backend, revokeMutation, M{"token": ""}), "invalid_request")
+
+	// A public application revokes its own tokens, identified by its client
+	// ID alone, from an allowed origin or from no browser at all.
+	tok := h.ok(h.gql("", tokenMutation, M{"in": exchange(spa, signIn(t, h, spa))}))
+	spaAccess, spaRefresh := tok.str("token.accessToken"), tok.str("token.refreshToken")
+
+	// Every application that cannot be identified gets the same answer, and
+	// nothing is revoked for it. The Basic header wins over the arguments, as
+	// everywhere else.
+	for name, r := range map[string]result{
+		"no client":             h.gql("", revokeMutation, M{"token": spaRefresh}),
+		"unknown client":        h.gql("", revokeMutation, M{"token": spaRefresh, "id": "chc_unknown"}),
+		"wrong secret":          h.gql("", revokeMutation, M{"token": spaRefresh, "id": backendID, "secret": "wrong"}),
+		"wrong secret in Basic": h.gql(backendID+":wrong", revokeMutation, M{"token": spaRefresh, "id": backendID, "secret": backendSecret}),
+		"no secret":             h.gql("", revokeMutation, M{"token": spaRefresh, "id": backendID}),
+		"disallowed origin":     h.gql("", revokeMutation, M{"token": spaRefresh, "id": spa}, "Origin", "https://evil.example"),
+	} {
+		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "invalid_client" || r.at("revokeToken") != nil {
+			t.Errorf("%s: got %s, want invalid_client", name, r.Raw)
+			continue
+		}
+		if r.Errors[0].Message != "client authentication failed" {
+			t.Errorf("%s: the message says which check refused: %s", name, r.Raw)
+		}
+	}
+	// A token of another application is not revoked, whoever asks.
+	revoked(h.gql(backend, revokeMutation, M{"token": spaRefresh}))
+	revoked(h.gql(backend, revokeMutation, M{"token": spaAccess}))
+	revoked(h.gql(backend, revokeMutation, M{"token": spaAccess, "hint": "access_token"}))
+	h.ok(h.gql(spaAccess, me, nil))
+
+	revoked(h.gql("", revokeMutation, M{"token": spaRefresh, "id": spa}, "Origin", "https://app.example.com"))
+	h.fails(h.gql(spaAccess, me, nil), "invalid_token")
+	h.fails(h.gql("", tokenMutation, M{"in": M{"grantType": "REFRESH_TOKEN", "clientId": spa, "refreshToken": spaRefresh}}), "invalid_grant")
+
+	// A client-credentials token has no session to end. Only its own
+	// application is told so.
+	cc := h.ok(h.gql(backend, tokenMutation, M{"in": M{"grantType": "CLIENT_CREDENTIALS"}})).str("token.accessToken")
+	h.fails(h.gql(backend, revokeMutation, M{"token": cc}), "unsupported_token_type")
+	revoked(h.gql("", revokeMutation, M{"token": cc, "id": spa}))
+
+	// The request and the audit trail do not carry the token.
+	logs := h.logs.String()
+	for _, token := range []string{refresh, access, spaRefresh, spaAccess, cc} {
+		if strings.Contains(logs, token) {
+			t.Fatal("a token was logged")
+		}
+	}
+}

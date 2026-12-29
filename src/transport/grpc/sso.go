@@ -39,7 +39,8 @@ func (s ssoAPI) Authorize(ctx context.Context, req *chabipb.SSOAuthorizeRequest)
 		Prompt: req.GetPrompt(), MaxAge: req.MaxAge,
 		CodeChallenge: req.GetCodeChallenge(), CodeChallengeMethod: req.GetCodeChallengeMethod(),
 	}, service.SSOInput{SSOToken: req.GetSsoToken(), SignIn: service.SignInInput{
-		Email: req.GetEmail(), Password: req.GetPassword(), MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode()}},
+		Email: req.GetEmail(), Password: req.GetPassword(), MFAToken: req.GetMfaToken(), MFACode: req.GetMfaCode(),
+		EnrollmentToken: req.GetEnrollmentToken()}},
 		header(ctx, "origin"), meta(ctx))
 	if err != nil {
 		return nil, err
@@ -47,7 +48,7 @@ func (s ssoAPI) Authorize(ctx context.Context, req *chabipb.SSOAuthorizeRequest)
 	return &chabipb.SSOAuthorizeResponse{
 		Code: res.Code, State: res.State, RedirectUri: res.RedirectURI, RedirectTo: res.RedirectTo,
 		ExpiresIn: res.ExpiresIn, Iss: res.Issuer, SsoToken: res.SSOToken,
-		AuthTime: timestamp(res.AuthTime), SsoExpiresAt: timestamp(res.ExpiresAt),
+		AuthTime: timestamp(res.AuthTime), SsoExpiresAt: timestamp(res.ExpiresAt), RecoveryCodes: res.RecoveryCodes,
 	}, nil
 }
 

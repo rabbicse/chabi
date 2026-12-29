@@ -6,25 +6,33 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 ## Next
 
 - **More of OpenID Connect.** The core is in place (ID tokens, `nonce`, `at_hash`,
-  `prompt`, `max_age`, userinfo, discovery). Still missing: RP-initiated logout, which
-  will be reconsidered with single sign-on, and formal OpenID certification. Until then,
-  apps use [the existing sign-out call](authentication.md#sign-out). `prompt=none` and
-  `prompt=consent` always fail until single sign-on and consent, below, are built.
+  `prompt`, `max_age`, userinfo, discovery). Still missing: RP-initiated logout and formal
+  OpenID certification. The normal authorization request always answers `login_required` to
+  `prompt=none` and `consent_required` to `prompt=consent`. `prompt=none` can succeed only
+  through single sign-on, below, which is not ready to use.
+  - **RP-initiated logout.** Chabi serves no page, sets no cookie and redirects nobody, so
+    it cannot offer the logout page that OpenID Connect describes. Planned instead: a call
+    for the tenant's sign-in app, which checks an application's logout request, ends the
+    shared sign-in and says where to send the browser. Until then, apps use
+    [the existing sign-out call](authentication.md#sign-out).
 - **Single sign-on.** Signing in to a second application in the same tenant without
-  asking for the password again, with single logout. Chabi is API only, so this is an
-  API feature: the authorization request accepts proof of an existing session.
-  **Its storage, its rules and its API are built and tested, but single sign-on is not
-  ready to use yet:** it is documented as not ready until its last stage (examples, full
-  tests and an independent security review) is done. The rules (stage 2) cover starting,
-  using, renewing and ending a shared sign-in, the settings, and the security changes that
-  end it. The REST, GraphQL and gRPC calls are stage 3, examples stage 4.
+  asking for the password again, with a shared logout. Chabi is API only, so this is an
+  API feature: the tenant's sign-in app holds the shared sign-in and asks Chabi for codes.
+  **Single sign-on is not ready to use.** Its storage, its rules, its REST, GraphQL and gRPC
+  calls and [an example](../examples/sso/README.md) are built, with tests on every database.
+  Still to come: the independent security review, mobile examples and checks on real devices.
+  Reviewers start with the [threat model](design/sso-threat-model.md) and the
+  [review checklist](design/sso-review-checklist.md), which also lists what is not tested.
 - **Consent as an API**, for when applications are not all first-party: the sign-in
   screen asks, Chabi records the answer.
 - **More for multi-factor authentication (MFA).** TOTP and recovery codes are
-  [in place](authentication.md#multi-factor-authentication). Still missing: tenants that
-  require MFA, `amr` claims that tell your APIs how a user signed in, and a way to change
-  `CHABI_MFA_KEY`. [Remembering a device](authentication.md#remembering-a-device-for-mfa)
-  for a tenant's chosen number of days is in place.
+  [in place](authentication.md#multi-factor-authentication), and so are
+  [tenants that require MFA](authentication.md#tenant-policy) (with set-up at sign-in) and
+  the `amr` and `auth_time` claims. Still missing: a way to change `CHABI_MFA_KEY`, a date
+  from which a tenant's rule applies (so users can set up MFA in their own time first), an
+  emailed confirmation before the first set-up at sign-in, and an `acr` claim.
+  [Remembering a device](authentication.md#remembering-a-device-for-mfa) for a tenant's
+  chosen number of days is in place.
 - **More for known devices.** [Known devices](authentication.md#known-devices) and the
   new-device email are in place. Still missing: binding a device token to the device's
   hardware (for example with a key the device holds), so a copied token stops working,
@@ -34,19 +42,19 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   [passkey sign-in](authentication.md#passkey-sign-in) (both new, not independently
   reviewed). Still missing: passkeys in Android, iOS and Flutter apps (a later stage),
   passkey sign-up and accounts with no password, passkeys at single sign-on, tenants that
-  require keys, an `amr` claim, a minimum RSA key size and a way to ask for or check
-  attestation.
+  require keys, a minimum RSA key size and a way to ask for or check attestation.
 - **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
   without the client's key.
 
 ## After that
 
 - **Signing in without sending the password: the rest of OPAQUE sign-in.** Stage 1 is
-  built: the server and its REST routes, with MFA after the proof. It is
+  built: the server and its REST routes, with MFA after the proof. So are stage 2, a
+  TypeScript client for browsers and Node (not published; it uses REST), and stage 4, the
+  same operations over GraphQL and gRPC. All of it is
   [experimental, off by default and not independently reviewed](authentication.md#opaque-sign-in-experimental).
-  Not built yet: a TypeScript client (stage 2); a Rust core with Kotlin, Swift and Dart
-  bindings, and mobile examples that use it (stage 3); and the same operations over
-  GraphQL and gRPC (stage 4). The design needs an independent review before anyone relies
+  Not built yet: a Rust core with Kotlin, Swift and Dart bindings, and mobile examples that
+  use it (stage 3). The design needs an independent review before anyone relies
   on it. See [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
 - **Generic OpenID Connect identity providers.** Google and GitHub are
   [done](authentication.md#sign-in-with-google-or-github) (new, not independently
@@ -57,10 +65,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   the dependency.
 - **Scopes and permissions for machine clients**, so client-credentials tokens can
   carry authority of their own.
-- **Token revocation endpoint** (RFC 7009) and RFC 7662-format introspection alongside
-  the current enveloped one.
-- **Per-tenant policies**: password rules, lockout thresholds, signing keys, issuers.
-- **Webhooks and audit export** for SIEM integration.
+- **More per-tenant settings**: password rules beyond a minimum length, signing keys, issuers.
+  The [tenant policy](authentication.md#tenant-policy) already sets the minimum length, the
+  lockout and the MFA rule.
+- **Webhooks.**
 - **An admin console** (web UI) over the management API.
 - **Publishing the SDKs.** A TypeScript SDK is in the repository
   ([`sdk/typescript/sdk`](../sdk/typescript/sdk/README.md): new, not independently reviewed,

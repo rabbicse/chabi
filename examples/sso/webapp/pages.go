@@ -30,7 +30,7 @@ var pages = template.Must(template.New("").Parse(`
 
 {{define "bottom"}}{{if .OtherApp}}<p class="other"><a href="{{.OtherApp}}">Open the other app</a></p>{{end}}
 </main>
-<footer>Not ready: single sign-on is still being built and has not been independently reviewed.</footer>
+<footer>Not ready: single sign-on has not been independently reviewed.</footer>
 </body>
 </html>
 {{end}}
