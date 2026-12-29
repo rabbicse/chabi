@@ -258,6 +258,51 @@ func (r *resolver) RotateApplicationSecret(ctx context.Context, args struct{ Ten
 	return &applicationWithSecret{Application: newApplication(app), ClientSecret: optional(secret)}, nil
 }
 
+func (r *resolver) ApplicationRoles(ctx context.Context, args struct{ TenantID, ApplicationID graphql.ID }) (*[]*role, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := r.svc.ListApplicationRoles(ctx, tenantID, string(args.ApplicationID))
+	if err != nil {
+		return nil, err
+	}
+	out := convertAll(roles, newRole)
+	return &out, nil
+}
+
+func (r *resolver) ApplicationEffectivePermissions(ctx context.Context, args struct{ TenantID, ApplicationID graphql.ID }) (*[]*effectivePermission, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	perms, err := r.svc.ApplicationEffectivePermissions(ctx, tenantID, string(args.ApplicationID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*effectivePermission, len(perms))
+	for i, p := range perms {
+		out[i] = newEffectivePermission(p)
+	}
+	return &out, nil
+}
+
+func (r *resolver) AssignApplicationRole(ctx context.Context, args struct{ TenantID, ApplicationID, RoleID graphql.ID }) (*bool, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.AssignApplicationRole(ctx, tenantID, string(args.ApplicationID), string(args.RoleID), m))
+}
+
+func (r *resolver) UnassignApplicationRole(ctx context.Context, args struct{ TenantID, ApplicationID, RoleID graphql.ID }) (*bool, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.UnassignApplicationRole(ctx, tenantID, string(args.ApplicationID), string(args.RoleID), m))
+}
+
 // ---- users ----
 
 func (r *resolver) CreateUser(ctx context.Context, args struct {

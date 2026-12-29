@@ -99,6 +99,13 @@ type Query {
 
   applications(tenantId: ID!, limit: Int, offset: Int, cursor: String): ApplicationConnection
   application(tenantId: ID!, id: ID!): Application
+  "Roles assigned to one application."
+  applicationRoles(tenantId: ID!, applicationId: ID!): [Role!]
+  """
+  The permissions an application holds through its roles, each with the roles
+  that grant it. Needs an administrator of the tenant.
+  """
+  applicationEffectivePermissions(tenantId: ID!, applicationId: ID!): [EffectivePermission!]
 
   """
   The tenant's social sign-in providers. The client secret is never shown.
@@ -630,6 +637,15 @@ type Mutation {
   """
   rotateApplicationSecret(tenantId: ID!, id: ID!): ApplicationWithSecret
 
+  """
+  Gives a confidential application a role of the tenant. Its next
+  client-credentials token carries the role's permissions. Returns true.
+  """
+  assignApplicationRole(tenantId: ID!, applicationId: ID!, roleId: ID!): Boolean
+
+  "Returns true."
+  unassignApplicationRole(tenantId: ID!, applicationId: ID!, roleId: ID!): Boolean
+
   createUser(tenantId: ID!, email: String!, password: String!, name: String, emailVerified: Boolean, idempotencyKey: String): User
 
   """
@@ -826,6 +842,11 @@ input TokenInput {
   codeVerifier: String
   "The refresh token (REFRESH_TOKEN)."
   refreshToken: String
+  """
+  Space-separated permission names (CLIENT_CREDENTIALS). Narrows the token; a
+  name the application does not hold fails with invalid_scope.
+  """
+  scope: String
   clientId: String
   clientSecret: String
 }
@@ -1118,7 +1139,7 @@ type Tokens {
   sessionId: ID
   "OpenID Connect ID token; set by the AUTHORIZATION_CODE grant when the openid scope was requested."
   idToken: String
-  "Granted scope; set by the AUTHORIZATION_CODE grant."
+  "Granted scope; set by the AUTHORIZATION_CODE grant, and by CLIENT_CREDENTIALS when the application holds permissions."
   scope: String
 }
 
@@ -1323,6 +1344,8 @@ type TokenIntrospection {
   amr: [String!]
   "When the user signed in. Null for client-credentials tokens."
   authTime: Time
+  "The permissions of a client-credentials token, separated by spaces. Null for a user token."
+  scope: String
 }
 
 type UserInfo {
