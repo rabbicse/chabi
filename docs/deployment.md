@@ -575,6 +575,7 @@ is old, so end them yourself before users come back:
    backup, the old secret works again: change it again. Turn single sign-on off again for each
    application where you had turned it off. If you had chosen a sign-in app for a tenant that now has
    none, choose it again.
+6. Let users back in. Those who used single sign-on sign in again.
 
 No test covers this procedure as a whole.
 

@@ -42,11 +42,10 @@ make -C src test-integration      # everything that needs a service
 (cd src/tests && go test -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase)$' ./e2e/)
 ```
 
-On 2026-12-28, at commit `26d06f8`, the authors ran the two-server single sign-on tests (the last line
-above) on PostgreSQL, MySQL and MongoDB, with Redis. They passed, and nothing was skipped. The
-suite's database runners were last run at `587229e`, and passed too, with nothing skipped. Between the
-two commits, only end-to-end tests, the example, CI and documents changed. **The tenant's MFA rule and
-the group `MFARule` were added after these runs.** Run the suite again on every database.
+On 2026-12-29, at commit `447922a`, the authors ran the store tests, the server binary's tests and
+the end-to-end tests that need services (`make test-integration`), with PostgreSQL, PgBouncer, MySQL,
+a MongoDB replica set and Redis. Everything passed, and nothing was skipped. Later commits on the
+branch change documents only.
 
 Without services:
 

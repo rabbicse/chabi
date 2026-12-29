@@ -176,6 +176,8 @@ What it does, and what it does not:
 - **Only that application's session ends, as with `logout`.** If it came from a shared sign-in
   ([single sign-on](#single-sign-on-not-ready), not ready to use), the shared sign-in and the
   other applications' sessions go on, and the application can be opened again without a password.
+- **An `sso_token` sent here ends nothing.** It is answered like any unknown token, with `200`.
+  To end a shared sign-in, use `POST /api/v1/sso/logout`.
 - **A token of another application is answered with `200` and left alone**, like a token
   Chabi does not know. RFC 7009 describes refusing that request; Chabi does not, so that
   the route cannot be used to find out which tokens exist. So `200` means "nothing more to
