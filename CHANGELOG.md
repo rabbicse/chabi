@@ -715,6 +715,9 @@ breaking changes; they are marked **Breaking**.
   and the audit event, of a failed attempt too, was not recorded. The same happened when
   cutting a long one to 256 bytes split a character. Invalid bytes are now stored as
   U+FFFD, and a long one is cut between characters.
+- **`jwt.Verify` refuses a token that holds a CR or LF**, also after the signature. Go's
+  base64 decoder skips them, so one token was accepted under many texts. A caller that
+  reads a token from a file or a line must trim the newline first.
 - **TypeScript SDK** (new, not independently reviewed, not published yet). A `200` answer of
   Chabi to a refresh without usable tokens ends the session in `Session` and `RefreshGate`, so
   the used token is not sent again. `RefreshGate` counts `rememberSeconds` from the arrival of
