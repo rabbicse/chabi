@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -430,6 +431,126 @@ func TestLiveTheMFAStepWithARecoveryCode(t *testing.T) {
 	step.Code = confirmed.Codes[2]
 	through := must(client.SignInWithPKCE(t.Context(), chabi.AuthorizeRequest{RedirectURI: e.pkceRedirect, MFA: &step}))(t)
 	accepted(t, "with PKCE", e.verifier(t, e.pkceClientID), through.AccessToken, user.ID)
+}
+
+// The SDK has no typed method for this sign-in, so an application goes through Request.
+func TestLiveTheSetUpOfMFAThatATenantRequires(t *testing.T) {
+	e := settings(t)
+	admin := func(method, path string, body, into any) {
+		t.Helper()
+		answer := must(e.app.Request(t.Context(), method, "/api/v1/tenants"+path, chabi.RequestOptions{Bearer: e.adminKey, Body: body}))(t)
+		if err := json.Unmarshal(answer, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A tenant of its own: the rule would end the sessions of the others.
+	var tenant struct{ ID string }
+	admin("POST", "", map[string]any{"slug": "go-sdk-mfa-" + strings.ToLower(rand.Text()), "name": "MFA required"}, &tenant)
+	var policy struct {
+		Required string `json:"mfa_required"`
+	}
+	admin("PATCH", "/"+tenant.ID+"/policy", map[string]any{"mfa_required": "all"}, &policy)
+	if policy.Required != "all" {
+		t.Fatalf("the tenant's MFA rule is %q", policy.Required)
+	}
+	type application struct {
+		ID     string       `json:"client_id"`
+		Secret chabi.Secret `json:"client_secret"`
+	}
+	var web, native application
+	admin("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "web", "type": "confidential"}, &web)
+	admin("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "native", "type": "public", "redirect_uris": []string{e.pkceRedirect}}, &native)
+	server := e.confidential(t, web.ID, web.Secret)
+	program := must(chabi.NewPublicClient(e.config(native.ID)))(t)
+
+	firstCode := func(uri chabi.Secret) chabi.Secret {
+		at, err := url.Parse(uri.Reveal())
+		if err != nil || at.Scheme != "otpauth" {
+			t.Fatal("there is no otpauth URI")
+		}
+		return chabi.NewSecret(totp(t, at.Query().Get("secret"), time.Now()))
+	}
+	wrongCode := func(chabi.Secret) chabi.Secret { return chabi.NewSecret("000000") }
+
+	// On a server.
+	given, user := register(t, server)
+	_, err := server.Login(t.Context(), given)
+	refused(t, "the first sign-in", err, 401, "mfa_enrollment_required")
+	_, _, wrong := enroll(t.Context(), server, err, wrongCode)
+	refused(t, "a wrong first code", wrong, 401, chabi.CodeInvalidMFACode)
+	tokens, codes, err := enroll(t.Context(), server, err, firstCode)
+	if err != nil || len(codes) < 2 {
+		t.Fatalf("the set-up gave %d recovery codes (%v)", len(codes), err)
+	}
+	accepted(t, "after the set-up", e.verifier(t, web.ID), tokens.AccessToken, user.ID)
+	next := must(server.Refresh(t.Context(), tokens.RefreshToken))(t)
+	if next.SessionID == "" || next.SessionID != tokens.SessionID {
+		t.Errorf("the refresh is of the session %q, want %q", next.SessionID, tokens.SessionID)
+	}
+	// From now on it is the usual second step.
+	_, err = server.Login(t.Context(), given)
+	must(server.LoginMFA(t.Context(), chabi.MFAStep{Token: mfaOf(t, err), Code: codes[0]}))(t)
+
+	// In a program on the user's computer.
+	given, user = register(t, program)
+	_, err = program.SignInWithPKCE(t.Context(), chabi.AuthorizeRequest{RedirectURI: e.pkceRedirect, Credentials: &given})
+	refused(t, "the first sign-in with PKCE", err, 401, "mfa_enrollment_required")
+	tokens, _, err = enroll(t.Context(), program, err, firstCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := must(program.Session(chabi.SessionConfig{}))(t)
+	if err := session.Adopt(t.Context(), tokens); err != nil {
+		t.Fatal(err)
+	}
+	replaced := must(session.ReplaceAccessToken(t.Context(), tokens.AccessToken))(t)
+	accepted(t, "a session after the set-up", e.verifier(t, native.ID), replaced, user.ID)
+}
+
+// enroll is what sdk/go/README.md shows ("When the tenant requires MFA"): keep them the same.
+func enroll(ctx context.Context, client requester, signInError error, firstCode func(otpauthURI chabi.Secret) chabi.Secret) (*chabi.Tokens, []chabi.Secret, error) {
+	var e *chabi.Error
+	if !errors.As(signInError, &e) || e.Code != "mfa_enrollment_required" {
+		return nil, nil, signInError
+	}
+	token := chabi.NewSecret(e.Details()["enrollment_token"]) // good for 10 minutes
+	answer, err := client.Request(ctx, "POST", "/api/v1/auth/login/mfa/enroll", chabi.RequestOptions{
+		Body: map[string]any{"enrollment_token": token},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	var setup struct {
+		URI chabi.Secret `json:"otpauth_uri"`
+	}
+	if err := json.Unmarshal(answer, &setup); err != nil {
+		return nil, nil, err
+	}
+	answer, err = client.Request(ctx, "POST", "/api/v1/auth/login/mfa", chabi.RequestOptions{
+		Body: map[string]any{"enrollment_token": token, "mfa_code": firstCode(setup.URI)},
+	})
+	if err != nil {
+		return nil, nil, err // after invalid_mfa_code, this call can be made again with another code
+	}
+	var signedIn struct {
+		AccessToken   chabi.Secret   `json:"access_token"`
+		ExpiresIn     int            `json:"expires_in"`
+		RefreshToken  chabi.Secret   `json:"refresh_token"`
+		SessionID     string         `json:"session_id"`
+		RecoveryCodes []chabi.Secret `json:"recovery_codes"`
+	}
+	if err := json.Unmarshal(answer, &signedIn); err != nil {
+		return nil, nil, err
+	}
+	life := time.Duration(signedIn.ExpiresIn) * time.Second
+	return &chabi.Tokens{
+		AccessToken: signedIn.AccessToken, ExpiresIn: life, ExpiresAt: time.Now().Add(life),
+		RefreshToken: signedIn.RefreshToken, SessionID: signedIn.SessionID,
+	}, signedIn.RecoveryCodes, nil
+}
+
+type requester interface { // both clients
+	Request(ctx context.Context, method, path string, options chabi.RequestOptions) (json.RawMessage, error)
 }
 
 // totp is the code an authenticator app shows: HMAC-SHA-1, 30 seconds, 6 digits.

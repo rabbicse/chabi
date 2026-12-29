@@ -175,6 +175,80 @@ func forUser(r *http.Request) context.Context {
 Chabi uses the address only when it runs with `CHABI_TRUST_PROXY_HEADERS=true`. Take it from the
 connection, or from a proxy that you run, and never from a header that a user can write.
 
+### When the tenant requires MFA
+
+A tenant can require a second step from its users
+([tenant policy](../../docs/authentication.md#tenant-policy)). A user who has not set one up yet
+then gets `mfa_enrollment_required` for the right password, from `Login`, `Authorize` and
+`SignInWithPKCE`. **It is an `ErrAPI`, not an `ErrMFARequired`, and `Error.MFA()` gives nothing.** The
+user has to set up an authenticator app before there is a session. The SDK has no method of its own
+for that yet; it goes through `Request`:
+
+```go
+func enroll(ctx context.Context, client requester, signInError error, firstCode func(otpauthURI chabi.Secret) chabi.Secret) (*chabi.Tokens, []chabi.Secret, error) {
+	var e *chabi.Error
+	if !errors.As(signInError, &e) || e.Code != "mfa_enrollment_required" {
+		return nil, nil, signInError
+	}
+	token := chabi.NewSecret(e.Details()["enrollment_token"]) // good for 10 minutes
+	answer, err := client.Request(ctx, "POST", "/api/v1/auth/login/mfa/enroll", chabi.RequestOptions{
+		Body: map[string]any{"enrollment_token": token},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	var setup struct {
+		URI chabi.Secret `json:"otpauth_uri"`
+	}
+	if err := json.Unmarshal(answer, &setup); err != nil {
+		return nil, nil, err
+	}
+	answer, err = client.Request(ctx, "POST", "/api/v1/auth/login/mfa", chabi.RequestOptions{
+		Body: map[string]any{"enrollment_token": token, "mfa_code": firstCode(setup.URI)},
+	})
+	if err != nil {
+		return nil, nil, err // after invalid_mfa_code, this call can be made again with another code
+	}
+	var signedIn struct {
+		AccessToken   chabi.Secret   `json:"access_token"`
+		ExpiresIn     int            `json:"expires_in"`
+		RefreshToken  chabi.Secret   `json:"refresh_token"`
+		SessionID     string         `json:"session_id"`
+		RecoveryCodes []chabi.Secret `json:"recovery_codes"`
+	}
+	if err := json.Unmarshal(answer, &signedIn); err != nil {
+		return nil, nil, err
+	}
+	life := time.Duration(signedIn.ExpiresIn) * time.Second
+	return &chabi.Tokens{
+		AccessToken: signedIn.AccessToken, ExpiresIn: life, ExpiresAt: time.Now().Add(life),
+		RefreshToken: signedIn.RefreshToken, SessionID: signedIn.SessionID,
+	}, signedIn.RecoveryCodes, nil
+}
+
+type requester interface { // both clients
+	Request(ctx context.Context, method, path string, options chabi.RequestOptions) (json.RawMessage, error)
+}
+```
+
+Show the URI as a QR code, and the recovery codes once: Chabi does not send them again. A web server
+does the two calls in two requests of the browser, and keeps the enrollment token on its side in
+between; whoever has it can set up the user's authenticator. The tokens of a program on the user's
+computer go to `Session.Adopt`. A public application can use this route too, after `SignInWithPKCE`.
+The live tests go this way with both clients.
+
+**Other sign-ins without a method of their own:**
+
+- **Security keys as the second step.** The error is an `ErrMFARequired`, but `MFAStep` takes only a code
+  from an authenticator app or a recovery code. For a key, send the MFA token as `mfa_token` to
+  `/api/v1/auth/login/mfa/webauthn`, and then the browser's answer to `/api/v1/auth/login/mfa`, as
+  [the documentation](../../docs/authentication.md#security-keys-webauthn) says.
+- **Passkeys, Google and GitHub, and OPAQUE** (experimental). Their routes are in
+  [the documentation](../../docs/authentication.md) too.
+
+All of these answer in Chabi's envelope, so `Request` reaches them, and the tokens are read as above.
+The SDK's tests do not cover them.
+
 ### Many users, one refresh each
 
 A Chabi refresh token works once. A second use looks like theft, and Chabi ends the session. A
@@ -381,6 +455,8 @@ the error.
   the answer only, so a list that is longer than its page is cut without a sign: ask with `limit` (at
   most 100) and `offset` until a page has fewer entries than its limit. A route that does not answer in
   Chabi's envelope, such as `/api/v1/oauth/userinfo`, fails with `invalid_response`.
+- **Some sign-ins have no method of their own**: the set-up of MFA that a tenant requires, security keys,
+  passkeys, Google and GitHub, and OPAQUE. See [above](#when-the-tenant-requires-mfa).
 - **A new device.** `SignInWithPKCE` gives the token of a new device in `Tokens.Device`, but when the
   exchange fails after a code was accepted, that token is lost. An application that tracks devices
   should call `Authorize` and `ExchangeCode` itself.

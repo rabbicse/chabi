@@ -24,6 +24,7 @@ type environment struct {
 	insecure                  bool
 
 	secret     chabi.Secret // of app
+	adminKey   chabi.Secret
 	app, other *chabi.ConfidentialClient
 }
 
@@ -65,6 +66,7 @@ func settings(t *testing.T) environment {
 	}
 	e.insecure = at.Hostname() != "localhost" && !net.ParseIP(at.Hostname()).IsLoopback()
 	e.secret = chabi.NewSecret(get("CHABI_CLIENT_SECRET"))
+	e.adminKey = chabi.NewSecret(get("CHABI_ADMIN_KEY"))
 	e.app = e.confidential(t, e.clientID, e.secret)
 	e.other = e.confidential(t, e.otherClientID, chabi.NewSecret(get("CHABI_OTHER_CLIENT_SECRET")))
 	return e
