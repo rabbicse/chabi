@@ -177,6 +177,7 @@ jobs:
             TestMongoChecksIndexes TestMongoRefusesChangedIndexes TestMongoRefusesCollectionCollation \
             TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
             TestMongoSafetySettingsCannotBeChanged TestMongoMFAOnAUserBeingDeleted \
+            TestMongoConformance/ApplicationRoles TestMongoOldApplicationHasNoRoles TestMongoApplicationRolesStayInTheirTenant \
             TestPostgresOldSession TestMySQLOldSession TestPostgresSSOMigrationKeepsData TestMySQLSSOMigrationKeepsData \
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \

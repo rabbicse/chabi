@@ -29,6 +29,9 @@ type tenantDoc struct {
 	LockoutSeconds    int    `bson:"lockout_seconds"`
 }
 
+// applicationDoc leaves out "roles", a list of {role_id, created_at} that
+// application updates never touch. Only AssignApplicationRole,
+// UnassignApplicationRole, DeleteRole and ListApplicationRoles use it.
 type applicationDoc struct {
 	ID               string    `bson:"_id"`
 	TenantID         string    `bson:"tenant_id"`
