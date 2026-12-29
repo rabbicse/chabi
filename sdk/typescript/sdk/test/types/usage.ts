@@ -9,13 +9,15 @@ import {
   Codes,
   ForbiddenError,
   KeysUnavailableError,
+  MfaEnrollmentRequiredError,
   MfaRequiredError,
   SignedOutError,
   TokenError,
   VERSION,
 } from "@chabi/sdk";
-import type { Tokens } from "@chabi/sdk";
+import type { MfaEnrollment, Tokens } from "@chabi/sdk";
 import { PublicClient, Session, createPkce, memoryStore } from "@chabi/sdk/client";
+import type { SecondStep } from "@chabi/sdk/client";
 import { ConfidentialClient, RefreshGate } from "@chabi/sdk/server";
 import { Claims, createVerifier } from "@chabi/sdk/verify";
 
@@ -46,6 +48,7 @@ export const errors: ChabiError[] = [
   new MfaRequiredError({ status: 401, code: Codes.mfaRequired, message: "message" }),
   new ChabiUnavailableError("unavailable", "message"),
   new SignedOutError(),
+  new MfaEnrollmentRequiredError({ status: 401, code: Codes.mfaEnrollmentRequired, message: "message" }),
   new TokenError("invalid_token", "reason"),
   new ForbiddenError(),
   new KeysUnavailableError(),
@@ -61,3 +64,21 @@ export function codeOf(err: ChabiError): string {
 export function use(tokens: Tokens): Promise<void> {
   return session.adopt(tokens);
 }
+
+export async function setUp(err: MfaEnrollmentRequiredError, mfaCode: string): Promise<string[] | undefined> {
+  const { enrollmentToken } = err;
+  const enrollment: MfaEnrollment = await client.beginMfaEnrollment({ enrollmentToken });
+  await confidential.beginMfaEnrollment({ enrollmentToken }, { forwarded: { ip: "203.0.113.7" } });
+  const step: SecondStep = { enrollmentToken, mfaCode };
+  await confidential.loginMfa(step);
+  await client.authorize({ ...step, redirectUri: enrollment.otpauthUri, pkce: await createPkce() });
+  await client.signInWithPkce({ ...step, redirectUri: "app:/callback" });
+  const authorization = await confidential.authorize({ ...step, redirectUri: "app:/callback", pkce: await createPkce() });
+  const tokens: Tokens = await client.loginMfa(step);
+  return tokens.recoveryCodes ?? authorization.recoveryCodes;
+}
+
+// @ts-expect-error: the set-up takes the enrollment token
+client.beginMfaEnrollment({ mfaToken: "x" });
+// @ts-expect-error: the second step takes a code
+client.loginMfa({ enrollmentToken: "x" });

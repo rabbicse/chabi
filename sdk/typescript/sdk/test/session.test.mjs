@@ -1420,6 +1420,9 @@ test("a refresh answer of Chabi without usable tokens ends the session", () =>
       chabi.alterNext(REFRESH, change);
       const over = await rejection(session.accessToken());
       assert.ok(over instanceof SignedOutError, `${what}: ${over}`);
+      assert.ok(over.cause instanceof ChabiUnavailableError, `${what}: ${over.cause}`);
+      assert.equal(over.cause.code, "invalid_response", what);
+      assert.match(over.cause.message, /access.token|refresh.token|expires_in|session_id|token_type/i, what);
       assert.equal(await store.load(), null, what);
       assert.ok((await rejection(session.accessToken())) instanceof SignedOutError, what);
       assert.equal(refreshes(chabi), count + 1, `${what}: the used token is not sent again`);

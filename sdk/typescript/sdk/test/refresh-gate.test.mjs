@@ -452,16 +452,53 @@ test("an outcome that arrived later is kept when an earlier one is dropped", asy
 
 test("a change of the computer's clock does not change how long an outcome is remembered", async () => {
   const calls = [];
-  const gate = new RefreshGate({ refresh: async (token) => (calls.push(token), tokensOf("new")) });
   const real = Date.now;
+  let shift = 0;
+  // Replaced before the gate is made, which may keep the function it finds.
+  Date.now = () => real() + shift;
   try {
+    const gate = new RefreshGate({ refresh: async (token) => (calls.push(token), tokensOf("new")) });
     await gate.refresh("old");
-    for (const shift of [3_600_000, -3_600_000]) {
-      Date.now = () => real() + shift;
+    for (const change of [3_600_000, -3_600_000]) {
+      shift = change;
       await gate.refresh("old");
-      assert.equal(calls.length, 1, `shifted by ${shift}`);
+      assert.equal(calls.length, 1, `shifted by ${change}`);
     }
   } finally {
     Date.now = real;
   }
+});
+
+test("tokens past their time are let go behind a refresh that started before and answered after", async () => {
+  const prefix = "overtaken-";
+  const clock = { ms: 0 };
+  let finish;
+  const gate = new RefreshGate({
+    refresh: (token) =>
+      token === "slow" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve({ ...tokensOf("quick"), accessToken: secret(prefix) }),
+    now: () => clock.ms,
+  });
+  const slow = gate.refresh("slow");
+  await gate.refresh("quick");
+  clock.ms = 20_000;
+  finish(tokensOf("slow"));
+  await slow;
+  clock.ms = 35_000; // "quick" is past its time, "slow" is not
+  gate.forget("");
+  assert.equal(await held(prefix), 0);
+  assert.equal((await gate.refresh("slow")).accessToken, "at-slow");
+});
+
+test("an outcome past its time is not given out from behind one that a clock set back left ahead", async () => {
+  const { gate, calls, clock } = byHand();
+  const first = gate.refresh("a");
+  calls[0].resolve(tokensOf("a2"));
+  await first;
+  clock.ms -= 100_000;
+  const second = gate.refresh("b");
+  calls[1].resolve(tokensOf("b2"));
+  await second;
+  clock.ms += 40_000; // "b" is past its time; "a", which the drop comes to first, is not
+  gate.refresh("b");
+  assert.equal(calls.length, 3);
 });

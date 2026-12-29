@@ -14,13 +14,6 @@ breaking changes; they are marked **Breaking**.
   independently reviewed, not published yet). `MfaEnrollmentRequiredError` carries the
   `enrollmentToken`; both clients have `beginMfaEnrollment`; `loginMfa`, `authorize` and
   `signInWithPkce` take `enrollmentToken` with `mfaCode`; results have `recoveryCodes`.
-- **TypeScript SDK fixes.** A `200` answer of Chabi to a refresh without usable tokens ends the
-  session in `Session` and `RefreshGate`, so the used token is not sent again. `RefreshGate`
-  counts `rememberSeconds` from the arrival of the answer, on a monotonic clock (`now` now
-  defaults to `performance.now`). The verifier names an ID token as one also when it is not yet
-  valid, in the Go SDK's claim order. `session.fetch` refuses a `Host` header that is not that of
-  the URL.
-
 - **OPAQUE sign-in over GraphQL and gRPC. Experimental, off by default, not independently
   reviewed.** An application that speaks GraphQL or gRPC can now sign up, sign in, reset a
   password with a reset token and switch a signed-in user to a new record, as over REST.
@@ -678,6 +671,12 @@ breaking changes; they are marked **Breaking**.
 
 ### Fixed
 
+- **TypeScript SDK** (new, not independently reviewed, not published yet). A `200` answer of
+  Chabi to a refresh without usable tokens ends the session in `Session` and `RefreshGate`, so
+  the used token is not sent again. `RefreshGate` counts `rememberSeconds` from the arrival of
+  the answer, on a monotonic clock (`now` now defaults to `performance.now`). The verifier names
+  an ID token as one also when it is not yet valid, in the Go SDK's claim order.
+  `session.fetch` refuses a `Host` header that is not that of the URL.
 - **`ListAuditEvents` over gRPC no longer fails on text that is not valid UTF-8.** One stored
   event with such a user agent made every page that held it an `INTERNAL` error. The
   invalid bytes are now answered as U+FFFD.

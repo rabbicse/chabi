@@ -129,8 +129,9 @@ export class PublicClient {
    *
    * With MfaEnrollmentRequiredError, call `beginMfaEnrollment` and then this with
    * `enrollmentToken` and `mfaCode`: the tokens then have the `recoveryCodes`. When the
-   * code exchange fails after that, MFA is on and these codes are lost: the user signs in
-   * with the app and makes new ones.
+   * call fails after the code was accepted (the `state` or `iss` check, or the code
+   * exchange), MFA is on and these codes are lost: the user signs in with the app and
+   * makes new ones.
    */
   async signInWithPkce(input: Credentials & DeviceOptions & { redirectUri: string; scope?: string }): Promise<Tokens> {
     const pkce = await createPkce();

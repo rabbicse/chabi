@@ -192,9 +192,11 @@ export function finishSetUp(enrollmentToken: string, mfaCode: string, forwarded:
   answer as always.
 - `PublicClient` has the same `beginMfaEnrollment`. After it, call `loginMfa`, or
   `signInWithPkce` with `enrollmentToken` and `mfaCode`, and give the tokens to
-  `session.adopt`. When the code exchange of `signInWithPkce` fails after the code was
-  accepted, MFA is on and the recovery codes are lost: the user signs in with the app and makes
-  new ones.
+  `session.adopt`.
+- **The recovery codes can be lost.** When the code was accepted and the answer then fails the
+  `state` or `iss` check (`authorize`, `signInWithPkce`), or the code exchange of
+  `signInWithPkce` fails, MFA is on and the codes are gone: the user signs in with the app and
+  makes new ones.
 
 **Other sign-ins without a method of their own:**
 
@@ -384,7 +386,7 @@ store or lock reaches you as it is.
 | `MfaRequiredError` | The password was right and a second step is needed. A `ChabiApiError` | `mfa_required` | `mfaToken`, `expiresIn` |
 | `MfaEnrollmentRequiredError` | The password was right and the user has to set up MFA. A `ChabiApiError` | `mfa_enrollment_required` | `enrollmentToken`, `expiresIn` |
 | `ChabiUnavailableError` | No usable answer | `unavailable` (network, time limit, redirect) or `invalid_response` | |
-| `SignedOutError` | The session is over | `signed_out` | `cause`: Chabi's answer, when that ended it |
+| `SignedOutError` | The session is over | `signed_out` | `cause`, when an answer ended it: Chabi's error, or `invalid_response` for a refresh answer without usable tokens |
 | `TokenError` | A verifier refused a token | `missing_token`, `invalid_token`, `token_expired` | `status` 401, `reason` |
 | `ForbiddenError` | A permission or a role is missing | `forbidden` | `status` 403 |
 | `KeysUnavailableError` | A verifier does not have the token's key and could not fetch the keys | `identity_unavailable` | `status` 503 |
@@ -417,7 +419,8 @@ was.
 
 **So does an answer of Chabi without usable tokens.** A `200` with data in Chabi's envelope says
 that the refresh token is used up, also when the access token or the refresh token is missing or
-a member cannot be read. `Session` and `RefreshGate` end the session then. If you call `refresh`
+a member cannot be read. `Session` and `RefreshGate` end the session then. `Session` says why in
+the `cause` of its `SignedOutError`; the gate returns `null` and gives no reason. If you call `refresh`
 yourself, it rejects with `invalid_response` or resolves without a `refreshToken`: do not send
 the old token again. An answer that is not Chabi's, such as a proxy's page or JSON without a
 `data` object, keeps the session.
@@ -441,9 +444,9 @@ No message and no JSON form of an error holds a token, a password or a secret. `
   host before the SDK can refuse the answer.
 - **Time limits.** A call to Chabi has 10 seconds (`timeoutMs`), and a fetch of the keys 5. Both
   hold for your own `fetch` too: one that ignores its `signal` is no longer waited for.
-  `session.fetch` also refuses a `Host` header that is not that of the URL.
   `session.fetch` has no limit but the `signal` you pass. An abort rejects with the reason of
   that signal.
+- **`session.fetch` sends the URL's `Host`.** A `Host` header that says otherwise is refused.
 - **Most other routes of Chabi** go through `request`, with the same errors:
 
   ```ts

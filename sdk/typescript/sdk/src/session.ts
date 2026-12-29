@@ -380,7 +380,7 @@ export class Session {
       fresh = usable(await this.#api.refresh(token));
     } catch (error) {
       // Chabi answered and used the token up, with nothing usable to go on with.
-      if (usedTokenUp(error)) throw await this.#end(token);
+      if (usedTokenUp(error)) throw await this.#end(token, error as ChabiUnavailableError);
       if (!endsSession(error)) {
         this.#failure = { error };
         throw error;
@@ -388,7 +388,9 @@ export class Session {
       throw await this.#end(token, error);
     }
     // The token was used and there is no next one.
-    if (fresh === undefined) throw await this.#end(token);
+    if (fresh === undefined) {
+      throw await this.#end(token, new ChabiUnavailableError("invalid_response", "the refresh answer has no access token, expiry or refresh token"));
+    }
     // The session goes on when Chabi names the same one; without a name on both sides, only
     // when the token was this session's own. Anything else is what another holder put in the store.
     const named = before?.sessionId !== undefined && fresh.sessionId !== undefined;
@@ -400,7 +402,7 @@ export class Session {
   }
 
   /** Forgets a session that Chabi ended. A store that cannot be cleared changes nothing about that. */
-  async #end(token: string, cause?: ChabiApiError): Promise<SignedOutError> {
+  async #end(token: string, cause: ChabiApiError | ChabiUnavailableError): Promise<SignedOutError> {
     this.#forget(token);
     try {
       await this.#clearStore();

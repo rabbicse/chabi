@@ -175,11 +175,15 @@ export class ChabiUnavailableError extends ChabiError {
   }
 }
 
-/** The session is over and the user has to sign in again. `cause` is the answer that ended it, when there was one. */
+/**
+ * The session is over and the user has to sign in again. `cause` says what ended it, when
+ * an answer did: Chabi's error, or a ChabiUnavailableError (`invalid_response`) for an
+ * answer to a refresh without usable tokens.
+ */
 export class SignedOutError extends ChabiError {
-  declare readonly cause: ChabiApiError | undefined;
+  declare readonly cause: ChabiApiError | ChabiUnavailableError | undefined;
 
-  constructor(cause?: ChabiApiError) {
+  constructor(cause?: ChabiApiError | ChabiUnavailableError) {
     super("signed_out", "the session has ended; sign in again", cause ? { cause } : undefined);
   }
 }
