@@ -20,9 +20,11 @@ public sealed class KestrelPathTests : IDisposable
 
     public KestrelPathTests()
     {
-        // Port 0: Kestrel takes a free port as it binds, so no other test can take it first.
+        // Port 0: Kestrel takes a free port as it binds, so no other test can take it first. The app
+        // listens on LISTEN_ADDR itself: giving UseKestrel a port would make the factory rewrite the
+        // addresses, which fails when the server has already started.
         app = new AppFactory(s => s["LISTEN_ADDR"] = "127.0.0.1:0");
-        app.UseKestrel(0);
+        app.UseKestrel();
         app.StartServer();
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
         port = new Uri(Assert.Single(addresses)).Port;
