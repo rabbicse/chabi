@@ -95,8 +95,9 @@ func TestSSOCheckErrorKeepsTheSharedSignIn(t *testing.T) {
 }
 
 // The target application is checked again after the session is saved: a
-// change made meanwhile gets no code and leaves no session, but does not end
-// the user's shared sign-in.
+// change made meanwhile gets no code and leaves no session. After a use the
+// user's shared sign-in is kept. After signing in again it is ended with its
+// sessions, because nobody was given its new token.
 func TestSSOTargetChangedDuringUse(t *testing.T) {
 	cases := map[string]func(w *ssoWorld){
 		"single sign-on turned off": func(w *ssoWorld) {
@@ -128,6 +129,15 @@ func TestSSOTargetChangedDuringUse(t *testing.T) {
 				wantSSOCode(t, err, "sso_not_allowed")
 				if b != nil {
 					t.Fatal("a code was returned")
+				}
+				if signIn {
+					if !w.ended(x) || w.liveTargetSessions() != 0 {
+						t.Fatal("the shared sign-in whose new token was not delivered, or a session from it, was left working")
+					}
+					if name != "deleted" && w.stillOpen(first) {
+						t.Fatal("the first session can still refresh")
+					}
+					return
 				}
 				if w.ended(x) {
 					t.Fatal("a change to the target ended the shared sign-in")

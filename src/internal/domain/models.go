@@ -22,6 +22,27 @@ const (
 	RoleAdmin = "chabi-admin"
 )
 
+// The values of Tenant.MFARequired: who in the tenant must sign in with a
+// second factor. Stores write and read "" as MFARequiredOff.
+const (
+	MFARequiredOff    = "off"
+	MFARequiredAdmins = "admins"
+	MFARequiredAll    = "all"
+)
+
+// The sign-in methods a session records in AuthMethods. They are Chabi's own
+// names for what it checked, not claim values.
+const (
+	AuthPassword   = "password"   // a password checked by Chabi
+	AuthOPAQUE     = "opaque"     // a password proved with OPAQUE
+	AuthExternal   = "external"   // an account at a social provider
+	AuthTOTP       = "totp"       // a TOTP code as the second step
+	AuthRecovery   = "recovery"   // a recovery code as the second step
+	AuthWebAuthn   = "webauthn"   // a security key as the second step
+	AuthPasskey    = "passkey"    // a passkey with user verification
+	AuthRemembered = "remembered" // the second step skipped on a remembered device
+)
+
 // Tenant is the isolation boundary: users, applications, roles and sessions
 // all belong to exactly one tenant.
 type Tenant struct {
@@ -37,6 +58,15 @@ type Tenant struct {
 	// MFARememberDays is how many days a user may skip the MFA step on a
 	// device they asked to remember. 0 turns remembering off.
 	MFARememberDays int `json:"mfa_remember_days"`
+	// MFARequired says who must sign in with a second factor: MFARequiredOff,
+	// MFARequiredAdmins or MFARequiredAll. Stores read "" as MFARequiredOff.
+	MFARequired string `json:"mfa_required"`
+	// PasswordMinLength, MaxFailedLogins and LockoutSeconds tighten the
+	// server's password and lockout settings for this tenant. 0 follows the
+	// server.
+	PasswordMinLength int `json:"password_min_length"`
+	MaxFailedLogins   int `json:"max_failed_logins"`
+	LockoutSeconds    int `json:"lockout_seconds"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an
@@ -139,6 +169,11 @@ type Session struct {
 	// name a device that has since been removed; removing a device revokes
 	// its sessions.
 	DeviceID string `json:"device_id,omitempty"`
+	// AuthMethods is how the user signed in (AuthPassword, AuthTOTP and so
+	// on), in order, written once when the session is created. A session
+	// opened from a shared sign-in copies its list. Sessions opened before
+	// this was recorded have none.
+	AuthMethods []string `json:"-"`
 }
 
 // FromSharedSignIn reports whether the session was opened from a shared
@@ -217,6 +252,9 @@ type SSOSession struct {
 	TokenHash, SecurityStamp                   string
 	AuthTime, CreatedAt, LastUsedAt, ExpiresAt time.Time
 	EndedAt                                    *time.Time
+	// AuthMethods is how the user signed in, as Session.AuthMethods. A
+	// renewal replaces it together with AuthTime.
+	AuthMethods []string
 }
 
 // MFA is a user's second sign-in factor. It is set up but not in use until

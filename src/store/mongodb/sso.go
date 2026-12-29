@@ -51,7 +51,7 @@ func (s *Store) RenewSSOSession(ctx context.Context, x *domain.SSOSession, oldTo
 	return s.changeSSO(ctx, append(owned(x.TenantID, x.ID),
 		eq("user_id", x.UserID), eq("application_id", x.ApplicationID), eq("token_hash", oldTokenHash)),
 		set(eq("token_hash", x.TokenHash), eq("security_stamp", x.SecurityStamp), eq("auth_time", x.AuthTime),
-			eq("last_used_at", x.LastUsedAt), eq("expires_at", x.ExpiresAt)))
+			eq("last_used_at", x.LastUsedAt), eq("expires_at", x.ExpiresAt), eq("auth_methods", x.AuthMethods)))
 }
 
 // linkedTo matches sessions opened from a shared sign-in. Sessions without the

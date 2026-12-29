@@ -120,12 +120,20 @@ func contains(s, sub string) bool {
 // proves the store needs no session state: no named prepared statements, no
 // session advisory locks, no SET.
 func TestPgBouncerConformance(t *testing.T) {
+	storetest.Run(t, pgBouncerStores(t))
+}
+
+// pgBouncerStores connects through PgBouncer, migrates, and returns the
+// function that hands a suite its stores: one shared schema, emptied each
+// time a store is asked for.
+func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
+	t.Helper()
 	dsn := serviceDSN(t, "CHABI_TEST_PGBOUNCER_DSN")
 	db, err := sql.Open("pgx", server.PgBouncerDSN(dsn))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	db.SetMaxOpenConns(20) // more client connections than the pooler has server connections
 	st, err := sqlstore.New(db, sqlstore.DialectPostgres)
 	if err != nil {
@@ -141,14 +149,14 @@ func TestPgBouncerConformance(t *testing.T) {
 			t.Fatalf("concurrent migration through the pooler: %v", err)
 		}
 	}
-	storetest.Run(t, func(t *testing.T) store.Store {
+	return func(t *testing.T) store.Store {
 		// One shared schema: empty it between subtests (tenants cascades to
 		// every table but idempotency_keys, which has no foreign key).
 		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys CASCADE"); err != nil {
 			t.Fatal(err)
 		}
 		return noClose{st}
-	})
+	}
 }
 
 // noClose keeps the shared pool open across subtests.

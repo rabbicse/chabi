@@ -76,9 +76,10 @@ Credentials travel in request metadata, in the same form as the REST API's
 | Caller | Metadata | Used by |
 |---|---|---|
 | An application | `authorization: Basic base64(client_id:client_secret)`, or the `client_id` and `client_secret` fields of the request | `AuthService`, `OAuthService.Token` |
+| The tenant's sign-in app (single sign-on, not ready to use) | `authorization: Basic base64(client_id:client_secret)`, or the `sign_in_client_id` and `sign_in_client_secret` fields of the request. A call with an `origin` key is refused | `SSOService` |
 | A signed-in user | `authorization: Bearer <access token>` | `AccountService`, `OAuthService.UserInfo`, `AuthService.Logout` without a refresh token |
 | The root administrator | `authorization: Bearer <CHABI_ADMIN_KEY>` | `TenantService` and all management services |
-| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant` and the other management services, for the administrator's own tenant |
+| A tenant administrator | `authorization: Bearer <access token>` of a user who holds the `chabi:admin` permission | `TenantService.GetTenant`, `GetTenantPolicy` and `UpdateTenantPolicy` (not `UpdateTenant`), and the other management services, for the administrator's own tenant |
 
 - When an application sends both the `Basic` metadata and the request fields, the
   metadata is used.
@@ -136,7 +137,7 @@ The status also carries one detail of type `google.rpc.ErrorInfo`:
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
 | `domain` | Always `chabi`. |
-| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`. |
+| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`; `mfa_enrollment_required` has `enrollment_token` and `expires_in`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
@@ -157,11 +158,12 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 
 ### Rate limiting
 
-Every RPC of `AuthService` and `OAuthService` counts against the per-address limit on
-requests that take credentials, like the REST routes under `/api/v1/auth` and
-`/api/v1/oauth`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
+Every RPC of `AuthService`, `OAuthService` and `SSOService` (single sign-on, not ready to use)
+counts against the per-address limit on requests that take credentials, like the REST routes
+under `/api/v1/auth`, `/api/v1/oauth` and `/api/v1/sso`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
 `RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs and the four passkey RPCs of `AccountService` (the list included), and
-`StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`. Over the limit, an RPC
+`StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`, and `StartOPAQUESwitch`
+and `FinishOPAQUESwitch`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. `StartExternalLogin` and `FinishExternalLogin` are `AuthService` RPCs, so
 they are limited too. `ListMyExternalIdentities` and the other RPCs are not limited.
@@ -179,14 +181,21 @@ Registration, sign-in and tokens. Caller: an application.
 | `Register` | `POST /api/v1/auth/register` |
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
+| `BeginMFAEnrollment` | `POST /api/v1/auth/login/mfa/enroll` |
 | `BeginWebAuthnLogin` | `POST /api/v1/auth/login/mfa/webauthn` |
 | `BeginPasskeyLogin` | `POST /api/v1/auth/passkey/start` |
 | `FinishPasskeyLogin` | `POST /api/v1/auth/passkey/finish` |
+| `StartOPAQUELogin` | `POST /api/v1/auth/opaque/login/start` |
+| `FinishOPAQUELogin` | `POST /api/v1/auth/opaque/login/finish` |
+| `StartOPAQUERegister` | `POST /api/v1/auth/opaque/register/start` |
+| `FinishOPAQUERegister` | `POST /api/v1/auth/opaque/register/finish` |
+| `StartOPAQUEReset` | `POST /api/v1/auth/opaque/reset/start` |
+| `FinishOPAQUEReset` | `POST /api/v1/auth/opaque/reset/finish` |
 | `StartExternalLogin` | `POST /api/v1/auth/external/{provider}/start` |
 | `FinishExternalLogin` | `POST /api/v1/auth/external/{provider}/finish` |
 | `Refresh` | `POST /api/v1/auth/refresh` |
 | `Logout` | `POST /api/v1/auth/logout` |
-| `Introspect` | `POST /api/v1/auth/introspect` |
+| `Introspect` | `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` |
 | `RequestEmailVerification` | `POST /api/v1/auth/email-verification/request` |
 | `ConfirmEmail` | `POST /api/v1/auth/email-verification/confirm` |
 | `ForgotPassword` | `POST /api/v1/auth/password/forgot` |
@@ -195,15 +204,43 @@ Registration, sign-in and tokens. Caller: an application.
 `Logout` works in two ways: with a refresh token and application credentials, or with
 an empty `refresh_token` and the user's access token as bearer credential.
 
+`Introspect` is the one operation behind both REST introspection routes; the second
+route is only another REST encoding of it (form in, no envelope), so there is no second
+RPC. An active answer also carries `audience`, `not_before`, `token_id` and `token_type`
+(`Bearer`), and for a user's token `amr` and `auth_time` (below). When `active` is false,
+every other field is unset.
+
+**Enrolment at sign-in.** When the tenant's [policy](authentication.md#tenant-policy)
+requires MFA of a user who has none, `Login`, `OAuthService.Authorize`,
+`SSOService.Authorize` (single sign-on, not ready), the social sign-in and
+`FinishOPAQUELogin` (experimental) fail with `UNAUTHENTICATED`, reason
+`mfa_enrollment_required`, and `enrollment_token` and `expires_in` in the error metadata.
+`BeginMFAEnrollment` (with the same application's credentials and the `enrollment_token`)
+returns `secret`, `otpauth_uri` and `expires_in`. Then send the app's first code with
+`enrollment_token` in place of `mfa_token`: `LoginMFARequest.enrollment_token`,
+`AuthorizeRequest.enrollment_token` or `SSOAuthorizeRequest.enrollment_token`, each with
+`mfa_code`. The answer (`LoginMFAResponse`, `AuthorizeResponse`, `SSOAuthorizeResponse`)
+then carries `recovery_codes`, shown only this once. The reasons are those of REST:
+`invalid_enrollment_token`, `invalid_mfa_code`, `invalid_mfa_token` (an
+`enrollment_token` sent as `mfa_token`), `mfa_not_started`, `mfa_busy`, `mfa_unavailable`,
+and `invalid_request` for a mix of tokens. `AccountService.DisableMFA`
+fails with `PERMISSION_DENIED`, reason `mfa_required_by_policy`, while the rule covers the
+user.
+
+`IntrospectResponse` has `amr` and `auth_time` (a `Timestamp`): how and when the user
+signed in, read from the session. Chabi puts these values in `amr`: `pwd`, `otp`, `user`
+and `mfa`; see [`amr` and `auth_time`](authentication.md#how-the-user-signed-in-amr-and-auth_time).
+
 ### OAuthService
 
-The OAuth 2.0 authorization code flow with PKCE, the token endpoint and OpenID Connect
-userinfo.
+The OAuth 2.0 authorization code flow with PKCE, the token endpoint, token revocation
+and OpenID Connect userinfo.
 
 | RPC | REST |
 |---|---|
 | `Authorize` | `POST /api/v1/oauth/authorize` |
 | `Token` | `POST /api/v1/oauth/token` |
+| `Revoke` | `POST /api/v1/oauth/revoke` |
 | `UserInfo` | `GET /api/v1/oauth/userinfo` |
 
 `Authorize` takes the authorization request (`client_id`, `redirect_uri`,
@@ -219,6 +256,20 @@ the code's session is on ([known devices](authentication.md#known-devices)).
 `Token` redeems it with `grant_type` `authorization_code` and the `code_verifier`; it
 also serves the `refresh_token` and `client_credentials` grants.
 
+### SSOService (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** Only the
+tenant's sign-in app calls these RPCs, from its server. The rules are in
+[single sign-on](authentication.md#single-sign-on-not-ready).
+
+| RPC | REST |
+|---|---|
+| `Authorize` | `POST /api/v1/sso/authorize` |
+| `Logout` | `POST /api/v1/sso/logout` |
+
+The settings are `TenantService.SetTenantSSOApplication`, `ApplicationService.SetApplicationSSO`
+and `UserService.EndUserSSO`.
+
 ### AccountService
 
 A user's own account. Caller: the user.
@@ -228,6 +279,8 @@ A user's own account. Caller: the user.
 | `GetMe` | `GET /api/v1/users/me` |
 | `UpdateMe` | `PATCH /api/v1/users/me` |
 | `ChangePassword` | `POST /api/v1/users/me/password` |
+| `StartOPAQUESwitch` | `POST /api/v1/users/me/opaque/start` |
+| `FinishOPAQUESwitch` | `POST /api/v1/users/me/opaque/finish` |
 | `GetMyMFA` | `GET /api/v1/users/me/mfa` |
 | `BeginTOTP` | `POST /api/v1/users/me/mfa/totp` |
 | `ConfirmTOTP` | `POST /api/v1/users/me/mfa/totp/confirm` |
@@ -290,6 +343,35 @@ if the user has MFA) returns a `registration_id` and `public_key_json`;
 `invalid_passkey`, `invalid_passkey_registration`, `passkey_not_discoverable`,
 `too_many_passkeys` and `passkey_exists`.
 
+#### OPAQUE sign-in (experimental)
+
+**Experimental, off by default, not independently reviewed.** The rules are those of
+[OPAQUE sign-in](authentication.md#opaque-sign-in-experimental). It is off unless the server
+has `CHABI_OPAQUE_KEY`: the eight RPCs above, and the OPAQUE fields of `Authorize`, answer
+`NOT_FOUND` while it is unset.
+
+- **Sign up:** `StartOPAQUERegister`, then `FinishOPAQUERegister`.
+- **Sign in:** `StartOPAQUELogin` (`email`, `ke1`) returns `login_id`, `ke2` and
+  `expires_in`. `FinishOPAQUELogin` (`login_id`, `ke3`, `device_token`) answers as `Login`
+  does. Or send `opaque_login_id` (field 24) and `ke3` (field 25) in `AuthorizeRequest`, in
+  place of `email` and `password` (mixing them with `email`, `password`, `mfa_token`,
+  `mfa_code` or `enrollment_token`, or sending one without the other, is `INVALID_ARGUMENT`, reason
+  `invalid_input`; mixing them with passkey, social or security-key fields is
+  `INVALID_ARGUMENT`, reason `invalid_request`, or `NOT_FOUND` when that feature is off).
+- **Reset:** with the token from `ForgotPassword`, `StartOPAQUEReset`, then
+  `FinishOPAQUEReset`, which takes no application credentials.
+- **Switch** (a signed-in user, within 5 minutes of signing in): `StartOPAQUESwitch`, then
+  `FinishOPAQUESwitch`.
+
+Protocol messages and records are `bytes`, with no text encoding. The error reasons and the
+rate limit are those of REST, and MFA follows the proof: `FinishOPAQUELogin` fails with
+`mfa_required` and an `mfa_token`, or, when the tenant requires MFA of a user who has none
+(see enrolment at sign-in under [AuthService](#authservice)), with `mfa_enrollment_required`
+and an `enrollment_token`, as `Login` does. Single sign-on does not take OPAQUE.
+
+The tests in this module use a stand-in protocol. One end-to-end test,
+`TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's own client.
+
 #### Sign in with Google or GitHub
 
 **New, not independently reviewed.** The rules are those of the
@@ -321,7 +403,8 @@ answers `PERMISSION_DENIED`, reason `social_login_unavailable`.
 
 ### TenantService
 
-Caller: the root administrator; `GetTenant` also a tenant administrator.
+Caller: the root administrator; `GetTenant`, `GetTenantPolicy` and `UpdateTenantPolicy`
+also a tenant administrator.
 
 | RPC | REST |
 |---|---|
@@ -329,6 +412,16 @@ Caller: the root administrator; `GetTenant` also a tenant administrator.
 | `ListTenants` | `GET /api/v1/tenants` |
 | `GetTenant` | `GET /api/v1/tenants/{tenant_id}` |
 | `UpdateTenant` | `PATCH /api/v1/tenants/{tenant_id}` |
+| `GetTenantPolicy` | `GET /api/v1/tenants/{tenant_id}/policy` |
+| `UpdateTenantPolicy` | `PATCH /api/v1/tenants/{tenant_id}/policy` |
+
+`Tenant` has the four stored policy values (`mfa_required`, `password_min_length`,
+`max_failed_logins`, `lockout_seconds`, fields 10 to 13). The policy RPCs return
+`GetTenantPolicyResponse` and `UpdateTenantPolicyResponse`, each with a `TenantPolicy` in
+`policy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
+(`TenantPolicyLimits`, one `PolicyRange` for each number) and the tenant's `etag`. In
+`UpdateTenantPolicyRequest` every field is `optional`: only those set change, 0 follows the
+server, and `if_match` takes the tenant's `etag`.
 
 ### ApplicationService
 
@@ -398,6 +491,20 @@ The client secret is returned only by `CreateApplication` and
 | RPC | REST |
 |---|---|
 | `ListAuditEvents` | `GET …/audit-events` |
+| `ExportAuditEvents` (new, not independently reviewed) | `GET …/audit-events/export` |
+
+`ExportAuditEvents` reads the trail oldest first, for
+[pulling it into another system](integration.md#pulling-the-audit-trail-into-a-siem). It is a
+unary call that returns `events` and `next_cursor`, not JSON Lines. `limit` is 1 to 1000 (0
+or unset means 500); there is no `offset` or `total`. `next_cursor` is empty only when no
+cursor was sent and nothing matched; a page with fewer events than the limit is the last one
+for now. Leave `cursor`, `from` and `to` unset when you do not use them: a `cursor` that is
+set but empty is `INVALID_ARGUMENT` (`validation_failed`). The rules are those of the
+[REST export](api.md#audit-export).
+
+One response holds a whole page. A client that gets `RESOURCE_EXHAUSTED` because the page is
+larger than its receive limit (4 MiB by default in many gRPC libraries) should ask again
+with a lower `limit` and the same `cursor`, or raise that limit.
 
 ## Message conventions
 
@@ -612,6 +719,10 @@ The operations and their rules are the same. The wire formats differ in these wa
 - **Fields that cannot be changed** are absent from the update messages instead of
   being rejected: a tenant's `slug`, an application's `type`, a user's `email` and
   password.
+- **OPAQUE messages** are `bytes`, where REST uses base64url strings
+  ([OPAQUE sign-in](#opaque-sign-in-experimental)). A request that protobuf cannot decode is
+  refused by gRPC whether OPAQUE is on or off. An invalid OPAQUE message in a request that
+  can be decoded is reason `not_found` while OPAQUE is off.
 - **`limit`.** `0` means the default page size. REST rejects `limit=0`.
 - **`SetRolePermissions`.** An empty `permissions` list removes all permissions from
   the role. REST requires the `permissions` member to be present, to tell an empty
@@ -620,9 +731,10 @@ The operations and their rules are the same. The wire formats differ in these wa
   messages and report errors as every other RPC does, with a status and `ErrorInfo`.
   The REST endpoints use the OAuth 2.0 and OpenID Connect JSON formats instead.
 - **Field names.** Token introspection and userinfo use descriptive names
-  (`subject`, `tenant_id`, `session_id`, `issuer`, `expires_at`, `issued_at`) where
-  REST uses the claim names (`sub`, `tid`, `sid`, `iss`, `exp`, `iat`), and the two
-  times are timestamps rather than Unix seconds.
+  (`subject`, `tenant_id`, `session_id`, `issuer`, `expires_at`, `issued_at`,
+  `audience`, `not_before`, `token_id`) where REST uses the claim names (`sub`, `tid`,
+  `sid`, `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`), and the times, `auth_time` among them,
+  are timestamps rather than Unix seconds.
 - **`Retry-After`.** The value of that REST header is `retry_after_seconds` in the
   error metadata.
 - **CORS** does not exist in gRPC. Browser calls reach Chabi through a gateway, which

@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,9 +71,9 @@ func (s *switchable) cut() {
 	}
 }
 
-// withRedis adds Redis, through a proxy, to the settings of a server. The
-// random secret also gives each test its own keys. Failures never show the URL.
-func withRedis(t *testing.T, env map[string]string, mode string) *switchable {
+// redisProxy points the settings of a server at Redis, through a proxy of its
+// own. Failures never show the URL.
+func redisProxy(t *testing.T, env map[string]string) *switchable {
 	t.Helper()
 	u, err := url.Parse(serviceDSN(t, "CHABI_TEST_REDIS_URL"))
 	if err != nil {
@@ -83,6 +84,14 @@ func withRedis(t *testing.T, env map[string]string, mode string) *switchable {
 	t.Cleanup(p.cut)
 	u.Host = p.addr
 	env["CHABI_REDIS_URL"] = u.String()
+	return p
+}
+
+// withRedis adds Redis, through a proxy, to the settings of a server. The
+// random secret also gives each test its own keys.
+func withRedis(t *testing.T, env map[string]string, mode string) *switchable {
+	t.Helper()
+	p := redisProxy(t, env)
 	env["CHABI_REDIS_SECRET"] = randomHex(t, 24)
 	env["CHABI_CACHE_MODE"] = mode
 	// Long enough that a change seen at once cannot be due to expiry.
@@ -105,7 +114,15 @@ func TestRedisWithEachDatabase(t *testing.T) {
 				b := startProcess(t, env)
 				checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 				checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+				t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
+				t.Run("SSOIgnoresAnOldCopy", func(t *testing.T) {
+					alone := maps.Clone(env)
+					own := redisProxy(t, alone) // the same Redis and secret, over its own connection
+					checkSSOIgnoresAnOldCopy(t, b, startProcess(t, alone), env["CHABI_ADMIN_KEY"], own)
+				})
 				checkRedisOutage(t, a, b, env["CHABI_ADMIN_KEY"], redis)
+				// Last: checkRedisOutage needs servers that have not lost Redis yet.
+				t.Run("SSORedisOutage", func(t *testing.T) { checkSSODuringRedisOutage(t, a, b, env["CHABI_ADMIN_KEY"], redis) })
 			})
 		}
 	}

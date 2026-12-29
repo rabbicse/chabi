@@ -134,6 +134,12 @@ a version of `src` that does not exist, no other module can fetch the SDK. Publi
 then mean the tag `sdk/go/vX.Y.Z`, and the `replace` swapped for a `require` on the tagged
 core version, as for the nested modules above.
 
+The TypeScript SDK in `sdk/typescript/sdk` carries the version of the release. The release
+commit sets it in two places, `version` in its `package.json` (then run `npm install
+--package-lock-only` there, so that the lock file has it too) and `VERSION` in
+`src/version.ts`. The release fails when either differs from the tag. The SDK gets no tag of
+its own, and **the release does not publish it**.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the project's

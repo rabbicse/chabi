@@ -22,6 +22,11 @@ type tenantDoc struct {
 
 	SSOApplicationID string `bson:"sso_application_id"`
 	MFARememberDays  int    `bson:"mfa_remember_days"`
+
+	MFARequired       string `bson:"mfa_required"`
+	PasswordMinLength int    `bson:"password_min_length"`
+	MaxFailedLogins   int    `bson:"max_failed_logins"`
+	LockoutSeconds    int    `bson:"lockout_seconds"`
 }
 
 type applicationDoc struct {
@@ -116,6 +121,7 @@ type sessionDoc struct {
 	SSOSessionID  string     `bson:"sso_session_id"`
 	AuthTime      time.Time  `bson:"auth_time"`
 	DeviceID      string     `bson:"device_id"`
+	AuthMethods   []string   `bson:"auth_methods"`
 }
 
 type refreshTokenDoc struct {
@@ -227,6 +233,7 @@ type ssoSessionDoc struct {
 	LastUsedAt    time.Time  `bson:"last_used_at"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
 	EndedAt       *time.Time `bson:"ended_at"`
+	AuthMethods   []string   `bson:"auth_methods"`
 }
 
 // opaqueRecordDoc is the "opaque" field of a user document.

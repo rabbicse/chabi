@@ -3,24 +3,27 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-const ssoCols = "id, tenant_id, user_id, application_id, token_hash, security_stamp, auth_time, created_at, last_used_at, expires_at, ended_at"
+const ssoCols = "id, tenant_id, user_id, application_id, token_hash, security_stamp, auth_time, created_at, last_used_at, expires_at, ended_at, auth_methods"
 
 func scanSSO(r scanner) (*domain.SSOSession, error) {
 	var x domain.SSOSession
 	var authTime, created, lastUsed, expires int64
 	var ended sql.NullInt64
+	var methods string
 	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.TokenHash, &x.SecurityStamp,
-		&authTime, &created, &lastUsed, &expires, &ended); err != nil {
+		&authTime, &created, &lastUsed, &expires, &ended, &methods); err != nil {
 		return nil, mapErr(err)
 	}
 	x.AuthTime, x.CreatedAt, x.LastUsedAt, x.ExpiresAt = fromMs(authTime), fromMs(created), fromMs(lastUsed), fromMs(expires)
 	x.EndedAt = fromNullMs(ended)
+	x.AuthMethods = strings.Fields(methods)
 	return &x, nil
 }
 
@@ -28,11 +31,11 @@ func (s *Store) CreateSSOSession(ctx context.Context, x *domain.SSOSession) erro
 	// This inserts nothing unless both the user and the application are in
 	// the tenant.
 	n, err := s.exec(ctx, `INSERT INTO sso_sessions (`+ssoCols+`)
-		SELECT ?, u.tenant_id, u.id, a.id, ?, ?, ?, ?, ?, ?, ?
+		SELECT ?, u.tenant_id, u.id, a.id, ?, ?, ?, ?, ?, ?, ?, ?
 		FROM users u JOIN applications a ON a.tenant_id = u.tenant_id
 		WHERE u.tenant_id = ? AND u.id = ? AND a.id = ?`,
 		x.ID, x.TokenHash, x.SecurityStamp, ms(x.AuthTime), ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt),
-		nullMs(x.EndedAt), x.TenantID, x.UserID, x.ApplicationID)
+		nullMs(x.EndedAt), joinMethods(x.AuthMethods), x.TenantID, x.UserID, x.ApplicationID)
 	if err != nil {
 		return err
 	}
@@ -72,9 +75,9 @@ func (s *Store) TouchSSOSession(ctx context.Context, tenantID, id, tokenHash str
 
 func (s *Store) RenewSSOSession(ctx context.Context, x *domain.SSOSession, oldTokenHash string) error {
 	return s.changeSSO(ctx, `UPDATE sso_sessions
-		SET token_hash = ?, security_stamp = ?, auth_time = ?, last_used_at = ?, expires_at = ?
+		SET token_hash = ?, security_stamp = ?, auth_time = ?, last_used_at = ?, expires_at = ?, auth_methods = ?
 		WHERE tenant_id = ? AND id = ? AND user_id = ? AND application_id = ? AND token_hash = ?`,
-		x.TokenHash, x.SecurityStamp, ms(x.AuthTime), ms(x.LastUsedAt), ms(x.ExpiresAt),
+		x.TokenHash, x.SecurityStamp, ms(x.AuthTime), ms(x.LastUsedAt), ms(x.ExpiresAt), joinMethods(x.AuthMethods),
 		x.TenantID, x.ID, x.UserID, x.ApplicationID, oldTokenHash)
 }
 

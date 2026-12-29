@@ -381,3 +381,60 @@ func (w *mfaWorld) storedUser() *domain.User {
 	must(w.t, err)
 	return u
 }
+
+// resettingStore is a racingStore that also runs onTouch, once, as the
+// sign-in records the use of its device: another request acting at that
+// moment.
+type resettingStore struct {
+	*racingStore
+	onTouch func()
+}
+
+func (s *resettingStore) TouchDevice(ctx context.Context, tenantID, userID, id string, seen time.Time, ip, ua string) error {
+	s.mu.Lock()
+	fn := s.onTouch
+	s.onTouch = nil
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return s.racingStore.TouchDevice(ctx, tenantID, userID, id, seen, ip, ua)
+}
+
+// A remembered device removed, and the user's MFA reset by an administrator,
+// after the trust check and before the session is stored: under the tenant's
+// MFA rule the sign-in asks for enrolment, and no session opens with the
+// password alone.
+func TestSkippedMFAUnderRuleWhenDeviceAndMFAGo(t *testing.T) {
+	for _, flow := range []string{"login", "authorize"} {
+		t.Run(flow, func(t *testing.T) {
+			st := &resettingStore{racingStore: &racingStore{Store: memory.New()}}
+			w := newMFAWorldOn(t, st)
+			_, err := w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(7)}, meta)
+			must(t, err)
+			remembered := w.remember("")
+			w.setPolicy(w.tenant.ID, mfaRule("all"))
+			w.Clock.Advance(time.Minute)
+			sessions := w.sessions()
+
+			st.mu.Lock()
+			st.onTouch = func() { must(t, w.Svc.ResetUserMFA(ctx, w.tenant.ID, w.user.ID, meta)) }
+			st.mu.Unlock()
+			st.arm(atTouch, 0)
+			if flow == "login" {
+				tok, u, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(remembered.Device.Token))
+				enrollmentFrom(t, tok == nil && u == nil, err)
+			} else {
+				_, req := spaRequest(t, w.world)
+				az, err := w.Svc.AuthorizeWithPassword(ctx, req, w.user.Email, password, "", withDevice(remembered.Device.Token))
+				enrollmentFrom(t, az == nil, err)
+			}
+			if st.hit != 1 || w.mfaRecordOf(w.user) != nil {
+				t.Fatal("the device was not removed, or MFA not reset, in the window")
+			}
+			if w.sessions() != sessions {
+				t.Fatal("a session was opened with the password alone")
+			}
+		})
+	}
+}

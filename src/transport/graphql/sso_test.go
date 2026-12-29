@@ -1,6 +1,8 @@
 package graphqlapi_test
 
 import (
+	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -239,4 +241,76 @@ func TestSSOCrossTenantGraphQL(t *testing.T) {
 	h.fails(h.gql(adminTok, `mutation($t: ID!, $a: ID!) { setApplicationSSO(tenantId: $t, id: $a, enabled: true) }`,
 		M{"t": w.tenantID, "a": app.str("createApplication.application.id")}), "not_found")
 	h.fails(h.gql(adminTok, `mutation($t: ID!, $u: ID!) { endUserSSO(tenantId: $t, userId: $u) }`, M{"t": w.tenantID, "u": uid}), "not_found")
+}
+
+// wantPromptRedirect fails unless details holds exactly redirect_to: the
+// request's redirect URI with login_required, the issuer and the state.
+func wantPromptRedirect(t *testing.T, step string, details map[string]string) {
+	t.Helper()
+	u, err := url.Parse(details["redirect_to"])
+	if err != nil || len(details) != 1 {
+		t.Fatalf("%s: %d details, want exactly a redirect_to that is a URL", step, len(details))
+	}
+	want := url.Values{"error": {"login_required"}, "iss": {"https://id.test"}, "state": {"xyz-state"}}
+	if q := u.Query(); !reflect.DeepEqual(q, want) {
+		t.Fatalf("%s: redirect_to must have exactly error=login_required, iss and state", step)
+	}
+	if u.RawQuery = ""; u.String() != redirectURI {
+		t.Fatalf("%s: redirect_to does not go to the request's redirect URI", step)
+	}
+}
+
+// loginFailures counts the tenant's user.login.failed audit events.
+func (w *ssoWorld) loginFailures() (n int) {
+	w.h.t.Helper()
+	r := w.h.ok(w.h.gql(adminKey, `query($t: ID!) { auditEvents(tenantId: $t, limit: 100) { items { type } } }`, M{"t": w.tenantID}))
+	items, _ := r.at("auditEvents.items").([]any)
+	for i := range items {
+		if r.str("auditEvents.items."+strconv.Itoa(i)+".type") == "user.login.failed" {
+			n++
+		}
+	}
+	return n
+}
+
+// prompt=none works with a shared sign-in alone. Without one it is refused,
+// before any password is checked, and the refusal says where the application
+// expects it. Single sign-on is not ready to use.
+func TestSSOPromptNoneGraphQL(t *testing.T) {
+	w := ssoSetup(t, nil)
+	refused := func(step, code string, extra M) map[string]string {
+		t.Helper()
+		r := w.authorize(w.signIn, extra)
+		if r.Status != 200 || len(r.Errors) != 1 || r.Errors[0].Extensions.Code != code || r.at("ssoAuthorize") != nil {
+			t.Fatalf("%s: got %d %v, want only the error %q", step, r.Status, r.codes(), code)
+		}
+		return r.Errors[0].Extensions.Details
+	}
+	tok := w.h.ok(w.authorize(w.signIn, M{"email": "ada@example.com", "password": password})).str("ssoAuthorize.ssoToken")
+
+	silent := w.h.ok(w.authorize(w.signIn, M{"ssoToken": tok, "prompt": "none"}))
+	if code, _ := silent.at("ssoAuthorize.code").(string); code == "" {
+		t.Fatal("prompt=none with a shared sign-in returned no code")
+	}
+	if silent.at("ssoAuthorize.ssoToken") != nil {
+		t.Fatal("prompt=none with a shared sign-in returned an ssoToken")
+	}
+
+	wantPromptRedirect(t, "no token", refused("no token", "login_required", M{"prompt": "none"}))
+	// The wrong password would be recorded if it were checked.
+	for step, pw := range map[string]string{"right password": password, "wrong password": "not the password"} {
+		wantPromptRedirect(t, step, refused(step, "login_required", M{"prompt": "none", "email": "ada@example.com", "password": pw}))
+	}
+	if n := w.loginFailures(); n != 0 {
+		t.Fatalf("%d user.login.failed events: prompt=none checked a password", n)
+	}
+	if d := refused("none login", "invalid_request", M{"prompt": "none login", "ssoToken": tok}); len(d) != 0 {
+		t.Fatalf("prompt=none with another value: %d details, want none", len(d))
+	}
+
+	// The audit list does show a password that was checked.
+	w.h.fails(w.authorize(w.signIn, M{"email": "ada@example.com", "password": "not the password"}), "invalid_credentials")
+	if n := w.loginFailures(); n != 1 {
+		t.Fatalf("%d user.login.failed events after a wrong password, want 1", n)
+	}
 }

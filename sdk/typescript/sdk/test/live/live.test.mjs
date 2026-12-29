@@ -1,0 +1,326 @@
+// The SDK against a real Chabi. `npm test` does not include this file; run.mjs runs it.
+//
+// Chabi has to be started with CHABI_MFA_KEY (for the MFA step), with
+// CHABI_ID_TOKEN_ALG=RS512 (the algorithm of access tokens, so that only `token_use` tells
+// an ID token apart) and with a rate limit that leaves room for the run. examples/setup.sh
+// then makes the applications.
+//
+// No assertion here compares tokens or secrets as values: its message would print them.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { ChabiApiError, MfaRequiredError, SignedOutError, TokenError } from "../../dist/index.js";
+import { PublicClient, createPkce, memoryStore } from "../../dist/client.js";
+import { ConfidentialClient, RefreshGate } from "../../dist/server.js";
+import { createVerifier } from "../../dist/verify.js";
+import { readEnv } from "./env.mjs";
+import { totp } from "./totp.mjs";
+
+const { values: env, missing } = readEnv();
+if (missing.length > 0) throw new Error(`not set: ${missing.join(", ")}`);
+
+const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\]|.*\.localhost)$/.test(new URL(env.CHABI_URL).hostname);
+const connection = { baseUrl: env.CHABI_URL, issuer: env.CHABI_ISSUER, ...(LOOPBACK ? {} : { allowInsecureHttp: true }) };
+
+/** `fetch`, and the paths it was called for. */
+function counted() {
+  const paths = [];
+  const counting = (url, init) => {
+    paths.push(new URL(url).pathname);
+    return fetch(url, init);
+  };
+  return { fetch: counting, count: (path) => paths.filter((p) => p === path).length };
+}
+
+const JWKS = "/.well-known/jwks.json";
+const REFRESH = "/api/v1/auth/refresh";
+
+const app = new ConfidentialClient({ ...connection, clientId: env.CHABI_CLIENT_ID, clientSecret: env.CHABI_CLIENT_SECRET });
+const otherApp = new ConfidentialClient({ ...connection, clientId: env.CHABI_OTHER_CLIENT_ID, clientSecret: env.CHABI_OTHER_CLIENT_SECRET });
+
+const verifierFor = (audience, options = {}) =>
+  createVerifier({
+    issuer: env.CHABI_ISSUER,
+    audience,
+    jwksUrl: env.CHABI_URL.replace(/\/+$/, "") + JWKS,
+    allowInsecureHttp: !LOOPBACK,
+    ...options,
+  });
+
+const newUser = () => ({ email: `sdk-ts-${randomBytes(8).toString("hex")}@example.com`, password: "correct horse battery staple" });
+
+/** Registers a user of its own for one test and signs in, both through `client`. */
+async function signedUp(client = app) {
+  const given = newUser();
+  const user = await client.register(given);
+  return { given, user, tokens: await client.login(given) };
+}
+
+async function rejection(promise) {
+  try {
+    await promise;
+  } catch (e) {
+    return e;
+  }
+  assert.fail("expected a rejection");
+}
+
+/** The call was refused by Chabi with this status and this code. */
+async function refused(promise, status, code) {
+  const error = await rejection(promise);
+  assert.ok(error instanceof ChabiApiError, String(error));
+  assert.deepEqual([error.status, error.code], [status, code]);
+  return error;
+}
+
+/** The verifier did not accept the token, for this reason. */
+async function notAccepted(promise, reason) {
+  const error = await rejection(promise);
+  assert.ok(error instanceof TokenError, String(error));
+  assert.deepEqual([error.code, error.reason], ["invalid_token", reason]);
+}
+
+test("live: register and sign in", async () => {
+  const given = { ...newUser(), name: "Ada" };
+  const user = await app.register(given);
+  assert.ok(user.id);
+  assert.deepEqual([user.email, user.name, user.emailVerified], [given.email, "Ada", false]);
+  await refused(app.register(given), 409, "email_taken");
+  await refused(app.login({ email: given.email, password: "not the password" }), 401, "invalid_credentials");
+
+  const tokens = await app.login(given);
+  assert.ok(tokens.accessToken && tokens.refreshToken && tokens.sessionId);
+  assert.ok(tokens.expiresIn > 0 && tokens.expiresAt > Date.now());
+  assert.deepEqual([tokens.user?.id, tokens.user?.email], [user.id, given.email]);
+});
+
+test("live: a real access token verifies and carries the claims", async () => {
+  const { given, user, tokens } = await signedUp();
+  const keys = counted();
+  const verifier = verifierFor(env.CHABI_CLIENT_ID, { fetch: keys.fetch });
+  const claims = await verifier.verify(tokens.accessToken);
+  assert.equal(claims.iss, env.CHABI_ISSUER);
+  assert.equal(claims.sub, user.id);
+  assert.equal(claims.email, given.email);
+  assert.deepEqual(claims.aud, [env.CHABI_CLIENT_ID]);
+  assert.equal(claims.clientId, env.CHABI_CLIENT_ID);
+  assert.equal(claims.sid, tokens.sessionId);
+  assert.equal(keys.count(JWKS), 1);
+  assert.equal((await verifier.authenticate(`Bearer ${tokens.accessToken}`)).sub, user.id);
+  assert.equal(keys.count(JWKS), 1, "the second verification needs no request");
+});
+
+test("live: a token of another application is refused", async () => {
+  // Both applications are of one tenant, so its users can sign in to either.
+  const { given, user } = await signedUp();
+  await refused(otherApp.register(given), 409, "email_taken");
+  const { accessToken } = await otherApp.login(given);
+  assert.equal((await verifierFor(env.CHABI_OTHER_CLIENT_ID).verify(accessToken)).sub, user.id, "it is a good token, for the other one");
+  await notAccepted(verifierFor(env.CHABI_CLIENT_ID).verify(accessToken), "aud");
+});
+
+test("live: a real ID token is refused", async () => {
+  const { given, user } = await signedUp();
+  const redirectUri = env.CHABI_VERIFY_REDIRECT_URI;
+  const pkce = await createPkce();
+  const { code } = await app.authorize({ ...given, redirectUri, pkce, scope: "openid email" });
+  const tokens = await app.exchangeCode({ code, redirectUri, verifier: pkce.verifier });
+  assert.ok(tokens.idToken);
+  const verifier = verifierFor(env.CHABI_CLIENT_ID);
+  assert.equal((await verifier.verify(tokens.accessToken)).sub, user.id);
+  await notAccepted(verifier.verify(tokens.idToken), "token_use");
+  // Were it another algorithm, a verifier for access tokens alone would refuse it for that.
+  const algorithmOf = (token) => JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString("utf8")).alg;
+  assert.equal(algorithmOf(tokens.idToken), algorithmOf(tokens.accessToken), "start Chabi with CHABI_ID_TOKEN_ALG=RS512");
+});
+
+test("live: tampered and garbage tokens are refused", async () => {
+  const { user, tokens } = await signedUp();
+  const verifier = verifierFor(env.CHABI_CLIENT_ID);
+  assert.equal((await verifier.verify(tokens.accessToken)).sub, user.id);
+  const [header, payload, signature] = tokens.accessToken.split(".");
+  const flipped = signature.slice(0, 10) + (signature[10] === "A" ? "B" : "A") + signature.slice(11);
+  await notAccepted(verifier.verify([header, payload, flipped].join(".")), "signature");
+  await notAccepted(verifier.verify("not-a-token"), "malformed");
+});
+
+test("live: refresh rotates and reuse ends the session", async () => {
+  const { tokens } = await signedUp();
+  const next = await app.refresh(tokens.refreshToken);
+  assert.ok(next.refreshToken && next.refreshToken !== tokens.refreshToken, "a new refresh token");
+  assert.ok(next.accessToken !== tokens.accessToken, "a new access token");
+  assert.equal(next.sessionId, tokens.sessionId);
+  await refused(app.refresh(tokens.refreshToken), 401, "refresh_token_reused");
+  // The new one was never used. It is refused because the session is gone.
+  await refused(app.refresh(next.refreshToken), 401, "invalid_refresh_token");
+});
+
+test("live: introspection sees a sign-out that offline verification cannot", async () => {
+  const { given, user, tokens } = await signedUp();
+  const live = await app.introspect(tokens.accessToken);
+  assert.deepEqual([live.active, live.sub, live.email, live.clientId], [true, user.id, given.email, env.CHABI_CLIENT_ID]);
+  await app.logout(tokens.refreshToken);
+  assert.equal((await app.introspect(tokens.accessToken)).active, false);
+  assert.equal((await verifierFor(env.CHABI_CLIENT_ID).verify(tokens.accessToken)).sub, user.id);
+});
+
+test("live: client credentials", async () => {
+  const tokens = await app.clientCredentials();
+  assert.ok(tokens.refreshToken === undefined, "no refresh token");
+  const claims = await verifierFor(env.CHABI_CLIENT_ID).verify(tokens.accessToken);
+  assert.equal(claims.sub, env.CHABI_CLIENT_ID);
+  assert.equal(claims.sid, undefined);
+});
+
+/**
+ * Starts contract/server.mjs on a free port and returns `get(path, token)`, which gives the
+ * status and the error code of the answer. It is stopped when the test ends.
+ */
+async function contractApp(t, settings = {}) {
+  const { CHABI_URL, CHABI_ISSUER, CHABI_CLIENT_ID, CHABI_CLIENT_SECRET } = env;
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../../contract/server.mjs", import.meta.url))], {
+    env: { ...process.env, CHABI_URL, CHABI_ISSUER, CHABI_CLIENT_ID, CHABI_CLIENT_SECRET, ...settings, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  t.after(() => {
+    child.kill();
+    return closed;
+  });
+  const url = await new Promise((resolve, reject) => {
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      const started = /on (http:\/\/127\.0\.0\.1:\d+) /.exec(output);
+      if (started) resolve(started[1]);
+    });
+    child.once("error", reject);
+    child.once("close", (code) => reject(new Error(`the contract application ended with code ${code} before it listened`)));
+  });
+  return async (path, token) => {
+    const response = await fetch(url + path, { headers: { Authorization: `Bearer ${token}` } });
+    return [response.status, (await response.json()).error?.code];
+  };
+}
+
+test("live: the contract application refuses a token of another application", async (t) => {
+  const get = await contractApp(t);
+  const own = (await signedUp()).tokens.accessToken;
+  const foreign = (await signedUp(otherApp)).tokens.accessToken;
+  // Chabi itself says that the token is active, so only the check of the client can refuse it.
+  assert.equal((await app.introspect(foreign)).active, true);
+  for (const path of ["/me", "/me/live"]) {
+    assert.deepEqual(await get(path, own), [200, undefined], path);
+    assert.deepEqual(await get(path, foreign), [401, "invalid_token"], path);
+  }
+});
+
+test("live: the contract application accepts the configured algorithm only", async (t) => {
+  const { accessToken } = (await signedUp()).tokens;
+  const { alg } = JSON.parse(Buffer.from(accessToken.split(".")[0], "base64url").toString());
+  const right = await contractApp(t, { CHABI_ACCESS_TOKEN_ALG: alg });
+  assert.deepEqual(await right("/me", accessToken), [200, undefined]);
+  const wrong = await contractApp(t, { CHABI_ACCESS_TOKEN_ALG: alg === "RS256" ? "RS384" : "RS256" });
+  assert.deepEqual(await wrong("/me", accessToken), [401, "invalid_token"]);
+});
+
+/** A public client and the tokens of a user of its own, who signed in with PKCE. */
+async function pkceSignIn(fetch) {
+  const client = new PublicClient({ ...connection, clientId: env.CHABI_PKCE_CLIENT_ID, fetch });
+  const given = newUser();
+  const user = await client.register(given);
+  return { client, given, user, tokens: await client.signInWithPkce({ ...given, redirectUri: env.CHABI_PKCE_REDIRECT_URI }) };
+}
+
+test("live: PKCE sign-in as a public application", async () => {
+  const { client, given, user, tokens } = await pkceSignIn();
+  assert.ok(tokens.refreshToken);
+  const claims = await verifierFor(env.CHABI_PKCE_CLIENT_ID).verify(tokens.accessToken);
+  assert.deepEqual([claims.sub, claims.sid], [user.id, tokens.sessionId]);
+  assert.equal((await client.profile(tokens.accessToken)).email, given.email);
+});
+
+test("live: twenty concurrent callers cause one refresh and the session survives", async () => {
+  const calls = counted();
+  const { client, tokens } = await pkceSignIn(calls.fetch);
+  const store = memoryStore();
+  const session = client.session({ store });
+  await session.adopt(tokens);
+
+  const all = await Promise.all(Array.from({ length: 20 }, () => session.accessToken({ rejected: tokens.accessToken })));
+  assert.equal(new Set(all).size, 1, "all get the same token");
+  assert.ok(all[0] !== tokens.accessToken, "and it is a new one");
+  assert.equal(calls.count(REFRESH), 1);
+  // Had one refresh token been used twice, Chabi would have ended the session.
+  const next = await session.accessToken({ rejected: all[0] });
+  assert.ok(next !== all[0], "the session goes on");
+  assert.equal(calls.count(REFRESH), 2);
+
+  // At the sign-out Chabi ends it too, not only this device.
+  const last = await store.load();
+  await session.signOut();
+  assert.ok((await rejection(session.accessToken())) instanceof SignedOutError);
+  assert.equal((await app.introspect(next)).active, false);
+  await refused(client.refresh(last), 401, "invalid_refresh_token");
+
+  // The same on a server, where the requests of one user meet in the gate.
+  const { tokens: held } = await signedUp();
+  const sent = []; // what each request says of the user it is made for
+  const server = new ConfidentialClient({
+    ...connection,
+    clientId: env.CHABI_CLIENT_ID,
+    clientSecret: env.CHABI_CLIENT_SECRET,
+    fetch: (url, init) => {
+      const headers = new Headers(init.headers);
+      sent.push([headers.get("x-forwarded-for"), headers.get("user-agent")]);
+      return fetch(url, init);
+    },
+  });
+  const gate = new RefreshGate({ refresh: (token, call) => server.refresh(token, call) });
+  const call = { forwarded: { ip: "203.0.113.7", userAgent: "live test" } };
+  const told = ["203.0.113.7", "live test"];
+  const answers = await Promise.all(Array.from({ length: 20 }, () => gate.refresh(held.refreshToken, held.sessionId, call)));
+  assert.deepEqual(sent, [told], "one refresh, made for the user");
+  assert.equal(new Set(answers.map((answer) => answer?.accessToken)).size, 1);
+  assert.equal((await gate.refresh(answers[0].refreshToken, held.sessionId, call))?.sessionId, held.sessionId);
+  assert.deepEqual(sent, [told, told]);
+});
+
+test("live: the MFA step with a recovery code", async () => {
+  const { given, user, tokens } = await signedUp();
+  const bearer = tokens.accessToken;
+  const setup = await app.request("POST", "/api/v1/users/me/mfa/totp", { bearer, body: { password: given.password } }).catch((error) => {
+    if (error.status === 403 && error.code === "mfa_unavailable") assert.fail("start Chabi with CHABI_MFA_KEY");
+    throw error;
+  });
+  const { recovery_codes: recoveryCodes } = await app.request("POST", "/api/v1/users/me/mfa/totp/confirm", {
+    bearer,
+    body: { mfa_code: totp(setup.secret, Date.now()) },
+  });
+  assert.ok(Array.isArray(recoveryCodes) && recoveryCodes.length > 0);
+
+  const step = await rejection(app.login(given));
+  assert.ok(step instanceof MfaRequiredError, String(step));
+  const { mfaToken } = step;
+  assert.ok(mfaToken !== "" && step.expiresIn > 0);
+  await refused(app.loginMfa({ mfaToken, mfaCode: "000000" }), 401, "invalid_mfa_code");
+  // After a wrong code the same mfaToken still works, once.
+  const signedIn = await app.loginMfa({ mfaToken, mfaCode: recoveryCodes[0] });
+  assert.ok(signedIn.refreshToken);
+  assert.equal(signedIn.user?.id, user.id);
+  await refused(app.loginMfa({ mfaToken, mfaCode: recoveryCodes[1] }), 401, "invalid_mfa_token");
+
+  // The same user in the public application: signInWithPkce takes both steps, as the README shows.
+  const client = new PublicClient({ ...connection, clientId: env.CHABI_PKCE_CLIENT_ID });
+  const redirectUri = env.CHABI_PKCE_REDIRECT_URI;
+  const second = await rejection(client.signInWithPkce({ ...given, redirectUri }));
+  assert.ok(second instanceof MfaRequiredError, String(second));
+  assert.ok(second.mfaToken !== "" && second.expiresIn > 0);
+  await refused(client.signInWithPkce({ mfaToken: second.mfaToken, mfaCode: "000000", redirectUri }), 401, "invalid_mfa_code");
+  const throughPkce = await client.signInWithPkce({ mfaToken: second.mfaToken, mfaCode: recoveryCodes[2], redirectUri });
+  assert.ok(throughPkce.refreshToken);
+  const claims = await verifierFor(env.CHABI_PKCE_CLIENT_ID).verify(throughPkce.accessToken);
+  assert.deepEqual([claims.sub, claims.sid], [user.id, throughPkce.sessionId]);
+});

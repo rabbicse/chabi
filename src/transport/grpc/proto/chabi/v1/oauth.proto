@@ -7,8 +7,8 @@ import "chabi/v1/types.proto";
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
 // OAuthService is the OAuth 2.0 authorization code flow with PKCE, the token
-// endpoint and the OpenID Connect userinfo endpoint. It is the gRPC form of
-// the REST routes under /api/v1/oauth.
+// endpoint, token revocation and the OpenID Connect userinfo endpoint. It is
+// the gRPC form of the REST routes under /api/v1/oauth.
 //
 // The flow is API-only: the application collects the user's email and
 // password itself and obtains the authorization code with one call to
@@ -57,6 +57,29 @@ service OAuthService {
   // INVALID_ARGUMENT with reason "unsupported_grant_type".
   rpc Token(TokenRequest) returns (TokenResponse);
 
+  // Revoke ends the session behind a refresh token or an access token of the
+  // calling application: the session's refresh tokens stop working and its
+  // access tokens are refused from then on. It is the gRPC form of
+  // POST /api/v1/oauth/revoke.
+  //
+  // The application authenticates as for Token (Basic authorization
+  // metadata, or client_id and client_secret). A public application sends
+  // client_id alone.
+  //
+  // A token that is unknown or malformed, an expired access token, a token
+  // whose session is already revoked, and a token of another application or
+  // another tenant, gets the same empty answer as one that was revoked, and
+  // nothing is changed for it. To end a session reliably, revoke its refresh
+  // token: a used or expired refresh token still ends its session.
+  //
+  // Error reasons specific to this RPC: "invalid_request" when token is
+  // empty and "unsupported_token_type" for a client_credentials token of the
+  // calling application, which has no session and expires on its own (both
+  // INVALID_ARGUMENT), and "invalid_client" (UNAUTHENTICATED) when the
+  // application cannot be identified, whatever the reason, including an
+  // "origin" metadata entry that is not one of its allowed_origins.
+  rpc Revoke(RevokeRequest) returns (RevokeResponse);
+
   // UserInfo returns the claims about the user behind the access token sent
   // as "authorization: Bearer <access token>".
   rpc UserInfo(UserInfoRequest) returns (UserInfoResponse);
@@ -64,8 +87,16 @@ service OAuthService {
 
 // AuthorizeRequest is an OAuth 2.0 authorization request together with the
 // user's credentials: either email and password or, to finish signing in a
-// user who has MFA, mfa_token and mfa_code, or external_state and external_code. Mixing them is refused with
+// user who has MFA, mfa_token and mfa_code, or enrollment_token and mfa_code,
+// or external_state and external_code. Mixing them is refused with
 // INVALID_ARGUMENT, reason "invalid_request".
+//
+// For a user who signs in with OPAQUE, opaque_login_id and ke3 take the place
+// of email and password. Mixing them with email, password, mfa_token,
+// mfa_code or enrollment_token, or sending one without the other, is refused
+// with INVALID_ARGUMENT, reason "invalid_input". OPAQUE is experimental, off by
+// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+// set.
 message AuthorizeRequest {
   string client_id = 1;
   // Must exactly match one of the application's registered redirect URIs.
@@ -123,6 +154,27 @@ message AuthorizeRequest {
   // them as with a password.
   string passkey_challenge_id = 21;
   string passkey_credential_json = 22;
+  // From an "mfa_enrollment_required" error, in place of mfa_token, with
+  // mfa_code the first code of the authenticator app
+  // AuthService.BeginMFAEnrollment set up (with this client_id). A right code
+  // turns MFA on, and the response carries ten recovery_codes besides the
+  // code, shown only this once. Sending it with mfa_token, email, password or
+  // any other credential field fails with "invalid_request" ("invalid_input"
+  // with opaque_login_id or ke3).
+  string enrollment_token = 23;
+  // The login_id of AuthService.StartOPAQUELogin, started for this
+  // application. Send it with ke3 and none of email, password, mfa_token,
+  // mfa_code or enrollment_token: mixing, or sending one without the other,
+  // fails with "invalid_input" and does not use the sign-in up. The sign-in
+  // answers "mfa_required" or "mfa_enrollment_required" as with a password.
+  // device_token works with them as with a password. Experimental, off by
+  // default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+  // set.
+  string opaque_login_id = 24;
+  // The client's proof, as in FinishOPAQUELoginRequest. The OPAQUE message, as
+  // bytes. Send it with opaque_login_id. Experimental, off by default, not
+  // independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  bytes ke3 = 25;
 }
 
 message AuthorizeResponse {
@@ -141,6 +193,9 @@ message AuthorizeResponse {
   string iss = 6;
   // The device the code's session is on. Token returns no device.
   DeviceGrant device = 7;
+  // Only after a sign-in with enrollment_token, which set up MFA: ten
+  // recovery codes, shown only this once.
+  repeated string recovery_codes = 8;
 }
 
 message TokenRequest {
@@ -165,6 +220,19 @@ message TokenResponse {
   // authorization_code grant: the scope of the authorization request.
   string scope = 2;
 }
+
+message RevokeRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The refresh token or access token whose session is to end.
+  string token = 3;
+  // Optional: "access_token" makes the server try the token as an access
+  // token first. It only orders the lookup; any other value is ignored.
+  string token_type_hint = 4;
+}
+
+message RevokeResponse {}
 
 message UserInfoRequest {}
 

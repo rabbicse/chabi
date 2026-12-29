@@ -31,7 +31,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
 | **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
-| **Optional second step: a TOTP or recovery code.** There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
+| **A second step: a TOTP or recovery code,** chosen by the user or required by the tenant. There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
 | **Rate limit and lockout on every sign-in path, and on password and MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
 | **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
 | **Zero third-party dependencies in the core**, enforced in CI; SHA-pinned CI actions; signed, attested releases with an SBOM. | Most of the supply-chain surface of a typical auth server. |
@@ -39,17 +39,23 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 
 What Chabi does **not** give you yet, so you can plan around it:
 
-- **MFA is each user's choice, and a passkey sign-in skips the code.** Users can add
+- **MFA is each user's choice unless the tenant requires it, and a passkey sign-in skips
+  the code.** A tenant can require MFA of all its users or of its administrators
+  ([tenant policy](authentication.md#tenant-policy)); the first set-up is trust on first
+  use (see [the limits](#multi-factor-authentication)). Users can add
   [security keys](#security-keys-webauthn) as a second factor, and, when `CHABI_PASSKEYS` is
   on, [sign in with a passkey](#passkey-sign-in) (both new, not independently reviewed),
-  which counts as MFA. A passkey is never the only way in. Tenants cannot require MFA yet
-  ([roadmap](roadmap.md)). Authenticator app codes can be phished. See
+  which counts as MFA. A passkey is never the only way in. A tenant cannot require security
+  keys, and authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
 - **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
   a stolen access token works until it expires. Keep lifetimes short and keep tokens
   out of browsers (see below).
-- **Offline verification means delayed revocation.** A revoked session's access token
-  verifies until it expires; use introspection where that matters.
+- **Offline verification means delayed revocation.** A session ends by sign-out
+  (`/api/v1/auth/logout`) or by revoking its refresh token or an unexpired access token
+  (`/api/v1/oauth/revoke`).
+  Either way its access token verifies offline until it expires; use introspection where
+  that matters. See [token revocation and introspection](#token-revocation-and-introspection).
 - **Each instance has its own rate limit** unless Redis shares it, and the root admin
   key is a single shared secret. See [known trade-offs](#known-trade-offs).
 - **Safe defaults that need turning on**: email verification (and with it
@@ -114,6 +120,9 @@ which push people toward predictable patterns:
 - The email address, its part before the `@`, and a single repeated character are
   refused.
 - No forced periodic rotation, no hints, no knowledge-based questions.
+- A tenant can ask for a longer minimum, up to 128 characters (or the server's, if that
+  is longer), in its [policy](authentication.md#tenant-policy), never a shorter one. The
+  checks above stay the same for every tenant.
 
 ### Why PBKDF2 and not Argon2 or bcrypt
 
@@ -132,9 +141,9 @@ an authenticator app code (TOTP), a recovery code or a
 
 - **It cannot be skipped,** except on a [remembered device](#known-devices) when the tenant
   allows it (below). Direct sign-in and the authorization code flow use the same
-  checks. Legacy sign-in has no second step, so it refuses users who have MFA. If the
-  database fails, the key is missing, or a secret cannot be decrypted, sign-in fails. It
-  never falls back to only the password.
+  checks. Legacy sign-in has no second step, so it refuses users who have MFA, and users
+  whom the tenant requires to have it. If the database fails, the key is missing, or a
+  secret cannot be decrypted, sign-in fails. It never falls back to only the password.
 - **Each code works once, across all instances.** Using a code and saving that it was
   used happen in one update, which succeeds only if the record has not changed.
 - **Guesses are counted before they are checked,** and all instances share the count.
@@ -149,6 +158,15 @@ an authenticator app code (TOTP), a recovery code or a
   with one token and different right codes, exactly one succeeds. A wrong code spends
   nothing. This holds once every instance runs a version with single-use tokens: during a
   rolling upgrade, instances on an earlier version still accept a token more than once.
+- **A tenant can require it** (`mfa_required`, `all` or `admins`). A covered user without
+  MFA gets an `enrollment_token` instead of a session, and no session or token exists until
+  the first code of the new authenticator is right. The token is sealed under its own label,
+  so it cannot be used as an `mfa_token` or the reverse, and it stops working once MFA is
+  on. A covered user's sessions opened without a second step stop at their next check by
+  Chabi, a covered user cannot turn MFA off, and the rule is read from the main database,
+  never the cache.
+  Access tokens and introspection say how the user signed in (`amr`, `auth_time`). See
+  [tenant policy](authentication.md#tenant-policy).
 - **A stolen user token is not enough to change MFA,** for a user with a password.
   Turning it on needs the password. Turning it off or replacing the recovery codes needs
   the password and a code. A user with an OPAQUE record has no password to give, so a
@@ -161,8 +179,21 @@ It also has limits:
 - **TOTP can be phished.** A fake sign-in page can pass on a password and code while the
   code still works. A [security key](#security-keys-webauthn) is checked against the origin,
   but a user can still choose a code, so this stays until tenants can require keys.
-- **Tenants cannot require MFA,** and tokens do not say how the user signed in (there is
-  no `amr` claim). Your APIs cannot tell whether a session used MFA.
+- **The first set-up under a tenant's rule is trust on first use.** Until a user the rule
+  covers has set MFA up, whoever knows their password (or controls their Google or GitHub
+  account) can set up their own authenticator at sign-in. The same holds after an
+  administrator turns the user's MFA off. The user is told by email, and
+  `CHABI_REQUIRE_EMAIL_VERIFICATION` at least makes sure the address was verified first.
+- **A tenant's rule does not reach access tokens that applications verify themselves.**
+  Turning it on stops sessions at their next check by Chabi; an access token already issued
+  passes offline checks until it expires. Check `amr` in your API, or use introspection.
+- **A passkey counts as a second factor on the authenticator's own word.** Chabi does not
+  check attestation, so a passkey meets the tenant's rule and gets `user` and `mfa` in `amr`
+  because the authenticator says it verified the user.
+- **A tenant's password minimum does not reach OPAQUE passwords.** The server never sees
+  them (OPAQUE is experimental, off by default and not independently reviewed).
+- **A tenant administrator can turn the rule off,** so a stolen administrator token can
+  too. The change is audited as `tenant.policy.updated`.
 - **MFA applies when signing in.** Refreshing a session, and changing or resetting the
   password, do not need a code. A password reset does not turn MFA off.
 - **Administrators can turn MFA off without a code,** including their own, so a stolen
@@ -500,7 +531,7 @@ Limits:
 ## OPAQUE sign-in (experimental)
 
 [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental) is **experimental, off by
-default and not independently reviewed**, and is served over REST only. Chabi uses an
+default and not independently reviewed**, and is served over REST, GraphQL and gRPC. Chabi uses an
 implementation of OPAQUE (RFC 9807) that runs the RFC's test vectors. The main
 protections are:
 
@@ -589,6 +620,48 @@ Its limits:
   Reuse revokes the session.
 - **Revocation.** Chabi's own endpoints and introspection check the session, user and
   tenant on every call. Offline verifiers learn of a revocation when the token expires.
+  That holds for both ways to end a session: sign-out and token revocation.
+
+### Token revocation and introspection
+
+`POST /api/v1/oauth/revoke` and `POST /api/v1/oauth/introspect` use the request and
+answer formats of RFC 7009 and RFC 7662, so that OAuth libraries can call them. Chabi
+does not claim more than that. The rules:
+
+- **A token is bound to its application.** Only the application a token was issued to can
+  revoke it. Any other application, in the same tenant or another, gets success and the
+  session lives.
+- **One answer for every application that cannot be identified.** A wrong secret, an
+  unknown or disabled application, an origin that is not allowed and a public application
+  where a confidential one is needed are all `invalid_client`, on all three transports.
+- **Body only.** The token and the credentials are read from the form body, never from
+  the query string: Chabi never reads them from the URL.
+- **Introspection needs a confidential application**, and answers exactly
+  `{"active":false}` for everything that is not an active access token of the caller's
+  tenant. Asking about a refresh token does not spend it.
+- **Audited without the token.** A revocation that ends a session records
+  `token.revoked` with the session and the kind of token. The token, its hash and its
+  `jti` are never logged or audited. A request that revokes nothing records nothing.
+- **Rate limited** per client address, with the same budget as sign-in.
+
+Known differences and limits:
+
+- Revoking a refresh token or an unexpired access token ends the whole session, refresh
+  token and all. One access token cannot be revoked while its session lives.
+- A session that came from a shared sign-in (single sign-on, not ready to use) ends alone. The
+  shared sign-in goes on, so the application can be opened again without a password.
+- A resource server that verifies access tokens offline accepts them until `exp`. A
+  revocation is seen at once by Chabi's API and by both introspection routes.
+- An expired access token revokes nothing; revoke the refresh token to sign out.
+- Client-credentials tokens cannot be revoked (`unsupported_token_type`). They expire on
+  their own.
+- A token that belongs to another application is answered with success and left alone.
+  RFC 7009 section 2.1 describes refusing that request; Chabi does not, so that the
+  endpoint cannot be used to find out which tokens exist. `logout` has always done this.
+- Introspection reports access tokens only, has no `scope` member, and takes application
+  credentials only (no bearer token for the caller).
+- A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
+  object.
 
 ## OAuth 2.0 authorization code flow
 
@@ -615,8 +688,19 @@ ID tokens are marked `token_use: id` and are refused as access tokens by Chabi a
 the `guard` package; other verifiers should check that claim.
 
 Limits to know: there is no consent screen (every application in a tenant is
-first-party) and no browser single sign-on yet, so each application's flow asks for the
-password.
+first-party). Each application's flow asks for the password, because single sign-on, below, is
+built and tested, but not ready to use and not independently reviewed.
+
+## Single sign-on (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** It is off
+until the root key chooses a sign-in app for a tenant. Its security is described in two
+documents for the independent reviewer:
+
+- [Threat model](design/sso-threat-model.md): what is protected, who holds what, each threat
+  with the rule and test for it, what is accepted, and what the sign-in app must do.
+- [Review checklist](design/sso-review-checklist.md): each rule with its code, its test and how
+  to break it, what was not tested, and the sign-off.
 
 ## Request handling
 
@@ -646,13 +730,37 @@ cross-tenant introspection and refresh.
 
 Security-relevant events are recorded per tenant with actor, target, IP address, user
 agent and request ID: sign-ins and failures, lockouts, refreshes, reuse detection,
-logouts, password and email changes, social sign-ins, links and failures
+logouts, token revocations, password and email changes, social sign-ins, links and failures
 (`user.external.*`), new, remembered and removed devices, skipped MFA steps, and every
 administrative change. Read them at
 `GET /api/v1/tenants/{id}/audit-events`.
 
 A failure to write an audit event is logged but does not fail the operation, so the
-trail is best-effort rather than transactional.
+trail is best-effort rather than transactional. Chabi gives each write at most 20 seconds,
+also when the client has gone. An event that is not written in that time is lost: the log
+has only its type, its tenant and the error.
+
+**Export (new, not independently reviewed).** Another system can pull the trail oldest
+first with `GET /api/v1/tenants/{id}/audit-events/export`, GraphQL `auditExport` or gRPC
+`ExportAuditEvents`. [Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+shows how. For security, know this:
+
+- **Who may read it** is the same as for the list: the root admin key, or an administrator
+  of that tenant. A cursor is bound to its tenant and its `type` and `actor_id` filters, and
+  is refused elsewhere. There is no credential that can only read the audit trail, so
+  protect the one the export runs with like any other administrator credential.
+- **An event can be missed.** An event carries the time of the instance that made it, and is
+  stored a little later. The export holds back the events of the last 10 seconds so that
+  late ones can arrive. The difference between two instances' clocks and the time a write
+  takes count together against those 10 seconds. Instances whose clocks are more than 10
+  seconds apart can therefore cause a missed event, and so can a smaller difference with a
+  slow write. Keep the clocks in sync, and if a gap matters, read an overlapping time window
+  again **without** the cursor: with a cursor, `from` cannot go back before it.
+- **An event that was never written is not in the export either.** Watch the logs for
+  `audit event not recorded`.
+- **The lines hold personal data:** user IDs, IP addresses and user agents. They hold no
+  passwords, tokens or secrets. What the receiving system keeps, and for how long, is
+  outside Chabi's control: events of a deleted user stay in both places.
 
 ## Known trade-offs
 
@@ -778,7 +886,8 @@ server-side secret.
 - **HTTPS everywhere** with HSTS; `Secure` cookies are dropped over plain HTTP.
 - **Refresh in one place** and merge concurrent refreshes, or rotation's reuse
   detection will sign users out (and teach them to ignore it).
-- **Sign out through Chabi** (`/api/v1/auth/logout`) so the session dies on the
+- **Sign out through Chabi** (`/api/v1/auth/logout`, or `/api/v1/oauth/revoke` with the
+  refresh token) so the session dies on the
   server, not just in one browser.
 - **Authorize on the server.** Hiding a button is presentation; the API checks the
   permission on every request.
@@ -827,8 +936,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Set `CHABI_KEYS_ENCRYPTION_KEY` (from a secret manager, not stored with the
       keys) so key files and their backups are encrypted.
 - [ ] To offer MFA, set `CHABI_MFA_KEY` from a secret manager and back it up apart from
-      the database. Every instance needs the same value. Ask administrators to turn MFA
-      on, because Chabi cannot require it. Keep every server's clock accurate.
+      the database. Every instance needs the same value. To require MFA, set the tenant's
+      [policy](authentication.md#tenant-policy) (`mfa_required`), after every instance runs
+      a version that has it. Keep every server's clock accurate.
 - [ ] Leave `CHABI_OPAQUE_KEY` unset unless you accept an experimental sign-in that has
       not been independently reviewed. If you set it, use a secret manager, give every
       instance the same value and back it up apart from the database.

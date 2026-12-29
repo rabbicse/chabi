@@ -1209,7 +1209,7 @@ func TestWebAuthnNeverMixesTheSteps(t *testing.T) {
 		"challenge_id, password": {WebAuthnChallengeID: id, Email: email, Password: password},
 	}
 	// LoginSecondStep's message names only the second step's fields.
-	const secondStep = "send mfa_token with mfa_code, or with webauthn_challenge_id and webauthn_credential"
+	const secondStep = "send mfa_token with mfa_code or with webauthn_challenge_id and webauthn_credential, or enrollment_token with mfa_code, and nothing else"
 	before := w.sessions()
 	for name, in := range mixed {
 		_, _, err := w.Svc.LoginSecondStep(ctx, w.app, in, meta)

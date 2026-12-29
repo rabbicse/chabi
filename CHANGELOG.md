@@ -10,6 +10,121 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **OPAQUE sign-in over GraphQL and gRPC. Experimental, off by default, not independently
+  reviewed.** An application that speaks GraphQL or gRPC can now sign up, sign in, reset a
+  password with a reset token and switch a signed-in user to a new record, as over REST.
+  Each fails with `not_found` while `CHABI_OPAQUE_KEY` is unset. No change for REST callers.
+  - GraphQL: the mutations `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`,
+    `finishOpaqueRegister`, `startOpaqueReset`, `finishOpaqueReset`, `startOpaqueSwitch` and
+    `finishOpaqueSwitch`. Protocol messages are base64url strings, as in REST.
+  - gRPC: `AuthService.StartOPAQUELogin`, `FinishOPAQUELogin`, `StartOPAQUERegister`,
+    `FinishOPAQUERegister`, `StartOPAQUEReset` and `FinishOPAQUEReset`, and
+    `AccountService.StartOPAQUESwitch` and `FinishOPAQUESwitch`. Protocol messages are
+    `bytes`.
+  - The authorization request takes an OPAQUE proof in both: `opaqueLoginId` and `ke3` in
+    GraphQL's `authorize`, `opaque_login_id` (field 24) and `ke3` (field 25) in gRPC's
+    `OAuthService.Authorize`.
+  - A tenant's MFA rule (see tenant policy below) applies after the proof in both, as over
+    REST: `mfa_enrollment_required` with an `enrollment_token`. An `enrollment_token` next to
+    the OPAQUE fields is `invalid_input`.
+- **Token revocation, and introspection without the envelope.** Two new REST routes for
+  OAuth client and resource-server libraries: `POST /api/v1/oauth/revoke` uses the request
+  and answer formats of RFC 7009, and `POST /api/v1/oauth/introspect` those of RFC 7662
+  (form-encoded request, no Chabi envelope, errors as `{"error", "error_description"}`).
+  Revocation is also the GraphQL mutation `revokeToken` and the gRPC RPC
+  `OAuthService.Revoke`. `POST /api/v1/auth/logout` and `POST /api/v1/auth/introspect` work
+  as before. Chabi makes no claim of conformance to either RFC; the known differences are
+  in [security.md](docs/security.md#token-revocation-and-introspection).
+  - **Revoking a refresh token or an unexpired access token ends the whole session,**
+    refresh token and all. Chabi's own API and both introspection routes refuse its access
+    tokens at once.
+  - **A service that verifies access tokens offline accepts the access token until it
+    expires,** exactly as after a sign-out.
+  - **Client-credentials tokens cannot be revoked.** They have no session; the application
+    they were issued to gets the new error `unsupported_token_type`, and they expire on
+    their own.
+  - A token that is unknown or belongs to another application, and an expired access
+    token, are answered with success and change nothing. To sign out, revoke the refresh
+    token: a used or expired one still ends its session.
+  - **Introspection answers gain four fields in every transport** when the token is active:
+    `aud`, `nbf`, `jti` and `token_type` (`Bearer`) in both REST routes; `audience`,
+    `notBefore`, `tokenId` and `tokenType` on GraphQL's `TokenIntrospection`; `audience`,
+    `not_before`, `token_id` and `token_type` on gRPC's `IntrospectResponse`. The plain
+    route needs a confidential application, reports access tokens only and has no `scope`
+    member.
+  - `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` gain
+    `revocation_endpoint`, `revocation_endpoint_auth_methods_supported`,
+    `introspection_endpoint` and `introspection_endpoint_auth_methods_supported`.
+  - New audit event `token.revoked`, recorded when a revocation ends a session. Its actor
+    is the application; the token is never recorded.
+- **Audit export. New, not independently reviewed.** Another system, such as a SIEM, can
+  pull a tenant's audit trail oldest first and come back later for what is new.
+  `GET /api/v1/tenants/{tenant_id}/audit-events/export` answers JSON Lines
+  (`application/x-ndjson`), one event per line; errors are the usual envelope. GraphQL has
+  `auditExport` and gRPC `AuditService.ExportAuditEvents`, which return the same events as
+  typed objects; a GraphQL request may contain one `auditExport` field. It needs the
+  credential the audit list needs: the root admin key or a tenant administrator.
+  - Filters: `from` (inclusive), `to` (exclusive), `type` and `actor_id`. A page holds 500
+    events unless `limit` (1 to 1000) says otherwise. The `Next-Cursor` response header
+    (`nextCursor`, `next_cursor`) is the place to continue from; browsers can read it
+    through CORS.
+  - Events of the last 10 seconds are held back. An event can still be missed if the
+    difference between the clocks of two instances and the time a write takes come to more
+    than that together; read an overlapping time window again, without the cursor, if that
+    matters, and drop duplicates by `id`.
+  - There is no migration. On MySQL, every page sorts all the events left in its range.
+  - See `docs/integration.md` for the loop a client runs.
+- The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
+  has the number of distinct names in `permission_count`. Before, it held the list as sent,
+  so a request that repeated one name could leave an event of about 1 MiB.
+- **Tenant policy.** A tenant administrator (or root) can require a second factor for all
+  users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
+  minimum password length (`password_min_length`) and a stricter lockout
+  (`max_failed_logins`, `lockout_seconds`) than the server's, over REST, GraphQL and gRPC.
+  A tenant can be stricter than `CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` and
+  `CHABI_LOCKOUT_DURATION`, never looser. A user who must have a second factor and has none
+  sets one up at their next sign-in (`mfa_enrollment_required`). **Turn a rule on only after
+  every instance runs this version.** Turning on `mfa_required` ends sessions that were
+  opened without a second factor, including every session opened before this version, at
+  their next check by Chabi, and a shared sign-in (single sign-on, not ready) opened without
+  one answers `login_required`; access tokens that applications verify themselves stay valid
+  until they expire. See [tenant policy](docs/authentication.md#tenant-policy).
+  - **For apps:** new REST routes `GET` and `PATCH /api/v1/tenants/{tenant_id}/policy` (the
+    `ETag` is the tenant's) and `POST /api/v1/auth/login/mfa/enroll`; a new
+    `enrollment_token` field on `POST /api/v1/auth/login/mfa`,
+    `POST /api/v1/oauth/authorize` and `POST /api/v1/sso/authorize` (single sign-on, not
+    ready), whose answers carry `recovery_codes` after a sign-in that set up MFA; the four
+    policy fields on the tenant representation. GraphQL has `tenantPolicy`,
+    `updateTenantPolicy`, `beginMfaEnrollment`, `enrollmentToken` on `loginMfa`,
+    `AuthorizeInput` and `SSOAuthorizeInput` (single sign-on, not ready), and
+    `recoveryCodes` on `LoginResult`, `Authorization` and `SSOAuthorization`; `loginMfa`'s
+    `mfaToken` is now optional (`String`). gRPC has `TenantService.GetTenantPolicy` and
+    `UpdateTenantPolicy`, `AuthService.BeginMFAEnrollment`, `enrollment_token` on
+    `LoginMFARequest`, `AuthorizeRequest` and `SSOAuthorizeRequest` (single sign-on, not
+    ready), `recovery_codes` on their responses, and `Tenant` fields 10 to 13. New error
+    codes: `mfa_enrollment_required`, `invalid_enrollment_token` and
+    `mfa_required_by_policy`. A change is audited as `tenant.policy.updated`.
+  - **Known limits:** the first set-up at sign-in is trust on first use: until a covered
+    user has set MFA up (and again after an administrator turns it off), whoever knows the
+    password can set up the authenticator; the user is told by email. Passwords for OPAQUE
+    sign-in (experimental) are not length-checked (the server never sees them). A passkey
+    counts as a second factor on the authenticator's own word. A tenant administrator can
+    turn the rule off.
+  - **Upgrading:** a new migration adds four columns to `tenants` and an `auth_methods`
+    column to `sessions` and `sso_sessions`, all with defaults (PostgreSQL and SQLite
+    `0014_tenant_policy`, MySQL `0011_tenant_policy`). MongoDB needs no step: documents
+    without the fields read as `off`, 0 and no methods. The cached tenant record has a new
+    version, so copies cached by the previous version are not used. An older version run
+    against the new schema does not enforce the rules: turn them off before going back.
+- **Tokens say how the user signed in.** Access tokens, ID tokens and introspection carry
+  `amr` and `auth_time` (REST, GraphQL and gRPC; `amr` is also in the discovery document's
+  `claims_supported`). Chabi puts these values in `amr`: `pwd` for a password (also with
+  OPAQUE, which is experimental), `otp` for an authenticator app code, `user` for a security
+  key or a passkey, and `mfa` when a second factor was checked in that sign-in or a passkey
+  stood in for both. A Google or GitHub sign-in and a remembered device add nothing, and
+  sessions opened before this version have no `amr`. A refresh keeps both values.
+  Client-credentials tokens carry neither. Chabi makes no claim of conformance for these
+  values. In Go, `jwt.Claims` has `AMR`.
 - **A Go SDK (`sdk/go`). New, not independently reviewed, not published yet:** install it from a
   checkout. It checks access tokens in an API without a call to Chabi for each request
   (`Verifier`, with `net/http` middleware), and it signs users in and shares one refresh among
@@ -18,6 +133,13 @@ breaking changes; they are marked **Breaking**.
   standard library and `src/jwt` only. `src/guard` is unchanged and stays supported. A CI job
   (`sdk-go`) runs `make test-sdk-go`, live tests against a real Chabi and `examples/verify.py`.
   See `sdk/go/README.md`.
+- **A TypeScript SDK (`sdk/typescript/sdk`). New, not independently reviewed, not published:**
+  install it from a checkout. One half (`@chabi/sdk/verify`) checks access tokens in an API
+  without a call to Chabi for each request. The other half signs users in and shares one
+  refresh among concurrent callers, from a server that holds a client secret
+  (`@chabi/sdk/server`) or from an app that cannot keep one (`@chabi/sdk/client`). A CI job
+  (`sdk-typescript`) runs `make test-sdk-typescript`, live tests against a real Chabi and
+  `examples/verify.py`. See `sdk/typescript/sdk/README.md`.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).
 - **Passkey sign-in. New, not independently reviewed, off by default.** A user who has added
@@ -231,16 +353,16 @@ breaking changes; they are marked **Breaking**.
     the least recently seen.
 - **More of OpenID Connect:** `at_hash`, `prompt` and `max_age`, through REST, GraphQL and
   gRPC. ID tokens now contain `at_hash`, which ties them to their access token, and the
-  `jwt` package has `HalfHash` to check it. `prompt=none` always answers `login_required`
-  and `prompt=consent` answers `consent_required`, without checking the password. Chabi
-  keeps no browser session and has no consent step. `prompt=login`,
+  `jwt` package has `HalfHash` to check it. At `/api/v1/oauth/authorize`, `prompt=none` always
+  answers `login_required` and `prompt=consent` answers `consent_required`, without checking
+  the password. Chabi keeps no browser session and has no consent step. `prompt=login`,
   `prompt=select_account` and `max_age` are accepted, because every request signs the
   user in again. RP-initiated logout and certification are still missing.
 - **OPAQUE sign-in (experimental, off by default, not independently reviewed).** With
   OPAQUE (RFC 9807), the user's device proves that it knows the password, and the password
-  is never sent to Chabi, even at sign-up. It is served over REST only, and is off unless
-  `CHABI_OPAQUE_KEY` is set: until then its routes answer `404 not_found`. MFA follows the
-  proof exactly as it follows a password.
+  is never sent to Chabi, even at sign-up. It is served over REST, GraphQL and gRPC (see the
+  entry above for the last two), and is off unless `CHABI_OPAQUE_KEY` is set: until then its
+  routes answer `404 not_found`. MFA follows the proof exactly as it follows a password.
   - **For apps:** new routes `POST /api/v1/auth/opaque/login/start` and `/login/finish`,
     `/api/v1/auth/opaque/register/start` and `/register/finish` (sign-up),
     `/api/v1/auth/opaque/reset/start` and `/reset/finish` (with a reset token), and
@@ -256,24 +378,23 @@ breaking changes; they are marked **Breaking**.
     be used. The credential identifier is `tenant_id:user_id`, so it stays the same
     through email changes and new registrations. Starting a reset or a switch counts
     towards the account lock, as a sign-in start does, and a locked account answers
-    `423 account_locked` there. GraphQL and gRPC do not have these
-    operations yet.
+    `423 account_locked` there.
   - **For operators:** new migrations add the `opaque_records` and `opaque_logins` tables
     (on MongoDB, an `opaque` field on user documents and an `opaque_logins` collection).
     Every instance needs the same `CHABI_OPAQUE_KEY`, which **cannot be changed or lost
     while anyone uses OPAQUE sign-in;** back it up apart from the database. Hourly
     cleanup also deletes expired sign-ins in progress. See `docs/security.md` for its limits.
-- **Storage for single sign-on, which cannot be used yet.** Every database can now store
+- **Storage for single sign-on, which is not ready to use.** Every database can now store
   shared sign-ins, the links from sessions to them, and which application of a tenant
-  holds them. Nothing creates or accepts a shared sign-in yet, so Chabi behaves as before,
-  and API responses do not change.
+  holds them. This entry adds only the storage. The calls that create and accept a shared sign-in,
+  and the new response fields, are in the entries below.
   - **For operators:** new migrations add the `sso_sessions` table (an `sso_sessions`
     collection on MongoDB), and new columns on `tenants`, `applications` and `sessions`.
     Older servers can keep running during the update. **Creating the index
     `idx_sessions_sso` on a large `sessions` table can make sign-ins wait on
     PostgreSQL** while it is built, so plan the update for a quiet time. Hourly cleanup
     also deletes expired shared sign-ins that no session links to.
-- **The rules for single sign-on, which still cannot be used.** The service now has the
+- **The rules for single sign-on, which is not ready to use.** The service now has the
   rules for starting, using, renewing and ending a shared sign-in, and for the tenant's
   sign-in app and the applications allowed to use it. The stage-3 API (next entry) now
   serves them. Single sign-on is still not ready to use and makes no OpenID
@@ -283,10 +404,10 @@ breaking changes; they are marked **Breaking**.
     `CHABI_SSO_TTL`). A bad value stops Chabi at startup; setting only `CHABI_SSO_TTL`
     below `1h` is one. See [configuration](docs/configuration.md#single-sign-on-not-ready).
   - **For users:** a password reset or change, turning MFA on or off, and disabling a user
-    now also end that user's shared sign-ins. There are none until single sign-on can be
-    used, so nothing changes yet.
-- **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** examples,
-  full checks and an independent review are still to come. `POST /api/v1/sso/authorize`
+    now also end that user's shared sign-ins. A tenant has none until its sign-in app is set,
+    so nothing changes for a tenant without one.
+- **Single sign-on calls over REST, GraphQL and gRPC. Not ready to use yet:** mobile examples,
+  checks on real devices and an independent review are still to come. `POST /api/v1/sso/authorize`
   and `POST /api/v1/sso/logout` take the tenant's sign-in app and its secret from a
   server; a request with an `Origin` header is refused with `origin_not_allowed`. The
   settings routes are `PUT /api/v1/tenants/{tenant_id}/sso-application` (root only),
@@ -301,7 +422,27 @@ breaking changes; they are marked **Breaking**.
   `sso_application_id`, `sso_enabled` and `from_shared_sign_in`). Not independently
   reviewed, and no OpenID certification claim.
 - **Example single sign-on setup (`examples/sso`):** a sign-in app and two web apps.
-  Single sign-on is not ready: still being built and not independently reviewed.
+  Single sign-on is not ready to use, and not independently reviewed. With `prompt=none`, the
+  sign-in app sends a failure back to the application, at the `redirect_to` in Chabi's error,
+  instead of showing its own error page.
+- **An API walk-through of single sign-on (`examples/sso/api`):** one Python file that makes the
+  same calls as the example's three servers, over REST or GraphQL, with no browser. Single
+  sign-on is not ready to use.
+- **Single sign-on errors say where the application expects them.** Single sign-on is not ready
+  to use. `login_required`, `account_selection_required` and `consent_required` from
+  `/api/v1/sso/authorize` carry `redirect_to` in the error's details: the application's
+  redirect URI with `error`, `iss` and, if there was one, `state`. REST has it in
+  `error.details`, GraphQL in `extensions.details` and gRPC in the `ErrorInfo` metadata. Chabi
+  still redirects nobody. No other error carries it.
+- **A threat model and a review checklist for single sign-on**
+  ([threat model](docs/design/sso-threat-model.md),
+  [checklist](docs/design/sso-review-checklist.md)), written by Chabi's authors for an
+  independent reviewer. The review has not been done. Single sign-on is not ready to use. The
+  [deployment guide](docs/deployment.md#backup-and-restore) now says how to end shared sign-ins
+  that come back with an older database.
+- **For contributors: one suite of single sign-on rules on every store,**
+  `internal/service/ssotest`, and end-to-end tests that run single sign-on over REST, GraphQL and
+  gRPC, and on two servers with and without Redis. Single sign-on is not ready to use.
 - **Multi-factor authentication (MFA).** Users can add a second step to sign-in, using an
   authenticator app (TOTP, RFC 6238) or single-use recovery codes. It needs the new
   `CHABI_MFA_KEY`, and works with every database and through REST, GraphQL and gRPC. Chabi
@@ -429,6 +570,29 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **A shared sign-in ends when its new `sso_token` was not delivered.** Single sign-on is not
+  ready to use. If a sign-in through the sign-in app fails after it created the shared
+  sign-in or replaced its token (the application was changed meanwhile, a database call
+  failed, the request was cancelled), or if the database did not say whether the token was
+  replaced, the shared sign-in now ends with every session opened from it, and the user signs
+  in again. Before, the sessions stayed open and a shared logout with the old token did
+  nothing. The audit event is `sso.ended` with the reason `sign_in_not_finished`. Opening an
+  application with an existing `sso_token` is unchanged.
+
+- **Writing an audit event now takes at most 20 seconds.** Before, Chabi set no limit on
+  SQLite, PostgreSQL and MySQL, so a request could wait much longer for a database that did
+  not answer, even after the client had gone. (SQLite itself stops waiting for a lock after 5
+  seconds by default.) On MongoDB each database operation already had a limit, 15 seconds by
+  default. An event that could not be written in that time is lost: only its type, its tenant
+  and the error are logged, not the event itself. The operation does not fail, as for any
+  other audit write that fails.
+
+- **A mixed second step has a new message.** The `invalid_request` answer to a second step
+  that mixes its fields now names `enrollment_token` too. The code is unchanged.
+- **A password reset checks its token before the new password.** The minimum length now
+  depends on the token's tenant, so a reset with an unknown or used token answers
+  `invalid_verification_token` even when the password is also too short. A password that is
+  too short still does not use the token up.
 - **Building Chabi now needs Go 1.27 or newer.** Before, the core module needed Go 1.24 and
   the other modules Go 1.26.
 
@@ -502,6 +666,10 @@ breaking changes; they are marked **Breaking**.
 - The full-stack example's web app is redesigned, and its README shows screenshots.
 
 ### Fixed
+
+- **`ListAuditEvents` over gRPC no longer fails on text that is not valid UTF-8.** One stored
+  event with such a user agent made every page that held it an `INTERNAL` error. The
+  invalid bytes are now answered as U+FFFD.
 
 - **`guard` no longer checks tokens one at a time when Chabi hangs.** It used to fetch
   public keys while holding a lock, so if the keys endpoint accepted connections but never

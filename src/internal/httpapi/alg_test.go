@@ -121,6 +121,9 @@ func TestConfiguredAlgorithms(t *testing.T) {
 			if !slices.Contains(d.Claims, "at_hash") {
 				t.Errorf("discovery does not list at_hash: %v", d.Claims)
 			}
+			if !slices.Contains(d.Claims, "amr") || !slices.Contains(d.Claims, "auth_time") {
+				t.Errorf("discovery does not list amr and auth_time: %v", d.Claims)
+			}
 		})
 	}
 }

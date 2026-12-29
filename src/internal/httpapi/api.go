@@ -113,6 +113,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/register", a.register)
 	a.handle("POST /api/v1/auth/login", a.login)
 	a.handle("POST /api/v1/auth/login/mfa", a.loginMFA)
+	// Enrolment at sign-in, for a tenant whose policy requires MFA.
+	a.handle("POST /api/v1/auth/login/mfa/enroll", a.beginMFAEnrollment)
 	// Security keys (WebAuthn): not_found while no verifier is wired.
 	a.handle("POST /api/v1/auth/login/mfa/webauthn", a.beginKeyLogin)
 	// Passkeys (new, not independently reviewed): not_found unless CHABI_PASSKEYS is set.
@@ -125,7 +127,7 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/email-verification/confirm", a.confirmEmail)
 	a.handle("POST /api/v1/auth/password/forgot", a.forgotPassword)
 	a.handle("POST /api/v1/auth/password/reset", a.resetPassword)
-	// OPAQUE (RFC 9807): REST only for now; not_found while CHABI_OPAQUE_KEY is unset.
+	// OPAQUE (RFC 9807; experimental): not_found while CHABI_OPAQUE_KEY is unset.
 	a.handle("POST /api/v1/auth/opaque/login/start", a.opaqueLoginStart)
 	a.handle("POST /api/v1/auth/opaque/login/finish", a.opaqueLoginFinish)
 	a.handle("POST /api/v1/auth/opaque/register/start", a.opaqueSignUpStart)
@@ -137,6 +139,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
 	a.handle("POST /api/v1/oauth/token", a.oauthToken)
+	a.handle("POST /api/v1/oauth/revoke", a.oauthRevoke)
+	a.handle("POST /api/v1/oauth/introspect", a.oauthIntrospect)
 	// Single sign-on: not ready to use, not independently reviewed.
 	a.handle("POST /api/v1/sso/authorize", a.ssoAuthorize)
 	a.handle("POST /api/v1/sso/logout", a.ssoLogout)
@@ -184,6 +188,9 @@ func (a *API) routes() {
 	a.handle("GET /api/v1/tenants/{tenant_id}", a.getTenant)
 	a.handle("PATCH /api/v1/tenants/{tenant_id}", a.updateTenant)
 	a.handle("PUT /api/v1/tenants/{tenant_id}/sso-application", a.setTenantSSOApplication)
+	// The policy, unlike the tenant itself, is the tenant administrators' too.
+	a.handle("GET /api/v1/tenants/{tenant_id}/policy", a.getTenantPolicy)
+	a.handle("PATCH /api/v1/tenants/{tenant_id}/policy", a.updateTenantPolicy)
 
 	const t = "/api/v1/tenants/{tenant_id}"
 	a.handle("POST "+t+"/applications", a.createApplication)
@@ -225,6 +232,7 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)
 	a.handle("GET "+t+"/audit-events", a.listAuditEvents)
+	a.handle("GET "+t+"/audit-events/export", a.exportAuditEvents)
 
 	a.handle("PUT "+t+"/identity-providers/{provider}", a.setIdentityProvider)
 	a.handle("GET "+t+"/identity-providers", a.listIdentityProviders)

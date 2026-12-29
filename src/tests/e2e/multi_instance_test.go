@@ -49,6 +49,7 @@ func TestInstancesShareState(t *testing.T) {
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
@@ -106,6 +107,7 @@ func TestInstancesShareStateMySQL(t *testing.T) {
 	b := startProcess(t, env)
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
@@ -159,6 +161,7 @@ func TestInstancesShareStateMongoDB(t *testing.T) {
 	b := startProcess(t, env) // B checks that the indexes exist
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
+	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 

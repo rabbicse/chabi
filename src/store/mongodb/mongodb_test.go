@@ -992,28 +992,10 @@ func TestMongoSurvivesFailover(t *testing.T) {
 			}
 		}()
 	}
-	admin := st.client.Database("admin")
 	for range 2 {
 		time.Sleep(time.Second)
-		var before, after struct {
-			Primary string `bson:"primary"`
-			Term    struct {
-				ID bson.ObjectID `bson:"electionId"`
-			} `bson:",inline"`
-		}
-		must(t, admin.RunCommand(t.Context(), bson.D{eq("hello", 1)}).Decode(&before))
-		// force lets a one-member set step down too. It is elected again later.
-		if err := admin.RunCommand(t.Context(), bson.D{eq("replSetStepDown", 3), eq("secondaryCatchUpPeriodSecs", 1), eq("force", true)}).Err(); err != nil && !mongo.IsNetworkError(err) {
-			t.Fatalf("step down: %v", err)
-		}
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			if err := admin.RunCommand(t.Context(), bson.D{eq("hello", 1)}).Decode(&after); err == nil && after.Term.ID != before.Term.ID {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("no new primary was elected")
-			}
-		}
+		before := stepDown(t, st)
+		after := awaitNewPrimary(t, st, before)
 		t.Logf("primary: %s, then %s; %d rounds so far", before.Primary, after.Primary, rounds.Load())
 	}
 	time.Sleep(time.Second)
@@ -1024,6 +1006,48 @@ func TestMongoSurvivesFailover(t *testing.T) {
 	}
 	if n := count(t, st.sessions, bson.D{}); n != rounds.Load() && !t.Failed() {
 		t.Errorf("%d sessions after %d rounds", n, rounds.Load())
+	}
+}
+
+// primaryTerm is what hello answers about the primary: its address and the
+// election that made it primary.
+type primaryTerm struct {
+	Primary string `bson:"primary"`
+	Term    struct {
+		ID bson.ObjectID `bson:"electionId"`
+	} `bson:",inline"`
+}
+
+// stepDown makes the primary step down and returns what hello answered just
+// before. It does not wait for the election that follows.
+func stepDown(t *testing.T, st *Store) primaryTerm {
+	t.Helper()
+	admin := st.client.Database("admin")
+	var before primaryTerm
+	must(t, admin.RunCommand(t.Context(), bson.D{eq("hello", 1)}).Decode(&before))
+	// force lets a one-member set step down too. It is elected again later.
+	if err := admin.RunCommand(t.Context(), bson.D{eq("replSetStepDown", 3), eq("secondaryCatchUpPeriodSecs", 1), eq("force", true)}).Err(); err != nil && !mongo.IsNetworkError(err) {
+		t.Fatalf("step down: %v", err)
+	}
+	return before
+}
+
+// failoverWait is how long a test waits for a new primary after a step-down.
+const failoverWait = 30 * time.Second
+
+// awaitNewPrimary waits until a primary of a later election than before
+// answers, and returns what hello answered then.
+func awaitNewPrimary(t *testing.T, st *Store, before primaryTerm) primaryTerm {
+	t.Helper()
+	admin := st.client.Database("admin")
+	var after primaryTerm
+	for deadline := time.Now().Add(failoverWait); ; time.Sleep(50 * time.Millisecond) {
+		if err := admin.RunCommand(t.Context(), bson.D{eq("hello", 1)}).Decode(&after); err == nil && after.Term.ID != before.Term.ID {
+			return after
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no new primary was elected")
+		}
 	}
 }
 

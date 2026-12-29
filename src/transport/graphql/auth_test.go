@@ -47,7 +47,10 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 	}
 
 	const introspect = `query($token: String!) {
-		introspectToken(token: $token) { active subject tenantId clientId sessionId email roles permissions issuer expiresAt issuedAt }
+		introspectToken(token: $token) {
+			active subject tenantId clientId sessionId email roles permissions issuer expiresAt issuedAt
+			audience notBefore tokenId tokenType amr authTime
+		}
 	}`
 	in := h.ok(h.gql(client, introspect, M{"token": access}))
 	clientID, _, _ := strings.Cut(client, ":")
@@ -55,6 +58,13 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 		in.str("introspectToken.clientId") != clientID || in.str("introspectToken.issuer") != "https://id.test" ||
 		in.str("introspectToken.roles.0") != "viewer" || in.str("introspectToken.expiresAt") <= in.str("introspectToken.issuedAt") {
 		t.Fatalf("introspection: %s", in.Raw)
+	}
+	if aud, _ := in.at("introspectToken.audience").([]any); len(aud) != 1 || aud[0] != clientID || in.str("introspectToken.tokenType") != "Bearer" ||
+		in.str("introspectToken.tokenId") == "" || in.str("introspectToken.notBefore") != in.str("introspectToken.issuedAt") {
+		t.Fatalf("introspection, added fields: %s", in.Raw)
+	}
+	if amr, _ := in.at("introspectToken.amr").([]any); len(amr) != 1 || amr[0] != "pwd" || in.str("introspectToken.authTime") != in.str("introspectToken.issuedAt") {
+		t.Fatalf("introspection, how the user signed in: %s", in.Raw)
 	}
 
 	const refreshMutation = `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken refreshToken } }`
@@ -72,6 +82,11 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 	in = h.ok(h.gql(client, introspect, M{"token": newAccess}))
 	if in.at("introspectToken.active") != false || in.at("introspectToken.subject") != nil || len(in.at("introspectToken.roles").([]any)) != 0 {
 		t.Fatalf("logged-out token still active: %s", in.Raw)
+	}
+	if aud, ok := in.at("introspectToken.audience").([]any); !ok || len(aud) != 0 || in.at("introspectToken.notBefore") != nil ||
+		in.at("introspectToken.tokenId") != nil || in.at("introspectToken.tokenType") != nil ||
+		in.at("introspectToken.amr") != nil || in.at("introspectToken.authTime") != nil {
+		t.Fatalf("inactive introspection says more than inactive: %s", in.Raw)
 	}
 	h.fails(h.gql(client, refreshMutation, M{"rt": newRefresh}), "invalid_refresh_token")
 

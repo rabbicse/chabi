@@ -25,10 +25,12 @@ type resolver struct {
 // ---- caller identification ----
 
 // throttled applies the credential rate limit and returns the caller. Every
-// field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
-// /api/v1/users/me/mfa/, and changePassword, starts with it. It runs once per
-// field, so a document that repeats such a field under many aliases spends one
-// unit of the caller's budget for each.
+// field that REST serves under /api/v1/auth/, /api/v1/oauth/,
+// /api/v1/users/me/mfa/ or /api/v1/users/me/opaque/, and changePassword, starts
+// with it, so every OPAQUE field does (experimental, off by default, not
+// independently reviewed). It runs once per field, so a document that repeats
+// such a field under many aliases spends one unit of the caller's budget for
+// each.
 func (r *resolver) throttled(ctx context.Context) (*caller, error) {
 	c := callerFrom(ctx)
 	if err := r.gate.Throttle(c.meta.IP); err != nil {
@@ -51,6 +53,16 @@ func (r *resolver) client(ctx context.Context, c *caller, a clientArgs, requireC
 		id, secret = c.basicID, c.basicSecret
 	}
 	return r.gate.Client(ctx, id, secret, c.origin, requireConfidential)
+}
+
+// oauthClient is client for revokeToken: an application that cannot be
+// identified is told invalid_client and nothing more (access.Gate.OAuthClient).
+func (r *resolver) oauthClient(ctx context.Context, c *caller, a clientArgs, requireConfidential bool) (*domain.Application, error) {
+	id, secret := deref(a.ClientID), deref(a.ClientSecret)
+	if c.hasBasic {
+		id, secret = c.basicID, c.basicSecret
+	}
+	return r.gate.OAuthClient(ctx, id, secret, c.origin, requireConfidential)
 }
 
 // user requires an end-user access token.

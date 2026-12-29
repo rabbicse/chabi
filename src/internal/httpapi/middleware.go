@@ -194,7 +194,7 @@ func (a *API) cors(w http.ResponseWriter, r *http.Request) bool {
 	allowed := a.originAllowed(r.Context(), origin)
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed, Deprecation, Sunset, Link")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed, Deprecation, Sunset, Link, Next-Cursor")
 	}
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
