@@ -710,6 +710,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Fixed
 
+- **A `User-Agent` that is not valid UTF-8 no longer fails a sign-in on PostgreSQL**, over
+  REST, GraphQL or gRPC. The database refused it, so the request answered `invalid_input`,
+  and the audit event, of a failed attempt too, was not recorded. The same happened when
+  cutting a long one to 256 bytes split a character. Invalid bytes are now stored as
+  U+FFFD, and a long one is cut between characters.
 - **TypeScript SDK** (new, not independently reviewed, not published yet). A `200` answer of
   Chabi to a refresh without usable tokens ends the session in `Session` and `RefreshGate`, so
   the used token is not sent again. `RefreshGate` counts `rememberSeconds` from the arrival of
