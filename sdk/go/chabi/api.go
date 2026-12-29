@@ -375,18 +375,44 @@ func (a *authAPI) LoginMFA(ctx context.Context, step MFAStep) (*Tokens, error) {
 //
 // When a call was given up and ClientConfig.HTTPClient is still busy with it, the next call
 // with the same token does not send it again: it waits for that answer, for the time of one
-// call. When the answer has come since, it is what the next call gets.
+// call. When the answer has come since, it is what the next call gets. When it came so long
+// ago that its access token has ended, its refresh token is exchanged for the next tokens.
 func (a *authAPI) Refresh(ctx context.Context, refreshToken Secret) (*Tokens, error) {
+	return a.refresh(ctx, refreshToken, true)
+}
+
+// refreshAsAnswered is Refresh for a Session, which also gets a late answer whose access token
+// has ended. It saves the refresh token in that before it uses it.
+func (a *authAPI) refreshAsAnswered(ctx context.Context, refreshToken Secret) (*Tokens, error) {
+	return a.refresh(ctx, refreshToken, false)
+}
+
+func (a *authAPI) refresh(ctx context.Context, refreshToken Secret, again bool) (*Tokens, error) {
 	if err := needed(argument{"the refresh token", refreshToken.Reveal()}); err != nil {
 		return nil, err
 	}
 	limited, cancel := context.WithTimeout(ctx, a.http.timeout)
 	defer cancel()
-	if tokens, err, found := a.late.take(ctx, limited, keyOf(refreshToken)); found {
-		return tokens, err
+	return a.refreshWithin(ctx, limited, refreshToken, again)
+}
+
+// refreshWithin has one time limit for all it does. ctx is the caller's, and limited the same
+// with that limit.
+func (a *authAPI) refreshWithin(ctx, limited context.Context, refreshToken Secret, again bool) (*Tokens, error) {
+	key := keyOf(refreshToken)
+	if tokens, err, found := a.late.take(ctx, limited, key); found {
+		if err != nil || !again || !usable(tokens) || tokens.ExpiresAt.After(a.now()) {
+			return tokens, err
+		}
+		next, err := a.refreshWithin(ctx, limited, tokens.RefreshToken, again)
+		if err != nil && endsSession(err) == nil {
+			// The caller has the first token only, and that is used up: its next call goes on from here.
+			a.late.keep(key, tokens)
+		}
+		return next, err
 	}
 	r := a.identified(routeRefresh, members{"refresh_token": refreshToken})
-	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(keyOf(refreshToken), ended, a.refreshed) }
+	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(key, ended, a.refreshed) }
 	return a.refreshed(a.call(limited, r))
 }
 

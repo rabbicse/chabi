@@ -57,7 +57,7 @@ func (l *lateRefreshes) follow(key tokenKey, ended <-chan outcome[json.RawMessag
 		if usable(call.tokens) {
 			// Without a time from Chabi, for as long as the access token is good. Tokens that are
 			// not usable end the session, as a refusal does.
-			keep = max(call.tokens.RefreshExpiresIn, call.tokens.ExpiresIn)
+			keep = lifeOf(call.tokens)
 		} else if call.err != nil && endsSession(call.err) == nil {
 			l.drop(key, call)
 			return
@@ -68,6 +68,25 @@ func (l *lateRefreshes) follow(key tokenKey, ended <-chan outcome[json.RawMessag
 			call.timer = time.AfterFunc(keep, func() { l.drop(key, call) })
 		}
 	}()
+}
+
+func lifeOf(tokens *Tokens) time.Duration { return max(tokens.RefreshExpiresIn, tokens.ExpiresIn) }
+
+// keep puts tokens back that were taken and could not be used. Their time starts again: when
+// the refresh token ends before that, Chabi refuses it, and that ends the session.
+func (l *lateRefreshes) keep(key tokenKey, tokens *Tokens) {
+	call := &lateRefresh{done: make(chan struct{}), tokens: tokens}
+	close(call.done)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.calls[key] != nil { // another call with the token was given up since
+		return
+	}
+	if l.calls == nil {
+		l.calls = map[tokenKey]*lateRefresh{}
+	}
+	call.timer = time.AfterFunc(lifeOf(tokens), func() { l.drop(key, call) })
+	l.calls[key] = call
 }
 
 // take gives the answer of a call with this token that was given up, and waits for it when it

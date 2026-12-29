@@ -458,3 +458,100 @@ func TestALockThatEndsItsGoroutineIsWaitedOut(t *testing.T) {
 		store.has(t, "SignOut", "")
 	})
 }
+
+// A Session refreshes again when a late answer is old (above). RefreshGate and Refresh hand
+// tokens to an application, which would take them for good ones.
+func TestALateAnswerIsNotHandedOutAfterItsEnd(t *testing.T) {
+	type refresh = func() (*Tokens, error)
+	run := func(name string, test func(t *testing.T, again refresh, api *testAPI, kept func(what string, want int))) {
+		for _, through := range []string{"the client", "a gate"} {
+			synctest.Test(t, func(t *testing.T) {
+				api := newTestAPI(t)
+				client := newConfidential(t, ClientConfig{BaseURL: "https://id.example.com", ClientID: "app", HTTPClient: &http.Client{Transport: chabiOver(api)}}, "s")
+				token := api.signIn("a").RefreshToken
+				gate := must(NewRefreshGate(client.Refresh, RefreshGateConfig{}))(t)
+				again := func() (*Tokens, error) { return client.Refresh(t.Context(), token) }
+				if through == "a gate" {
+					again = func() (*Tokens, error) { return gate.Refresh(t.Context(), token, "a") }
+				}
+				api.takes = 12 * time.Second
+				_, err := again()
+				failed(t, err, ErrUnavailable, CodeUnavailable)
+				time.Sleep(time.Hour)
+				nowTakes(api, time.Second)
+				defer time.Sleep(time.Minute)
+				test(t, again, api, func(what string, want int) {
+					t.Helper()
+					client.late.mu.Lock()
+					defer client.late.mu.Unlock()
+					if n := len(client.late.calls); n != want {
+						t.Errorf("%s, %s, %s: %d refreshes are kept, want %d", name, through, what, n, want)
+					}
+				})
+			})
+		}
+	}
+	isFresh := func(t *testing.T, tokens *Tokens, err error) {
+		t.Helper()
+		if err != nil || tokens.AccessToken.Reveal() != "access-a-3" || !tokens.ExpiresAt.After(time.Now()) {
+			t.Fatalf("got %v (%v), want the tokens of another refresh", tokens, err)
+		}
+	}
+
+	run("refreshed again", func(t *testing.T, again refresh, api *testAPI, kept func(string, int)) {
+		tokens, err := again()
+		isFresh(t, tokens, err)
+		api.sent("refreshed again", "refresh-a-1", "refresh-a-2")
+		kept("after it", 0)
+	})
+	// The application still has the first token. When the second refresh fails, the next call
+	// has to go on from the late answer: the first token is used up.
+	run("no answer to the second", func(t *testing.T, again refresh, api *testAPI, kept func(string, int)) {
+		api.failNext(errDown)
+		_, err := again()
+		failed(t, err, ErrUnavailable, CodeUnavailable)
+		kept("after the failure", 1)
+		tokens, err := again()
+		isFresh(t, tokens, err)
+		api.sent("no answer to the second", "refresh-a-1", "refresh-a-2", "refresh-a-2")
+		kept("at the end", 0)
+	})
+	run("the second is late too", func(t *testing.T, again refresh, api *testAPI, kept func(string, int)) {
+		nowTakes(api, 12*time.Second)
+		_, err := again()
+		failed(t, err, ErrUnavailable, CodeUnavailable)
+		time.Sleep(time.Minute)
+		tokens, err := again()
+		isFresh(t, tokens, err)
+		api.sent("the second is late too", "refresh-a-1", "refresh-a-2")
+		kept("at the end", 0)
+	})
+	run("the second is refused", func(t *testing.T, again refresh, api *testAPI, kept func(string, int)) {
+		api.failNext(apiError(401, CodeInvalidRefreshToken, "m", nil))
+		if _, err := again(); endsSession(err) == nil && !errors.Is(err, ErrSignedOut) {
+			t.Errorf("got %v, want the end of the session", err)
+		}
+		kept("at the end", 0)
+	})
+	run("nobody comes back", func(t *testing.T, again refresh, api *testAPI, kept func(string, int)) {
+		api.failNext(errDown)
+		again()
+		time.Sleep(24*time.Hour + 3*time.Second)
+		synctest.Wait()
+		kept("at the end", 0)
+	})
+}
+
+// A Session saves the refresh token of a late answer before it uses it: after a restart in
+// between, the store must not have the one that is used up.
+func TestTheTokenOfALateAnswerIsSavedBeforeItIsUsed(t *testing.T) {
+	withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+		time.Sleep(time.Hour)
+		nowTakes(api, time.Second)
+		api.failNext(errDown)
+		_, err := s.AccessToken(t.Context())
+		failed(t, err, ErrUnavailable, CodeUnavailable)
+		api.sent("the second refresh failed", "refresh-a-1", "refresh-a-2")
+		store.has(t, "the second refresh failed", "refresh-a-2")
+	})
+}

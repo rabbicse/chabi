@@ -425,7 +425,15 @@ func (s *Session) refresh(ctx context.Context) (*heldTokens, error) {
 		s.hold(nil) // with a lock: another process has signed out
 		return nil, signedOut(nil)
 	}
-	tokens, err := s.api.Refresh(ctx, token)
+	refresh := s.api.Refresh
+	// Only the SDK's own clients, and no type that embeds one: its own Refresh would be passed over.
+	switch client := s.api.(type) {
+	case *PublicClient:
+		refresh = client.refreshAsAnswered
+	case *ConfidentialClient:
+		refresh = client.refreshAsAnswered
+	}
+	tokens, err := refresh(ctx, token)
 	if err != nil {
 		if answer := endsSession(err); answer != nil {
 			return nil, s.end(ctx, answer)
