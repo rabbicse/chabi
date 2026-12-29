@@ -54,4 +54,23 @@ func TestWhatTheContractScriptDoesNotAsk(t *testing.T) {
 			t.Errorf("%s: got %d %q (%v), want %d %q", name, w.Code, answer.Error.Code, err, a.status, a.code)
 		}
 	}
+
+	// Chabi gives no client ID with an inactive token, so the comparison of the client ID would
+	// refuse that too. Here the answer has one, and only Active is left to tell.
+	c.AlterNext(fakechabi.Introspect, func(data map[string]any) { data["active"] = false })
+	for name, a := range map[string]struct {
+		headers []string
+		code    string
+	}{
+		"two tokens": {[]string{"Bearer " + own, "Bearer " + foreign}, chabi.CodeMissingToken},
+		"inactive":   {[]string{"Bearer " + own}, chabi.CodeInvalidToken},
+	} {
+		r := httptest.NewRequest("GET", "/me/live", nil)
+		r.Header["Authorization"] = a.headers
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != 401 || !strings.Contains(w.Body.String(), a.code) {
+			t.Errorf("%s, live: got %d, want 401 %s", name, w.Code, a.code)
+		}
+	}
 }

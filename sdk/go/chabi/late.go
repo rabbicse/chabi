@@ -54,10 +54,11 @@ func (l *lateRefreshes) follow(key tokenKey, ended <-chan outcome[json.RawMessag
 		call.tokens, call.err = read(o.value, o.err)
 		close(call.done)
 		keep := keepsRefusal
-		if call.err == nil {
-			// Without a time from Chabi, for as long as the access token is good.
+		if usable(call.tokens) {
+			// Without a time from Chabi, for as long as the access token is good. Tokens that are
+			// not usable end the session, as a refusal does.
 			keep = max(call.tokens.RefreshExpiresIn, call.tokens.ExpiresIn)
-		} else if endsSession(call.err) == nil {
+		} else if call.err != nil && endsSession(call.err) == nil {
 			l.drop(key, call)
 			return
 		}

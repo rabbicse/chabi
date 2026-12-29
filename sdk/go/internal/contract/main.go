@@ -76,8 +76,9 @@ func newAPI(client *chabi.ConfidentialClient, v *chabi.Verifier, clientID string
 	// One call to Chabi per request, which sees a sign-out and a change of roles at once.
 	mux.Handle("GET /me/live", handle(func(ctx context.Context, r *http.Request, _ input) (int, any, error) {
 		token, ok := chabi.BearerToken(r.Header.Get("Authorization"))
-		if !ok {
-			return 0, nil, &chabi.Error{Status: 401, Code: chabi.CodeMissingToken, Message: "a bearer token is required"}
+		// With two headers it is not clear whose request it is. The middleware refuses that too.
+		if !ok || len(r.Header.Values("Authorization")) != 1 {
+			return 0, nil, &chabi.Error{Status: 401, Code: chabi.CodeMissingToken, Message: "one bearer token is required"}
 		}
 		live, err := client.Introspect(ctx, chabi.NewSecret(token))
 		// Chabi answers for every application of the tenant, so Active alone is not enough.

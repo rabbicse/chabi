@@ -31,6 +31,10 @@ Then run `go mod tidy`. A `go.work` does the same without a change to your `go.m
 import "github.com/rabbicse/chabi/sdk/go/chabi"
 ```
 
+**Licence.** The SDK imports `src/jwt`, which is under this repository's licence,
+[GPL-3.0](../../LICENSE). A program that uses the SDK includes that code, so read the licence
+before you give such a program to others.
+
 You need a running Chabi and an application registered in it. The
 [integration guide](../../docs/integration.md) shows how to get both. The rest of this page uses:
 

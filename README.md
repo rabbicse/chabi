@@ -553,7 +553,7 @@ The full-stack example running: the notes dashboard for a writer, and sign-in on
 | Mobile | [Android (Kotlin)](examples/kotlin/android) · [iOS (Swift)](examples/swift/ios) · [Flutter](examples/dart/flutter) |
 
 The language examples for APIs build the same small notes service.
-[`verify.py`](examples/verify.py) makes 35 checks on a running example, including
+[`verify.py`](examples/verify.py) makes 37 checks on a running example, including
 tampered tokens, expiry, roles and reused refresh tokens. CI runs it on the JavaScript
 and TypeScript Express apps, FastAPI and ASP.NET Core. The mobile apps have their own
 tests, which CI runs with a real Chabi server.

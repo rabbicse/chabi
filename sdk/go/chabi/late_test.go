@@ -42,10 +42,14 @@ func chabiOver(api *testAPI) roundTrip {
 		if err != nil {
 			return nil, err
 		}
-		text, _ = json.Marshal(map[string]any{"data": map[string]any{
+		data := map[string]any{
 			"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "session_id": tokens.SessionID,
 			"expires_in": accessTTL.Seconds(), "refresh_expires_in": (24 * time.Hour).Seconds(),
-		}})
+		}
+		if tokens.RefreshToken.Reveal() == "" {
+			data = map[string]any{"access_token": tokens.AccessToken, "expires_in": accessTTL.Seconds()}
+		}
+		text, _ = json.Marshal(map[string]any{"data": data})
 		return answerWith(200, string(text))(r)
 	}
 }
@@ -237,6 +241,20 @@ func TestALateAnswerThatEndsTheSessionIsKept(t *testing.T) {
 			nothingKept(t, code+", nobody asked", client)
 		})
 	}
+
+	// An answer without a refresh token is no error, but the session cannot go on with it either.
+	// It is kept for as long as a refusal, and not only while its access token is good.
+	withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+		api.mu.Lock()
+		api.alter = func(tokens *Tokens) { tokens.RefreshToken = Secret{} }
+		api.mu.Unlock()
+		time.Sleep(accessTTL + time.Minute)
+		_, err := s.ReplaceAccessToken(t.Context(), NewSecret("access-a-1"))
+		failed(t, err, ErrSignedOut, CodeSignedOut)
+		api.sent("no refresh token", "refresh-a-1")
+		store.has(t, "no refresh token", "")
+		nothingKept(t, "no refresh token", client)
+	})
 }
 
 // An application that prints what it can reach must not see the token that is waited for.

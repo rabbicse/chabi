@@ -13,6 +13,8 @@ import (
 )
 
 // RefreshFunc exchanges a refresh token at Chabi: ConfidentialClient.Refresh, for example.
+// The gate needs AccessToken, ExpiresAt and RefreshToken of the answer, and ends the session
+// when one of them is missing. ExpiresIn is not enough.
 // The [RefreshGate] calls it on a goroutine of its own, with the values of the context of the
 // call that started the refresh, so that [WithForwarded] reaches it, but not with its end. It
 // needs a time limit, as the SDK's clients have: every call with the same token waits for it.
