@@ -236,6 +236,8 @@ function refusal(thrown: unknown): TokenError {
   }
   if (thrown instanceof errors.JWTClaimValidationFailed) {
     const claim: unknown = thrown.claim;
+    // The Go SDK says what the token is before it says when it begins.
+    if (claim === "nbf") return invalid(flaw(thrown.payload) ?? (thrown.payload.exp === undefined ? "exp" : "nbf"));
     return invalid(typeof claim === "string" && CLAIM_REASONS.includes(claim) ? claim : "claims");
   }
   if (thrown instanceof errors.JWSSignatureVerificationFailed) return invalid("signature");
@@ -346,17 +348,19 @@ export function createVerifier(options: VerifierOptions): Verifier {
         issuer,
         audience,
         clockTolerance: leewaySeconds,
+        // `iss` and `aud` are required by the two options above. `sub` and `exp` are looked
+        // for below, in that order.
         currentDate: new Date(now()),
-        requiredClaims: ["exp", "sub", "iss", "aud"],
       });
       payload = verified.payload;
     } catch (thrown) {
       throw refusal(thrown);
     }
 
-    // 5. The types of the claims, the subject, and that it is an access token.
+    // 5. The types of the claims, the subject, that it is an access token, and that it ends.
     const reason = flaw(payload);
     if (reason !== undefined) throw invalid(reason);
+    if (typeof payload.exp !== "number") throw invalid("exp");
 
     // 6.
     return new Claims(payload);

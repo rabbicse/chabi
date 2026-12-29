@@ -22,13 +22,14 @@ const DEVICE = ["device_token", "remember_device"];
 const KNOWN_MEMBERS = {
   "/api/v1/auth/register": [...CLIENT, "email", "password", "name"],
   "/api/v1/auth/login": [...CLIENT, "email", "password", "device_token"],
-  "/api/v1/auth/login/mfa": [...CLIENT, "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential", ...DEVICE],
+  "/api/v1/auth/login/mfa/enroll": [...CLIENT, "enrollment_token"],
+  "/api/v1/auth/login/mfa": [...CLIENT, "enrollment_token", "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential", ...DEVICE],
   "/api/v1/auth/refresh": [...CLIENT, "refresh_token"],
   "/api/v1/auth/logout": [...CLIENT, "refresh_token"],
   "/api/v1/auth/introspect": [...CLIENT, "token"],
   "/api/v1/oauth/authorize": [
     "client_id", "redirect_uri", "response_type", "state", "scope", "nonce", "prompt", "max_age", "code_challenge", "code_challenge_method",
-    "email", "password", "mfa_token", "mfa_code", "opaque_login_id", "ke3", "external_state", "external_code",
+    "email", "password", "enrollment_token", "mfa_token", "mfa_code", "opaque_login_id", "ke3", "external_state", "external_code",
     "webauthn_challenge_id", "webauthn_credential", "passkey_challenge_id", "passkey_credential", ...DEVICE,
   ],
 };
@@ -46,7 +47,7 @@ const DEFAULT_CODES = {
 };
 
 /**
- * startFakeChabi(options?) -> { url, issuer, keys, requests, clientId, clientSecret, user, mfaUser,
+ * startFakeChabi(options?) -> { url, issuer, keys, requests, clientId, clientSecret, user, mfaUser, enrollee, enrollmentCode, forgetEnrollment(),
  *   jwks: { fetches, rotate(), fail(on), stall(on) }, failNext(route, status, extra?), alterNext(route, change),
  *   dropNext(route), redirectNext(route, status, location), delay(route, ms), signAccessToken(claims?, options?), signIdToken(claims?, options?), close() }
  *
@@ -75,7 +76,11 @@ export async function startFakeChabi(options = {}) {
 
   const user = { id: randomUUID(), email: "ada@example.com", password: "correct horse battery", name: "Ada", roles: ["member"], permissions: ["notes:read"] };
   const mfaUser = { id: randomUUID(), email: "mfa@example.com", password: "correct horse battery", name: "Grace", roles: [], permissions: [], mfaCode: "123456" };
-  const users = new Map([[user.email, user], [mfaUser.email, mfaUser]]);
+  // A user whose tenant requires MFA and who has not set it up.
+  const enrollee = { id: randomUUID(), email: "new-factor@example.com", password: "correct horse battery", name: "Lin", roles: [], permissions: [], mfaRequired: true, secret: "JBSWY3DPEHPK3PXP" };
+  const enrollmentCode = "654321";
+  const users = new Map([[user.email, user], [mfaUser.email, mfaUser], [enrollee.email, enrollee]]);
+  const enrollments = new Map(); // enrollment_token -> { user, begun }
   const mfaTokens = new Map(); // mfa_token -> user
   const sessions = new Map(); // session id -> { user, live }
   const refreshTokens = new Map(); // refresh token -> { sessionId, used }
@@ -175,8 +180,22 @@ export async function startFakeChabi(options = {}) {
     return entry.sessionId;
   }
 
-  /** The sign-in of login, login/mfa and authorize: a password, or an mfa_token with a code. */
+  const enrollmentOf = (token) => {
+    const entry = enrollments.get(token);
+    if (entry === undefined || entry.user.mfaCode !== undefined) throw new Fail(401, "invalid_enrollment_token", "the enrollment token is invalid or expired");
+    return entry;
+  };
+
+  /** The sign-in of login, login/mfa and authorize: a password, or an mfa_token or enrollment_token with a code. */
   function signIn(body) {
+    if (body.enrollment_token !== undefined) {
+      if (body.mfa_token !== undefined) throw new Fail(400, "invalid_request", "send one token");
+      const entry = enrollmentOf(body.enrollment_token);
+      if (!entry.begun || body.mfa_code !== enrollmentCode) throw new Fail(401, "invalid_mfa_code", "invalid MFA code");
+      entry.user.mfaCode = enrollmentCode;
+      mfaTokens.clear();
+      return { ...entry.user, recoveryCodes: Array.from({ length: 10 }, (_, i) => `rec-${i}`) };
+    }
     if (body.mfa_token !== undefined || body.mfa_code !== undefined) {
       const u = mfaTokens.get(body.mfa_token);
       if (u === undefined) throw new Fail(401, "invalid_mfa_token", "the MFA token is invalid or expired");
@@ -186,6 +205,11 @@ export async function startFakeChabi(options = {}) {
     }
     const u = users.get(body.email);
     if (u === undefined || u.password !== body.password) throw new Fail(401, "invalid_credentials", "invalid email or password");
+    if (u.mfaRequired && u.mfaCode === undefined) {
+      const enrollmentToken = `enr_${randomBytes(18).toString("base64url")}`;
+      enrollments.set(enrollmentToken, { user: u, begun: false });
+      throw new Fail(401, "mfa_enrollment_required", "set up multi-factor authentication", { enrollment_token: enrollmentToken, expires_in: "600" });
+    }
     if (u.mfaCode !== undefined) {
       const mfaToken = `mfa_${randomBytes(18).toString("base64url")}`;
       mfaTokens.set(mfaToken, u);
@@ -243,8 +267,13 @@ export async function startFakeChabi(options = {}) {
     },
     "POST /api/v1/auth/login/mfa": async (req, body) => {
       client(req, body);
-      const u = signIn({ mfa_token: body.mfa_token ?? "", mfa_code: body.mfa_code ?? "" });
-      return { status: 200, data: { ...(await issueTokens(u)), ...deviceGrant(body.device_token), user: publicUser(u) } };
+      const u = signIn(body.enrollment_token !== undefined ? body : { mfa_token: body.mfa_token ?? "", mfa_code: body.mfa_code ?? "" });
+      return { status: 200, data: { ...(await issueTokens(u)), ...deviceGrant(body.device_token), recovery_codes: u.recoveryCodes, user: publicUser(u) } };
+    },
+    "POST /api/v1/auth/login/mfa/enroll": (req, body) => {
+      client(req, body);
+      enrollmentOf(body.enrollment_token).begun = true;
+      return { status: 200, data: { secret: enrollee.secret, otpauth_uri: `otpauth://totp/Chabi:${enrollee.email}?secret=${enrollee.secret}`, expires_in: 600 } };
     },
     "POST /api/v1/auth/refresh": async (req, body) => {
       client(req, body);
@@ -286,8 +315,8 @@ export async function startFakeChabi(options = {}) {
         throw new Fail(400, "invalid_redirect_uri", "redirect_uri is not registered for this application");
       }
       // The second step takes the place of the first: a request with both is refused (src/internal/service/mfa.go, errMixedSteps).
-      const secondStep = Boolean(body.mfa_token) || Boolean(body.mfa_code);
-      if (secondStep && (!body.mfa_token || Boolean(body.email) || Boolean(body.password))) {
+      const secondStep = Boolean(body.mfa_token) || Boolean(body.enrollment_token) || Boolean(body.mfa_code);
+      if (secondStep && (Boolean(body.mfa_token) === Boolean(body.enrollment_token) || Boolean(body.email) || Boolean(body.password))) {
         throw new Fail(400, "invalid_request", "send mfa_token and mfa_code in place of email and password");
       }
       const u = signIn(body);
@@ -300,7 +329,7 @@ export async function startFakeChabi(options = {}) {
       return {
         status: 200,
         // The device is named here and not in the token answer (src/internal/service/mfa.go, authorization).
-        data: { code, state: body.state, redirect_uri: body.redirect_uri, redirect_to: to.toString(), expires_in: 60, iss: issuer, ...deviceGrant(body.device_token) },
+        data: { code, state: body.state, redirect_uri: body.redirect_uri, redirect_to: to.toString(), expires_in: 60, iss: issuer, recovery_codes: u.recoveryCodes, ...deviceGrant(body.device_token) },
       };
     },
     "POST /api/v1/oauth/token": async (req, body) => {
@@ -455,6 +484,12 @@ export async function startFakeChabi(options = {}) {
     clientSecret,
     user,
     mfaUser,
+    enrollee,
+    enrollmentCode,
+    /** The enrollee has no MFA again, so an enrollment token is good again. */
+    forgetEnrollment() {
+      delete enrollee.mfaCode;
+    },
     keys,
     requests,
     jwks: {

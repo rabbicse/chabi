@@ -271,7 +271,10 @@ test("a running refresh is shared however long it takes", async () => {
   calls[0].resolve(tokensOf("new"));
   assert.equal((await first).accessToken, "at-new");
   assert.equal((await second).accessToken, "at-new");
-  // The time counts from the start of the refresh, so it was over when the answer came.
+  // The time counts from the answer, so the outcome is remembered from here on.
+  assert.equal((await gate.refresh("a token")).accessToken, "at-new");
+  assert.equal(calls.length, 1);
+  clock.ms += 5_000;
   void gate.refresh("a token");
   assert.equal(calls.length, 2);
 
@@ -375,4 +378,127 @@ test("the refresh gate checks what it is given", async () => {
   assert.equal(calls.length, 0);
   void gate.refresh("a token", "session");
   assert.deepEqual(calls[0].args, ["a token", undefined], "refresh gets the token and the options, and not the session");
+});
+
+test("an answer of Chabi without usable tokens is remembered as a refusal", () =>
+  withGate(async ({ chabi, gate, signIn, sent }) => {
+    const broken = [
+      (d) => ({ ...d, access_token: undefined }),
+      (d) => ({ ...d, refresh_token: undefined }),
+      () => ({}),
+      (d) => ({ ...d, expires_in: "soon" }),
+    ];
+    for (const change of broken) {
+      const { refreshToken } = await signIn();
+      const count = sent();
+      chabi.alterNext(REFRESH, change);
+      assert.equal(await gate.refresh(refreshToken), null);
+      assert.equal(await gate.refresh(refreshToken), null);
+      assert.equal(sent(), count + 1, "the used token is not sent again");
+    }
+    // Not an answer of Chabi: thrown and not remembered, so the token is sent again.
+    // (This fake had spent it, so it says so.)
+    const { refreshToken } = await signIn();
+    const count = sent();
+    chabi.alterNext(REFRESH, () => null);
+    assert.equal((await rejection(gate.refresh(refreshToken))).code, "invalid_response");
+    assert.equal(await gate.refresh(refreshToken), null);
+    assert.equal(sent(), count + 2);
+  }));
+
+test("a refresh function that answers without usable tokens has ended the session", async () => {
+  for (const answer of [{ refreshToken: "rt" }, { accessToken: "at" }, { accessToken: "at", refreshToken: "" }, undefined]) {
+    const { gate, calls } = byHand();
+    const asked = gate.refresh("old");
+    calls[0].resolve(answer);
+    assert.equal(await asked, null);
+    assert.equal(await gate.refresh("old"), null);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("the time an outcome is remembered counts from the answer", async () => {
+  const { gate, calls, clock } = byHand();
+  const slow = gate.refresh("old");
+  const quick = gate.refresh("other");
+  calls[1].resolve(tokensOf("other"));
+  await quick;
+  clock.ms += 40_000;
+  calls[0].resolve(tokensOf("new"));
+  await slow;
+  clock.ms += 29_000;
+  assert.equal((await gate.refresh("old")).refreshToken, "rt-new");
+  assert.equal(calls.length, 2);
+  clock.ms += 2_000;
+  gate.refresh("old");
+  assert.equal(calls.length, 3, "past its time it is asked again");
+});
+
+test("an outcome that arrived later is kept when an earlier one is dropped", async () => {
+  const { gate, calls, clock } = byHand();
+  const first = gate.refresh("a");
+  const second = gate.refresh("b");
+  calls[1].resolve(tokensOf("b2"));
+  await second;
+  clock.ms += 20_000;
+  calls[0].resolve(tokensOf("a2"));
+  await first;
+  clock.ms += 15_000; // "b" is past its time, "a" is not
+  gate.refresh("b");
+  assert.equal(calls.length, 3);
+  assert.equal((await gate.refresh("a")).refreshToken, "rt-a2");
+  assert.equal(calls.length, 3);
+});
+
+test("a change of the computer's clock does not change how long an outcome is remembered", async () => {
+  const calls = [];
+  const real = Date.now;
+  let shift = 0;
+  // Replaced before the gate is made, which may keep the function it finds.
+  Date.now = () => real() + shift;
+  try {
+    const gate = new RefreshGate({ refresh: async (token) => (calls.push(token), tokensOf("new")) });
+    await gate.refresh("old");
+    for (const change of [3_600_000, -3_600_000]) {
+      shift = change;
+      await gate.refresh("old");
+      assert.equal(calls.length, 1, `shifted by ${change}`);
+    }
+  } finally {
+    Date.now = real;
+  }
+});
+
+test("tokens past their time are let go behind a refresh that started before and answered after", async () => {
+  const prefix = "overtaken-";
+  const clock = { ms: 0 };
+  let finish;
+  const gate = new RefreshGate({
+    refresh: (token) =>
+      token === "slow" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve({ ...tokensOf("quick"), accessToken: secret(prefix) }),
+    now: () => clock.ms,
+  });
+  const slow = gate.refresh("slow");
+  await gate.refresh("quick");
+  clock.ms = 20_000;
+  finish(tokensOf("slow"));
+  await slow;
+  clock.ms = 35_000; // "quick" is past its time, "slow" is not
+  gate.forget("");
+  assert.equal(await held(prefix), 0);
+  assert.equal((await gate.refresh("slow")).accessToken, "at-slow");
+});
+
+test("an outcome past its time is not given out from behind one that a clock set back left ahead", async () => {
+  const { gate, calls, clock } = byHand();
+  const first = gate.refresh("a");
+  calls[0].resolve(tokensOf("a2"));
+  await first;
+  clock.ms -= 100_000;
+  const second = gate.refresh("b");
+  calls[1].resolve(tokensOf("b2"));
+  await second;
+  clock.ms += 40_000; // "b" is past its time; "a", which the drop comes to first, is not
+  gate.refresh("b");
+  assert.equal(calls.length, 3);
 });

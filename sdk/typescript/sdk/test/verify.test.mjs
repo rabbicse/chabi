@@ -686,3 +686,20 @@ test("no more than 64 imported keys are kept", LIMIT, async () => {
     }
   });
 });
+
+test("claims are looked at in the order of the Go SDK, so an ID token is named as one", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v, seconds }) => {
+    const t = seconds();
+    const exp = t - 1;
+    const nbf = t + 600;
+    await refused(v.verify(await chabi.signIdToken({ exp })), "invalid_token", "token_use");
+    await refused(v.verify(await chabi.signIdToken({ nbf })), "invalid_token", "token_use");
+    await refused(v.verify(await chabi.signIdToken({ exp, nbf })), "invalid_token", "token_use");
+    await refused(v.verify(await chabi.signIdToken({ exp: undefined })), "invalid_token", "token_use");
+    await refused(v.verify(await chabi.signAccessToken({ nbf, sub: "" })), "invalid_token", "sub");
+    await refused(v.verify(await chabi.signAccessToken({ exp: undefined, iss: "https://other.example.com" })), "invalid_token", "iss");
+    await refused(v.verify(await chabi.signAccessToken({ exp: undefined, aud: "app_other" })), "invalid_token", "aud");
+    await refused(v.verify(await chabi.signAccessToken({ exp: undefined, nbf })), "invalid_token", "exp");
+    await refused(v.verify(await chabi.signAccessToken({ exp, nbf })), "invalid_token", "nbf");
+  });
+});

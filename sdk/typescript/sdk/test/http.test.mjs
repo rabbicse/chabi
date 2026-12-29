@@ -624,3 +624,24 @@ test("the fake publishes each key once per algorithm", async () => {
     await chabi.close();
   }
 });
+
+test("an answer that is cut short is not taken for the answer, not even when it is whole JSON", async () => {
+  const whole = '{"data":{"ok":true}}';
+  const heads = {
+    "a Content-Length that is not reached": `Content-Length: 100\r\n\r\n${whole}`,
+    "chunks that do not end": `Transfer-Encoding: chunked\r\n\r\n${whole.length.toString(16)}\r\n${whole}\r\n`,
+  };
+  for (const [what, rest] of Object.entries(heads)) {
+    const server = createServer((socket) => {
+      socket.once("data", () => socket.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n${rest}`));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const error = await rejection(createHttp({ baseUrl: `http://127.0.0.1:${server.address().port}` }).call("GET", "/api/v1/x"));
+      assert.ok(error instanceof ChabiUnavailableError, `${what}: ${error}`);
+      assert.equal(error.code, "unavailable", what);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});
