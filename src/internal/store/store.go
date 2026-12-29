@@ -177,6 +177,15 @@ type Store interface {
 	AssignRole(ctx context.Context, tenantID, userID, roleID string, at time.Time) error
 	UnassignRole(ctx context.Context, tenantID, userID, roleID string) error
 	ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error)
+	// AssignApplicationRole gives an application a role. Both must belong to
+	// tenantID, otherwise domain.ErrNotFound. Assigning a role twice succeeds.
+	AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error
+	// UnassignApplicationRole returns domain.ErrNotFound if the application does
+	// not have the role.
+	UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error
+	// ListApplicationRoles returns the application's roles with their
+	// permissions, sorted by name; none for an unknown application.
+	ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error)
 
 	// CreateSession returns domain.ErrNotFound if s.DeviceID is set and does
 	// not name a device of s.UserID in s.TenantID. A session for a device that
