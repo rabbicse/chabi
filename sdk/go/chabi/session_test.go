@@ -128,6 +128,14 @@ func (a *testAPI) failNext(err error) {
 	a.failures = []error{err}
 }
 
+// allowsAgain accepts tokens that were sent before. What becomes of one is for Chabi to judge.
+func (a *testAPI) allowsAgain() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clear(a.running)
+	clear(a.spent)
+}
+
 // sent checks which tokens were sent to be exchanged, since the start.
 func (a *testAPI) sent(what string, want ...string) {
 	a.t.Helper()
@@ -532,14 +540,23 @@ func TestACancelledCallerDoesNotLoseTheRotatedToken(t *testing.T) {
 	}
 }
 
-func TestOnlyARefusedRefreshSignsOut(t *testing.T) {
+// refreshErrors are the errors of a refresh, and which *Error in each of them ends the session,
+// or nil. A Session and a RefreshGate have the same rule.
+func refreshErrors() map[string]struct {
+	err  error
+	ends *Error
+} {
 	answer := func(status int, code string) *Error { return apiError(status, code, "m", nil) }
-	refused := answer(401, CodeInvalidRefreshToken)
-	for name, c := range map[string]struct {
+	refused, reused := answer(401, CodeInvalidRefreshToken), answer(401, CodeRefreshTokenReused)
+	grant, disabled := answer(400, CodeInvalidGrant), answer(403, CodeAccountDisabled)
+	return map[string]struct {
 		err  error
-		ends *Error // what ends the session, or nil
+		ends *Error
 	}{
 		"invalid":           {refused, refused},
+		"reused":            {reused, reused},
+		"invalid grant":     {grant, grant},
+		"disabled":          {disabled, disabled},
 		"wrapped":           {fmt.Errorf("refresh: %w", refused), refused},
 		"rate limited":      {answer(429, CodeRateLimited), nil},
 		"invalid client":    {answer(401, CodeInvalidClient), nil},
@@ -552,11 +569,12 @@ func TestOnlyARefusedRefreshSignsOut(t *testing.T) {
 		"not Chabi's":       {unavailable(CodeInvalidResponse, "m", nil), nil},
 		"another kind":      {unavailable(CodeInvalidGrant, "m", nil), nil},
 		"the application's": {errors.New(CodeInvalidGrant), nil},
-	} {
-		onlyARefusal(t, name, c.err, c.ends)
 	}
-	for _, e := range []*Error{answer(401, CodeRefreshTokenReused), answer(400, CodeInvalidGrant), answer(403, CodeAccountDisabled)} {
-		onlyARefusal(t, e.Code, e, e)
+}
+
+func TestOnlyARefusedRefreshSignsOut(t *testing.T) {
+	for name, c := range refreshErrors() {
+		onlyARefusal(t, name, c.err, c.ends)
 	}
 
 	c := fakechabi.New(t)

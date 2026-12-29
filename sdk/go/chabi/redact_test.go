@@ -154,13 +154,21 @@ func secretBearing() map[string]any {
 	if err != nil {
 		panic(err)
 	}
+	gate, err := NewRefreshGate(func(context.Context, Secret) (*Tokens, error) { return &tokens, nil }, RefreshGateConfig{})
+	if err == nil {
+		_, err = gate.Refresh(context.Background(), NewSecret("OLD-MARKER"), "session-1")
+	}
+	if err != nil {
+		panic(err)
+	}
+	gate.Forget("") // waits for its lock: %w prints the fields, whatever the type says
 	return map[string]any{
 		"ConfidentialClient": *client, "*ConfidentialClient": client,
 		"Secret": secret, "*Secret": &secret,
 		"Device": device, "*Device": &device,
 		"Tokens": tokens, "*Tokens": &tokens,
 		"Authorization": authorization, "*Authorization": &authorization,
-		"PKCE": pkce, "*PKCE": &pkce, "TokenStore": store, "*Session": session,
+		"PKCE": pkce, "*PKCE": &pkce, "TokenStore": store, "*Session": session, "*RefreshGate": gate,
 		"Registration": registration, "*Registration": &registration, "Credentials": credentials, "*Credentials": &credentials,
 		"MFAStep": step, "*MFAStep": &step, "AuthorizeRequest": authorize, "*AuthorizeRequest": &authorize,
 		"CodeExchange": exchange, "*CodeExchange": &exchange, "RequestOptions": options, "*RequestOptions": &options,
@@ -250,7 +258,7 @@ func TestNilAndZeroValuesArePrintedSafely(t *testing.T) {
 		"a zero Secret": none, "a nil *Secret": (*Secret)(nil), "zero Tokens": Tokens{}, "a nil *Tokens": (*Tokens)(nil),
 		"a nil *Device": (*Device)(nil), "a nil *Authorization": (*Authorization)(nil), "a nil *Error": (*Error)(nil),
 		"a nil *PKCE": (*PKCE)(nil), "a zero PKCE": PKCE{}, "a nil *Credentials": (*Credentials)(nil), "zero RequestOptions": RequestOptions{},
-		"a nil *Session": (*Session)(nil),
+		"a nil *Session": (*Session)(nil), "a nil *RefreshGate": (*RefreshGate)(nil),
 	} {
 		forms := printed(v)
 		if forms["%v"] == "" || forms["slog text"] == "" {
