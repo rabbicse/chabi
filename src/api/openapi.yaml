@@ -1510,7 +1510,8 @@ paths:
 
         This is the `scope` parameter and the `invalid_scope` error of RFC 6749. Without
         `scope` the token also carries the role names in `roles`; a narrowed token carries
-        no `roles`. An application with no roles gets a token with no authority.
+        no `roles`. An application with no roles gets a token with no authority, and any `scope`
+        it sends is `invalid_scope`. An empty `scope`, or only spaces, counts as absent.
 
         Confidential applications authenticate with HTTP Basic or `client_id` +
         `client_secret` in the form. Public applications send `client_id` only.
@@ -1629,7 +1630,9 @@ paths:
           or revoked token, and a token whose session no longer meets the tenant's MFA rule
           (`mfa_required`), yields exactly `{"active": false}` with status 200. Asking about
           a refresh token does not spend it.
-        - There is no `scope` member and no `username` member. `tid`, `sid`, `email`,
+        - A `scope` member appears only for a client-credentials token that still has
+          permissions; user tokens have no `scope` member. There is no `username` member.
+          `tid`, `sid`, `email`,
           `roles` and `permissions` are Chabi's own members.
         - `token_type_hint` is accepted and ignored.
         - The caller is identified by application credentials only; a bearer token is not

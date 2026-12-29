@@ -41,6 +41,11 @@ type Config struct {
 	// tokens of this tenant, whichever application they were issued to. What
 	// such a token may do is decided by RequirePermission. Leave it empty to
 	// refuse the machine tokens of every application other than Audience.
+	//
+	// Once it is set, a route behind only Middleware is open to every machine
+	// token of the tenant, and RequireRole passes one that holds the role. Give
+	// every route a permission check. The subject of such a token is an
+	// application's client ID, not a user ID.
 	MachineTenantID string
 	// JWKSURL defaults to Issuer + "/.well-known/jwks.json". Set it when the
 	// service reaches Chabi on an internal address that differs from the issuer.

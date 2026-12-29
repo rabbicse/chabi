@@ -758,6 +758,13 @@ again fails, and revokes the tokens issued from the code:
 `token` also takes `grantType: REFRESH_TOKEN` with `refreshToken`, and
 `grantType: CLIENT_CREDENTIALS` with the credentials of a confidential application.
 
+With `CLIENT_CREDENTIALS`, `scope` narrows the token to the named permissions, and the
+answer's `scope` is what it carries. A name the application does not hold fails with
+`invalid_scope`. Give an application roles with the mutations `assignApplicationRole` and
+`unassignApplicationRole`; read them with the queries `applicationRoles` and
+`applicationEffectivePermissions`. Their errors include `not_found`, `not_confidential`
+and `reserved`. See [machine clients](authorization.md#machine-clients).
+
 ### List users
 
 ```sh
@@ -846,7 +853,8 @@ The operations and their rules are the same. The wire format differs in these wa
   `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`, `token_type` and `auth_time` (times as Unix
   seconds). `amr` has the same name and the same values in both. When the token is not
   active, `audience` is an empty list, and `notBefore`, `tokenId`, `tokenType`, `amr` and
-  `authTime` are null. REST serves this check on two routes,
+  `authTime` are null. `scope` is set only for a client-credentials token that still has
+  permissions. REST serves this check on two routes,
   `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` (a form in, no
   envelope); `introspectToken` is the one field for both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts

@@ -156,6 +156,10 @@ refresh token all get the same answer. `AuthService.Refresh`, like
 `POST /api/v1/auth/refresh`, does name the reason (`invalid_refresh_token`,
 `refresh_token_reused`).
 
+For the `client_credentials` grant, `TokenRequest.scope` narrows the token to the named
+permissions, and `TokenResponse.scope` is what it carries. A name the application does not
+hold, or a malformed one, is `INVALID_ARGUMENT` with reason `invalid_scope`.
+
 ### Rate limiting
 
 Every RPC of `AuthService`, `OAuthService` and `SSOService` (single sign-on, not ready to use)
@@ -207,7 +211,8 @@ an empty `refresh_token` and the user's access token as bearer credential.
 `Introspect` is the one operation behind both REST introspection routes; the second
 route is only another REST encoding of it (form in, no envelope), so there is no second
 RPC. An active answer also carries `audience`, `not_before`, `token_id` and `token_type`
-(`Bearer`), and for a user's token `amr` and `auth_time` (below). When `active` is false,
+(`Bearer`), for a user's token `amr` and `auth_time` (below), and for a client-credentials token
+`scope`, the permissions it still has. When `active` is false,
 every other field is unset.
 
 **Enrolment at sign-in.** When the tenant's [policy](authentication.md#tenant-policy)
@@ -436,9 +441,17 @@ those of the following services, start with `/api/v1/tenants/{tenant_id}`.
 | `UpdateApplication` | `PATCH …/applications/{id}` |
 | `DeleteApplication` | `DELETE …/applications/{id}` |
 | `RotateApplicationSecret` | `POST …/applications/{id}/rotate-secret` |
+| `ListApplicationRoles` | `GET …/applications/{id}/roles` |
+| `ListApplicationEffectivePermissions` | `GET …/applications/{id}/effective-permissions` |
+| `AssignApplicationRole` | `PUT …/applications/{id}/roles/{role_id}` |
+| `UnassignApplicationRole` | `DELETE …/applications/{id}/roles/{role_id}` |
 
 The client secret is returned only by `CreateApplication` and
 `RotateApplicationSecret`. No other RPC can read it; Chabi stores a hash.
+
+The last four give a confidential application roles of its tenant
+([machine clients](authorization.md#machine-clients)). A public application fails with reason
+`not_confidential`, and assigning the built-in admin role with `reserved`.
 
 ### UserService
 

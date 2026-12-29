@@ -1344,7 +1344,7 @@ type TokenIntrospection {
   amr: [String!]
   "When the user signed in. Null for client-credentials tokens."
   authTime: Time
-  "The permissions of a client-credentials token, separated by spaces. Null for a user token."
+  "The permissions of a client-credentials token, separated by spaces. Null for a user token and for a client-credentials token with no permissions."
   scope: String
 }
 
