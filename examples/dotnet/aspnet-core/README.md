@@ -76,7 +76,7 @@ info: Microsoft.Hosting.Lifetime[14]
       Now listening on: http://[::]:9007
 ```
 
-To check it against the shared test (35 checks, about 70 seconds because it waits for a
+To check it against the shared test (37 checks, about 70 seconds because it waits for a
 token to expire), run this from the repository root in another terminal:
 
 ```sh
