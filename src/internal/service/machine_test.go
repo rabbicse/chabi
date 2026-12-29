@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -288,7 +290,7 @@ func TestMachineTokenCarriesAssignedPermissions(t *testing.T) {
 		t.Fatalf("scope claim = %q, returned = %q", c.Scope, granted)
 	}
 	events := w.auditEvents(tid, "token.client_credentials")
-	if len(events) != 1 || !reflect.DeepEqual(events[0].Metadata, map[string]string{"scope": all}) {
+	if len(events) != 1 || !reflect.DeepEqual(events[0].Metadata, map[string]string{"scope": all, "scope_count": "3"}) {
 		t.Fatalf("events = %+v", events)
 	}
 
@@ -391,6 +393,130 @@ func TestMachineTokenNeverCarriesReservedPermissions(t *testing.T) {
 			wantErr(t, err, domain.ErrInvalidScope)
 		}
 	})
+	t.Run("introspection_of_a_token_that_claims_them", func(t *testing.T) {
+		c, _ := w.grant("")
+		c.Permissions = []string{domain.PermissionAdmin, "Keyora:Admin", "ledger:read"}
+		c.Scope = strings.Join(c.Permissions, " ")
+		signed, err := w.Svc.Keys().Signer(jwt.DefaultAlgorithm).Sign(*c)
+		must(t, err)
+		in := w.introspect(w.app, signed)
+		if !in.Active || !reflect.DeepEqual(in.Permissions, []string{"ledger:read"}) || in.Scope != "ledger:read" {
+			t.Fatalf("answer = %+v", in)
+		}
+	})
+}
+
+func (w *world) introspect(asker *domain.Application, token string) *service.Introspection {
+	w.t.Helper()
+	in, err := w.Svc.Introspect(ctx, asker, token)
+	must(w.t, err)
+	return in
+}
+
+func TestMachineIntrospectionIsTheIntersection(t *testing.T) {
+	w := newWorld(t, nil)
+	tid, aid := w.tenant.ID, w.app.ID
+	writer, reporter := w.machineRoles()
+	name := "resource-server"
+	asker, _, err := w.Svc.CreateApplication(ctx, tid, service.ApplicationInput{Name: &name}, meta)
+	must(t, err)
+	tok, _, err := w.Svc.ClientCredentialsGrant(ctx, w.app, "", meta)
+	must(t, err)
+	full := tok.AccessToken
+	tok, _, err = w.Svc.ClientCredentialsGrant(ctx, w.app, "ledger:read", meta)
+	must(t, err)
+	narrowed := tok.AccessToken
+
+	want := func(t *testing.T, token string, roles, perms []string) {
+		t.Helper()
+		in := w.introspect(asker, token)
+		if !in.Active || !reflect.DeepEqual(in.Roles, roles) || !reflect.DeepEqual(in.Permissions, perms) || in.Scope != strings.Join(perms, " ") {
+			t.Fatalf("active %v, roles %v, permissions %v, scope %q; want roles %v, permissions %v",
+				in.Active, in.Roles, in.Permissions, in.Scope, roles, perms)
+		}
+	}
+
+	t.Run("full_token", func(t *testing.T) {
+		want(t, full, []string{"ledger-writer", "reporter"}, []string{"ledger:read", "ledger:write", "report:read"})
+	})
+	t.Run("narrowed_token", func(t *testing.T) {
+		want(t, narrowed, nil, []string{"ledger:read"})
+	})
+	t.Run("after_unassign", func(t *testing.T) {
+		must(t, w.Svc.UnassignApplicationRole(ctx, tid, aid, reporter.ID, meta))
+		want(t, full, []string{"ledger-writer"}, []string{"ledger:read", "ledger:write"})
+	})
+	t.Run("permission_added_later_is_not_reported", func(t *testing.T) {
+		_, err := w.Svc.CreatePermission(ctx, tid, "ledger:close", "", meta)
+		must(t, err)
+		_, err = w.Svc.SetRolePermissions(ctx, tid, writer.ID, []string{"ledger:read", "ledger:write", "ledger:close"}, meta)
+		must(t, err)
+		want(t, full, []string{"ledger-writer"}, []string{"ledger:read", "ledger:write"})
+	})
+	t.Run("another_tenant_asking", func(t *testing.T) {
+		_, foreign, _ := w.newTenant("globex")
+		if in := w.introspect(foreign, full); !reflect.DeepEqual(*in, service.Introspection{}) {
+			t.Fatalf("answer = %+v", in)
+		}
+	})
+	t.Run("no_roles_left", func(t *testing.T) {
+		must(t, w.Svc.UnassignApplicationRole(ctx, tid, aid, writer.ID, meta))
+		for _, token := range []string{full, narrowed} {
+			want(t, token, nil, nil)
+			raw, err := json.Marshal(w.introspect(asker, token))
+			must(t, err)
+			var m map[string]any
+			must(t, json.Unmarshal(raw, &m))
+			for _, member := range []string{"roles", "permissions", "scope"} {
+				if _, ok := m[member]; ok {
+					t.Fatalf("the answer has %q: %s", member, raw)
+				}
+			}
+		}
+	})
+}
+
+func TestUserIntrospectionHasNoScope(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, w.role(w.tenant.ID, "ledger-writer", "ledger:write").ID, meta))
+	in := w.introspect(w.app, w.login("ada@example.com").AccessToken)
+	if !in.Active || len(in.Permissions) != 1 || in.Scope != "" {
+		t.Fatalf("answer = %+v", in)
+	}
+	raw, err := json.Marshal(in)
+	must(t, err)
+	if strings.Contains(string(raw), `"scope"`) {
+		t.Fatalf("answer = %s", raw)
+	}
+}
+
+// The event of a grant holds the granted names only as far as they fit, and
+// says how many there were. The token is not cut.
+func TestClientCredentialsAuditScopeIsCapped(t *testing.T) {
+	w := newWorld(t, nil)
+	tid := w.tenant.ID
+	// 42 names of 100 bytes: 40 of them and their spaces fit in 4 KiB. Many
+	// more would make a token above jwt.MaxTokenBytes.
+	names := make([]string, 42)
+	for i := range names {
+		names[i] = fmt.Sprintf("p%02d:%s", i, strings.Repeat("x", 96))
+	}
+	must(t, w.Svc.AssignApplicationRole(ctx, tid, w.app.ID, w.role(tid, "wide", names...).ID, meta))
+
+	c, granted := w.grant("")
+	all := strings.Join(names, " ")
+	if granted != all || c.Scope != all || !slices.Equal(c.Permissions, names) {
+		t.Fatalf("granted %d bytes, claim %d bytes, %d permissions", len(granted), len(c.Scope), len(c.Permissions))
+	}
+	events := w.auditEvents(tid, "token.client_credentials")
+	if len(events) != 1 {
+		t.Fatalf("%d events", len(events))
+	}
+	md := events[0].Metadata
+	if md["scope"] != strings.Join(names[:40], " ") || md["scope_count"] != "42" {
+		t.Fatalf("scope of %d bytes, count %q", len(md["scope"]), md["scope_count"])
+	}
 }
 
 func TestMachineTokenCannotCallChabi(t *testing.T) {

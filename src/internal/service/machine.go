@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,18 @@ func (s *Service) machineAuthority(ctx context.Context, tenantID, applicationID 
 	sort.Strings(roles)
 	sort.Strings(perms)
 	return roles, perms, nil
+}
+
+// intersect returns the members of a that are in b, in a's order, and nil when
+// there are none.
+func intersect(a, b []string) []string {
+	var out []string
+	for _, name := range a {
+		if slices.Contains(b, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // narrowScope returns the names a scope parameter asks for, sorted and without
@@ -118,7 +131,10 @@ func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Applic
 	}
 	var md map[string]string
 	if joined != "" {
-		md = map[string]string{"scope": joined}
+		// Capped, as the event of a role's permissions is: an application can
+		// hold many, and it asks for a token often.
+		list, count := auditNames(granted)
+		md = map[string]string{"scope": list, "scope_count": itoa(count)}
 	}
 	m.ActorType, m.ActorID = "application", app.ClientID
 	s.audit(ctx, app.TenantID, "token.client_credentials", m, app.ID, md)

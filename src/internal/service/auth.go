@@ -81,6 +81,9 @@ type Introspection struct {
 	// stored session (not the token). A client-credentials token has neither.
 	AMR      []string `json:"amr,omitempty"`
 	AuthTime int64    `json:"auth_time,omitempty"`
+	// Scope is the permissions of a client-credentials token as they stand
+	// now, joined by spaces. A user's token has none.
+	Scope string `json:"scope,omitempty"`
 }
 
 // AuthenticateClient identifies the calling application. Confidential
@@ -850,6 +853,14 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		if owner.Status != domain.StatusActive || owner.TenantID != app.TenantID || c.Subject != owner.ClientID {
 			return inactive, nil
 		}
+		// The token says what it was given; what it may do now is only the
+		// part of that which the application still holds.
+		roles, perms, err := s.machineAuthority(ctx, owner.TenantID, owner.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.Roles, out.Permissions = intersect(c.Roles, roles), intersect(c.Permissions, perms)
+		out.Scope = strings.Join(out.Permissions, " ")
 		return out, nil
 	}
 	u, sess, ok, err := s.liveUser(ctx, c)
