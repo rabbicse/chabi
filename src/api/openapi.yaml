@@ -1506,7 +1506,11 @@ paths:
         |---|---|---|
         | `authorization_code` | `code`, `redirect_uri`, `code_verifier` | Any application. Confidential ones also authenticate. |
         | `refresh_token` | `refresh_token` | Any application. Rotates the refresh token. |
-        | `client_credentials` | — | Confidential applications. Token identifies the application itself. |
+        | `client_credentials` | `scope` (optional) | Confidential applications. The token carries the permissions of the roles assigned to the application; `scope`, a space-separated list of permission names, narrows it. A name the application does not hold answers `400 invalid_scope`. |
+
+        This is the `scope` parameter and the `invalid_scope` error of RFC 6749. Without
+        `scope` the token also carries the role names in `roles`; a narrowed token carries
+        no `roles`. An application with no roles gets a token with no authority.
 
         Confidential applications authenticate with HTTP Basic or `client_id` +
         `client_secret` in the form. Public applications send `client_id` only.
@@ -1530,6 +1534,7 @@ paths:
                 refresh_token: { type: string, description: For `refresh_token`. }
                 client_id: { type: string }
                 client_secret: { type: string }
+                scope: { type: string, description: "For `client_credentials`, optional. Space-separated permission names, at most 4096 bytes. Read from the body only." }
       responses:
         "200":
           description: Tokens
@@ -1544,7 +1549,7 @@ paths:
                   refresh_token: { type: string, description: Absent for `client_credentials`. }
                   refresh_expires_in: { type: integer }
                   session_id: { type: string }
-                  scope: { type: string }
+                  scope: { type: string, description: "For `authorization_code`, the scope of the authorization. For `client_credentials`, the granted permission names; absent when there are none." }
                   id_token: { type: string, description: "Present when the `openid` scope was requested." }
         "400": { $ref: "#/components/responses/OAuthError" }
         "401": { $ref: "#/components/responses/OAuthError" }
@@ -2890,6 +2895,92 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
 
+  /api/v1/tenants/{tenant_id}/applications/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Applications]
+      operationId: listApplicationRoles
+      summary: Roles assigned to an application
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Role" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/applications/{id}/effective-permissions:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Applications]
+      operationId: listApplicationEffectivePermissions
+      summary: Permissions an application holds and the roles that grant each
+      description: |
+        For a tenant administrator or the root key. Sorted by permission, roles sorted by name.
+        Chabi's own `chabi:` and `keyora:` permissions are left out, as they are never put
+        into a client-credentials token. An application with no roles gets an empty list.
+        Nothing is written to the audit log.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: Effective permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/EffectivePermission" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/applications/{id}/roles/{role_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - name: role_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [Applications]
+      operationId: assignApplicationRole
+      summary: Assign a role to an application
+      description: |
+        Idempotent. Confidential applications only (`400 not_confidential`), and never the
+        built-in admin role (`403 reserved`). The role's permissions appear in
+        client-credentials tokens issued from now on.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Assigned }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Applications]
+      operationId: unassignApplicationRole
+      summary: Remove a role from an application
+      description: |
+        Tokens already issued keep their claims until they expire. Introspection reports
+        the authority as it is now.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/tenants/{tenant_id}/sso-application:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -3993,7 +4084,7 @@ components:
           schema:
             type: object
             properties:
-              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, unsupported_grant_type, unsupported_token_type] }
+              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, unsupported_token_type] }
               error_description: { type: string }
     User:
       description: User
@@ -4420,6 +4511,7 @@ components:
         email: { type: string }
         roles: { type: array, items: { type: string } }
         permissions: { type: array, items: { type: string } }
+        scope: { type: string, description: "On a client-credentials token only: the permissions it still has, space-separated. Absent when there are none." }
         iss: { type: string }
         exp: { type: integer }
         iat: { type: integer }

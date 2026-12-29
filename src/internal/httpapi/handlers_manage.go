@@ -246,6 +246,56 @@ func (a *API) rotateSecret(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (a *API) listApplicationRoles(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	roles, err := a.svc.ListApplicationRoles(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, roles)
+	return nil
+}
+
+func (a *API) listApplicationEffectivePermissions(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	perms, err := a.svc.ApplicationEffectivePermissions(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, perms)
+	return nil
+}
+
+func (a *API) assignApplicationRole(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	if err := a.svc.AssignApplicationRole(r.Context(), tenantID, r.PathValue("id"), r.PathValue("role_id"), m); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (a *API) unassignApplicationRole(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	if err := a.svc.UnassignApplicationRole(r.Context(), tenantID, r.PathValue("id"), r.PathValue("role_id"), m); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 // ---- users ----
 
 type userRequest struct {

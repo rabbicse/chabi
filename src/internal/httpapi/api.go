@@ -200,6 +200,10 @@ func (a *API) routes() {
 	a.handle("DELETE "+t+"/applications/{id}", a.deleteApplication)
 	a.handle("POST "+t+"/applications/{id}/rotate-secret", a.rotateSecret)
 	a.handle("PUT "+t+"/applications/{id}/sso", a.setApplicationSSO)
+	a.handle("GET "+t+"/applications/{id}/roles", a.listApplicationRoles)
+	a.handle("GET "+t+"/applications/{id}/effective-permissions", a.listApplicationEffectivePermissions)
+	a.handle("PUT "+t+"/applications/{id}/roles/{role_id}", a.assignApplicationRole)
+	a.handle("DELETE "+t+"/applications/{id}/roles/{role_id}", a.unassignApplicationRole)
 
 	a.handle("POST "+t+"/users", a.createUser)
 	a.handle("GET "+t+"/users", a.listUsers)
