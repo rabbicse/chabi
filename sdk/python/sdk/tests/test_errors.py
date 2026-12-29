@@ -197,6 +197,14 @@ class ErrorsTest(unittest.TestCase):
 
     def test_codes_are_snake_case_strings(self) -> None:
         self.assertEqual(Codes.MFA_REQUIRED, "mfa_required")
+        for code in (
+            "mfa_enrollment_required",
+            "invalid_enrollment_token",
+            "mfa_required_by_policy",
+            "mfa_unavailable",
+            "mfa_not_started",
+        ):
+            self.assertIn(code, Codes.ALL)
         self.assertIsInstance(Codes.ALL, frozenset)
         self.assertGreaterEqual(len(Codes.ALL), 25)
         for code in Codes.ALL:

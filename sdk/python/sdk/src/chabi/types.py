@@ -46,6 +46,9 @@ class Tokens:
     user: User | None
     raw: Mapping[str, Any]
 
+    recovery_codes: tuple[str, ...] = ()
+    """Set only by a sign-in that finished setting up MFA. Chabi shows them this once."""
+
     def __repr__(self) -> str:
         return f"Tokens(session_id={self.session_id!r}, expires_in={self.expires_in!r})"
 
@@ -61,10 +64,24 @@ class Authorization:
     device: DeviceGrant | None
     raw: Mapping[str, Any]
 
+    recovery_codes: tuple[str, ...] = ()
+    """Set only by a sign-in that finished setting up MFA. Chabi shows them this once."""
+
     def __repr__(self) -> str:
         return (
             f"Authorization(redirect_uri={self.redirect_uri!r}, expires_in={self.expires_in!r})"
         )
+
+
+@dataclass(frozen=True)
+class TotpSetup:
+    """A new authenticator secret that waits for its first code. ``repr()`` shows neither."""
+
+    secret: str = field(repr=False)
+    otpauth_uri: str = field(repr=False)
+    """Show it to the user as a QR code."""
+    expires_in: int
+    raw: Mapping[str, Any] = field(repr=False)
 
 
 @dataclass(frozen=True)

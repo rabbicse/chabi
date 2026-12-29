@@ -20,7 +20,7 @@ PUBLIC = {
     "chabi": (
         "__version__ Codes ChabiError ChabiApiError MfaRequiredError ChabiUnavailableError SignedOutError "
         "TokenError ForbiddenError KeysUnavailableError User Profile DeviceGrant Tokens Authorization "
-        "Introspection Forwarded"
+        "Introspection Forwarded MfaEnrollmentRequiredError TotpSetup Request Response Transport"
     ),
     "chabi.pkce": "Pkce create_pkce",
     "chabi.session": "TokenStore MemoryTokenStore SessionApi Session RefreshGate",

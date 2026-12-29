@@ -27,6 +27,8 @@ REQUIRED = (
     "test_live_twenty_threads_cause_one_refresh_and_the_session_survives",
     "test_live_twenty_tasks_cause_one_refresh_async",
     "test_live_the_mfa_step_with_a_recovery_code",
+    "test_live_a_server_sets_up_the_second_factor_a_tenant_requires",
+    "test_live_pkce_sets_up_the_second_factor_and_a_session_takes_the_tokens",
 )
 
 

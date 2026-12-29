@@ -91,7 +91,7 @@ _STRING_CLAIMS = (
     "at_hash",
 )
 _NUMBER_CLAIMS = ("exp", "nbf", "iat", "auth_time")
-_LIST_CLAIMS = ("roles", "permissions")
+_LIST_CLAIMS = ("roles", "permissions", "amr")
 _CLAIM_NAMES = frozenset(
     _STRING_CLAIMS + _NUMBER_CLAIMS + _LIST_CLAIMS + ("aud", "email_verified")
 )
@@ -117,6 +117,8 @@ class Claims:
     roles: tuple[str, ...]
     permissions: tuple[str, ...]
     raw: Mapping[str, Any]
+    amr: tuple[str, ...] = ()
+    """How the user signed in, such as ``("pwd", "otp", "mfa")``; empty when the token does not say."""
 
     def has_permission(self, permission: str) -> bool:
         """Whether the token carries exactly this permission; case counts."""
@@ -431,6 +433,7 @@ def _claims(
         roles=tuple(payload.get("roles") or ()),
         permissions=tuple(payload.get("permissions") or ()),
         raw=MappingProxyType(payload),
+        amr=tuple(payload.get("amr") or ()),
     )
 
 

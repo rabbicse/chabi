@@ -19,7 +19,7 @@ from ._http import BaseUrl, Transport, UrllibTransport, exchange
 from ._wire import Request, Response, add_headers
 from .pkce import Pkce, create_pkce, random_token
 from .session import Session, TokenStore
-from .types import Authorization, Forwarded, Introspection, Profile, Tokens, User
+from .types import Authorization, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
 
 __all__ = ["ConfidentialClient", "PublicClient"]
 
@@ -36,7 +36,8 @@ class ClientRules:
             _ops.need(base_url, "base_url"), timeout=timeout, allow_insecure_http=allow_insecure_http
         )
         self._origin = base.origin
-        self._issuer = base_url.rstrip("/") if issuer is None else _ops.need(issuer, "issuer")
+        # As Chabi and Verifier write it: without a trailing slash.
+        self._issuer = (base_url if issuer is None else _ops.need(issuer, "issuer")).rstrip("/")
         self._timeout = timeout
         self._allow_insecure_http = allow_insecure_http
 
@@ -147,19 +148,28 @@ class PublicClient(PublicRules):
         return _ops.read_register(self._send(_ops.build_register(self._identify, email, password, name)))
 
     def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
-        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``."""
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
         request = _ops.build_login(self._identify, email, password, device_token=device_token)
         return _ops.read_login(self._send(request), time.time())
 
     def login_mfa(
         self,
-        mfa_token: str,
-        mfa_code: str,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
         *,
+        enrollment_token: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
     ) -> Tokens:
-        """The second step of ``login``.
+        """The second step of ``login``, and the last one of setting up MFA.
+
+        Give the ``mfa_token`` of an ``MfaRequiredError``, or, after ``begin_mfa_enrollment``,
+        the ``enrollment_token``; with the code in ``mfa_code``. After an enrollment the result
+        has the ``recovery_codes``: show them to the user, they are not given again.
 
         After a wrong code (``invalid_mfa_code``) the same ``mfa_token`` can be tried again
         with another code. An accepted code spends both: when the call fails after that,
@@ -169,10 +179,22 @@ class PublicClient(PublicRules):
             self._identify,
             mfa_token,
             mfa_code,
+            enrollment_token=enrollment_token,
             device_token=device_token,
             remember_device=remember_device,
         )
         return _ops.read_login_mfa(self._send(request), time.time())
+
+    def begin_mfa_enrollment(self, enrollment_token: str) -> TotpSetup:
+        """Starts setting up MFA for the user of an ``MfaEnrollmentRequiredError``.
+
+        Show ``otpauth_uri`` to the user as a QR code, then finish with the same
+        ``enrollment_token`` and the app's first code, in ``login_mfa``, ``authorize`` or
+        ``sign_in_with_pkce``. That answer has the ``recovery_codes``, shown this once. Calling
+        this again replaces the secret that waits.
+        """
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(self._send(request))
 
     def refresh(self, refresh_token: str) -> Tokens:
         """Uses a refresh token, once: the answer holds the next one.
@@ -200,6 +222,7 @@ class PublicClient(PublicRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         nonce: str | None = None,
         device_token: str | None = None,
@@ -207,10 +230,11 @@ class PublicClient(PublicRules):
     ) -> Authorization:
         """Asks for an authorization code, to be used with ``exchange_code``.
 
-        Give either ``email`` and ``password`` or, after an ``MfaRequiredError``,
-        ``mfa_token`` and ``mfa_code``; anything else is a ``ValueError``. The ``state`` is
-        made here, and an answer that does not repeat it, or that names another issuer, is
-        refused as ``invalid_response``.
+        Give either ``email`` and ``password``; or, after an ``MfaRequiredError``, ``mfa_token``
+        and ``mfa_code``; or, after ``begin_mfa_enrollment``, ``enrollment_token`` and
+        ``mfa_code`` (the answer then has the ``recovery_codes``); anything else is a
+        ``ValueError``. The ``state`` is made here, and an answer that does not repeat it, or
+        that names another issuer, is refused as ``invalid_response``.
         """
         state = random_token()
         request = _ops.build_authorize(
@@ -222,6 +246,7 @@ class PublicClient(PublicRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             nonce=nonce,
             device_token=device_token,
@@ -246,6 +271,7 @@ class PublicClient(PublicRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
@@ -258,6 +284,11 @@ class PublicClient(PublicRules):
         spends it, so a failure after that, for example in the exchange, means starting
         again with the email and the password.
 
+        After ``begin_mfa_enrollment``, give ``enrollment_token`` and ``mfa_code`` instead; the
+        result then has the ``recovery_codes``. A failure in the exchange loses them: MFA is on
+        by then, so the user signs in with a code and makes new ones. To keep them whatever the
+        exchange does, call ``authorize`` and ``exchange_code`` yourself.
+
         With ``openid`` in ``scope`` the result has an ``id_token``. It is not verified, and
         no ``nonce`` is sent; use ``authorize`` and ``exchange_code`` to send one.
         """
@@ -269,12 +300,13 @@ class PublicClient(PublicRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             device_token=device_token,
             remember_device=remember_device,
         )
         tokens = self.exchange_code(authorization.code, redirect_uri, pkce.verifier)
-        return _ops.with_device(tokens, authorization)
+        return _ops.with_authorization(tokens, authorization)
 
     def request(
         self,
@@ -385,20 +417,29 @@ class ConfidentialClient(ConfidentialRules):
         device_token: str | None = None,
         forwarded: Forwarded | None = None,
     ) -> Tokens:
-        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``."""
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
         request = _ops.build_login(self._identify, email, password, device_token=device_token)
         return _ops.read_login(self._send(request, forwarded), time.time())
 
     def login_mfa(
         self,
-        mfa_token: str,
-        mfa_code: str,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
         *,
+        enrollment_token: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
         forwarded: Forwarded | None = None,
     ) -> Tokens:
-        """The second step of ``login``.
+        """The second step of ``login``, and the last one of setting up MFA.
+
+        Give the ``mfa_token`` of an ``MfaRequiredError``, or, after ``begin_mfa_enrollment``,
+        the ``enrollment_token``; with the code in ``mfa_code``. After an enrollment the result
+        has the ``recovery_codes``: show them to the user, they are not given again.
 
         After a wrong code (``invalid_mfa_code``) the same ``mfa_token`` can be tried again
         with another code. An accepted code spends both.
@@ -407,10 +448,24 @@ class ConfidentialClient(ConfidentialRules):
             self._identify,
             mfa_token,
             mfa_code,
+            enrollment_token=enrollment_token,
             device_token=device_token,
             remember_device=remember_device,
         )
         return _ops.read_login_mfa(self._send(request, forwarded), time.time())
+
+    def begin_mfa_enrollment(
+        self, enrollment_token: str, *, forwarded: Forwarded | None = None
+    ) -> TotpSetup:
+        """Starts setting up MFA for the user of an ``MfaEnrollmentRequiredError``.
+
+        Show ``otpauth_uri`` to the user as a QR code, then finish with the same
+        ``enrollment_token`` and the app's first code, in ``login_mfa``, ``authorize`` or
+        ``sign_in_with_pkce``. That answer has the ``recovery_codes``, shown this once. Calling
+        this again replaces the secret that waits.
+        """
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(self._send(request, forwarded))
 
     def refresh(self, refresh_token: str, *, forwarded: Forwarded | None = None) -> Tokens:
         """Uses a refresh token, once: the answer holds the next one.
@@ -438,6 +493,7 @@ class ConfidentialClient(ConfidentialRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         nonce: str | None = None,
         device_token: str | None = None,
@@ -459,6 +515,7 @@ class ConfidentialClient(ConfidentialRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             nonce=nonce,
             device_token=device_token,
@@ -485,6 +542,7 @@ class ConfidentialClient(ConfidentialRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
@@ -502,13 +560,14 @@ class ConfidentialClient(ConfidentialRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             device_token=device_token,
             remember_device=remember_device,
             forwarded=forwarded,
         )
         tokens = self.exchange_code(authorization.code, redirect_uri, pkce.verifier, forwarded=forwarded)
-        return _ops.with_device(tokens, authorization)
+        return _ops.with_authorization(tokens, authorization)
 
     def introspect(self, token: str) -> Introspection:
         """What Chabi says about an access token now, also after a sign-out or a change of roles.

@@ -13,7 +13,8 @@ breaking changes; they are marked **Breaking**.
 - **A Python SDK** ([`sdk/python/sdk`](sdk/python/sdk), import name `chabi`), **new, not
   independently reviewed, not published**: install it from a checkout. `chabi.verify` verifies
   access tokens offline in an API. `chabi.client` and `chabi.session` sign users in, refresh
-  with each refresh token used once, and sign out. `chabi.aio` has the same classes for
+  with each refresh token used once, and sign out; they also set up MFA during a sign-in for a
+  tenant that requires it. `chabi.aio` has the same classes for
   `asyncio`. CI runs a new job for it, against a real Chabi.
 - Admin console example (`examples/admin-console`): a React page and a Go backend for frontend that manage one tenant (users, roles, permissions, applications, sessions, audit events) with a tenant administrator's own token, plus `configure.sh`, `run.sh` (with `run.sh stop`) and Playwright browser tests run in CI. It is an example, not a released product, and uses REST only.
 - Effective permissions: `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions` lists each permission a user holds and the roles that grant it (REST, GraphQL and gRPC).

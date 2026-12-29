@@ -49,7 +49,7 @@ from .errors import ChabiError
 from .jwks import CacheState, key_set_of, key_set_request
 from .pkce import Pkce, create_pkce, random_token
 from .session import GateRules, SessionRules, Shared, Steps, check_session_id, steps_ended
-from .types import Authorization, Forwarded, Introspection, Profile, Tokens, User
+from .types import Authorization, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
 from .verify import Claims, VerifierRules, need_bearer
 
 __all__ = [
@@ -256,15 +256,20 @@ class AsyncPublicClient(PublicRules):
         )
 
     async def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
-        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``."""
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
         request = _ops.build_login(self._identify, email, password, device_token=device_token)
         return _ops.read_login(await self._send(request), time.time())
 
     async def login_mfa(
         self,
-        mfa_token: str,
-        mfa_code: str,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
         *,
+        enrollment_token: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
     ) -> Tokens:
@@ -273,10 +278,16 @@ class AsyncPublicClient(PublicRules):
             self._identify,
             mfa_token,
             mfa_code,
+            enrollment_token=enrollment_token,
             device_token=device_token,
             remember_device=remember_device,
         )
         return _ops.read_login_mfa(await self._send(request), time.time())
+
+    async def begin_mfa_enrollment(self, enrollment_token: str) -> TotpSetup:
+        """Starts setting up MFA at sign-in, as ``PublicClient.begin_mfa_enrollment``."""
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(await self._send(request))
 
     async def refresh(self, refresh_token: str) -> Tokens:
         """Uses a refresh token, once: the answer holds the next one.
@@ -306,6 +317,7 @@ class AsyncPublicClient(PublicRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         nonce: str | None = None,
         device_token: str | None = None,
@@ -322,6 +334,7 @@ class AsyncPublicClient(PublicRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             nonce=nonce,
             device_token=device_token,
@@ -342,6 +355,7 @@ class AsyncPublicClient(PublicRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
@@ -355,12 +369,13 @@ class AsyncPublicClient(PublicRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             device_token=device_token,
             remember_device=remember_device,
         )
         tokens = await self.exchange_code(authorization.code, redirect_uri, pkce.verifier)
-        return _ops.with_device(tokens, authorization)
+        return _ops.with_authorization(tokens, authorization)
 
     async def request(
         self,
@@ -445,15 +460,20 @@ class AsyncConfidentialClient(ConfidentialRules):
         device_token: str | None = None,
         forwarded: Forwarded | None = None,
     ) -> Tokens:
-        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``."""
+        """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
+
+        Raises ``MfaEnrollmentRequiredError`` when the tenant requires MFA and the user has none:
+        see ``begin_mfa_enrollment``.
+        """
         request = _ops.build_login(self._identify, email, password, device_token=device_token)
         return _ops.read_login(await self._send(request, forwarded), time.time())
 
     async def login_mfa(
         self,
-        mfa_token: str,
-        mfa_code: str,
+        mfa_token: str | None = None,
+        mfa_code: str | None = None,
         *,
+        enrollment_token: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
         forwarded: Forwarded | None = None,
@@ -463,10 +483,18 @@ class AsyncConfidentialClient(ConfidentialRules):
             self._identify,
             mfa_token,
             mfa_code,
+            enrollment_token=enrollment_token,
             device_token=device_token,
             remember_device=remember_device,
         )
         return _ops.read_login_mfa(await self._send(request, forwarded), time.time())
+
+    async def begin_mfa_enrollment(
+        self, enrollment_token: str, *, forwarded: Forwarded | None = None
+    ) -> TotpSetup:
+        """Starts setting up MFA at sign-in, as ``ConfidentialClient.begin_mfa_enrollment``."""
+        request = _ops.build_enroll(self._identify, enrollment_token)
+        return _ops.read_enroll(await self._send(request, forwarded))
 
     async def refresh(self, refresh_token: str, *, forwarded: Forwarded | None = None) -> Tokens:
         """Uses a refresh token, once: the answer holds the next one.
@@ -495,6 +523,7 @@ class AsyncConfidentialClient(ConfidentialRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         nonce: str | None = None,
         device_token: str | None = None,
@@ -512,6 +541,7 @@ class AsyncConfidentialClient(ConfidentialRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             nonce=nonce,
             device_token=device_token,
@@ -534,6 +564,7 @@ class AsyncConfidentialClient(ConfidentialRules):
         password: str | None = None,
         mfa_token: str | None = None,
         mfa_code: str | None = None,
+        enrollment_token: str | None = None,
         scope: str | None = None,
         device_token: str | None = None,
         remember_device: bool | None = None,
@@ -548,6 +579,7 @@ class AsyncConfidentialClient(ConfidentialRules):
             password=password,
             mfa_token=mfa_token,
             mfa_code=mfa_code,
+            enrollment_token=enrollment_token,
             scope=scope,
             device_token=device_token,
             remember_device=remember_device,
@@ -556,7 +588,7 @@ class AsyncConfidentialClient(ConfidentialRules):
         tokens = await self.exchange_code(
             authorization.code, redirect_uri, pkce.verifier, forwarded=forwarded
         )
-        return _ops.with_device(tokens, authorization)
+        return _ops.with_authorization(tokens, authorization)
 
     async def introspect(self, token: str) -> Introspection:
         """What Chabi says about an access token now, as ``ConfidentialClient.introspect``.

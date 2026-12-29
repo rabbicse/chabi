@@ -40,7 +40,8 @@ _DEVICE = ("device_token", "remember_device")
 _MEMBERS = {
     "/api/v1/auth/register": (*_CLIENT, "email", "password", "name"),
     "/api/v1/auth/login": (*_CLIENT, "email", "password", "device_token"),
-    "/api/v1/auth/login/mfa": (*_CLIENT, "mfa_token", "mfa_code", *_DEVICE),
+    "/api/v1/auth/login/mfa": (*_CLIENT, "mfa_token", "mfa_code", "enrollment_token", *_DEVICE),
+    "/api/v1/auth/login/mfa/enroll": (*_CLIENT, "enrollment_token"),
     "/api/v1/auth/refresh": (*_CLIENT, "refresh_token"),
     "/api/v1/auth/logout": (*_CLIENT, "refresh_token"),
     "/api/v1/auth/introspect": (*_CLIENT, "token"),
@@ -60,6 +61,7 @@ _MEMBERS = {
         "password",
         "mfa_token",
         "mfa_code",
+        "enrollment_token",
         *_DEVICE,
     ),
 }
@@ -187,6 +189,9 @@ class FakeChabi:
         self._sessions: dict[str, dict[str, Any]] = {}
         self._refresh: dict[str, dict[str, Any]] = {}
         self._mfa_tokens: dict[str, str] = {}
+        # The enrollment tokens that are open, and those whose secret was asked for.
+        self._enrollments: dict[str, str] = {}
+        self._enrolling: set[str] = set()
         self._codes: dict[str, dict[str, Any]] = {}
         self._fail_next: dict[str, list[tuple[int, dict[str, str], str | None]]] = {}
         self._drop_next: dict[str, int] = {}
@@ -247,6 +252,7 @@ class FakeChabi:
         roles: tuple[str, ...] = (),
         permissions: tuple[str, ...] = (),
         email_verified: bool = True,
+        enroll: bool = False,
     ) -> str:
         with self._lock:
             user_id = f"usr_{len(self._users) + 1}"
@@ -257,6 +263,7 @@ class FakeChabi:
                 "name": name,
                 "email_verified": email_verified,
                 "mfa": mfa,
+                "enroll": enroll,
                 "roles": list(roles),
                 "permissions": list(permissions),
             }
@@ -506,6 +513,8 @@ class FakeChabi:
                 return self._login(headers, payload)
             if path == "/api/v1/auth/login/mfa":
                 return self._login_mfa(headers, payload)
+            if path == "/api/v1/auth/login/mfa/enroll":
+                return self._enroll(headers, payload)
             if path == "/api/v1/auth/refresh":
                 return self._refresh_route(headers, payload)
             if path == "/api/v1/auth/logout":
@@ -593,9 +602,33 @@ class FakeChabi:
                 "multi-factor authentication is required",
                 {"mfa_token": mfa_token, "expires_in": "300"},
             )
+        if user["enroll"]:
+            enrollment_token = "enr_" + secrets.token_urlsafe(24)
+            self._enrollments[enrollment_token] = user["email"]
+            raise _error(
+                401,
+                "mfa_enrollment_required",
+                "this tenant requires a second step; set one up with the enrollment_token",
+                {"enrollment_token": enrollment_token, "expires_in": "600"},
+            )
         return user
 
-    def _check_mfa(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _enroll(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
+        self._client(headers, body)
+        enrollment_token = str(body.get("enrollment_token"))
+        if enrollment_token not in self._enrollments:
+            raise _error(401, "invalid_enrollment_token", "the enrollment_token is invalid or expired")
+        self._enrolling.add(enrollment_token)
+        secret = "TOTPSECRETMARKER234567"
+        uri = f"otpauth://totp/Chabi?secret={secret}"
+        return _Answer(200, {"data": {"secret": secret, "otpauth_uri": uri, "expires_in": 600}})
+
+    def _check_mfa(self, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The user of a second step, and what its answer carries besides."""
+        if body.get("enrollment_token"):
+            if body.get("mfa_token"):
+                raise _error(400, "invalid_request", "send mfa_token or enrollment_token, not both")
+            return self._complete_enrollment(body)
         mfa_token = str(body.get("mfa_token"))
         email = self._mfa_tokens.get(mfa_token)
         if email is None:
@@ -603,7 +636,20 @@ class FakeChabi:
         if body.get("mfa_code") != self.mfa_code:
             raise _error(401, "invalid_mfa_code", "the code is not valid")
         del self._mfa_tokens[mfa_token]
-        return self._users[email]
+        return self._users[email], {}
+
+    def _complete_enrollment(self, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        enrollment_token = str(body.get("enrollment_token"))
+        email = self._enrollments.get(enrollment_token)
+        if email is None:
+            raise _error(401, "invalid_enrollment_token", "the enrollment_token is invalid or expired")
+        if enrollment_token not in self._enrolling:
+            raise _error(409, "mfa_not_started", "setup was not started or has expired")
+        if body.get("mfa_code") != self.mfa_code:
+            raise _error(401, "invalid_mfa_code", "the code is not valid")
+        del self._enrollments[enrollment_token]
+        self._users[email].update(enroll=False, mfa=True)
+        return self._users[email], {"recovery_codes": [f"RECOVERY-MARKER-{n}" for n in range(10)]}
 
     def _login(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         self._client(headers, body)
@@ -612,13 +658,14 @@ class FakeChabi:
 
     def _login_mfa(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         self._client(headers, body)
-        user = self._check_mfa(body)
-        return self._signed_in(user, body)
+        user, extra = self._check_mfa(body)
+        return self._signed_in(user, body, extra)
 
-    def _signed_in(self, user: dict[str, Any], body: dict[str, Any]) -> _Answer:
-        return _Answer(
-            200, {"data": {**self._issue(user), **self._device(user, body), "user": _public(user)}}
-        )
+    def _signed_in(
+        self, user: dict[str, Any], body: dict[str, Any], extra: dict[str, Any] | None = None
+    ) -> _Answer:
+        data = {**self._issue(user), **self._device(user, body), "user": _public(user), **(extra or {})}
+        return _Answer(200, {"data": data})
 
     def _device(self, user: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
         """The device of a sign-in. Its token is in the answer that made the device, and never again."""
@@ -733,12 +780,13 @@ class FakeChabi:
             raise _error(400, "invalid_request", "code_challenge_method must be S256")
         if re.fullmatch(r"[A-Za-z0-9_-]{43}", str(body.get("code_challenge") or "")) is None:
             raise _error(400, "invalid_request", "code_challenge must be a base64url-encoded SHA-256 digest")
-        if not body.get("mfa_token") and not body.get("mfa_code"):
+        extra: dict[str, Any] = {}
+        if not any(body.get(name) for name in ("mfa_token", "mfa_code", "enrollment_token")):
             user = self._check_password(body)
-        elif not body.get("mfa_token") or body.get("email") or body.get("password"):
+        elif body.get("email") or body.get("password"):
             raise _error(400, "invalid_request", "send either email and password, or mfa_token and mfa_code")
         else:
-            user = self._check_mfa(body)
+            user, extra = self._check_mfa(body)
         code = "code_" + secrets.token_urlsafe(24)
         self._codes[code] = {
             "user": user["email"],
@@ -759,6 +807,7 @@ class FakeChabi:
             "expires_in": 60,
             "iss": self.issuer,
             **self._device(user, body),
+            **extra,
         }
         data.update(self.authorize_overrides)
         return _Answer(200, {"data": data})

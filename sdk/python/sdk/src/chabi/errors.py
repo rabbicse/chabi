@@ -91,6 +91,42 @@ class MfaRequiredError(ChabiApiError):
         return self.__mfa_token
 
 
+class MfaEnrollmentRequiredError(ChabiApiError):
+    """The password is right, the tenant requires MFA and the user has none set up.
+
+    Give ``enrollment_token`` to ``begin_mfa_enrollment``, let the user add the secret to an
+    authenticator app, and finish with that token and the app's first code.
+    """
+
+    expires_in: int
+
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        enrollment_token: str,
+        expires_in: int,
+        details: Mapping[str, str] | None = None,
+        request_id: str | None = None,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(
+            status,
+            "mfa_enrollment_required",
+            message,
+            details=details,
+            request_id=request_id,
+            retry_after=retry_after,
+        )
+        self.expires_in = expires_in
+        self.__enrollment_token = enrollment_token
+
+    @property
+    def enrollment_token(self) -> str:
+        return self.__enrollment_token
+
+
 class ChabiUnavailableError(ChabiError):
     """No usable answer from Chabi.
 
@@ -177,23 +213,30 @@ def api_error(
     request_id: str | None = None,
     retry_after: int | None = None,
 ) -> ChabiApiError:
-    """The error for an answer from Chabi; an ``MfaRequiredError`` when it carries an MFA token."""
-    if code == "mfa_required" and details is not None:
-        mfa_token = details.get("mfa_token")
-        if isinstance(mfa_token, str) and mfa_token:
+    """The error for an answer from Chabi; one of its own class when it asks for a second step."""
+    # The member of ``details`` that the class of each of the two codes is made with.
+    steps: dict[str, tuple[type[MfaRequiredError] | type[MfaEnrollmentRequiredError], str]] = {
+        "mfa_required": (MfaRequiredError, "mfa_token"),
+        "mfa_enrollment_required": (MfaEnrollmentRequiredError, "enrollment_token"),
+    }
+    if code in steps and details is not None:
+        kind, member = steps[code]
+        token = details.get(member)
+        if isinstance(token, str) and token:
             try:
                 expires_in = int(details.get("expires_in", "0") or 0)
             except (TypeError, ValueError):
                 expires_in = 0
-            return MfaRequiredError(
+            made: ChabiApiError = kind(
                 status,
                 message,
-                mfa_token=mfa_token,
+                **{member: token},
                 expires_in=expires_in,
                 details=details,
                 request_id=request_id,
                 retry_after=retry_after,
             )
+            return made
     return ChabiApiError(
         status, code, message, details=details, request_id=request_id, retry_after=retry_after
     )

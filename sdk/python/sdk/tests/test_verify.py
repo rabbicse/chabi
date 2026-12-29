@@ -295,6 +295,16 @@ class VerifyTest(unittest.TestCase):
             self.refuse(verifier, fake.sign_access_token(token_use="ACCESS"), "token_use")
             self.refuse(verifier, fake.sign_access_token(token_use=""), "token_use")
 
+    def test_amr_is_a_list_of_strings_as_chabis_verifier_reads_it(self) -> None:
+        with FakeChabi() as fake:
+            verifier = Verifier(fake.issuer, fake.client_id)
+            claims = payload_of(fake.sign_access_token())
+            self.assertEqual(verifier.verify(sign(fake, claims)).amr, ())
+            self.assertEqual(verifier.verify(sign(fake, {**claims, "amr": ["pwd", "mfa"]})).amr, ("pwd", "mfa"))
+            for wrong in ({"amr": "pwd"}, {"amr": ["pwd", 5]}, {"amr": {"pwd": True}}, {"AMR": ["mfa"]}):
+                with self.subTest(wrong=wrong):
+                    self.refuse(verifier, sign(fake, {**claims, **wrong}), "claims")
+
     def test_expiry_and_not_before_are_enforced(self) -> None:
         with FakeChabi() as fake:
             verifier = Verifier(fake.issuer, fake.client_id)

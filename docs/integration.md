@@ -41,7 +41,7 @@ independently reviewed, not published**. Install it from a checkout with
 In the server that signs users in:
 
 ```python
-from chabi import MfaRequiredError
+from chabi import MfaEnrollmentRequiredError, MfaRequiredError
 from chabi.client import ConfidentialClient
 
 client = ConfidentialClient("https://id.example.com", client_id, client_secret)
@@ -49,6 +49,9 @@ try:
     tokens = client.login(email, password)
 except MfaRequiredError as need:
     tokens = client.login_mfa(need.mfa_token, mfa_code)
+except MfaEnrollmentRequiredError as need:  # the tenant requires MFA: set it up first
+    setup = client.begin_mfa_enrollment(need.enrollment_token)  # show setup.otpauth_uri
+    tokens = client.login_mfa(enrollment_token=need.enrollment_token, mfa_code=first_code)
 tokens = client.refresh(tokens.refresh_token)  # each refresh token works once
 client.logout(tokens.refresh_token)
 ```

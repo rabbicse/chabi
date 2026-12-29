@@ -23,7 +23,7 @@ from ._version import __version__
 from ._wire import Request, Response, build, check_headers, decodings, read, to_json
 from .errors import ChabiApiError, ChabiUnavailableError, SpentRefreshError
 from .pkce import Pkce, same_string
-from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, User
+from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
 
 Identify = Callable[[dict[str, Any]], tuple[dict[str, Any], str | None]]
 """How a client says which application it is: from the body of a call, the body to send
@@ -32,6 +32,7 @@ and the ``Authorization`` value, if it has one."""
 _REGISTER = ("POST", "/api/v1/auth/register")
 _LOGIN = ("POST", "/api/v1/auth/login")
 _LOGIN_MFA = ("POST", "/api/v1/auth/login/mfa")
+_ENROLL = ("POST", "/api/v1/auth/login/mfa/enroll")
 _REFRESH = ("POST", "/api/v1/auth/refresh")
 _LOGOUT = ("POST", "/api/v1/auth/logout")
 _INTROSPECT = ("POST", "/api/v1/auth/introspect")
@@ -43,6 +44,7 @@ ROUTES: tuple[tuple[str, str], ...] = (
     _REGISTER,
     _LOGIN,
     _LOGIN_MFA,
+    _ENROLL,
     _REFRESH,
     _LOGOUT,
     _INTROSPECT,
@@ -220,21 +222,35 @@ def build_login(
     return _post(identify, _LOGIN, body)
 
 
+def _second_step(
+    mfa_token: str | None, enrollment_token: str | None, mfa_code: str | None
+) -> dict[str, str]:
+    """The members of a second step: one of the two tokens, and a code."""
+    if (mfa_token is None) == (enrollment_token is None):
+        raise ValueError("give either mfa_token or enrollment_token")
+    if mfa_code is None:
+        raise ValueError("give the mfa_code with the token")
+    name, token = ("mfa_token", mfa_token) if enrollment_token is None else ("enrollment_token", enrollment_token)
+    return {name: need(token, name), "mfa_code": need(mfa_code, "mfa_code")}
+
+
 def build_login_mfa(
     identify: Identify,
-    mfa_token: str,
-    mfa_code: str,
+    mfa_token: str | None,
+    mfa_code: str | None,
     *,
+    enrollment_token: str | None = None,
     device_token: str | None = None,
     remember_device: bool | None = None,
 ) -> Request:
-    body: dict[str, Any] = {
-        "mfa_token": need(mfa_token, "mfa_token"),
-        "mfa_code": need(mfa_code, "mfa_code"),
-    }
+    body: dict[str, Any] = dict(_second_step(mfa_token, enrollment_token, mfa_code))
     _put_text(body, "device_token", device_token)
     _put_flag(body, "remember_device", remember_device)
     return _post(identify, _LOGIN_MFA, body)
+
+
+def build_enroll(identify: Identify, enrollment_token: str) -> Request:
+    return _post(identify, _ENROLL, {"enrollment_token": need(enrollment_token, "enrollment_token")})
 
 
 def build_refresh(identify: Identify, refresh_token: str) -> Request:
@@ -263,6 +279,7 @@ def build_authorize(
     password: str | None = None,
     mfa_token: str | None = None,
     mfa_code: str | None = None,
+    enrollment_token: str | None = None,
     scope: str | None = None,
     nonce: str | None = None,
     device_token: str | None = None,
@@ -287,17 +304,14 @@ def build_authorize(
         "code_challenge_method": "S256",
     }
     # Chabi refuses a request that mixes the two steps, so the second goes without the password.
-    first = {"email": email, "password": password}
-    second = {"mfa_token": mfa_token, "mfa_code": mfa_code}
-    given = {name for name, value in {**first, **second}.items() if value is not None}
-    if given == set(first):
-        credentials = first
-    elif given == set(second):
-        credentials = second
+    if mfa_token is None and mfa_code is None and enrollment_token is None:
+        if email is None or password is None:
+            raise ValueError("give either email and password, or a token of a second step and mfa_code")
+        body["email"], body["password"] = need(email, "email"), need(password, "password")
+    elif email is not None or password is not None:
+        raise ValueError("give either email and password, or a token of a second step and mfa_code")
     else:
-        raise ValueError("give either email and password, or mfa_token and mfa_code")
-    for name, value in credentials.items():
-        body[name] = need(value, name)
+        body.update(_second_step(mfa_token, enrollment_token, mfa_code))
     _put_text(body, "scope", scope)
     _put_text(body, "nonce", nonce)
     _put_text(body, "device_token", device_token)
@@ -396,6 +410,16 @@ def read_login_mfa(response: Response, now: float) -> Tokens:
     return to_tokens(read(response), now)
 
 
+def read_enroll(response: Response) -> TotpSetup:
+    raw = _object(read(response), "the setup")
+    return TotpSetup(
+        secret=_text(raw, "secret"),
+        otpauth_uri=_text(raw, "otpauth_uri"),
+        expires_in=_count(raw, "expires_in"),
+        raw=raw,
+    )
+
+
 def read_refresh(response: Response, now: float) -> Tokens:
     answer = read(response)
     # Anything that is not Chabi's envelope has raised above, or has no data object.
@@ -453,15 +477,18 @@ def read_client_credentials(response: Response, now: float) -> Tokens:
     return to_tokens(read(response, plain=True), now)
 
 
-def with_device(tokens: Tokens, authorization: Authorization) -> Tokens:
-    """The tokens of a code, with the device of its authorization.
+def with_authorization(tokens: Tokens, authorization: Authorization) -> Tokens:
+    """The tokens of a code, with what only its authorization says.
 
-    Chabi names the device in the authorization answer and not in the token answer, and
-    shows the token of a new device only once: without this it would be lost.
+    Chabi names the device, and the recovery codes of a finished MFA setup, in the
+    authorization answer and not in the token answer. It shows the token of a new device and
+    the codes only once: without this they would be lost.
     """
-    if tokens.device is not None or authorization.device is None:
-        return tokens
-    return replace(tokens, device=authorization.device)
+    return replace(
+        tokens,
+        device=authorization.device if tokens.device is None else tokens.device,
+        recovery_codes=tokens.recovery_codes or authorization.recovery_codes,
+    )
 
 
 def read_request(response: Response) -> Any:
@@ -580,6 +607,7 @@ def to_tokens(answer: Any, now: float) -> Tokens:
         id_token=_optional_text(raw, "id_token"),
         device=_device(raw),
         user=None if raw.get("user") is None else to_user(raw["user"]),
+        recovery_codes=_texts(raw, "recovery_codes"),
         raw=raw,
     )
 
@@ -593,6 +621,7 @@ def to_authorization(answer: Any) -> Authorization:
         redirect_to=_optional_text(raw, "redirect_to") or "",
         expires_in=_optional_count(raw, "expires_in") or 0,
         iss=_text(raw, "iss"),
+        recovery_codes=_texts(raw, "recovery_codes"),
         device=_device(raw),
         raw=raw,
     )

@@ -37,6 +37,8 @@ the audience is one you named, the types of the claims, and that the token is an
 | `ForbiddenError` | 403 | `forbidden` |
 | `KeysUnavailableError` | 503 | `identity_unavailable`: no key, and none could be fetched |
 
+`claims.amr` says how the user signed in, such as `("pwd", "otp", "mfa")`.
+
 `error.reason` of a `TokenError` is for your own records; do not send it to the caller. With
 keys cached, verification goes on while Chabi is down.
 
@@ -44,36 +46,42 @@ Offline verification does not see a sign-out or a change of roles: a token stays
 expires. Where that matters, ask Chabi with `ConfidentialClient.introspect(token)`. It answers
 for the tokens of every application of your tenant, so compare `client_id` as well as `active`.
 
-A FastAPI dependency (not shipped):
+A FastAPI dependency (not shipped), used as `Depends(require("notes:write"))`:
 
 ```python
 from fastapi import HTTPException, Request
-from chabi import KeysUnavailableError, TokenError
+from chabi import ForbiddenError, KeysUnavailableError, TokenError
 from chabi.verify import Claims
 
-def current_user(request: Request) -> Claims:
-    try:
-        return verifier.authenticate(request.headers.get("Authorization"))
-    except (TokenError, KeysUnavailableError) as error:
-        raise HTTPException(error.status, error.code)
+def require(*permissions: str):
+    def current_user(request: Request) -> Claims:
+        try:
+            claims = verifier.authenticate(request.headers.get("Authorization"))
+            return claims.require_permissions(*permissions)
+        except (TokenError, ForbiddenError, KeysUnavailableError) as error:
+            raise HTTPException(error.status, error.code)
+    return current_user
 ```
 
-A Flask decorator (not shipped):
+A Flask decorator (not shipped), used as `@signed_in("notes:write")`:
 
 ```python
 import functools
 from flask import g, request
-from chabi import KeysUnavailableError, TokenError
+from chabi import ForbiddenError, KeysUnavailableError, TokenError
 
-def signed_in(view):
-    @functools.wraps(view)
-    def wrapper(*args, **kwargs):
-        try:
-            g.claims = verifier.authenticate(request.headers.get("Authorization"))
-        except (TokenError, KeysUnavailableError) as error:
-            return {"error": {"code": error.code}}, error.status
-        return view(*args, **kwargs)
-    return wrapper
+def signed_in(*permissions):
+    def decorate(view):
+        @functools.wraps(view)
+        def wrapper(*args, **kwargs):
+            try:
+                claims = verifier.authenticate(request.headers.get("Authorization"))
+                g.claims = claims.require_permissions(*permissions)
+            except (TokenError, ForbiddenError, KeysUnavailableError) as error:
+                return {"error": {"code": error.code}}, error.status
+            return view(*args, **kwargs)
+        return wrapper
+    return decorate
 ```
 
 ## Sign users in from a server
@@ -97,6 +105,29 @@ except MfaRequiredError as need:  # ask the user for a code
 `Forwarded` names the user a call is made for. Chabi takes the address from it only with
 `CHABI_TRUST_PROXY_HEADERS` set, which is safe only when nothing but your own servers can reach
 Chabi. Without it, all your users share one address for Chabi's rate limits.
+
+### A tenant that requires MFA
+
+Where the tenant's rule requires MFA and the user has none, a sign-in raises
+`MfaEnrollmentRequiredError` instead: set the second factor up, then finish the sign-in.
+
+```python
+from chabi import MfaEnrollmentRequiredError
+
+try:
+    tokens = client.login(email, password, forwarded=user)
+except MfaEnrollmentRequiredError as need:
+    setup = client.begin_mfa_enrollment(need.enrollment_token, forwarded=user)
+    code = ask_for_first_code(setup.otpauth_uri)  # show it as a QR code
+    tokens = client.login_mfa(enrollment_token=need.enrollment_token, mfa_code=code, forwarded=user)
+    show_once(tokens.recovery_codes)              # Chabi does not give them again
+```
+
+`PublicClient` has the same methods, and `authorize` and `sign_in_with_pkce` take
+`enrollment_token` with `mfa_code` too. The tokens go into a `Session` like any others.
+
+Security keys (WebAuthn) as a second factor have no method here: the routes are reached through
+`request`, whose answer is a plain dict that `Session.adopt` does not take.
 
 A browser sends several requests at once with the same expiring session, and a refresh token
 works once. `RefreshGate` makes them share one refresh:
@@ -180,6 +211,7 @@ Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on
 |---|---|
 | `ChabiApiError` | Chabi answered with an error: `status`, `code` (Chabi's, unchanged), `message`, `details`, `request_id`, `retry_after` |
 | `MfaRequiredError` | A `ChabiApiError` with `code` `mfa_required`: `mfa_token`, `expires_in` |
+| `MfaEnrollmentRequiredError` | A `ChabiApiError` with `code` `mfa_enrollment_required`: `enrollment_token`, `expires_in` |
 | `ChabiUnavailableError` | No usable answer: `unavailable` (network, time-out, redirect) or `invalid_response` |
 | `SignedOutError` | `signed_out`: there is no session, or not the one the call was made for. The cause is Chabi's refusal, when there was one |
 | `TokenError` | 401: `missing_token`, `invalid_token`, `token_expired` |
@@ -187,8 +219,8 @@ Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on
 | `KeysUnavailableError` | 503: `identity_unavailable` |
 
 `chabi.Codes` holds the known codes. `/api/v1` may add some, so treat another string as an
-error you do not know. No error's message holds a token, a password or a secret; `details` and
-`mfa_token` can, so do not log them. A wrong argument is a `ValueError` or `TypeError`.
+error you do not know. No error's message holds a token, a password or a secret; `details`,
+`mfa_token` and `enrollment_token` can, so do not log them. A wrong argument is a `ValueError` or `TypeError`.
 
 ## Things to know
 
@@ -200,6 +232,8 @@ error you do not know. No error's message holds a token, a password or a secret;
 - Token times are checked against the system clock: keep it right.
 - The `id_token` of a sign-in is returned unchecked, and `Verifier` does not accept it.
 - A route without a method here goes through `request(method, path, body=..., bearer=...)`.
+- A transport of your own takes a `chabi.Request` and returns a `chabi.Response`; its type is
+  `chabi.Transport`.
 
 ## Tests
 

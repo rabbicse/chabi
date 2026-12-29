@@ -14,7 +14,15 @@ import time
 import unittest
 import urllib.parse
 
-from chabi import ChabiApiError, MfaRequiredError, SignedOutError, TokenError, Tokens, User
+from chabi import (
+    ChabiApiError,
+    MfaEnrollmentRequiredError,
+    MfaRequiredError,
+    SignedOutError,
+    TokenError,
+    Tokens,
+    User,
+)
 from chabi.aio import AsyncPublicClient
 from chabi.client import ConfidentialClient, PublicClient
 from chabi.pkce import create_pkce
@@ -292,3 +300,66 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(signed_in.refresh_token)
         self.verifier(self.client_id).verify(signed_in.access_token)
         self.api_error(401, "invalid_mfa_token", lambda: self.client.login_mfa(mfa_token, codes[0]))
+
+    def tenant_that_requires_mfa(self) -> tuple[ConfidentialClient, PublicClient, str]:
+        """A tenant of its own with ``mfa_required: all``, a client of each kind and its redirect URI."""
+        admin, key = self.client, self.env["CHABI_ADMIN_KEY"]
+        slug = f"sdk-py-mfa-{secrets.token_hex(6)}"
+        tenant = admin.request("POST", "/api/v1/tenants", bearer=key, body={"slug": slug, "name": slug})
+        base = f"/api/v1/tenants/{tenant['id']}"
+        redirect_uri = "http://localhost:9099/mfa-callback"
+        confidential, public = (
+            admin.request(
+                "POST",
+                f"{base}/applications",
+                bearer=key,
+                body={"name": kind, "type": kind, "redirect_uris": [redirect_uri]},
+            )
+            for kind in ("confidential", "public")
+        )
+        admin.request("PATCH", f"{base}/policy", bearer=key, body={"mfa_required": "all"})
+        server = self.confidential(confidential["client_id"], confidential["client_secret"])
+        native = PublicClient(
+            self.url, public["client_id"], issuer=self.issuer, allow_insecure_http=self.insecure
+        )
+        return server, native, redirect_uri
+
+    def test_live_a_server_sets_up_the_second_factor_a_tenant_requires(self) -> None:
+        server, _, _ = self.tenant_that_requires_mfa()
+        email = f"sdk-py-{secrets.token_hex(8)}@example.com"
+        server.register(email, PASSWORD)
+        with self.assertRaises(MfaEnrollmentRequiredError) as caught:
+            server.login(email, PASSWORD)
+        token = caught.exception.enrollment_token
+        self.assertGreater(caught.exception.expires_in, 0)
+        setup = server.begin_mfa_enrollment(token)
+        self.api_error(
+            401, "invalid_mfa_code", lambda: server.login_mfa(enrollment_token=token, mfa_code="000000")
+        )
+        tokens = server.login_mfa(enrollment_token=token, mfa_code=totp(setup.secret, time.time()))
+        self.assertEqual(len(tokens.recovery_codes), 10)
+        claims = self.verifier(server._client_id).verify(tokens.access_token)
+        self.assertIn("mfa", claims.amr)
+        self.api_error(401, "invalid_enrollment_token", lambda: server.begin_mfa_enrollment(token))
+        with self.assertRaises(MfaRequiredError) as again:
+            server.login(email, PASSWORD)
+        signed_in = server.login_mfa(again.exception.mfa_token, tokens.recovery_codes[0])
+        self.assertEqual(signed_in.recovery_codes, ())
+
+    def test_live_pkce_sets_up_the_second_factor_and_a_session_takes_the_tokens(self) -> None:
+        _, client, redirect_uri = self.tenant_that_requires_mfa()
+        email = f"sdk-py-{secrets.token_hex(8)}@example.com"
+        client.register(email, PASSWORD)
+        with self.assertRaises(MfaEnrollmentRequiredError) as caught:
+            client.sign_in_with_pkce(redirect_uri, email=email, password=PASSWORD)
+        token = caught.exception.enrollment_token
+        setup = client.begin_mfa_enrollment(token)
+        tokens = client.sign_in_with_pkce(
+            redirect_uri, enrollment_token=token, mfa_code=totp(setup.secret, time.time())
+        )
+        self.assertEqual(len(tokens.recovery_codes), 10)
+        session = client.session()
+        session.adopt(tokens)
+        refreshed = session.access_token(rejected=session.access_token())
+        self.assertEqual(client.profile(refreshed).email, email)
+        session.sign_out()

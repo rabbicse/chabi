@@ -473,6 +473,15 @@ class ClientTest(unittest.TestCase):
                 lambda: assumed.sign_in_with_pkce(REDIRECT, email=EMAIL, password=PASSWORD)
             )
 
+    def test_an_issuer_given_with_a_trailing_slash_is_the_same_issuer(self) -> None:
+        with signed_up() as (fake, _):
+            for client in (
+                PublicClient(fake.url, fake.client_id, issuer=fake.issuer + "/"),
+                PublicClient(fake.url + "/", fake.client_id),
+                ConfidentialClient(fake.url, fake.client_id, fake.client_secret, issuer=fake.issuer + "/"),
+            ):
+                self.assertTrue(client.sign_in_with_pkce(REDIRECT, **PAIR).access_token)
+
     def test_credentials_must_be_one_pair(self) -> None:
         mfa = {"mfa_token": "MFATOKEN-MARKER", "mfa_code": "CODE-MARKER"}
         pair = {"email": EMAIL, "password": "PW-MARKER"}
@@ -635,6 +644,8 @@ class ClientTest(unittest.TestCase):
             client.sign_in_with_pkce(REDIRECT, email=EMAIL, password=PASSWORD)
             with self.assertRaises(ChabiApiError):
                 client.login_mfa("none", "000000")
+            with self.assertRaises(ChabiApiError):
+                client.begin_mfa_enrollment("none")
             used = {(request["method"], request["path"]) for request in fake.requests}
         self.assertEqual(used, set(_ops.ROUTES))
         self.assertEqual(len(_ops.ROUTES), len(set(_ops.ROUTES)))
