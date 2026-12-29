@@ -78,8 +78,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 46 {
-		t.Fatalf("the management API has %d RPCs, want 46", len(management))
+	if len(management) != 50 {
+		t.Fatalf("the management API has %d RPCs, want 50", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -357,6 +357,39 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	polB := must(h.tenants.GetTenantPolicy(h.root(), &chabipb.GetTenantPolicyRequest{TenantId: tidB}))(t).GetPolicy()
 	if policyValues(polA) != "off 20 3 0" || policyValues(polB) != "off 0 0 0" {
 		t.Fatalf("the policies are not what A's administrator and root set:\nA: %v\nB: %v", polA, polB)
+	}
+
+	// Application roles stay in their tenant. (Last: it adds a role to each
+	// tenant, and the cases above count the roles.) B's application holds a
+	// role of B; A's administrator can neither see, add nor remove it.
+	newRole := func(tid string) string {
+		t.Helper()
+		return must(h.roles.CreateRole(h.root(), &chabipb.CreateRoleRequest{TenantId: tid, Name: "clerk"}))(t).GetRole().GetId()
+	}
+	clerkA, clerkB := newRole(tidA), newRole(tidB)
+	appA := appID(t, h, tidA, clientA.id)
+	must(h.apps.AssignApplicationRole(h.root(), &chabipb.AssignApplicationRoleRequest{TenantId: tidB, ApplicationId: appB, RoleId: clerkB}))(t)
+	for _, c := range []struct {
+		tenant string
+		code   codes.Code
+		reason string
+	}{{tidB, codes.PermissionDenied, "forbidden"}, {tidA, codes.NotFound, "not_found"}} {
+		_, err := h.apps.ListApplicationRoles(admin, &chabipb.ListApplicationRolesRequest{TenantId: c.tenant, ApplicationId: appB})
+		expect(t, err, c.code, c.reason)
+		_, err = h.apps.ListApplicationEffectivePermissions(admin, &chabipb.ListApplicationEffectivePermissionsRequest{TenantId: c.tenant, ApplicationId: appB})
+		expect(t, err, c.code, c.reason)
+		_, err = h.apps.AssignApplicationRole(admin, &chabipb.AssignApplicationRoleRequest{TenantId: c.tenant, ApplicationId: appB, RoleId: clerkA})
+		expect(t, err, c.code, c.reason)
+		_, err = h.apps.UnassignApplicationRole(admin, &chabipb.UnassignApplicationRoleRequest{TenantId: c.tenant, ApplicationId: appB, RoleId: clerkB})
+		expect(t, err, c.code, c.reason)
+	}
+	_, err = h.apps.AssignApplicationRole(admin, &chabipb.AssignApplicationRoleRequest{TenantId: tidA, ApplicationId: appA, RoleId: clerkB})
+	expect(t, err, codes.NotFound, "not_found")
+	if r := must(h.apps.ListApplicationRoles(admin, &chabipb.ListApplicationRolesRequest{TenantId: tidA, ApplicationId: appA}))(t); len(r.GetRoles()) != 0 {
+		t.Fatalf("A's application got a role: %v", r)
+	}
+	if r := must(h.apps.ListApplicationRoles(h.root(), &chabipb.ListApplicationRolesRequest{TenantId: tidB, ApplicationId: appB}))(t); len(r.GetRoles()) != 1 || r.GetRoles()[0].GetId() != clerkB {
+		t.Fatalf("B's application roles changed: %v", r)
 	}
 }
 

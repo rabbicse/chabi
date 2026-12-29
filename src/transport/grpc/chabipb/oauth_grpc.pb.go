@@ -43,7 +43,10 @@ type OAuthServiceClient interface {
 	//     but reports every failure as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
-	//     no refresh token.
+	//     no refresh token. The token carries the permissions of the roles
+	//     assigned to the application. scope, a space-separated list of
+	//     permission names, narrows it; a name the application does not hold is
+	//     INVALID_ARGUMENT with the reason "invalid_scope".
 	//
 	// The application authenticates as in AuthService (Basic authorization
 	// metadata, or client_id and client_secret). A public application sends
@@ -155,7 +158,10 @@ type OAuthServiceServer interface {
 	//     but reports every failure as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
-	//     no refresh token.
+	//     no refresh token. The token carries the permissions of the roles
+	//     assigned to the application. scope, a space-separated list of
+	//     permission names, narrows it; a name the application does not hold is
+	//     INVALID_ARGUMENT with the reason "invalid_scope".
 	//
 	// The application authenticates as in AuthService (Basic authorization
 	// metadata, or client_id and client_secret). A public application sends

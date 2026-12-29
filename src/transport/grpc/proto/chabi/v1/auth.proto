@@ -639,6 +639,9 @@ message IntrospectResponse {
   string token_id = 16;
   // "Bearer".
   string token_type = 17;
+  // The permissions of a client_credentials token, separated by spaces. Empty
+  // for a user token.
+  string scope = 18;
 }
 
 message RequestEmailVerificationRequest {
