@@ -287,8 +287,8 @@ class SessionRules:
         self._held: _Held | None = None
         # The era of the last session that began here.
         self._eras = 0
-        # How many sessions were adopted: for `fetch`, when nothing was held as it was called.
-        self._adopts = 0
+        # Raised by every adopt and sign-out: for `fetch`, when nothing was held as it was called.
+        self._changes = 0
         # Refresh tokens the store may still have and this session must not take from it:
         # those it used up, and what a store that could not be written still held of a
         # session before.
@@ -339,11 +339,11 @@ class SessionRules:
         # are first taken, which for asyncio can be after another user has signed in.
         # The count first: `_adopt` raises it after its tokens are held, so an adopt that is
         # missing from `before` here shows in the count later.
-        return self._fetch_as(self._adopts, self._held, method, url, headers, body)
+        return self._fetch_as(self._changes, self._held, method, url, headers, body)
 
     def _fetch_as(
         self,
-        adopts: int,
+        changes: int,
         before: _Held | None,
         method: str,
         url: str,
@@ -380,8 +380,14 @@ class SessionRules:
 
         first: _Held = yield self._current
         # What was asked for as one user is not done as another. With nothing held (before the
-        # first sign-in, after a restart, during a sign-out) only an adopt brings another one.
-        if self._adopts != adopts if before is None else first.era != before.era:
+        # first sign-in, after a restart, during a sign-out) the request is refused when this
+        # session has adopted or signed out since: under a shared lock, the store can hold
+        # another session's user by the end of a sign-out.
+        if before is None:
+            another = self._changes != changes
+        else:
+            another = first.era != before.era
+        if another:
             raise SignedOutError()
         answer = yield from attempt(first.access_token)
         if answer.status != 401:
@@ -423,7 +429,7 @@ class SessionRules:
         self._eras += 1
         held.era = self._eras
         self._held = held
-        self._adopts += 1  # after the tokens are held, see `_fetching`
+        self._changes += 1  # after the tokens are held, see `_fetching`
         yield from self._keep(held)
 
     def _have(self, rejected: str | None, known: _Failure | None) -> Steps[_Held]:
@@ -464,6 +470,7 @@ class SessionRules:
                 yield partial(self._api.logout, token)
             except Exception as error:  # noqa: BLE001
                 failures.append(error)
+        self._changes += 1  # what was asked for while this ran is not done, see `_fetch_as`
 
     def _refresh(self) -> Steps[_Held]:
         before = self._held
@@ -710,7 +717,9 @@ class Session(SessionRules):
         The request is sent as the session held when ``fetch`` was called, or not at all:
         when another one has taken its place by the time there is a token (``adopt`` was
         called, or another process signed another user in), this raises ``SignedOutError``
-        before anything is sent.
+        before anything is sent. So does a request that was made while this session was
+        signing out. When nothing is held at the call (after a restart, say), there is no
+        session to compare with: the store says who the request is sent as.
         """
         return run_steps(self._fetching(method, url, headers, body))
 

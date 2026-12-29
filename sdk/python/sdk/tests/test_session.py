@@ -877,6 +877,45 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(sent(r.fake, ME), [], "nothing was sent")
             self.assertEqual(session.fetch("GET", r.fake.url + ME).status, 200)
 
+    def test_a_request_made_during_a_sign_out_never_goes_out_as_who_another_session_signs_in(self) -> None:
+        class SecondWaits(Turnstile):
+            """A mutex whose second caller comes to it, and takes it only when told to."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.go = threading.Event()
+
+            def __enter__(self) -> None:
+                with self._changed:
+                    self._arrivals += 1
+                    self._changed.notify_all()
+                    second = self._arrivals == 2
+                if second and not self.go.wait(WAIT):
+                    raise AssertionError("never told to go")
+                self._mutex.acquire()
+
+        with rig() as r:
+            shared = {"store": MemoryTokenStore(), "lock": threading.Lock()}
+            ada, other = r.session(**shared), r.session(**shared)
+            ada.adopt(r.sign_in())
+            eve = r.sign_in(EVE)
+            mutex = SecondWaits()
+            ada._mutex = mutex  # type: ignore[assignment]
+            r.fake.hold(LOGOUT)
+            out = Call(ada.sign_out)
+            self.assertTrue(r.fake.wait_for(LOGOUT))  # nothing is held by now
+            asked = Call(lambda: ada.fetch("POST", r.fake.url + ME, body=b"x"))
+            self.assertTrue(mutex.wait_for(2))
+            signing_in = Call(lambda: other.adopt(eve))
+            r.fake.release(LOGOUT)
+            out.result()
+            signing_in.result()  # the store holds the next user before the request goes on
+            mutex.go.set()
+            self.assertIsInstance(asked.error(), SignedOutError)
+            self.assertEqual(sent(r.fake, ME), [], "nothing was sent")
+            # A request made from here on is the next user's.
+            self.assertEqual(ada.fetch("GET", r.fake.url + ME).status, 200)
+
     def test_sign_out_revokes_the_newest_refresh_token(self) -> None:
         with rig() as r:
             store = MemoryTokenStore()

@@ -312,6 +312,8 @@ jobs:
     # examples/verify.py, including real token expiry.
     name: Python SDK (unit, live against Chabi, verify.py; not published)
     runs-on: ubuntu-latest
+    # A thread test that hangs must not hold the job for the default six hours.
+    timeout-minutes: 20
     env:
       CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
     steps:
@@ -367,7 +369,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/floor"
           . "$RUNNER_TEMP/floor/bin/activate"
           pip install -q "PyJWT[crypto]==2.10.1" "httpx==0.27.0"
-          PYTHONPATH=src python -m unittest discover -s tests -t .
+          log="$RUNNER_TEMP/floor.log"
+          PYTHONPATH=src python -m unittest discover -s tests -t . > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          # Python 3.10 exits 0 when it finds no test at all, and a skip fails nothing.
+          grep -Eq '^Ran [1-9][0-9]* tests' "$log" || { echo "no test ran"; exit 1; }
+          if grep -q 'skipped=' "$log"; then echo "a test was skipped"; exit 1; fi
       - name: Logs
         if: failure()
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.

@@ -135,7 +135,15 @@ async def _send(
                 # Without trust_env httpx reads neither .netrc nor the proxies of the environment.
                 # Bounded: nothing has been sent yet, so giving up is safe.
                 preparing = asyncio.get_running_loop().run_in_executor(_pool, _prepare, url)
-                context, proxy = await asyncio.wait_for(preparing, timeout)
+                # Not `wait_for`: that of Python 3.10 swallows a cancel which arrives as
+                # `preparing` ends, and the request would be sent.
+                try:
+                    await asyncio.wait([preparing], timeout=timeout)
+                    if not preparing.done():
+                        raise asyncio.TimeoutError
+                finally:
+                    preparing.cancel()  # nothing to it when it has ended
+                context, proxy = preparing.result()
                 client = await stack.enter_async_context(
                     httpx.AsyncClient(verify=context, trust_env=False, proxy=proxy)
                 )
@@ -190,6 +198,10 @@ class HttpxTransport(BaseUrl):
     Pass an ``httpx.AsyncClient`` as ``client`` to share its connections. Its certificates and
     its proxies are then used, also for plain ``http``, and it is not closed here. Its headers,
     cookies, ``auth`` and time limits are not used, and no redirect is followed, whatever it says.
+
+    Host names are looked up on the event loop's default thread pool, as ``httpx`` does it.
+    While all of its threads are busy, a request to a name ends as ``unavailable`` after
+    ``timeout``.
     """
 
     def __init__(

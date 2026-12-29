@@ -588,6 +588,24 @@ class HttpxTransportTest(AioCase):
             self.assertEqual(caught.exception.code, "unavailable")
             self.assertEqual(fake.requests, [])
 
+    async def test_a_cancel_as_the_preparation_ends_is_not_lost(self) -> None:
+        # `asyncio.wait_for` of Python 3.10 swallows a cancel that arrives in the turn in
+        # which what it waits for ends; the request would then be sent.
+        loop = asyncio.get_running_loop()
+        run = loop.run_in_executor
+
+        def cancelled_at_the_end(*arguments: Any) -> asyncio.Future[Any]:
+            preparing = run(*arguments)
+            preparing.add_done_callback(lambda _: call.cancel())
+            return preparing
+
+        with FakeChabi() as fake:
+            with mock.patch.object(loop, "run_in_executor", cancelled_at_the_end):
+                call = asyncio.create_task(HttpxTransport(fake.url)(build("GET", "/x")))
+                await asyncio.wait([call])
+            self.assertTrue(call.cancelled())
+            self.assertEqual(fake.requests, [])
+
     @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
     async def test_a_forked_process_has_threads_of_its_own(self) -> None:
         code = (
