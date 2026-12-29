@@ -35,7 +35,9 @@ class AccountServiceStub:
     BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
     security key RPCs take a password or a code, and so do StartExternalLink,
     FinishExternalLink and UnlinkExternalIdentity, so they also count against
-    the per-address limit on credential requests.
+    the per-address limit on credential requests. So do StartOPAQUESwitch, with
+    which a caller can guess at a password, and FinishOPAQUESwitch
+    (experimental, off by default, not independently reviewed).
     """
 
     def __init__(self, channel):
@@ -58,6 +60,16 @@ class AccountServiceStub:
                 '/chabi.v1.AccountService/ChangePassword',
                 request_serializer=chabi_dot_v1_dot_account__pb2.ChangePasswordRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_account__pb2.ChangePasswordResponse.FromString,
+                _registered_method=True)
+        self.StartOPAQUESwitch = channel.unary_unary(
+                '/chabi.v1.AccountService/StartOPAQUESwitch',
+                request_serializer=chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchResponse.FromString,
+                _registered_method=True)
+        self.FinishOPAQUESwitch = channel.unary_unary(
+                '/chabi.v1.AccountService/FinishOPAQUESwitch',
+                request_serializer=chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchResponse.FromString,
                 _registered_method=True)
         self.GetMyMFA = channel.unary_unary(
                 '/chabi.v1.AccountService/GetMyMFA',
@@ -186,7 +198,9 @@ class AccountServiceServicer:
     BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
     security key RPCs take a password or a code, and so do StartExternalLink,
     FinishExternalLink and UnlinkExternalIdentity, so they also count against
-    the per-address limit on credential requests.
+    the per-address limit on credential requests. So do StartOPAQUESwitch, with
+    which a caller can guess at a password, and FinishOPAQUESwitch
+    (experimental, off by default, not independently reviewed).
     """
 
     def GetMe(self, request, context):
@@ -209,6 +223,29 @@ class AccountServiceServicer:
         """ChangePassword sets a new password after checking the current one, and
         revokes the caller's other sessions. The session of the access token
         used for the call stays valid.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartOPAQUESwitch(self, request, context):
+        """StartOPAQUESwitch starts registering a new OPAQUE record for the caller,
+        in place of their password or earlier record. It needs a sign-in in the
+        last 5 minutes (UNAUTHENTICATED, reason "recent_sign_in_required"). Finish
+        with FinishOPAQUESwitch within expires_in seconds. Every start counts as
+        a sign-in attempt, and a locked account fails as in Login (reason
+        "account_locked"). Experimental, off by default, not independently
+        reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishOPAQUESwitch(self, request, context):
+        """FinishOPAQUESwitch stores the caller's new OPAQUE record and, as
+        ChangePassword does, revokes the caller's other sessions. It needs a
+        sign-in in the last 5 minutes. Experimental, off by default, not
+        independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -437,6 +474,16 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=chabi_dot_v1_dot_account__pb2.ChangePasswordRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_account__pb2.ChangePasswordResponse.SerializeToString,
             ),
+            'StartOPAQUESwitch': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartOPAQUESwitch,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchResponse.SerializeToString,
+            ),
+            'FinishOPAQUESwitch': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishOPAQUESwitch,
+                    request_deserializer=chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchResponse.SerializeToString,
+            ),
             'GetMyMFA': grpc.unary_unary_rpc_method_handler(
                     servicer.GetMyMFA,
                     request_deserializer=chabi_dot_v1_dot_account__pb2.GetMyMFARequest.FromString,
@@ -570,7 +617,9 @@ class AccountService:
     BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
     security key RPCs take a password or a code, and so do StartExternalLink,
     FinishExternalLink and UnlinkExternalIdentity, so they also count against
-    the per-address limit on credential requests.
+    the per-address limit on credential requests. So do StartOPAQUESwitch, with
+    which a caller can guess at a password, and FinishOPAQUESwitch
+    (experimental, off by default, not independently reviewed).
     """
 
     @staticmethod
@@ -644,6 +693,60 @@ class AccountService:
             '/chabi.v1.AccountService/ChangePassword',
             chabi_dot_v1_dot_account__pb2.ChangePasswordRequest.SerializeToString,
             chabi_dot_v1_dot_account__pb2.ChangePasswordResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartOPAQUESwitch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/StartOPAQUESwitch',
+            chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.StartOPAQUESwitchResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishOPAQUESwitch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AccountService/FinishOPAQUESwitch',
+            chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchRequest.SerializeToString,
+            chabi_dot_v1_dot_account__pb2.FinishOPAQUESwitchResponse.FromString,
             options,
             channel_credentials,
             insecure,
