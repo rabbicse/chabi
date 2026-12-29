@@ -32,7 +32,16 @@ type Config struct {
 	// Audience is the client_id of the application whose tokens this
 	// service accepts. Required: without it, a token issued to any other
 	// application of the same Chabi would be accepted.
+	//
+	// That includes the client-credentials token of that application itself,
+	// which has no user and may carry permissions. A handler that must have a
+	// user refuses it by testing Claims.IsMachine.
 	Audience string
+	// MachineTenantID, when set, makes the guard also accept client-credentials
+	// tokens of this tenant, whichever application they were issued to. What
+	// such a token may do is decided by RequirePermission. Leave it empty to
+	// refuse the machine tokens of every application other than Audience.
+	MachineTenantID string
 	// JWKSURL defaults to Issuer + "/.well-known/jwks.json". Set it when the
 	// service reaches Chabi on an internal address that differs from the issuer.
 	JWKSURL string
@@ -204,9 +213,12 @@ func (g *Guard) startRefresh(ctx context.Context) *refresh {
 }
 
 // Verify checks the signature, expiry, issuer and audience of an access token.
+// The audience must be Config.Audience, unless Config.MachineTenantID admits
+// the token.
 func (g *Guard) Verify(ctx context.Context, token string) (*jwt.Claims, error) {
 	c, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) { return g.key(ctx, kid, alg) },
-		jwt.Validation{Issuer: g.cfg.Issuer, Audience: g.cfg.Audience, Now: g.now, Leeway: g.cfg.Leeway,
+		// The audience is checked below: a machine token's is its own client ID.
+		jwt.Validation{Issuer: g.cfg.Issuer, Now: g.now, Leeway: g.cfg.Leeway,
 			Algorithms: g.cfg.Algorithms})
 	if err != nil {
 		return nil, err
@@ -215,7 +227,17 @@ func (g *Guard) Verify(ctx context.Context, token string) (*jwt.Claims, error) {
 	if c.IsIDToken() {
 		return nil, ErrIDToken
 	}
+	if !g.audienceAccepted(c) {
+		return nil, jwt.ErrAudience
+	}
 	return c, nil
+}
+
+func (g *Guard) audienceAccepted(c *jwt.Claims) bool {
+	if c.Audience.Contains(g.cfg.Audience) {
+		return true
+	}
+	return g.cfg.MachineTenantID != "" && c.IsMachine() && c.TenantID == g.cfg.MachineTenantID
 }
 
 // ErrIDToken is returned when an OpenID Connect ID token is presented where
