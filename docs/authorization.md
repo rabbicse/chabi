@@ -67,6 +67,10 @@ mux.Handle("GET /reports", g.Middleware(guard.RequireRole("editor", "admin")(rep
 `RequirePermission` needs every listed permission; `RequireRole` needs any one listed
 role. The examples show the same two checks in each language.
 
+To let other applications call your service with their own tokens, see
+[verifying a machine token](#verifying-a-machine-token) under "Machine clients" for
+`MachineTenantID` and the rules that go with it.
+
 ### When changes take effect
 
 The token carries a snapshot.
@@ -248,7 +252,8 @@ mux.Handle("POST /entries", g.Middleware(guard.RequirePermission("ledger:write")
 
 In other languages: verify the signature, `iss`, `exp` and `token_use` (`access`). A token
 with no `sid` whose `sub`, `client_id` and only `aud` are the same is a machine's. Accept it
-only if `tid` is your tenant, then check `permissions`.
+if `tid` is your tenant. Every other token must have your client ID in `aud`; a machine token
+of your own application passes that too. Then check `permissions`.
 
 **Give every route a permission check.** Once a service accepts machine tokens, a route
 behind only `Middleware` is open to every confidential application of the tenant, with or

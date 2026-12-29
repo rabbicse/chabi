@@ -640,7 +640,7 @@ message IntrospectResponse {
   // "Bearer".
   string token_type = 17;
   // The permissions of a client_credentials token, separated by spaces. Empty
-  // for a user token.
+  // for a user token and for a client_credentials token with no permissions.
   string scope = 18;
 }
 

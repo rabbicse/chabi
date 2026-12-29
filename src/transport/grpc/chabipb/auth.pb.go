@@ -2603,7 +2603,7 @@ type IntrospectResponse struct {
 	// "Bearer".
 	TokenType string `protobuf:"bytes,17,opt,name=token_type,json=tokenType,proto3" json:"token_type,omitempty"`
 	// The permissions of a client_credentials token, separated by spaces. Empty
-	// for a user token.
+	// for a user token and for a client_credentials token with no permissions.
 	Scope string `protobuf:"bytes,18,opt,name=scope,proto3" json:"scope,omitempty"`
 }
 

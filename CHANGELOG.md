@@ -35,12 +35,14 @@ breaking changes; they are marked **Breaking**.
   - Reserved `chabi:` and `keyora:` permissions are never issued to an application.
   - A machine token cannot be revoked and cannot call Chabi's own API.
   - New audit events `application.role.assigned` and `application.role.unassigned`; the
-    `token.client_credentials` event records the granted scope.
+    `token.client_credentials` event records the granted scope, cut short if long, and the
+    number of permissions granted.
   - A new table (migration `0015_application_roles` on PostgreSQL and SQLite,
     `0012_application_roles` on MySQL) and a new MongoDB index. With
     `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before starting this version. An instance
-    on the previous version ignores `scope` and reports a token's permissions as issued, so
-    assign roles to applications once every instance runs this version.
+    on the previous version ignores `scope`, issues tokens without roles or permissions, and
+    reports none for a machine token, so assign roles to applications once every instance runs
+    this version.
 - **`guard.Config.MachineTenantID`**: when set, the Go guard also accepts machine tokens of
   that tenant, whichever application they were issued to. It is empty by default.
   - Once it is set, a route behind only `Middleware` is open to every machine token of the

@@ -1823,7 +1823,9 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
 
 The token has `sub` = `client_id` and no `sid`. If a tenant administrator gave the
 application roles, it also carries `roles`, `permissions` and `scope`, and the answer has a
-`scope` member; the `scope` parameter narrows them. Without roles it carries none of the
+`scope` member; the `scope` parameter narrows them. Roles that hold no permission an
+application can be given (none at all, or only reserved ones) put `roles` in the token and no
+`permissions` or `scope`. Without roles it carries none of the
 three. See [machine clients](authorization.md#machine-clients) for the rules, how to verify
 such a token and its limits. This endpoint follows RFC 6749's wire format rather than the
 Chabi envelope.
