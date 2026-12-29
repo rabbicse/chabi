@@ -75,7 +75,7 @@ notes API listening on :9003 (Chabi at http://localhost:8080)
 | `npm run build` | Compiles to `dist/`. |
 | `npm run start:dist` | Runs the compiled `dist/server.js` with plain `node`. |
 
-To check the running example against the shared contract (35 checks, about 70 seconds
+To check the running example against the shared contract (37 checks, about 70 seconds
 because it waits for a token to expire; add `--skip-expiry` to skip that wait):
 
 ```sh

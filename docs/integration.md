@@ -34,12 +34,25 @@ How to add Chabi to an application, in any language. For complete programs, see
 
 ## SDKs (not published yet)
 
-There is an SDK for TypeScript and JavaScript in the repository. It is **new, not
-independently reviewed, and not published**: install it from a checkout, as its
-[README](../sdk/typescript/sdk/README.md) says. You do not need it: steps 5 and 6 below work
-with any HTTP client and JWT library.
+There are SDKs for Go and for TypeScript and JavaScript in the repository. They are **new, not
+independently reviewed, and not published yet**: install them from a checkout, as the READMEs
+of the [Go SDK](../sdk/go/README.md) and the
+[TypeScript SDK](../sdk/typescript/sdk/README.md) say. You do not need them: steps 5 and 6 below
+work with any HTTP client and JWT library, and a Go service can also use
+[`guard`](../src/guard).
 
 Sign-in from your server (step 5):
+
+```go
+client, err := chabi.NewConfidentialClient(
+	chabi.ClientConfig{BaseURL: "https://id.example.com", ClientID: "app_..."},
+	chabi.NewSecret(os.Getenv("CHABI_CLIENT_SECRET")))
+// ...
+tokens, err := client.Login(ctx, chabi.Credentials{Email: email, Password: chabi.NewSecret(password)})
+if errors.Is(err, chabi.ErrMFARequired) {
+	// Ask the user for a code, then: client.LoginMFA. Error.MFA has the token that it needs.
+}
+```
 
 ```ts
 import { MfaRequiredError } from "@chabi/sdk";
@@ -55,6 +68,14 @@ try {
 ```
 
 Protecting an endpoint (step 6):
+
+```go
+verifier, err := chabi.NewVerifier(chabi.VerifierConfig{
+	Issuer: "https://id.example.com", Audience: []string{"app_..."},
+})
+// ... It answers 401, 403 or 503 itself; the handler reads chabi.ClaimsFrom(r.Context()).
+mux.Handle("GET /notes", verifier.Middleware(verifier.RequirePermissions("notes:read")(listNotes)))
+```
 
 ```ts
 import { createVerifier } from "@chabi/sdk/verify";
@@ -132,7 +153,7 @@ to. Ones used in the examples:
 
 | Language | Library | Note |
 |---|---|---|
-| Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
+| Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. Or `chabi.Verifier` of the Go SDK, from a checkout (not published yet), see [SDKs](#sdks-not-published-yet). |
 | TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`; or `@chabi/sdk/verify` from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
 | Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |

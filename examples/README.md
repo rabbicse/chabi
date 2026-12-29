@@ -121,7 +121,8 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
    ```
 
    It registers a user, signs in, calls protected endpoints, grants roles, refreshes,
-   waits for a token to expire, logs out and replays a refresh token — 35 checks. It applies
+   waits for a token to expire, logs out and replays a refresh token — 37 checks while passkeys
+   are off, the default. It applies
    to the API examples; `golang/pkce` checks itself, and the mobile apps have their own
    tests. Add
    `--skip-expiry` to skip the 60-second wait.
@@ -155,6 +156,9 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
 Errors are `{"error": {"code": "...", "message": "..."}}`. Chabi's own error codes are
 passed through unchanged; the examples add `missing_token`, `invalid_token`,
 `token_expired` (all `401`) and `forbidden` (`403`).
+
+[`sdk/go/internal/contract/main.go`](../sdk/go/internal/contract/main.go) is the same contract
+written with the Go SDK (new, not independently reviewed, not published yet).
 
 [`sdk/typescript/sdk/contract/server.mjs`](../sdk/typescript/sdk/contract/server.mjs) is the
 same contract written with the TypeScript SDK (new, not independently reviewed, not published).

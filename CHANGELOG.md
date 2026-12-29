@@ -125,6 +125,14 @@ breaking changes; they are marked **Breaking**.
   sessions opened before this version have no `amr`. A refresh keeps both values.
   Client-credentials tokens carry neither. Chabi makes no claim of conformance for these
   values. In Go, `jwt.Claims` has `AMR`.
+- **A Go SDK (`sdk/go`). New, not independently reviewed, not published yet:** install it from a
+  checkout. It checks access tokens in an API without a call to Chabi for each request
+  (`Verifier`, with `net/http` middleware), and it signs users in and shares one refresh among
+  concurrent callers, from a server that holds a client secret (`ConfidentialClient`,
+  `RefreshGate`) or from a program that cannot keep one (`PublicClient`, `Session`). It uses the
+  standard library and `src/jwt` only. `src/guard` is unchanged and stays supported. A CI job
+  (`sdk-go`) runs `make test-sdk-go`, live tests against a real Chabi and `examples/verify.py`.
+  See `sdk/go/README.md`.
 - **A TypeScript SDK (`sdk/typescript/sdk`). New, not independently reviewed, not published:**
   install it from a checkout. One half (`@chabi/sdk/verify`) checks access tokens in an API
   without a call to Chabi for each request. The other half signs users in and shares one

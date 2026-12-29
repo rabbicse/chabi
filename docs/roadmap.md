@@ -70,10 +70,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   lockout and the MFA rule.
 - **Webhooks.**
 - **An admin console** (web UI) over the management API.
-- **Publishing the SDKs.** A TypeScript SDK is in the repository
-  ([`sdk/typescript/sdk`](../sdk/typescript/sdk/README.md): new, not independently reviewed,
-  not published). Still to do: publishing it, and SDKs for the other languages, which are
-  served by documented examples until then.
+- **Publishing the SDKs.** A Go SDK ([`sdk/go`](../sdk/go/README.md)) and a TypeScript SDK
+  ([`sdk/typescript/sdk`](../sdk/typescript/sdk/README.md)) are in the repository: new, not
+  independently reviewed, not published yet. Still to do: publishing them, and SDKs for the
+  other languages, which are served by documented examples until then.
 
 ## Process and assurance
 
