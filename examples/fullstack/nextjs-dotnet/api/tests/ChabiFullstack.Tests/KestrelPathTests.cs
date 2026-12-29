@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ChabiFullstack.Tests;
 
@@ -17,22 +20,16 @@ public sealed class KestrelPathTests : IDisposable
 
     public KestrelPathTests()
     {
-        port = FreePort();
-        app = new AppFactory(s => s["LISTEN_ADDR"] = "127.0.0.1:" + port);
-        app.UseKestrel(port);
+        // Port 0: Kestrel takes a free port as it binds, so no other test can take it first.
+        app = new AppFactory(s => s["LISTEN_ADDR"] = "127.0.0.1:0");
+        app.UseKestrel(0);
         app.StartServer();
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
+        port = new Uri(Assert.Single(addresses)).Port;
+        Assert.NotEqual(0, port);
     }
 
     public void Dispose() => app.Dispose();
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
 
     private string Cookie() =>
         $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access(["writer"], ["notes:read", "notes:write"]))}";
