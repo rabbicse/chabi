@@ -115,6 +115,22 @@ export function endsSession(error: unknown): error is ChabiApiError {
   return error instanceof ChabiApiError && REFUSED_REFRESH.includes(error.code);
 }
 
+/** The errors of refreshes that used their token up and brought no tokens. */
+const usedUp = new WeakSet<object>();
+
+/** Marks such an error. The clients do it; it is not exported from any entry. */
+export function markTokenUsedUp(error: unknown): void {
+  if (error instanceof ChabiError) usedUp.add(error);
+}
+
+/**
+ * Whether a refresh failed after Chabi answered it with 200 and data in its envelope: the
+ * refresh token is used up, so the session is over, though no code says so.
+ */
+export function usedTokenUp(error: unknown): boolean {
+  return typeof error === "object" && error !== null && usedUp.has(error);
+}
+
 /** The password was right and the user has MFA: finish with `mfaToken` and a code. */
 export class MfaRequiredError extends ChabiApiError {
   /** Readable as a property only: it is half of a sign-in. */
@@ -126,6 +142,24 @@ export class MfaRequiredError extends ChabiApiError {
     super(init);
     this.expiresIn = Number(init.details?.expires_in) || 0;
     hide(this, "mfaToken", init.details?.mfa_token ?? "");
+  }
+}
+
+/**
+ * The password was right, the tenant requires MFA of the user and the user has none. There
+ * is no session yet: set up an authenticator app with `beginMfaEnrollment`, then send its
+ * first code with the same `enrollmentToken` in place of an `mfaToken`.
+ */
+export class MfaEnrollmentRequiredError extends ChabiApiError {
+  /** Readable as a property only: whoever has it can set up the user's authenticator. */
+  declare readonly enrollmentToken: string;
+  /** Seconds the `enrollmentToken` is good for; 0 when Chabi did not say. */
+  readonly expiresIn: number;
+
+  constructor(init: ApiErrorInit) {
+    super(init);
+    this.expiresIn = Number(init.details?.expires_in) || 0;
+    hide(this, "enrollmentToken", init.details?.enrollment_token ?? "");
   }
 }
 
@@ -190,6 +224,7 @@ for (const [type, name] of [
   [ChabiError, "ChabiError"],
   [ChabiApiError, "ChabiApiError"],
   [MfaRequiredError, "MfaRequiredError"],
+  [MfaEnrollmentRequiredError, "MfaEnrollmentRequiredError"],
   [ChabiUnavailableError, "ChabiUnavailableError"],
   [SignedOutError, "SignedOutError"],
   [TokenError, "TokenError"],
@@ -201,12 +236,17 @@ for (const [type, name] of [
 
 /**
  * Builds the error for an error answer of Chabi. `mfa_required` with an `mfa_token` in
- * its details is the MFA step of a sign-in and gets its own type.
+ * its details is the MFA step of a sign-in and gets its own type, and so does
+ * `mfa_enrollment_required` with an `enrollment_token`.
  */
 export function apiError(init: ApiErrorInit): ChabiApiError {
   const mfaToken = init.details?.mfa_token;
   if (init.code === "mfa_required" && typeof mfaToken === "string" && mfaToken !== "") {
     return new MfaRequiredError(init);
+  }
+  const enrollmentToken = init.details?.enrollment_token;
+  if (init.code === "mfa_enrollment_required" && typeof enrollmentToken === "string" && enrollmentToken !== "") {
+    return new MfaEnrollmentRequiredError(init);
   }
   return new ChabiApiError(init);
 }

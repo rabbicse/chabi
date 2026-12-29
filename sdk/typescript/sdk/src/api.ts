@@ -8,13 +8,13 @@
  *
  * New, not independently reviewed, not published yet.
  */
-import { ChabiUnavailableError } from "./errors.js";
+import { ChabiUnavailableError, markTokenUsedUp } from "./errors.js";
 import type { ClientOptions } from "./client.js";
 import { assertFunction, createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
-import type { Authorization, Introspection, Profile, Tokens, User } from "./types.js";
+import type { Authorization, Introspection, MfaEnrollment, Profile, Tokens, User } from "./types.js";
 
 /**
  * How a client says which application it is: it gets the body of a call and returns the
@@ -27,7 +27,10 @@ export interface CallExtra {
   headers?: Record<string, string>;
 }
 
-export type Credentials = { email: string; password: string } | { mfaToken: string; mfaCode: string };
+/** The second step: the token of the MFA error, or of the enrollment error after `beginMfaEnrollment`, with a code. */
+export type SecondStep = { mfaToken: string; mfaCode: string } | { enrollmentToken: string; mfaCode: string };
+
+export type Credentials = { email: string; password: string } | SecondStep;
 
 export interface DeviceOptions {
   /** `device.token` of an earlier sign-in on this device. */
@@ -168,7 +171,18 @@ export function toTokens(answer: unknown, now: number): Tokens {
   const device = deviceOf(raw);
   if (device !== undefined) tokens.device = device;
   if (raw["user"] !== undefined && raw["user"] !== null) tokens.user = toUser(raw["user"]);
+  if (raw["recovery_codes"] !== undefined && raw["recovery_codes"] !== null) tokens.recoveryCodes = texts(raw, "recovery_codes");
   return tokens;
+}
+
+export function toMfaEnrollment(answer: unknown): MfaEnrollment {
+  const raw = objectOf(answer, "the enrollment");
+  return {
+    secret: text(raw, "secret"),
+    otpauthUri: text(raw, "otpauth_uri"),
+    expiresIn: optionalCount(raw, "expires_in") ?? 0,
+    raw,
+  };
 }
 
 export function toAuthorization(answer: unknown): Authorization {
@@ -184,6 +198,7 @@ export function toAuthorization(answer: unknown): Authorization {
   };
   const device = deviceOf(raw);
   if (device !== undefined) authorization.device = device;
+  if (raw["recovery_codes"] !== undefined && raw["recovery_codes"] !== null) authorization.recoveryCodes = texts(raw, "recovery_codes");
   return authorization;
 }
 
@@ -236,6 +251,13 @@ function input(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Puts the token of the second step and the code into `body`. Both tokens at once are for Chabi to refuse. */
+function putSecondStep(body: Record<string, unknown>, from: Record<string, unknown>): void {
+  if (from["enrollmentToken"] !== undefined) body["enrollment_token"] = need(from["enrollmentToken"], "enrollmentToken");
+  if (from["mfaToken"] !== undefined || from["enrollmentToken"] === undefined) body["mfa_token"] = need(from["mfaToken"], "mfaToken");
+  body["mfa_code"] = need(from["mfaCode"], "mfaCode");
+}
+
 // ---- the routes ----
 
 type Route = readonly [method: Method, path: string];
@@ -245,6 +267,7 @@ const route = (method: Method, path: string): Route => Object.freeze([method, pa
 const REGISTER = route("POST", "/api/v1/auth/register");
 const LOGIN = route("POST", "/api/v1/auth/login");
 const LOGIN_MFA = route("POST", "/api/v1/auth/login/mfa");
+const ENROLL = route("POST", "/api/v1/auth/login/mfa/enroll");
 const REFRESH = route("POST", "/api/v1/auth/refresh");
 const LOGOUT = route("POST", "/api/v1/auth/logout");
 const PROFILE = route("GET", "/api/v1/users/me");
@@ -253,7 +276,7 @@ const AUTHORIZE = route("POST", "/api/v1/oauth/authorize");
 const TOKEN = route("POST", "/api/v1/oauth/token");
 
 /** Every route an operation calls (`request` takes its own). A test looks each one up in src/api/openapi.yaml. */
-export const ROUTES: readonly Route[] = Object.freeze([REGISTER, LOGIN, LOGIN_MFA, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN]);
+export const ROUTES: readonly Route[] = Object.freeze([REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN]);
 
 export class AuthApi {
   readonly #http: Http;
@@ -298,9 +321,15 @@ export class AuthApi {
     return toTokens(await this.#post(LOGIN, body, extra), Date.now());
   }
 
-  async loginMfa(given: { mfaToken: string; mfaCode: string } & DeviceOptions, extra?: CallExtra): Promise<Tokens> {
+  async beginMfaEnrollment(given: { enrollmentToken: string }, extra?: CallExtra): Promise<MfaEnrollment> {
+    const body = { enrollment_token: need(input(given)["enrollmentToken"], "enrollmentToken") };
+    return toMfaEnrollment(await this.#post(ENROLL, body, extra));
+  }
+
+  async loginMfa(given: SecondStep & DeviceOptions, extra?: CallExtra): Promise<Tokens> {
     const from = input(given);
-    const body: Record<string, unknown> = { mfa_token: need(from["mfaToken"], "mfaToken"), mfa_code: need(from["mfaCode"], "mfaCode") };
+    const body: Record<string, unknown> = {};
+    putSecondStep(body, from);
     putText(body, "device_token", from["deviceToken"], "deviceToken");
     putFlag(body, "remember_device", from["rememberDevice"], "rememberDevice");
     return toTokens(await this.#post(LOGIN_MFA, body, extra), Date.now());
@@ -308,7 +337,15 @@ export class AuthApi {
 
   async refresh(refreshToken: string, extra?: CallExtra): Promise<Tokens> {
     const body = { refresh_token: need(refreshToken, "refreshToken") };
-    return toTokens(await this.#post(REFRESH, body, extra), Date.now());
+    const answer = await this.#post(REFRESH, body, extra);
+    try {
+      return toTokens(answer, Date.now());
+    } catch (error) {
+      // A 200 with data in the envelope is Chabi's, and says that the token is used up,
+      // also when there are no tokens in it.
+      if (typeof answer === "object" && answer !== null && !Array.isArray(answer)) markTokenUsedUp(error);
+      throw error;
+    }
   }
 
   async logout(refreshToken: string, extra?: CallExtra): Promise<void> {
@@ -347,9 +384,8 @@ export class AuthApi {
     putText(body, "device_token", from["deviceToken"], "deviceToken");
     putFlag(body, "remember_device", from["rememberDevice"], "rememberDevice");
     // Chabi refuses a request that mixes the two steps, so the second step goes without the password.
-    if (from["mfaToken"] !== undefined || from["mfaCode"] !== undefined) {
-      body["mfa_token"] = need(from["mfaToken"], "mfaToken");
-      body["mfa_code"] = need(from["mfaCode"], "mfaCode");
+    if (from["mfaToken"] !== undefined || from["enrollmentToken"] !== undefined || from["mfaCode"] !== undefined) {
+      putSecondStep(body, from);
     } else {
       body["email"] = need(from["email"], "email");
       body["password"] = need(from["password"], "password");

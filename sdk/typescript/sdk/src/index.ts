@@ -11,10 +11,11 @@ export {
   ChabiError,
   ChabiApiError,
   MfaRequiredError,
+  MfaEnrollmentRequiredError,
   ChabiUnavailableError,
   SignedOutError,
   TokenError,
   ForbiddenError,
   KeysUnavailableError,
 } from "./errors.js";
-export type { User, Profile, Tokens, Authorization, Introspection } from "./types.js";
+export type { User, Profile, Tokens, Authorization, Introspection, MfaEnrollment } from "./types.js";

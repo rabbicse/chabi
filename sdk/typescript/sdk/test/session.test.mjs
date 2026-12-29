@@ -1399,3 +1399,72 @@ test("the store, the lock, the fetch and the clock are checked", () =>
     assert.ok(new Session({ api, store: undefined }));
     assert.ok(new Session({ api, store: { load, save, clear }, lock: (run) => run(), fetch, now: Date.now }));
   }));
+
+test("a refresh answer of Chabi without usable tokens ends the session", () =>
+  withSession(async ({ chabi, signIn, session: make, expire }) => {
+    // Chabi's 200 says that the refresh token is used up, also when nothing usable comes with it.
+    const broken = [
+      ["no access token", (d) => ({ ...d, access_token: undefined })],
+      ["no refresh token", (d) => ({ ...d, refresh_token: undefined })],
+      ["no members at all", () => ({})],
+      ["no expiry", (d) => ({ ...d, expires_in: undefined })],
+      ["a member of the wrong type", (d) => ({ ...d, session_id: 5 })],
+      ["another kind of token", (d) => ({ ...d, token_type: "mac" })],
+    ];
+    for (const [what, change] of broken) {
+      const store = memoryStore();
+      const session = make({ store });
+      await session.adopt(await signIn());
+      expire();
+      const count = refreshes(chabi);
+      chabi.alterNext(REFRESH, change);
+      const over = await rejection(session.accessToken());
+      assert.ok(over instanceof SignedOutError, `${what}: ${over}`);
+      assert.equal(await store.load(), null, what);
+      assert.ok((await rejection(session.accessToken())) instanceof SignedOutError, what);
+      assert.equal(refreshes(chabi), count + 1, `${what}: the used token is not sent again`);
+    }
+  }));
+
+test("an answer to a refresh that is not Chabi's keeps the session", () =>
+  withSession(async ({ chabi, client }) => {
+    const answers = [
+      ["a proxy's page", "<html>please sign in to the network</html>"],
+      ["JSON without data", '{"status":"ok"}'],
+      ["data that is null", '{"data":null}'],
+      ["data that is text", '{"data":"ok"}'],
+      ["data that is a list", '{"data":[]}'],
+      ["nothing", ""],
+    ];
+    for (const [what, body] of answers) {
+      let other = false;
+      const proxied = new PublicClient({
+        baseUrl: chabi.url,
+        clientId: chabi.clientId,
+        fetch: (url, init) => (other && String(url).endsWith(REFRESH) ? Promise.resolve(new Response(body, { status: 200 })) : fetch(url, init)),
+      });
+      const store = memoryStore();
+      const session = proxied.session({ store });
+      const tokens = await client.login({ email: chabi.user.email, password: chabi.user.password });
+      await session.adopt(tokens);
+      other = true;
+      const error = await rejection(session.accessToken({ rejected: tokens.accessToken }));
+      assert.ok(error instanceof ChabiUnavailableError && error.code === "invalid_response", `${what}: ${error}`);
+      assert.equal(await store.load(), tokens.refreshToken, what);
+      other = false;
+      assert.ok((await session.accessToken({ rejected: tokens.accessToken })) !== tokens.accessToken, what);
+    }
+  }));
+
+test("fetch refuses a Host that is not that of the URL", () =>
+  withSession(async ({ client, chabi, signIn }) => {
+    // The token goes to the allowed origin's server, and the Host says which application there gets it.
+    const session = client.session();
+    await session.adopt(await signIn());
+    for (const headers of [{ Host: "evil.example" }, { host: `${new URL(chabi.url).hostname}:1` }, new Headers([["HOST", "evil.example"]])]) {
+      const error = await rejection(session.fetch(chabi.url + ME, { headers }));
+      assert.ok(error instanceof TypeError, `${error}`);
+    }
+    assert.equal(sent(chabi, ME).length, 0, "nothing was sent");
+    assert.equal((await session.fetch(chabi.url + ME, { headers: { Host: new URL(chabi.url).host } })).status, 200);
+  }));

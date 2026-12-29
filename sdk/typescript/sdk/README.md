@@ -139,7 +139,9 @@ export function finishSignIn(mfaToken: string, mfaCode: string, forwarded: Forwa
 }
 ```
 
-After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be tried again. The client
+After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be tried again. A tenant that
+requires MFA answers in another way for a user who has none: see
+[When the tenant requires MFA](#when-the-tenant-requires-mfa). The client
 also has `register`, `refresh`, `logout`, `profile`, `authorize`, `exchangeCode`,
 `introspect` and `clientCredentials`. The last one gets a token for the application itself,
 with no user in it.
@@ -152,6 +154,60 @@ you run, and never from a header that a user can write.
 This entry must not reach a browser. A bundle for browsers gets classes that only throw, and
 the constructor throws on a web page. It does not notice a web worker or a mobile app, so
 keep it out of those yourself.
+
+### When the tenant requires MFA
+
+A tenant can require a second step from its users
+([tenant policy](../../../docs/authentication.md#tenant-policy)). A user who has not set one up
+then gets `MfaEnrollmentRequiredError` for the right password, from `login`, `authorize` and
+`signInWithPkce`. It is not an `MfaRequiredError`. There is no session yet: the user sets up an
+authenticator app first.
+
+```ts
+import { MfaEnrollmentRequiredError } from "@chabi/sdk";
+
+// Step 1: keep the enrollment token on the server, and show the URI as a QR code.
+export async function startSetUp(email: string, password: string, forwarded: Forwarded) {
+  try {
+    return { tokens: await chabi.login({ email, password }, { forwarded }) };
+  } catch (error) {
+    if (!(error instanceof MfaEnrollmentRequiredError)) throw error;
+    const { enrollmentToken } = error;
+    const { otpauthUri } = await chabi.beginMfaEnrollment({ enrollmentToken }, { forwarded });
+    return { enrollmentToken, otpauthUri };
+  }
+}
+
+// Step 2: the app's first code. tokens.recoveryCodes are sent this once: show them to the user.
+export function finishSetUp(enrollmentToken: string, mfaCode: string, forwarded: Forwarded): Promise<Tokens> {
+  return chabi.loginMfa({ enrollmentToken, mfaCode }, { forwarded });
+}
+```
+
+- The `enrollmentToken` is good for `expiresIn` seconds, for the application that got it.
+  Whoever has it can set up the user's authenticator, so keep it on your side.
+- After a wrong code (`invalid_mfa_code`) the same token can be tried again. A token that is
+  no good answers `invalid_enrollment_token`: sign in again.
+- `authorize` takes `{ enrollmentToken, mfaCode }` too, and checks the `state` and `iss` of its
+  answer as always.
+- `PublicClient` has the same `beginMfaEnrollment`. After it, call `loginMfa`, or
+  `signInWithPkce` with `enrollmentToken` and `mfaCode`, and give the tokens to
+  `session.adopt`. When the code exchange of `signInWithPkce` fails after the code was
+  accepted, MFA is on and the recovery codes are lost: the user signs in with the app and makes
+  new ones.
+
+**Other sign-ins without a method of their own:**
+
+- **Security keys as the second step.** The error is an `MfaRequiredError`, but `loginMfa` takes
+  only a code from an authenticator app or a recovery code. For a key, send the MFA token as
+  `mfa_token` to `/api/v1/auth/login/mfa/webauthn`, and then the browser's answer to
+  `/api/v1/auth/login/mfa`, as
+  [the documentation](../../../docs/authentication.md#security-keys-webauthn) says.
+- **Passkeys, Google and GitHub, and OPAQUE** (experimental). Their routes are in
+  [the documentation](../../../docs/authentication.md) too.
+
+All of these answer in Chabi's envelope, so `request` reaches them, and the tokens come back as
+Chabi's `data`, with its names (`access_token`). The SDK's tests do not cover them.
 
 ### Many users, one refresh each
 
@@ -179,16 +235,18 @@ export async function signOut(refreshToken: string, sessionId: string): Promise<
 ```
 
 - Save the new `refreshToken` in place of the old one.
-- The gate returns `null` for the four codes that end a session (see
-  [Errors](#errors)). It throws everything else: keep the session then. A wrong client secret
+- The gate returns `null` for the four codes that end a session, and for an answer of Chabi
+  without usable tokens (see [Errors](#errors)). It throws everything else: keep the session
+  then. A wrong client secret
   (`invalid_client`) is one of those, and signs nobody out.
 - Callers that share a refresh share the third argument of the first one. That of the others
   is not used, and when the first one's `forwarded` is not valid, the call fails for all of
   them.
 - **The gate works within one process.** With several processes or machines, send all requests
   of a session to the same one.
-- It keeps the new tokens in memory for requests that still come with the old one. After 30
-  seconds (`rememberSeconds`) it does not hand them out any more, but it removes them only at
+- It keeps the new tokens in memory for requests that still come with the old one. 30 seconds
+  (`rememberSeconds`) after the answer arrived, on a clock that a change of the computer's time
+  does not move, it does not hand them out any more, but it removes them only at
   the next call of any kind: in a quiet server they can stay in memory for as long as the
   process runs. `forget` removes those of one session at once.
 
@@ -324,6 +382,7 @@ store or lock reaches you as it is.
 | `ChabiError` | The base class | | `toJSON()` |
 | `ChabiApiError` | Chabi answered with an error | Chabi's code, unchanged | `status`, `details`, `requestId`, `retryAfter` (seconds) |
 | `MfaRequiredError` | The password was right and a second step is needed. A `ChabiApiError` | `mfa_required` | `mfaToken`, `expiresIn` |
+| `MfaEnrollmentRequiredError` | The password was right and the user has to set up MFA. A `ChabiApiError` | `mfa_enrollment_required` | `enrollmentToken`, `expiresIn` |
 | `ChabiUnavailableError` | No usable answer | `unavailable` (network, time limit, redirect) or `invalid_response` | |
 | `SignedOutError` | The session is over | `signed_out` | `cause`: Chabi's answer, when that ended it |
 | `TokenError` | A verifier refused a token | `missing_token`, `invalid_token`, `token_expired` | `status` 401, `reason` |
@@ -356,8 +415,15 @@ export function explain(error: unknown): string {
 `SignedOutError`, and `RefreshGate` returns `null`. Any other failure leaves the session as it
 was.
 
+**So does an answer of Chabi without usable tokens.** A `200` with data in Chabi's envelope says
+that the refresh token is used up, also when the access token or the refresh token is missing or
+a member cannot be read. `Session` and `RefreshGate` end the session then. If you call `refresh`
+yourself, it rejects with `invalid_response` or resolves without a `refreshToken`: do not send
+the old token again. An answer that is not Chabi's, such as a proxy's page or JSON without a
+`data` object, keeps the session.
+
 No message and no JSON form of an error holds a token, a password or a secret. `details`,
-`mfaToken` and `reason` can be read as properties but are not printed with the error.
+`mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with the error.
 
 ## Things to know
 
@@ -375,6 +441,7 @@ No message and no JSON form of an error holds a token, a password or a secret. `
   host before the SDK can refuse the answer.
 - **Time limits.** A call to Chabi has 10 seconds (`timeoutMs`), and a fetch of the keys 5. Both
   hold for your own `fetch` too: one that ignores its `signal` is no longer waited for.
+  `session.fetch` also refuses a `Host` header that is not that of the URL.
   `session.fetch` has no limit but the `signal` you pass. An abort rejects with the reason of
   that signal.
 - **Most other routes of Chabi** go through `request`, with the same errors:

@@ -16,6 +16,8 @@ export const Codes = Object.freeze({
   mfaRequired: "mfa_required",
   invalidMfaToken: "invalid_mfa_token",
   invalidMfaCode: "invalid_mfa_code",
+  mfaEnrollmentRequired: "mfa_enrollment_required",
+  invalidEnrollmentToken: "invalid_enrollment_token",
   invalidRefreshToken: "invalid_refresh_token",
   refreshTokenReused: "refresh_token_reused",
   forbidden: "forbidden",
