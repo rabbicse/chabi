@@ -73,6 +73,17 @@ func TestChabiErrors(t *testing.T) {
 		t.Fatalf("got %#v", err)
 	}
 
+	if ce.RedirectTo != "" {
+		t.Fatalf("a redirect_to nobody sent: %#v", err)
+	}
+
+	status, body = 400, `{"error":{"code":"login_required","message":"m","details":{"redirect_to":"https://a.example/cb?error=login_required"}},"meta":{}}`
+	_, err = c.Authorize(context.Background(), url.Values{}, Credentials{}, "")
+	if !errors.As(err, &ce) || ce.Status != 400 || ce.Code != "login_required" ||
+		ce.RedirectTo != "https://a.example/cb?error=login_required" {
+		t.Fatalf("got %#v", err)
+	}
+
 	status, body = 503, "upstream down"
 	err = c.Logout(context.Background(), "chso_x")
 	if !errors.As(err, &ce) || ce.Status != 503 || ce.Code == "" {

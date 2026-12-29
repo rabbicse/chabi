@@ -3,7 +3,7 @@
 # https://localhost:4000, App A on :4001 and App B on :4002. Needs Go and the
 # examples/sso/.env that configure.sh wrote. Stops all three on exit.
 #
-# Not ready: single sign-on is still being built and has not been
+# Not ready: single sign-on has not been
 # independently reviewed.
 set -euo pipefail
 
@@ -51,7 +51,7 @@ for port in 4000 4001 4002; do
 done
 
 cat <<MSG
-Ready (not ready for production: single sign-on is still being built).
+Ready (not ready for production: single sign-on has not been independently reviewed).
   Sign-in app  https://localhost:4000
   App A        https://localhost:4001
   App B        https://localhost:4002

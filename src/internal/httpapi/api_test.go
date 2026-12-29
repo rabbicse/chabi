@@ -527,6 +527,44 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	h.expect(h.do("POST", "/api/v1/auth/login", clientB, M{"email": "admin@example.com", "password": password}), 401, "invalid_credentials")
 
+	// Tenant A's policy (R11): tenant B's administrator, a plain user of A
+	// and an anonymous caller can neither read nor change it, and their
+	// attempts change nothing. A's administrator and root can do both; A's
+	// administrator still cannot change the tenant itself.
+	adminB, accessB, _ := h.user(clientB, "admin-b@example.com")
+	h.makeAdmin(tidB, adminB)
+	h.expect(h.do("GET", b+"/policy", accessB, nil), 200, "") // sanity: B's admin works in B
+	_, plainA, _ := h.user(clientA, "plain@example.com")
+	for _, c := range []struct {
+		who, auth, code string
+		status          int
+	}{
+		{"tenant B's administrator", accessB, "forbidden", 403},
+		{"a plain user of tenant A", plainA, "forbidden", 403},
+		{"an anonymous caller", "", "unauthenticated", 401},
+	} {
+		for _, r := range []response{
+			h.do("GET", a+"/policy", c.auth, nil),
+			h.do("PATCH", a+"/policy", c.auth, M{"password_min_length": 30}),
+		} {
+			if r.Status != c.status || r.code() != c.code {
+				t.Fatalf("%s on tenant A's policy: got %d %q, want %d %q", c.who, r.Status, r.code(), c.status, c.code)
+			}
+		}
+	}
+	h.expect(h.do("GET", b+"/policy", accessA, nil), 403, "forbidden")
+	h.expect(h.do("PATCH", b+"/policy", accessA, M{"password_min_length": 30}), 403, "forbidden")
+	h.expect(h.do("GET", a+"/policy", accessA, nil), 200, "")
+	h.expect(h.do("PATCH", a+"/policy", accessA, M{"password_min_length": 20}), 200, "")
+	h.expect(h.do("PATCH", a+"/policy", adminKey, M{"max_failed_logins": 3}), 200, "")
+	h.expect(h.do("PATCH", a, accessA, M{"name": "Mine now"}), 403, "forbidden")
+	polA := h.expect(h.do("GET", a+"/policy", adminKey, nil), 200, "")
+	polB := h.expect(h.do("GET", b+"/policy", adminKey, nil), 200, "")
+	if !strings.Contains(polA.Raw, `"password_min_length":20,"max_failed_logins":3,`) ||
+		!strings.Contains(polB.Raw, `"password_min_length":0,"max_failed_logins":0,`) {
+		t.Fatalf("the policies are not what A's administrator and root set:\nA: %s\nB: %s", polA.Raw, polB.Raw)
+	}
+
 	// Nothing above harmed the victim.
 	h.expect(h.do("GET", "/api/v1/users/me", victimAccess, nil), 200, "")
 	h.expect(h.do("GET", "/api/v1/users/me", accessA, nil), 200, "")

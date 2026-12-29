@@ -27,7 +27,8 @@ How the code is organised, and why. For diagrams and a fuller explanation, see t
 
 ## Repository layout
 
-All Go code is under `src/`; the core module is `github.com/rabbicse/chabi/src`.
+The server's Go code is under `src/`; the core module is `github.com/rabbicse/chabi/src`. The Go SDK
+is a module of its own outside it, in `sdk/go`.
 
 ```
 chabi/
@@ -67,6 +68,11 @@ chabi/
 │   ├── adapters/gin/             Gin middleware — own module
 │   └── Makefile, Dockerfile      developer tasks; container image (build context: src/)
 │
+├── sdk/go/                   Go SDK (new, not independently reviewed, not published yet) — own module
+│   ├── chabi/                the package: Verifier, clients, Session, RefreshGate
+│   ├── internal/             fakechabi/ for the unit tests; contract/ for examples/verify.py
+│   └── live/                 tests against a real Chabi (build tag live)
+├── sdk/typescript/sdk/       TypeScript SDK (new, not independently reviewed, not published): verify, server and client halves
 ├── examples/                 full-stack Next.js + Go app; integrations in Go, JavaScript, TypeScript, Python, Java, .NET, PHP, Ruby; Android, iOS and Flutter apps
 ├── deploy/                   Compose, nginx and Caddy examples
 └── docs/
@@ -90,6 +96,7 @@ needs third-party code lives in a module of its own:
 | `…/chabi/src/webauthn` | `github.com/go-webauthn/webauthn` (pinned at v0.18.2) | Checks the responses of security keys and passkeys (new, not independently reviewed; always wired by the `chabi` command). The core reaches it only through the `internal/fido` interface. |
 | `…/chabi/src/cmd/chabi` | `pgx` (PostgreSQL), `go-sql-driver/mysql` (MySQL), `modernc.org/sqlite` (pure-Go SQLite), the two transports, MongoDB, Redis, OPAQUE, WebAuthn | `sqlstore` speaks `database/sql`; this module registers its drivers and hands the transports, MongoDB, Redis, OPAQUE and WebAuthn to the server. |
 | `…/chabi/src/adapters/gin` | Gin | Only for applications that already use Gin. |
+| `…/chabi/sdk/go` | standard library and `src/jwt` | The Go SDK (new, not independently reviewed, not published yet), for applications that call Chabi. The server does not use it. |
 
 The nested modules use `replace` directives to build against the repository they sit
 in, so the server is built from a checkout (or installed from a release binary or
@@ -254,7 +261,7 @@ The pieces that planned features plug into already exist:
 
 | Planned | Hooks into |
 |---|---|
-| Single sign-on across applications | The authorization request accepting an existing session's credential in place of a password |
+| Single sign-on across applications (built, **not ready to use**, not independently reviewed) | `service/sso*.go` and the `sso_sessions` table. Still to come: an independent review, mobile examples and checks on real devices ([roadmap](roadmap.md)) |
 | More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
 | Passkeys in Android, iOS and Flutter apps, and passkey-only accounts (passkey sign-in for browsers and security keys as a second factor are built) | The `passkeys` table, `service/passkey.go` and `fido.Verifier.VerifyPasskey`. Native apps need their own origins and are untested; an account with no password would need a rule for what a passkey replaces, which the code does not have (a passkey never counts as a sign-in method) |
-| Webhooks, SIEM export | `service.audit`, the single place every security event passes through |
+| Webhooks | `service.audit`, the single place every security event passes through |

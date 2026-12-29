@@ -2,7 +2,11 @@ package grpcapi
 
 import (
 	"context"
+	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
@@ -50,4 +54,39 @@ func (a *api) ListAuditEvents(ctx context.Context, req *chabipb.ListAuditEventsR
 		return nil, err
 	}
 	return &chabipb.ListAuditEventsResponse{Events: each(list, auditEventMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
+}
+
+func (a *api) ExportAuditEvents(ctx context.Context, req *chabipb.ExportAuditEventsRequest) (*chabipb.ExportAuditEventsResponse, error) {
+	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	f := store.AuditFilter{Type: req.GetType(), ActorID: req.GetActorId()}
+	var err error
+	if f.From, err = timeOf("from", req.GetFrom()); err != nil {
+		return nil, err
+	}
+	if f.Until, err = timeOf("to", req.GetTo()); err != nil {
+		return nil, err
+	}
+	// As in pageOf, a cursor that is present but empty is refused. A limit of 0
+	// selects the default, which is the service's own meaning of 0.
+	if req.Cursor != nil && req.GetCursor() == "" {
+		return nil, domain.Invalid("cursor", "must not be empty")
+	}
+	x, err := a.svc.ExportAuditEvents(ctx, req.GetTenantId(), f, req.GetCursor(), int(req.GetLimit()))
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.ExportAuditEventsResponse{Events: each(x.Events, auditEventMsg), NextCursor: x.NextCursor}, nil
+}
+
+// timeOf reads an optional time of a request. Unset is the zero time.
+func timeOf(field string, t *timestamppb.Timestamp) (time.Time, error) {
+	if t == nil {
+		return time.Time{}, nil
+	}
+	if t.CheckValid() != nil {
+		return time.Time{}, domain.Invalid(field, "must be a valid time")
+	}
+	return t.AsTime(), nil
 }

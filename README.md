@@ -81,8 +81,9 @@ Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed
 
 > **The first stage is built, and it is experimental, off by default and not independently
 > reviewed.** Chabi's main sign-in still sends the password over HTTPS and stores only a
-> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST
-> only, when `CHABI_OPAQUE_KEY` is set. See [how sign-in works today](#how-sign-in-works-today).
+> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST,
+> GraphQL and gRPC, when `CHABI_OPAQUE_KEY` is set. See
+> [how sign-in works today](#how-sign-in-works-today).
 
 Most sign-in systems ask you to trust the server with your password, even if only for a
 moment. **With OPAQUE sign-in turned on, Chabi removes that trust and still requires a second step:**
@@ -101,8 +102,10 @@ of the author's [articles on signing in without sending the password](#backgroun
 a published protocol that hides the password from the server, even at sign-up. Chabi uses
 an implementation of RFC 9807 that runs the RFC's test vectors, in its own module
 (`src/opaque`). Apps need an OPAQUE client; see
-[OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental). Clients for apps are
-[not built yet](docs/roadmap.md#after-that).
+[OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental). There is an
+experimental TypeScript client for browsers and Node
+([`sdk/typescript/opaque`](sdk/typescript/opaque); not published, not independently
+reviewed). Clients for mobile apps are [not built yet](docs/roadmap.md#after-that).
 
 **What it does not solve:**
 - If someone steals Chabi's data and secrets, they could still guess weak passwords.
@@ -127,16 +130,18 @@ Users can add a second step (MFA).
 - [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github).
   Off unless `CHABI_SOCIAL_KEY` is set.
 - [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental), where the password
-  never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set, and REST only.
+  never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set.
 
 **Only for moving older apps to Chabi**
 - [Challenge-based sign-in](docs/legacy-tutorial-api.md). Off by default. A stolen verifier
   works like a password, and it refuses users who have MFA. Do not use it for new apps.
 
-**Not built yet**
-- OPAQUE clients for browser and mobile apps, and OPAQUE over GraphQL and gRPC. Until these
-  exist, apps would have to bring their own OPAQUE client.
-- Single sign-on across a tenant's applications. Work has started, but it cannot be used yet.
+**Not built yet, or not ready**
+- OPAQUE clients for mobile apps. Until they exist, those apps would have to bring their own
+  OPAQUE client. The TypeScript client for browsers and Node is experimental and not
+  published.
+- Single sign-on across a tenant's applications. Its API is built, but it is **not ready to use** and not
+  independently reviewed.
 - Passkey sign-in for Android, iOS and Flutter apps, and passkey-only accounts. Passkey sign-in for browser apps is built (new, not independently reviewed).
 - Signing in through other OpenID Connect identity providers.
 
@@ -183,7 +188,8 @@ These are on the [roadmap](docs/roadmap.md), with no date promised.
 
 Chabi signs people in to **your own** applications. Choose something else if you need
 other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on is [planned](docs/roadmap.md), but not built yet.**
+consent screen. **Single sign-on is built and tested, but [not ready to use](docs/roadmap.md) and
+not independently reviewed.**
 Security keys work as a second factor, users can sign in with a passkey (off unless
 `CHABI_PASSKEYS` is set) and users can sign in with Google or GitHub (all new, not
 independently reviewed).
@@ -553,7 +559,7 @@ The full-stack example running: the notes dashboard for a writer, and sign-in on
 | Mobile | [Android (Kotlin)](examples/kotlin/android) · [iOS (Swift)](examples/swift/ios) · [Flutter](examples/dart/flutter) |
 
 The language examples for APIs build the same small notes service.
-[`verify.py`](examples/verify.py) makes 35 checks on a running example, including
+[`verify.py`](examples/verify.py) makes 37 checks on a running example, including
 tampered tokens, expiry, roles and reused refresh tokens. CI runs it on the JavaScript
 and TypeScript Express apps, FastAPI and ASP.NET Core. The mobile apps have their own
 tests, which CI runs with a real Chabi server.
@@ -685,15 +691,18 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified |
 | **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
-| **New, not independently reviewed** | [Python SDK](sdk/python/sdk/README.md): verifies access tokens in an API and signs users in. Not published: install it from a checkout |
-| **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, REST only, with no client for apps yet |
-| **Planned** | Single sign-on across applications, passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs for other languages, and publishing them |
+| **New, not independently reviewed** | [Go SDK](sdk/go/README.md), **not published yet**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
+| **New, not independently reviewed** | [TypeScript SDK](sdk/typescript/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from an app without one. Install it from a checkout |
+| **New, not independently reviewed** | [Python SDK](sdk/python/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
+| **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, over REST, GraphQL and gRPC. The only client for apps is an experimental TypeScript one, not published |
+| **Not ready to use** | Single sign-on across a tenant's applications: built and tested, off by default, not independently reviewed |
+| **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs for other languages, and publishing them |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 
 ## Development
 
-Chabi's Go code is in [`src/`](src):
+The server's Go code is in [`src/`](src), and the Go SDK is in [`sdk/go`](sdk/go):
 
 ```sh
 cd src
@@ -718,6 +727,7 @@ are separate so that the core has no third-party dependencies:
 | WebAuthn verifier for security keys (new, not independently reviewed) | `/src/webauthn` | go-webauthn |
 | Server binary | `/src/cmd/chabi` | PostgreSQL, MySQL and SQLite drivers, plus the MongoDB, Redis, OPAQUE, WebAuthn, GraphQL and gRPC modules |
 | Gin adapter | `/src/adapters/gin` | Gin |
+| Go SDK (new, not independently reviewed, not published yet) | `/sdk/go` | none; it uses the core's `jwt` package |
 | Smoke command and end-to-end tests (not published) | `/src/tests` | gRPC, an OPAQUE client, and PostgreSQL, MySQL and MongoDB drivers |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), the [repository layout](docs/architecture.md#repository-layout)

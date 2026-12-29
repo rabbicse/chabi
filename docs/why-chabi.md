@@ -35,7 +35,8 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   redirects a browser. Your app builds the UI.
 - **An admin console.** Administration is through the API. A web console is on the
   [roadmap](roadmap.md), not built.
-- **Single sign-on across applications.** Work has started, but it is not ready to use.
+- **Single sign-on across applications.** It is built and tested, but not ready to use and not
+  independently reviewed.
 - **Accounts that have only a passkey.** Passkey sign-in exists (new, off by default) but
   always alongside a password or another sign-in method; there is no passkey sign-up.
 - **Other companies' apps offering "Sign in with *your company*".** That needs a hosted
@@ -44,8 +45,9 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   in with Google and GitHub only.
 - **A certified OpenID Connect provider, an independent security audit, or a managed
   service with a support contract.** Chabi has none of these yet.
-- **Published SDKs for languages other than Go.** Other languages are served by documented
-  examples.
+- **Published SDKs.** A [Go SDK](../sdk/go/README.md) and a
+  [TypeScript SDK](../sdk/typescript/sdk/README.md) are in the repository (new, not independently
+  reviewed, not published yet). Other languages are served by documented examples.
 
 ## Eight reasons to choose Chabi
 
@@ -67,7 +69,7 @@ an OAuth endpoint serves a form, sets a cookie or redirects.
 
 Every operation in the versioned REST API is also served over GraphQL and gRPC, with the
 same rules, the same credentials and the same error codes. A token from one works with the
-others. The one exception is OPAQUE sign-in, which is REST only. The OpenID Connect
+others. The OpenID Connect
 discovery document and the JWKS are plain HTTP documents.
 
 **Proof:** the [testing guide](testing.md#which-test-covers-which-feature) names a test for
@@ -262,13 +264,15 @@ marks them.
   conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is
-  never sent to Chabi. REST only, and off unless `CHABI_OPAQUE_KEY` is set. The main
+  never sent to Chabi. Off unless `CHABI_OPAQUE_KEY` is set. The main
   sign-in sends the password over HTTPS and stores only a salted hash.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
 - **Planned, no date:** generic OpenID Connect identity providers,
-  an admin console, SDKs, and an independent security review before 1.0. See the
-  [roadmap](roadmap.md).
+  an admin console, publishing the [Go SDK](../sdk/go/README.md) and the
+  [TypeScript SDK](../sdk/typescript/sdk/README.md) that are in the repository (new, not
+  independently reviewed, not published yet), SDKs for other languages, and an independent
+  security review before 1.0. See the [roadmap](roadmap.md).
 
 ## FAQ
 

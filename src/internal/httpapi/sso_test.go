@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/fido/fidotest"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
-	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -182,7 +182,7 @@ func TestSSOMFAREST(t *testing.T) {
 	if err != nil || len(secret) == 0 {
 		t.Fatalf("no usable TOTP secret: %s", setup.Raw)
 	}
-	code := func() string { return security.TOTPCode(secret, security.TOTPStep(h.env.Clock.Now())) }
+	code := func() string { return testutil.TOTP(h.env.Clock, secret) }
 	h.expect(h.do("POST", mfaPath+"/totp/confirm", access, M{"mfa_code": code()}), 200, "")
 	h.env.Clock.Advance(time.Minute)
 
@@ -259,13 +259,22 @@ func TestSSOAdminRoutes(t *testing.T) {
 func TestSSOThrottled(t *testing.T) {
 	w := ssoSetup(t, nil)
 	// A second server on the same service, with a budget of one request per
-	// address; the setup above spent nothing from it.
-	h := &harness{t: t, env: w.h.env, srv: newServer(t, w.h.env, func(c *httpapi.Config) { c.Limiter = ratelimit.New(60, 1) })}
+	// address; the setup above spent nothing from it. Its clock stands still,
+	// so a slow run does not refill the budget between two calls.
+	clock := testutil.NewClock()
+	limiter := ratelimit.New(60, 1)
+	limiter.SetClock(clock.Now)
+	h := &harness{t: t, env: w.h.env, srv: newServer(t, w.h.env, func(c *httpapi.Config) { c.Limiter = limiter })}
 	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 204, "")
 	r := h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 429, "rate_limited")
 	if r.Header.Get("Retry-After") == "" {
 		t.Fatal("no Retry-After")
 	}
+	// A sign-in spends the same budget, so passwords cannot be guessed here.
+	h.expect(h.do("POST", "/api/v1/sso/authorize", w.signIn, w.body(M{"email": "ada@example.com", "password": password})), 429, "rate_limited")
+	// With time the budget refills.
+	clock.Advance(time.Minute)
+	h.expect(h.do("POST", "/api/v1/sso/logout", w.signIn, M{"sso_token": "chso_none"}), 204, "")
 }
 
 // An administrator of one tenant cannot use the new routes on another tenant.
@@ -289,5 +298,81 @@ func TestSSORESTRefusesPasskeyFields(t *testing.T) {
 	w := ssoSetupWith(t, func(o *service.Options) { o.WebAuthn = fidotest.Verifier{}; o.Passkeys = true }, nil)
 	for _, field := range []string{"passkey_challenge_id", "passkey_credential"} {
 		w.h.expect(w.authorize(M{field: "x"}), 400, "invalid_json")
+	}
+}
+
+// wantPromptRedirect fails unless details holds exactly redirect_to: the
+// request's redirect URI with login_required, the issuer and the state.
+func wantPromptRedirect(t *testing.T, step string, details map[string]string) {
+	t.Helper()
+	u, err := url.Parse(details["redirect_to"])
+	if err != nil || len(details) != 1 {
+		t.Fatalf("%s: %d details, want exactly a redirect_to that is a URL", step, len(details))
+	}
+	want := url.Values{"error": {"login_required"}, "iss": {"https://id.test"}, "state": {"xyz-state"}}
+	if q := u.Query(); !reflect.DeepEqual(q, want) {
+		t.Fatalf("%s: redirect_to must have exactly error=login_required, iss and state", step)
+	}
+	if u.RawQuery = ""; u.String() != redirectURI {
+		t.Fatalf("%s: redirect_to does not go to the request's redirect URI", step)
+	}
+}
+
+// loginFailures counts the tenant's user.login.failed audit events.
+func (w *ssoWorld) loginFailures() (n int) {
+	w.h.t.Helper()
+	r := w.h.expect(w.h.do("GET", w.base+"/audit-events?limit=100", adminKey, nil), 200, "")
+	var events []struct{ Type string }
+	if err := json.Unmarshal(r.Body.Data, &events); err != nil {
+		w.h.t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Type == "user.login.failed" {
+			n++
+		}
+	}
+	return n
+}
+
+// prompt=none works with a shared sign-in alone. Without one it is refused,
+// before any password is checked, and the refusal says where the application
+// expects it. Single sign-on is not ready to use.
+func TestSSOPromptNoneREST(t *testing.T) {
+	w := ssoSetup(t, nil)
+	refused := func(step, code string, extra M) map[string]string {
+		t.Helper()
+		r := w.authorize(extra)
+		if r.Status != 400 || r.code() != code || len(r.Body.Data) != 0 {
+			t.Fatalf("%s: got %d %q, want only 400 %q", step, r.Status, r.code(), code)
+		}
+		return r.Body.Error.Details
+	}
+	first := w.h.expect(w.authorize(M{"email": "ada@example.com", "password": password}), 200, "")
+	tok := first.get(t, "sso_token")
+
+	silent := decodeObj(t, w.h.expect(w.authorize(M{"sso_token": tok, "prompt": "none"}), 200, ""))
+	if code, _ := silent["code"].(string); code == "" {
+		t.Fatal("prompt=none with a shared sign-in returned no code")
+	}
+	if _, has := silent["sso_token"]; has {
+		t.Fatal("prompt=none with a shared sign-in returned an sso_token")
+	}
+
+	wantPromptRedirect(t, "no token", refused("no token", "login_required", M{"prompt": "none"}))
+	// The wrong password would be recorded if it were checked.
+	for step, pw := range map[string]string{"right password": password, "wrong password": "not the password"} {
+		wantPromptRedirect(t, step, refused(step, "login_required", M{"prompt": "none", "email": "ada@example.com", "password": pw}))
+	}
+	if n := w.loginFailures(); n != 0 {
+		t.Fatalf("%d user.login.failed events: prompt=none checked a password", n)
+	}
+	if d := refused("none login", "invalid_request", M{"prompt": "none login", "sso_token": tok}); len(d) != 0 {
+		t.Fatalf("prompt=none with another value: %d details, want none", len(d))
+	}
+
+	// The audit list does show a password that was checked.
+	w.h.expect(w.authorize(M{"email": "ada@example.com", "password": "not the password"}), 401, "invalid_credentials")
+	if n := w.loginFailures(); n != 1 {
+		t.Fatalf("%d user.login.failed events after a wrong password, want 1", n)
 	}
 }

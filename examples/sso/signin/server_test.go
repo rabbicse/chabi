@@ -119,6 +119,14 @@ func errAnswer(status int, code string) fakeAnswer {
 	return fakeAnswer{status, fmt.Sprintf(`{"error":{"code":%q,"message":"m"},"meta":{"request_id":"r1"}}`, code)}
 }
 
+// promptAnswer is a refusal that carries redirect_to, as Chabi gives for
+// login_required, account_selection_required and consent_required.
+func promptAnswer(code, redirectTo string) fakeAnswer {
+	b, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": "m",
+		"details": map[string]string{"redirect_to": redirectTo}}, "meta": map[string]any{"request_id": "r1"}})
+	return fakeAnswer{400, string(b)}
+}
+
 func mfaAnswer(token string) fakeAnswer {
 	return fakeAnswer{401, fmt.Sprintf(`{"error":{"code":"mfa_required","message":"m","details":{"mfa_token":%q,"expires_in":"300"}},"meta":{}}`, token)}
 }
@@ -357,16 +365,127 @@ func TestPromptNoneNeverShowsForm(t *testing.T) {
 		t.Fatalf("got %d: %s", res.StatusCode, body)
 	}
 
-	// Without an account: no call, the same page.
+	// Without an account: Chabi is asked all the same, with no credentials and
+	// no token, because only its answer says where the app may be answered.
 	n := a.fake.count()
+	a.fake.script(errAnswer(400, "login_required"))
 	res = a.browser().get(authQuery(redirectB, "prompt", "none"))
 	body = bodyOf(t, res)
 	wantNoRedirect(t, res)
 	if res.StatusCode != 400 || !strings.Contains(body, "login_required") || strings.Contains(body, `type="password"`) {
 		t.Fatalf("got %d: %s", res.StatusCode, body)
 	}
-	if a.fake.count() != n {
-		t.Fatal("Chabi was called without an account")
+	if a.fake.count() != n+1 {
+		t.Fatalf("%d calls without an account, want 1", a.fake.count()-n)
+	}
+	wantNoSignInSent(t, a.fake.last())
+}
+
+func wantNoSignInSent(t *testing.T, c fakeCall) {
+	t.Helper()
+	for _, k := range []string{"email", "password", "mfa_token", "mfa_code", "sso_token"} {
+		if _, ok := c.Body[k]; ok {
+			t.Errorf("the call sent %s", k)
+		}
+	}
+}
+
+func errorRedirectTo(redirectURI string) string {
+	return redirectURI + "?error=login_required&iss=https%3A%2F%2Fchabi.example&state=st"
+}
+
+// TestPromptNoneFailureGoesBackToTheApp: the app asked for no page, so it gets
+// Chabi's answer at its own redirect URI, with or without a shared sign-in.
+func TestPromptNoneFailureGoesBackToTheApp(t *testing.T) {
+	a := newTestApp(t)
+	signedIn, fresh := a.signIn("ada@example.com", "chso_token1"), a.browser()
+	for name, b := range map[string]*browser{"signed in": signedIn, "not signed in": fresh} {
+		a.fake.script(promptAnswer("login_required", errorRedirectTo(redirectB)))
+		res := b.get(authQuery(redirectB, "prompt", "none"))
+		wantRedirect(t, res, errorRedirectTo(redirectB))
+		if body := bodyOf(t, res); body != "" {
+			t.Errorf("%s: the redirect has a page: %s", name, body)
+		}
+		if c := a.fake.last(); c.Body["prompt"] != "none" || c.Body["redirect_uri"] != redirectB {
+			t.Errorf("%s: prompt or redirect_uri not forwarded", name)
+		} else if name == "not signed in" {
+			wantNoSignInSent(t, c)
+		}
+	}
+	if logs := a.logs.String(); !strings.Contains(logs, "route=/authorize status=303 chabi_code=login_required") {
+		t.Errorf("log lacks the refusal:\n%s", logs)
+	}
+	// The shared sign-in is kept: the next request still uses it.
+	a.fake.script(okAnswer(redirectA, ""))
+	wantRedirect(t, signedIn.get(authQuery(redirectA)), okRedirectTo(redirectA))
+	if a.fake.last().Body["sso_token"] != "chso_token1" {
+		t.Error("the sso_token was dropped")
+	}
+
+	// Without prompt=none the form is shown, whatever Chabi's error carries.
+	for prompt, code := range map[string]string{"login": "login_required", "select_account": "account_selection_required"} {
+		a.fake.script(promptAnswer(code, redirectB+"?error="+code))
+		res := signedIn.get(authQuery(redirectB, "prompt", prompt))
+		wantNoRedirect(t, res)
+		if res.StatusCode != 200 || formOf(t, res).request == "" {
+			t.Errorf("prompt=%s: got %d, want the form", prompt, res.StatusCode)
+		}
+	}
+}
+
+// TestErrorRedirectOnlyToChabisAnswer: an error answer leads back to the app
+// only under the rule for a success; anything else is a page.
+func TestErrorRedirectOnlyToChabisAnswer(t *testing.T) {
+	const query = "?error=login_required&state=st"
+	bad := map[string]string{
+		"no redirect_to":       "",
+		"other host":           "https://evil.example/callback" + query,
+		"other app":            redirectB + query,
+		"host as a prefix":     "https://a.example.evil.example/callback" + query,
+		"other scheme":         "http://a.example/callback" + query,
+		"other path":           "https://a.example/other" + query,
+		"longer path":          redirectA + "x" + query,
+		"path with dots":       redirectA + "/../other" + query,
+		"user info":            "https://a.example@evil.example/callback" + query,
+		"user info, same host": "https://evil.example@a.example/callback" + query,
+		"no query":             redirectA,
+		"fragment, no query":   redirectA + "#error=login_required",
+		"fragment":             redirectA + query + "#x",
+		"line breaks":          redirectA + query + "\r\nSet-Cookie: x=y",
+		"line feed":            redirectA + query + "\n",
+		"leading space":        " " + redirectA + query,
+		"space":                redirectA + query + " x",
+		"tab":                  redirectA + query + "\tx",
+		"carriage return":      redirectA + query + "\rx",
+	}
+	for name, to := range bad {
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(t)
+			for who, b := range map[string]*browser{"signed in": a.signIn("ada@example.com", "chso_token1"), "not signed in": a.browser()} {
+				if to == "" {
+					a.fake.script(errAnswer(400, "login_required"))
+				} else {
+					a.fake.script(promptAnswer("login_required", to))
+				}
+				res := b.get(authQuery(redirectA, "prompt", "none"))
+				wantNoRedirect(t, res)
+				body := bodyOf(t, res)
+				if res.StatusCode != 400 || !strings.Contains(body, "login_required") || strings.Contains(body, "type=\"password\"") {
+					t.Errorf("%s: got %d, want the error page", who, res.StatusCode)
+				}
+				if strings.Contains(body, "evil.example") {
+					t.Errorf("%s: the page shows the refused address", who)
+				}
+				// The log says that an address was refused, but not which.
+				want := "route=/authorize status=400 chabi_code=login_required\n"
+				if to != "" {
+					want = "route=/authorize status=400 chabi_code=login_required redirect_to=refused\n"
+				}
+				if logs := a.logs.String(); !strings.HasSuffix(logs, want) || to != "" && strings.Contains(logs, to) {
+					t.Errorf("%s: the log does not end with %q, or shows the address:\n%s", who, want, logs)
+				}
+			}
+		})
 	}
 }
 
@@ -540,6 +659,7 @@ func TestRedirectOnlyToChabisAnswer(t *testing.T) {
 		"https://evil.example/callback?code=chc_code1",
 		redirectA + "x?code=chc_code1",
 		redirectA + "/../evil?code=chc_code1",
+		redirectA + "?code=chc_code1#x",
 		redirectA,
 		"",
 	}

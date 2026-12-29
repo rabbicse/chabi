@@ -153,7 +153,7 @@ func (r *resolver) FinishPasskeyLogin(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device)}, nil
+	return newLoginResult(t, u), nil
 }
 
 func (r *resolver) UserPasskeys(ctx context.Context, args struct{ TenantID, UserID graphql.ID }) (*[]*passkey, error) {

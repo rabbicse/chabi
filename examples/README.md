@@ -24,7 +24,7 @@ entirely. It has its own setup (`fullstack/configure.sh`) and its own end-to-end
 | [`quickstart`](quickstart) | One dependency-free file each in Node.js, Go, Java, C#, Python and Ruby: sign up, sign in, call the API | – |
 | [`fullstack`](fullstack) | Next.js (React) BFF + Go API, httpOnly sessions, roles | 3000 (web), 9020 (API) |
 | [`admin-console`](admin-console) | Tenant admin console (an example, not a released product): React + Go BFF, signed in as a tenant administrator | 3010 |
-| [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go | 4000, 4001, 4002 |
+| [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go; and an [API walk-through](sso/api) with no browser, Python | 4000, 4001, 4002 |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |
 | [`golang/pkce`](golang/pkce) | Go client: authorization code flow with PKCE, as a public app | – |
@@ -121,7 +121,8 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
    ```
 
    It registers a user, signs in, calls protected endpoints, grants roles, refreshes,
-   waits for a token to expire, logs out and replays a refresh token — 35 checks. It applies
+   waits for a token to expire, logs out and replays a refresh token — 37 checks while passkeys
+   are off, the default. It applies
    to the API examples; `golang/pkce` checks itself, and the mobile apps have their own
    tests. Add
    `--skip-expiry` to skip the 60-second wait.
@@ -155,6 +156,12 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
 Errors are `{"error": {"code": "...", "message": "..."}}`. Chabi's own error codes are
 passed through unchanged; the examples add `missing_token`, `invalid_token`,
 `token_expired` (all `401`) and `forbidden` (`403`).
+
+[`sdk/go/internal/contract/main.go`](../sdk/go/internal/contract/main.go) is the same contract
+written with the Go SDK (new, not independently reviewed, not published yet).
+
+[`sdk/typescript/sdk/contract/server.mjs`](../sdk/typescript/sdk/contract/server.mjs) is the
+same contract written with the TypeScript SDK (new, not independently reviewed, not published).
 
 [`sdk/python/sdk/contract/server.py`](../sdk/python/sdk/contract/server.py) is the same
 contract written with the Python SDK (new, not independently reviewed, not published).

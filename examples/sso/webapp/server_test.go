@@ -480,7 +480,7 @@ func TestCallbackHappyPath(t *testing.T) {
 	}
 	page := bodyOf(b.get("/"))
 	for _, s := range []string{"Signed in as " + testEmail, "<h1>App A</h1>", "Check with Chabi", "Refresh tokens",
-		"Sign out of App A", "Sign in again", "Not ready: single sign-on is still being built and has not been independently reviewed."} {
+		"Sign out of App A", "Sign in again", "Not ready: single sign-on has not been independently reviewed."} {
 		if !strings.Contains(page, s) {
 			t.Errorf("page lacks %q", s)
 		}

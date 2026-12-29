@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/rabbicse/chabi/src/jwt"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
@@ -71,6 +72,13 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 		in.GetExpiresAt().GetSeconds() != claims.ExpiresAt || in.GetIssuedAt().GetSeconds() != claims.IssuedAt {
 		t.Fatalf("introspection: %v", in)
 	}
+	if strings.Join(in.GetAudience(), ",") != c.id || in.GetTokenType() != "Bearer" || in.GetTokenId() == "" || in.GetTokenId() != claims.ID ||
+		in.GetNotBefore() == nil || in.GetNotBefore().GetSeconds() != in.GetIssuedAt().GetSeconds() {
+		t.Fatalf("introspection, added fields: %v", in)
+	}
+	if strings.Join(in.GetAmr(), ",") != "pwd" || in.GetAuthTime() == nil || in.GetAuthTime().GetSeconds() != in.GetIssuedAt().GetSeconds() {
+		t.Fatalf("introspection, how the user signed in: %v", in)
+	}
 
 	rotated := must(h.auth.Refresh(h.basic(c), &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()}))(t).GetTokens()
 	if rotated.GetRefreshToken() == tok.GetRefreshToken() || rotated.GetSessionId() != tok.GetSessionId() {
@@ -87,7 +95,8 @@ func TestSignUpSignInRefreshLogout(t *testing.T) {
 	must(h.auth.Logout(h.basic(c), &chabipb.LogoutRequest{RefreshToken: tok.GetRefreshToken()}))(t)
 	_, err = h.account.GetMe(h.bearer(tok.GetAccessToken()), &chabipb.GetMeRequest{})
 	expect(t, err, codes.Unauthenticated, "invalid_token")
-	if in := must(h.auth.Introspect(h.basic(c), &chabipb.IntrospectRequest{Token: tok.GetAccessToken()}))(t); in.GetActive() || in.GetSubject() != "" {
+	// An inactive answer says nothing else.
+	if in := must(h.auth.Introspect(h.basic(c), &chabipb.IntrospectRequest{Token: tok.GetAccessToken()}))(t); !proto.Equal(in, &chabipb.IntrospectResponse{}) {
 		t.Fatalf("logged-out token still active: %v", in)
 	}
 	_, err = h.auth.Refresh(h.basic(c), &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()})

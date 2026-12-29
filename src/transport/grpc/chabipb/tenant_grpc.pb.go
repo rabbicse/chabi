@@ -32,6 +32,33 @@ type TenantServiceClient interface {
 	// single sign-on (not ready to use; not independently reviewed), or clears
 	// the setting when application_id is empty. Root only.
 	SetTenantSSOApplication(ctx context.Context, in *SetTenantSSOApplicationRequest, opts ...grpc.CallOption) (*SetTenantSSOApplicationResponse, error)
+	// GetTenantPolicy returns the tenant's policy. Root, or an administrator of
+	// the tenant. It is the gRPC form of GET /api/v1/tenants/{tenant_id}/policy.
+	GetTenantPolicy(ctx context.Context, in *GetTenantPolicyRequest, opts ...grpc.CallOption) (*GetTenantPolicyResponse, error)
+	// UpdateTenantPolicy changes the tenant's policy: root, or an administrator
+	// of the tenant (who still cannot use UpdateTenant). Fields left unset keep
+	// their value. A tenant can be stricter than the server, never looser: each
+	// number is 0 (follow the server) or inside its range in limits, and a
+	// value outside it fails with INVALID_ARGUMENT, reason "validation_failed",
+	// naming the field in the error metadata. Requiring MFA ("admins" or "all")
+	// needs CHABI_MFA_KEY (PERMISSION_DENIED, "mfa_unavailable", without it).
+	// if_match takes the tenant's etag. Each change is audited as
+	// tenant.policy.updated with the old and new values.
+	//
+	// What a change does: with mfa_required on, a covered user without MFA is
+	// asked to set it up at the next sign-in (UNAUTHENTICATED,
+	// "mfa_enrollment_required"; see AuthService.BeginMFAEnrollment), cannot
+	// turn MFA off (PERMISSION_DENIED, "mfa_required_by_policy"), and a session
+	// of a covered user that was opened without a second factor stops at its
+	// next check by Chabi without being revoked: turning the rule off again
+	// brings it back. Access tokens that an application verifies itself stay
+	// valid until they expire. "admins" covers the users who hold chabi:admin
+	// at the time of each check. A longer password_min_length applies to
+	// passwords set from now on. A lower max_failed_logins or a longer
+	// lockout_seconds applies from the next wrong attempt and never shortens a
+	// lock that is running. It is the gRPC form of
+	// PATCH /api/v1/tenants/{tenant_id}/policy.
+	UpdateTenantPolicy(ctx context.Context, in *UpdateTenantPolicyRequest, opts ...grpc.CallOption) (*UpdateTenantPolicyResponse, error)
 }
 
 type tenantServiceClient struct {
@@ -87,6 +114,24 @@ func (c *tenantServiceClient) SetTenantSSOApplication(ctx context.Context, in *S
 	return out, nil
 }
 
+func (c *tenantServiceClient) GetTenantPolicy(ctx context.Context, in *GetTenantPolicyRequest, opts ...grpc.CallOption) (*GetTenantPolicyResponse, error) {
+	out := new(GetTenantPolicyResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.TenantService/GetTenantPolicy", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantServiceClient) UpdateTenantPolicy(ctx context.Context, in *UpdateTenantPolicyRequest, opts ...grpc.CallOption) (*UpdateTenantPolicyResponse, error) {
+	out := new(UpdateTenantPolicyResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.TenantService/UpdateTenantPolicy", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TenantServiceServer is the server API for TenantService service.
 // All implementations should embed UnimplementedTenantServiceServer
 // for forward compatibility
@@ -105,6 +150,33 @@ type TenantServiceServer interface {
 	// single sign-on (not ready to use; not independently reviewed), or clears
 	// the setting when application_id is empty. Root only.
 	SetTenantSSOApplication(context.Context, *SetTenantSSOApplicationRequest) (*SetTenantSSOApplicationResponse, error)
+	// GetTenantPolicy returns the tenant's policy. Root, or an administrator of
+	// the tenant. It is the gRPC form of GET /api/v1/tenants/{tenant_id}/policy.
+	GetTenantPolicy(context.Context, *GetTenantPolicyRequest) (*GetTenantPolicyResponse, error)
+	// UpdateTenantPolicy changes the tenant's policy: root, or an administrator
+	// of the tenant (who still cannot use UpdateTenant). Fields left unset keep
+	// their value. A tenant can be stricter than the server, never looser: each
+	// number is 0 (follow the server) or inside its range in limits, and a
+	// value outside it fails with INVALID_ARGUMENT, reason "validation_failed",
+	// naming the field in the error metadata. Requiring MFA ("admins" or "all")
+	// needs CHABI_MFA_KEY (PERMISSION_DENIED, "mfa_unavailable", without it).
+	// if_match takes the tenant's etag. Each change is audited as
+	// tenant.policy.updated with the old and new values.
+	//
+	// What a change does: with mfa_required on, a covered user without MFA is
+	// asked to set it up at the next sign-in (UNAUTHENTICATED,
+	// "mfa_enrollment_required"; see AuthService.BeginMFAEnrollment), cannot
+	// turn MFA off (PERMISSION_DENIED, "mfa_required_by_policy"), and a session
+	// of a covered user that was opened without a second factor stops at its
+	// next check by Chabi without being revoked: turning the rule off again
+	// brings it back. Access tokens that an application verifies itself stay
+	// valid until they expire. "admins" covers the users who hold chabi:admin
+	// at the time of each check. A longer password_min_length applies to
+	// passwords set from now on. A lower max_failed_logins or a longer
+	// lockout_seconds applies from the next wrong attempt and never shortens a
+	// lock that is running. It is the gRPC form of
+	// PATCH /api/v1/tenants/{tenant_id}/policy.
+	UpdateTenantPolicy(context.Context, *UpdateTenantPolicyRequest) (*UpdateTenantPolicyResponse, error)
 }
 
 // UnimplementedTenantServiceServer should be embedded to have forward compatible implementations.
@@ -125,6 +197,12 @@ func (UnimplementedTenantServiceServer) UpdateTenant(context.Context, *UpdateTen
 }
 func (UnimplementedTenantServiceServer) SetTenantSSOApplication(context.Context, *SetTenantSSOApplicationRequest) (*SetTenantSSOApplicationResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetTenantSSOApplication not implemented")
+}
+func (UnimplementedTenantServiceServer) GetTenantPolicy(context.Context, *GetTenantPolicyRequest) (*GetTenantPolicyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetTenantPolicy not implemented")
+}
+func (UnimplementedTenantServiceServer) UpdateTenantPolicy(context.Context, *UpdateTenantPolicyRequest) (*UpdateTenantPolicyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateTenantPolicy not implemented")
 }
 
 // UnsafeTenantServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -228,6 +306,42 @@ func _TenantService_SetTenantSSOApplication_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TenantService_GetTenantPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTenantPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).GetTenantPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.TenantService/GetTenantPolicy",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).GetTenantPolicy(ctx, req.(*GetTenantPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantService_UpdateTenantPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateTenantPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).UpdateTenantPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.TenantService/UpdateTenantPolicy",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).UpdateTenantPolicy(ctx, req.(*UpdateTenantPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TenantService_ServiceDesc is the grpc.ServiceDesc for TenantService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -254,6 +368,14 @@ var TenantService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetTenantSSOApplication",
 			Handler:    _TenantService_SetTenantSSOApplication_Handler,
+		},
+		{
+			MethodName: "GetTenantPolicy",
+			Handler:    _TenantService_GetTenantPolicy_Handler,
+		},
+		{
+			MethodName: "UpdateTenantPolicy",
+			Handler:    _TenantService_UpdateTenantPolicy_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

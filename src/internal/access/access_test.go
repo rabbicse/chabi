@@ -10,6 +10,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 )
@@ -92,4 +93,123 @@ func TestSSOClientRefusesOrigin(t *testing.T) {
 	if _, err := g.SSOClient(ctx, "unknown", "secret", ""); !errors.Is(err, domain.ErrInvalidClient) {
 		t.Fatalf("got %v, want invalid_client", err)
 	}
+}
+
+// failingLookup is a store whose application lookup can be made to fail.
+type failingLookup struct {
+	store.Store
+	down bool
+}
+
+func (f *failingLookup) GetApplicationByClientID(ctx context.Context, clientID string) (*domain.Application, error) {
+	if f.down {
+		return nil, errors.New("down")
+	}
+	return f.Store.GetApplicationByClientID(ctx, clientID)
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// The OAuth endpoints must not tell a caller why an application could not be
+// identified: every such failure is the one invalid_client error.
+func TestOAuthClientGivesOneAnswer(t *testing.T) {
+	st := &failingLookup{Store: memory.New()}
+	env := testutil.NewEnv(t, st, nil)
+	g := access.New(env.Svc, unitAdminKey, nil)
+	svc := env.Svc
+	const origin = "https://app.example.com"
+
+	newTenant := func(slug string) *domain.Tenant {
+		t.Helper()
+		tn, err := svc.CreateTenant(ctx, service.TenantInput{Slug: ptr(slug), Name: ptr(slug)}, service.Meta{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tn
+	}
+	newApp := func(tenantID string, in service.ApplicationInput) (*domain.Application, string) {
+		t.Helper()
+		app, secret, err := svc.CreateApplication(ctx, tenantID, in, service.Meta{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app, secret
+	}
+	public := func(name string) service.ApplicationInput {
+		return service.ApplicationInput{Name: ptr(name), Type: ptr(domain.AppPublic),
+			RedirectURIs: &[]string{origin + "/cb"}, AllowedOrigins: &[]string{origin}}
+	}
+
+	tn := newTenant("acme")
+	conf, secret := newApp(tn.ID, service.ApplicationInput{Name: ptr("web")})
+	spa, _ := newApp(tn.ID, public("spa"))
+
+	disabled, disabledSecret := newApp(tn.ID, service.ApplicationInput{Name: ptr("old")})
+	if _, err := svc.UpdateApplication(ctx, tn.ID, disabled.ID, service.ApplicationInput{Status: ptr(domain.StatusDisabled)}, service.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	gone := newTenant("gone")
+	orphan, orphanSecret := newApp(gone.ID, service.ApplicationInput{Name: ptr("web")})
+	if _, err := svc.UpdateTenant(ctx, gone.ID, service.TenantInput{Status: ptr(domain.StatusSuspended)}, service.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := []struct {
+		name                     string
+		clientID, secret, origin string
+		requireConfidential      bool
+	}{
+		{name: "empty client ID", secret: secret},
+		{name: "unknown client ID", clientID: "no-such-client", secret: secret},
+		{name: "wrong secret", clientID: conf.ClientID, secret: secret + "x"},
+		{name: "no secret", clientID: conf.ClientID},
+		{name: "disabled application", clientID: disabled.ClientID, secret: disabledSecret},
+		{name: "suspended tenant", clientID: orphan.ClientID, secret: orphanSecret},
+		{name: "public where confidential is required", clientID: spa.ClientID, requireConfidential: true},
+		{name: "origin not allowed", clientID: spa.ClientID, origin: "https://evil.example"},
+	}
+	for _, c := range refused {
+		t.Run(c.name, func(t *testing.T) {
+			app, err := g.OAuthClient(ctx, c.clientID, c.secret, c.origin, c.requireConfidential)
+			// The very same error value, so that not even the message differs.
+			if err != error(domain.ErrInvalidClient) {
+				t.Fatalf("got %v, want exactly domain.ErrInvalidClient", err)
+			}
+			if app != nil {
+				t.Fatalf("an application was returned with the refusal: %+v", app)
+			}
+		})
+	}
+
+	t.Run("confidential with its secret", func(t *testing.T) {
+		for _, requireConfidential := range []bool{false, true} {
+			app, err := g.OAuthClient(ctx, conf.ClientID, secret, "", requireConfidential)
+			if err != nil || app == nil || app.ID != conf.ID {
+				t.Fatalf("requireConfidential=%v: got %+v, %v", requireConfidential, app, err)
+			}
+		}
+	})
+	t.Run("public with an allowed origin", func(t *testing.T) {
+		for _, o := range []string{origin, ""} {
+			app, err := g.OAuthClient(ctx, spa.ClientID, "", o, false)
+			if err != nil || app == nil || app.ID != spa.ID {
+				t.Fatalf("origin %q: got %+v, %v", o, app, err)
+			}
+		}
+	})
+	t.Run("a store failure is not invalid_client", func(t *testing.T) {
+		st.down = true
+		defer func() { st.down = false }()
+		app, err := g.OAuthClient(ctx, conf.ClientID, secret, "", false)
+		if err == nil || app != nil {
+			t.Fatalf("got %+v, %v, want the store's error", app, err)
+		}
+		if errors.Is(err, domain.ErrInvalidClient) {
+			t.Fatalf("a store failure was reported as invalid_client: %v", err)
+		}
+		var de *domain.Error
+		if errors.As(err, &de) || err.Error() != "down" {
+			t.Fatalf("got %v, want the store's own error", err)
+		}
+	})
 }

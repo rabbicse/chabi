@@ -5,21 +5,12 @@ from __future__ import annotations
 import pathlib
 import re
 import unittest
-from typing import Any
 
 from chabi import Codes
 from chabi._ops import ROUTES
 
 # The repository root is three folders above the package's: sdk/python/sdk.
 DOCUMENT = pathlib.Path(__file__).resolve().parents[4] / "src" / "api" / "openapi.yaml"
-
-
-MASTER_ONLY: set[Any] = {
-    ("POST", "/api/v1/auth/login/mfa/enroll"),
-    "mfa_enrollment_required",
-    "invalid_enrollment_token",
-    "mfa_required_by_policy",
-}
 
 
 def documented_routes(text: str) -> set[tuple[str, str]]:
@@ -44,13 +35,10 @@ class OpenApiTest(unittest.TestCase):
         text = DOCUMENT.read_text(encoding="utf-8")
         documented = documented_routes(text)
         self.assertGreater(len(documented), len(ROUTES), "the document was not read")
-        # master has enrolment and this branch does not yet: until the two are merged, what
-        # belongs to it is not looked for. With master's document nothing is left out.
-        later = set() if "mfa_enrollment_required" in text else MASTER_ONLY
-        self.assertEqual(sorted(set(ROUTES) - documented - later), [])
+        self.assertEqual(sorted(set(ROUTES) - documented), [])
         unknown = [
             code
-            for code in sorted(Codes.ALL - {"internal_error"} - later)
+            for code in sorted(Codes.ALL - {"internal_error"})
             if not re.search(rf"\b{re.escape(code)}\b", text)
         ]
         self.assertEqual(unknown, [])

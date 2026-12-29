@@ -130,6 +130,20 @@ under a new `## [X.Y.Z] - YYYY-MM-DD` heading before tagging. The nested modules
 development; to publish them for `go get`, the directive is replaced by a `require`
 on the tagged core version in the release commit.
 
+The Go SDK in `sdk/go` (new, not independently reviewed, not published yet) carries the version
+of the release. The release commit sets `Version` in `sdk/go/chabi/version.go`, and the release
+fails when it differs from the tag. **The commit does not change `sdk/go/go.mod`, and the SDK gets
+no tag**, until the owner of the project decides to publish it: as long as that file requires
+a version of `src` that does not exist, no other module can fetch the SDK. Publishing it would
+then mean the tag `sdk/go/vX.Y.Z`, and the `replace` swapped for a `require` on the tagged
+core version, as for the nested modules above.
+
+The TypeScript SDK in `sdk/typescript/sdk` carries the version of the release. The release
+commit sets it in two places, `version` in its `package.json` (then run `npm install
+--package-lock-only` there, so that the lock file has it too) and `VERSION` in
+`src/version.ts`. The release fails when either differs from the tag. The SDK gets no tag of
+its own, and **the release does not publish it**.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the project's

@@ -89,6 +89,14 @@ type Query {
   tenants(limit: Int, offset: Int, cursor: String): TenantConnection
   tenant(id: ID!): Tenant
 
+  """
+  The tenant's policy: the values as stored (0 follows the server), the
+  effective values, and the range each number must stay in. Root admin key or
+  an administrator of the tenant. Its etag is the tenant's. Read from the main
+  database, never from the shared cache.
+  """
+  tenantPolicy(tenantId: ID!): TenantPolicy
+
   applications(tenantId: ID!, limit: Int, offset: Int, cursor: String): ApplicationConnection
   application(tenantId: ID!, id: ID!): Application
 
@@ -128,6 +136,14 @@ type Query {
 
   "Audit trail of a tenant, optionally filtered by event type or actor."
   auditEvents(tenantId: ID!, type: String, actorId: String, limit: Int, offset: Int, cursor: String): AuditEventConnection
+  """
+  New, not independently reviewed. The tenant's audit trail oldest first, for pulling into another system. A page holds 500 events unless limit (1 to 1000) says otherwise; one with fewer than the limit is the last one for now. Keep nextCursor and send it again later to get what is new; store the cursor only after you have stored every event.
+
+  Events of the last ten seconds are held back. Clock differences between instances and the time a write takes count together against those ten seconds; if they come to more, an event can be missed. With a cursor, from cannot go back before it; to read a window again, leave the cursor out and drop duplicates by id.
+
+  from (inclusive) and to (exclusive) are RFC 3339 times. A request may contain one auditExport field; any other fails with validation_failed.
+  """
+  auditExport(tenantId: ID!, type: String, actorId: String, from: String, to: String, cursor: String, limit: Int): AuditExportPage
 }
 
 type Mutation {
@@ -143,6 +159,15 @@ type Mutation {
   with loginMfa. The exception is a device the user chose to remember at the
   MFA step: its deviceToken signs in with the password alone while the
   tenant's mfaRememberDays allow it.
+
+  If the tenant's policy requires MFA of the user (mfaRequired, see
+  tenantPolicy) and the user has not set it up, the right password opens no
+  session either: it fails with mfa_enrollment_required, and details holds an
+  enrollment_token and its lifetime in seconds (expires_in). Set up an
+  authenticator app with beginMfaEnrollment, then finish with loginMfa and the
+  app's first code. Until then, whoever knows the password can set up the
+  authenticator (trust on first use); the user is told by email once it is
+  on. Without CHABI_MFA_KEY such a user cannot sign in (mfa_unavailable).
 
   If the application tracks devices (trackDevices), deviceToken is the
   device.token an earlier sign-in on this device returned. An unknown, removed
@@ -163,8 +188,37 @@ type Mutation {
   reviewed, and fail with not_found while the server has no WebAuthn support.
   rememberDevice lets this device skip this step for the tenant's
   mfaRememberDays (ignored while that is 0), with a code or a security key.
+
+  Enrolment at sign-in: after mfa_enrollment_required and beginMfaEnrollment,
+  send the enrollmentToken in place of mfaToken, with the first mfaCode of the
+  authenticator app it set up. A right code turns MFA on, ends the user's
+  other sessions and shared sign-ins, signs the user in, and the result
+  carries ten recoveryCodes as well, shown only this once. A wrong code fails
+  with invalid_mfa_code and is not counted towards a lock (the rate limit
+  applies). The token works once: afterwards, and when it is expired, another
+  application's, or the password changed, it fails with
+  invalid_enrollment_token. Sending both tokens, or the enrollmentToken with a
+  WebAuthn argument, fails with invalid_request; an enrollment_token sent as
+  mfaToken fails with invalid_mfa_token, and so does a call with neither.
   """
-  loginMfa(mfaToken: String!, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String, deviceToken: String, rememberDevice: Boolean): LoginResult
+  loginMfa(mfaToken: String, enrollmentToken: String, mfaCode: String, webauthnChallengeId: String, webauthnCredential: String, clientId: String, clientSecret: String, deviceToken: String, rememberDevice: Boolean): LoginResult
+
+  """
+  Sets up an authenticator app while signing in, for a user whose tenant
+  requires MFA (mfaRequired) and who has not set it up. Send the
+  enrollment_token from the mfa_enrollment_required error of login, authorize
+  or ssoAuthorize (and the OPAQUE and social sign-ins), with the credentials of
+  the application that got it. No user token is needed, and no session is opened.
+  Show otpauthUri as a QR code, then send the app's first code with the same
+  enrollmentToken to loginMfa, authorize or ssoAuthorize, as the same
+  application, within expiresIn seconds. Calling this again replaces the
+  secret that is waiting. A token that is unknown, expired, another
+  application's, for a user whose password changed or who is no longer
+  active, or whose MFA is on already, fails with invalid_enrollment_token:
+  sign in again. Fails with mfa_unavailable without CHABI_MFA_KEY. Rate
+  limited.
+  """
+  beginMfaEnrollment(enrollmentToken: String!, clientId: String, clientSecret: String): TotpSetup
 
   """
   Starts the second step of a sign-in with a security key. Use the mfa_token
@@ -186,9 +240,73 @@ type Mutation {
   """
   Finishes a sign-in with a passkey and answers as login does. credential is
   the browser's PublicKeyCredential as JSON (its toJSON() form). A challenge
-  works once. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
+  works once. A passkey meets a tenant's mfaRequired rule. New, not independently reviewed. Fails with not_found unless the server has CHABI_PASSKEYS. Rate limited.
   """
   finishPasskeyLogin(challengeId: String!, credential: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
+
+  """
+  Starts a sign-in with OPAQUE: the client proves it knows the password without
+  sending it. Authenticates the application as login does. ke1 is the client's
+  first message, as base64url without padding. Returns ke2 for the client;
+  finish with finishOpaqueLogin within expiresIn seconds. Every start counts as
+  a sign-in attempt, and a locked account fails with account_locked. An unknown
+  email gets an answer too, and fails at the finish.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueLogin(email: String!, ke1: String!, clientId: String, clientSecret: String): OpaqueLoginStart
+
+  """
+  Finishes a sign-in with OPAQUE and answers as login does, mfa_required and
+  mfa_enrollment_required included. ke3 is the client's proof, as base64url
+  without padding. Use the
+  credentials of the application that started the sign-in. A loginId works
+  once: after a wrong proof, start again.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueLogin(loginId: String!, ke3: String!, clientId: String, clientSecret: String, deviceToken: String): LoginResult
+
+  """
+  Starts a sign-up with OPAQUE. registrationRequest is the client's first
+  registration message, as base64url without padding. Finish with
+  finishOpaqueRegister within expiresIn seconds. The password never reaches the
+  server, so the application must apply its own password rules.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueRegister(email: String!, name: String, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  Finishes a sign-up with OPAQUE: creates the user and answers as register
+  does. record is what the client made from registrationResponse, as base64url
+  without padding. Use the credentials of the application that started the
+  sign-up.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueRegister(registrationId: String!, record: String!, clientId: String, clientSecret: String): User
+
+  """
+  Starts a password reset with OPAQUE, with the token from the reset email
+  (forgotPassword). registrationRequest is the client's first registration
+  message, as base64url without padding. The token is not used up until the
+  finish: finishOpaqueReset, within expiresIn seconds. Every start counts as a
+  sign-in attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueReset(token: String!, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  Finishes a password reset with OPAQUE and, as resetPassword does, revokes the
+  user's sessions. token is the one the reset was started with. record is what
+  the client made from registrationResponse, as base64url without padding.
+  Takes no application credentials. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueReset(token: String!, registrationId: String!, record: String!): Boolean
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -241,8 +359,9 @@ type Mutation {
 
   """
   Finishes a sign-in from startExternalLogin. The answer is that of login,
-  including mfa_required for a user with MFA (finish with loginMfa). A
-  provider account that is not linked to a user signs up a new user only when
+  including mfa_required for a user with MFA (finish with loginMfa) and
+  mfa_enrollment_required when the tenant requires MFA of a user who has none
+  (see login). A provider account that is not linked to a user signs up a new user only when
   the provider allows it; an existing user is never found by email
   (external_account_not_linked). deviceToken works as in login: a device the
   user chose to remember skips the MFA step here too. Rate limited.
@@ -279,12 +398,49 @@ type Mutation {
   "The token endpoint: exchanges a grant for tokens."
   token(input: TokenInput!): Tokens
 
+  """
+  Ends the session a refresh token or an unexpired access token belongs to.
+  Succeeds, and changes nothing, for a token that is unknown or belongs to
+  another application and for an expired access token. A
+  client-credentials token is refused with unsupported_token_type. Rate
+  limited.
+
+  The application is identified by HTTP Basic credentials or by clientId and
+  clientSecret; a public application sends its clientId alone. An application
+  that cannot be identified is refused with invalid_client, whatever the
+  reason. tokenTypeHint is "refresh_token" or "access_token"; it only orders
+  the lookup, and any other value is ignored.
+  """
+  revokeToken(token: String!, tokenTypeHint: String, clientId: String, clientSecret: String): Boolean
+
   # ---- self-service (bearer access token) ----
 
   updateMe(name: String!, ifMatch: String): User
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
+
+  """
+  Starts registering a new OPAQUE record for the signed-in user, in place of
+  their password or earlier record. Needs a sign-in in the last 5 minutes
+  (recent_sign_in_required). registrationRequest is the client's first
+  registration message, as base64url without padding. Finish with
+  finishOpaqueSwitch within expiresIn seconds. Every start counts as a sign-in
+  attempt, and a locked account fails with account_locked.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueSwitch(registrationRequest: String!): OpaqueRegistration
+
+  """
+  Stores the signed-in user's new OPAQUE record and, as changePassword does,
+  revokes the user's other sessions. Needs a sign-in in the last 5 minutes.
+  record is what the client made from registrationResponse, as base64url
+  without padding. Returns true.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueSwitch(registrationId: String!, record: String!): Boolean
 
   """
   Starts setting up an authenticator app. Confirm it with confirmTotp within
@@ -302,7 +458,11 @@ type Mutation {
   "Replaces all of the recovery codes. Returns the new ones, once. Rate limited."
   regenerateRecoveryCodes(password: String!, mfaCode: String!): [String!]
 
-  "Turns MFA off. Returns true. Rate limited."
+  """
+  Turns MFA off. Returns true. A user whose tenant's policy requires MFA
+  (mfaRequired) cannot turn it off: it fails with mfa_required_by_policy,
+  before the password and the code are checked. Rate limited.
+  """
   disableMfa(password: String!, mfaCode: String!): Boolean
 
   """
@@ -347,9 +507,22 @@ type Mutation {
   has single sign-on on, but the caller is the tenant's sign-in app: it
   authenticates with HTTP Basic or signInClientId and signInClientSecret, and
   clientId names the target application. Send email and password (or mfaToken
-  and mfaCode) to sign in, which returns ssoToken once; send only ssoToken to
+  and mfaCode, or enrollmentToken and mfaCode) to sign in, which returns ssoToken
+  once; send only ssoToken to
   get a code for another application. Refused with origin_not_allowed when the
   request has an Origin header. Rate limited.
+
+  prompt "none" works with ssoToken alone; without a token, or with a sign-in,
+  it fails with login_required and no password is checked. With any other value
+  beside "none" it fails with invalid_request. If the user signed in more than
+  maxAge seconds ago, or maxAge is 0, ssoToken alone fails with login_required,
+  also with prompt "none". So does the ssoToken of a sign-in without a second
+  factor, while the tenant's MFA rule covers the user.
+
+  login_required, account_selection_required and consent_required carry
+  redirect_to in extensions.details: redirectUri with error, iss and, if the
+  request had one, state appended, which is where the application expects the
+  error. Chabi redirects nobody; the sign-in app may send the browser there.
   """
   ssoAuthorize(input: SSOAuthorizeInput!): SSOAuthorization
 
@@ -386,6 +559,29 @@ type Mutation {
   skip it.
   """
   updateTenant(id: ID!, name: String, status: String, mfaRememberDays: Int, ifMatch: String): Tenant
+
+  """
+  Changes the tenant's policy: root admin key, or an administrator of the
+  tenant (who still cannot use updateTenant). Fields left out keep their
+  value. A tenant can be stricter than the server, never looser: each number
+  is 0 (follow the server) or inside its range in limits, and a value outside
+  it fails with validation_failed naming the field. Requiring MFA (admins or
+  all) needs CHABI_MFA_KEY (mfa_unavailable without it). ifMatch takes the
+  tenant's etag. Each change is audited as tenant.policy.updated with the old
+  and new values.
+
+  What a change does: with mfaRequired on, a covered user without MFA is
+  asked to set it up at the next sign-in (mfa_enrollment_required), cannot
+  turn MFA off (mfa_required_by_policy), and a session of a covered user that
+  was opened without a second factor stops at its next check by Chabi
+  without being revoked: turning the rule off again brings it back. Access
+  tokens that an application verifies itself stay valid until they expire.
+  admins covers the users who hold chabi:admin at the time of each check. A
+  longer passwordMinLength applies to passwords set from now on. A lower
+  maxFailedLogins or a longer lockoutSeconds applies from the next wrong
+  attempt and never shortens a lock that is running.
+  """
+  updateTenantPolicy(tenantId: ID!, input: TenantPolicyInput!, ifMatch: String): TenantPolicy
 
   """
   Registers an application. The result carries the client secret of a
@@ -498,7 +694,9 @@ An authorization request (response type "code") together with the user's
 credentials, as collected by the application: either email and password or,
 to finish signing in a user who has MFA, mfaToken and mfaCode, or mfaToken with
 webauthnChallengeId and webauthnCredential, or, for a user who signs in with a
-passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential.
+passkey alone (no MFA code is asked), passkeyChallengeId and passkeyCredential,
+or, for a user who signs in with OPAQUE, opaqueLoginId and ke3 in place of email
+and password. OPAQUE is experimental, off by default, not independently reviewed.
 """
 input AuthorizeInput {
   clientId: String!
@@ -530,6 +728,15 @@ input AuthorizeInput {
   mfaToken: String
   "A code from the authenticator app, or a recovery code."
   mfaCode: String
+  """
+  From an mfa_enrollment_required error, in place of mfaToken, with mfaCode the
+  first code of the authenticator app beginMfaEnrollment set up (with this
+  clientId). A right code turns MFA on, and the result carries ten
+  recoveryCodes besides the code, shown only this once. Sending it with
+  mfaToken, email, password or any other credential field fails with
+  invalid_request (invalid_input with opaqueLoginId or ke3).
+  """
+  enrollmentToken: String
   "From beginWebauthnLogin. Send it with webauthnCredential and mfaToken, instead of mfaCode."
   webauthnChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
@@ -542,6 +749,22 @@ input AuthorizeInput {
   passkeyChallengeId: String
   "The browser's PublicKeyCredential as JSON (its toJSON() form)."
   passkeyCredential: String
+  """
+  The loginId of startOpaqueLogin, started for this application. Send it with
+  ke3 and none of email, password, mfaToken, mfaCode or enrollmentToken: mixing,
+  or sending one without the other, fails with invalid_input and does not use the
+  sign-in up.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  opaqueLoginId: String
+  """
+  The client's OPAQUE proof, as base64url without padding, as in
+  finishOpaqueLogin. Send it with opaqueLoginId.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  ke3: String
   """
   The state and the code that finish a social sign-in started with
   startExternalLogin (with authorize). Send them together, with the same
@@ -607,6 +830,18 @@ input TokenInput {
   clientSecret: String
 }
 
+"A change to a tenant's policy. Fields left out keep their value."
+input TenantPolicyInput {
+  "off, admins or all."
+  mfaRequired: String
+  "0, or inside limits.passwordMinLength."
+  passwordMinLength: Int
+  "0, or inside limits.maxFailedLogins."
+  maxFailedLogins: Int
+  "0, or inside limits.lockoutSeconds."
+  lockoutSeconds: Int
+}
+
 input ApplicationInput {
   "Required when creating."
   name: String
@@ -655,7 +890,17 @@ input SSOAuthorizeInput {
   password: String
   mfaToken: String
   mfaCode: String
-  "From an earlier sign-in; sent alone, it gets a code without a password."
+  """
+  From an mfa_enrollment_required error, with mfaCode the first code of the
+  authenticator app beginMfaEnrollment set up (with the sign-in app's
+  credentials). The result carries ten recoveryCodes too, shown only this
+  once. A token whose sign-in was not a password fails with invalid_request.
+  """
+  enrollmentToken: String
+  """
+  From an earlier sign-in. Sent alone, it gets a code without a password. Send it
+  with a sign-in too, if there is one: the answer then has a new ssoToken.
+  """
   ssoToken: String
   "The sign-in app's credentials, when HTTP Basic is not used."
   signInClientId: String
@@ -672,12 +917,18 @@ type SSOAuthorization {
   redirectTo: String!
   expiresIn: Int!
   iss: String!
-  "Returned only by a sign-in, never when ssoToken was sent."
+  """
+  A new token, returned only by a sign-in, also when the old ssoToken was sent
+  with it: keep the new one, the old one no longer works. Never returned when
+  only ssoToken was sent.
+  """
   ssoToken: String
   "When the user signed in."
   authTime: Time!
   "When the shared sign-in ends at the latest."
   ssoExpiresAt: Time!
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
 }
 
 "The isolation boundary: users, applications, roles and sessions belong to one tenant."
@@ -691,6 +942,14 @@ type Tenant {
   mfaRememberDays: Int!
   "Single sign-on, not ready to use: the application that holds shared sign-ins."
   ssoApplicationId: ID
+  "As stored: off, admins or all. Changed with updateTenantPolicy; see TenantPolicy."
+  mfaRequired: String!
+  "As stored; 0 follows the server. See TenantPolicy."
+  passwordMinLength: Int!
+  "As stored; 0 follows the server. See TenantPolicy."
+  maxFailedLogins: Int!
+  "As stored; 0 follows the server. See TenantPolicy."
+  lockoutSeconds: Int!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -867,6 +1126,56 @@ type LoginResult {
   tokens: Tokens!
   user: User!
   device: DeviceGrant
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
+}
+
+"""
+A tenant's policy: the values as stored (0 follows the server's
+CHABI_PASSWORD_MIN_LENGTH, CHABI_MAX_FAILED_LOGINS or CHABI_LOCKOUT_DURATION),
+the effective values (never weaker than the server's, even if the server was
+made stricter after a value was stored), and the limits a stored number other
+than 0 must stay in.
+"""
+type TenantPolicy {
+  """
+  Who must sign in with a second factor: nobody besides the users who turned
+  MFA on (off, the default), the users who hold chabi:admin (admins), or
+  everyone (all). A passkey and a device remembered at the MFA step meet the
+  rule.
+  """
+  mfaRequired: String!
+  "The shortest password the tenant's users can set."
+  passwordMinLength: Int!
+  "Wrong passwords (or codes) in a row before a lock."
+  maxFailedLogins: Int!
+  "How long a lock lasts, in seconds."
+  lockoutSeconds: Int!
+  "The values enforced."
+  effective: TenantPolicyValues!
+  limits: TenantPolicyLimits!
+  "The tenant's entity tag: pass it as ifMatch to updateTenantPolicy or updateTenant."
+  etag: String!
+}
+
+"A tenant's policy values, as TenantPolicy describes them."
+type TenantPolicyValues {
+  mfaRequired: String!
+  passwordMinLength: Int!
+  maxFailedLogins: Int!
+  lockoutSeconds: Int!
+}
+
+"The ranges this server accepts for a tenant's numbers, besides 0."
+type TenantPolicyLimits {
+  passwordMinLength: PolicyRange!
+  maxFailedLogins: PolicyRange!
+  lockoutSeconds: PolicyRange!
+}
+
+type PolicyRange {
+  min: Int!
+  max: Int!
 }
 
 """
@@ -996,6 +1305,24 @@ type TokenIntrospection {
   issuer: String
   expiresAt: Time
   issuedAt: Time
+  "The token's aud claim. Empty unless active."
+  audience: [String!]!
+  notBefore: Time
+  "The token's jti claim."
+  tokenId: String
+  "\"Bearer\" for an active token."
+  tokenType: String
+  """
+  How the user signed in. Chabi puts these values in amr: pwd (a password,
+  also with OPAQUE), otp (an authenticator app code), user (a security key or
+  a passkey) and mfa (a second factor was checked in that sign-in, or a
+  passkey stood in for both). A social sign-in and a remembered device add
+  nothing. Null when empty, and for client-credentials tokens. Read from the
+  session, not the token.
+  """
+  amr: [String!]
+  "When the user signed in. Null for client-credentials tokens."
+  authTime: Time
 }
 
 type UserInfo {
@@ -1021,6 +1348,8 @@ type Authorization {
   iss: String!
   "The device the code's session is on."
   device: DeviceGrant
+  "Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes."
+  recoveryCodes: [String!]
 }
 
 # ---- lists ----
@@ -1100,6 +1429,13 @@ type AuditEventConnection {
   nextCursor: String
 }
 
+type AuditExportPage {
+  "Oldest first."
+  items: [AuditEvent!]!
+  "Pass as cursor to get what follows. Null only when no cursor was sent and nothing matched."
+  nextCursor: String
+}
+
 """
 Options for adding a passkey. Returned once. New, not independently reviewed.
 """
@@ -1118,6 +1454,32 @@ type PasskeyLoginChallenge {
   "The PublicKeyCredentialRequestOptions as JSON, for navigator.credentials.get()."
   publicKey: String!
   "Seconds left to answer."
+  expiresIn: Int!
+}
+
+"""
+The server's answer to the start of an OPAQUE sign-in. Experimental, off by
+default, not independently reviewed.
+"""
+type OpaqueLoginStart {
+  "Names this sign-in in finishOpaqueLogin, or in authorize as opaqueLoginId."
+  loginId: String!
+  "The server's message for the client, as base64url without padding."
+  ke2: String!
+  "Seconds left to finish."
+  expiresIn: Int!
+}
+
+"""
+The server's answer to the start of an OPAQUE registration. Experimental, off
+by default, not independently reviewed.
+"""
+type OpaqueRegistration {
+  "Names this registration when it is finished."
+  registrationId: String!
+  "The server's message for the client, as base64url without padding."
+  registrationResponse: String!
+  "Seconds left to finish."
   expiresIn: Int!
 }
 

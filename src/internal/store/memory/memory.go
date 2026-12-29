@@ -4,6 +4,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -116,6 +117,17 @@ func cloneRole(r *domain.Role) *domain.Role {
 func cloneSession(x *domain.Session) *domain.Session {
 	c := *x
 	c.RevokedAt = timePtr(x.RevokedAt)
+	c.AuthMethods = slices.Clone(x.AuthMethods)
+	return &c
+}
+
+// storedTenant is the copy of t that the store keeps: an empty mfa_required
+// is written as off.
+func storedTenant(t *domain.Tenant) *domain.Tenant {
+	c := *t
+	if c.MFARequired == "" {
+		c.MFARequired = domain.MFARequiredOff
+	}
 	return &c
 }
 
@@ -158,8 +170,7 @@ func (s *Store) CreateTenant(_ context.Context, t *domain.Tenant) error {
 			return domain.ErrConflict
 		}
 	}
-	c := *t
-	s.tenants[t.ID] = &c
+	s.tenants[t.ID] = storedTenant(t)
 	return nil
 }
 
@@ -201,9 +212,9 @@ func (s *Store) UpdateTenant(_ context.Context, t *domain.Tenant, expect time.Ti
 			return domain.ErrConflict
 		}
 	}
-	c := *t
+	c := storedTenant(t)
 	c.SSOApplicationID = cur.SSOApplicationID
-	s.tenants[t.ID] = &c
+	s.tenants[t.ID] = c
 	return nil
 }
 
@@ -1035,7 +1046,7 @@ func (s *Store) ListAuditEvents(_ context.Context, tenantID string, f store.Audi
 	defer s.mu.Unlock()
 	var all []*domain.AuditEvent
 	for _, e := range s.audit {
-		if e.TenantID != tenantID || (f.Type != "" && e.Type != f.Type) || (f.ActorID != "" && e.ActorID != f.ActorID) {
+		if !auditMatches(e, tenantID, f) {
 			continue
 		}
 		c := *e
@@ -1043,6 +1054,37 @@ func (s *Store) ListAuditEvents(_ context.Context, tenantID string, f store.Audi
 	}
 	out, total := page(all, p, func(e *domain.AuditEvent) time.Time { return e.CreatedAt }, func(e *domain.AuditEvent) string { return e.ID })
 	return out, total, nil
+}
+
+func (s *Store) ExportAuditEvents(_ context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []*domain.AuditEvent{}
+	for _, e := range s.audit {
+		if !auditMatches(e, tenantID, f) || (after != nil && !exportsAfter(e, after.CreatedAt, after.ID)) {
+			continue
+		}
+		c := *e
+		out = append(out, &c)
+	}
+	sort.Slice(out, func(i, j int) bool { return exportsAfter(out[j], out[i].CreatedAt, out[i].ID) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func auditMatches(e *domain.AuditEvent, tenantID string, f store.AuditFilter) bool {
+	return e.TenantID == tenantID && (f.Type == "" || e.Type == f.Type) && (f.ActorID == "" || e.ActorID == f.ActorID) &&
+		(f.From.IsZero() || !e.CreatedAt.Before(f.From)) && (f.Until.IsZero() || e.CreatedAt.Before(f.Until))
+}
+
+// exportsAfter reports whether e comes after the position (at, id) in export
+// order: created_at ascending, ties by ID descending. It compares wall-clock
+// times only, as a cursor holds no more than that.
+func exportsAfter(e *domain.AuditEvent, at time.Time, id string) bool {
+	c := e.CreatedAt.Round(0).Compare(at.Round(0))
+	return c > 0 || c == 0 && e.ID < id
 }
 
 func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) {
