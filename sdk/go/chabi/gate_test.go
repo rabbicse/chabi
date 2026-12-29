@@ -197,6 +197,61 @@ func TestOnlyARefusalSignsOut(t *testing.T) {
 	}
 }
 
+// Chabi has used the token up, but there is no next one. A Session ends then, and so does the
+// gate: a caller that goes on with the old token would send it again, which looks like theft.
+func TestTokensThatNobodyCanGoOnWithSignOut(t *testing.T) {
+	for name, change := range map[string]func(*Tokens){
+		"no refresh token": func(tokens *Tokens) { tokens.RefreshToken = Secret{} },
+		"no access token":  func(tokens *Tokens) { tokens.AccessToken = Secret{} },
+		"no expiry":        func(tokens *Tokens) { tokens.ExpiresAt = time.Time{} },
+	} {
+		withAGate(t, RefreshGateConfig{}, func(t *testing.T, g *RefreshGate, api *testAPI) {
+			api.alter = change
+			var calls sync.WaitGroup
+			for range 5 {
+				calls.Go(func() { refreshesTo(t, name, g, "refresh-a-1", "a", "", ErrSignedOut) })
+			}
+			calls.Wait()
+			time.Sleep(20 * time.Second)
+			refreshesTo(t, name+", 20 s later", g, "refresh-a-1", "a", "", ErrSignedOut)
+			api.sent(name, "refresh-a-1")
+		})
+	}
+
+	c, client := confidentialApp(t, fakechabi.Options{})
+	tokens := must(client.Login(t.Context(), credentialsOf(c.User)))(t)
+	g := gateOf(t, client.Refresh, RefreshGateConfig{})
+	c.AlterNext(fakechabi.Refresh, func(d map[string]any) { delete(d, "refresh_token") })
+	for range 2 {
+		_, err := g.Refresh(t.Context(), tokens.RefreshToken, tokens.SessionID)
+		failed(t, err, ErrSignedOut, CodeSignedOut)
+	}
+	refreshesAre(t, c, 1)
+}
+
+// A clock that was set back makes an older refresh look new, and the sweep stops at that one.
+// What is behind it is still not given out when its own time is over.
+func TestAClockThatIsSetBackDoesNotMakeTheGateRemember(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	withAGate(t, RefreshGateConfig{Now: func() time.Time { return now }}, func(t *testing.T, g *RefreshGate, api *testAPI) {
+		move := func(d time.Duration) {
+			synctest.Wait()
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			now = now.Add(d)
+		}
+		refreshesTo(t, "before", g, "refresh-b-1", "b", "access-b-2", nil)
+		move(-time.Hour)
+		refreshesTo(t, "after", g, "refresh-a-1", "a", "access-a-3", nil)
+		move(29 * time.Second)
+		refreshesTo(t, "29 s", g, "refresh-a-1", "a", "access-a-3", nil)
+		move(2 * time.Second)
+		api.allowsAgain()
+		refreshesTo(t, "31 s", g, "refresh-a-1", "a", "access-a-4", nil)
+		remembers(t, "31 s", g, 2)
+	})
+}
+
 func TestForgetDropsASessionsEntries(t *testing.T) {
 	inBoth := func(name string, given []string, forget string, dropped bool) {
 		check := func(t *testing.T, what string, g *RefreshGate) {
@@ -343,7 +398,7 @@ func TestTheForwardedUserReachesTheRefresh(t *testing.T) {
 func TestCallersCannotChangeEachOthersTokens(t *testing.T) {
 	full := func() *Tokens {
 		return &Tokens{
-			AccessToken: NewSecret("access"), RefreshToken: NewSecret("refresh"), SessionID: "a", Scope: "openid",
+			AccessToken: NewSecret("access"), RefreshToken: NewSecret("refresh"), ExpiresAt: time.Unix(1_800_000_000, 0), SessionID: "a", Scope: "openid",
 			Device: &Device{ID: "device-1", Token: NewSecret("device")},
 			User:   &User{ID: "user-1", Raw: json.RawMessage(`{"id":"user-1"}`)},
 		}

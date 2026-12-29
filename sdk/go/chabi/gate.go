@@ -25,7 +25,8 @@ type RefreshGateConfig struct {
 	// well above the time limit of the RefreshFunc. When it is negative, only a refresh that is
 	// running is shared.
 	Remember time.Duration
-	// Now is the clock: time.Now by default.
+	// Now is the clock: time.Now by default. When one of your own is set back, what was
+	// remembered before that stays in memory longer, by as much.
 	Now func() time.Time
 }
 
@@ -104,6 +105,11 @@ func (g *RefreshGate) LogValue() slog.Value { return slog.StringValue("chabi.Ref
 // call asks Chabi again: keep the session as it is. That has a limit: after a time limit or a
 // lost answer Chabi may have used the token up, and then the next call ends the session.
 //
+// Take the life of the tokens from ExpiresAt. ExpiresIn and RefreshExpiresIn count from the
+// refresh, which can be as long ago as Remember.
+//
+// Callers that share a refresh share its error too: do not change the fields of an *Error.
+//
 // sessionID is the session of the token, for Forget, or empty when it is not known.
 //
 // When ctx ends, only this caller stops waiting, with the error of ctx. Callers that share a
@@ -162,6 +168,11 @@ func (g *RefreshGate) join(ctx context.Context, refreshToken Secret, sessionID s
 	defer g.mu.Unlock()
 	g.sweep()
 	shared := g.byKey[key]
+	// The sweep does not get to it when an earlier one looks new, by a clock that was set back.
+	if shared != nil && shared.ended && !g.isCurrent(shared) {
+		g.drop(shared)
+		shared = nil
+	}
 	if shared == nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -191,7 +202,7 @@ func (g *RefreshGate) finish(shared *sharedRefresh, o outcome[*Tokens]) {
 		shared.err = signedOut(refusal)
 	case o.err != nil:
 		shared.err, keep = o.err, false
-	case o.value == nil: // the token was used and there is no next one
+	case !usable(o.value):
 		shared.err = signedOut(nil)
 	default:
 		shared.tokens = o.value

@@ -136,9 +136,16 @@ type heldTokens struct {
 // refreshFailure is compared by its address: each is another failure.
 type refreshFailure struct{ err error }
 
+// usable reports whether tokens have what a signed-in user goes on with. When the answer to a
+// refresh does not, the refresh token was used up and there is no next one: for a Session and
+// for a RefreshGate that is the end of the session.
+func usable(t *Tokens) bool {
+	return t != nil && t.AccessToken.Reveal() != "" && t.RefreshToken.Reveal() != "" && !t.ExpiresAt.IsZero()
+}
+
 // heldOf is what a session can go on with, or nil when a part of it is missing.
 func heldOf(t *Tokens) *heldTokens {
-	if t == nil || t.AccessToken.Reveal() == "" || t.RefreshToken.Reveal() == "" || t.ExpiresAt.IsZero() {
+	if !usable(t) {
 		return nil
 	}
 	// An API of the application's own may give a time with a monotonic reading: see tokensOf.
