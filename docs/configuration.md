@@ -78,14 +78,18 @@ without downtime, see [Changing the signing algorithm](deployment.md#changing-th
 |---|---|---|
 | `CHABI_MFA_KEY` | *(unset)* | Encrypts authenticator app secrets and `mfa_token`s, and is used to hash recovery codes. At least 32 random characters; generate one with `openssl rand -base64 32`. Every instance needs the same value. Without it, nobody can turn MFA on, **and users who already have it cannot sign in**. It [cannot be changed](deployment.md#the-mfa-key) while anyone uses MFA. |
 
-`CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` also limit wrong MFA codes, but
-those are [counted separately](authentication.md#wrong-codes).
+`CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` (or a tenant's stricter
+[policy](authentication.md#tenant-policy)) also limit wrong MFA codes, but those are
+[counted separately](authentication.md#wrong-codes).
+
+A tenant can require MFA only while `CHABI_MFA_KEY` is set. If you remove the key from a
+server where a tenant requires MFA, the users that rule covers cannot sign in.
 
 ## OPAQUE sign-in (experimental)
 
 | Variable | Default | Description |
 |---|---|---|
-| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), which is experimental, off by default and not independently reviewed. Base64 (standard or URL alphabet, padding optional) of at least 32 random bytes; generate one with `openssl rand -base64 32`. A value that is not base64 or is too short stops Chabi at startup. While it is unset, the OPAQUE routes answer `404 not_found`. Every instance needs the same value. It **cannot be changed or lost** while anyone uses OPAQUE sign-in: with another key, their sign-ins fail. Keep it apart from the database and its backups. |
+| `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), which is experimental, off by default and not independently reviewed. Base64 (standard or URL alphabet, padding optional) of at least 32 random bytes; generate one with `openssl rand -base64 32`. A value that is not base64 or is too short stops Chabi at startup. While it is unset, the OPAQUE routes answer `404 not_found`, and the OPAQUE fields of GraphQL and RPCs of gRPC fail with `not_found`. Every instance needs the same value. It **cannot be changed or lost** while anyone uses OPAQUE sign-in: with another key, their sign-ins fail. Keep it apart from the database and its backups. |
 
 ## Passkeys
 
@@ -135,6 +139,12 @@ outlast it.
 | `CHABI_RATE_LIMIT_BURST` | `20` | |
 | `CHABI_TRUST_PROXY_HEADERS` | `false` | Take the client IP from the right-most `X-Forwarded-For` entry. Enable only behind your own proxy. |
 | `CHABI_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated extra origins. Application origins are allowed automatically. |
+
+`CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` and `CHABI_LOCKOUT_DURATION` are
+also the floor of every tenant's [policy](authentication.md#tenant-policy). A tenant can ask
+for a longer minimum, fewer failures or a longer lockout, never for less. If you make one of
+these stricter later, tenants that stored a weaker value get yours, and their stored value is
+left as it is.
 
 ## Email
 

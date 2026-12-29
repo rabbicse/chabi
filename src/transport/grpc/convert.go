@@ -1,6 +1,7 @@
 package grpcapi
 
 import (
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -46,6 +47,29 @@ func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
 		Id: t.ID, Slug: t.Slug, Name: t.Name, Status: t.Status, MfaRememberDays: int32(t.MFARememberDays),
 		SsoApplicationId: t.SSOApplicationID,
 		CreatedAt:        timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt), Etag: service.ETag(t),
+		// The policy as stored, as REST and GraphQL serve it.
+		MfaRequired: t.MFARequired, PasswordMinLength: int32(t.PasswordMinLength),
+		MaxFailedLogins: int32(t.MaxFailedLogins), LockoutSeconds: int32(t.LockoutSeconds),
+	}
+}
+
+func tenantPolicyValuesMsg(v service.PolicyValues) *chabipb.TenantPolicyValues {
+	return &chabipb.TenantPolicyValues{MfaRequired: v.MFARequired, PasswordMinLength: int32(v.PasswordMinLength),
+		MaxFailedLogins: int32(v.MaxFailedLogins), LockoutSeconds: int32(v.LockoutSeconds)}
+}
+
+func policyRangeMsg(r service.PolicyRange) *chabipb.PolicyRange {
+	return &chabipb.PolicyRange{Min: int32(r.Min), Max: int32(r.Max)}
+}
+
+func tenantPolicyMsg(p *service.TenantPolicy) *chabipb.TenantPolicy {
+	return &chabipb.TenantPolicy{
+		MfaRequired: p.MFARequired, PasswordMinLength: int32(p.PasswordMinLength),
+		MaxFailedLogins: int32(p.MaxFailedLogins), LockoutSeconds: int32(p.LockoutSeconds),
+		Effective: tenantPolicyValuesMsg(p.Effective),
+		Limits: &chabipb.TenantPolicyLimits{PasswordMinLength: policyRangeMsg(p.Limits.PasswordMinLength),
+			MaxFailedLogins: policyRangeMsg(p.Limits.MaxFailedLogins), LockoutSeconds: policyRangeMsg(p.Limits.LockoutSeconds)},
+		Etag: p.ETag,
 	}
 }
 
@@ -115,12 +139,20 @@ func deviceGrantMsg(g *service.DeviceGrant) *chabipb.DeviceGrant {
 }
 
 func auditEventMsg(e *domain.AuditEvent) *chabipb.AuditEvent {
+	metadata := make(map[string]string, len(e.Metadata))
+	for k, v := range e.Metadata {
+		metadata[k] = validText(v)
+	}
 	return &chabipb.AuditEvent{
 		Id: e.ID, TenantId: e.TenantID, Type: e.Type, ActorType: e.ActorType, ActorId: e.ActorID,
-		TargetId: e.TargetID, Ip: e.IP, UserAgent: e.UserAgent, RequestId: e.RequestID,
-		Metadata: e.Metadata, CreatedAt: timestamp(e.CreatedAt),
+		TargetId: e.TargetID, Ip: e.IP, UserAgent: validText(e.UserAgent), RequestId: e.RequestID,
+		Metadata: metadata, CreatedAt: timestamp(e.CreatedAt),
 	}
 }
+
+// validText replaces what is not valid UTF-8 in text a caller chose. protobuf
+// cannot encode it, so one such stored event would fail every page it is on.
+func validText(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 
 func tokensMsg(t *service.Tokens) *chabipb.Tokens {
 	return &chabipb.Tokens{

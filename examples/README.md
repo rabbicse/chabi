@@ -30,7 +30,7 @@ out of the browser entirely, compared in [docs/examples/fullstack.md](../docs/ex
 | [`fullstack/angular-go`](fullstack/angular-go) | Angular served by a Go BFF, REST, GraphQL or gRPC to Chabi | 3005 |
 | [`fullstack/go-htmx`](fullstack/go-htmx) | Go templates + htmx, one Go program, REST, GraphQL or gRPC to Chabi | 3006 |
 | [`admin-console`](admin-console) | Tenant admin console (an example, not a released product): React + Go BFF, signed in as a tenant administrator | 3010 |
-| [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go | 4000, 4001, 4002 |
+| [`sso`](sso) | Single sign-on (not ready): a sign-in app and two web apps, Go; and an [API walk-through](sso/api) with no browser, Python | 4000, 4001, 4002 |
 | [`golang/standard-library`](golang/standard-library) | Go `net/http` + `guard` package | 9001 |
 | [`golang/gin`](golang/gin) | Go + Gin + `chabigin` adapter | 9002 |
 | [`golang/pkce`](golang/pkce) | Go client: authorization code flow with PKCE, as a public app | – |
@@ -161,6 +161,9 @@ browser with the `client_id` only (see [docs/integration.md](../docs/integration
 Errors are `{"error": {"code": "...", "message": "..."}}`. Chabi's own error codes are
 passed through unchanged; the examples add `missing_token`, `invalid_token`,
 `token_expired` (all `401`) and `forbidden` (`403`).
+
+[`sdk/typescript/sdk/contract/server.mjs`](../sdk/typescript/sdk/contract/server.mjs) is the
+same contract written with the TypeScript SDK (new, not independently reviewed, not published).
 
 ## Verifying a token correctly
 

@@ -41,7 +41,7 @@ func (r *resolver) BeginTotp(ctx context.Context, args struct{ Password string }
 	if err != nil {
 		return nil, err
 	}
-	return &totpSetup{Secret: s.Secret, OtpauthURI: s.URI, ExpiresIn: i32(s.ExpiresIn)}, nil
+	return newTotpSetup(s), nil
 }
 
 func (r *resolver) ConfirmTotp(ctx context.Context, args struct{ MfaCode string }) (*[]string, error) {

@@ -57,6 +57,7 @@ updates:
       - /examples/fullstack/nextjs-dotnet/web
       - /examples/fullstack/nextjs-python/web
       - /sdk/typescript/opaque
+      - /sdk/typescript/sdk
     schedule: { interval: monthly }
   - package-ecosystem: pip
     directories: [/examples/python/fastapi, /examples/fullstack/nextjs-python/api]

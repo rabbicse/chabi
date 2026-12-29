@@ -18,10 +18,15 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// withPasskeys serves passkeys when on, with a verifier either way.
+// withPasskeys serves passkeys when on, with a verifier either way, next to
+// whatever a setup already configures.
 func withPasskeys(on bool) func(*setup) {
 	return func(s *setup) {
+		prev := s.service
 		s.service = func(o *service.Options) {
+			if prev != nil {
+				prev(o)
+			}
 			o.MFAKey, o.MaxFailedLogins = strings.Repeat("m", 32), 5
 			o.WebAuthn = fidotest.Verifier{}
 			o.Passkeys = on

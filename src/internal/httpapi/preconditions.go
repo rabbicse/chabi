@@ -27,18 +27,21 @@ const (
 const tenantPath = "/api/v1/tenants/{tenant_id}"
 
 // conditionalRoutes is the explicit allow-list, keyed by the ServeMux
-// pattern: reads of one tagged resource take If-None-Match, the guarded
-// writes If-Match (setting an identity provider also If-None-Match: *), and
-// the five creates Idempotency-Key. Any other route refuses these headers,
-// so that a client never mistakes an ignored condition for a checked one.
+// pattern: reads of one tagged resource take If-None-Match (a tenant's policy
+// carries the tenant's tag), the guarded writes If-Match (setting an identity
+// provider also If-None-Match: *), and the five creates Idempotency-Key. Any
+// other route refuses these headers, so that a client never mistakes an
+// ignored condition for a checked one.
 var conditionalRoutes = map[string]headerUse{
 	"GET " + tenantPath:                        useIfNoneMatch,
+	"GET " + tenantPath + "/policy":            useIfNoneMatch,
 	"GET " + tenantPath + "/applications/{id}": useIfNoneMatch,
 	"GET " + tenantPath + "/users/{id}":        useIfNoneMatch,
 	"GET " + tenantPath + "/roles/{id}":        useIfNoneMatch,
 	"GET /api/v1/users/me":                     useIfNoneMatch,
 
 	"PATCH " + tenantPath:                                  useIfMatch,
+	"PATCH " + tenantPath + "/policy":                      useIfMatch,
 	"PATCH " + tenantPath + "/applications/{id}":           useIfMatch,
 	"PATCH " + tenantPath + "/users/{id}":                  useIfMatch,
 	"PATCH " + tenantPath + "/roles/{id}":                  useIfMatch,

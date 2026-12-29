@@ -35,6 +35,17 @@ type AuthServiceClient interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
+	// If the tenant's policy requires MFA of the user (mfa_required, see
+	// TenantService.GetTenantPolicy) and the user has not set it up, the right
+	// password opens no session either. The call fails with UNAUTHENTICATED,
+	// reason "mfa_enrollment_required", and the error metadata holds
+	// "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+	// authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+	// the app's first code. Until then, whoever knows the password can set up
+	// the authenticator (trust on first use); the user is told by email once it
+	// is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+	// "mfa_unavailable").
+	//
 	// If the application tracks devices (track_devices), every session is on a
 	// device, named in the response's device. Keep its token and send it as
 	// device_token on later sign-ins from that device. Otherwise device is
@@ -51,7 +62,37 @@ type AuthServiceClient interface {
 	// moment later).
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
+	//
+	// Enrolment at sign-in: after "mfa_enrollment_required" and
+	// BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+	// first mfa_code of the authenticator app it set up. A right code turns MFA
+	// on, ends the user's other sessions and shared sign-ins, signs the user
+	// in, and the response carries ten recovery_codes as well, shown only this
+	// once. A wrong code fails with "invalid_mfa_code" and is not counted
+	// towards a lock (the rate limit applies). The token works once:
+	// afterwards, and when it is expired, another application's, or the
+	// password changed, it fails with "invalid_enrollment_token". Sending both
+	// tokens, or enrollment_token with a security key field, fails with
+	// INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+	// mfa_token fails with "invalid_mfa_token", and so does a call with
+	// neither.
 	LoginMFA(ctx context.Context, in *LoginMFARequest, opts ...grpc.CallOption) (*LoginMFAResponse, error)
+	// BeginMFAEnrollment sets up an authenticator app while signing in, for a
+	// user whose tenant requires MFA (mfa_required) and who has not set it up.
+	// Send the enrollment_token from the "mfa_enrollment_required" error of
+	// Login, OAuthService.Authorize or SSOService.Authorize (and the OPAQUE and
+	// social sign-ins), with the credentials of the application that got it. No user
+	// token is needed, and no session is opened. Show otpauth_uri as a QR code,
+	// then send the app's first code with the same enrollment_token to
+	// LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+	// application, within expires_in seconds. Calling this again replaces the
+	// secret that is waiting. A token that is unknown, expired, another
+	// application's, for a user whose password changed or who is no longer
+	// active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+	// "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+	// "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+	// POST /api/v1/auth/login/mfa/enroll.
+	BeginMFAEnrollment(ctx context.Context, in *BeginMFAEnrollmentRequest, opts ...grpc.CallOption) (*BeginMFAEnrollmentResponse, error)
 	// BeginWebAuthnLogin starts the second step of a sign-in with a security
 	// key (new, not independently reviewed). Use the mfa_token from Login and
 	// the same application's credentials. It returns a challenge and the
@@ -69,6 +110,49 @@ type AuthServiceClient interface {
 	// BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
 	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	FinishPasskeyLogin(ctx context.Context, in *FinishPasskeyLoginRequest, opts ...grpc.CallOption) (*FinishPasskeyLoginResponse, error)
+	// StartOPAQUELogin starts a sign-in with OPAQUE: the client proves it knows
+	// the password without sending it. Use the application's credentials as for
+	// Login. Finish with FinishOPAQUELogin within expires_in seconds. Every
+	// start counts as a sign-in attempt, and a locked account fails as in Login
+	// (reason "account_locked"). An unknown email gets an answer too, and fails
+	// at the finish. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUELogin(ctx context.Context, in *StartOPAQUELoginRequest, opts ...grpc.CallOption) (*StartOPAQUELoginResponse, error)
+	// FinishOPAQUELogin signs in with the client's proof, and answers as Login
+	// does, including UNAUTHENTICATED "mfa_required" for a user with MFA
+	// (finish with LoginMFA) and "mfa_enrollment_required" for one who must set
+	// it up (see BeginMFAEnrollment). Use the credentials of the application that
+	// started the sign-in. A login_id works once: after a wrong proof (reason
+	// "invalid_credentials"), start again. Experimental, off by default, not
+	// independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUELogin(ctx context.Context, in *FinishOPAQUELoginRequest, opts ...grpc.CallOption) (*FinishOPAQUELoginResponse, error)
+	// StartOPAQUERegister starts a sign-up with OPAQUE. Use the application's
+	// credentials as for Register. Finish with FinishOPAQUERegister within
+	// expires_in seconds. The password never reaches the server, so the
+	// application must apply its own password rules. Experimental, off by
+	// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+	// set.
+	StartOPAQUERegister(ctx context.Context, in *StartOPAQUERegisterRequest, opts ...grpc.CallOption) (*StartOPAQUERegisterResponse, error)
+	// FinishOPAQUERegister creates the user with the record the client made,
+	// and sends the verification email, as Register does. It does not sign the
+	// user in. Use the credentials of the application that started the sign-up.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error)
+	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+	// the reset email (ForgotPassword). Use the application's credentials as
+	// for ForgotPassword. The token is not used up until the finish:
+	// FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+	// sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error)
+	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
+	// does, revokes all of the user's sessions. Send the token the reset was
+	// started with. No application credentials are needed: the token is the
+	// credential. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -108,6 +192,8 @@ type AuthServiceClient interface {
 	// session, user and tenant are still in good standing. Only a confidential
 	// application may call it, and only for tokens of its own tenant. A token
 	// that is invalid for any reason yields active = false, not an error.
+	// Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+	// operation in another HTTP format.
 	Introspect(ctx context.Context, in *IntrospectRequest, opts ...grpc.CallOption) (*IntrospectResponse, error)
 	// RequestEmailVerification sends the verification email again. It succeeds
 	// whether or not the address belongs to an account.
@@ -160,6 +246,15 @@ func (c *authServiceClient) LoginMFA(ctx context.Context, in *LoginMFARequest, o
 	return out, nil
 }
 
+func (c *authServiceClient) BeginMFAEnrollment(ctx context.Context, in *BeginMFAEnrollmentRequest, opts ...grpc.CallOption) (*BeginMFAEnrollmentResponse, error) {
+	out := new(BeginMFAEnrollmentResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginMFAEnrollment", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *authServiceClient) BeginWebAuthnLogin(ctx context.Context, in *BeginWebAuthnLoginRequest, opts ...grpc.CallOption) (*BeginWebAuthnLoginResponse, error) {
 	out := new(BeginWebAuthnLoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/BeginWebAuthnLogin", in, out, opts...)
@@ -181,6 +276,60 @@ func (c *authServiceClient) BeginPasskeyLogin(ctx context.Context, in *BeginPass
 func (c *authServiceClient) FinishPasskeyLogin(ctx context.Context, in *FinishPasskeyLoginRequest, opts ...grpc.CallOption) (*FinishPasskeyLoginResponse, error) {
 	out := new(FinishPasskeyLoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishPasskeyLogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOPAQUELogin(ctx context.Context, in *StartOPAQUELoginRequest, opts ...grpc.CallOption) (*StartOPAQUELoginResponse, error) {
+	out := new(StartOPAQUELoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartOPAQUELogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishOPAQUELogin(ctx context.Context, in *FinishOPAQUELoginRequest, opts ...grpc.CallOption) (*FinishOPAQUELoginResponse, error) {
+	out := new(FinishOPAQUELoginResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUELogin", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOPAQUERegister(ctx context.Context, in *StartOPAQUERegisterRequest, opts ...grpc.CallOption) (*StartOPAQUERegisterResponse, error) {
+	out := new(StartOPAQUERegisterResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartOPAQUERegister", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error) {
+	out := new(FinishOPAQUERegisterResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUERegister", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error) {
+	out := new(StartOPAQUEResetResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartOPAQUEReset", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error) {
+	out := new(FinishOPAQUEResetResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUEReset", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +438,17 @@ type AuthServiceServer interface {
 	// device the user chose to remember at the MFA step: its device_token signs
 	// in with the password alone while the tenant's mfa_remember_days allow it.
 	//
+	// If the tenant's policy requires MFA of the user (mfa_required, see
+	// TenantService.GetTenantPolicy) and the user has not set it up, the right
+	// password opens no session either. The call fails with UNAUTHENTICATED,
+	// reason "mfa_enrollment_required", and the error metadata holds
+	// "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+	// authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+	// the app's first code. Until then, whoever knows the password can set up
+	// the authenticator (trust on first use); the user is told by email once it
+	// is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+	// "mfa_unavailable").
+	//
 	// If the application tracks devices (track_devices), every session is on a
 	// device, named in the response's device. Keep its token and send it as
 	// device_token on later sign-ins from that device. Otherwise device is
@@ -305,7 +465,37 @@ type AuthServiceServer interface {
 	// moment later).
 	// Repeated wrong codes lock the user's MFA, for longer each time
 	// (FAILED_PRECONDITION, reason "account_locked").
+	//
+	// Enrolment at sign-in: after "mfa_enrollment_required" and
+	// BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+	// first mfa_code of the authenticator app it set up. A right code turns MFA
+	// on, ends the user's other sessions and shared sign-ins, signs the user
+	// in, and the response carries ten recovery_codes as well, shown only this
+	// once. A wrong code fails with "invalid_mfa_code" and is not counted
+	// towards a lock (the rate limit applies). The token works once:
+	// afterwards, and when it is expired, another application's, or the
+	// password changed, it fails with "invalid_enrollment_token". Sending both
+	// tokens, or enrollment_token with a security key field, fails with
+	// INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+	// mfa_token fails with "invalid_mfa_token", and so does a call with
+	// neither.
 	LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error)
+	// BeginMFAEnrollment sets up an authenticator app while signing in, for a
+	// user whose tenant requires MFA (mfa_required) and who has not set it up.
+	// Send the enrollment_token from the "mfa_enrollment_required" error of
+	// Login, OAuthService.Authorize or SSOService.Authorize (and the OPAQUE and
+	// social sign-ins), with the credentials of the application that got it. No user
+	// token is needed, and no session is opened. Show otpauth_uri as a QR code,
+	// then send the app's first code with the same enrollment_token to
+	// LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+	// application, within expires_in seconds. Calling this again replaces the
+	// secret that is waiting. A token that is unknown, expired, another
+	// application's, for a user whose password changed or who is no longer
+	// active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+	// "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+	// "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+	// POST /api/v1/auth/login/mfa/enroll.
+	BeginMFAEnrollment(context.Context, *BeginMFAEnrollmentRequest) (*BeginMFAEnrollmentResponse, error)
 	// BeginWebAuthnLogin starts the second step of a sign-in with a security
 	// key (new, not independently reviewed). Use the mfa_token from Login and
 	// the same application's credentials. It returns a challenge and the
@@ -323,6 +513,49 @@ type AuthServiceServer interface {
 	// BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
 	// independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	FinishPasskeyLogin(context.Context, *FinishPasskeyLoginRequest) (*FinishPasskeyLoginResponse, error)
+	// StartOPAQUELogin starts a sign-in with OPAQUE: the client proves it knows
+	// the password without sending it. Use the application's credentials as for
+	// Login. Finish with FinishOPAQUELogin within expires_in seconds. Every
+	// start counts as a sign-in attempt, and a locked account fails as in Login
+	// (reason "account_locked"). An unknown email gets an answer too, and fails
+	// at the finish. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUELogin(context.Context, *StartOPAQUELoginRequest) (*StartOPAQUELoginResponse, error)
+	// FinishOPAQUELogin signs in with the client's proof, and answers as Login
+	// does, including UNAUTHENTICATED "mfa_required" for a user with MFA
+	// (finish with LoginMFA) and "mfa_enrollment_required" for one who must set
+	// it up (see BeginMFAEnrollment). Use the credentials of the application that
+	// started the sign-in. A login_id works once: after a wrong proof (reason
+	// "invalid_credentials"), start again. Experimental, off by default, not
+	// independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUELogin(context.Context, *FinishOPAQUELoginRequest) (*FinishOPAQUELoginResponse, error)
+	// StartOPAQUERegister starts a sign-up with OPAQUE. Use the application's
+	// credentials as for Register. Finish with FinishOPAQUERegister within
+	// expires_in seconds. The password never reaches the server, so the
+	// application must apply its own password rules. Experimental, off by
+	// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+	// set.
+	StartOPAQUERegister(context.Context, *StartOPAQUERegisterRequest) (*StartOPAQUERegisterResponse, error)
+	// FinishOPAQUERegister creates the user with the record the client made,
+	// and sends the verification email, as Register does. It does not sign the
+	// user in. Use the credentials of the application that started the sign-up.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error)
+	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+	// the reset email (ForgotPassword). Use the application's credentials as
+	// for ForgotPassword. The token is not used up until the finish:
+	// FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+	// sign-in attempt, and a locked account fails as in Login (reason
+	// "account_locked"). Experimental, off by default, not independently
+	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error)
+	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
+	// does, revokes all of the user's sessions. Send the token the reset was
+	// started with. No application credentials are needed: the token is the
+	// credential. Experimental, off by default, not independently reviewed;
+	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
 	// independently reviewed). provider is "google" or "github"; the provider
 	// sends the browser back to redirect_uri, which must be one of the
@@ -362,6 +595,8 @@ type AuthServiceServer interface {
 	// session, user and tenant are still in good standing. Only a confidential
 	// application may call it, and only for tokens of its own tenant. A token
 	// that is invalid for any reason yields active = false, not an error.
+	// Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+	// operation in another HTTP format.
 	Introspect(context.Context, *IntrospectRequest) (*IntrospectResponse, error)
 	// RequestEmailVerification sends the verification email again. It succeeds
 	// whether or not the address belongs to an account.
@@ -392,6 +627,9 @@ func (UnimplementedAuthServiceServer) Login(context.Context, *LoginRequest) (*Lo
 func (UnimplementedAuthServiceServer) LoginMFA(context.Context, *LoginMFARequest) (*LoginMFAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LoginMFA not implemented")
 }
+func (UnimplementedAuthServiceServer) BeginMFAEnrollment(context.Context, *BeginMFAEnrollmentRequest) (*BeginMFAEnrollmentResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BeginMFAEnrollment not implemented")
+}
 func (UnimplementedAuthServiceServer) BeginWebAuthnLogin(context.Context, *BeginWebAuthnLoginRequest) (*BeginWebAuthnLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BeginWebAuthnLogin not implemented")
 }
@@ -400,6 +638,24 @@ func (UnimplementedAuthServiceServer) BeginPasskeyLogin(context.Context, *BeginP
 }
 func (UnimplementedAuthServiceServer) FinishPasskeyLogin(context.Context, *FinishPasskeyLoginRequest) (*FinishPasskeyLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method FinishPasskeyLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOPAQUELogin(context.Context, *StartOPAQUELoginRequest) (*StartOPAQUELoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUELogin not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishOPAQUELogin(context.Context, *FinishOPAQUELoginRequest) (*FinishOPAQUELoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUELogin not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOPAQUERegister(context.Context, *StartOPAQUERegisterRequest) (*StartOPAQUERegisterResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUERegister not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUERegister not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUEReset not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUEReset not implemented")
 }
 func (UnimplementedAuthServiceServer) StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartExternalLogin not implemented")
@@ -494,6 +750,24 @@ func _AuthService_LoginMFA_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_BeginMFAEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BeginMFAEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).BeginMFAEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/BeginMFAEnrollment",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).BeginMFAEnrollment(ctx, req.(*BeginMFAEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_BeginWebAuthnLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BeginWebAuthnLoginRequest)
 	if err := dec(in); err != nil {
@@ -544,6 +818,114 @@ func _AuthService_FinishPasskeyLogin_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).FinishPasskeyLogin(ctx, req.(*FinishPasskeyLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartOPAQUELogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUELoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOPAQUELogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartOPAQUELogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOPAQUELogin(ctx, req.(*StartOPAQUELoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishOPAQUELogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUELoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishOPAQUELogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishOPAQUELogin",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishOPAQUELogin(ctx, req.(*FinishOPAQUELoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartOPAQUERegister_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUERegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOPAQUERegister(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartOPAQUERegister",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOPAQUERegister(ctx, req.(*StartOPAQUERegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishOPAQUERegister_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUERegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishOPAQUERegister(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishOPAQUERegister",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishOPAQUERegister(ctx, req.(*FinishOPAQUERegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartOPAQUEReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUEResetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOPAQUEReset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartOPAQUEReset",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOPAQUEReset(ctx, req.(*StartOPAQUEResetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishOPAQUEReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUEResetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishOPAQUEReset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishOPAQUEReset",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishOPAQUEReset(ctx, req.(*FinishOPAQUEResetRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -730,6 +1112,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _AuthService_LoginMFA_Handler,
 		},
 		{
+			MethodName: "BeginMFAEnrollment",
+			Handler:    _AuthService_BeginMFAEnrollment_Handler,
+		},
+		{
 			MethodName: "BeginWebAuthnLogin",
 			Handler:    _AuthService_BeginWebAuthnLogin_Handler,
 		},
@@ -740,6 +1126,30 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "FinishPasskeyLogin",
 			Handler:    _AuthService_FinishPasskeyLogin_Handler,
+		},
+		{
+			MethodName: "StartOPAQUELogin",
+			Handler:    _AuthService_StartOPAQUELogin_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUELogin",
+			Handler:    _AuthService_FinishOPAQUELogin_Handler,
+		},
+		{
+			MethodName: "StartOPAQUERegister",
+			Handler:    _AuthService_StartOPAQUERegister_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUERegister",
+			Handler:    _AuthService_FinishOPAQUERegister_Handler,
+		},
+		{
+			MethodName: "StartOPAQUEReset",
+			Handler:    _AuthService_StartOPAQUEReset_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUEReset",
+			Handler:    _AuthService_FinishOPAQUEReset_Handler,
 		},
 		{
 			MethodName: "StartExternalLogin",

@@ -26,6 +26,8 @@ var managementFields = []struct {
 	rootOnly bool
 }{
 	{query: `query($t: ID!) { tenant(id: $t) { id } }`},
+	{query: `query($t: ID!) { tenantPolicy(tenantId: $t) { etag } }`},
+	{query: `mutation($t: ID!) { updateTenantPolicy(tenantId: $t, input: {passwordMinLength: 30}) { etag } }`},
 	{query: `query($t: ID!) { applications(tenantId: $t) { total } }`},
 	{query: `query($t: ID!, $id: ID!) { application(tenantId: $t, id: $id) { id } }`},
 	{query: `query($t: ID!) { identityProviders(tenantId: $t) { provider } }`},
@@ -40,6 +42,7 @@ var managementFields = []struct {
 	{query: `query($t: ID!, $id: ID!) { role(tenantId: $t, id: $id) { id } }`},
 	{query: `query($t: ID!) { sessions(tenantId: $t) { total } }`},
 	{query: `query($t: ID!) { auditEvents(tenantId: $t) { total } }`},
+	{query: `query($t: ID!) { auditExport(tenantId: $t) { nextCursor } }`},
 	{query: `mutation($t: ID!) { createApplication(tenantId: $t, input: {name: "evil"}) { clientSecret } }`},
 	{query: `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {name: "y"}) { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteApplication(tenantId: $t, id: $id) }`},
@@ -87,13 +90,15 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 	open := map[string]bool{ // fields that are not management fields
 		"introspectToken": true, "userinfo": true, "me": true, "mySessions": true,
 		"register": true, "login": true, "refresh": true, "logout": true, "requestEmailVerification": true, "confirmEmail": true,
-		"forgotPassword": true, "resetPassword": true, "authorize": true, "token": true,
+		"forgotPassword": true, "resetPassword": true, "authorize": true, "token": true, "revokeToken": true,
 		"updateMe": true, "changePassword": true, "revokeMySession": true,
-		"loginMfa": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
+		"loginMfa": true, "beginMfaEnrollment": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
 		"myWebauthnCredentials": true, "beginWebauthnRegistration": true, "confirmWebauthnRegistration": true,
 		"removeWebauthnCredential": true, "beginWebauthnLogin": true,
 		"myPasskeys": true, "beginPasskeyRegistration": true, "confirmPasskeyRegistration": true, "removePasskey": true,
 		"beginPasskeyLogin": true, "finishPasskeyLogin": true,
+		"startOpaqueLogin": true, "finishOpaqueLogin": true, "startOpaqueRegister": true, "finishOpaqueRegister": true,
+		"startOpaqueReset": true, "finishOpaqueReset": true, "startOpaqueSwitch": true, "finishOpaqueSwitch": true,
 		// Not_found while passkeys are off, which is how this test serves; TestPasskeyGraphQLAdmin covers their privileges.
 		"userPasskeys": true, "removeUserPasskey": true,
 		"startExternalLogin": true, "finishExternalLogin": true, "myExternalIdentities": true, "startExternalLink": true,
@@ -200,7 +205,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	tidB, clientB := h.tenant("beta")
 	adminA, accessA, refreshA := h.user(clientA, "admin@example.com")
 	h.makeAdmin(tidA, adminA)
-	victim, victimAccess, _ := h.user(clientB, "victim@example.com")
+	victim, victimAccess, victimRefresh := h.user(clientB, "victim@example.com")
 
 	b := h.ok(h.gql(adminKey, `query($t: ID!) {
 		applications(tenantId: $t) { items { id } }
@@ -271,12 +276,57 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		t.Fatalf("tenant B introspected tenant A's token: %s", in.Raw)
 	}
 	h.fails(h.gql(clientB, loginMutation, M{"email": "admin@example.com", "password": password}), "invalid_credentials")
+	// Tenant A's application cannot end a session of tenant B, and the
+	// answer does not say that the token exists.
+	for _, token := range []string{victimRefresh, victimAccess} {
+		for _, hint := range []any{nil, "access_token", "refresh_token"} {
+			r := h.ok(h.gql(clientA, `mutation($token: String!, $hint: String) { revokeToken(token: $token, tokenTypeHint: $hint) }`, M{"token": token, "hint": hint}))
+			if r.at("revokeToken") != true {
+				t.Fatalf("revokeToken with tenant B's token: %s", r.Raw)
+			}
+		}
+	}
 
 	// Nothing above harmed the victim or tenant B.
 	h.ok(h.gql(victimAccess, `{ me { user { id } } }`, nil))
+	h.ok(h.gql(clientB, `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`, M{"rt": victimRefresh}))
 	after := h.ok(h.gql(adminKey, `query($t: ID!) { users(tenantId: $t) { total } applications(tenantId: $t) { total } roles(tenantId: $t) { total } permissions(tenantId: $t) { total } }`, M{"t": tidB}))
 	if after.num("users.total") != 1 || after.num("applications.total") != 1 || after.num("roles.total") != 1 || after.num("permissions.total") != 1 {
 		t.Fatalf("tenant B changed: %s", after.Raw)
+	}
+
+	// Tenant A's policy (R11): tenant B's administrator, a plain user of A
+	// and an anonymous caller can neither read nor change it, and their
+	// attempts change nothing. A's administrator and root can do both; A's
+	// administrator still cannot change the tenant itself.
+	adminB, accessB, _ := h.user(clientB, "admin-b@example.com")
+	h.makeAdmin(tidB, adminB)
+	h.ok(h.gql(accessB, policyQuery, M{"t": tidB})) // sanity: B's admin works in B
+	_, plainA, _ := h.user(clientA, "plain@example.com")
+	for _, c := range []struct{ who, auth, code string }{
+		{"tenant B's administrator", accessB, "forbidden"},
+		{"a plain user of tenant A", plainA, "forbidden"},
+		{"an anonymous caller", "", "unauthenticated"},
+	} {
+		for _, r := range []result{
+			h.gql(c.auth, policyQuery, M{"t": tidA}),
+			h.gql(c.auth, updatePolicyMutation, M{"t": tidA, "in": M{"passwordMinLength": 30}}),
+		} {
+			if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != c.code || r.at("tenantPolicy") != nil || r.at("updateTenantPolicy") != nil {
+				t.Fatalf("%s on tenant A's policy: got %s, want %s", c.who, r.Raw, c.code)
+			}
+		}
+	}
+	h.fails(h.gql(accessA, policyQuery, M{"t": tidB}), "forbidden")
+	h.fails(h.gql(accessA, updatePolicyMutation, M{"t": tidB, "in": M{"passwordMinLength": 30}}), "forbidden")
+	h.ok(h.gql(accessA, policyQuery, M{"t": tidA}))
+	h.ok(h.gql(accessA, updatePolicyMutation, M{"t": tidA, "in": M{"passwordMinLength": 20}}))
+	h.ok(h.gql(adminKey, updatePolicyMutation, M{"t": tidA, "in": M{"maxFailedLogins": 3}}))
+	h.fails(h.gql(accessA, `mutation($t: ID!) { updateTenant(id: $t, name: "Mine now") { id } }`, M{"t": tidA}), "forbidden")
+	polA := h.ok(h.gql(adminKey, policyQuery, M{"t": tidA}))
+	polB := h.ok(h.gql(adminKey, policyQuery, M{"t": tidB}))
+	if policyValues(polA, "tenantPolicy") != "off 20 3 0" || policyValues(polB, "tenantPolicy") != "off 0 0 0" {
+		t.Fatalf("the policies are not what A's administrator and root set:\nA: %s\nB: %s", polA.Raw, polB.Raw)
 	}
 }
 
@@ -353,15 +403,16 @@ func TestAliasedLoginsAreThrottledPerField(t *testing.T) {
 	h2.ok(h2.gql(adminKey, `{ tenants { total } }`, nil))
 }
 
-// Every field that REST serves under /api/v1/auth/, /api/v1/oauth/ or
-// /api/v1/users/me/mfa/ is rate limited, and so is changePassword. The limit
-// is checked before anything else: before the application or the user is
-// identified, and before arguments are looked at.
+// Every field that REST serves under /api/v1/auth/, /api/v1/oauth/,
+// /api/v1/users/me/mfa/ or /api/v1/users/me/opaque/ is rate limited, and so is
+// changePassword. The limit is checked before anything else: before the
+// application or the user is identified, and before arguments are looked at.
 func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	fields := []string{
 		`mutation { register(email: "a@example.com", password: "` + password + `") { id } }`,
 		`mutation { login(email: "a@example.com", password: "` + password + `") { tokens { accessToken } } }`,
 		`mutation { loginMfa(mfaToken: "x", mfaCode: "000000") { tokens { accessToken } } }`,
+		`mutation { beginMfaEnrollment(enrollmentToken: "x") { secret } }`,
 		`mutation { beginTotp(password: "p") { secret } }`,
 		`mutation { confirmTotp(mfaCode: "000000") }`,
 		`mutation { regenerateRecoveryCodes(password: "p", mfaCode: "000000") }`,
@@ -376,6 +427,14 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { startExternalLink(provider: "google", redirectUri: "y", password: "p") { state } }`,
 		`mutation { finishExternalLink(provider: "google", state: "x", code: "y") { id } }`,
 		`mutation { unlinkExternalIdentity(id: "x", password: "p") }`,
+		`mutation { startOpaqueLogin(email: "a@example.com", ke1: "x") { loginId } }`,
+		`mutation { finishOpaqueLogin(loginId: "x", ke3: "y") { tokens { accessToken } } }`,
+		`mutation { startOpaqueRegister(email: "a@example.com", registrationRequest: "x") { registrationId } }`,
+		`mutation { finishOpaqueRegister(registrationId: "x", record: "y") { id } }`,
+		`mutation { startOpaqueReset(token: "x", registrationRequest: "y") { registrationId } }`,
+		`mutation { finishOpaqueReset(token: "x", registrationId: "y", record: "z") }`,
+		`mutation { startOpaqueSwitch(registrationRequest: "x") { registrationId } }`,
+		`mutation { finishOpaqueSwitch(registrationId: "x", record: "y") }`,
 		`mutation { changePassword(currentPassword: "p", newPassword: "q") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
@@ -391,6 +450,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { token(input: {grantType: AUTHORIZATION_CODE}) { accessToken } }`,
 		`mutation { token(input: {grantType: REFRESH_TOKEN}) { accessToken } }`,
 		`mutation { token(input: {grantType: CLIENT_CREDENTIALS}) { accessToken } }`,
+		`mutation { revokeToken(token: "x", clientId: "x") }`,
 		`{ userinfo { sub } }`,
 	}
 	h := newHarness(t, func(s *setup) { s.API.Limiter = fixedLimiter(1) })
@@ -413,10 +473,12 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	// The list above must name every such field of the schema.
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
 	credential := []string{"register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
-		"forgotPassword", "resetPassword", "authorize", "token", "userinfo",
-		"loginMfa", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword",
+		"forgotPassword", "resetPassword", "authorize", "token", "revokeToken", "userinfo",
+		"loginMfa", "beginMfaEnrollment", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword",
 		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin",
-		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity"}
+		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity",
+		"startOpaqueLogin", "finishOpaqueLogin", "startOpaqueRegister", "finishOpaqueRegister",
+		"startOpaqueReset", "finishOpaqueReset", "startOpaqueSwitch", "finishOpaqueSwitch"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)
@@ -435,7 +497,10 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 	// fields a caller sends, and the two result fields that carry a freshly
 	// generated secret: a client secret, or the secret for an authenticator app.
 	// IdentityProvider.clientSecretSet is a Boolean: whether a secret is stored.
-	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true, "IdentityProvider.clientSecretSet": true}
+	// passwordMinLength is a tenant's policy: a length, or its range.
+	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true, "IdentityProvider.clientSecretSet": true,
+		"Tenant.passwordMinLength": true, "TenantPolicy.passwordMinLength": true, "TenantPolicyValues.passwordMinLength": true,
+		"TenantPolicyLimits.passwordMinLength": true}
 	sensitive := func(name string) bool {
 		n := strings.ToLower(name)
 		return strings.Contains(n, "secret") || strings.Contains(n, "password") || strings.Contains(n, "verifier")
@@ -485,7 +550,7 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 			if strings.TrimSuffix(f.Type.String(), "!") == "ApplicationWithSecret" && f.Name != "createApplication" && f.Name != "rotateApplicationSecret" {
 				t.Errorf("%s.%s returns a client secret", typeName, f.Name)
 			}
-			if strings.TrimSuffix(f.Type.String(), "!") == "TotpSetup" && f.Name != "beginTotp" {
+			if strings.TrimSuffix(f.Type.String(), "!") == "TotpSetup" && f.Name != "beginTotp" && f.Name != "beginMfaEnrollment" {
 				t.Errorf("%s.%s returns an authenticator secret", typeName, f.Name)
 			}
 		}
@@ -587,7 +652,7 @@ func TestInternalErrorsAreMasked(t *testing.T) {
 		}
 		// The operator, unlike the caller, gets the cause and the request ID.
 		logs := h.logs.String()
-		if !strings.Contains(logs, "request_id="+requestID) || !strings.Contains(logs, "chabi-prod") {
+		if !strings.Contains(logs, `"request_id":"`+requestID+`"`) || !strings.Contains(logs, "chabi-prod") {
 			t.Fatalf("%s: the failure was not logged with its request ID:\n%s", name, logs)
 		}
 	}

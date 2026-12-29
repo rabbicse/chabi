@@ -4,7 +4,7 @@
 // server, checks the ID token and access token, and keeps every token on the
 // server. The browser only gets a random session ID in a cookie.
 //
-// Not ready: single sign-on is still being built and has not been
+// Not ready: single sign-on has not been
 // independently reviewed.
 package main
 

@@ -117,6 +117,12 @@ Guard rails:
 - A tenant administrator can grant `chabi-admin` to others in the tenant. That is
   intended: they administer the tenant. They cannot reach any other tenant.
 - The root key has no user identity: it cannot call `/api/v1/users/me`.
+- **A tenant administrator can read and change the tenant's
+  [policy](authentication.md#tenant-policy)** (`GET` and `PATCH $T/policy`: whether users
+  must use MFA, the minimum password length and the lockout), but not rename, suspend or
+  otherwise change the tenant itself, which stays root only. A stolen administrator token
+  can therefore turn the MFA rule off. Each change is recorded as `tenant.policy.updated`
+  with the old and new values.
 
 For a worked example of an administrator-token console, see the
 [admin console example](../examples/admin-console). It is an example, not a released
@@ -170,13 +176,16 @@ Deleting an application deletes its sessions.
 | Disable a user (revokes their sessions) | `PATCH $T/users/{id}` `{"status": "disabled"}` |
 | Clear a lockout, for wrong passwords and wrong MFA codes | `POST $T/users/{id}/unlock` |
 | Turn off a user's MFA, after [checking who is asking](authentication.md#if-a-user-loses-their-codes) | `DELETE $T/users/{id}/mfa` |
+| Require MFA, a longer password or a stricter lockout for the tenant | `PATCH $T/policy` (see [tenant policy](authentication.md#tenant-policy)) |
 | See where a user is signed in | `GET $T/sessions?user_id=…&active=true` |
 | Sign a device out | `DELETE $T/sessions/{id}` |
 | Review security events | `GET $T/audit-events?type=user.login.failed` |
+| [Pull the audit trail into another system](integration.md#pulling-the-audit-trail-into-a-siem) (new, not independently reviewed) | `GET $T/audit-events/export` |
 
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
 `token.reuse_detected`, `user.password.changed`, `user.password.reset`,
-`user.email.verified`, `user.mfa.*`, `session.revoked`, and `application.*`, `role.*`,
-`permission.*`, `user.role.*`, `tenant.*` for administrative changes. Each records the
-actor, target, IP address, user agent and request ID.
+`user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
+`session.sso_detached` (single sign-on, not ready to use), and
+`application.*`, `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
+changes. Each records the actor, target, IP address, user agent and request ID.
