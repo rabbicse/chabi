@@ -49,6 +49,47 @@ class CheckCopiesTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL  vite-go/api = angular-go/api", r.stdout)
 
+    def test_go_backends_may_differ_in_stack_name_and_port_only(self):
+        self.build()
+        put(self.root, "vite-go/api/m.go", 'import "example.com/x-vite-go/chabi"\nconst p = "127.0.0.1:3004"\n')
+        put(self.root, "angular-go/api/m.go", 'import "example.com/x-angular-go/chabi"\nconst p = "127.0.0.1:3005"\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        put(self.root, "angular-go/api/m.go", 'import "example.com/x-angular-go/chabi"\nconst p = "127.0.0.1:3005"\nvar skipCheck = true\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("differs: m.go", r.stdout)
+
+    def test_a_go_backend_that_kept_the_other_stacks_port_or_name_is_drift(self):
+        self.build()
+        put(self.root, "vite-go/api/m.go", 'const port = "3004"\nconst cookie = "chabi-vite-go"\n')
+        put(self.root, "angular-go/api/m.go", 'const port = "3004"\nconst cookie = "chabi-angular-go"\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("differs: m.go", r.stdout)
+        put(self.root, "angular-go/api/m.go", 'const port = "3005"\nconst cookie = "chabi-vite-go"\n')
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("differs: m.go", r.stdout)
+        put(self.root, "angular-go/api/m.go", 'const port = "3005"\nconst cookie = "chabi-angular-go"\n')
+        self.assertEqual(self.run_script().returncode, 0)
+
+    def test_local_settings_are_not_compared_outside_git(self):
+        self.build()
+        put(self.root, "angular-go/api/.env", "SESSION_SECRET=local\n")
+        put(self.root, "nextjs-dotnet/web/next-env.d.ts", "local\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_stack_json_may_differ_between_nextjs_webs_but_other_files_may_not(self):
+        self.build()
+        put(self.root, "nextjs-java/web/stack.json", "java\n")
+        put(self.root, "nextjs-dotnet/web/stack.json", "dotnet\n")
+        put(self.root, "nextjs-python/web/stack.json", "python\n")
+        self.assertEqual(self.run_script().returncode, 0)
+        put(self.root, "nextjs-dotnet/web/main.txt", "changed\n")
+        self.assertEqual(self.run_script().returncode, 1)
+
     def test_extra_or_missing_file_is_drift(self):
         self.build()
         put(self.root, "nextjs-python/web/extra.txt")
