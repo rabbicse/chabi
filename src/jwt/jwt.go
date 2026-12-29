@@ -200,7 +200,9 @@ func (v Validation) allows(alg Algorithm) bool {
 
 // Verify checks the signature first and only then trusts and validates the claims.
 func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
-	if len(token) > MaxTokenBytes {
+	// Go's base64 decoder skips CR and LF, even in strict mode: refuse them,
+	// so that a signed token has only one accepted text.
+	if len(token) > MaxTokenBytes || strings.ContainsAny(token, "\r\n") {
 		return nil, ErrMalformed
 	}
 	parts := strings.Split(token, ".")

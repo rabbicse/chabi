@@ -164,7 +164,7 @@ jobs:
           (cd src/webauthn && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
           .github/scripts/require-passed.sh "$log" \
-            TestPostgresConformance TestPgBouncerConformance \
+            TestPostgresConformance TestPgBouncerConformance TestPostgresUserAgentNotUTF8 \
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
             TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \

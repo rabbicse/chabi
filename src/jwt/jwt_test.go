@@ -256,3 +256,33 @@ func FuzzVerify(f *testing.F) {
 		}
 	})
 }
+
+// Go's base64 decoder skips CR and LF, so without a check of its own Verify
+// would accept many texts for one token, and anything that knows a token by
+// its text (a deny list, a cache) could be sidestepped.
+func TestVerifyRejectsLineBreaks(t *testing.T) {
+	good := sign(t, valid())
+	parts := strings.Split(good, ".")
+	// The same breaks in the header or the claims, signed with them in place.
+	signed := func(header, claims string) string {
+		input := header + "." + claims
+		return input + "." + b64.EncodeToString(rs256(testKey)(input))
+	}
+	h := b64.EncodeToString([]byte(`{"alg":"RS256","kid":"k1"}`))
+	if _, err := Verify(signed(h, parts[1]), keys, check()); err != nil {
+		t.Fatal(err)
+	}
+	for _, br := range []string{"\n", "\r", "\r\n"} {
+		for name, tok := range map[string]string{
+			"after the token":      good + br,
+			"inside the signature": good[:len(good)-5] + br + good[len(good)-5:],
+			"starting a signature": parts[0] + "." + parts[1] + "." + br + parts[2],
+			"inside the header":    signed(h[:4]+br+h[4:], parts[1]),
+			"inside the claims":    signed(h, parts[1][:4]+br+parts[1][4:]),
+		} {
+			if _, err := Verify(tok, keys, check()); !errors.Is(err, ErrMalformed) {
+				t.Errorf("%q %s: got %v, want ErrMalformed", br, name, err)
+			}
+		}
+	}
+}

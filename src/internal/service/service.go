@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/fido"
@@ -315,11 +316,19 @@ var (
 	nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.\-]{0,99}$`)
 )
 
+// truncate makes text a caller chose, such as a User-Agent, fit to store: what
+// is not UTF-8 is replaced (PostgreSQL and MySQL refuse it, which would fail
+// the sign-in and lose its audit event), and the result is at most n bytes,
+// cut between characters.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func normalizeEmail(raw string) (string, error) {
