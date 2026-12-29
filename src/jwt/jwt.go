@@ -81,6 +81,9 @@ type Claims struct {
 	Email       string   `json:"email,omitempty"`
 	Roles       []string `json:"roles,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
+	// Scope is set on a client-credentials token that carries permissions:
+	// the names in Permissions, joined with spaces.
+	Scope string `json:"scope,omitempty"`
 
 	// TokenUse is "access" for access tokens and "id" for OpenID Connect ID
 	// tokens. Both are signed by the same keys for the same audience, so an
@@ -106,6 +109,14 @@ const (
 
 // IsIDToken reports whether the claims belong to an OpenID Connect ID token.
 func (c *Claims) IsIDToken() bool { return c.TokenUse == UseID }
+
+// IsMachine reports whether the claims belong to a client-credentials token:
+// an access token with no session whose subject, client and only audience are
+// the same application.
+func (c *Claims) IsMachine() bool {
+	return c.TokenUse == UseAccess && c.SessionID == "" && c.Subject != "" && c.Subject == c.ClientID &&
+		len(c.Audience) == 1 && c.Audience[0] == c.ClientID
+}
 
 // HasPermission reports whether the token carries the permission.
 func (c *Claims) HasPermission(p string) bool { return contains(c.Permissions, p) }

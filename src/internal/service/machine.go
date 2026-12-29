@@ -9,8 +9,11 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 var (
@@ -23,6 +26,103 @@ var (
 func reservedPermission(name string) bool {
 	lower := strings.ToLower(name)
 	return strings.HasPrefix(lower, "chabi:") || strings.HasPrefix(lower, "keyora:")
+}
+
+// maxScopeBytes is the longest scope parameter that is read at all.
+const maxScopeBytes = 4096
+
+// machineAuthority reads what an application may do from its roles as they are
+// in the database now: the role names, and the permissions of those roles
+// without Chabi's own. Both are sorted and neither is nil.
+func (s *Service) machineAuthority(ctx context.Context, tenantID, applicationID string) (roles, perms []string, err error) {
+	list, err := s.store.ListApplicationRoles(ctx, tenantID, applicationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	roles, perms = []string{}, []string{}
+	seen := map[string]bool{}
+	for _, r := range list {
+		roles = append(roles, r.Name)
+		for _, p := range r.Permissions {
+			// Filtered here, not only at assignment: a role can be given a
+			// reserved permission after the application was given the role.
+			if !seen[p] && !reservedPermission(p) {
+				seen[p] = true
+				perms = append(perms, p)
+			}
+		}
+	}
+	sort.Strings(roles)
+	sort.Strings(perms)
+	return roles, perms, nil
+}
+
+// narrowScope returns the names a scope parameter asks for, sorted and without
+// duplicates. Every name must be one of held. A name that is unknown, not held
+// or malformed, and a parameter that is too long, all give the same
+// domain.ErrInvalidScope, so the answer does not say which permissions exist.
+func narrowScope(held []string, scope string) ([]string, error) {
+	if len(scope) > maxScopeBytes {
+		return nil, domain.ErrInvalidScope
+	}
+	has := make(map[string]bool, len(held))
+	for _, p := range held {
+		has[p] = true
+	}
+	asked := []string{}
+	seen := map[string]bool{}
+	for _, name := range strings.Fields(scope) {
+		if !nameRe.MatchString(name) || !has[name] {
+			return nil, domain.ErrInvalidScope
+		}
+		if !seen[name] {
+			seen[name] = true
+			asked = append(asked, name)
+		}
+	}
+	sort.Strings(asked)
+	return asked, nil
+}
+
+// ClientCredentialsGrant issues a short-lived token for the application itself,
+// with no user and no refresh token, and returns the granted scope.
+//
+// The authority comes from the roles assigned to the application, read from the
+// database. With no scope (empty or only spaces) the token carries the role
+// names and every permission of those roles. A scope only narrows: every name
+// in it must be a permission the application holds, or the grant fails with
+// domain.ErrInvalidScope. A narrowed token carries no roles, because a role
+// name promises all of the role's permissions. Chabi's own permissions are
+// never included, so the token cannot call Chabi's API.
+func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Application, scope string, m Meta) (*Tokens, string, error) {
+	roles, granted, err := s.machineAuthority(ctx, app.TenantID, app.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.TrimSpace(scope) != "" {
+		if granted, err = narrowScope(granted, scope); err != nil {
+			return nil, "", err
+		}
+		roles = nil
+	}
+	joined := strings.Join(granted, " ")
+	now := s.now()
+	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
+		Issuer: s.opt.Issuer, Subject: app.ClientID, Audience: jwt.Audience{app.ClientID},
+		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
+		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,
+		Roles: roles, Permissions: granted, Scope: joined,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	var md map[string]string
+	if joined != "" {
+		md = map[string]string{"scope": joined}
+	}
+	m.ActorType, m.ActorID = "application", app.ClientID
+	s.audit(ctx, app.TenantID, "token.client_credentials", m, app.ID, md)
+	return &Tokens{AccessToken: access, TokenType: "Bearer", ExpiresIn: app.AccessTokenTTL}, joined, nil
 }
 
 // AssignApplicationRole gives a confidential application one of its tenant's

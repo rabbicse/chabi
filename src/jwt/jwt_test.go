@@ -256,3 +256,53 @@ func FuzzVerify(f *testing.F) {
 		}
 	})
 }
+
+func TestIsMachine(t *testing.T) {
+	machine := func() Claims {
+		return Claims{Issuer: "https://id.test", Subject: "app-1", Audience: Audience{"app-1"}, ClientID: "app-1",
+			ExpiresAt: now.Add(time.Hour).Unix(), TenantID: "t1", TokenUse: UseAccess}
+	}
+	if c := machine(); !c.IsMachine() {
+		t.Fatal("a client-credentials claim set is not reported as a machine token")
+	}
+	for name, change := range map[string]func(*Claims){
+		"session":            func(c *Claims) { c.SessionID = "s1" },
+		"subject_not_client": func(c *Claims) { c.Subject = "user-1" },
+		"client_not_subject": func(c *Claims) { c.ClientID = "app-2" },
+		"second_audience":    func(c *Claims) { c.Audience = Audience{"app-1", "app-2"} },
+		"other_audience":     func(c *Claims) { c.Audience = Audience{"app-2"} },
+		"no_audience":        func(c *Claims) { c.Audience = nil },
+		"id_token":           func(c *Claims) { c.TokenUse = UseID },
+		"no_token_use":       func(c *Claims) { c.TokenUse = "" },
+		"empty_subject":      func(c *Claims) { c.Subject, c.ClientID, c.Audience = "", "", Audience{""} },
+	} {
+		c := machine()
+		change(&c)
+		if c.IsMachine() {
+			t.Errorf("%s: reported as a machine token", name)
+		}
+	}
+}
+
+func TestScopeClaimRoundTrips(t *testing.T) {
+	c := valid()
+	c.Scope = "a b"
+	got, err := Verify(sign(t, c), keys, check())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Scope != "a b" {
+		t.Fatalf("scope = %q", got.Scope)
+	}
+	payload, err := b64.DecodeString(strings.Split(sign(t, valid()), ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]any
+	if err := json.Unmarshal(payload, &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := members["scope"]; ok {
+		t.Fatalf("a token without a scope has the member: %s", payload)
+	}
+}
