@@ -21,6 +21,11 @@ the PostgreSQL, PgBouncer, MySQL, MongoDB and Redis tests, including the two-ser
 does not run the browser tests, the smoke command, the OpenAPI lint or the fuzzers,
 which CI runs separately.
 
+The Go SDK (`sdk/go`: new, not independently reviewed, not published yet) is one of the modules
+that `make check` tests. `make test-sdk-go` runs only its format check, vet and unit tests. Its
+live tests have the build tag `live` and need a running Chabi, so neither target runs them; CI
+does.
+
 Every test target uses `-count=1`, so results are never cached. Other tasks:
 
 ```sh
@@ -286,6 +291,7 @@ this page does not record them.
 | Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
 | Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
+| Go SDK | The SDK in `sdk/go` (new, not independently reviewed, not published yet): `make test-sdk-go` (unit tests against a fake Chabi), its live tests against a real server, where a test that did not run fails the job, and `verify.py` against its contract application. |
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
@@ -322,7 +328,8 @@ Locations are relative to `src/`, except the browser tests.
 | OpenID Connect | `internal/httpapi/oidc_legacy_test.go` | ID token contents per scope, `nonce`, userinfo, discovery, and refusal of ID tokens as access tokens. `alg_test.go` checks `at_hash`, and `oauth_test.go` checks `prompt` and `max_age`. |
 | Tutorial compatibility | same file | The original endpoints end to end, plus the hardening around them: no enumeration, single-use challenges and login tokens, lockout, no cross-redemption of codes between flows, and that the mode is off by default. |
 | API description | `internal/httpapi/openapi_test.go` | Every served route is in `api/openapi.yaml` and every documented route is served. |
-| Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
+| Go guard and Gin adapter | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
+| Go SDK | `../sdk/go/` | The SDK (new, not independently reviewed, not published yet) against a fake Chabi: token checks and the key cache, one refresh for many callers, storage and sign-out, that no secret is printed, and a comparison with `api/openapi.yaml`. `live/` repeats the main flows against a real Chabi. |
 | Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, MFA after a restart and with a missing or wrong key, graceful shutdown, and the CLI commands. |
 | Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
 | Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |

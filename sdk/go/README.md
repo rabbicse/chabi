@@ -1,0 +1,411 @@
+# Go SDK for Chabi
+
+A Go package for [Chabi](../../README.md), an identity server with an API and no pages of its
+own. It checks Chabi's access tokens in your API, and it signs users in and keeps them signed
+in, from your server or from a program on their computer.
+
+**New, not independently reviewed, not published yet.**
+
+It uses the standard library and Chabi's own [`src/jwt`](../../src/jwt), and nothing else. It
+needs Go 1.27 or newer.
+
+## Install from a checkout
+
+There is no version to fetch, on purpose: the module asks for a version of `src` that does not
+exist. Clone the repository next to your application, and point your `go.mod` at the checkout.
+**Both** `replace` lines are needed, because Go ignores those of a dependency:
+
+```
+require github.com/rabbicse/chabi/sdk/go v0.0.0
+
+replace (
+	github.com/rabbicse/chabi/sdk/go => ../chabi/sdk/go
+	github.com/rabbicse/chabi/src => ../chabi/src
+)
+```
+
+Then run `go mod tidy`. A `go.work` does the same without a change to your `go.mod`:
+`go work init . ../chabi/sdk/go ../chabi/src`.
+
+```go
+import "github.com/rabbicse/chabi/sdk/go/chabi"
+```
+
+You need a running Chabi and an application registered in it. The
+[integration guide](../../docs/integration.md) shows how to get both. The rest of this page uses:
+
+| Type | For |
+|---|---|
+| `Verifier` | An API that receives access tokens. |
+| `ConfidentialClient` | A server that signs users in. It holds a client secret. |
+| `RefreshGate` | The same server, when many users' requests come at once. |
+| `PublicClient`, `Session` | A program on the user's computer, which cannot keep a secret. |
+
+## Protect an API
+
+Make one verifier when the service starts, and use it for every request. It fetches Chabi's
+public keys, keeps them, and checks tokens without a call to Chabi for each request.
+
+```go
+func newServer(listNotes, reports http.Handler) (http.Handler, error) {
+	v, err := chabi.NewVerifier(chabi.VerifierConfig{
+		Issuer:   "https://id.example.com", // Chabi's CHABI_ISSUER
+		Audience: []string{"app_..."},      // your application's client ID
+	})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /notes", v.Middleware(v.RequirePermissions("notes:read")(listNotes)))
+	mux.Handle("GET /reports", v.Middleware(v.RequireAnyRole("editor")(reports)))
+	return mux, nil
+}
+
+func listNotes(w http.ResponseWriter, r *http.Request) {
+	claims, _ := chabi.ClaimsFrom(r.Context()) // set by Middleware
+	fmt.Fprintf(w, "notes of %s\n", claims.Subject)
+}
+```
+
+Without `net/http` middleware, use `v.Authenticate(ctx, headers)` or `v.Verify(ctx, token)`, and
+`claims.RequirePermissions`. A token is accepted only when:
+
+- its algorithm is RS256, RS384 or RS512, and the key is published for that algorithm. Set
+  `Algorithms: []string{chabi.RS512}` to accept only the one your Chabi uses;
+- the signature is right;
+- `iss` is your issuer and `aud` holds your application;
+- `exp` is in the future, and `nbf`, when there is one, is not. `Leeway` allows for clocks that
+  differ (default 0, at most 300 seconds);
+- `token_use` is `access`. An ID token has the same issuer and audience, and is refused.
+
+| Answer | Code | Meaning |
+|---|---|---|
+| 401 | `missing_token` | No bearer token, or more than one `Authorization` header. |
+| 401 | `token_expired` | The token was good and its time is over. The client can refresh. |
+| 401 | `invalid_token` | Any other refusal. `Error.Reason()` says why, for your own log. |
+| 403 | `forbidden` | A permission or role is missing. |
+| 503 | `identity_unavailable` | The token's key is not known and the keys could not be fetched. This says nothing about the token. |
+
+Set `VerifierConfig.OnError` to log a refusal, and end it with `chabi.WriteError`. Tokens signed
+with a key that is known still verify while Chabi is down. When your service reaches Chabi at
+another address than the issuer, set `JWKSURL`.
+
+**A verifier does not see a sign-out.** A token stays valid until it expires, also after the user
+signed out, was disabled or lost a role. Where that is too late, ask Chabi:
+
+```go
+func isLive(ctx context.Context, client *chabi.ConfidentialClient, accessToken string) (bool, error) {
+	live, err := client.Introspect(ctx, chabi.NewSecret(accessToken))
+	if err != nil {
+		return false, err
+	}
+	return live.Active && live.ClientID == "app_...", nil
+}
+```
+
+**Compare `ClientID`.** Chabi answers for every application of the same tenant, so a token that
+was made for another one is `Active` too. And do not ask on every request of a busy API: Chabi
+limits the calls from one address, and these all come from your server's.
+
+If your application keeps the data of several tenants apart, compare `claims.TenantID` too. The
+verifier does not check it.
+
+### `chabi.Verifier` or `src/guard`
+
+[`src/guard`](../../src/guard) is unchanged and stays supported. You do not need the SDK to
+protect a Go service.
+
+| | `src/guard` | `chabi.Verifier` |
+|---|---|---|
+| Status | Released with Chabi | New, not independently reviewed, not published yet |
+| A new token while the keys cannot be fetched | 401 `invalid_token` | 503 `identity_unavailable` |
+| A token without `token_use` | Accepted | Refused |
+| Keys over plain `http:` | Any URL | Loopback only, unless `AllowInsecureHTTP` |
+| Redirects when fetching keys | Followed | Refused |
+| Audiences | One | One or several |
+| Clock | The system's | Can be injected |
+
+## Sign users in from a server
+
+`ConfidentialClient` is for a server that holds the client secret. Make one for the whole server.
+It keeps nothing about a user. Passwords, codes and tokens are of the type `Secret`, which does
+not show its text when it is printed. `NewSecret` makes one, and `Reveal` gives the text.
+
+```go
+func newClient() (*chabi.ConfidentialClient, error) {
+	return chabi.NewConfidentialClient(
+		chabi.ClientConfig{BaseURL: "https://id.example.com", ClientID: "app_..."},
+		chabi.NewSecret(os.Getenv("CHABI_CLIENT_SECRET")))
+}
+
+// signIn gives the tokens, or the token for the second step when the user has MFA.
+func signIn(ctx context.Context, client *chabi.ConfidentialClient, email, password string) (*chabi.Tokens, chabi.Secret, error) {
+	tokens, err := client.Login(ctx, chabi.Credentials{Email: email, Password: chabi.NewSecret(password)})
+	var e *chabi.Error
+	if errors.Is(err, chabi.ErrMFARequired) && errors.As(err, &e) {
+		mfaToken, _, _ := e.MFA() // the password was right: ask for the code
+		return nil, mfaToken, nil
+	}
+	return tokens, chabi.Secret{}, err
+}
+
+func finishSignIn(ctx context.Context, client *chabi.ConfidentialClient, mfaToken chabi.Secret, code string) (*chabi.Tokens, error) {
+	return client.LoginMFA(ctx, chabi.MFAStep{Token: mfaToken, Code: chabi.NewSecret(code)})
+}
+```
+
+After a wrong code (`invalid_mfa_code`) the same MFA token can be tried again. The client also has
+`Register`, `Refresh`, `Logout`, `Profile`, `Authorize`, `ExchangeCode`, `Introspect` and
+`ClientCredentials`. The last one gets a token for the application itself, with no user in it.
+
+**Say who the call is for.** Without that, Chabi sees your server for every user, and all of them
+share its rate limit for one address:
+
+```go
+func forUser(r *http.Request) context.Context {
+	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return chabi.WithForwarded(r.Context(), chabi.Forwarded{IP: from.Addr().WithZone(""), UserAgent: r.UserAgent()})
+}
+```
+
+Chabi uses the address only when it runs with `CHABI_TRUST_PROXY_HEADERS=true`. Take it from the
+connection, or from a proxy that you run, and never from a header that a user can write.
+
+### Many users, one refresh each
+
+A Chabi refresh token works once. A second use looks like theft, and Chabi ends the session. A
+browser often sends several requests at once with the same expired session, so a server has to
+refresh only once for all of them. `RefreshGate` does that:
+
+```go
+func newGate(client *chabi.ConfidentialClient) (*chabi.RefreshGate, error) {
+	return chabi.NewRefreshGate(client.Refresh, chabi.RefreshGateConfig{})
+}
+
+// renew gives the new tokens. Save both in place of the old ones. After an ErrSignedOut the
+// session is over: delete it, and ask the user to sign in again.
+func renew(ctx context.Context, gate *chabi.RefreshGate, refreshToken chabi.Secret, sessionID string) (*chabi.Tokens, error) {
+	return gate.Refresh(ctx, refreshToken, sessionID)
+}
+
+func signOut(ctx context.Context, client *chabi.ConfidentialClient, gate *chabi.RefreshGate, refreshToken chabi.Secret, sessionID string) error {
+	defer gate.Forget(sessionID) // after Logout, also when it failed
+	return client.Logout(ctx, refreshToken)
+}
+```
+
+- After any error but `ErrSignedOut`, keep the session.
+- Callers that share a refresh share the context values of the first one, and so its `Forwarded`.
+  Work out how long the tokens live from `ExpiresAt`, because `ExpiresIn` counts from the refresh.
+- **The gate works within one process.** With several, send all requests of a session to the same one.
+- It keeps the new tokens in memory for requests that still come with the old one. After 30 seconds
+  (`Remember`) it does not hand them out any more, but it removes them only at the next call of any
+  kind. `Forget` removes those of one session at once.
+
+## Command-line and desktop programs
+
+`PublicClient` is for a program that runs on the user's computer. It has no place for a client
+secret. Register the application in Chabi as `public`, with its redirect URI. Nothing is
+redirected: Chabi has no pages, and your program asks for the password.
+
+```go
+func openSession(ctx context.Context, email, password string, askForCode func() string) (*chabi.Session, error) {
+	client, err := chabi.NewPublicClient(chabi.ClientConfig{BaseURL: "https://id.example.com", ClientID: "app_..."})
+	if err != nil {
+		return nil, err
+	}
+	session, err := client.Session(chabi.SessionConfig{AllowedOrigins: []string{"https://api.example.com"}})
+	if err != nil {
+		return nil, err
+	}
+	request := chabi.AuthorizeRequest{
+		RedirectURI: "com.example.app:/callback",
+		Credentials: &chabi.Credentials{Email: email, Password: chabi.NewSecret(password)},
+	}
+	tokens, err := client.SignInWithPKCE(ctx, request)
+	var e *chabi.Error
+	if errors.Is(err, chabi.ErrMFARequired) && errors.As(err, &e) {
+		mfaToken, _, _ := e.MFA()
+		request.Credentials, request.MFA = nil, &chabi.MFAStep{Token: mfaToken, Code: chabi.NewSecret(askForCode())}
+		tokens, err = client.SignInWithPKCE(ctx, request)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return session, session.Adopt(ctx, tokens)
+}
+
+func getNotes(ctx context.Context, session *chabi.Session) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.example.com/notes", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := session.Do(req)
+	if err != nil {
+		return nil, err // ErrSignedOut: ask the user to sign in again
+	}
+	defer res.Body.Close()
+	return io.ReadAll(res.Body)
+}
+```
+
+`SignInWithPKCE` asks for an authorization code and exchanges it, with the S256 method of RFC 7636.
+A `Session` keeps one user signed in, and many goroutines can use it:
+
+- `Adopt` starts it with the tokens of a sign-in.
+- `AccessToken` gives a token that is good for a while yet. It refreshes when it has to, and
+  goroutines that come at the same time share one refresh.
+- `Do` sends a request with the access token, only to `AllowedOrigins`: by default the client's own
+  origin, and otherwise exactly your list. After a 401 it gets another token and sends the request
+  again, once. So the body must be one that can be sent twice (`GetBody`).
+- `HasSession` says whether there is a session to go on with, after a restart for example.
+- `SignOut` forgets the tokens and ends the session at Chabi. It does every step also when one
+  fails, or when its context ends.
+
+## Where the refresh token lives
+
+**If you have a backend, keep the refresh token there.** Whoever has it is signed in as the user.
+
+A `Session` keeps it in memory. That is the default and the only store that comes with the SDK, so
+the user has to sign in again after a restart. The SDK never writes to a file. To keep users signed
+in for longer, write a `TokenStore` over the key store of the operating system:
+
+```go
+type keyStore interface { // whatever library you use
+	Get(name string) (string, error) // "" when there is none
+	Set(name, value string) error
+	Delete(name string) error
+}
+
+type tokenStore struct{ keys keyStore }
+
+func (s tokenStore) Load(context.Context) (chabi.Secret, error) {
+	text, err := s.keys.Get("chabi-refresh-token")
+	return chabi.NewSecret(text), err
+}
+
+func (s tokenStore) Save(_ context.Context, token chabi.Secret) error {
+	return s.keys.Set("chabi-refresh-token", token.Reveal())
+}
+
+func (s tokenStore) Clear(context.Context) error { return s.keys.Delete("chabi-refresh-token") }
+```
+
+Pass it as `SessionConfig.Store`. You then take on this:
+
+- **`Save` must really have saved** when it returns nil. If the program stops and the store still has
+  the old token, the next start uses that one a second time, and Chabi ends the session.
+- **Failures are yours to handle.** When `Save` fails, the call returns the store's error, the SDK
+  tries to clear the store, and the session goes on from memory.
+- **A store that hangs makes every call wait,** `SignOut` too. Give one that can hang a time limit.
+- **One `Session` for each stored token.** Two over one store, in two processes for example, would
+  both use the same token. If you need that, give all of them the same `SessionConfig.Lock`. The
+  store then says who is signed in: when another process signs in another user, `AccessToken` and
+  `SignOut` act on that one. A sign-out in one process is not seen at once in the others, which use
+  the access token they have until it is about to expire or is refused.
+
+## Errors
+
+Every failure to do with Chabi, a token or a session is a `*chabi.Error`. `errors.As` gives its
+`Code` and `Status`, and `errors.Is` says what kind it is. **Branch on the code**, not on the
+message. A mistake in the arguments is a plain error, an error of your own store or lock reaches you
+as it is, and so may the error of your context.
+
+| `errors.Is` | When | Also |
+|---|---|---|
+| `ErrSignedOut` | The session is over. **Test for it first**: it wraps Chabi's answer and matches that kind too | |
+| `ErrMFARequired` | The password was right and a second step is needed. It is an `ErrAPI` too | `Error.MFA()` |
+| `ErrAPI` | Chabi answered with an error; `Code` is Chabi's, unchanged | `Details()`, `RequestID`, `RetryAfter` |
+| `ErrUnavailable` | No usable answer: `unavailable` (network, time limit, redirect) or `invalid_response` | `Unwrap()` |
+| `ErrToken` | A verifier refused a token | `Reason()` |
+| `ErrForbidden` | A permission or a role is missing | |
+| `ErrKeysUnavailable` | A verifier does not have the token's key and could not fetch the keys | |
+
+```go
+func explain(err error) string {
+	var e *chabi.Error
+	if !errors.As(err, &e) {
+		return "Sign-in does not work right now."
+	}
+	switch e.Code {
+	case chabi.CodeInvalidCredentials:
+		return "Wrong email or password."
+	case chabi.CodeAccountLocked, chabi.CodeRateLimited:
+		return fmt.Sprintf("Try again in %s.", max(e.RetryAfter, time.Minute))
+	default: // Chabi has more codes, and may add some
+		return "Sign-in failed."
+	}
+}
+```
+
+[The API documentation](../../docs/api.md#error-codes) explains Chabi's codes. **Four of them end a
+session when they answer a refresh**: `invalid_refresh_token`, `refresh_token_reused`,
+`invalid_grant` and `account_disabled`. So does an answer of Chabi that says the refresh worked but
+brings no usable tokens. After any other failure the session stays as it was.
+
+`Details()` can hold what a user typed, and `Reason()` is not for the caller. Neither is printed with
+the error.
+
+## Things to know
+
+- **A refresh is never tried again by the SDK.** When the answer to one is lost, nobody knows whether
+  Chabi has used the token up. The session is kept, and your next call sends the same token again. If
+  Chabi had used it, that call ends the session and the user signs in again.
+- **`json.Marshal` writes tokens.** `Tokens` and `Secret` hide their text from `fmt`, and from
+  `log/slog` when they are the value itself. `json.Marshal` does write it, so that a backend can seal
+  a session into its own storage. slog's JSON handler uses `json.Marshal` for a struct, slice or map
+  with tokens inside, and so writes them into the log. Log `SessionID` instead.
+- **The ID token is not checked.** `Tokens.IDToken` is what Chabi sent, and a verifier refuses ID
+  tokens. If you rely on one, check it yourself, the `nonce` included.
+- **Plain HTTP is refused**, except for this computer (`localhost`, `127.0.0.1`, `[::1]` and names
+  that end in `.localhost`). `AllowInsecureHTTP` turns that off, and passwords and tokens can then be
+  read on their way.
+- **Proxies.** By default the SDK uses the proxy of the environment for `https:`, and none for
+  `http:`, where the proxy would see everything. With an `HTTPClient` of your own that is up to its
+  transport.
+- **An `HTTPClient` of your own** is copied, and the copy follows no redirect. Its transport must end a
+  request when the request's context ends. One that does not may still be sending a refresh token
+  after the SDK has given the call up. The same client then waits for that answer, but another client
+  or another process does not know of it, also with a `Lock`.
+- **Redirects are not followed**, neither from Chabi nor in `Session.Do`.
+- **Time limits.** A call to Chabi has 10 seconds (`Timeout`), and a fetch of the keys 5. `Session.Do`
+  has none but the context of the request and the `Timeout` of `SessionConfig.HTTPClient`. When a
+  context ends, only that caller stops waiting: a refresh that has begun goes on, because its new
+  token would be lost.
+- **`Response.Request` of `Session.Do` has the access token in its header.** Do not print it.
+- **Most other routes of Chabi** go through `Request`, with the same errors. It returns the `data` of
+  the answer only, so a list that is longer than its page is cut without a sign: ask with `limit` (at
+  most 100) and `offset` until a page has fewer entries than its limit. A route that does not answer in
+  Chabi's envelope, such as `/api/v1/oauth/userinfo`, fails with `invalid_response`.
+- **A new device.** `SignInWithPKCE` gives the token of a new device in `Tokens.Device`, but when the
+  exchange fails after a code was accepted, that token is lost. An application that tracks devices
+  should call `Authorize` and `ExchangeCode` itself.
+- **Versions.** The SDK gets the version of the Chabi release it is in, and is `0.0.0` until then. CI
+  tests it against a Chabi built from the same commit, and against no other version. Before 1.0 a minor
+  version may break something: read the [changelog](../../CHANGELOG.md).
+- The SDK does not log, does not read the environment (but for the proxy settings above) and does not
+  touch a file.
+
+## Tests
+
+From the root of the repository:
+
+```sh
+make -C src test-sdk-go
+```
+
+It checks the format, runs `go vet`, and runs the unit tests against a fake Chabi. `make -C src check`
+includes the same tests. CI also runs the SDK against a real Chabi, in two ways:
+
+- `go test -count=1 -race -tags live ./live`, after `examples/setup.sh`. There is no skip in these tests:
+  a missing setting is a failure. Chabi needs `CHABI_MFA_KEY`, `CHABI_ID_TOKEN_ALG=RS512` and raised
+  rate limits; the `sdk-go` job in `.github/workflows/ci.yml` has the exact settings.
+- `examples/verify.py` against [`internal/contract`](internal/contract/main.go), a small notes API that
+  uses only this SDK and the standard library. It is an example of the
+  [contract of the examples](../../examples/README.md#the-contract-every-server-example-implements) and
+  not a complete sign-in: for a user with MFA its `/login` answers `mfa_required` without the token
+  that the second step needs.
+
+The tests against a real Chabi do not show everything. Device tokens, `RememberDevice` and the rule that
+`account_disabled` ends a session are tested with the fake only, and the live tests do not show that
+Chabi uses the address of `Forwarded`.

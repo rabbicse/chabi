@@ -156,6 +156,9 @@ Errors are `{"error": {"code": "...", "message": "..."}}`. Chabi's own error cod
 passed through unchanged; the examples add `missing_token`, `invalid_token`,
 `token_expired` (all `401`) and `forbidden` (`403`).
 
+[`sdk/go/internal/contract/main.go`](../sdk/go/internal/contract/main.go) is the same contract
+written with the Go SDK (new, not independently reviewed, not published yet).
+
 ## Verifying a token correctly
 
 Whatever library you use, all six checks are required:

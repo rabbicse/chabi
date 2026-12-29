@@ -29,6 +29,12 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: src/cmd/chabi/go.sum
+      - name: The Go SDK's version equals the tag
+        run: |
+          grep -qxF "const Version = \"${GITHUB_REF_NAME#v}\"" sdk/go/chabi/version.go || {
+            echo "::error::sdk/go/chabi/version.go does not have the version of $GITHUB_REF_NAME"
+            exit 1
+          }
       - run: make -C src check
 
   binaries:

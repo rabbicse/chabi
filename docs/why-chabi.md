@@ -44,8 +44,8 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   in with Google and GitHub only.
 - **A certified OpenID Connect provider, an independent security audit, or a managed
   service with a support contract.** Chabi has none of these yet.
-- **Published SDKs for languages other than Go.** Other languages are served by documented
-  examples.
+- **Published SDKs.** A [Go SDK](../sdk/go/README.md) is in the repository (new, not independently
+  reviewed, not published yet). Other languages are served by documented examples.
 
 ## Eight reasons to choose Chabi
 
@@ -267,8 +267,9 @@ marks them.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
 - **Planned, no date:** generic OpenID Connect identity providers,
-  an admin console, SDKs, and an independent security review before 1.0. See the
-  [roadmap](roadmap.md).
+  an admin console, publishing the [Go SDK](../sdk/go/README.md) that is in the repository (new,
+  not independently reviewed, not published yet), SDKs for other languages, and an independent
+  security review before 1.0. See the [roadmap](roadmap.md).
 
 ## FAQ
 
