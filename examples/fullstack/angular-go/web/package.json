@@ -1,0 +1,30 @@
+{
+  "name": "chabi-fullstack-angular-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Angular front end for the Chabi full-stack example (Angular + Go stack)",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "ng serve",
+    "build": "ng build",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json"
+  },
+  "dependencies": {
+    "@angular/common": "22.3.4",
+    "@angular/compiler": "22.3.4",
+    "@angular/core": "22.3.4",
+    "@angular/platform-browser": "22.3.4",
+    "@angular/router": "22.3.4",
+    "rxjs": "7.8.2",
+    "tslib": "2.8.1"
+  },
+  "devDependencies": {
+    "@angular/build": "22.3.2",
+    "@angular/cli": "22.3.2",
+    "@angular/compiler-cli": "22.3.4",
+    "typescript": "6.0.3"
+  }
+}

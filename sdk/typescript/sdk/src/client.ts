@@ -7,12 +7,12 @@
  * New, not independently reviewed, not published yet.
  */
 import { AuthApi, connect, namesClientSecret } from "./api.js";
-import type { Credentials, DeviceOptions, Method } from "./api.js";
+import type { Credentials, DeviceOptions, Method, SecondStep } from "./api.js";
 import { createPkce } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
-import type { Authorization, Profile, Tokens, User } from "./types.js";
+import type { Authorization, MfaEnrollment, Profile, Tokens, User } from "./types.js";
 
 export { createPkce } from "./pkce.js";
 export type { Pkce } from "./pkce.js";
@@ -20,7 +20,7 @@ export { Session } from "./session.js";
 export type { SessionApi, SessionOptions } from "./session.js";
 export { memoryStore } from "./store.js";
 export type { TokenStore } from "./store.js";
-export type { Credentials, DeviceOptions } from "./api.js";
+export type { Credentials, DeviceOptions, SecondStep } from "./api.js";
 
 export interface ClientOptions {
   /** Where Chabi is, e.g. "https://id.example.com". `http:` only for a loopback host or with `allowInsecureHttp`. */
@@ -69,7 +69,11 @@ export class PublicClient {
     return this.#api.register(input);
   }
 
-  /** Rejects with MfaRequiredError when the user has MFA: finish with `loginMfa`. */
+  /**
+   * Rejects with MfaRequiredError when the user has MFA: finish with `loginMfa`. Rejects
+   * with MfaEnrollmentRequiredError when the tenant requires MFA and the user has none:
+   * call `beginMfaEnrollment`, then `loginMfa`.
+   */
   login(input: { email: string; password: string; deviceToken?: string }): Promise<Tokens> {
     return this.#api.login(input);
   }
@@ -79,8 +83,18 @@ export class PublicClient {
    * tried again with another code. A code that was accepted has used up both: when the
    * call fails after that, for example because the answer was lost, start again with `login`.
    */
-  loginMfa(input: { mfaToken: string; mfaCode: string } & DeviceOptions): Promise<Tokens> {
+  loginMfa(input: SecondStep & DeviceOptions): Promise<Tokens> {
     return this.#api.loginMfa(input);
+  }
+
+  /**
+   * Sets up an authenticator app for a sign-in that was answered with
+   * MfaEnrollmentRequiredError. It opens no session: send the app's first code with the
+   * same `enrollmentToken` to `loginMfa`, `authorize` or `signInWithPkce`, whose result
+   * then has the `recoveryCodes`. Calling it again replaces the key that is waiting.
+   */
+  beginMfaEnrollment(input: { enrollmentToken: string }): Promise<MfaEnrollment> {
+    return this.#api.beginMfaEnrollment(input);
   }
 
   /** One use of a refresh token: the answer holds the next one, and a second use of this one ends the session. */
@@ -112,6 +126,12 @@ export class PublicClient {
    * (`invalid_mfa_code`) the same `mfaToken` can be tried again with another code. A
    * failure after the code was accepted, for example in the code exchange, means starting
    * the sign-in again with the email and the password.
+   *
+   * With MfaEnrollmentRequiredError, call `beginMfaEnrollment` and then this with
+   * `enrollmentToken` and `mfaCode`: the tokens then have the `recoveryCodes`. When the
+   * call fails after the code was accepted (the `state` or `iss` check, or the code
+   * exchange), MFA is on and these codes are lost: the user signs in with the app and
+   * makes new ones.
    */
   async signInWithPkce(input: Credentials & DeviceOptions & { redirectUri: string; scope?: string }): Promise<Tokens> {
     const pkce = await createPkce();
@@ -120,6 +140,8 @@ export class PublicClient {
     // Chabi names the device in the authorization answer, not in the token answer, and
     // shows a new device's token only once: without this it would be lost here.
     if (tokens.device === undefined && authorization.device !== undefined) tokens.device = authorization.device;
+    // The recovery codes are in the authorization answer only, too.
+    if (authorization.recoveryCodes !== undefined) tokens.recoveryCodes = authorization.recoveryCodes;
     return tokens;
   }
 

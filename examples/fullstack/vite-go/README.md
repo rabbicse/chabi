@@ -47,6 +47,36 @@ The backend reads its settings from the environment (`CHABI_URL`, `CHABI_CLIENT_
 and defaults are in section 2.2 of the contract. The front end has no settings and needs
 no `.env` file; nothing in it is secret.
 
+### Choosing the transport
+
+`CHABI_TRANSPORT` is `rest` (the default), `graphql` or `grpc`; any other value stops the
+backend at start. The three clients live in `api/chabi/` (`rest.go`, `graphql.go` with
+the documents in `graphql/`, `grpc.go`) behind one interface, and give the browser the
+same status and error code whichever is in use.
+
+- `rest` calls `CHABI_URL/api/v1/...`; `graphql` posts to `CHABI_URL/graphql`.
+- `grpc` dials `CHABI_GRPC_TARGET` (default `127.0.0.1:9090`, Chabi's
+  `CHABI_GRPC_ADDR`). **The gRPC channel is plaintext HTTP/2**: Chabi's gRPC listener has
+  no TLS, and the client secret and the users' tokens travel in its metadata. Use it only
+  on loopback or a private network you control; anything else needs a TLS-terminating
+  proxy in front of Chabi and a client built for it.
+- Over gRPC, Chabi records the channel's user agent (`chabi-example/vite-go ...`) for new
+  sessions, not the browser's, so the Sessions page shows that instead.
+- The signing keys come from `CHABI_URL/.well-known/jwks.json` over HTTP on every
+  transport.
+
+`api/live_test.go` runs the three clients against a real Chabi:
+
+```sh
+examples/fullstack/contract/run-stack.sh chabi-only     # on a throwaway machine
+cd examples/fullstack/vite-go/api
+CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_REQUIRE_LIVE=1 go test -run TestLive -v .
+examples/fullstack/contract/run-stack.sh stop
+```
+
+Without `CHABI_EXAMPLE_LIVE_URL` the test is skipped; with
+`CHABI_EXAMPLE_REQUIRE_LIVE=1` it fails instead.
+
 ## Build and run
 
 ```sh
@@ -54,10 +84,12 @@ cd examples/fullstack/vite-go/web
 npm ci
 npm run typecheck
 npm run build        # writes dist/
+cd ../api
+./configure.sh       # after examples/setup.sh
+go run .             # serves ../web/dist (WEB_DIST) and /bff on 127.0.0.1:3004
 ```
 
-Then start the backend with `WEB_DIST` set to `web/dist` (see the backend's own
-instructions) and open `http://localhost:3004`.
+Then open `http://localhost:3004`.
 
 For front-end work, run the backend and then `npm run dev`, and open
 `http://localhost:5173`. The backend checks the `Origin` header of every write
@@ -73,5 +105,23 @@ you use the dev server, or sign-in is refused with `forbidden_origin`.
 - Do not call Chabi or any other origin from the page. Go through `/bff/*`.
 - Do not use `dangerouslySetInnerHTML` or show server-provided text. Note text is
   rendered as text, so markup in a note is displayed, not run.
+- Do not run several backend instances without sticky sessions or a shared store: the
+  single-flight refresh map is in memory (CONTRACT.md 4.2).
 - Do not use this as a production template without your own review: it is an example for
   Chabi, with notes kept in memory.
+
+## Files that matter
+
+| What | Where |
+|---|---|
+| Pages and router | `web/src/` (`router.tsx`) |
+| Calls to `/bff/*`, error texts | `web/src/api.ts` |
+| Browser API, cookie, refresh | `api/bff.go`, `api/session.go`, `api/refresh.go` |
+| Token check and notes API | `api/resource.go`, `api/notes.go` |
+| Chabi clients | `api/chabi/` |
+| Settings | `api/config.go` |
+
+## Versions pinned
+
+React 19.3.1 and Vite 8.4.2 (`web/package.json`; Go version in `api/go.mod`). More on the
+whole matrix: [docs/examples/fullstack.md](../../../docs/examples/fullstack.md).

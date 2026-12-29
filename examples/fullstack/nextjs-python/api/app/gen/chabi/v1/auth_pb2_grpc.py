@@ -66,10 +66,55 @@ class AuthServiceStub:
                 request_serializer=chabi_dot_v1_dot_auth__pb2.LoginMFARequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_auth__pb2.LoginMFAResponse.FromString,
                 _registered_method=True)
+        self.BeginMFAEnrollment = channel.unary_unary(
+                '/chabi.v1.AuthService/BeginMFAEnrollment',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentResponse.FromString,
+                _registered_method=True)
         self.BeginWebAuthnLogin = channel.unary_unary(
                 '/chabi.v1.AuthService/BeginWebAuthnLogin',
                 request_serializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.FromString,
+                _registered_method=True)
+        self.BeginPasskeyLogin = channel.unary_unary(
+                '/chabi.v1.AuthService/BeginPasskeyLogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.FromString,
+                _registered_method=True)
+        self.FinishPasskeyLogin = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishPasskeyLogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.FromString,
+                _registered_method=True)
+        self.StartOPAQUELogin = channel.unary_unary(
+                '/chabi.v1.AuthService/StartOPAQUELogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginResponse.FromString,
+                _registered_method=True)
+        self.FinishOPAQUELogin = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishOPAQUELogin',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginResponse.FromString,
+                _registered_method=True)
+        self.StartOPAQUERegister = channel.unary_unary(
+                '/chabi.v1.AuthService/StartOPAQUERegister',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterResponse.FromString,
+                _registered_method=True)
+        self.FinishOPAQUERegister = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishOPAQUERegister',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.FromString,
+                _registered_method=True)
+        self.StartOPAQUEReset = channel.unary_unary(
+                '/chabi.v1.AuthService/StartOPAQUEReset',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetResponse.FromString,
+                _registered_method=True)
+        self.FinishOPAQUEReset = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishOPAQUEReset',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetResponse.FromString,
                 _registered_method=True)
         self.StartExternalLogin = channel.unary_unary(
                 '/chabi.v1.AuthService/StartExternalLogin',
@@ -161,6 +206,17 @@ class AuthServiceServicer:
         device the user chose to remember at the MFA step: its device_token signs
         in with the password alone while the tenant's mfa_remember_days allow it.
 
+        If the tenant's policy requires MFA of the user (mfa_required, see
+        TenantService.GetTenantPolicy) and the user has not set it up, the right
+        password opens no session either. The call fails with UNAUTHENTICATED,
+        reason "mfa_enrollment_required", and the error metadata holds
+        "enrollment_token" and its lifetime in seconds ("expires_in"). Set up an
+        authenticator app with BeginMFAEnrollment, then finish with LoginMFA and
+        the app's first code. Until then, whoever knows the password can set up
+        the authenticator (trust on first use); the user is told by email once it
+        is on. Without CHABI_MFA_KEY such a user cannot sign in (PERMISSION_DENIED,
+        "mfa_unavailable").
+
         If the application tracks devices (track_devices), every session is on a
         device, named in the response's device. Keep its token and send it as
         device_token on later sign-ins from that device. Otherwise device is
@@ -175,9 +231,48 @@ class AuthServiceServicer:
         recovery code. Use the same application's credentials as for Login.
 
         A wrong code (reason "invalid_mfa_code") can be followed by another try
-        with the same mfa_token until it expires. Each code works only once.
+        with the same mfa_token until it expires. Each code works only once, and
+        so does the mfa_token: after a success it fails with reason
+        "invalid_mfa_token", as does every other mfa_token of the user issued up
+        to then (with clocks that differ between servers, also one issued a
+        moment later).
         Repeated wrong codes lock the user's MFA, for longer each time
         (FAILED_PRECONDITION, reason "account_locked").
+
+        Enrolment at sign-in: after "mfa_enrollment_required" and
+        BeginMFAEnrollment, send enrollment_token in place of mfa_token, with the
+        first mfa_code of the authenticator app it set up. A right code turns MFA
+        on, ends the user's other sessions and shared sign-ins, signs the user
+        in, and the response carries ten recovery_codes as well, shown only this
+        once. A wrong code fails with "invalid_mfa_code" and is not counted
+        towards a lock (the rate limit applies). The token works once:
+        afterwards, and when it is expired, another application's, or the
+        password changed, it fails with "invalid_enrollment_token". Sending both
+        tokens, or enrollment_token with a security key field, fails with
+        INVALID_ARGUMENT, reason "invalid_request"; an enrollment_token sent as
+        mfa_token fails with "invalid_mfa_token", and so does a call with
+        neither.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def BeginMFAEnrollment(self, request, context):
+        """BeginMFAEnrollment sets up an authenticator app while signing in, for a
+        user whose tenant requires MFA (mfa_required) and who has not set it up.
+        Send the enrollment_token from the "mfa_enrollment_required" error of
+        Login, OAuthService.Authorize or SSOService.Authorize (and the OPAQUE and
+        social sign-ins), with the credentials of the application that got it. No user
+        token is needed, and no session is opened. Show otpauth_uri as a QR code,
+        then send the app's first code with the same enrollment_token to
+        LoginMFA, OAuthService.Authorize or SSOService.Authorize, as the same
+        application, within expires_in seconds. Calling this again replaces the
+        secret that is waiting. A token that is unknown, expired, another
+        application's, for a user whose password changed or who is no longer
+        active, or whose MFA is on already, fails with UNAUTHENTICATED, reason
+        "invalid_enrollment_token": sign in again. Fails with PERMISSION_DENIED,
+        "mfa_unavailable", without CHABI_MFA_KEY. It is the gRPC form of
+        POST /api/v1/auth/login/mfa/enroll.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -190,6 +285,99 @@ class AuthServiceServicer:
         options for navigator.credentials.get(); finish with LoginMFA, sending
         the challenge ID and the browser's answer. It fails with NOT_FOUND while
         the server has no WebAuthn support.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def BeginPasskeyLogin(self, request, context):
+        """BeginPasskeyLogin starts a sign-in with a passkey, without email or
+        password. Use the application's credentials as for Login. It returns a
+        challenge and the options for navigator.credentials.get(); finish with
+        FinishPasskeyLogin. New, not independently reviewed; NOT_FOUND unless
+        CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishPasskeyLogin(self, request, context):
+        """FinishPasskeyLogin signs in with the browser's answer to the options from
+        BeginPasskeyLogin. A passkey satisfies MFA, so no code is asked. New, not
+        independently reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartOPAQUELogin(self, request, context):
+        """StartOPAQUELogin starts a sign-in with OPAQUE: the client proves it knows
+        the password without sending it. Use the application's credentials as for
+        Login. Finish with FinishOPAQUELogin within expires_in seconds. Every
+        start counts as a sign-in attempt, and a locked account fails as in Login
+        (reason "account_locked"). An unknown email gets an answer too, and fails
+        at the finish. Experimental, off by default, not independently reviewed;
+        NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishOPAQUELogin(self, request, context):
+        """FinishOPAQUELogin signs in with the client's proof, and answers as Login
+        does, including UNAUTHENTICATED "mfa_required" for a user with MFA
+        (finish with LoginMFA) and "mfa_enrollment_required" for one who must set
+        it up (see BeginMFAEnrollment). Use the credentials of the application that
+        started the sign-in. A login_id works once: after a wrong proof (reason
+        "invalid_credentials"), start again. Experimental, off by default, not
+        independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartOPAQUERegister(self, request, context):
+        """StartOPAQUERegister starts a sign-up with OPAQUE. Use the application's
+        credentials as for Register. Finish with FinishOPAQUERegister within
+        expires_in seconds. The password never reaches the server, so the
+        application must apply its own password rules. Experimental, off by
+        default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
+        set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishOPAQUERegister(self, request, context):
+        """FinishOPAQUERegister creates the user with the record the client made,
+        and sends the verification email, as Register does. It does not sign the
+        user in. Use the credentials of the application that started the sign-up.
+        Experimental, off by default, not independently reviewed; NOT_FOUND
+        unless CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartOPAQUEReset(self, request, context):
+        """StartOPAQUEReset starts a password reset with OPAQUE, with the token from
+        the reset email (ForgotPassword). Use the application's credentials as
+        for ForgotPassword. The token is not used up until the finish:
+        FinishOPAQUEReset, within expires_in seconds. Every start counts as a
+        sign-in attempt, and a locked account fails as in Login (reason
+        "account_locked"). Experimental, off by default, not independently
+        reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishOPAQUEReset(self, request, context):
+        """FinishOPAQUEReset stores the record the client made and, as ResetPassword
+        does, revokes all of the user's sessions. Send the token the reset was
+        started with. No application credentials are needed: the token is the
+        credential. Experimental, off by default, not independently reviewed;
+        NOT_FOUND unless CHABI_OPAQUE_KEY is set.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -255,6 +443,8 @@ class AuthServiceServicer:
         session, user and tenant are still in good standing. Only a confidential
         application may call it, and only for tokens of its own tenant. A token
         that is invalid for any reason yields active = false, not an error.
+        Also the gRPC form of POST /api/v1/oauth/introspect, which is the same
+        operation in another HTTP format.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -312,10 +502,55 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.LoginMFARequest.FromString,
                     response_serializer=chabi_dot_v1_dot_auth__pb2.LoginMFAResponse.SerializeToString,
             ),
+            'BeginMFAEnrollment': grpc.unary_unary_rpc_method_handler(
+                    servicer.BeginMFAEnrollment,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentResponse.SerializeToString,
+            ),
             'BeginWebAuthnLogin': grpc.unary_unary_rpc_method_handler(
                     servicer.BeginWebAuthnLogin,
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.SerializeToString,
+            ),
+            'BeginPasskeyLogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.BeginPasskeyLogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.SerializeToString,
+            ),
+            'FinishPasskeyLogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishPasskeyLogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.SerializeToString,
+            ),
+            'StartOPAQUELogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartOPAQUELogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginResponse.SerializeToString,
+            ),
+            'FinishOPAQUELogin': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishOPAQUELogin,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginResponse.SerializeToString,
+            ),
+            'StartOPAQUERegister': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartOPAQUERegister,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterResponse.SerializeToString,
+            ),
+            'FinishOPAQUERegister': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishOPAQUERegister,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.SerializeToString,
+            ),
+            'StartOPAQUEReset': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartOPAQUEReset,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetResponse.SerializeToString,
+            ),
+            'FinishOPAQUEReset': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishOPAQUEReset,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetResponse.SerializeToString,
             ),
             'StartExternalLogin': grpc.unary_unary_rpc_method_handler(
                     servicer.StartExternalLogin,
@@ -472,6 +707,33 @@ class AuthService:
             _registered_method=True)
 
     @staticmethod
+    def BeginMFAEnrollment(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/BeginMFAEnrollment',
+            chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.BeginMFAEnrollmentResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def BeginWebAuthnLogin(request,
             target,
             options=(),
@@ -488,6 +750,222 @@ class AuthService:
             '/chabi.v1.AuthService/BeginWebAuthnLogin',
             chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginRequest.SerializeToString,
             chabi_dot_v1_dot_auth__pb2.BeginWebAuthnLoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def BeginPasskeyLogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/BeginPasskeyLogin',
+            chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.BeginPasskeyLoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishPasskeyLogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishPasskeyLogin',
+            chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishPasskeyLoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartOPAQUELogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/StartOPAQUELogin',
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUELoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishOPAQUELogin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishOPAQUELogin',
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUELoginResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartOPAQUERegister(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/StartOPAQUERegister',
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUERegisterResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishOPAQUERegister(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishOPAQUERegister',
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartOPAQUEReset(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/StartOPAQUEReset',
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishOPAQUEReset(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishOPAQUEReset',
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUEResetResponse.FromString,
             options,
             channel_credentials,
             insecure,

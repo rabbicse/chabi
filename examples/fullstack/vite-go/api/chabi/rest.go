@@ -23,15 +23,34 @@ type REST struct {
 // NewREST returns a REST client for the application with this client ID and
 // secret. The secret only ever goes into the Authorization header of app calls.
 func NewREST(chabiURL, clientID, clientSecret string) *REST {
-	return &REST{
-		base:  strings.TrimRight(chabiURL, "/"),
-		basic: "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"+clientSecret)),
-		http: &http.Client{
-			Timeout: Timeout,
-			// A redirect is not an answer Chabi gives; following one could send
-			// the credentials somewhere else.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+	return &REST{base: strings.TrimRight(chabiURL, "/"), basic: basicAuth(clientID, clientSecret), http: httpClient()}
+}
+
+// basicAuth is the application's Authorization value (CONTRACT.md section 4.8).
+func basicAuth(clientID, clientSecret string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"+clientSecret))
+}
+
+// httpClient is the HTTP client of the REST and GraphQL transports.
+func httpClient() *http.Client {
+	return &http.Client{
+		Timeout: Timeout,
+		// A redirect is not an answer Chabi gives; following one could send
+		// the credentials somewhere else.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// setHeaders puts the call's credentials and the browser's agent and address
+// on an HTTP request to Chabi, and nothing else of the browser's.
+func setHeaders(req *http.Request, auth string, meta ClientMeta) {
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Accept", "application/json")
+	// The browser's agent and address, so Chabi records the browser rather
+	// than this backend. An empty User-Agent sends none.
+	req.Header.Set("User-Agent", meta.UserAgent)
+	if meta.ForwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", meta.ForwardedFor)
 	}
 }
 
@@ -53,16 +72,9 @@ func (c *REST) call(ctx context.Context, method, path, auth string, meta ClientM
 	if err != nil {
 		return Upstream("the request could not be built")
 	}
-	req.Header.Set("Authorization", auth)
-	req.Header.Set("Accept", "application/json")
+	setHeaders(req, auth, meta)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	// The browser's agent and address, so Chabi records the browser rather
-	// than this backend. An empty User-Agent sends none.
-	req.Header.Set("User-Agent", meta.UserAgent)
-	if meta.ForwardedFor != "" {
-		req.Header.Set("X-Forwarded-For", meta.ForwardedFor)
 	}
 
 	res, err := c.http.Do(req)
@@ -113,18 +125,24 @@ func readError(status int, raw []byte) error {
 		}
 		return Upstream(fmt.Sprintf("Chabi answered %d without an error body", status))
 	}
-	var details map[string]string
-	if len(body.Error.Details) > 0 {
-		details = make(map[string]string, len(body.Error.Details))
-		for k, v := range body.Error.Details {
-			var s string
-			if json.Unmarshal(v, &s) != nil {
-				s = string(v) // a number, say; the contract says strings
-			}
-			details[k] = s
-		}
+	return FromChabi(body.Error.Code, body.Error.Message, stringDetails(body.Error.Details))
+}
+
+// stringDetails reads Chabi's error details (REST and GraphQL) as strings;
+// nil when there are none.
+func stringDetails(raw map[string]json.RawMessage) map[string]string {
+	if len(raw) == 0 {
+		return nil
 	}
-	return FromChabi(body.Error.Code, body.Error.Message, details)
+	details := make(map[string]string, len(raw))
+	for k, v := range raw {
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			s = string(v) // a number, say; the contract says strings
+		}
+		details[k] = s
+	}
+	return details
 }
 
 func bearer(access string) string { return "Bearer " + access }
@@ -149,11 +167,16 @@ type restTokens struct {
 	SessionID        string `json:"session_id"`
 }
 
-func (t restTokens) tokens() (Tokens, error) {
+func (t restTokens) tokens() (Tokens, error) { return complete(Tokens(t)) }
+
+// complete refuses a token answer without the tokens the session needs, on
+// every transport. An empty session ID is left to the backend (CONTRACT.md
+// section 3).
+func complete(t Tokens) (Tokens, error) {
 	if t.AccessToken == "" || t.RefreshToken == "" || t.ExpiresIn <= 0 {
 		return Tokens{}, Upstream("Chabi's token answer is incomplete")
 	}
-	return Tokens(t), nil
+	return t, nil
 }
 
 func (c *REST) tokenCall(ctx context.Context, path string, meta ClientMeta, in any) (Tokens, error) {

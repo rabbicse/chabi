@@ -134,6 +134,7 @@ func testConfig(jwksURL string) Config {
 
 // fakeClient is a chabi.Client whose answers the tests set, counting calls.
 type fakeClient struct {
+	name      string // the transport it claims; "" is rest
 	mu        sync.Mutex
 	calls     map[string]int
 	metas     []chabi.ClientMeta
@@ -173,7 +174,12 @@ func (f *fakeClient) n(op string) int {
 	return f.calls[op]
 }
 
-func (f *fakeClient) Name() string { return "rest" }
+func (f *fakeClient) Name() string {
+	if f.name == "" {
+		return "rest"
+	}
+	return f.name
+}
 
 func notSet(op string) error {
 	return &chabi.Error{Status: 502, Code: "upstream_error", Message: op + " not set in this test"}

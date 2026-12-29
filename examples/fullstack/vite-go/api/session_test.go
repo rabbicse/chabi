@@ -203,7 +203,7 @@ func TestCookieAttributes(t *testing.T) {
 	for _, tc := range []struct {
 		origin, name string
 		secure       bool
-	}{{"http://localhost:3004", "chabi-vite-go", false}, {"https://app.example.com", "__Host-chabi-vite-go", true}} {
+	}{{testOrigin, testConfig("").CookieName, false}, {"https://app.example.com", "__Host-" + testConfig("").CookieName, true}} {
 		h := newHarness(t, func(c *Config) { c.AppOrigin = tc.origin })
 		h.fake.login = func(e, p string) (chabiTokens, error) { return h.tokens(), nil }
 		w := h.do("POST", "/bff/signin", `{"email":"ada@example.com","password":"pw"}`,

@@ -2,8 +2,8 @@
 // a backend-for-frontend for the Next.js web app (/bff/*) and a notes resource server for
 // bearer tokens (/api/*). It holds the client secret of one confidential Chabi application,
 // keeps each user's tokens in a sealed httpOnly cookie, and calls Chabi through IChabiClient.
-// This build speaks REST to Chabi; CHABI_TRANSPORT=graphql and grpc are refused at start
-// until those clients are added.
+// CHABI_TRANSPORT picks REST, GraphQL or gRPC for every call to Chabi. gRPC is plaintext
+// HTTP/2 (Chabi's listener has no TLS): keep CHABI_GRPC_TARGET on loopback or a private network.
 
 using System.Net.Http.Headers;
 using ChabiFullstack;
@@ -17,10 +17,6 @@ Config cfg;
 try
 {
     cfg = Config.From(key => builder.Configuration[key]);
-    if (cfg.Transport != "rest")
-    {
-        throw new ConfigException("CHABI_TRANSPORT: only rest is available in this backend so far");
-    }
 }
 catch (ConfigException e)
 {
@@ -42,14 +38,31 @@ services.AddHostedService<RefreshSweeper>();
 services.AddSingleton<NoteStore>();
 services.AddTransient<Bff>();
 services.AddSingleton(new ChabiCredentials(cfg.ClientId, cfg.ClientSecret));
-services.AddHttpClient<RestChabiClient>(http =>
-    {
-        http.BaseAddress = new Uri(cfg.ChabiUrl + "/");
-        http.Timeout = RestChabiClient.Timeout;
-        http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-    })
-    .ConfigurePrimaryHttpMessageHandler(RestChabiClient.NewHandler);
-services.AddTransient<IChabiClient>(sp => sp.GetRequiredService<RestChabiClient>());
+static void ChabiHttp(HttpClient http, Config cfg)
+{
+    http.BaseAddress = new Uri(cfg.ChabiUrl + "/");
+    http.Timeout = RestChabiClient.Timeout;
+    http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+}
+
+switch (cfg.Transport)
+{
+    case "graphql":
+        services.AddHttpClient<GraphqlChabiClient>(http => ChabiHttp(http, cfg))
+            .ConfigurePrimaryHttpMessageHandler(RestChabiClient.NewHandler);
+        services.AddTransient<IChabiClient>(sp => sp.GetRequiredService<GraphqlChabiClient>());
+        break;
+    case "grpc":
+        // The HTTP client factory is not used: the channel owns its connection and lives as long as the app.
+        services.AddSingleton<IChabiClient>(sp => new GrpcChabiClient(
+            GrpcChabiClient.NewChannel("http://" + cfg.GrpcTarget), sp.GetRequiredService<ChabiCredentials>(), Config.StackId));
+        break;
+    default:
+        services.AddHttpClient<RestChabiClient>(http => ChabiHttp(http, cfg))
+            .ConfigurePrimaryHttpMessageHandler(RestChabiClient.NewHandler);
+        services.AddTransient<IChabiClient>(sp => sp.GetRequiredService<RestChabiClient>());
+        break;
+}
 AccessTokens.Add(services, cfg);
 // Authentication brings ASP.NET Core Data Protection, which nothing here uses (the cookies
 // are sealed by Sealer). Keep its keys in memory so it writes no key files to disk.

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { ChabiApiError, MfaRequiredError, SignedOutError, TokenError } from "../../dist/index.js";
+import { ChabiApiError, MfaEnrollmentRequiredError, MfaRequiredError, SignedOutError, TokenError } from "../../dist/index.js";
 import { PublicClient, createPkce, memoryStore } from "../../dist/client.js";
 import { ConfidentialClient, RefreshGate } from "../../dist/server.js";
 import { createVerifier } from "../../dist/verify.js";
@@ -323,4 +323,69 @@ test("live: the MFA step with a recovery code", async () => {
   assert.ok(throughPkce.refreshToken);
   const claims = await verifierFor(env.CHABI_PKCE_CLIENT_ID).verify(throughPkce.accessToken);
   assert.deepEqual([claims.sub, claims.sid], [user.id, throughPkce.sessionId]);
+});
+
+test("live: the set-up of MFA that a tenant requires", async () => {
+  // A tenant of its own: the rule would end the sessions of the others.
+  const admin = (method, path, body) => app.request(method, `/api/v1/tenants${path}`, { bearer: env.CHABI_ADMIN_KEY, body });
+  const tenant = await admin("POST", "", { slug: `sdk-ts-mfa-${randomBytes(8).toString("hex")}`, name: "MFA required" });
+  const policy = await admin("PATCH", `/${tenant.id}/policy`, { mfa_required: "all" });
+  assert.equal(policy.mfa_required, "all");
+  const redirectUri = env.CHABI_PKCE_REDIRECT_URI;
+  const web = await admin("POST", `/${tenant.id}/applications`, { name: "web", type: "confidential", redirect_uris: [redirectUri] });
+  const native = await admin("POST", `/${tenant.id}/applications`, { name: "native", type: "public", redirect_uris: [redirectUri] });
+  const server = new ConfidentialClient({ ...connection, clientId: web.client_id, clientSecret: web.client_secret });
+  const program = new PublicClient({ ...connection, clientId: native.client_id });
+
+  const required = async (promise) => {
+    const error = await rejection(promise);
+    assert.ok(error instanceof MfaEnrollmentRequiredError, String(error));
+    assert.deepEqual([error.status, error.code], [401, "mfa_enrollment_required"]);
+    assert.ok(error.enrollmentToken !== "" && error.expiresIn > 0);
+    return error.enrollmentToken;
+  };
+  const signedIn = async (tokens, clientId, user) => {
+    assert.ok(tokens.refreshToken);
+    assert.equal(tokens.recoveryCodes?.length, 10);
+    assert.equal((await verifierFor(clientId).verify(tokens.accessToken)).sub, user.id);
+  };
+
+  // On a server, with the password route.
+  const given = newUser();
+  const user = await server.register(given);
+  const enrollmentToken = await required(server.login(given));
+  const setup = await server.beginMfaEnrollment({ enrollmentToken });
+  assert.ok(setup.otpauthUri.startsWith("otpauth://") && setup.expiresIn > 0);
+  await refused(server.loginMfa({ enrollmentToken, mfaCode: "000000" }), 401, "invalid_mfa_code");
+  const tokens = await server.loginMfa({ enrollmentToken, mfaCode: totp(setup.secret, Date.now()) });
+  await signedIn(tokens, web.client_id, user);
+  assert.equal((await server.refresh(tokens.refreshToken)).sessionId, tokens.sessionId);
+  await refused(server.beginMfaEnrollment({ enrollmentToken }), 401, "invalid_enrollment_token");
+  // From now on it is the usual second step.
+  const step = await rejection(server.login(given));
+  assert.ok(step instanceof MfaRequiredError, String(step));
+  await server.loginMfa({ mfaToken: step.mfaToken, mfaCode: tokens.recoveryCodes[0] });
+
+  // Through authorize, whose answer is checked for its state and issuer.
+  const other = newUser();
+  const second = await server.register(other);
+  const pkce = await createPkce();
+  const forCode = await required(server.authorize({ ...other, redirectUri, pkce }));
+  const app2 = await server.beginMfaEnrollment({ enrollmentToken: forCode });
+  const authorization = await server.authorize({ enrollmentToken: forCode, mfaCode: totp(app2.secret, Date.now()), redirectUri, pkce });
+  assert.equal(authorization.recoveryCodes?.length, 10);
+  const exchanged = await server.exchangeCode({ code: authorization.code, redirectUri, verifier: pkce.verifier });
+  assert.equal((await verifierFor(web.client_id).verify(exchanged.accessToken)).sub, second.id);
+
+  // In a program on the user's computer, with a session.
+  const own = newUser();
+  const third = await program.register(own);
+  const forProgram = await required(program.signInWithPkce({ ...own, redirectUri }));
+  const app3 = await program.beginMfaEnrollment({ enrollmentToken: forProgram });
+  const held = await program.signInWithPkce({ enrollmentToken: forProgram, mfaCode: totp(app3.secret, Date.now()), redirectUri });
+  await signedIn(held, native.client_id, third);
+  const session = program.session();
+  await session.adopt(held);
+  const replaced = await session.accessToken({ rejected: held.accessToken });
+  assert.equal((await verifierFor(native.client_id).verify(replaced)).sub, third.id);
 });

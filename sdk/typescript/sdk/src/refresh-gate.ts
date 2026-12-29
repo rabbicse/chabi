@@ -9,7 +9,7 @@
  * New, not independently reviewed, not published yet.
  */
 import { createHash } from "node:crypto";
-import { endsSession } from "./errors.js";
+import { endsSession, usedTokenUp } from "./errors.js";
 import { assertFunction } from "./http.js";
 import type { Forwarded } from "./server.js";
 import type { Tokens } from "./types.js";
@@ -29,17 +29,20 @@ export interface RefreshGateOptions {
   refresh(refreshToken: string, call?: RefreshCall): Promise<Tokens>;
   /**
    * For how long the outcome of a refresh is given to requests that still come with the
-   * old token. Default 30. It counts from the start of the refresh, so keep it well above
-   * the time limit of `refresh`. With 0 only a running refresh is shared.
+   * old token. Default 30. It counts from the arrival of the answer. With 0 only a running
+   * refresh is shared.
    */
   rememberSeconds?: number;
-  /** Milliseconds since the epoch. Default: `Date.now`. */
+  /**
+   * A clock in milliseconds, of which only differences count. Default: `performance.now`,
+   * which a change of the computer's clock does not move.
+   */
   now?: () => number;
 }
 
 interface Entry {
-  /** When it is to be dropped, in milliseconds. A refresh that is running is kept past that. */
-  readonly until: number;
+  /** When it is to be dropped, on the gate's clock. Set when the refresh has settled: until then it is kept. */
+  until: number;
   /** The session as the caller named it. */
   readonly sessionId: string | undefined;
   /** The session as the answer named it. */
@@ -48,6 +51,10 @@ interface Entry {
   /** The sessions that were forgotten while it ran: the answer can still name one of them. */
   readonly forgotten: Set<string>;
   readonly result: Promise<Tokens | null>;
+}
+
+function isText(value: unknown): boolean {
+  return typeof value === "string" && value !== "";
 }
 
 /**
@@ -76,13 +83,15 @@ export class RefreshGate {
     assertFunction(options.now, "now");
     this.#options = options;
     this.#rememberMs = remember * 1000;
-    this.#now = options.now ?? Date.now;
+    this.#now = options.now ?? (() => performance.now());
   }
 
   /**
    * The new tokens for this refresh token, or null when Chabi refused the token (code
    * `invalid_refresh_token`, `refresh_token_reused` or `invalid_grant`) or has disabled
-   * the account (`account_disabled`), as for a `Session`: the user has to sign in again.
+   * the account (`account_disabled`), and when its answer has no usable tokens, as for a
+   * `Session`: the user has to sign in again. A `refresh` of your own has to give an
+   * `accessToken` and a `refreshToken`.
    * Any other failure is thrown, to all who waited for it, and not remembered: keep the
    * session as it is, and the next call asks Chabi again. A wrong client secret
    * (`invalid_client`) is one of these. The limit of that: after a time-out, a lost answer
@@ -103,9 +112,11 @@ export class RefreshGate {
     const now = this.#dropOld();
     const key = createHash("sha256").update(refreshToken).digest("base64url");
     const known = this.#entries.get(key);
-    if (known !== undefined) return known.result;
+    // The drop does not reach an entry behind a newer one, when a clock of your own was set back.
+    if (known !== undefined && (known.running || known.until > now)) return known.result;
+    this.#entries.delete(key);
 
-    const started = { until: now + this.#rememberMs, sessionId, answeredId: undefined, running: true, forgotten: new Set<string>() };
+    const started = { until: 0, sessionId, answeredId: undefined, running: true, forgotten: new Set<string>() };
     // The entry gets the promise and not the token: nothing that outlives the call may hold that.
     const entry: Entry = Object.assign(started, { result: this.#outcome(key, started, this.#ask(refreshToken, call)) });
     this.#entries.set(key, entry);
@@ -132,9 +143,9 @@ export class RefreshGate {
 
   /**
    * Drops the entries past their time and returns the time. A refresh that is running
-   * stays: a second one would end the session. The entries are in the order they were
-   * made and live equally long, so behind the first settled one that has time left there
-   * is nothing to drop. (A clock that was set back only makes a drop later.)
+   * stays: a second one would end the session. The settled entries are in the order they
+   * settled and live equally long from then, so behind the first of them that has time
+   * left there is nothing to drop.
    */
   #dropOld(): number {
     const now = this.#now();
@@ -155,16 +166,28 @@ export class RefreshGate {
   async #outcome(key: string, entry: Omit<Entry, "result">, asked: Promise<Tokens>): Promise<Tokens | null> {
     try {
       const tokens = await asked;
+      // An answer without what the session goes on with: the token is used and there is no next one.
+      if (!isText(tokens?.accessToken) || !isText(tokens.refreshToken)) return null;
       entry.answeredId = tokens.sessionId;
       if (entry.answeredId !== undefined && entry.forgotten.has(entry.answeredId)) this.#drop(key, entry);
       return tokens;
     } catch (error) {
-      if (endsSession(error)) return null;
+      if (endsSession(error) || usedTokenUp(error)) return null;
       this.#drop(key, entry);
       throw error;
     } finally {
-      entry.running = false;
+      this.#settled(key, entry);
     }
+  }
+
+  /** Starts the time of an entry and puts it behind those that settled before it. */
+  #settled(key: string, entry: Omit<Entry, "result">): void {
+    entry.running = false;
+    entry.until = this.#now() + this.#rememberMs;
+    const kept = this.#entries.get(key);
+    if (kept !== entry) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, kept);
   }
 
   /** Drops this very entry: after a `forget` the key can be that of a newer one. */

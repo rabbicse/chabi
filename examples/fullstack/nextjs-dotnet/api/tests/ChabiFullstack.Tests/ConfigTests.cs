@@ -79,6 +79,11 @@ public class ConfigTests
     [InlineData("SESSION_REFRESH_LEEWAY_SECONDS", "ten")]
     [InlineData("TRUST_PROXY_HEADERS", "yes")]
     [InlineData("CHABI_URL", "chabi:8080")]
+    [InlineData("CHABI_GRPC_TARGET", "grpc")]
+    [InlineData("CHABI_GRPC_TARGET", "127.0.0.1:")]
+    [InlineData("CHABI_GRPC_TARGET", ":9090")]
+    [InlineData("CHABI_GRPC_TARGET", "127.0.0.1:99999")]
+    [InlineData("CHABI_GRPC_TARGET", "host:9090/path")]
     public void InvalidSettingStopsTheStartNamingTheSetting(string key, string? value)
     {
         var v = Minimal();

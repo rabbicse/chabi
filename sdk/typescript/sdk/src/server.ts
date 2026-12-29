@@ -10,11 +10,11 @@
  * New, not independently reviewed, not published yet.
  */
 import { AuthApi, connect, namesClientSecret } from "./api.js";
-import type { CallExtra, Credentials, DeviceOptions, Method } from "./api.js";
+import type { CallExtra, Credentials, DeviceOptions, Method, SecondStep } from "./api.js";
 import type { ClientOptions } from "./client.js";
 import { assertHeader } from "./http.js";
 import type { Pkce } from "./pkce.js";
-import type { Authorization, Introspection, Profile, Tokens, User } from "./types.js";
+import type { Authorization, Introspection, MfaEnrollment, Profile, Tokens, User } from "./types.js";
 import { VERSION } from "./version.js";
 
 export { RefreshGate } from "./refresh-gate.js";
@@ -154,7 +154,11 @@ export class ConfidentialClient {
     return this.#api.register(input, extraOf(call));
   }
 
-  /** Rejects with MfaRequiredError when the user has MFA: finish with `loginMfa`. */
+  /**
+   * Rejects with MfaRequiredError when the user has MFA: finish with `loginMfa`. Rejects
+   * with MfaEnrollmentRequiredError when the tenant requires MFA and the user has none:
+   * call `beginMfaEnrollment`, then `loginMfa`.
+   */
   async login(input: { email: string; password: string; deviceToken?: string }, call?: Call): Promise<Tokens> {
     return this.#api.login(input, extraOf(call));
   }
@@ -163,8 +167,18 @@ export class ConfidentialClient {
    * The second step. After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be
    * tried again with another code. A code that was accepted has used up both.
    */
-  async loginMfa(input: { mfaToken: string; mfaCode: string } & DeviceOptions, call?: Call): Promise<Tokens> {
+  async loginMfa(input: SecondStep & DeviceOptions, call?: Call): Promise<Tokens> {
     return this.#api.loginMfa(input, extraOf(call));
+  }
+
+  /**
+   * Sets up an authenticator app for a sign-in that was answered with
+   * MfaEnrollmentRequiredError. It opens no session: send the app's first code with the
+   * same `enrollmentToken` to `loginMfa` or `authorize`, whose result then has the
+   * `recoveryCodes`. Calling it again replaces the key that is waiting.
+   */
+  async beginMfaEnrollment(input: { enrollmentToken: string }, call?: Call): Promise<MfaEnrollment> {
+    return this.#api.beginMfaEnrollment(input, extraOf(call));
   }
 
   /** One use of a refresh token: the answer holds the next one, and a second use of this one ends the session. */
