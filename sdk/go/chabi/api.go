@@ -61,9 +61,12 @@ type ClientConfig struct {
 	//
 	// Its transport has to end a request when the context of the request ends, as that of
 	// net/http does. A call ends by its time limit all the same, but the transport may then
-	// still send a refresh token, or have its answer. While it is busy with a refresh, no other
-	// one with the same token is sent: a transport that never ends such a request keeps the
-	// session from refreshing until the user signs in again. A panic in it is an ErrUnavailable.
+	// still send a refresh token, or have its answer. While it is busy with a refresh, this
+	// client sends no other one with the same token: a transport that never ends such a request
+	// keeps the session from refreshing until the user signs in again. Another client does not
+	// know about it and does send the token, which Chabi takes for theft; a SessionConfig.Lock
+	// does not prevent that, because it is given back when the call ends. A panic in the
+	// transport is an ErrUnavailable.
 	HTTPClient *http.Client
 	// Now is the clock: time.Now by default.
 	Now func() time.Time
@@ -379,11 +382,11 @@ func (a *authAPI) Refresh(ctx context.Context, refreshToken Secret) (*Tokens, er
 	}
 	limited, cancel := context.WithTimeout(ctx, a.http.timeout)
 	defer cancel()
-	if tokens, err, found := a.late.take(ctx, limited, refreshToken.Reveal()); found {
+	if tokens, err, found := a.late.take(ctx, limited, keyOf(refreshToken)); found {
 		return tokens, err
 	}
 	r := a.identified(routeRefresh, members{"refresh_token": refreshToken})
-	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(refreshToken.Reveal(), ended, a.refreshed) }
+	r.givenUp = func(ended <-chan outcome[json.RawMessage]) { a.late.follow(keyOf(refreshToken), ended, a.refreshed) }
 	return a.refreshed(a.call(limited, r))
 }
 
@@ -406,7 +409,7 @@ func (a *authAPI) Logout(ctx context.Context, refreshToken Secret) error {
 	if err := needed(argument{"the refresh token", refreshToken.Reveal()}); err != nil {
 		return err
 	}
-	a.late.forget(refreshToken.Reveal())
+	a.late.forget(keyOf(refreshToken))
 	_, err := a.post(ctx, routeLogout, members{"refresh_token": refreshToken})
 	return err
 }

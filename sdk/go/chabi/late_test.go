@@ -33,6 +33,9 @@ func chabiOver(api *testAPI) roundTrip {
 			return answerWith(204, "")(r)
 		}
 		tokens, err := api.Refresh(context.Background(), body.RefreshToken)
+		if e := (*Error)(nil); errors.As(err, &e) && e.tokenUsedUp {
+			return answerWith(200, `{"data":{}}`)(r)
+		}
 		if e := (*Error)(nil); errors.As(err, &e) && e.Status != 0 {
 			return answerWith(e.Status, `{"error":{"code":"`+e.Code+`","message":"m"}}`)(r)
 		}
@@ -58,8 +61,8 @@ func withALateAnswer(t *testing.T, takes time.Duration, run func(t *testing.T, s
 		returned(t, "Adopt", s.Adopt(t.Context(), api.signIn("a")), nil)
 		api.takes = takes
 		givesUp(t, "the first call", s, 10*time.Second)
+		defer time.Sleep(time.Minute) // for the calls that are still running, also when a test stops
 		run(t, s, client, api, store)
-		time.Sleep(time.Minute) // for the calls that are still running
 	})
 }
 
@@ -190,6 +193,122 @@ func TestARefreshThatWasGivenUpIsNotSentAgain(t *testing.T) {
 		api.failNext(errDown)
 		time.Sleep(time.Minute)
 		nothingKept(t, "no answer, and nobody waits", client)
+	})
+}
+
+// Chabi has used the token up, but there are no new ones. Nobody may be waiting for that, and
+// the next call must not send the token again: Chabi would take it for theft.
+func TestALateAnswerThatEndsTheSessionIsKept(t *testing.T) {
+	disabled := apiError(403, CodeAccountDisabled, "m", nil)
+	noTokens := &Error{Code: CodeInvalidResponse, kind: kindUnavailable, tokenUsedUp: true}
+	for code, answer := range map[string]*Error{CodeAccountDisabled: disabled, CodeInvalidResponse: noTokens} {
+		ends := func(t *testing.T, what string, s *Session, client *PublicClient, api *testAPI, store *testStore, after time.Duration) {
+			t.Helper()
+			takes(t, after, func() {
+				_, err := s.ReplaceAccessToken(t.Context(), NewSecret("access-a-1"))
+				if cause, _ := errors.Unwrap(failed(t, err, ErrSignedOut, CodeSignedOut)).(*Error); cause == nil || cause.Code != code {
+					t.Errorf("%s, %s: the cause is %v", code, what, cause)
+				}
+			})
+			api.sent(code+", "+what, "refresh-a-1")
+			store.has(t, code+", "+what, "")
+			nothingKept(t, code+", "+what, client)
+		}
+		withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+			api.failNext(answer)
+			ends(t, "a call waits", s, client, api, store, 2*time.Second)
+		})
+		withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+			api.failNext(answer)
+			time.Sleep(time.Minute)
+			ends(t, "nobody waits", s, client, api, store, 0)
+		})
+		withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+			api.failNext(answer)
+			time.Sleep(time.Minute)
+			nowTakes(api, time.Second)
+			returned(t, "SignOut", s.SignOut(t.Context()), nil)
+			nothingKept(t, code+", SignOut", client)
+		})
+		withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+			api.failNext(answer)
+			time.Sleep(keepsRefusal + 3*time.Second)
+			synctest.Wait()
+			nothingKept(t, code+", nobody asked", client)
+		})
+	}
+}
+
+// An application that prints what it can reach must not see the token that is waited for.
+func TestARefreshThatWasGivenUpShowsNoToken(t *testing.T) {
+	withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+		for _, when := range []string{"before the answer", "after the answer"} {
+			for form, text := range printedWith(client.authAPI, usualVerbs) {
+				noMarker(t, when+", "+form, text, "refresh-a-1", "refresh-a-2", "access-a-2")
+			}
+			api.sent(when, "refresh-a-1") // its lock is also for the race detector: the answer comes after the printing
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+	})
+}
+
+// A timer that goes on would keep the tokens in memory for days.
+func TestTheTokensOfALateAnswerAreLetGo(t *testing.T) {
+	theCall := func(client *PublicClient) *lateRefresh {
+		client.late.mu.Lock()
+		defer client.late.mu.Unlock()
+		for _, call := range client.late.calls {
+			return call
+		}
+		return nil
+	}
+	for name, letGo := range map[string]func(*testing.T, *Session) error{
+		"the tokens are taken": func(t *testing.T, s *Session) error {
+			_, err := s.ReplaceAccessToken(t.Context(), NewSecret("access-a-1"))
+			return err
+		},
+		"SignOut": func(t *testing.T, s *Session) error { return s.SignOut(t.Context()) },
+	} {
+		withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+			time.Sleep(time.Minute)
+			nowTakes(api, time.Second)
+			call := theCall(client)
+			if call == nil || call.timer == nil {
+				t.Fatalf("%s: the answer is not kept for a time", name)
+			}
+			returned(t, name, letGo(t, s), nil)
+			if call.timer.Stop() {
+				t.Errorf("%s: the timer still ran", name)
+			}
+		})
+	}
+	withALateAnswer(t, 12*time.Second, func(t *testing.T, s *Session, client *PublicClient, api *testAPI, store *testStore) {
+		call := theCall(client)
+		nowTakes(api, time.Second)
+		returned(t, "SignOut", s.SignOut(t.Context()), nil)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if call.timer != nil {
+			t.Error("a timer was started for an answer that nobody can ask for")
+		}
+	})
+}
+
+func TestAnOldLateRefreshDoesNotRemoveANewerOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var late lateRefreshes
+		key, read := keyOf(NewSecret("refresh-a-1")), func(json.RawMessage, error) (*Tokens, error) { return nil, errDown }
+		first, second := make(chan outcome[json.RawMessage], 1), make(chan outcome[json.RawMessage], 1)
+		late.follow(key, first, read)
+		late.forget(key)
+		late.follow(key, second, read)
+		first <- outcome[json.RawMessage]{}
+		synctest.Wait()
+		if late.calls[key] == nil {
+			t.Error("the newer one is gone")
+		}
+		second <- outcome[json.RawMessage]{}
 	})
 }
 
