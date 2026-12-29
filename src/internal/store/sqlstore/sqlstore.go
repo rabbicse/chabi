@@ -748,6 +748,52 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 	return roles, s.loadPermissions(ctx, roles)
 }
 
+func (s *Store) AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error {
+	// As in AssignRole, both sides must belong to the tenant.
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.q(`SELECT
+		(SELECT COUNT(*) FROM applications WHERE tenant_id = ? AND id = ?) +
+		(SELECT COUNT(*) FROM roles WHERE tenant_id = ? AND id = ?)`), tenantID, applicationID, tenantID, roleID).Scan(&n); err != nil {
+		return mapErr(err)
+	}
+	if n != 2 {
+		return domain.ErrNotFound
+	}
+	_, err := s.exec(ctx, "INSERT INTO application_roles (application_id, role_id, created_at) VALUES (?, ?, ?)", applicationID, roleID, ms(at))
+	if errors.Is(err, domain.ErrConflict) {
+		return nil // already assigned
+	}
+	return err
+}
+
+func (s *Store) UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error {
+	return s.execOne(ctx, `DELETE FROM application_roles WHERE application_id = ? AND role_id = ?
+		AND application_id IN (SELECT id FROM applications WHERE tenant_id = ?)`, applicationID, roleID, tenantID)
+}
+
+func (s *Store) ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT r.id, r.tenant_id, r.name, r.description, r.created_at, r.updated_at
+		FROM roles r JOIN application_roles ar ON ar.role_id = r.id
+		WHERE r.tenant_id = ? AND ar.application_id = ? ORDER BY r.name`), tenantID, applicationID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	roles := []*domain.Role{}
+	for rows.Next() {
+		r, err := scanRole(rows)
+		if err != nil {
+			return nil, err
+		}
+		roles = append(roles, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return roles, s.loadPermissions(ctx, roles)
+}
+
 // ---- sessions ----
 
 const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id, auth_methods"
