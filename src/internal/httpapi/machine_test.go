@@ -193,6 +193,19 @@ func TestMachineScopes(t *testing.T) {
 	}
 }
 
+func TestMachineScopeOfAnApplicationWithoutRoles(t *testing.T) {
+	h := newHarness(t, nil)
+	m := machineClient(t, h, "acme")
+
+	status, body := m.grant("ledger:read")
+	if status != 400 || body["error"] != "invalid_scope" {
+		t.Fatalf("with a scope: %d %v", status, body)
+	}
+	if status, body = m.grant("-"); status != 200 || body["access_token"] == nil {
+		t.Fatalf("without a scope: %d %v", status, body)
+	}
+}
+
 func TestMachineTokenIsRefusedByTheManagementAPI(t *testing.T) {
 	h := newHarness(t, nil)
 	m := machineClient(t, h, "acme")

@@ -192,6 +192,9 @@ curl localhost:8080$T/applications/$APP_ID/roles -H "Authorization: Bearer $AUTH
 curl localhost:8080$T/applications/$APP_ID/effective-permissions -H "Authorization: Bearer $AUTH"
 ```
 
+Listing an application's roles shows each role's permissions as stored, including reserved
+`chabi:` and `keyora:` ones; the effective-permissions view shows what a token can carry.
+
 All four need the root key or an administrator of that tenant. Assigning a role to a public
 application is `not_confidential`, and assigning the built-in `chabi-admin` role is
 `reserved`. The same operations are in [GraphQL](graphql.md) and [gRPC](grpc.md).

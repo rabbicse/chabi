@@ -137,8 +137,13 @@ func (c *ConfidentialClient) Introspect(ctx context.Context, token Secret) (*Int
 	return introspectionOf(answer)
 }
 
-// ClientCredentials gives an access token of the application itself, with no user, no roles
-// and no refresh token. Ask for another one before it ends.
+// ClientCredentials gives an access token of the application itself, with no user and no
+// refresh token. Ask for another one before it ends.
+//
+// The token carries roles and permissions only if a tenant administrator gave the
+// application roles. The verifiers and the permission middleware accept such a token when its
+// audience is theirs, so a handler that needs a user must check for one: a token of this
+// grant has no session (SessionID is empty) and its subject is the client ID.
 func (c *ConfidentialClient) ClientCredentials(ctx context.Context) (*Tokens, error) {
 	return c.token(forNobody(ctx), url.Values{"grant_type": {"client_credentials"}})
 }

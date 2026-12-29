@@ -26,9 +26,7 @@ breaking changes; they are marked **Breaking**.
   - The client-credentials grant reads the `scope` parameter of RFC 6749, a list of
     permission names that narrows the token (REST form field `scope`, GraphQL
     `TokenInput.scope`, gRPC `TokenRequest.scope`). A name the application does not hold is
-    the `invalid_scope` error. **An application with no roles that already sends a `scope`,
-    which was ignored before, now gets `invalid_scope`.** An empty value, or only spaces,
-    counts as none.
+    the `invalid_scope` error. An empty value, or only spaces, counts as none.
   - Introspection of a machine token reports the roles and permissions that the token
     carries and the application still holds, and a new `scope` member (GraphQL
     `TokenIntrospection.scope`, gRPC `IntrospectResponse.scope`).
@@ -50,8 +48,6 @@ breaking changes; they are marked **Breaking**.
     client ID, not a user ID. Test `Claims.IsMachine` where a handler needs a user.
   - A machine token of the guard's own `Audience` application is still accepted, as before,
     and can now carry permissions.
-  - An ID token issued for another audience is now refused with `guard.ErrIDToken` (before:
-    the audience error).
 
 - **TypeScript SDK: the set-up of MFA that a tenant requires** (the SDK is new, not
   independently reviewed, not published yet). `MfaEnrollmentRequiredError` carries the
@@ -655,6 +651,15 @@ breaking changes; they are marked **Breaking**.
   (`last_login_at`).
 
 ### Changed
+
+- **Upgrade note: a client-credentials request with a `scope` can now be refused.** The
+  parameter was ignored before. It is now read, so an application with no roles that already
+  sends one gets `invalid_scope`. Stop sending it, or give the application roles that hold
+  those permissions.
+- The client-credentials grant now reads the database for the application's roles, so it no
+  longer succeeds from cached data while the database is down.
+- **Go guard:** an ID token issued for another audience is now refused with
+  `guard.ErrIDToken` (before: the audience error).
 
 - **A shared sign-in ends when its new `sso_token` was not delivered.** Single sign-on is not
   ready to use. If a sign-in through the sign-in app fails after it created the shared

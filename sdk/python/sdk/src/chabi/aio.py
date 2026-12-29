@@ -599,7 +599,13 @@ class AsyncConfidentialClient(ConfidentialRules):
         return _ops.read_introspect(await self._send(_ops.build_introspect(self._identify, token)))
 
     async def client_credentials(self) -> Tokens:
-        """An access token of the application itself: no user, no roles and no refresh token."""
+        """An access token of the application itself: no user and no refresh token.
+
+        It carries roles and permissions only if a tenant administrator gave the application
+        roles. The verifiers and the permission checks accept it when its audience is theirs,
+        so a handler that needs a user must check for one: such a token has no ``sid`` and its
+        ``sub`` equals the client ID.
+        """
         request = _ops.build_client_credentials(self._identify)
         return _ops.read_client_credentials(await self._send(request), time.time())
 
