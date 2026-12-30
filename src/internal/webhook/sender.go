@@ -66,7 +66,7 @@ func New(opt Options) *HTTPSender {
 	s.client = &http.Client{
 		Timeout:       s.timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
+		Transport: noLocation{&http.Transport{
 			Proxy:                  nil, // a proxy would connect to addresses nobody checked
 			DialContext:            s.dial,
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: opt.RootCAs},
@@ -78,7 +78,7 @@ func New(opt Options) *HTTPSender {
 			// Every delivery resolves and checks again, and no idle
 			// connection is held for a customer's host.
 			DisableKeepAlives: true,
-		},
+		}},
 	}
 	return s
 }
@@ -88,6 +88,19 @@ func Default() *HTTPSender { return New(Options{}) }
 
 // CheckURL applies the registration rules with this sender's address rule.
 func (s *HTTPSender) CheckURL(raw string) error { return CheckURL(raw, s.allowHTTP, s.allow) }
+
+// noLocation removes Location from every redirect. A redirect is never
+// followed, and net/http would turn one it cannot parse into an error that
+// loses the status.
+type noLocation struct{ next http.RoundTripper }
+
+func (t noLocation) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err == nil && resp.StatusCode/100 == 3 {
+		resp.Header.Del("Location")
+	}
+	return resp, err
+}
 
 // failure is an error that already has its reason.
 type failure string
@@ -106,6 +119,11 @@ func (s *HTTPSender) control(_, address string, _ syscall.RawConn) error {
 // dial resolves the host once, refuses it if any answer is not allowed, and
 // connects to a checked address as a literal, so no second lookup can change
 // where the request goes.
+//
+// The connection is given a deadline of its own: after a 101 net/http hands it
+// over raw, where no context or client timeout reaches it. The dial context has
+// lost the request's deadline (the transport detaches it), so this is s.timeout
+// from the start of the dial.
 func (s *HTTPSender) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -119,18 +137,25 @@ func (s *HTTPSender) dial(ctx context.Context, network, addr string) (net.Conn, 
 	} else if ips, err = s.lookup(ctx, host); err != nil || len(ips) == 0 {
 		return nil, failure(ReasonDNS)
 	}
+	checked := make([]netip.Addr, len(ips)) // ips belongs to the resolver
 	for i, ip := range ips {
-		ips[i] = ip.Unmap()
-		if !s.allow(ips[i]) {
+		checked[i] = ip.Unmap()
+		if !s.allow(checked[i]) {
 			return nil, failure(ReasonBlockedAddress)
 		}
 	}
+	deadline, _ := ctx.Deadline() // set above
 	d := net.Dialer{Timeout: connectTimeout, Control: s.control}
-	for _, ip := range ips {
+	for _, ip := range checked {
 		var conn net.Conn
-		if conn, err = d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); err == nil {
-			return conn, nil
+		if conn, err = d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); err != nil {
+			continue
 		}
+		if err = conn.SetDeadline(deadline); err != nil {
+			conn.Close()
+			continue
+		}
+		return conn, nil
 	}
 	return nil, err
 }
@@ -173,6 +198,10 @@ func (s *HTTPSender) Send(ctx context.Context, r Request) Result {
 		}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// The body is the raw connection. Nothing in it is wanted.
+		return Result{Status: resp.StatusCode, Reason: ReasonStatus}
+	}
 	// Read a little and throw it away. A receiver that stalls has not
 	// answered in time; any other read error leaves the status standing.
 	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))

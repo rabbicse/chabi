@@ -174,6 +174,99 @@ func TestSenderDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+// The connection itself must end, whatever reads it: a peer that keeps sending
+// a byte now and then is cut off too.
+func TestDialSetsADeadline(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for range 150 {
+					if _, err := c.Write([]byte("x")); err != nil {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
+		}
+	}()
+	loopback := only(netip.MustParseAddr("127.0.0.1"))
+	read := func(ctx context.Context, timeout time.Duration) {
+		t.Helper()
+		conn, err := webhook.Dial(webhook.New(webhook.Options{Timeout: timeout, Allow: loopback}), ctx, "tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		start := time.Now()
+		_, err = io.Copy(io.Discard, conn)
+		var n net.Error
+		if !errors.As(err, &n) || !n.Timeout() {
+			t.Errorf("reading ended with %v, want a timeout", err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("took %v", d)
+		}
+	}
+	read(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	read(ctx, 0)
+}
+
+// The dialer asks again about the socket it is about to connect.
+func TestSenderDialsThroughControl(t *testing.T) {
+	r := webhooktest.New(t)
+	var asked atomic.Int32
+	s := webhook.New(webhook.Options{
+		Allow:   func(netip.Addr) bool { return asked.Add(1) == 1 },
+		RootCAs: r.Pool(),
+		Lookup:  answer(r.Addr()),
+	})
+	wantResult(t, send(s, named(t, r, "hook.example.com")), 0, webhook.ReasonBlockedAddress)
+	wantUntouched(t, r)
+}
+
+func TestSenderLeavesTheLookupAnswerAlone(t *testing.T) {
+	r := webhooktest.New(t)
+	mapped := netip.AddrFrom16(r.Addr().As16())
+	addrs := []netip.Addr{mapped}
+	s := webhook.New(webhook.Options{Allow: only(r.Addr()), RootCAs: r.Pool(), Lookup: answer(addrs...)})
+	wantResult(t, send(s, named(t, r, "hook.example.com")), 200, "")
+	if addrs[0] != mapped {
+		t.Errorf("the lookup's slice was written to: %v", addrs[0])
+	}
+}
+
+// A Location that net/http cannot parse, or none at all, is still a redirect.
+func TestSenderReportsAnyRedirect(t *testing.T) {
+	r := webhooktest.New(t)
+	s := r.Sender()
+	for _, location := range []string{"https://%zz", "://", ""} {
+		for _, status := range []int{301, 302, 303, 307, 308} {
+			r.RespondWith(func(w http.ResponseWriter, _ *http.Request) {
+				if location != "" {
+					w.Header().Set("Location", location)
+				}
+				w.WriteHeader(status)
+			})
+			wantResult(t, send(s, r.URL()), status, webhook.ReasonRedirect)
+		}
+	}
+	if err := webhook.CheckRedirect(s); err != http.ErrUseLastResponse {
+		t.Errorf("CheckRedirect = %v", err)
+	}
+}
+
 func TestSenderLimitsTimeAndSize(t *testing.T) {
 	r := webhooktest.New(t)
 	sender := func(timeout time.Duration) *webhook.HTTPSender {
@@ -203,6 +296,26 @@ func TestSenderLimitsTimeAndSize(t *testing.T) {
 		start := time.Now()
 		wantResult(t, send(sender(200*time.Millisecond), r.URL()), 200, webhook.ReasonTimeout)
 		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("took %v", d)
+		}
+	})
+	t.Run("101_then_stall", func(t *testing.T) {
+		// net/http hands over the raw connection after a 101, out of reach
+		// of the context and of Client.Timeout.
+		r.RespondWith(func(w http.ResponseWriter, _ *http.Request) {
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+			_ = rw.Flush()
+			time.Sleep(3 * time.Second)
+		})
+		start := time.Now()
+		wantResult(t, send(sender(2*time.Second), r.URL()), 101, webhook.ReasonStatus)
+		if d := time.Since(start); d > time.Second {
 			t.Errorf("took %v", d)
 		}
 	})
