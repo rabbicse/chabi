@@ -59,3 +59,6 @@ func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 func (s *Service) ProofForTest(ctx context.Context, d *DPoP) (*jwt.DPoPProof, error) {
 	return s.proof(ctx, d)
 }
+
+// CheckProofForTest exposes checkProof, which verifies without recording.
+func (s *Service) CheckProofForTest(d *DPoP) error { return s.checkProof(d) }

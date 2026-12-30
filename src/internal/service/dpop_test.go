@@ -40,6 +40,10 @@ type proofStore struct {
 func (p *proofStore) UseDPoPProof(ctx context.Context, id string, expiresAt time.Time) error {
 	p.calls.Add(1)
 	p.expires.Store(&expiresAt)
+	// A database gives up when the request is cancelled.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.panics {
 		panic("store")
 	}
@@ -316,6 +320,58 @@ func TestProofStoreFailureIsNotAProofError(t *testing.T) {
 	}
 }
 
+// Verifying alone writes nothing, and passing it accepts nothing: only proof
+// hands out a proof, and it records first.
+func TestCheckingAProofWritesNothing(t *testing.T) {
+	w, st := proofWorld(t)
+	raw := w.rawProof(dpopKey(t), "one", "POST", proofURL, 0)
+	d := oneProof(raw)
+	for range 3 {
+		must(t, w.Svc.CheckProofForTest(d))
+	}
+	if n := st.calls.Load(); n != 0 {
+		t.Fatalf("verifying asked for %d proof records", n)
+	}
+	// Another request spends the proof first: having checked it is worth
+	// nothing.
+	_, err := w.Svc.ProofForTest(ctx, oneProof(raw))
+	must(t, err)
+	must(t, w.Svc.CheckProofForTest(d))
+	p, err := w.Svc.ProofForTest(ctx, d)
+	wantReason(t, p, err, "replayed")
+	if n := st.calls.Load(); n != 2 {
+		t.Fatalf("%d proof records asked for, want 2", n)
+	}
+
+	bad := oneProof("nonsense")
+	wantReason(t, nil, w.Svc.CheckProofForTest(bad), "malformed")
+	p, err = w.Svc.ProofForTest(ctx, bad)
+	wantReason(t, p, err, "malformed")
+	must(t, w.Svc.CheckProofForTest(nil))
+	if n := st.calls.Load(); n != 2 {
+		t.Fatalf("an invalid proof was recorded")
+	}
+}
+
+// A request cancelled while its proof is recorded is refused, and stays so.
+func TestProofRecordingOnACancelledContextStaysRefused(t *testing.T) {
+	w, st := proofWorld(t)
+	d := w.proofFor(dpopKey(t), "POST", proofURL, "")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	p, err := w.Svc.ProofForTest(cancelled, d)
+	if p != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, %v", p, err)
+	}
+	p, err = w.Svc.ProofForTest(ctx, d)
+	if p != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("asked again: got %v, %v", p, err)
+	}
+	if n := st.calls.Load(); n != 1 {
+		t.Fatalf("%d proof records asked for, want 1", n)
+	}
+}
+
 // A refusal is logged once, with its reason and nothing of the proof.
 func TestProofRefusalLog(t *testing.T) {
 	var log bytes.Buffer
@@ -330,17 +386,30 @@ func TestProofRefusalLog(t *testing.T) {
 	_, err = svc.ProofForTest(ctx, oneProof(raw))
 	must(t, err)
 	d := oneProof(raw)
+	d.RequestID = "req-42"
 	for range 3 {
 		p, err := svc.ProofForTest(ctx, d)
 		wantReason(t, p, err, "replayed")
 	}
 	out := log.String()
-	if strings.Count(out, "dpop proof refused") != 1 || !strings.Contains(out, "reason=replayed") || !strings.Contains(out, "level=INFO") {
+	if strings.Count(out, "dpop proof refused") != 1 || !strings.Contains(out, "reason=replayed") || !strings.Contains(out, "level=INFO") ||
+		!strings.Contains(out, "request_id=req-42") {
 		t.Fatalf("unexpected log: %q", out)
 	}
 	for _, secret := range append(strings.Split(raw, "."), raw, "secret-jti-value") {
 		if strings.Contains(out, secret) {
 			t.Fatalf("the log holds part of the proof: %q", out)
 		}
+	}
+
+	log.Reset()
+	d = oneProof("nonsense")
+	d.RequestID = "req-43"
+	wantReason(t, nil, svc.CheckProofForTest(d), "malformed")
+	_, err = svc.ProofForTest(ctx, d)
+	wantReason(t, nil, err, "malformed")
+	out = log.String()
+	if strings.Count(out, "dpop proof refused") != 1 || !strings.Contains(out, "request_id=req-43") {
+		t.Fatalf("unexpected log: %q", out)
 	}
 }
