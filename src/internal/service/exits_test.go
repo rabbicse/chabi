@@ -60,7 +60,8 @@ var userExits = map[string]audience{
 // opaqueExits lists the functions that give out a value whose content the types
 // do not tell (any, or raw JSON), and why no user is in it.
 var opaqueExits = map[string]string{
-	"New": "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.UserInfo": "the values of the fields that the application lists, chosen by tokenFields",
+	"New":              "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
 }
 
 // packageFuncs are the exported functions of the package, and otherTypes its
@@ -270,6 +271,9 @@ func TestViewsAreMadeInOnePlace(t *testing.T) {
 	}
 	files := 0
 	must(t, filepath.WalkDir(filepath.Join("..", ".."), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == "ssotest" {
+			return filepath.SkipDir // test code: the User of its world is no view
+		}
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
 			path == filepath.Join("..", "..", "internal", "service", "views.go") {
 			return err
@@ -290,53 +294,135 @@ func TestViewsAreMadeInOnePlace(t *testing.T) {
 	}
 }
 
-// viewsMade finds composite literals, conversions, new, and variables and
-// fields of the view types themselves. A pointer to a view is no new view.
+// viewsMade finds the code that makes a view of a user or changes whose view
+// one is: composite literals (also those that leave out their type inside a
+// list or a map), conversions, new, variables and fields of the view types
+// themselves, types declared from them, and assignments to the User of anything.
+// A pointer to a view is no new view, and neither is a list of pointers. Not
+// found: an assignment to the Fields of a view, which looks like one to the
+// Fields of any other type.
 func viewsMade(file *ast.File) (at []token.Pos) {
-	isView := func(e ast.Expr) bool {
-		if s, ok := e.(*ast.SelectorExpr); ok {
-			e = s.Sel
+	found := func(n ast.Node, made bool) {
+		if made {
+			at = append(at, n.Pos())
 		}
-		id, ok := e.(*ast.Ident)
-		return ok && slices.Contains([]string{"UserView", "AdminUserView"}, id.Name)
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
-		var e ast.Expr
 		switch n := n.(type) {
 		case *ast.CompositeLit:
-			e = n.Type
+			if n.Type != nil {
+				found(n, isView(n.Type))
+				for _, inner := range untyped(n, n.Type) {
+					found(inner, true)
+				}
+			}
 		case *ast.CallExpr:
-			e = ast.Unparen(n.Fun)
+			e := ast.Unparen(n.Fun)
 			if p, ok := e.(*ast.StarExpr); ok { // (*UserView)(x)
 				e = p.X
 			}
 			if id, ok := e.(*ast.Ident); ok && id.Name == "new" && len(n.Args) == 1 {
 				e = n.Args[0]
 			}
+			found(n, isView(e))
 		case *ast.ValueSpec:
-			e = n.Type
+			found(n, isView(n.Type))
 		case *ast.Field:
-			e = n.Type
-		}
-		if e != nil && isView(e) {
-			at = append(at, n.Pos())
+			found(n, isView(n.Type))
+		case *ast.TypeSpec:
+			found(n, isView(pointee(n.Type)))
+		case *ast.AssignStmt:
+			for _, to := range n.Lhs {
+				sel, ok := pointee(to).(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "Fields" { // v.User.Fields = u.Fields
+					sel, ok = ast.Unparen(sel.X).(*ast.SelectorExpr)
+				}
+				found(to, ok && sel.Sel.Name == "User")
+			}
 		}
 		return true
 	})
 	return at
 }
 
+// isView reports whether e names a view type.
+func isView(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		e = s.Sel
+	}
+	id, ok := e.(*ast.Ident)
+	return ok && slices.Contains([]string{"UserView", "AdminUserView"}, id.Name)
+}
+
+// pointee is e without its stars.
+func pointee(e ast.Expr) ast.Expr {
+	for {
+		p, ok := ast.Unparen(e).(*ast.StarExpr)
+		if !ok {
+			return ast.Unparen(e)
+		}
+		e = p.X
+	}
+}
+
+// untyped finds the views in lit, of type typ, that are written without their
+// type: the elements of a list and the keys and values of a map.
+func untyped(lit *ast.CompositeLit, typ ast.Expr) (made []ast.Node) {
+	var key, elem ast.Expr
+	switch t := pointee(typ).(type) {
+	case *ast.ArrayType:
+		elem = t.Elt
+	case *ast.MapType:
+		key, elem = t.Key, t.Value
+	default:
+		return nil
+	}
+	look := func(e, typ ast.Expr) {
+		if inner, ok := e.(*ast.CompositeLit); ok && inner.Type == nil && typ != nil {
+			if isView(pointee(typ)) {
+				made = append(made, inner)
+			}
+			made = append(made, untyped(inner, typ)...)
+		}
+	}
+	for _, e := range lit.Elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			look(kv.Key, key)
+			e = kv.Value
+		}
+		look(e, elem)
+	}
+	return made
+}
+
 // TestViewsMade: the check above finds each way to make a view.
 func TestViewsMade(t *testing.T) {
 	for src, want := range map[string]int{
-		`var v = &service.UserView{User: a.User}`:       1,
-		`var v = UserView(a)`:                           1,
-		`var v = (*service.AdminUserView)(p)`:           1,
-		`var v = new(service.UserView)`:                 1,
-		`var v service.UserView`:                        1,
-		`type p struct{ service.UserView }`:             1,
-		`type p struct{ *service.UserView }`:            0,
-		`func f(v *service.UserView) { use(v.Fields) }`: 0,
+		`var v = &service.UserView{User: a.User}`:                        1,
+		`var v = UserView(a)`:                                            1,
+		`var v = (*service.AdminUserView)(p)`:                            1,
+		`var v = new(service.UserView)`:                                  1,
+		`var v service.UserView`:                                         1,
+		`type p struct{ service.UserView }`:                              1,
+		`type p struct{ *service.UserView }`:                             0,
+		`func f(v *service.UserView) { use(v.Fields) }`:                  0,
+		`var v = []*service.UserView{{User: a.User}, {}}`:                2,
+		`var v = []service.UserView{3: {}}`:                              1,
+		`var v = []*service.UserView{&service.UserView{}}`:               1,
+		`var v = map[string]*service.AdminUserView{"a": {User: a.User}}`: 1,
+		`var v = map[service.UserView]int{{}: 1}`:                        1,
+		`var v = map[string][]*service.UserView{"a": {{User: a.User}}}`:  1,
+		`var v = []*service.UserView{a, b}`:                              0,
+		`var v = []page{{User: a.User}}`:                                 0,
+		`type own service.UserView`:                                      1,
+		`type own = service.UserView`:                                    1,
+		`type own *service.UserView`:                                     1,
+		`func f() { v.User = u }`:                                        1,
+		`func f() { n, a.v.User = 1, u }`:                                1,
+		`func f() { *v.User = *u }`:                                      1,
+		`func f() { v.User.Fields = u.Fields }`:                          1,
+		`func f() { u := v.User; opts.User.Name = "x"; u.Fields = nil }`: 0,
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\n"+src, 0)
 		must(t, err)

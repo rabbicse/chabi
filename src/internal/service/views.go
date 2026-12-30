@@ -10,7 +10,8 @@ import (
 // A user leaves the service only as a view for one reader: UserView for the
 // user, AdminUserView for an administrator. Both have the same JSON. They are two
 // types so that a method cannot give one reader the view of the other, and only
-// this file makes them.
+// this file makes them or sets their User (TestViewsAreMadeInOnePlace). That test
+// cannot see other code that sets the Fields of a view: none may.
 //
 // The User in a view is a copy without its Fields: whoever converts a view by
 // hand cannot reach a value that its reader may not see. The values in a view are
@@ -146,20 +147,25 @@ func (s *Service) applicationViews(ctx context.Context, tenantID string, as []*d
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]string, len(declared))
-	for _, f := range declared {
-		names[f.ID] = f.Name
-	}
 	out := make([]*ApplicationView, len(as))
 	for i, a := range as {
-		out[i] = &ApplicationView{Application: a, TokenFields: []string{}}
-		for _, id := range a.TokenFields {
-			if name, ok := names[id]; ok {
-				out[i].TokenFields = append(out[i].TokenFields, name)
+		out[i] = applicationViewOf(a, declared)
+	}
+	return out, nil
+}
+
+// applicationViewOf is the view of a, given the declarations of its tenant. A
+// listed field that was deleted is left out.
+func applicationViewOf(a *domain.Application, declared []*domain.UserField) *ApplicationView {
+	v := &ApplicationView{Application: a, TokenFields: []string{}}
+	for _, id := range a.TokenFields {
+		for _, f := range declared {
+			if f.ID == id {
+				v.TokenFields = append(v.TokenFields, f.Name)
 			}
 		}
 	}
-	return out, nil
+	return v
 }
 
 // declarations reads the tenant's fields as they are now, if they are needed.

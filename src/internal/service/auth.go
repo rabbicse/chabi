@@ -675,7 +675,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 		return nil, err
 	}
 	if g == nil {
-		if g, err = s.grantsOf(ctx, u); err != nil {
+		if g, err = s.grantsOf(ctx, app, u); err != nil {
 			return nil, err
 		}
 	}
@@ -852,11 +852,18 @@ func (s *Service) liveRefreshToken(ctx context.Context, app *domain.Application,
 
 // refreshGrants refuses a refresh of the live session sess if its user's
 // access token would be too long. It changes nothing, but audits that refusal.
-// Anything else, a read error included, is no error, and Refresh goes on
-// exactly as it would without it. The grants are those it checked, or nil.
+// A read that fails is an error too, so that it does not cost the token. For
+// anything else Refresh goes on exactly as it would without it. The grants are
+// those it checked, or nil.
 func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, sess *domain.Session, m Meta) (*grants, error) {
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
-	if err != nil || u.Status != domain.StatusActive {
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != domain.StatusActive {
 		return nil, nil
 	}
 	// A session whose shared sign-in has ended is unusable whatever its size:
@@ -864,11 +871,7 @@ func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, se
 	if s.checkSSOLink(ctx, sess) != nil {
 		return nil, nil
 	}
-	g, err := s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
-	if errors.Is(err, domain.ErrTokenTooLarge) {
-		return nil, err
-	}
-	return g, nil
+	return s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
 }
 
 // Logout revokes the session a refresh token belongs to. It always succeeds,

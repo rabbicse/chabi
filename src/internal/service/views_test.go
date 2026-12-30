@@ -400,3 +400,24 @@ func TestDamagedValueHasNoTag(t *testing.T) {
 	}()
 	t.Fatalf("a damaged value got the tag %s", service.ETag(v))
 }
+
+// TestSecondStepAnswersAClearedLock: the view is made before the second step,
+// which clears a lock that wrong passwords set in between.
+func TestSecondStepAnswersAClearedLock(t *testing.T) {
+	w := newMFAWorld(t)
+	token := w.challenge()
+	for range 5 {
+		_, _, err := w.Svc.Login(ctx, w.app, w.user.Email, "wrong-password-123", meta)
+		wantErr(t, err, domain.ErrInvalidCredentials)
+	}
+	if u, err := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID); err != nil || u.LockedUntil == nil {
+		t.Fatalf("the account is not locked: %v", err)
+	}
+	_, v, err := w.Svc.LoginMFA(ctx, w.app, token, w.code(), meta)
+	must(t, err)
+	stored, err := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID)
+	must(t, err)
+	if v.LockedUntil != nil || stored.LockedUntil != nil {
+		t.Fatalf("locked_until = %v, stored %v; want none", v.LockedUntil, stored.LockedUntil)
+	}
+}
