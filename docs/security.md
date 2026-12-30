@@ -527,6 +527,8 @@ What it protects against, and how:
   is how a user takes an account back, so no link that someone else made may outlive it. If
   the links cannot be removed, the reset fails and the password stays as it was. The reset
   email says that links are removed, and each removal is audited. A password change keeps them.
+  Until the user links the account again, a sign-in with it is refused: with `sign_up_closed` if
+  the tenant has [closed sign-up](#closing-sign-up), and `external_account_not_linked` otherwise.
 - **Secrets stay secret.** Provider client secrets are stored sealed with `CHABI_SOCIAL_KEY`
   and never returned, audited or logged. Codes, states, verifiers, nonces, ID tokens,
   provider tokens and provider response bodies are not logged or audited either. Only a
@@ -546,7 +548,8 @@ Limits:
 - **A compromised provider account signs in,** unless the user has MFA. With MFA, the
   provider account alone is not enough, but any MFA weakness still applies.
 - **No automatic linking.** A user who has a password account and later uses their Google
-  account gets `external_account_not_linked` until they link it. This is on purpose.
+  account gets `external_account_not_linked` (or `sign_up_closed`, if the tenant has
+  [closed sign-up](#closing-sign-up)) until they link it. This is on purpose.
 - **GitHub tokens are discarded, not revoked.** Chabi uses GitHub's access token for two
   reads and forgets it. The token stays valid at GitHub until it expires or the user revokes
   the app there. Chabi stores no provider token for Google either.

@@ -496,7 +496,8 @@ same holds for a [reset with OPAQUE](#opaque-sign-in-experimental) (experimental
 - **removes every [linked provider account](#linking-and-unlinking):** Google, GitHub and
   generic providers, also while social sign-in is off. Until the user has signed in with the
   new password and linked the account again, signing in with it answers
-  `403 external_account_not_linked`. Tell your users so on the reset screen;
+  `403 sign_up_closed` if the tenant has [closed sign-up](#closing-sign-up), and
+  `403 external_account_not_linked` otherwise. Tell your users so on the reset screen;
 - forgets the devices remembered for MFA.
 
 The reset email mentions the passkeys and the linked accounts to a user who has any. **MFA

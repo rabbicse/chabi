@@ -259,6 +259,8 @@ breaking changes; they are marked **Breaking**.
     previous version does not know the setting, and people can still sign up there.
     The entity tag of every tenant changes once, because the answers have a new field: an
     `If-Match` with a tag read before the upgrade answers `412`, so read the tenant again.
+    During a rolling upgrade, instances on the old and the new version give different tags for
+    the same tenant, so `If-Match` can answer `412` until the upgrade ends.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout
