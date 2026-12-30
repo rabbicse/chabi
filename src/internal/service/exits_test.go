@@ -60,9 +60,15 @@ var userExits = map[string]audience{
 // opaqueExits lists the functions that give out a value whose content the types
 // do not tell (any, or raw JSON), and why no user is in it.
 var opaqueExits = map[string]string{
-	"Service.Store": "the raw field values of an invitation; the store itself is internal, see userExits",
-	"New":           "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.Store":            "the raw field values of an invitation; the store itself is internal, see userExits",
+	"New":                      "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.CreateInvitation": invitationExit,
+	"Service.GetInvitation":    invitationExit,
+	"Service.ListInvitations":  invitationExit,
+	"Service.ResendInvitation": invitationExit,
 }
+
+const invitationExit = "the values that an administrator chose for an invited person, by name, for an administrator; no user has them yet"
 
 // packageFuncs are the exported functions of the package, and otherTypes its
 // exported types with exported methods other than Service. Reflection cannot

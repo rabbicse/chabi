@@ -50,6 +50,9 @@ type Options struct {
 	RequireEmailVerification bool
 	EmailVerificationURL     string
 	PasswordResetURL         string
+	// InvitationURL is the link in an invitation mail: {token} is replaced, and
+	// {tenant}, by the slug. Empty, the mail has the bare token.
+	InvitationURL string
 	// MFAKey encrypts MFA data. Without it, nobody can set up MFA, and users
 	// who already have it cannot sign in. Every instance needs the same key,
 	// and it must not change while anyone uses MFA.

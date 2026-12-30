@@ -78,6 +78,7 @@ type Config struct {
 	RequireEmailVerification bool
 	EmailVerificationURL     string
 	PasswordResetURL         string
+	InvitationURL            string
 
 	// SSOTTL is how long a shared sign-in lasts after the user signed in.
 	// Using it never extends that. SSOIdleTTL ends it sooner if it is not
@@ -185,6 +186,7 @@ func load(get func(string) string) (*Config, error) {
 		RequireEmailVerification: l.bool("CHABI_REQUIRE_EMAIL_VERIFICATION", false),
 		EmailVerificationURL:     l.str("CHABI_EMAIL_VERIFICATION_URL", ""),
 		PasswordResetURL:         l.str("CHABI_PASSWORD_RESET_URL", ""),
+		InvitationURL:            l.str("CHABI_INVITATION_URL", ""),
 		SSOTTL:                   l.dur("CHABI_SSO_TTL", 8*time.Hour),
 		SSOIdleTTL:               l.dur("CHABI_SSO_IDLE_TTL", time.Hour),
 
@@ -360,7 +362,23 @@ func (c *Config) validate() []error {
 			bad("email link templates must contain the {token} placeholder")
 		}
 	}
+	if !validInvitationURL(c.InvitationURL) {
+		bad("CHABI_INVITATION_URL must be an absolute URL such as https://app.example.com/invite?token={token}, with {token} and at most {tenant} as placeholders")
+	}
 	return errs
+}
+
+// validInvitationURL checks the link template of invitation mails. A custom
+// scheme is allowed, for app links. An opaque URL is not: it is how
+// localhost:3000/invite parses, which lacks its scheme.
+func validInvitationURL(template string) bool {
+	if template == "" {
+		return true
+	}
+	sample := strings.NewReplacer("{token}", "chi_sample", "{tenant}", "acme").Replace(template)
+	u, err := url.Parse(sample)
+	return strings.Contains(template, "{token}") && !strings.ContainsAny(sample, "{}") &&
+		err == nil && u.IsAbs() && u.Opaque == "" && (u.Host != "" || (u.Scheme != "http" && u.Scheme != "https"))
 }
 
 // legacySQLite returns the DSN of a keyora.db that sits where the DSN's

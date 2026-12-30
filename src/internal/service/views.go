@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
@@ -59,7 +60,7 @@ func (s *Service) userView(ctx context.Context, u *domain.User) (*UserView, erro
 // reads them first, so that nothing can fail once it has stored the user.
 func userViewFrom(u *domain.User, declared []*domain.UserField) *UserView {
 	return &UserView{User: withoutFields(u),
-		Fields: namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}
+		Fields: namedValues(u.Fields, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}
 }
 
 // signedIn takes over what recording the sign-in changed in u after v was made.
@@ -106,7 +107,7 @@ func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*dom
 // adminUserViewFrom is adminUserView as userViewFrom is userView.
 func adminUserViewFrom(u *domain.User, declared []*domain.UserField) *AdminUserView {
 	return &AdminUserView{User: withoutFields(u),
-		Fields: namedValues(u, declared, func(*domain.UserField) bool { return true })}
+		Fields: namedValues(u.Fields, declared, func(*domain.UserField) bool { return true })}
 }
 
 func withoutFields(u *domain.User) *domain.User {
@@ -115,12 +116,12 @@ func withoutFields(u *domain.User) *domain.User {
 	return &c
 }
 
-// namedValues are u's values by name. A value without a declaration, or whose
+// namedValues are stored values by name. A value without a declaration, or whose
 // declaration show refuses, is left out.
-func namedValues(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool) map[string]json.RawMessage {
+func namedValues(values map[string]json.RawMessage, declared []*domain.UserField, show func(*domain.UserField) bool) map[string]json.RawMessage {
 	out := map[string]json.RawMessage{}
 	for _, f := range declared {
-		if value, ok := u.Fields[f.ID]; ok && show(f) {
+		if value, ok := values[f.ID]; ok && show(f) {
 			out[f.Name] = value
 		}
 	}
@@ -168,4 +169,41 @@ func (s *Service) declarations(ctx context.Context, tenantID string, needed bool
 		return nil, nil
 	}
 	return s.store.ListUserFields(ctx, tenantID)
+}
+
+// InvitationView is an invitation as an administrator of the tenant sees it.
+// The Invitation in it is a copy without its Fields and its TokenHash.
+type InvitationView struct {
+	*domain.Invitation
+	// Status is worked out: a pending invitation can be expired.
+	Status string
+	// Fields are the values by the name of the field; never nil.
+	Fields map[string]json.RawMessage
+}
+
+// invitationViewFrom is the view at a moment, with declarations that are
+// already read.
+func invitationViewFrom(inv *domain.Invitation, declared []*domain.UserField, now time.Time) *InvitationView {
+	c := *inv
+	c.Status, c.Fields, c.TokenHash = inv.StatusAt(now), nil, ""
+	return &InvitationView{Invitation: &c, Status: c.Status,
+		Fields: namedValues(inv.Fields, declared, func(*domain.UserField) bool { return true })}
+}
+
+// invitationViews makes the views of invitations of one tenant, with one read of
+// the declarations.
+func (s *Service) invitationViews(ctx context.Context, tenantID string, invs []*domain.Invitation, now time.Time) ([]*InvitationView, error) {
+	filled := false
+	for _, inv := range invs {
+		filled = filled || len(inv.Fields) > 0
+	}
+	declared, err := s.declarations(ctx, tenantID, filled)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*InvitationView, len(invs))
+	for i, inv := range invs {
+		out[i] = invitationViewFrom(inv, declared, now)
+	}
+	return out, nil
 }

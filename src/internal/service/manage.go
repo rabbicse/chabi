@@ -1053,7 +1053,10 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 	if err == nil && unsent > 0 {
 		s.log.Warn("webhook events expired before they could be sent", "count", unsent)
 	}
-	return n, err
+	// These have a retention of their own, which needs no day of history. They are
+	// purged also if the rest failed: expired ones still hold field values.
+	invitations, ierr := s.store.PurgeInvitations(ctx, s.now())
+	return n + invitations, errors.Join(err, ierr)
 }
 
 // Profile is the signed-in user as /users/me shows it in every transport:
