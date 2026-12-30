@@ -403,7 +403,7 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	if err != nil {
 		name = ""
 	}
-	u, err := s.createUserWithHash(ctx, security.NewID(), app.TenantID, id.Email, name, "", true)
+	u, err := s.createUser(ctx, security.NewID(), app.TenantID, &newUser{email: id.Email, name: name, verified: true})
 	if errors.Is(err, domain.ErrEmailTaken) {
 		// A sign-up at the same moment for this provider account makes the
 		// address taken and links the identity: this sign-in is then theirs.

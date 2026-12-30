@@ -77,6 +77,7 @@ func TestSignUpClosedRegister(t *testing.T) {
 				"a taken address":   {Email: "ada@example.com", Password: password, Name: "Ada"},
 				"a weak password":   {Email: "bob@example.com", Password: "x", Name: "Bob"},
 				"an address not ok": {Email: "nobody", Password: password, Name: "Bob"},
+				"a wrong field":     {Email: "bob@example.com", Password: password, Fields: sent("nothing", "5")},
 			} {
 				u, err := w.Svc.Register(ctx, w.app, in, meta)
 				wantClosed(t, what, err)
@@ -95,13 +96,15 @@ func TestSignUpClosedOPAQUEStart(t *testing.T) {
 	w.closeSignUp()
 	same := w.untouched()
 	for _, email := range []string{"bob@example.com", "ada@example.com", "nobody"} {
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email, Name: "Bob"}, reg1, meta)
 		wantClosed(t, email, err)
 		if r != nil {
 			t.Fatalf("%s: a refusal returned a registration", email)
 		}
 		same(email)
 	}
+	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Fields: sent("nothing", "5")}, reg1, meta)
+	wantClosed(t, "a wrong field", err)
 }
 
 // TestSignUpClosedOPAQUEFinish: a sign-up started while sign-up was open
@@ -111,7 +114,7 @@ func TestSignUpClosedOPAQUEFinish(t *testing.T) {
 	w.register("ada@example.com")
 	start := func(email string) *service.OPAQUERegistration {
 		t.Helper()
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email, Name: "Bob"}, reg1, meta)
 		must(t, err)
 		return r
 	}
@@ -343,11 +346,11 @@ func TestSignUpFailsClosed(t *testing.T) {
 	t.Run("opaque", func(t *testing.T) {
 		st := &failingTenants{Store: memory.New()}
 		w := newOPAQUEWorldOn(t, st)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 		must(t, err)
 		same := w.untouched()
 		st.down = true
-		_, err = w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		_, err = w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		wantErr(t, err, errTenantRead)
 		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 		wantErr(t, err, errTenantRead)

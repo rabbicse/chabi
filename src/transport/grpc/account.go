@@ -3,7 +3,6 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
@@ -30,10 +29,7 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
-	if req.Name == nil {
-		return nil, domain.Invalid("name", "is required")
-	}
-	pr, err := a.svc.UpdateProfile(ctx, p, req.GetName(), m)
+	pr, err := a.svc.UpdateProfile(ctx, p, service.ProfileInput{Name: req.Name}, m)
 	if err != nil {
 		return nil, err
 	}

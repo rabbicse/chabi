@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
@@ -227,10 +226,7 @@ func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	if req.Name == nil {
-		return domain.Invalid("name", "is required")
-	}
-	pr, err := a.svc.UpdateProfile(r.Context(), p, *req.Name, m)
+	pr, err := a.svc.UpdateProfile(r.Context(), p, service.ProfileInput{Name: req.Name}, m)
 	if err != nil {
 		return err
 	}

@@ -110,7 +110,7 @@ func conditionals(t *testing.T, w *world) []conditional {
 				return got(w.Svc.GetProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}))
 			},
 			func(m service.Meta) (any, error) {
-				return w.Svc.UpdateProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}, next(), m)
+				return w.Svc.UpdateProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}, service.ProfileInput{Name: ptr(next())}, m)
 			}},
 		{"SetIdentityProvider", "idp",
 			func(t *testing.T) any {
@@ -1068,7 +1068,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 	})
 	t.Run("sign-up retries on a fresh read", func(t *testing.T) {
 		w, s, inner := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(func() {
 			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
@@ -1086,7 +1086,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 		// The hash sign-up set is still on the user, and names a record
 		// that was never stored: that user could never sign in.
 		w, s, _ := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(nil, true)
 		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
@@ -1109,7 +1109,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 	})
 	t.Run("sign-up keeps a user whose password another request set", func(t *testing.T) {
 		w, s, inner := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(func() {
 			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
@@ -1186,10 +1186,10 @@ func TestProfileETagCoversRoles(t *testing.T) {
 		t.Fatal("roles changed the user's own tag")
 	}
 	for _, stale := range []string{t0, t1, user0} {
-		_, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(stale))
+		_, err := w.Svc.UpdateProfile(ctx, p, service.ProfileInput{Name: ptr("Ada R")}, ifMatch(stale))
 		wantPrecondition(t, err)
 	}
-	pr, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(t2))
+	pr, err := w.Svc.UpdateProfile(ctx, p, service.ProfileInput{Name: ptr("Ada R")}, ifMatch(t2))
 	must(t, err)
 	if service.ProfileETag(pr) != profile() || len(pr.Permissions) != 1 || pr.Permissions[0] != "docs:write" {
 		t.Fatalf("UpdateProfile returned %+v, tag %s; a read gives %s", pr, service.ProfileETag(pr), profile())
