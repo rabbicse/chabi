@@ -897,6 +897,9 @@ func TestMongoInvitationPurgeUnreadable(t *testing.T) {
 	if !stored(later, eq("fields", nil)) || !stored(withoutClaim, eq("fields", nil)) {
 		t.Fatal("the fields are still there after the purge")
 	}
-	must(t, resume())
+	// The purge deleted the invitation under the stalled acceptance, which keeps its user.
+	if err := resume(); !errors.Is(err, errInvitationGone) {
+		t.Fatalf("the stalled acceptance: %v, want %v", err, errInvitationGone)
+	}
 	wantUsers(t, st, withUser.TenantID, 1)
 }
