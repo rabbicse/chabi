@@ -25,6 +25,7 @@ type Store struct {
 	appRoles           map[string]map[string]bool // applicationID -> roleID
 	groups             map[string]*domain.Group
 	userFields         map[string]*domain.UserField
+	invitations        map[string]*domain.Invitation
 	groupRoles         map[string]map[string]bool // groupID -> roleID
 	userGroups         map[string]map[string]bool // userID -> groupID
 	sessions           map[string]*domain.Session
@@ -66,6 +67,7 @@ func New() *Store {
 		appRoles:           map[string]map[string]bool{},
 		groups:             map[string]*domain.Group{},
 		userFields:         map[string]*domain.UserField{},
+		invitations:        map[string]*domain.Invitation{},
 		groupRoles:         map[string]map[string]bool{},
 		userGroups:         map[string]map[string]bool{},
 		sessions:           map[string]*domain.Session{},
@@ -379,6 +381,10 @@ func (s *Store) ListAllowedOrigins(context.Context) ([]string, error) {
 func (s *Store) CreateUser(_ context.Context, u *domain.User) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createUserLocked(u)
+}
+
+func (s *Store) createUserLocked(u *domain.User) error {
 	if _, ok := s.tenants[u.TenantID]; !ok {
 		return domain.ErrNotFound
 	}

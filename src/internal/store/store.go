@@ -304,6 +304,7 @@ type Store interface {
 	Webhooks
 	Groups
 	UserFields
+	Invitations
 
 	Ping(ctx context.Context) error
 	Close() error

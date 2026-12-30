@@ -178,6 +178,15 @@ func testCursorOnEachList(t *testing.T, f fixture) {
 			return positions(l, func(x *domain.User) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
 		},
 	}
+	lists["invitations"] = pagedList{
+		func(i int) {
+			f.invite(newInvitation(tn.ID, fmt.Sprintf("i%d@example.com", i), ts(time.Duration(i)*time.Second)))
+		},
+		func(p store.Page) ([]pos, error) {
+			l, _, err := f.st.ListInvitations(ctx, tn.ID, store.InvitationFilter{Now: ts(0)}, p)
+			return positions(l, func(x *domain.Invitation) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+		},
+	}
 	for name, l := range lists {
 		for i := 0; i < 3; i++ {
 			l.add(i)
