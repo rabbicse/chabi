@@ -14,7 +14,8 @@ import (
 	"github.com/rabbicse/chabi/src/internal/social"
 )
 
-// Social sign-in: a user signs in with their Google or GitHub account.
+// Social sign-in: a user signs in with an account at Google, GitHub or a
+// generic OpenID Connect provider the tenant named.
 //
 // A start checks the application, the provider's configuration and that the
 // provider will send the browser back to a redirect URI the application
@@ -28,6 +29,9 @@ import (
 // A provider account signs in only the user it is linked to. An account that
 // is not linked never signs in an existing user, even one with the same
 // email: it may sign up a new user, if the tenant allows it, or is refused.
+// At a generic provider, a sign-up also needs an email that the provider says
+// is verified and a tenant that trusts it for that, and a link counts only
+// while the provider has the issuer the account was linked at.
 // Every rule after the first factor (status, email verification, MFA) is the
 // one a password sign-in has.
 //
@@ -57,7 +61,7 @@ func (s *Service) StartExternalLogin(ctx context.Context, app *domain.Applicatio
 	if !s.SocialEnabled() {
 		return nil, domain.ErrNotFound
 	}
-	return s.startExternal(ctx, app, provider, redirectURI, "", nil)
+	return s.startExternal(ctx, app, provider, redirectURI, "", nil, m)
 }
 
 // StartExternalAuthorize starts a sign-in at provider for the authorization
@@ -72,7 +76,7 @@ func (s *Service) StartExternalAuthorize(ctx context.Context, req AuthorizeReque
 	if err != nil {
 		return nil, err
 	}
-	return s.startExternal(ctx, app, provider, redirectURI, "", &req)
+	return s.startExternal(ctx, app, provider, redirectURI, "", &req, m)
 }
 
 // FinishExternalLogin finishes a sign-in from StartExternalLogin with the
@@ -115,12 +119,14 @@ func (s *Service) AuthorizeWithExternal(ctx context.Context, req AuthorizeReques
 // startExternal stores the state of a sign-in (linkUserID "") or of a link
 // to linkUserID, for the direct flow (req nil) or the code flow, and returns
 // where to send the browser. The caller has checked app, and req if any.
-func (s *Service) startExternal(ctx context.Context, app *domain.Application, provider, redirectURI, linkUserID string, req *AuthorizeRequest) (*ExternalStart, error) {
-	_, settings, err := s.providerSettings(ctx, app.TenantID, provider)
+func (s *Service) startExternal(ctx context.Context, app *domain.Application, provider, redirectURI, linkUserID string,
+	req *AuthorizeRequest, m Meta) (*ExternalStart, error) {
+	p, settings, err := s.providerSettings(ctx, app.TenantID, provider)
 	if err != nil {
 		return nil, err
 	}
 	// Exact comparison, as for /oauth/authorize: no prefix, no normalization.
+	// Before any request to a generic provider.
 	if redirectURI == "" || !containsString(app.RedirectURIs, redirectURI) {
 		return nil, domain.ErrInvalidRedirectURI
 	}
@@ -128,9 +134,15 @@ func (s *Service) startExternal(ctx context.Context, app *domain.Application, pr
 	verifier := base64.RawURLEncoding.EncodeToString(security.RandomBytes(32))
 	nonce := security.NewToken("chn_")
 	sum := sha256.Sum256([]byte(verifier))
-	target, err := s.social.AuthorizationURL(provider, settings, redirectURI, state,
-		base64.RawURLEncoding.EncodeToString(sum[:]), nonce)
-	if err != nil {
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	var target string
+	if p.Generic() {
+		target, err = s.social.OIDCAuthorizationURL(ctx, oidcProvider(p, settings), redirectURI, state, challenge, nonce, s.now())
+		if err != nil {
+			s.externalFailed(ctx, app, m, "", s.providerFailed(app, provider, err))
+			return nil, domain.ErrExternalSignInFailed
+		}
+	} else if target, err = s.social.AuthorizationURL(provider, settings, redirectURI, state, challenge, nonce); err != nil {
 		return nil, err
 	}
 	l := &domain.ExternalLogin{ID: security.HashToken(state), TenantID: app.TenantID, ApplicationID: app.ID,
@@ -200,12 +212,14 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	if err != nil {
 		return nil, nil, m, errUnsealExternal
 	}
-	id, err := s.social.Exchange(ctx, l.Provider, settings, code, l.RedirectURI, string(verifier), string(nonce), s.now())
+	var id *social.Identity
+	if p.Generic() {
+		id, err = s.social.OIDCExchange(ctx, oidcProvider(p, settings), code, l.RedirectURI, string(verifier), string(nonce), s.now())
+	} else {
+		id, err = s.social.Exchange(ctx, l.Provider, settings, code, l.RedirectURI, string(verifier), string(nonce), s.now())
+	}
 	if err != nil {
-		reason := failureReason(err)
-		s.log.Warn("social sign-in refused by the provider", "provider", l.Provider, "reason", reason,
-			"tenant_id", app.TenantID, "client_id", app.ClientID)
-		return refuse(reason, domain.ErrExternalSignInFailed)
+		return refuse(s.providerFailed(app, l.Provider, err), domain.ErrExternalSignInFailed)
 	}
 	email, err := normalizeEmail(id.Email)
 	if err != nil {
@@ -213,6 +227,15 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	}
 	id.Email = email
 	return id, p, m, nil
+}
+
+// providerFailed logs a provider failure with its real reason and returns the
+// reason to audit.
+func (s *Service) providerFailed(app *domain.Application, provider string, err error) string {
+	reason := failureReason(err)
+	s.log.Warn("social sign-in refused by the provider", "provider", provider, "reason", reason,
+		"tenant_id", app.TenantID, "client_id", app.ClientID)
+	return publicReason(reason)
 }
 
 // failureReason is the fixed reason of a provider failure. Any other error has
@@ -272,7 +295,7 @@ func (s *Service) externalBound(l *domain.ExternalLogin, app *domain.Application
 func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, p *domain.IdentityProvider, id *social.Identity, m Meta) (*domain.User, Meta, error) {
 	x, err := s.store.GetExternalIdentity(ctx, app.TenantID, p.Provider, id.Subject)
 	if err == nil {
-		return s.linkedSignIn(ctx, app, x, id, m)
+		return s.linkedSignIn(ctx, app, p, x, id, m)
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
 		return nil, m, err
@@ -292,11 +315,30 @@ func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, p
 		s.externalFailed(ctx, app, m, "", "sign_up_off")
 		return nil, m, domain.ErrExternalAccountNotLinked
 	}
-	return s.externalSignUp(ctx, app, p.Provider, id, m)
+	// Google and GitHub are refused earlier without a verified email. No user
+	// is created with an address whose owner was never asked.
+	if p.Generic() && !p.TrustEmailVerified {
+		s.externalFailed(ctx, app, m, "", "email_not_trusted")
+		return nil, m, domain.ErrExternalAccountNotLinked
+	}
+	if p.Generic() && !id.EmailVerified {
+		s.externalFailed(ctx, app, m, "", "email_unverified")
+		return nil, m, domain.ErrExternalAccountNotLinked
+	}
+	return s.externalSignUp(ctx, app, p, id, m)
 }
 
-// linkedSignIn signs in the user the identity x is linked to.
-func (s *Service) linkedSignIn(ctx context.Context, app *domain.Application, x *domain.ExternalIdentity, id *social.Identity, m Meta) (*domain.User, Meta, error) {
+// linkedSignIn signs in the user the identity x is linked to. p is the
+// provider, as finishExternal read it.
+func (s *Service) linkedSignIn(ctx context.Context, app *domain.Application, p *domain.IdentityProvider, x *domain.ExternalIdentity,
+	id *social.Identity, m Meta) (*domain.User, Meta, error) {
+	// The tenant chose the provider's name, and can have deleted it and used
+	// the name again for another issuer, where the same subject is another
+	// person.
+	if p.Generic() && x.Issuer != p.Issuer {
+		s.externalFailed(ctx, app, m, x.UserID, "link_issuer_changed")
+		return nil, m, domain.ErrExternalAccountNotLinked
+	}
 	u, err := s.store.GetUser(ctx, app.TenantID, x.UserID)
 	if errors.Is(err, domain.ErrNotFound) {
 		// Deleted in the meantime, and the link with it.
@@ -325,9 +367,9 @@ func (s *Service) linkedSignIn(ctx context.Context, app *domain.Application, x *
 	return u, m, err
 }
 
-// externalSignUp creates a user for the provider's identity, with the
-// provider's verified email and no password, and links them.
-func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, provider string, id *social.Identity, m Meta) (*domain.User, Meta, error) {
+// externalSignUp creates a user for the identity at p, with the provider's
+// verified email and no password, and links them.
+func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p *domain.IdentityProvider, id *social.Identity, m Meta) (*domain.User, Meta, error) {
 	name, err := validateDisplayName("name", id.Name, false)
 	if err != nil {
 		name = ""
@@ -336,8 +378,8 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	if errors.Is(err, domain.ErrEmailTaken) {
 		// A sign-up at the same moment for this provider account makes the
 		// address taken and links the identity: this sign-in is then theirs.
-		if x, gerr := s.store.GetExternalIdentity(ctx, app.TenantID, provider, id.Subject); gerr == nil {
-			return s.linkedSignIn(ctx, app, x, id, m)
+		if x, gerr := s.store.GetExternalIdentity(ctx, app.TenantID, p.Provider, id.Subject); gerr == nil {
+			return s.linkedSignIn(ctx, app, p, x, id, m)
 		}
 		// Otherwise the address got an account since it was looked up.
 		s.externalFailed(ctx, app, m, "", "email_in_use")
@@ -347,7 +389,7 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 		return nil, m, err
 	}
 	err = s.store.CreateExternalIdentity(ctx, &domain.ExternalIdentity{ID: security.NewID(), TenantID: app.TenantID,
-		UserID: u.ID, Provider: provider, Subject: id.Subject, Email: id.Email, CreatedAt: s.now()})
+		UserID: u.ID, Provider: p.Provider, Subject: id.Subject, Issuer: p.Issuer, Email: id.Email, CreatedAt: s.now()})
 	if err != nil {
 		// No user without their link (Ruling 15): the identity was most
 		// likely linked by a sign-up at the same moment.
@@ -361,7 +403,7 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 		return nil, m, err
 	}
 	m.ActorType, m.ActorID = "user", u.ID
-	s.audit(ctx, app.TenantID, "user.external.signed_up", m, u.ID, map[string]string{"provider": provider, "client_id": app.ClientID})
+	s.audit(ctx, app.TenantID, "user.external.signed_up", m, u.ID, map[string]string{"provider": p.Provider, "client_id": app.ClientID})
 	return s.afterFirstFactor(ctx, app, u, m, externalFactor)
 }
 

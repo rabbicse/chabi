@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -463,6 +465,44 @@ func TestBlockedAddressIsReportedAsUnreachable(t *testing.T) {
 			t.Fatalf("the error tells: %#v", err)
 		}
 		wantNotBlocked(t, w)
+	})
+
+	t.Run("sign_in", func(t *testing.T) {
+		w := blockedWorld(t)
+		// A provider configured while its name had a public address.
+		on := newGenericWorld(t)
+		on.configureOIDC("acme-sso", nil)
+		p, err := on.Store.GetIdentityProvider(ctx, on.tenant.ID, "acme-sso")
+		must(t, err)
+		p.TenantID, p.Issuer = w.tenant.ID, w.oidc.Issuer
+		p.ClientSecret = service.SealProviderSecret(w.Svc, w.tenant.ID, "acme-sso", "s3cret")
+		must(t, w.Store.PutIdentityProvider(ctx, p, store.PutCondition{}))
+		_, err = w.Svc.StartExternalLogin(ctx, w.app, "acme-sso", socialCallback, meta)
+		wantErr(t, err, domain.ErrExternalSignInFailed)
+		if strings.Contains(fmt.Sprintf("%#v", err), "blocked") || w.failures(w.tenant.ID, "provider_unreachable") != 1 {
+			t.Fatalf("got %#v", err)
+		}
+		wantNotBlocked(t, w)
+	})
+
+	// The address can change between the start and the finish.
+	t.Run("finish", func(t *testing.T) {
+		var public atomic.Bool
+		public.Store(true)
+		w := newGenericWorldWith(t, func(f *socialtest.Fake, _ *socialtest.OIDCFake) *social.Client {
+			return social.NewWithEgress(f.Endpoints, time.Second, social.Egress{AllowHTTP: true, Allow: func(netip.Addr) bool { return public.Load() }})
+		})
+		w.configureOIDC("acme-sso", signUpOn)
+		code, state := w.oidc.Consent(w.start(w.app, "acme-sso").AuthorizationURL, oidcAda)
+		public.Store(false)
+		_, _, err := w.Svc.FinishExternalLogin(ctx, w.app, "acme-sso", state, code, meta)
+		wantErr(t, err, domain.ErrExternalSignInFailed)
+		if w.oidc.Hits("token") != 0 || w.failures(w.tenant.ID, "provider_unreachable") != 1 || w.failures(w.tenant.ID, "provider_address_blocked") != 0 {
+			t.Fatalf("events %+v", auditOf(w.world, "user.external.failed"))
+		}
+		if !strings.Contains(w.logs.String(), "reason=provider_address_blocked") {
+			t.Fatal("the log does not have the real reason")
+		}
 	})
 }
 

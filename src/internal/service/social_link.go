@@ -8,10 +8,13 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/social"
 )
 
-// Linking: a signed-in user links their own Google or GitHub account, lists
-// their links and removes them.
+// Linking: a signed-in user links their own account at Google, GitHub or a
+// generic OpenID Connect provider the tenant named, lists their links and
+// removes them. A link keeps the issuer of a generic provider: see
+// linkedSignIn.
 //
 // A link starts only after the caller's password (or, for a user without
 // one, a recent sign-in) and is finished by the same user at the same
@@ -59,7 +62,7 @@ func (s *Service) StartExternalLink(ctx context.Context, p *Principal, provider,
 			return nil, domain.ErrConflict
 		}
 	}
-	return s.startExternal(ctx, app, provider, redirectURI, u.ID, nil)
+	return s.startExternal(ctx, app, provider, redirectURI, u.ID, nil, m)
 }
 
 // FinishExternalLink finishes a link from StartExternalLink with the code
@@ -88,7 +91,7 @@ func (s *Service) FinishExternalLink(ctx context.Context, p *Principal, provider
 		return nil, err
 	}
 	x := &domain.ExternalIdentity{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Provider: idp.Provider,
-		Subject: id.Subject, Email: id.Email, CreatedAt: s.now()}
+		Subject: id.Subject, Issuer: idp.Issuer, Email: id.Email, CreatedAt: s.now()}
 	err = s.store.CreateExternalIdentity(ctx, x)
 	if errors.Is(err, domain.ErrConflict) {
 		// The store refuses both a provider account linked to anyone and
@@ -183,9 +186,16 @@ func (s *Service) callerApp(ctx context.Context, p *Principal) (*domain.Applicat
 }
 
 // notifyExternal tells the user a provider account was linked or unlinked,
-// in case someone else did it.
+// in case someone else did it. A provider that is gone, or cannot be read, is
+// called by the name it had in the link.
 func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, change string) {
-	what := "A " + builtInNames[provider] + " account was " + change + " your account"
+	name := displayNameOf(provider, "")
+	if !social.Supported(provider) {
+		if p, err := s.store.GetIdentityProvider(ctx, u.TenantID, provider); err == nil {
+			name = displayNameOf(provider, p.DisplayName)
+		}
+	}
+	what := "A " + name + " account was " + change + " your account"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
 		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
 }

@@ -53,3 +53,9 @@ func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) str
 func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
 }
+
+// SealProviderSecret seals a provider's client secret as SetIdentityProvider
+// does, for records a test writes into the store itself.
+func SealProviderSecret(s *Service, tenantID, provider, secret string) string {
+	return s.socialVault.Seal(secretPurpose, secretOwner(tenantID, provider), []byte(secret))
+}
