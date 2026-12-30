@@ -135,10 +135,15 @@ type Role struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// RoleRef names a role without its permissions.
+// RoleRef names a role without its permissions, and says where its holder has
+// it from: Direct if it is assigned to the holder, and Groups, the user's
+// groups that have it, sorted by name. A role can be both. Groups is never
+// nil; an application's roles are always direct.
 type RoleRef struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	Direct bool       `json:"direct"`
+	Groups []GroupRef `json:"groups"`
 }
 
 // EffectivePermission is one permission a user holds and the roles that grant

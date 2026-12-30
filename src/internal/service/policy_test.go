@@ -649,8 +649,9 @@ type policyStore struct {
 	methods    []string
 	override   bool
 	failTenant atomic.Bool
-	// failRoles fails only the next ListUserRoles, then clears itself, so
-	// that only the MFA rule's read of the roles fails, not a later one.
+	// failRoles fails only the next ListEffectiveUserRoles, then clears
+	// itself, so that only the MFA rule's read of the roles fails, not a
+	// later one.
 	failRoles atomic.Bool
 }
 
@@ -668,11 +669,11 @@ func (s *policyStore) GetTenant(c context.Context, id string) (*domain.Tenant, e
 	return s.Store.GetTenant(c, id)
 }
 
-func (s *policyStore) ListUserRoles(c context.Context, tenantID, userID string) ([]*domain.Role, error) {
+func (s *policyStore) ListEffectiveUserRoles(c context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error) {
 	if s.failRoles.CompareAndSwap(true, false) {
 		return nil, errors.New("store unavailable")
 	}
-	return s.Store.ListUserRoles(c, tenantID, userID)
+	return s.Store.ListEffectiveUserRoles(c, tenantID, userID)
 }
 
 // newPolicyWorld is a world on a policyStore with the server's default

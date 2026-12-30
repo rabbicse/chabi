@@ -939,9 +939,12 @@ func TestEffectivePermissions(t *testing.T) {
 	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, editor.ID, meta))
 	got, err = w.Svc.EffectivePermissions(ctx, w.tenant.ID, u.ID)
 	must(t, err)
+	ref := func(r *domain.Role) domain.RoleRef {
+		return domain.RoleRef{ID: r.ID, Name: r.Name, Direct: true, Groups: []domain.GroupRef{}}
+	}
 	want := []domain.EffectivePermission{
-		{Permission: "notes:read", Roles: []domain.RoleRef{{ID: editor.ID, Name: "editor"}, {ID: reader.ID, Name: "reader"}}},
-		{Permission: "notes:write", Roles: []domain.RoleRef{{ID: editor.ID, Name: "editor"}}},
+		{Permission: "notes:read", Roles: []domain.RoleRef{ref(editor), ref(reader)}},
+		{Permission: "notes:write", Roles: []domain.RoleRef{ref(editor)}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v want %#v", got, want)

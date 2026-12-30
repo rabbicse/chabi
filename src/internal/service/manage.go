@@ -842,6 +842,9 @@ func (s *Service) UnassignRole(ctx context.Context, tenantID, userID, roleID str
 	return nil
 }
 
+// ListUserRoles lists the roles assigned to the user directly, which are the
+// ones UnassignRole can take away. What the user may do also counts the roles
+// of their groups: see rolesOf and EffectivePermissions.
 func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error) {
 	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
 		return nil, err
@@ -849,23 +852,27 @@ func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([
 	return s.store.ListUserRoles(ctx, tenantID, userID)
 }
 
-// EffectivePermissions lists every permission the user holds through the
-// roles assigned to them, each with the roles that grant it. Permissions are
-// sorted by name and roles by name. It reads only and writes no audit event.
+// EffectivePermissions lists every permission the user holds through their
+// roles, assigned to them or to a group they are in, each with the roles that
+// grant it and where those come from. Permissions are sorted by name and roles
+// by name. It reads only and writes no audit event.
 func (s *Service) EffectivePermissions(ctx context.Context, tenantID, userID string) ([]domain.EffectivePermission, error) {
-	roles, err := s.ListUserRoles(ctx, tenantID, userID)
+	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
+		return nil, err
+	}
+	roles, err := s.store.ListEffectiveUserRoles(ctx, tenantID, userID)
 	if err != nil {
 		return nil, err
 	}
 	by := map[string][]domain.RoleRef{}
 	for _, r := range roles {
 		seen := map[string]bool{}
-		for _, p := range r.Permissions {
+		for _, p := range r.Role.Permissions {
 			if seen[p] {
 				continue
 			}
 			seen[p] = true
-			by[p] = append(by[p], domain.RoleRef{ID: r.ID, Name: r.Name})
+			by[p] = append(by[p], domain.RoleRef{ID: r.Role.ID, Name: r.Role.Name, Direct: r.Direct, Groups: r.Groups})
 		}
 	}
 	out := make([]domain.EffectivePermission, 0, len(by))

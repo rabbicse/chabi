@@ -212,7 +212,7 @@ func (s *Service) ApplicationEffectivePermissions(ctx context.Context, tenantID,
 				continue
 			}
 			seen[p] = true
-			by[p] = append(by[p], domain.RoleRef{ID: r.ID, Name: r.Name})
+			by[p] = append(by[p], domain.RoleRef{ID: r.ID, Name: r.Name, Direct: true, Groups: []domain.GroupRef{}})
 		}
 	}
 	out := make([]domain.EffectivePermission, 0, len(by))
