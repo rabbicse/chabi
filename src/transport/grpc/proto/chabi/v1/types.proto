@@ -129,6 +129,9 @@ message Application {
   // reach this application without signing in again (single sign-on, not
   // ready to use). Set by SetApplicationSSO.
   bool sso_enabled = 17;
+  // Whether the application gets no access token without a valid DPoP proof
+  // (see AuthService). New, not independently reviewed.
+  bool require_dpop = 18;
 }
 
 // WebAuthnCredential is one of a user's security keys.
@@ -261,9 +264,12 @@ message AuditEvent {
 
 // Tokens is what a successful sign-in, refresh or token request returns.
 message Tokens {
-  // A signed JWT. Send it as "authorization: Bearer <access_token>".
+  // A signed JWT. Send it as "authorization: Bearer <access_token>", or as
+  // "authorization: DPoP <access_token>" with a proof when token_type is
+  // "DPoP".
   string access_token = 1;
-  // Always "Bearer".
+  // "Bearer", or "DPoP" for a token bound to a key: the call carried a DPoP
+  // proof (see AuthService).
   string token_type = 2;
   // Lifetime of the access token in seconds.
   int64 expires_in = 3;

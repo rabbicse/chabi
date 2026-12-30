@@ -295,6 +295,30 @@ class VerifyTest(unittest.TestCase):
             self.refuse(verifier, fake.sign_access_token(token_use="ACCESS"), "token_use")
             self.refuse(verifier, fake.sign_access_token(token_use=""), "token_use")
 
+    def test_a_token_bound_to_a_key_is_refused(self) -> None:
+        with FakeChabi() as fake:
+            verifier = Verifier(fake.issuer, fake.client_id)
+            claims = payload_of(fake.sign_access_token())
+            self.assertEqual(verifier.verify(sign(fake, claims)).sub, "usr_1")
+            bound = {"jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}
+            # What names no key is no bearer token either: Chabi signs none like these.
+            odd: tuple[Any, ...] = (None, {}, {"jkt": ""}, {"jkt": None}, {"jkt": 7}, {"x5t#S256": "x"}, "x", "", 7, 0, False, [])
+            for cnf in (bound, *odd):
+                with self.subTest(cnf=cnf):
+                    self.refuse(verifier, sign(fake, {**claims, "cnf": cnf}), "cnf")
+            # Go's decoder reads this as cnf.
+            self.refuse(verifier, sign(fake, {**claims, "CNF": bound}), "claims")
+            # A refresh would give another token that is refused here.
+            past = {"exp": int(time.time()) - 60}
+            self.refuse(verifier, sign(fake, {**claims, **past, "cnf": bound}), "cnf")
+            self.refuse(verifier, fake.sign_id_token(cnf=bound), "token_use")
+
+            token = fake.sign_access_token(cnf=bound)
+            for authorization, code in ((f"Bearer {token}", "invalid_token"), (f"DPoP {token}", "missing_token")):
+                with self.assertRaises(TokenError) as caught:
+                    verifier.authenticate(authorization)
+                self.assertEqual(caught.exception.code, code)
+
     def test_amr_is_a_list_of_strings_as_chabis_verifier_reads_it(self) -> None:
         with FakeChabi() as fake:
             verifier = Verifier(fake.issuer, fake.client_id)
@@ -702,6 +726,7 @@ class VerifyTest(unittest.TestCase):
                 "nbf",
                 "claims",
                 "token_use",
+                "cnf",
                 "verification",
                 "no bearer token",
             ),

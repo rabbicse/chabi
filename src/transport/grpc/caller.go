@@ -3,10 +3,11 @@ package grpcapi
 import (
 	"context"
 	"net/http"
-	"strings"
 
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
@@ -14,19 +15,30 @@ import (
 // This file reads the caller's credentials from the request metadata and
 // hands them to the access gate, which makes every decision.
 
-// meta describes the caller for the audit trail.
+// meta describes the caller for the audit trail and carries the call's DPoP
+// proof.
 func meta(ctx context.Context) service.Meta {
 	c := callFrom(ctx)
-	return service.Meta{IP: c.ip, UserAgent: header(ctx, "user-agent"), RequestID: c.requestID}
+	return service.Meta{IP: c.ip, UserAgent: header(ctx, "user-agent"), RequestID: c.requestID, DPoP: c.dpop}
 }
 
-// bearer extracts the bearer credential of a call, or "".
+// dpop is what a call says about proof of possession. identifyCall builds it
+// once per call: a proof is spent by the first use, and the later ones in the
+// same call must find the same object. gRPC has no URL for a client to sign,
+// so a proof names POST and the issuer followed by the full method name, never
+// the address the call went to.
+func (a *api) dpop(ctx context.Context, fullMethod, requestID string) *service.DPoP {
+	_, scheme := access.Credential(header(ctx, "authorization"))
+	d := service.NewDPoP(metadata.ValueFromIncomingContext(ctx, "dpop"), http.MethodPost, a.svc.Issuer()+fullMethod, scheme)
+	d.RequestID = requestID
+	return d
+}
+
+// bearer extracts the credential of a call sent under the Bearer or DPoP
+// scheme, or "". The scheme is in meta.
 func bearer(ctx context.Context) string {
-	h := header(ctx, "authorization")
-	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
-		return strings.TrimSpace(h[7:])
-	}
-	return ""
+	token, _ := access.Credential(header(ctx, "authorization"))
+	return token
 }
 
 // basicAuth extracts HTTP Basic credentials from the authorization metadata.

@@ -120,6 +120,9 @@ func introspectionAuthMethods() []string {
 	return []string{"client_secret_basic", "client_secret_post"}
 }
 
+// dpopSigningAlgs is what both metadata documents list for DPoP proofs.
+func dpopSigningAlgs() []string { return []string{"ES256"} }
+
 // oidcDiscovery is the OpenID Provider configuration document. It lists only
 // what Chabi implements: the authorization code flow, ID tokens signed with
 // the configured algorithm, and the openid, email and profile scopes.
@@ -147,6 +150,7 @@ func (a *API) oidcDiscovery(w http.ResponseWriter, _ *http.Request) error {
 		"introspection_endpoint":                         iss + "/api/v1/oauth/introspect",
 		"introspection_endpoint_auth_methods_supported":  introspectionAuthMethods(),
 		"authorization_response_iss_parameter_supported": true,
+		"dpop_signing_alg_values_supported":              dpopSigningAlgs(),
 	})
 	return nil
 }
@@ -170,6 +174,7 @@ func (a *API) oauthMetadata(w http.ResponseWriter, _ *http.Request) error {
 		"introspection_endpoint":                         iss + "/api/v1/oauth/introspect",
 		"introspection_endpoint_auth_methods_supported":  introspectionAuthMethods(),
 		"authorization_response_iss_parameter_supported": true,
+		"dpop_signing_alg_values_supported":              dpopSigningAlgs(),
 	})
 	return nil
 }
@@ -226,6 +231,12 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 		// Before GrantError, which would report it as invalid_grant.
 		if errors.Is(err, domain.ErrInvalidScope) {
 			return fail(http.StatusBadRequest, "invalid_scope", "the application does not hold every requested scope")
+		}
+		// Not a 401: that is for client authentication here. The reason is one of
+		// the service's fixed words, never text from the proof.
+		var de *domain.Error
+		if errors.As(err, &de) && de.Code == domain.ErrInvalidDPoPProof.Code {
+			return fail(http.StatusBadRequest, de.Code, de.Message+" (reason: "+de.Details["reason"]+")")
 		}
 		if errors.Is(err, domain.ErrTokenTooLarge) {
 			// RFC 6749 section 5.2: errors of the token endpoint answer 400.

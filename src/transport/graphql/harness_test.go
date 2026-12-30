@@ -114,7 +114,7 @@ type result struct {
 
 type M = map[string]any
 
-// post sends a raw body to /graphql.
+// post sends a raw body to /graphql. A header named twice is sent twice.
 func (h *harness) post(auth, contentType string, body io.Reader, headers ...string) result {
 	h.t.Helper()
 	req, _ := http.NewRequest("POST", h.srv.URL+"/graphql", body)
@@ -127,7 +127,7 @@ func (h *harness) post(auth, contentType string, body io.Reader, headers ...stri
 		req.Header.Set("Authorization", "Bearer "+auth)
 	}
 	for i := 0; i+1 < len(headers); i += 2 {
-		req.Header.Set(headers[i], headers[i+1])
+		req.Header.Add(headers[i], headers[i+1])
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {

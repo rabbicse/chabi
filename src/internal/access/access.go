@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -39,8 +40,26 @@ func New(svc *service.Service, adminKey string, limiter Limiter) *Gate {
 // Service is the service the gate protects.
 func (g *Gate) Service() *service.Service { return g.svc }
 
-// Principal authenticates a bearer credential: the root admin key or a
-// user's access token. The returned Meta names the actor for the audit log.
+// Credential splits an Authorization value into its token and whether the
+// scheme was DPoP. The schemes Bearer and DPoP are accepted, without regard to
+// case; for anything else the token is "".
+func Credential(authorization string) (token string, dpop bool) {
+	scheme, rest, _ := strings.Cut(authorization, " ")
+	token = strings.TrimSpace(rest)
+	switch {
+	case token == "":
+		return "", false
+	case strings.EqualFold(scheme, "Bearer"):
+		return token, false
+	case strings.EqualFold(scheme, "DPoP"):
+		return token, true
+	}
+	return "", false
+}
+
+// Principal authenticates a credential: the root admin key or a user's access
+// token. A token bound to a key needs the DPoP proof in m. The returned Meta
+// names the actor for the audit log.
 func (g *Gate) Principal(ctx context.Context, token string, m service.Meta) (*service.Principal, service.Meta, error) {
 	if token == "" {
 		return nil, m, domain.ErrUnauthenticated
@@ -49,7 +68,7 @@ func (g *Gate) Principal(ctx context.Context, token string, m service.Meta) (*se
 		m.ActorType, m.ActorID = "root", "admin-key"
 		return &service.Principal{Root: true}, m, nil
 	}
-	p, err := g.svc.Authenticate(ctx, token)
+	p, err := g.svc.AuthenticateRequest(ctx, token, m)
 	if err != nil {
 		return nil, m, err
 	}

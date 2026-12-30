@@ -150,9 +150,10 @@ func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
 		}
 	}
 	return func(t *testing.T) store.Store {
-		// One shared schema: empty it between subtests (tenants cascades to
-		// every table but idempotency_keys, which has no foreign key).
-		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys CASCADE"); err != nil {
+		// One shared schema: empty it between subtests. tenants cascades to
+		// every table that hangs off it; idempotency_keys and dpop_proofs have
+		// no foreign key, so they are named.
+		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys, dpop_proofs CASCADE"); err != nil {
 			t.Fatal(err)
 		}
 		return noClose{st}

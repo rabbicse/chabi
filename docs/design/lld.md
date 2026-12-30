@@ -104,7 +104,7 @@ gRPC has a separate listener and five interceptors, in this order:
 
 | # | Interceptor | What it does |
 |---|---|---|
-| 1 | `identifyCall` | Sets the request ID and client IP |
+| 1 | `identifyCall` | Sets the request ID and client IP, and reads the [DPoP proof](#tokens-bound-to-a-key-dpop) |
 | 2 | `accessLog` | Writes one log line for each call |
 | 3 | `recoverPanic` | Turns a panic into `internal_error` |
 | 4 | `statusErrors` | Turns a `domain.Error` into a gRPC status |
@@ -119,17 +119,19 @@ Each API reads the credentials. `access.Gate` makes the decisions:
 
 ```mermaid
 flowchart TB
-    T["Bearer token"]:::part --> A{"Empty?"}:::ask
+    T["Access token or admin key"]:::part --> A{"Empty?"}:::ask
     A -->|yes| U["unauthenticated"]:::secret
     A -->|no| B{"Matches the admin key?<br/>(compare hashes in constant time)"}:::ask
     B -->|yes| R["Root caller"]:::part
-    B -->|no| C["Service.Authenticate"]:::part
+    B -->|no| C["Service.AuthenticateRequest"]:::part
     C --> D{"Valid signature, issuer<br/>and expiry, and not an ID token?"}:::ask
     D -->|no| I["invalid_token"]:::secret
     D -->|yes| E{"Session active, and its user and<br/>tenant match the token?<br/>Are the user and tenant active?"}:::ask
     E -->|no| I
     E -->|yes| F["Read current roles<br/>and permissions"]:::data
-    F --> P["User caller"]:::part
+    F --> K{"Right scheme and,<br/>for a bound token,<br/>a good DPoP proof?"}:::ask
+    K -->|no| J["invalid_dpop_proof, or invalid_token for<br/>a bearer token under the DPoP scheme"]:::secret
+    K -->|yes| P["User caller"]:::part
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
     classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
@@ -145,10 +147,12 @@ flowchart TB
 | `TenantAdmin` | The root key, or a user with `chabi:admin` **in that tenant** |
 | `Client` | An application |
 
-`Authenticate` **does not trust the roles in the token.** It reads current roles and
+`AuthenticateRequest` **does not trust the roles in the token.** It reads current roles and
 permissions from the database, and that is why changes to them apply immediately in
 Chabi's own APIs. It does not check `aud`, so user tokens from any application work with
-Chabi itself. Other services must check `aud`.
+Chabi itself. Other services must check `aud`. The proof comes last, so it is used up only by a
+call whose caller is accepted. `Authenticate` is the same without a request, so it refuses every
+bound token. See [tokens bound to a key](#tokens-bound-to-a-key-dpop).
 
 ## 4. Errors
 
@@ -172,8 +176,9 @@ client only sees `internal_error`.
   execution.
 - **gRPC** returns the code as the `ErrorInfo` reason.
 - **The OAuth token endpoint** uses OAuth's error format. Every unusable code or refresh
-  token returns `invalid_grant`, without saying which check failed. A good request whose
-  access token would be over 16 KiB returns `token_too_large` with 400.
+  token returns `invalid_grant`, without saying which check failed. A refused DPoP proof is
+  about the request, not the grant: it stays `invalid_dpop_proof`, with status 400. A good
+  request whose access token would be over 16 KiB returns `token_too_large` with 400.
 
 ## 5. Core flows
 
@@ -251,6 +256,10 @@ flowchart TB
 The code is marked as used **before** the other checks. After a failure it cannot be
 tried again, even if **the wrong application** used it. The legacy flow issues codes
 without a challenge. Each flow rejects the other's codes.
+
+A [DPoP proof](#tokens-bound-to-a-key-dpop), or a missing one that the application requires, is
+checked **before** the code is marked as used, so a refusal leaves the code usable. A code that
+was already used goes through the steps above whatever the proof, and still ends its session.
 
 ### 5.3 The second step (MFA)
 
@@ -400,9 +409,14 @@ flowchart TB
 ```
 
 The OAuth token endpoint returns these errors as `invalid_grant`, except
-`token_too_large`, which it names. When changing
+`token_too_large` and `invalid_dpop_proof`, which it names. When changing
 this code, remember:
 
+- **A token that is still good has its [DPoP](#tokens-bound-to-a-key-dpop) binding checked before
+  it is marked as used,** so a missing, bad or wrong-key proof leaves it unused. A token that was
+  used before skips that check and reaches reuse detection, whatever the proof. The order is:
+  the MFA rule, the proof and its key, the size of the new access token with its `cnf`, and only
+  then the record of the proof. So a refusal for size uses up neither the token nor the proof.
 - **These steps are not one database transaction.** If a later step fails, the old token
   has been used, but the client may not have a new one. Retrying it then revokes the
   session.
@@ -827,6 +841,7 @@ sequenceDiagram
 | `nonce` | – | If sent | The request's nonce |
 | `auth_time` | Users only | ✓ | When the user signed in: the session's, or its shared sign-in's, auth time. A refresh does not change it |
 | `amr` | Users only, if any | If any | How the user signed in, mapped from the session's `auth_methods` when the token is minted (below) |
+| `cnf` | If bound to a key | – | `{"jkt": …}`: the thumbprint of the client's DPoP key ([below](#tokens-bound-to-a-key-dpop)) |
 | `at_hash` | – | ✓ | Left half of the access token's hash, using the ID token's algorithm |
 | `token_use` | `access` | `id` | Which kind of token it is |
 
@@ -867,6 +882,45 @@ again and reports only what the token carries and the application still holds.
 
 `Algorithm.hash` is the **only** place that matches algorithm names to hash functions. An
 algorithm that is not there cannot sign or verify anything.
+
+### Tokens bound to a key (DPoP)
+
+New, not independently reviewed. What clients see is in
+[authentication](../authentication.md#sender-constrained-tokens-dpop), and the limits are in the
+[security model](../security.md#sender-constrained-tokens-dpop).
+
+`jwt.VerifyDPoP` shares no code path with `jwt.Verify`: ES256 is not a `jwt.Algorithm`, so a
+proof never passes as a token of Chabi, nor a token as a proof. It checks, in this order: size and
+form, `typ` and `alg`, the key, the signature, and only then `jti`, `htm`, `htu` and `iat`.
+
+**One `service.DPoP` for each request.** REST builds it in `ServeHTTP` and GraphQL uses the same
+one; gRPC builds it in `identifyCall`. Every `Meta` of the request shares it. A second object
+would turn the request's own proof into a replay. The expected address is the issuer plus the
+escaped path (or the full gRPC method name).
+
+**Verify early, record late.** A proof is recorded once, just before a token is issued or a call
+accepted, after everything it can be compared with:
+
+| Function | What it does |
+|---|---|
+| `checkIssuance` | Before a sign-in step or a code is spent: refuses a missing required proof and one that does not verify. Writes nothing |
+| `checkIssuanceKey` | The same, and for a bound refresh token compares the key. A refresh calls it before it looks at the size of the new token |
+| `issuanceKey` | Decides the key for new tokens. With a bound refresh token it compares the key first, then records the proof. Every token is issued through it |
+| `checkBinding` | For a bound access token: compares the key, then `ath`, then records the proof |
+
+So a junk grant or another key's proof writes nothing to the database. A sign-in step finds a
+*replayed* proof only when it records it, after the step is spent.
+
+| Proof in the request | Application requires one | Refresh token bound | Result |
+|---|---|---|---|
+| None | No | No | A bearer token |
+| None | Yes | Any | Refused, `missing` |
+| None | Any | Yes | Refused, `missing` |
+| Bad or replayed | Any | Any | Refused, with its reason |
+| Good | Any | No, or to the same key | Bound tokens |
+| Good | Any | To another key | Refused, `key_mismatch` |
+
+The new refresh token gets the thumbprint (`dpop_jkt`) only for a public application.
 
 ### Signing keys
 
@@ -977,6 +1031,7 @@ erDiagram
         bigint updated_at
         boolean sso_enabled
         boolean track_devices
+        boolean require_dpop
     }
     users {
         text id PK
@@ -1111,6 +1166,7 @@ erDiagram
         bigint created_at
         bigint expires_at
         bigint used_at "nullable"
+        text dpop_jkt "key thumbprint, or empty"
     }
     authorization_codes {
         text id PK
@@ -1501,6 +1557,7 @@ erDiagram
 | `idx_external_logins_expires` | `external_logins (expires_at)` |
 | `idx_webauthn_credentials_user`, `idx_webauthn_challenges_expires` | `webauthn_credentials (tenant_id, user_id)`, `webauthn_challenges (expires_at)` |
 | `idx_passkeys_user` | `passkeys (tenant_id, user_id)` |
+| `idx_dpop_proofs_expires` | `dpop_proofs (expires_at)` |
 | `idx_sessions_device` | `sessions (device_id)` |
 | `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
@@ -1527,6 +1584,21 @@ cascades of `user_roles` (migration `0015_application_roles` on PostgreSQL and S
 of `{role_id, created_at}`, indexed by `roles.role_id`; a document written before has no
 list and reads as no roles. The cached application record does not hold roles.
 
+**Tokens bound to a key** (new, not independently reviewed) add two columns with defaults,
+`applications.require_dpop` (false) and `refresh_tokens.dpop_jkt` (empty: not bound), and the
+table `dpop_proofs` (migration `0018_dpop` on PostgreSQL and SQLite, `0015_dpop` on MySQL). It
+holds the proofs that were used:
+
+| Column | Content |
+|---|---|
+| `id` (primary key) | SHA-256 of the key's thumbprint and the proof's `jti`. The thumbprint is part of it, so one client cannot use up another's `jti` |
+| `expires_at` | 70 seconds after the proof was recorded: its longest age plus the clock tolerance |
+
+It has no foreign keys. Cleanup keeps a record for a day after it expires. On MongoDB,
+`dpop_proofs` is a collection with an index on `expires_at`, and the two fields read as false and
+empty when missing. The cached application record is kind `application:5`. Proofs are never
+cached.
+
 ### Atomic operations
 
 The database decides these in a single update, so two instances can never both win. This
@@ -1536,6 +1608,7 @@ is how the SQL stores do it:
 |---|---|
 | `ConsumeRefreshToken` | `UPDATE … SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`. If no row changes and the token exists, it was already used |
 | `ConsumeAuthorizationCode` | The same, using `code_hash` |
+| `UseDPoPProof` | A plain `INSERT`. The primary key lets one of several calls with one ID succeed; the others return `ErrConflict`, also for an expired record |
 | `ConsumeVerificationToken` | Also checks the purpose and expiry in the `WHERE` clause |
 | `IncrementFailedLogins` | `UPDATE … SET failed_logins = failed_logins + 1 … RETURNING failed_logins` |
 | `RevokeSession` | `SET revoked_at = COALESCE(revoked_at, ?)`, which keeps the first time |
@@ -1794,6 +1867,12 @@ slowing down the services that use `guard`:
 Until the first fetch succeeds, there are no keys, so every token is rejected. During
 that time, the next request tries again as soon as a fetch fails.
 
+**Bound tokens** (DPoP; new, not independently reviewed). `VerifyRequest`, which `Middleware` and
+the Gin adapter use, also checks the proof of a token with `cnf`. `Verify` sees no request and
+refuses such a token. A `cnf` that names no key is refused too, never taken for a bearer token.
+`guard` keeps no record of proofs: that is up to `Config.DPoPReplay`. See
+[accepting tokens bound to a key](../integration.md#accepting-tokens-bound-to-a-key).
+
 ## 9. State and concurrency
 
 Everything that Chabi keeps in memory:
@@ -1853,6 +1932,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in: domains for each Google configuration | 20 |
 | Recovery codes | 10 for each user (fixed) |
 | Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
+| DPoP proof (new, not independently reviewed) | At most 60 s old and 10 s ahead, 4096 bytes, `jti` of 1 to 128 characters (fixed). Each application can require one (`require_dpop`, off) |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
@@ -1887,6 +1967,13 @@ needs the right password first, so it can mean that someone else knows it.
 remembered device's token. Mistakes and
 retries can also cause these events. Not every failed attempt creates an event. For example, a
 wrong PKCE verifier does not.
+
+**DPoP** (new, not independently reviewed) adds no event type. `user.login.succeeded`,
+`token.code_exchanged`, `token.refreshed` and `token.client_credentials` have the key's
+thumbprint in `dpop_jkt` when the tokens are bound. A refused proof is logged, not audited, so
+that a stranger cannot fill the trail. The exception is a proof refused after the sign-in steps
+have passed, which is mostly a replayed one: it is `user.login.failed` with the reason
+`dpop_proof`.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does

@@ -15,7 +15,7 @@ info:
     | Caller | Credential | Used for |
     |---|---|---|
     | Application | `client_id` + `client_secret` (HTTP Basic or JSON body). Public applications send `client_id` only. | `/auth/*` |
-    | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
+    | End user | `Authorization: Bearer <access_token>`, or `Authorization: DPoP <access_token>` with a `DPoP` header for a token bound to a key | `/users/me*` |
     | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
 
     **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
@@ -209,6 +209,7 @@ paths:
                     items: { type: string }
                     description: Never contains `none`; introspection needs a confidential application.
                   authorization_response_iss_parameter_supported: { type: boolean }
+                  dpop_signing_alg_values_supported: { type: array, items: { type: string }, description: The algorithms a DPoP proof may be signed with. }
   /.well-known/openid-configuration:
     get:
       tags: [OAuth 2.0]
@@ -223,7 +224,8 @@ paths:
         which is not ready to use. Chabi has not been through OpenID certification.
         The document also names the token revocation and introspection endpoints
         (`revocation_endpoint`, `introspection_endpoint`) and the client authentication
-        methods each accepts.
+        methods each accepts, and the algorithms of a DPoP proof
+        (`dpop_signing_alg_values_supported`).
       security: []
       responses:
         "200":
@@ -322,6 +324,8 @@ paths:
         same device; see `DeviceGrant`. Otherwise there is no `device`, and `device_token`
         and `remember_device` are ignored.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -403,6 +407,8 @@ paths:
         the `enrollment_token` with a WebAuthn field, answers `400 invalid_request`; an
         `enrollment_token` sent as `mfa_token` answers `401 invalid_mfa_token`.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -625,6 +631,8 @@ paths:
         answers `423 account_locked` with `Retry-After`; users who are not active or whose
         email is unverified, where the application requires it, are refused as at login.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -672,6 +680,8 @@ paths:
         revoked and the call answers `401 refresh_token_reused`. Never retry a refresh with
         the same token; store the new one before using the new access token.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -716,6 +726,8 @@ paths:
         `POST /api/v1/oauth/revoke` ends a session the same way for OAuth client libraries,
         with a form-encoded request.
       security: [{ clientBasic: [] }, { userToken: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: false
         content:
@@ -917,6 +929,8 @@ paths:
         right. A `ke3` that is not base64url answers `400 invalid_input` and does not use
         up the `login_id`.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1176,6 +1190,8 @@ paths:
         chose to remember at the MFA step signs in without it, as after the password. The
         social sign-in still does not reset the count of wrong passwords.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1531,6 +1547,8 @@ paths:
         `400 invalid_grant` without saying why. A good request whose access token would be
         over 16 KiB answers `400 token_too_large`.
       security: [{ clientBasic: [] }, {}]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1556,7 +1574,7 @@ paths:
                 type: object
                 properties:
                   access_token: { type: string }
-                  token_type: { type: string, enum: [Bearer] }
+                  token_type: { type: string, enum: [Bearer, DPoP], description: "`DPoP` when the request carried a DPoP proof: the token is bound to its key." }
                   expires_in: { type: integer }
                   refresh_token: { type: string, description: Absent for `client_credentials`. }
                   refresh_expires_in: { type: integer }
@@ -1568,13 +1586,15 @@ paths:
             The OAuth error object. `token_too_large` means the access token would be over
             16 KiB: reduce the roles or permissions of the user or the application, or ask
             for a narrower `scope`. A refresh token is not spent; an authorization code is,
-            and its session ends.
+            and its session ends. For `invalid_dpop_proof`, `error_description` ends with the
+            reason, for example `(reason: time)`. The reasons are those of the `401` answers
+            of the routes outside OAuth.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, token_too_large] }
+                  error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, token_too_large, invalid_dpop_proof] }
                   error_description: { type: string }
         "401": { $ref: "#/components/responses/OAuthError" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -1692,6 +1712,8 @@ paths:
       summary: OpenID Connect userinfo
       description: Claims about the user behind the access token. Plain JSON, not the Chabi envelope.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: User claims
@@ -1713,6 +1735,7 @@ paths:
       summary: Current user with live roles and permissions
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
@@ -1738,6 +1761,7 @@ paths:
       summary: Change your display name
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -1777,6 +1801,8 @@ paths:
         Wrong current passwords count towards the same account lock as wrong passwords
         at sign-in. This route is rate limited.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1811,6 +1837,8 @@ paths:
         account lock, and a locked account answers `423 account_locked` (with
         `Retry-After`) here. A finished switch clears the count.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1843,6 +1871,8 @@ paths:
         user's password was the one it is now: once this or any other password change has
         finished, it answers `400 invalid_input`.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1862,6 +1892,8 @@ paths:
       operationId: getMyMFA
       summary: Whether MFA is on, how many recovery codes are left, and how many security keys
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: MFA status
@@ -1886,6 +1918,8 @@ paths:
 
         Answers `403 mfa_unavailable` if the server has no `CHABI_MFA_KEY`.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1921,6 +1955,8 @@ paths:
         the user's other sessions; the calling session stays signed in. Access tokens
         of the ended sessions still pass offline checks until they expire.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1952,6 +1988,8 @@ paths:
       summary: Replace your recovery codes
       description: The old codes stop working. The new ones are returned once.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -1988,6 +2026,8 @@ paths:
         (`mfa_required`) cannot turn it off: the answer is `403 mfa_required_by_policy`,
         before the password and the code are checked.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2015,6 +2055,8 @@ paths:
         **New, not independently reviewed; `404 not_found` while WebAuthn is off.** The keys
         of the user's current MFA, for every relying party. Without MFA the list is empty.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: The keys
@@ -2049,6 +2091,8 @@ paths:
         `toJSON()` form to `POST /api/v1/users/me/mfa/webauthn/confirm` within `expires_in`
         seconds.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2098,6 +2142,8 @@ paths:
         this relying party, by anyone, answers `409 webauthn_credential_exists`. The user
         is emailed.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2136,6 +2182,7 @@ paths:
         recent sign-in). The user is emailed.
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/ID"
       requestBody:
         required: true
@@ -2162,6 +2209,8 @@ paths:
         **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
         The user's passkeys, for every relying party. Security keys are not listed here.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: The passkeys
@@ -2193,6 +2242,8 @@ paths:
         base64url without padding), then send the credential's `toJSON()` form to
         `POST /api/v1/users/me/passkeys/confirm` within `expires_in` seconds.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2242,6 +2293,8 @@ paths:
         `400 passkey_not_discoverable`. A passkey already registered for this relying party
         answers `409 passkey_exists`. The user is emailed.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2280,6 +2333,7 @@ paths:
         user with an OPAQUE record, a recent sign-in). The user is emailed.
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/ID"
       requestBody:
         required: true
@@ -2306,6 +2360,8 @@ paths:
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
         At most one account per provider. The provider's own identifier is not shown.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: The linked accounts
@@ -2335,6 +2391,8 @@ paths:
         `409 conflict`. `redirect_uri` must be registered on the application that issued
         the access token (`400 invalid_redirect_uri`).
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2367,6 +2425,8 @@ paths:
         account that another user has linked answers `409 external_identity_in_use`. The
         user is emailed. Linking opens no session and is not a sign-in.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2405,6 +2465,7 @@ paths:
         (`409 last_sign_in_method`). The user is emailed.
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/ID"
       requestBody:
         required: true
@@ -2430,6 +2491,7 @@ paths:
       summary: Your active sessions (devices)
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -2444,6 +2506,7 @@ paths:
       summary: Sign out one of your devices
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - name: session_id
           in: path
           required: true
@@ -2461,6 +2524,7 @@ paths:
       description: Every device you have signed in on, newest first. Device tokens are never shown.
       security: [{ userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -2476,6 +2540,8 @@ paths:
       operationId: renameMyDevice
       summary: Rename one of your devices
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2511,6 +2577,8 @@ paths:
         Removes the device and signs out every session on it. Its device token stops
         working: the next sign-in there makes a new device (and sends the new-device email).
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Device removed and its sessions revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2525,6 +2593,8 @@ paths:
         Ends the trust of every device you chose to remember at the MFA step. The devices
         and their sessions stay.
       security: [{ userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: No device is remembered }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2599,6 +2669,7 @@ paths:
       summary: Get a tenant
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
@@ -2673,6 +2744,7 @@ paths:
         tenant's. Read from the main database, never from the shared cache.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
@@ -2717,6 +2789,7 @@ paths:
         that is running.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -2761,6 +2834,7 @@ paths:
         apps) have no secret and must list the origins they are served from.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -2798,6 +2872,7 @@ paths:
       summary: List applications
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -2824,6 +2899,7 @@ paths:
       summary: Get an application
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200": { $ref: "#/components/responses/Application" }
@@ -2839,6 +2915,7 @@ paths:
       description: Omitted fields keep their value. `type` cannot change.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -2863,6 +2940,8 @@ paths:
       operationId: deleteApplication
       summary: Delete an application and its sessions
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2882,6 +2961,8 @@ paths:
         Allowing it needs every redirect URI to be https. Stopping it ends nothing:
         sessions already open keep working.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       requestBody:
         required: true
         content:
@@ -2910,6 +2991,8 @@ paths:
         (`CHABI_MEMORY_CACHE_TTL`, off by default), other instances may accept it until
         their copy expires. Confidential applications only.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: Application with its new secret
@@ -2935,6 +3018,8 @@ paths:
       operationId: listApplicationRoles
       summary: Roles assigned to an application
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: Roles
@@ -2962,6 +3047,8 @@ paths:
         into a client-credentials token. An application with no roles gets an empty list.
         Nothing is written to the audit log.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: Effective permissions
@@ -2992,6 +3079,8 @@ paths:
         built-in admin role (`403 reserved`). The role's permissions appear in
         client-credentials tokens issued from now on.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Assigned }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3006,6 +3095,8 @@ paths:
         Tokens already issued keep their claims until they expire. Introspection reports
         the authority as it is now.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Removed }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3050,6 +3141,7 @@ paths:
       summary: Create a user as an administrator
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -3077,6 +3169,7 @@ paths:
       summary: List users
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3110,6 +3203,7 @@ paths:
       summary: Get a user
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200": { $ref: "#/components/responses/TaggedUser" }
@@ -3125,6 +3219,7 @@ paths:
       description: Setting `status` to `disabled` revokes all of the user's sessions. Email and password cannot be changed here.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -3149,6 +3244,8 @@ paths:
       operationId: deleteUser
       summary: Delete a user with their sessions and role assignments
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3164,6 +3261,8 @@ paths:
       summary: Clear a brute-force lockout
       description: Clears the locks and counts for both wrong passwords and wrong MFA codes.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200": { $ref: "#/components/responses/User" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3183,6 +3282,8 @@ paths:
         the user turns MFA on again. The user's sessions stay open, and they get an
         email about the change.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: MFA is off }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3202,6 +3303,8 @@ paths:
 
         Ends every shared sign-in of the user and revokes the sessions opened from them.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Ended }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3218,6 +3321,7 @@ paths:
       description: Newest first. Device tokens are never shown.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3238,6 +3342,8 @@ paths:
       summary: Remove a user's device
       description: Removes the device and revokes every session on it, as a user can for their own.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Device removed and its sessions revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3255,6 +3361,8 @@ paths:
         **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
         For a tenant administrator or the root key. A user of another tenant is `404 not_found`.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: The passkeys
@@ -3286,6 +3394,8 @@ paths:
         **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
         For a tenant administrator or the root key. The user is emailed.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: The passkey was removed }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3300,6 +3410,8 @@ paths:
       operationId: listUserRoles
       summary: Roles assigned to a user
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: Roles
@@ -3325,6 +3437,8 @@ paths:
         For a tenant administrator or the root key. Sorted by permission, roles sorted by name.
         A user with no roles gets an empty list. Nothing is written to the audit log.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: Effective permissions
@@ -3352,6 +3466,8 @@ paths:
       summary: Assign a role to a user
       description: Idempotent. The new role appears in access tokens issued from now on (next login or refresh).
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Assigned }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3362,6 +3478,8 @@ paths:
       operationId: unassignRole
       summary: Remove a role from a user
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Removed }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3378,6 +3496,7 @@ paths:
       description: Permissions are free-form names you choose, such as `orders:read`. The `chabi:` prefix is reserved.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -3413,6 +3532,7 @@ paths:
       summary: List permissions
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3438,6 +3558,8 @@ paths:
       operationId: deletePermission
       summary: Delete a permission and detach it from every role
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3452,6 +3574,7 @@ paths:
       summary: Create a role
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -3481,6 +3604,7 @@ paths:
       summary: List roles
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3507,6 +3631,7 @@ paths:
       summary: Get a role
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200": { $ref: "#/components/responses/Role" }
@@ -3521,6 +3646,7 @@ paths:
       summary: Rename or describe a role
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -3544,6 +3670,8 @@ paths:
       operationId: deleteRole
       summary: Delete a role and unassign it from every user
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3559,6 +3687,7 @@ paths:
       summary: Replace a role's permissions
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
@@ -3587,6 +3716,7 @@ paths:
       summary: List sessions
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3611,6 +3741,8 @@ paths:
       operationId: revokeSession
       summary: Revoke a session
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: Revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3625,6 +3757,7 @@ paths:
       summary: Security audit trail
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
         - $ref: "#/components/parameters/Cursor"
@@ -3672,6 +3805,7 @@ paths:
         come only once: overlapping windows return it again, so drop duplicates by `id`.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - name: from
           in: query
           description: |
@@ -3733,6 +3867,8 @@ paths:
         tag that provider's `PUT` answers in `ETag`, for a later `PUT` with `If-Match`.
         The list itself has no `ETag` header.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "200":
           description: The configured providers
@@ -3773,6 +3909,7 @@ paths:
         domains: the ID token's `hd` must be one of them.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/IfMatch"
         - name: If-None-Match
           in: header
@@ -3817,6 +3954,8 @@ paths:
         `CHABI_SOCIAL_KEY` is unset.** Accounts already linked stay, but cannot sign in until
         the provider is configured again.
       security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
       responses:
         "204": { description: The configuration was removed }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3833,7 +3972,9 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Access token from `/api/v1/auth/login`.
+      description: |
+        Access token from `/api/v1/auth/login`. A token whose `token_type` is `DPoP` goes
+        under the scheme `DPoP` instead of `Bearer`, with a proof in the `DPoP` header.
     adminKey:
       type: http
       scheme: bearer
@@ -3898,6 +4039,27 @@ components:
         Makes the create safe to retry for 24 hours: the same key and body return the
         resource created first (`Idempotent-Replayed: true`).
       schema: { type: string, minLength: 1, maxLength: 255, pattern: "^[\\x21-\\x7E]+$" }
+    DPoP:
+      name: DPoP
+      in: header
+      description: |
+        A DPoP proof (RFC 9449), ES256 only; new, not independently reviewed. Optional,
+        unless the application has `require_dpop` or the token is bound to a key.
+
+        On a request that issues tokens, the access token is bound to the proof's key
+        (`cnf.jkt`) and has `token_type` `DPoP`; a public application's refresh token is
+        bound too and then needs a proof by the same key. A request that sends this
+        header there never gets a bearer token: a bad proof refuses it.
+
+        With a bound access token, send `Authorization: DPoP <token>` and a proof by the
+        same key whose `ath` is the token's SHA-256 in base64url. With a bearer token
+        under `Bearer` the header is ignored.
+
+        `htm` is the request method and `htu` is the server's issuer followed by the
+        request path as sent, whatever address the request went to. `iat` may be at most
+        60 seconds old and 10 seconds ahead. A proof works for one request: a retry needs
+        a new one. A refusal is `invalid_dpop_proof`.
+      schema: { type: string }
   headers:
     ETag:
       description: Strong entity tag of the resource, for `If-Match` and `If-None-Match`.
@@ -3974,7 +4136,11 @@ components:
         `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`, `invalid_passkey`,
         `recent_sign_in_required`, `external_sign_in_failed`, `mfa_enrollment_required`
         (the tenant requires MFA of a user who has none; `error.details` has
-        `enrollment_token` and `expires_in`), `invalid_enrollment_token`.
+        `enrollment_token` and `expires_in`), `invalid_enrollment_token`,
+        `invalid_dpop_proof` (`error.details.reason`: `missing`, `malformed`, `algorithm`,
+        `key`, `signature`, `method`, `url`, `time`, `token`, `replayed` or `key_mismatch`).
+        `WWW-Authenticate` is `DPoP realm="chabi", error="invalid_dpop_proof", algs="ES256"`
+        for that code and `Bearer realm="chabi"` for the others.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -4295,7 +4461,7 @@ components:
       type: object
       properties:
         access_token: { type: string, description: "Signed JWT (RS512 by default). Verify it with the JWKS." }
-        token_type: { type: string, enum: [Bearer] }
+        token_type: { type: string, enum: [Bearer, DPoP], description: "`DPoP` when the request carried a DPoP proof: the token is bound to its key." }
         expires_in: { type: integer, description: Access token lifetime in seconds., example: 900 }
         refresh_token: { type: string, description: Opaque and single use., example: chr_... }
         refresh_expires_in: { type: integer, description: Seconds until the session expires if unused. }
@@ -4558,7 +4724,15 @@ components:
         aud: { type: array, items: { type: string }, description: "The token's audience, always an array. Only on an active answer." }
         nbf: { type: integer, description: Only on an active answer. }
         jti: { type: string, description: "The token's identifier. Only on an active answer." }
-        token_type: { type: string, enum: [Bearer], description: Only on an active answer. }
+        token_type: { type: string, enum: [Bearer, DPoP], description: "`DPoP` when the token is bound to a key (`cnf`). Only on an active answer." }
+        cnf:
+          type: object
+          description: |
+            Only for an active token that is bound to a key. A resource server must then check
+            the DPoP proof of the request that carried the token: introspection does not ask
+            for it.
+          properties:
+            jkt: { type: string, description: RFC 7638 SHA-256 thumbprint of the key. }
         amr:
           type: array
           items: { type: string, enum: [pwd, otp, user, mfa] }
@@ -4670,6 +4844,14 @@ components:
             `android:apk-key-hash:<43 base64url characters>`.
           items: { type: string }
         track_devices: { $ref: "#/components/schemas/TrackDevices" }
+        require_dpop: { $ref: "#/components/schemas/RequireDPoP" }
+    RequireDPoP:
+      type: boolean
+      description: |
+        The application gets no access token without a valid `DPoP` header, on any sign-in,
+        refresh or grant. Turning it on ends nothing: bearer access tokens issued before
+        work until they expire. A new application starts with `false`; an update that omits
+        the field keeps its value.
     TrackDevices:
       type: boolean
       default: false
@@ -4694,6 +4876,7 @@ components:
         webauthn_rp_id: { type: string, description: The WebAuthn relying party ID; empty when security keys are off for the application. }
         webauthn_origins: { type: array, items: { type: string } }
         track_devices: { $ref: "#/components/schemas/TrackDevices" }
+        require_dpop: { $ref: "#/components/schemas/RequireDPoP" }
         sso_enabled: { type: boolean, description: "Whether single sign-on may open sessions for this application (not ready to use); absent when off." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }

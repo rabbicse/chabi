@@ -31,6 +31,13 @@ It accepts RS256, RS384 and RS512, and checks the signature, `exp`, `nbf`, the i
 the audience is one you named, the types of the claims, and that the token is an access token
 (an ID token is refused).
 
+**Tokens bound to a key are refused.** A token with a `cnf` claim belongs to a client that must
+prove its key with every request (DPoP). The verifier does not check such proofs, so it refuses
+the token with `invalid_token` (`error.reason` is `cnf`), whatever `cnf` holds. A service that
+wants these tokens can ask Chabi with `ConfidentialClient.introspect(token)`: `raw` has the key's
+thumbprint in `cnf["jkt"]`. **`active` does not mean that a proof was checked**; your service has
+to check it. In Go, [`src/guard`](../../../src/guard) checks it for you.
+
 | Error | Answer | Codes |
 |---|---|---|
 | `TokenError` | 401 | `missing_token`, `invalid_token`, `token_expired` |

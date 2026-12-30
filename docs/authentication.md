@@ -54,6 +54,7 @@ Possible outcomes:
 | 401 | `mfa_required` | The password is right, but the user has [multi-factor authentication](#multi-factor-authentication). No session is opened yet. |
 | 401 | `mfa_enrollment_required` | The password is right, but the tenant requires MFA and the user has none. No session is opened. See [enrolment at sign-in](#enrolment-at-sign-in). |
 | 401 | `invalid_client` | The application's own credentials are wrong. |
+| 401 | `invalid_dpop_proof` | The [DPoP proof](#sender-constrained-tokens-dpop) is bad, or the application requires one and none was sent. |
 | 403 | `account_disabled` | Only reported when the password was correct. |
 | 403 | `email_not_verified` | Only when `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. |
 | 423 | `account_locked` | Too many failures. `Retry-After` says how long. |
@@ -89,6 +90,7 @@ Possible outcomes:
 | `tid` | Tenant ID. |
 | `roles`, `permissions` | A snapshot taken when the token was issued. |
 | `auth_time`, `amr` | When and how the user signed in. A refresh does not change them. `amr` is absent when Chabi has nothing to say, for example for a Google or GitHub sign-in without a second step, or a session opened before this was recorded. See [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time). |
+| `cnf` | Only in a token bound to a client's key: `{"jkt": "…"}`. **Do not accept such a token as a bearer token.** See [sender-constrained tokens](#sender-constrained-tokens-dpop). |
 
 The header carries `alg` (`RS512` unless
 [`CHABI_ACCESS_TOKEN_ALG`](configuration.md#signing-algorithms) says otherwise) and a
@@ -132,7 +134,9 @@ lifetime. A session that goes unused for that long expires.
 ## Sign out
 
 `POST /api/v1/auth/logout` revokes the session — with the refresh token and
-application credentials, or with just a bearer access token. After that:
+application credentials, or with just an access token. (With a refresh token it needs no
+[DPoP proof](#sender-constrained-tokens-dpop), and neither does the revocation below; a bound
+access token needs its proof as usual.) After that:
 
 - The refresh token is dead.
 - Chabi's own API (`/users/me`, management endpoints) rejects the session's access
@@ -238,9 +242,14 @@ curl -X POST https://id.example.com/api/v1/oauth/introspect \
 ```
 
 An active answer now also carries `aud` (always an array), `nbf`, `jti` and `token_type`
-(`Bearer`), and for a user's token [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time),
+(`Bearer`, or `DPoP` with `cnf` for a token [bound to a key](#sender-constrained-tokens-dpop)),
+and for a user's token [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time),
 on both routes and in GraphQL and gRPC. Anything that is not an active access token is
 answered with exactly `{"active":false}`.
+
+**`active` does not mean that a proof was checked.** Introspection answers `active: true` for a
+bound token and does not ask for its proof. The service that received the token has to
+[check it](integration.md#accepting-tokens-bound-to-a-key).
 
 Limits of the plain route:
 
@@ -266,6 +275,183 @@ Limits of the plain route:
 
 Use introspection for the operations where acting on a just-revoked session would
 really hurt.
+
+A token with a `cnf` claim is bound to a client's key, and neither way above checks the
+key. See [accepting tokens bound to a key](integration.md#accepting-tokens-bound-to-a-key).
+
+## Sender-constrained tokens (DPoP)
+
+**New, not independently reviewed.** A bearer token works for whoever holds it. With DPoP, a
+client holds a private key and signs a short statement, a *proof*, for each request. Chabi
+binds the tokens it issues to that key, and a copied access token is then refused by Chabi's
+own API, and by every service that checks the binding, without a new proof by the same key.
+
+DPoP proofs (RFC 9449) are implemented and tested: ES256 proofs, bound access tokens, bound
+refresh tokens for public applications, single use of a proof at Chabi, and an application
+setting that requires proofs. Read [the limits](security.md#sender-constrained-tokens-dpop)
+first. The most important one: **a service that ignores `cnf` accepts a bound token as a
+bearer token.**
+
+DPoP is optional. A client that sends no proof, to an application that does not require one,
+gets bearer tokens as before. The [SDKs](integration.md#sdks-not-published-yet) and the
+examples do not make proofs, so a client makes them itself.
+
+### Making a proof
+
+Create one P-256 key pair for the client and keep the private key where it cannot be copied.
+For each request, sign a JWT with it:
+
+```json
+{"typ": "dpop+jwt", "alg": "ES256",
+ "jwk": {"kty": "EC", "crv": "P-256", "x": "…", "y": "…"}}
+```
+
+```json
+{"jti": "a new random value", "htm": "POST",
+ "htu": "https://id.example.com/api/v1/auth/login", "iat": 1767000000}
+```
+
+| Member | Value |
+|---|---|
+| `jwk` | The **public** key. A proof whose `jwk` has the private member `d` is refused. |
+| `jti` | 1 to 128 characters, new for every proof. |
+| `htm` | The request's method, in capitals. A `HEAD` request needs `HEAD`. |
+| `htu` | The request's URL: `CHABI_ISSUER` followed by the path, exactly as sent, escapes included. A query is ignored. |
+| `iat` | Now, in Unix seconds. At most 60 seconds old and 10 seconds ahead of Chabi's clock. |
+| `ath` | Only with an access token: the token's SHA-256, in base64url without padding. |
+
+Only ES256 is accepted, and a proof may be at most 4096 bytes. Chabi reads the address from
+its own setting, never from the `Host` header. So `htu` is the public address even when the
+client reaches Chabi on an internal one.
+
+In Go, `src/jwt` makes proofs:
+
+```go
+key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // crypto/rand; once per client
+// ...
+proof, err := jwt.SignDPoP(key, jwt.DPoPClaims{
+	ID:       rand.Text(), // new for every request
+	Method:   "POST",
+	URL:      "https://id.example.com/api/v1/auth/login",
+	IssuedAt: time.Now().Unix(),
+	// With an access token: AccessTokenHash: jwt.AccessTokenHash(accessToken),
+})
+```
+
+Each transport carries exactly one proof in a request:
+
+| | Where the proof goes | `htm` | `htu` |
+|---|---|---|---|
+| REST | `DPoP` header | The request's method | Issuer + path |
+| [GraphQL](graphql.md#dpop-proofs) | `DPoP` header | `POST` | Issuer + `/graphql` |
+| [gRPC](grpc.md#dpop-proofs) | `dpop` metadata | `POST` | Issuer + full method name |
+
+### Getting bound tokens
+
+Send a proof with any request that returns tokens:
+
+```sh
+curl -X POST https://id.example.com/api/v1/auth/login \
+  -H "DPoP: $PROOF" -H 'Content-Type: application/json' \
+  -d '{"client_id":"app_…","email":"ada@example.com","password":"…"}'
+# {"data":{"access_token":"eyJ…","token_type":"DPoP","expires_in":900,"refresh_token":"chr_…", …}, …}
+```
+
+`token_type` is `DPoP`, and the access token names the key by its RFC 7638 SHA-256
+thumbprint: `"cnf": {"jkt": "…"}`. This works for the password sign-in, for the request that
+finishes any other sign-in (MFA, security key, passkey, OPAQUE, Google or GitHub), for
+`/api/v1/auth/refresh`, and for every grant of `/api/v1/oauth/token`, client credentials
+included. `POST /api/v1/oauth/authorize` returns a code, not tokens, so it needs no proof.
+
+A request that carries a proof never gets a bearer token. If the proof is bad, the request is
+refused.
+
+### Using a bound token
+
+Send it under the scheme `DPoP`, with a new proof that has `ath`:
+
+```sh
+curl https://id.example.com/api/v1/users/me \
+  -H "Authorization: DPoP $ACCESS_TOKEN" -H "DPoP: $PROOF"
+```
+
+- A bound token under `Bearer`, or without a proof, is `invalid_dpop_proof`.
+- A bearer token under `DPoP` is `invalid_token`. Under `Bearer` it works as before, and a
+  `DPoP` header next to it is ignored.
+
+Your own services have to check the binding themselves: see the
+[integration guide](integration.md#accepting-tokens-bound-to-a-key).
+
+### Refreshing bound tokens
+
+- **Public application.** The refresh token is bound to the key too. Every refresh needs a
+  proof by the same key, and the binding is never dropped. A client that loses its key has to
+  sign in again. A session that began without a proof becomes bound at the first refresh that
+  carries one.
+- **Confidential application.** The refresh token is not bound to a key, because it already
+  needs the client secret. Each refresh may use another key. A refresh without a proof returns
+  a bearer token, unless the application requires proofs.
+
+### Every retry needs a new proof
+
+**A proof works for one request.** Make a new one, with a new `jti`, for every retry, also
+after a timeout or a `5xx`: you cannot tell whether Chabi used the first one. A proof is also
+used up when Chabi accepts the caller and then answers `403`, `404` or `409`.
+
+A new proof does not make every retry safe. The rule for refresh tokens still holds:
+[never send the same one twice](#refresh).
+
+### Requiring proofs
+
+Set `require_dpop` on an application, as the root administrator or a tenant administrator.
+It is off by default. (`requireDpop` in GraphQL, `require_dpop` in gRPC.)
+
+```sh
+curl -X PATCH https://id.example.com/api/v1/tenants/$TENANT_ID/applications/$APP_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"require_dpop": true}'
+```
+
+The application then gets no access token without a valid proof.
+
+- **The password step needs a proof too,** also for a user who is then asked for a second
+  step with `mfa_required`. The second step needs its own proof.
+- **Turning it on ends nothing.** Bearer access tokens issued before work until they expire.
+  The next refresh of each session needs a proof.
+- **Turn it on only after every instance runs a version with DPoP,** and after every client of
+  the application sends proofs. See
+  [upgrades](deployment.md#upgrades-and-migrations).
+
+### When a proof is refused
+
+The code is `invalid_dpop_proof`, and `error.details.reason` says why. The
+[token endpoint](api.md#dpop-proofs), [GraphQL](graphql.md#dpop-proofs) and
+[gRPC](grpc.md#dpop-proofs) carry the reason in their own form.
+
+| `reason` | What to do |
+|---|---|
+| `missing` | The token is bound, or the application requires proofs, and there was no proof, or the bound token came under `Bearer`. Send a proof, and the token under `DPoP`. |
+| `malformed` | Not a readable proof, more than one, an empty header, or a missing or overlong `jti`. |
+| `algorithm` | `typ` is not `dpop+jwt`, or `alg` is not `ES256`. |
+| `key` | `jwk` is not a public P-256 key. |
+| `signature` | The signature does not verify. It is 64 bytes, `r` then `s`, not DER. |
+| `method` | `htm` is not the request's method. |
+| `url` | `htu` is not the address Chabi expects. If it is the address you called, check the [proxy and `CHABI_ISSUER`](deployment.md#reverse-proxy-and-tls). |
+| `time` | `iat` is outside the window. The client's clock is probably wrong. |
+| `token` | `ath` is missing or belongs to another access token. |
+| `replayed` | The proof was used before. Make a new one. |
+| `key_mismatch` | The proof is good, but by another key than the token's. |
+
+**A wrong clock.** Every HTTP answer has a `Date` header. A client can compare it with its own
+clock and correct `iat`. A web page on another origin cannot read that header, and gRPC has
+none.
+
+**What a refusal uses up.** A missing or invalid proof uses up nothing: the refresh token, the
+authorization code or the `mfa_token` still works with a good proof. A *replayed* proof is
+different when it comes with the request that finishes a sign-in (MFA, security key, passkey,
+OPAQUE, Google or GitHub). It is found only after the step has passed, so the step is used up
+and the user starts again. An application that makes a new proof for each request never sees
+this.
 
 ## Email verification
 

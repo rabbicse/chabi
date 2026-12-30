@@ -41,6 +41,7 @@ type Store struct {
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
 	idempotency        map[string]*domain.IdempotencyRecord  // by ID
+	dpopProofs         map[string]time.Time                  // expiry by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -73,6 +74,7 @@ func New() *Store {
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
 		idempotency:        map[string]*domain.IdempotencyRecord{},
+		dpopProofs:         map[string]time.Time{},
 	}
 }
 
@@ -980,6 +982,18 @@ func (s *Store) CreateAuthorizationCode(_ context.Context, c *domain.Authorizati
 	return nil
 }
 
+func (s *Store) GetAuthorizationCode(_ context.Context, hash string) (*domain.AuthorizationCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	cp := *c
+	cp.UsedAt = timePtr(c.UsedAt)
+	return &cp, nil
+}
+
 func (s *Store) ConsumeAuthorizationCode(_ context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1176,5 +1190,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
 	n += s.deleteExpiredExternalLoginsLocked(before)
 	n += s.deleteExpiredIdempotencyLocked(before)
+	n += s.deleteExpiredDPoPProofsLocked(before)
 	return n, nil
 }

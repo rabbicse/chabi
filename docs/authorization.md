@@ -164,6 +164,7 @@ Per-application settings:
 | `redirect_uris` | Where the authorization code flow may send users back. Matched exactly. Required to use that flow. |
 | `access_token_ttl_seconds` | 60 – 86400. Shorter means faster revocation, more refreshes. |
 | `refresh_token_ttl_seconds` | How long an unused session survives. |
+| `require_dpop` | The application gets no access token without a [DPoP proof](authentication.md#requiring-proofs) (new, not independently reviewed). Off by default. With the [memory cache](deployment.md#memory-cache), other instances take up to `CHABI_MEMORY_CACHE_TTL` to notice a change. |
 | `status` | `disabled` rejects the application's credentials at once, except with the [memory cache](deployment.md#memory-cache), where other instances take up to `CHABI_MEMORY_CACHE_TTL`. |
 
 Rotate a leaked secret with `POST $T/applications/{id}/rotate-secret`. The old secret
@@ -303,6 +304,9 @@ The way back is the root admin key (`CHABI_ADMIN_KEY`).
   used up.
 - A refresh token is not spent. It works again once the user's roles are reduced.
 - An authorization code issued before the roles grew is spent, and its session ends.
+- A token [bound to a key](authentication.md#sender-constrained-tokens-dpop) is a little longer,
+  for its `cnf` claim. So a request with a DPoP proof can be refused where the same request
+  without one is not. If that happens to a code exchange, the code is spent as above.
 
 To get a user back in, take roles away from them, or permissions from their roles. An
 administrator whose own token is too large cannot sign in to do it: use the root admin key,

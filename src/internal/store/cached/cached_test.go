@@ -646,10 +646,10 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		record         any
 		fields         string
 	}{
-		{cached.ApplicationKind, "application:4", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
+		{cached.ApplicationKind, "application:5", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
 			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool, WebAuthnRPID string, WebAuthnOrigins []string, " +
-			"TrackDevices bool"},
+			"TrackDevices bool, RequireDPoP bool"},
 		{cached.TenantKind, "tenant:4", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
 			"SSOApplicationID string, MFARememberDays int, MFARequired string, PasswordMinLength int, MaxFailedLogins int, LockoutSeconds int"},
 	} {
