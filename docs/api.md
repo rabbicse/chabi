@@ -35,8 +35,35 @@ and do not use the envelope.
 | Tenants | `/api/v1/tenants` | Root admin key |
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
+| [Groups](#groups) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/groups*`, `/api/v1/tenants/{tenant_id}/users/{id}/groups` | Root admin key or tenant administrator |
 | [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 | [Webhooks](#webhooks) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/webhooks*`, and `/api/v1/webhooks*` for the whole server | Root admin key or tenant administrator; the root admin key for the whole server. `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset. |
+
+### Groups
+
+New, not independently reviewed. A group gives its roles to all of its members; what that means
+is in [authorization.md](authorization.md#groups). These need the root admin key or an
+administrator of the tenant:
+
+| Route (under `/api/v1/tenants/{tenant_id}`) | Answer |
+|---|---|
+| `POST /groups` | `201` with the group. Takes `name` and an optional `description`. |
+| `GET /groups` | The groups, newest first, in [pages](#pagination-and-filtering) |
+| `GET /groups/{id}` | One group, without its roles and members |
+| `PATCH /groups/{id}` | The changed group. Takes `name`, `description` and [`If-Match`](#conditional-requests). |
+| `DELETE /groups/{id}` | `204` |
+| `GET /groups/{id}/roles` | The group's roles, sorted by name. At most 50, so no pages |
+| `PUT /groups/{id}/roles/{role_id}` | `204`, also if the group has the role |
+| `DELETE /groups/{id}/roles/{role_id}` | `204`, or `404 not_found` if the group does not have it |
+| `GET /groups/{id}/members` | The users in the group, newest user first, in pages |
+| `PUT /groups/{id}/members/{user_id}` | `204`, also if the user is a member |
+| `DELETE /groups/{id}/members/{user_id}` | `204`, or `404 not_found` if the user is not a member |
+| `GET /users/{id}/groups` | The groups the user is in, sorted by name. At most 50, so no pages |
+
+A group is `id`, `tenant_id`, `name`, `description`, `created_at` and `updated_at`. The errors
+include `name_taken`, `group_limit_reached`, `group_role_limit_reached` and
+`user_group_limit_reached`. In `GET /users/{id}/effective-permissions`, each role has `direct` and
+`groups`, which say [where it comes from](authorization.md#where-a-permission-comes-from).
 
 ### Machine clients
 
@@ -221,7 +248,7 @@ they do, and how they differ from the RFCs, is in
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
 | `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
-| `name_taken` | 409 | An application, role or permission with this name exists in the tenant |
+| `name_taken` | 409 | An application, role, permission or group with this name exists in the tenant |
 | `mfa_already_enabled` | 409 | The user already has MFA |
 | `mfa_not_enabled` | 409 | The user does not have MFA |
 | `mfa_not_started` | 409 | No MFA setup is waiting, or it expired. Start again. |
@@ -235,6 +262,9 @@ they do, and how they differ from the RFCs, is in
 | `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or it is a generic provider and `CHABI_SOCIAL_OIDC` is off |
 | `external_identity_in_use` | 409 | The provider account is linked to another user |
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
+| `group_limit_reached` | 409 | The tenant already has 500 groups. This comes before `name_taken`. |
+| `group_role_limit_reached` | 409 | The group already has 50 roles |
+| `user_group_limit_reached` | 409 | The user is already in 50 groups |
 | `webhook_limit_reached` | 409 | The tenant, or the server, already has 10 webhook endpoints |
 | `webhook_disabled` | 409 | A test event, or sending a delivery again, for a disabled webhook endpoint. Enable it first. |
 | `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, or an update kept colliding with other writes (see below) |
@@ -278,8 +308,8 @@ curl "$CHABI/api/v1/tenants/$TENANT/users?limit=50&cursor=eyJ2Ijox…" -H "Autho
   creation time its instance recorded.)
 - `next_cursor` is absent on the last page.
 - A cursor works only on the list it came from: the same kind of list, the same tenant
-  (and user, for sessions and devices) and the same filters. Send `limit` as you like on
-  each page.
+  (and user, for sessions and devices, or group, for its members) and the same filters. Send
+  `limit` as you like on each page.
 - These answer `400 validation_failed` (field `cursor`): a cursor from another list or
   other filters, a malformed or empty `cursor`, and `cursor` together with a nonzero
   `offset`.
@@ -397,10 +427,11 @@ read, and skip a download it already has. The tag is a strong `ETag` such as
 `"q1Xc3aFv0mD8b2kR7nTzLw"`. It changes whenever the resource's JSON representation
 changes.
 
-**Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
+**Where the tag is.** `ETag` is on `GET` of one tenant, application, user, role or group, on
 `GET /api/v1/users/me`, on `GET` and `PATCH` of a tenant's policy (which carry the
-tenant's own tag, so one value works for both), on the `201` of the creates of tenants, applications, users and
-roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
+tenant's own tag, so one value works for both), on the `201` of the creates of tenants,
+applications, users, roles and groups, and on the `200` of their updates, of `PUT` on the
+permissions of a role and of
 `PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
 `ETag` header, and the creation of a permission has no tag. An identity provider has no
 single `GET`, so each item of `GET /api/v1/tenants/{tenant_id}/identity-providers`
@@ -408,9 +439,9 @@ carries its tag in an `etag` field, the same tag its `PUT` answers: an administr
 list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
 list's items carry tags.
 
-**`If-Match` on updates.** These nine kinds of operation accept it:
+**`If-Match` on updates.** These ten kinds of operation accept it:
 
-- `PATCH` on a tenant, an application, a user or a role,
+- `PATCH` on a tenant, an application, a user, a role or a group,
 - `PATCH /api/v1/tenants/{tenant_id}/policy`, with the tenant's tag,
 - `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
 - `PATCH /api/v1/users/me`,
@@ -454,7 +485,8 @@ checks, `/graphql`) these headers are ignored.
 **What changes a tag**
 
 - The tag of `/users/me` covers the user and their roles and permissions, read live. It
-  changes when a role is assigned or removed or a role's permissions change, and it
+  changes when a role is assigned or removed, a role's permissions change, or a
+  [group](#groups) gives the user other roles or permissions, and it
   differs from the tag the administrator's `GET` of the same user returns. Use the
   `/users/me` tag for `PATCH /users/me`. That `PATCH` now also returns `roles` and
   `permissions`, like `GET`.
@@ -463,6 +495,8 @@ checks, `/graphql`) these headers are ignored.
   `If-Match` afterwards gets `412` and should read it again.
 - Setting a role's permissions also sets the role's `updated_at`, so it changes the
   role's tag.
+- Giving a group a role or a member, or taking one away, changes neither the group's
+  `updated_at` nor its tag.
 
 **Updates without a precondition.** An update that sends no `If-Match` is applied to the
 latest version, so it never fails for a stale read. If other writes to the same record
@@ -483,7 +517,7 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for an
   expired access token, for a token that belongs to another application, and for a
   session that is already revoked. Sending the same revocation twice is safe.
-- Creation with a natural key (tenant slug, user email, application/role/permission
+- Creation with a natural key (tenant slug, user email, application/role/permission/group
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same
   token — see [reuse detection](authentication.md#refresh).
@@ -495,7 +529,8 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 New. The five creates (tenant, application, user, permission, role) also take an
 `Idempotency-Key` header, so a retry after a lost response does not depend on a natural
 key. The status codes follow the IETF `Idempotency-Key` header draft; Chabi makes no
-claim of conformance with it.
+claim of conformance with it. The creation of a group takes no key and answers
+`400 validation_failed` to one: a retry of a create that worked gets `409`.
 
 - The key is 1 to 255 visible ASCII characters (`0x21` to `0x7E`, no spaces).
 - It is scoped to the caller, the tenant and the operation, so the same string from

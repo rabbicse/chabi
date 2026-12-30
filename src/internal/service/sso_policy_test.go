@@ -235,3 +235,34 @@ func TestSSOEnrollmentReplacesTheSharedSignIn(t *testing.T) {
 		t.Fatal("the shared logout did not end the new shared sign-in and its session")
 	}
 }
+
+// TestSSOOfAnAdministratorThroughAGroup: the rule "admins" covers a user who is
+// an administrator only through a group, so a shared sign-in that they opened
+// without a second factor opens nothing while they are in it.
+func TestSSOOfAnAdministratorThroughAGroup(t *testing.T) {
+	w := newEnrolSSOWorld(t, nil)
+	g := w.groupWith("staff", w.role(w.tenant.ID, "boss", domain.PermissionAdmin))
+	w.setPolicy(w.tenant.ID, mfaRule("admins"))
+	a := w.start(w.user)
+	x := w.shared(a.SSOToken)
+	b, err := w.use(a.SSOToken)
+	must(t, err) // not an administrator yet
+	w.redeem(b.Code)
+
+	w.join(w.user, g)
+	before := w.sessionsOf(w.user.ID)
+	b, err = w.use(a.SSOToken)
+	wantSSOCode(t, err, domain.ErrLoginRequired.Code)
+	if b != nil || w.sessionsOf(w.user.ID) != before {
+		t.Fatalf("a refused use answered %v, or opened a session", b != nil)
+	}
+	if w.ended(x) {
+		t.Fatal("the refusal ended the shared sign-in")
+	}
+
+	// Only the group stood in the way.
+	w.leave(w.user, g)
+	b, err = w.use(a.SSOToken)
+	must(t, err)
+	w.redeem(b.Code)
+}

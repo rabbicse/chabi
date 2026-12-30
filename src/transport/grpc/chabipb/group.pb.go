@@ -127,7 +127,7 @@ type CreateGroupRequest struct {
 	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	// 1 to 100 letters, digits, ':', '_', '.' or '-'; unique within the tenant.
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	// Optional; at most 500 characters.
+	// Optional; at most 500 bytes in UTF-8.
 	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 }
 

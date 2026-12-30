@@ -225,9 +225,9 @@ sign-on, this is accepted:
   tokens, and a new `sso_token` that opens nothing but still ends the shared sign-in. If the rule
   is turned on while the exchange itself runs, the application gets tokens, and Chabi refuses them
   at their next check. *Reason:* the last check decides, and nobody holds a session that works.
-- **The refusal does not end the shared sign-in.** It stays until it expires or something else
-  ends it, and works again if the rule is turned off. *Reason:* a rule that is turned on by
-  mistake can be undone. A shared logout with its token still works.
+- **The refusal does not end the shared sign-in.** It stays until it expires or something else ends
+  it, and works again if the rule is turned off or no longer covers the user. *Reason:* a rule that
+  is turned on by mistake can be undone. A shared logout with its token still works.
 - **The first set-up is trust on first use.** Whoever knows the password of a covered user without
   MFA can set up their own authenticator through the sign-in app, as in the normal sign-in. The
   user gets an email.
@@ -238,13 +238,14 @@ sign-on, this is accepted:
 - **An old shared sign-in can stay behind when MFA is set up at sign-in.** If the database fails both to end
   the user's old shared sign-ins and to revoke their sessions, the sign-in still succeeds, the sign-in app
   keeps only the new token, and the old sessions, refused while the rule covers the user, work again if it
-  is turned off, until an administrator ends them (`EndUserSSO`).
+  is turned off or no longer covers them, until an administrator ends them (`EndUserSSO`).
 - **Any change of the policy refuses a sign-in that is starting a shared sign-in at that moment**
   (`login_required`), also a change that has nothing to do with MFA. See "An unrelated change can
   refuse a sign-in" above. A tenant administrator can cause it, and not only the holder of the
   root key.
 - **With `mfa_required=admins`,** a user counts as an administrator by the roles at the moment of
-  each check. A shared sign-in without a second factor stops working for a user who becomes one.
+  each check, those of their groups included. A shared sign-in without a second factor is refused
+  while its user is one, and works again if they stop being one.
 
 ### A new token that is lost
 

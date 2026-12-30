@@ -465,7 +465,9 @@ Chabi-Signature: t=1893499200,v1=6d1f…
 A body is at most 256 KiB. `event` is the same object as a line of the [audit export](api.md#audit-export). It holds personal
 data: user IDs, IP addresses and user agents. The types are listed in
 [the design](design/lld.md#11-audit-events), and new ones can be added, so ignore a type that you
-do not know. An `event_types` filter is a type, a prefix such as `user.*`, or `*` for all.
+do not know. An `event_types` filter is a type, a prefix such as `user.*`, or `*` for all. Events
+about [groups](authorization.md#groups) start with `group.`, so neither `user.*` nor `role.*`
+matches them.
 
 ### What the receiver has to do
 
