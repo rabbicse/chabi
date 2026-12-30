@@ -101,6 +101,7 @@ func (s *Store) indexes() []index {
 		{s.webhookOutbox, asc("expires_at"), false},
 		{s.webhookDeliveries, asc("state", "next_attempt_at", "_id"), false},
 		{s.webhookDeliveries, newest("endpoint_id"), false},
+		{s.webhookDeliveries, asc("endpoint_id", "state", "next_attempt_at", "_id"), false},
 		{s.webhookDeliveries, asc("expires_at"), false},
 		{s.dpopProofs, asc("expires_at"), false},
 	}

@@ -8,6 +8,18 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A very long webhook backlog of one tenant no longer holds up the deliveries of the others.** To
+  find the others' deliveries, the database read past everything that was due for that tenant, and
+  with a backlog long enough, the search ran out of time. It now stays short, however long the
+  backlog is.
+  - **Upgrading:** a new migration adds an index to `webhook_deliveries` (`0023_webhook_claims` on
+    PostgreSQL and SQLite, `0020_webhook_claims` on MySQL), and MongoDB gets the same index. With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before starting this version. On a large
+    `webhook_deliveries` table, building the index takes a while, and on PostgreSQL deliveries
+    cannot be written until it is done.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

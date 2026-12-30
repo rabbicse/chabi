@@ -915,8 +915,13 @@ flowchart LR
 - **Slots.** An instance has 20 sends in flight at most, and 5 for one tenant, counting the sends that
   earlier claims began. A slot that becomes free is filled at once, first for the tenants that hold
   the fewest. A claim never asks for more than the fullest tenant it may return can still get, and it
-  leaves out the others (`skipTenants`), so the query walks past their due deliveries. The
-  20 results can be written at the same moment, on as many database connections.
+  leaves out the others (`skipTenants`). The 20 results can be written at the same moment, on as many
+  database connections.
+- **A long backlog does not slow a claim.** To leave out tenants, a claim reads the 100 oldest due
+  deliveries (`store.WebhookClaimWindow`) and drops theirs. If too few are left and more are due, it
+  reads the oldest due ones of each endpoint of the other tenants, from an index that starts with the
+  endpoint, and takes the oldest of those. The work grows with the number of endpoints, not with the
+  backlog. The memory store keeps a queue for each endpoint instead.
 - **A delivery is claimed only for a free slot,** so its lease does not run while it waits. The claim
   and the read of its endpoint have 20 seconds each, and the send starts only if the lease outlasts
   it (15 seconds). Otherwise, the row waits for its next claim.
@@ -1735,7 +1740,8 @@ erDiagram
 
 - The tables come with migration `0017_webhooks` on PostgreSQL and SQLite and `0014_webhooks` on
   MySQL. An instance on the previous version ignores them, so the events it writes have no outbox
-  row and give no webhook.
+  row and give no webhook. Migration `0023_webhook_claims` (`0020_webhook_claims` on MySQL) adds
+  `idx_webhook_deliveries_endpoint_due`. Without it, claims are correct but can be slow.
 - Cleanup deletes the outbox rows and deliveries that have passed `expires_at`. An outbox row or a
   pending delivery lasts about 7 days.
 
@@ -1762,6 +1768,7 @@ erDiagram
 | `idx_webhook_endpoints_tenant` | `webhook_endpoints (tenant_id, created_at)` |
 | `idx_webhook_outbox_created`, `idx_webhook_outbox_expires` | `webhook_outbox (created_at)`, `(expires_at)` |
 | `idx_webhook_deliveries_due`, `idx_webhook_deliveries_endpoint`, `idx_webhook_deliveries_expires` | `webhook_deliveries (state, next_attempt_at)`, `(endpoint_id, created_at)`, `(expires_at)` |
+| `idx_webhook_deliveries_endpoint_due` | `webhook_deliveries (endpoint_id, state, next_attempt_at, id)` |
 
 Primary keys and unique rules have indexes too.
 
