@@ -134,6 +134,12 @@ database and key directory.
   (`cmd/chabi`) runs the server in process with webhooks on and its log at `debug`, writes values over
   REST, GraphQL, gRPC and an OPAQUE sign-up (with a stand-in protocol), and looks for them in every
   delivery, the audit list, the audit export and the log.
+- **Invitations (new, not independently reviewed).** `TestInvitationEndToEnd` closes sign-up and follows
+  an [invitation](authentication.md#invitations) with a role and a group over REST, to a token that has
+  the roles, and a second accept that is refused. `TestInvitationOPAQUEEndToEnd` accepts one with the real OPAQUE
+  protocol (experimental). `TestInvitationsAcrossInstances` invites on one server and accepts on another
+  that has the same SQLite database; the subtests `Invitations` of the two-server tests do it with the
+  other databases.
 - `TestNormalRateLimit` runs a server with its default rate limits and checks that repeated
   invalid sign-ins are answered with 429, `rate_limited` and a `Retry-After` header. The
   journeys lift the limits.
@@ -447,6 +453,9 @@ Notes:
 - Refusals such as privilege escalation and cross-tenant access are tested in each API too:
   `TestPrivilegeEscalation` and `TestCrossTenantAccessIsDenied` for REST (in `api_test.go`),
   and the `security_test.go` files of the GraphQL and gRPC modules.
+- **A new operation needs a row in `src/tests/e2e/operations_test.go`.**
+  `TestTransportsOfferTheSameOperations` compares `openapi.yaml`, the GraphQL schema and the protos with
+  that table, and fails when an operation is missing from an API or from the table.
 
 ### When a hidden field could reach a user
 
