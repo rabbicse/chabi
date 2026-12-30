@@ -461,11 +461,15 @@ type Store interface {
 	// it had already been used, which signals token theft to the caller.
 	ConsumeRefreshToken(ctx context.Context, hash string, at time.Time) (t *domain.RefreshToken, reused bool, err error)
 
-	// UseDPoPProof records that a DPoP proof was seen. id is a hash; the proof
-	// itself is never stored. It returns domain.ErrConflict if a record with id
-	// exists, whether or not it has expired: of several calls with one id
-	// exactly one succeeds. DeleteExpired removes records whose expiresAt has
-	// passed.
+	// UseDPoPProof records that something that works once was used. It has two
+	// uses: a DPoP proof that was seen, and the registration_id of an OPAQUE
+	// sign-up that was finished. id is a hash, never the thing itself, and the
+	// callers make sure that the IDs of the two never meet. It returns
+	// domain.ErrConflict if a record with id exists, whether or not it has
+	// expired: of several calls with one id exactly one succeeds. expiresAt is
+	// when the thing itself stops working, so a record must not go before it:
+	// only DeleteExpired removes records, those whose expiresAt is before the
+	// time it is given.
 	UseDPoPProof(ctx context.Context, id string, expiresAt time.Time) error
 
 	CreateVerificationToken(ctx context.Context, t *domain.VerificationToken) error

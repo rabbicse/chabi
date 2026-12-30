@@ -31,7 +31,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **Signing keys can be encrypted at rest** (`CHABI_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
 | **Breached and common passwords refused**, locally. | Credential stuffing with the most common passwords; no password or hash prefix sent to a third party. |
-| **Uniform answers and equal work** for unknown users, wrong passwords and (with verification required) taken addresses. | Account enumeration by response, status or timing. |
+| **Uniform answers** for unknown users, wrong passwords and, in the answer to a registration when verification is required, taken addresses. | Learning who has an account from one of these answers. It does not stop every way: see [known trade-offs](#known-trade-offs). |
 | **A second step: a TOTP or recovery code,** chosen by the user or required by the tenant. There is no session, token or authorization code until it succeeds, and no fallback to only a password. | Signing in with a stolen or reused password. Reusing a code that someone has seen, or making many guesses at once. |
 | **Rate limit and lockout on every sign-in path, and on password and MFA changes** (REST, GraphQL, gRPC and OAuth share them). | Brute force through whichever transport was forgotten. |
 | **Tenant ID in every query, token and management path**, attacked by the tests from each side. | Cross-tenant data access through IDs from another tenant. |
@@ -693,6 +693,12 @@ protections are:
 - **A sign-in works once,** only for the application that started it, and only for 2
   minutes. A wrong proof, and a sign-in that is unknown, used, expired or another
   application's, all answer `invalid_credentials`.
+- **A sign-up finishes once,** whether its address was new or taken: the second finish answers
+  `invalid_input` for both. The database lets one of several finishes at once through. With
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, the first finish has the same answer for both too:
+  only the random user ID and the times differ, and `updated_at` is always `created_at`. This
+  is about the answers of the sign-up, not about how long they take, nor about [a sign-in after
+  it](#known-trade-offs).
 - **Each registration gives the user a new record,** and a registration can give its
   record to one user only. Setting a password another way ends the record.
 - **MFA follows the proof** exactly as it follows a password.
@@ -708,7 +714,11 @@ Its limits:
 - **Over time, the answers can show that an email got an account.** An email without an
   account gets a made-up record for the email, and an account one for its user ID, so
   someone who sends the same first message before and after a sign-up (or an email
-  change) sees the part of the answer that depends on the key change.
+  change) sees the part of the answer that depends on the key change. Someone
+  who signs up with an address themselves needs no earlier look: with one first message for
+  the start of the sign-up and for a sign-in start after the finish, the part that depends on
+  the key is the same if the address was new and different if it was taken. [A sign-in with
+  the password just chosen](#known-trade-offs) shows it too.
 - **For a user with an OPAQUE record, an access token from a sign-in in the last 5 minutes
   is enough to change the password, switch the record, or turn MFA on.**
 - **Someone who takes over an account can keep guessing its previous OPAQUE password**
@@ -898,7 +908,7 @@ documents for the independent reviewer:
 |---|---|
 | Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, the test and "send again" operations of webhooks, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
 | Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in, changing the password and changing MFA settings share the count. |
-| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
+| Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. Only that answer is alike: [a sign-in after it](#known-trade-offs) still shows whether the address was new. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
 | SQL or MongoDB injection | SQL values are always bound parameters, and `LIKE` wildcards in filters are escaped. MongoDB queries treat user input only as text, never as an operator or a field name. |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, restrictive CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and HSTS when the issuer is `https`. |
@@ -1065,8 +1075,20 @@ These are decisions, with their cost stated.
 - **A locked or disabled account is acknowledged.** `account_locked` reveals that the
   address has an account; `account_disabled` is only shown after a correct password.
   Registration reveals whether an address is taken (`409 email_taken`) unless
-  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, which moves that answer to the owner's
-  inbox. Without required verification there is no inbox to move it to.
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. Then the registration answers alike and the owner
+  is emailed. Without required verification there is no inbox to move the answer to.
+- **Signing up and then signing in shows whether an address had an account,** also with
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. The answer to the sign-up is alike, but a sign-in
+  after it, with the password just chosen, answers `email_not_verified` if the address was new
+  and `invalid_credentials` if it was taken. This is so for registration with a password and for
+  OPAQUE sign-up (experimental, off by default). For you as the owner of a server: do not count
+  on required verification to keep secret who has an account. Whoever can sign up can test an
+  address, within the rate limit, but each test emails its owner (unless the
+  account is disabled) and creates an account if the address was new.
+- **The times in the answer to a sign-up are a small clue too.** With required verification,
+  `created_at` is read at the same point for a new address and a taken one. But the work after it
+  differs by a few database calls, so the time from `created_at` until the answer arrives can
+  differ a little, as the time of the whole request can. Chabi does not hide this.
 - **Roles in tokens are a snapshot.** A removed role keeps working offline until the
   next refresh. Shorten the access-token lifetime, or introspect.
 - **Refresh reuse detection has false positives.** A client that retries a refresh
@@ -1253,7 +1275,8 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
       value and back it up apart from the database. Look through the server-wide endpoints
       (`GET /api/v1/webhooks`) from time to time: each one receives every tenant's events.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
-      and registration stops revealing which addresses have accounts.
+      and the answer to a registration no longer says whether the address has an account ([a
+      sign-in after it still can](#known-trade-offs)).
 - [ ] For a tenant whose administrators create every user, [close sign-up](#closing-sign-up)
       (new, not independently reviewed), after every instance runs a version that has it.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites

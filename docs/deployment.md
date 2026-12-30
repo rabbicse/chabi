@@ -755,7 +755,8 @@ reviewed) is logged once per request as `dpop proof refused`, with its `reason` 
 `request_id`. Many with the reason `url` point to the proxy or `CHABI_ISSUER`.
 
 Expired tokens and sessions are purged hourly by the server itself. So are the records of used
-DPoP proofs, about a day after they expire; each accepted proof adds one.
+DPoP proofs, about a day after they expire; each accepted proof adds one. Each finished OPAQUE
+sign-up (experimental, off by default) adds one to the same table, for as long.
 
 ## Sizing note
 

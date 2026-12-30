@@ -172,7 +172,7 @@ left as it is.
 | `CHABI_SMTP_PORT` | `587` | STARTTLS is used when the server offers it. |
 | `CHABI_SMTP_USERNAME` / `CHABI_SMTP_PASSWORD` | | Optional PLAIN auth. |
 | `CHABI_SMTP_FROM` | | Required for `smtp`. |
-| `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the address is verified. Also makes registration stop revealing which addresses have accounts: registering a taken address answers like a new sign-up and emails the owner. Recommended for production. |
+| `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the address is verified. Also makes the answer to a registration the same for a taken address, whose owner is emailed. A sign-in right after it [can still show the difference](security.md#known-trade-offs). Recommended for production. |
 | `CHABI_EMAIL_VERIFICATION_URL` | | Link template containing `{token}`. Empty: the email carries the bare token. |
 | `CHABI_PASSWORD_RESET_URL` | | Same, for password reset. |
 

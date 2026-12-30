@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -611,6 +612,66 @@ func TestOPAQUERoutesAreRateLimited(t *testing.T) {
 		}
 		if !limited {
 			t.Errorf("%s is not rate limited", rq.path)
+		}
+	}
+}
+
+// With email verification required, the whole answer to the finish of a sign-up
+// is the same for a new address and for one that has an account, and so is the
+// answer to finishing again: only the random ID and the times differ, and
+// updated_at is always created_at.
+func TestOPAQUESignUpAnswersAlike(t *testing.T) {
+	st := &auditStore{Store: memory.New()}
+	env := testutil.NewEnv(t, st, func(o *service.Options) {
+		o.OPAQUE, o.OPAQUEKey = stubPake{}, bytes.Repeat([]byte{7}, 32)
+		o.RequireEmailVerification = true
+		// Every reading of the clock is later than the one before, as with a real one.
+		base, reads := o.Clock, new(atomic.Int64)
+		o.Clock = func() time.Time { return base().Add(time.Duration(reads.Add(1)) * 7 * time.Millisecond) }
+	})
+	h := &opaqueHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}, audits: st, seen: map[string][]string{}}
+	h.srv = httptest.NewServer(httpapi.New(env.Svc, httpapi.Config{AdminKey: adminKey, Version: "test"}, testutil.Logger()))
+	t.Cleanup(h.srv.Close)
+	h.tenantID, h.client = h.tenant("acme")
+
+	const email = "ada@example.com"
+	finish := func(id, record string) response {
+		return h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}, "X-Request-ID", "same-request")
+	}
+	// whole is everything in an answer but the date and the length.
+	whole := func(r response, body string) string {
+		header := r.Header.Clone()
+		header.Del("Date")
+		header.Del("Content-Length")
+		return fmt.Sprint(r.Status, header, body)
+	}
+	var want, wantAgain, owner string
+	for _, state := range []string{"new", "taken, not verified", "taken, verified"} {
+		if state == "taken, verified" {
+			msg, _ := env.Mail.Last(email)
+			h.expect(h.do("POST", "/api/v1/auth/email-verification/confirm", "",
+				M{"token": strings.Fields(msg.Body[strings.Index(msg.Body, "chv_"):])[0]}), 204, "")
+		}
+		id, record := h.registration(opaqueSignUpStart, h.client, M{"email": email, "name": "Ada"})
+		r := h.expect(finish(id, record), 201, "")
+		userID, created := r.get(t, "id"), r.get(t, "created_at")
+		if created == "" || r.get(t, "updated_at") != created {
+			t.Errorf("%s: updated_at is not created_at: %s", state, r.Raw)
+		}
+		if userID == "" || userID == owner {
+			t.Errorf("%s: the answer has no ID, or the account's: %s", state, r.Raw)
+		}
+		got := whole(r, strings.NewReplacer(userID, "ID", created, "TIME", r.get(t, "updated_at"), "TIME").Replace(r.Raw))
+		again := h.expect(finish(id, record), 400, "invalid_input")
+		gotAgain := whole(again, again.Raw)
+		if owner == "" {
+			owner, want, wantAgain = userID, got, gotAgain
+		}
+		if got != want {
+			t.Errorf("%s: the finish answered\n%s\nwant, as for a new address,\n%s", state, got, want)
+		}
+		if gotAgain != wantAgain {
+			t.Errorf("%s: finishing again answered\n%s\nwant, as for a new address,\n%s", state, gotAgain, wantAgain)
 		}
 	}
 }
