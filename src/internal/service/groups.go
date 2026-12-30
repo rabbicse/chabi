@@ -52,7 +52,7 @@ func (s *Service) ListGroups(ctx context.Context, tenantID string, req PageReque
 }
 
 // ListGroupMembers lists the group's users, newest user first.
-func (s *Service) ListGroupMembers(ctx context.Context, tenantID, groupID string, req PageRequest) ([]*UserView, PageInfo, error) {
+func (s *Service) ListGroupMembers(ctx context.Context, tenantID, groupID string, req PageRequest) ([]*AdminUserView, PageInfo, error) {
 	if _, err := s.store.GetGroup(ctx, tenantID, groupID); err != nil {
 		return nil, PageInfo{}, err
 	}

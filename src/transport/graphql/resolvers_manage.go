@@ -328,7 +328,7 @@ func (r *resolver) CreateUser(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) Users(ctx context.Context, args struct {
@@ -348,7 +348,7 @@ func (r *resolver) Users(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newUser, info, pg), nil
+	return newConnection(items, newAdminUser, info, pg), nil
 }
 
 func (r *resolver) User(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*user, error) {
@@ -360,7 +360,7 @@ func (r *resolver) User(ctx context.Context, args struct{ TenantID, ID graphql.I
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) UpdateUser(ctx context.Context, args struct {
@@ -381,7 +381,7 @@ func (r *resolver) UpdateUser(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) DeleteUser(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {
@@ -401,7 +401,7 @@ func (r *resolver) UnlockUser(ctx context.Context, args struct{ TenantID, ID gra
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) ResetUserMfa(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {

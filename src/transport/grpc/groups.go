@@ -140,7 +140,7 @@ func (a *api) ListGroupMembers(ctx context.Context, req *chabipb.ListGroupMember
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListGroupMembersResponse{Users: each(list, userMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
+	return &chabipb.ListGroupMembersResponse{Users: each(list, adminUserMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) ListUserGroups(ctx context.Context, req *chabipb.ListUserGroupsRequest) (*chabipb.ListUserGroupsResponse, error) {

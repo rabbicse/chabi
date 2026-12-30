@@ -364,7 +364,7 @@ func updatedAt(t *testing.T, update func(service.Meta) (any, error)) time.Time {
 		return v.UpdatedAt
 	case *service.ApplicationView:
 		return v.UpdatedAt
-	case *service.UserView:
+	case *service.AdminUserView:
 		return v.UpdatedAt
 	case *service.Profile:
 		return v.UpdatedAt
@@ -654,7 +654,7 @@ func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testin
 		case *service.ApplicationView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateApplication(ctx, v.Application, time.Time{}))
-		case *service.UserView:
+		case *service.AdminUserView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
 		case *service.Profile:

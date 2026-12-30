@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
@@ -64,20 +65,23 @@ func (w *world) setFields(userID string, values map[string]json.RawMessage) *dom
 
 // hrUser is a user with a value in a visible field, one in a hidden field and
 // one whose declaration is gone.
-func (w *world) hrUser(email string) *domain.User {
+func (w *world) hrUser(email string) *domain.User { return w.fill(w.register(email).ID) }
+
+// fill gives the user the values of an hrUser.
+func (w *world) fill(userID string) *domain.User {
 	w.t.Helper()
 	team, rating := w.declare("team", true), w.declare("rating", false)
-	return w.setFields(w.register(email).ID, map[string]json.RawMessage{
+	return w.setFields(userID, map[string]json.RawMessage{
 		team.ID: json.RawMessage(`"R&D <b>"`), rating.ID: json.RawMessage(`"secret-low"`), security.NewID(): json.RawMessage(`"orphan"`)})
 }
 
-func wantValues(t *testing.T, what string, v *service.UserView, want map[string]string) {
+func wantValues(t *testing.T, what string, fields map[string]json.RawMessage, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
-	for name, raw := range v.Fields {
+	for name, raw := range fields {
 		got[name] = string(raw)
 	}
-	if v.Fields == nil || !maps.Equal(got, want) {
+	if fields == nil || !maps.Equal(got, want) {
 		t.Fatalf("%s: fields = %v, want %v", what, got, want)
 	}
 }
@@ -92,16 +96,32 @@ func TestUserViewHidesHiddenFields(t *testing.T) {
 	u := w.hrUser("ada@example.com")
 	v, err := service.UserViewOf(w.Svc, ctx, u)
 	must(t, err)
-	wantValues(t, "userView", v, seenByUser)
-	v, err = service.AdminUserViewOf(w.Svc, ctx, u)
+	wantValues(t, "userView", v.Fields, seenByUser)
+	a, err := service.AdminUserViewOf(w.Svc, ctx, u)
 	must(t, err)
-	wantValues(t, "adminUserView", v, seenByAdmin)
+	wantValues(t, "adminUserView", a.Fields, seenByAdmin)
 
-	// Without values, the answer has an empty object.
-	v, err = service.UserViewOf(w.Svc, ctx, &domain.User{ID: "u", TenantID: w.tenant.ID})
+	// The user inside a view has no values at all, so that code which converts
+	// a view by hand cannot reach a hidden one. The record itself keeps them.
+	if v.User.Fields != nil || a.User.Fields != nil {
+		t.Fatalf("a view holds the raw values: %d and %d", len(v.User.Fields), len(a.User.Fields))
+	}
+	if len(u.Fields) != 3 {
+		t.Fatalf("the views left the user %d values, want 3", len(u.Fields))
+	}
+
+	// Without values, the answer has an empty object, the same for both.
+	none := &domain.User{ID: "u", TenantID: w.tenant.ID}
+	v, err = service.UserViewOf(w.Svc, ctx, none)
 	must(t, err)
-	if b, _ := json.Marshal(v); !strings.Contains(string(b), `"fields":{}`) {
-		t.Fatalf("no empty fields object in %s", b)
+	a, err = service.AdminUserViewOf(w.Svc, ctx, none)
+	must(t, err)
+	vb, err := json.Marshal(v)
+	must(t, err)
+	ab, err := json.Marshal(a)
+	must(t, err)
+	if !strings.Contains(string(vb), `"fields":{}`) || string(vb) != string(ab) {
+		t.Fatalf("the two views differ, or have no empty fields object: %s and %s", vb, ab)
 	}
 }
 
@@ -175,34 +195,34 @@ func TestExitsShowWhatTheirReaderMaySee(t *testing.T) {
 
 	tok, v, err := w.Svc.Login(ctx, w.app, "ada@example.com", password, meta)
 	must(t, err)
-	wantValues(t, "Login", v, seenByUser)
-	if v.LastLoginAt == nil {
+	wantValues(t, "Login", v.Fields, seenByUser)
+	if v.LastLoginAt == nil || !v.LastLoginAt.Equal(w.Clock.Now()) {
 		t.Fatal("the sign-in's own time is not in its answer")
 	}
 	p, err := w.Svc.Authenticate(ctx, tok.AccessToken)
 	must(t, err)
 	pr, err := w.Svc.GetProfile(ctx, p)
 	must(t, err)
-	wantValues(t, "GetProfile", pr.UserView, seenByUser)
+	wantValues(t, "GetProfile", pr.Fields, seenByUser)
 	pr, err = w.Svc.UpdateProfile(ctx, p, "Ada L", service.Meta{IfMatch: service.ProfileETag(pr)})
 	must(t, err)
-	wantValues(t, "UpdateProfile", pr.UserView, seenByUser)
+	wantValues(t, "UpdateProfile", pr.Fields, seenByUser)
 
-	v, err = w.Svc.GetUser(ctx, w.tenant.ID, u.ID)
+	a, err := w.Svc.GetUser(ctx, w.tenant.ID, u.ID)
 	must(t, err)
-	wantValues(t, "GetUser", v, seenByAdmin)
-	v, err = w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{Name: ptr("Ada")}, service.Meta{IfMatch: service.ETag(v)})
+	wantValues(t, "GetUser", a.Fields, seenByAdmin)
+	a, err = w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{Name: ptr("Ada")}, service.Meta{IfMatch: service.ETag(a)})
 	must(t, err)
-	wantValues(t, "UpdateUser", v, seenByAdmin)
-	v, err = w.Svc.UnlockUser(ctx, w.tenant.ID, u.ID, meta)
+	wantValues(t, "UpdateUser", a.Fields, seenByAdmin)
+	a, err = w.Svc.UnlockUser(ctx, w.tenant.ID, u.ID, meta)
 	must(t, err)
-	wantValues(t, "UnlockUser", v, seenByAdmin)
+	wantValues(t, "UnlockUser", a.Fields, seenByAdmin)
 	users, _, err := w.Svc.ListUsers(ctx, w.tenant.ID, store.UserFilter{}, service.PageRequest{Limit: 5})
 	must(t, err)
-	wantValues(t, "ListUsers", users[0], seenByAdmin)
+	wantValues(t, "ListUsers", users[0].Fields, seenByAdmin)
 	members, _, err := w.Svc.ListGroupMembers(ctx, w.tenant.ID, g.ID, service.PageRequest{Limit: 5})
 	must(t, err)
-	wantValues(t, "ListGroupMembers", members[0], seenByAdmin)
+	wantValues(t, "ListGroupMembers", members[0].Fields, seenByAdmin)
 }
 
 // TestSignInWithoutDeclarationsOpensNothing: the declarations are read before
@@ -265,4 +285,118 @@ func TestApplicationViewNamesTokenFields(t *testing.T) {
 	wantErr(t, err, st.err)
 	_, err = w.Svc.AuthenticateClient(ctx, w.app.ClientID, w.secret, "", true)
 	must(t, err)
+}
+
+// TestRememberedSignInAnswersItsOwnTime: this sign-in is recorded only once its
+// session is open, which is after the view was made.
+func TestRememberedSignInAnswersItsOwnTime(t *testing.T) {
+	w := newRememberWorld(t)
+	w.fill(w.user.ID)
+	device := w.remember("").Device.Token
+	w.Clock.Advance(time.Hour)
+	_, v, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(device))
+	must(t, err)
+	wantValues(t, "Login", v.Fields, seenByUser)
+	stored, err := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID)
+	must(t, err)
+	if v.LastLoginAt == nil || !v.LastLoginAt.Equal(w.Clock.Now()) || !v.LastLoginAt.Equal(*stored.LastLoginAt) {
+		t.Fatalf("last_login_at = %v, want %v, as stored (%v)", v.LastLoginAt, w.Clock.Now(), stored.LastLoginAt)
+	}
+	if v.User.Fields != nil {
+		t.Fatal("the answer holds the raw values")
+	}
+}
+
+// TestFailedReadSpendsNoSecondStep: the fields are read before the second step
+// is used up, so the same step works once the read does.
+func TestFailedReadSpendsNoSecondStep(t *testing.T) {
+	down := errors.New("no database")
+	// twice runs step while the fields cannot be read, and again.
+	twice := func(t *testing.T, st *fieldStore, step func() (*service.Tokens, *service.UserView, error)) *service.Tokens {
+		t.Helper()
+		st.err = down
+		_, _, err := step()
+		wantErr(t, err, down)
+		st.err = nil
+		tok, v, err := step()
+		must(t, err)
+		wantValues(t, "the second step", v.Fields, seenByUser)
+		return tok
+	}
+	t.Run("code", func(t *testing.T) {
+		st := &fieldStore{Store: memory.New()}
+		w := newMFAWorldOn(t, st)
+		w.fill(w.user.ID)
+		token, code := w.challenge(), w.code()
+		twice(t, st, func() (*service.Tokens, *service.UserView, error) {
+			return w.Svc.LoginMFA(ctx, w.app, token, code, meta)
+		})
+	})
+	t.Run("recovery code", func(t *testing.T) {
+		st := &fieldStore{Store: memory.New()}
+		w := newMFAWorldOn(t, st)
+		w.fill(w.user.ID)
+		token := w.challenge()
+		twice(t, st, func() (*service.Tokens, *service.UserView, error) {
+			return w.Svc.LoginMFA(ctx, w.app, token, w.recovery[0], meta)
+		})
+	})
+	t.Run("security key", func(t *testing.T) {
+		st := &fieldStore{Store: memory.New()}
+		w := newWebAuthnWorldOn(t, st)
+		w.addKey("key", "key-1")
+		w.fill(w.user.ID)
+		token := w.challenge()
+		start := w.startLogin(w.app, token)
+		twice(t, st, func() (*service.Tokens, *service.UserView, error) {
+			return w.finishLogin(token, start, assertion(start, "key-1", 1))
+		})
+	})
+	t.Run("enrolment", func(t *testing.T) {
+		st := &fieldStore{Store: memory.New()}
+		w := newWorldOn(t, st, withMFA)
+		u := w.hrUser("ada@example.com")
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		token := w.firstStep(w.app, u.Email, domain.ErrMFAEnrollmentRequired)
+		code := w.codeOf(w.enrolSetup(w.app, token))
+		tok := twice(t, st, func() (*service.Tokens, *service.UserView, error) {
+			return w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, code), meta)
+		})
+		if len(tok.RecoveryCodes) == 0 {
+			t.Fatal("the recovery codes were lost")
+		}
+	})
+}
+
+// TestFailedReadStopsAnApplicationUpdate: the fields are read before the write.
+func TestFailedReadStopsAnApplicationUpdate(t *testing.T) {
+	w, st := newFieldWorld(t)
+	a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.app.ID)
+	must(t, err)
+	a.TokenFields = []string{w.declare("team", true).ID}
+	must(t, w.Store.UpdateApplication(ctx, a, a.UpdatedAt))
+	st.err = errors.New("no database")
+	_, err = w.Svc.UpdateApplication(ctx, w.tenant.ID, a.ID, service.ApplicationInput{Name: ptr("renamed")}, meta)
+	wantErr(t, err, st.err)
+	stored, err := w.Store.GetApplication(ctx, w.tenant.ID, a.ID)
+	must(t, err)
+	if stored.Name != a.Name {
+		t.Fatalf("the refused update renamed the application to %q", stored.Name)
+	}
+}
+
+// TestDamagedValueHasNoTag: a value that is not JSON has no tag, rather than a
+// wrong one.
+func TestDamagedValueHasNoTag(t *testing.T) {
+	w := newWorld(t, nil)
+	f := w.declare("team", true)
+	v, err := service.UserViewOf(w.Svc, ctx, &domain.User{ID: "u", TenantID: w.tenant.ID,
+		Fields: map[string]json.RawMessage{f.ID: json.RawMessage(`"cut`)}})
+	must(t, err)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a damaged value got a tag")
+		}
+	}()
+	t.Fatalf("a damaged value got the tag %s", service.ETag(v))
 }

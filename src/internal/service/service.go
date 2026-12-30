@@ -144,6 +144,10 @@ type Meta struct {
 	// grants are what this request read to check that the user's token fits,
 	// for the sign-in that follows the check; else nil.
 	grants *grants
+	// answersUser is set by a sign-in that answers with the user, for the step
+	// that follows to make view before it uses anything up (prepareView).
+	answersUser bool
+	view        *UserView
 	// recoveryCodes are the codes of an enrolment this sign-in finished, to
 	// be returned with its answer. They must never be logged or audited.
 	recoveryCodes []string

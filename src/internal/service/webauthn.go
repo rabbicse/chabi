@@ -424,6 +424,9 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	first := token.firstFactor()
 	m.ActorType, m.ActorID = "user", u.ID
 	m.grants = token.grants
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
+	}
 
 	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), s.now())
 	if errors.Is(err, domain.ErrNotFound) {
