@@ -113,6 +113,10 @@ type Application struct {
 	// carries no DPoP proof. Off by default, so that bearer clients are
 	// unchanged.
 	RequireDPoP bool `json:"require_dpop"`
+	// TokenFields are the IDs of the user fields that this application's tokens
+	// carry, in order. An ID whose declaration is gone means nothing. It is not
+	// in the JSON, which must show names. It is never nil when read from a store.
+	TokenFields []string `json:"-"`
 }
 
 type User struct {
@@ -128,6 +132,10 @@ type User struct {
 	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+	// Fields are the user's values as JSON, by the ID of the UserField. A value
+	// whose declaration is gone means nothing. It is not in the JSON, so that a
+	// response never shows a value which the reader may not see.
+	Fields map[string]json.RawMessage `json:"-"`
 }
 
 type Permission struct {

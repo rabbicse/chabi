@@ -335,15 +335,15 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-// toApplication reads every list that is missing or null (WebAuthn origins
-// on a document written before they existed) as [], the form the service
+// toApplication reads every list that is missing or null (WebAuthn origins or
+// token fields on a document written before they existed) as [], the form the service
 // writes, so an application reads back with the JSON, and so the entity
 // tag, it was written with.
 func toApplication(d *applicationDoc) *domain.Application {
 	if d == nil {
 		return nil
 	}
-	for _, l := range []*[]string{&d.RedirectURIs, &d.AllowedOrigins, &d.WebAuthnOrigins} {
+	for _, l := range []*[]string{&d.RedirectURIs, &d.AllowedOrigins, &d.WebAuthnOrigins, &d.TokenFields} {
 		if *l == nil {
 			*l = []string{}
 		}
@@ -376,7 +376,8 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, ex
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
 		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("require_dpop", a.RequireDPoP),
 		eq("updated_at", a.UpdatedAt),
-		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)), expect)
+		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins),
+		eq("token_fields", a.TokenFields)), expect)
 }
 
 func (s *Store) SetApplicationSSO(ctx context.Context, tenantID, id string, enabled bool, at time.Time) error {
@@ -445,7 +446,7 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilt
 func (s *Store) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
 	return updateCAS(ctx, s.users, owned(u.TenantID, u.ID), set(
 		eq("email", u.Email), eq("name", u.Name), eq("password_hash", u.PasswordHash), eq("status", u.Status),
-		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt)), expect)
+		eq("email_verified", u.EmailVerified), eq("updated_at", u.UpdatedAt), eq("fields", u.Fields)), expect)
 }
 
 func (s *Store) DeleteUser(ctx context.Context, tenantID, id string) error {
