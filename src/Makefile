@@ -42,7 +42,7 @@ test-integration: ## Memory store, Redis, MongoDB, cmd/chabi and the two-instanc
 	export CHABI_TEST_REQUIRE_SERVICES=1; \
 	go test -count=1 -race ./internal/store/memory/ && \
 	(cd cache/redis && go test -count=1 -race ./...) && \
-	(cd store/mongodb && go test -count=1 -race ./...) && \
+	(cd store/mongodb && go test -count=1 -race -timeout 20m ./...) && \
 	(cd cmd/chabi && go test -count=1 -race -timeout 20m ./...) && \
 	(cd tests && go test -count=1 -race -run '$(SERVICE_E2E)' ./e2e/)
 

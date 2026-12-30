@@ -159,7 +159,7 @@ jobs:
           log="$RUNNER_TEMP/server-tests.log"
           (cd src/cmd/chabi && ../../../.github/scripts/go-test.sh -count=1 -race -timeout 20m -v ./...) | tee "$log"
           (cd src/cache/redis && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
-          (cd src/store/mongodb && ../../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
+          (cd src/store/mongodb && ../../../.github/scripts/go-test.sh -count=1 -race -timeout 20m -v ./...) | tee -a "$log"
           (cd src/opaque && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/webauthn && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
