@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +148,124 @@ func TestSQLiteInvitationRightsDeletedDuringAccept(t *testing.T) {
 				t.Fatalf("the next acceptance: %+v, %v", out, err)
 			}
 		})
+	}
+}
+
+// TestSQLitePurgeDeletesWhenClearingFails: an update that fails each time must
+// not keep invitations beyond their 30 days.
+func TestSQLitePurgeDeletesWhenClearingFails(t *testing.T) {
+	ctx := context.Background()
+	db := sqliteDB(t)
+	st := migrated(t, db, sqlstore.DialectSQLite)
+	old, expired := testInvitation("old"), testInvitation("expired")
+	expired.Email, expired.Fields = "bob@example.com", map[string]json.RawMessage{"f": json.RawMessage(`"x"`)}
+	expired.ExpiresAt = old.ExpiresAt.Add(time.Hour)
+	if err := st.CreateTenant(ctx, &domain.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: domain.StatusActive,
+		CreatedAt: old.CreatedAt, UpdatedAt: old.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	for _, inv := range []*domain.Invitation{old, expired} {
+		if _, err := st.CreateInvitation(ctx, inv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("CREATE TRIGGER fails BEFORE UPDATE ON invitations BEGIN SELECT RAISE(ABORT, 'no updates'); END"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.PurgeInvitations(ctx, old.ExpiresAt.Add(domain.InvitationRetention))
+	if err == nil || n != 1 {
+		t.Fatalf("purge: %d deleted, %v; want 1 and the error of the update", n, err)
+	}
+	if _, err := st.GetInvitation(ctx, "t1", "old", old.CreatedAt); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the invitation past its 30 days: %v, want ErrNotFound", err)
+	}
+}
+
+func TestPostgresInvitationRoleDeletedMeanwhile(t *testing.T) {
+	checkRoleDeletedMeanwhile(t, postgresDB(t), sqlstore.DialectPostgres, "SELECT pg_backend_pid()",
+		"SELECT COUNT(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))")
+}
+
+func TestMySQLInvitationRoleDeletedMeanwhile(t *testing.T) {
+	checkRoleDeletedMeanwhile(t, mysqlDB(t), sqlstore.DialectMySQL, "SELECT CONNECTION_ID()",
+		`SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+			JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
+			WHERE b.trx_mysql_thread_id = ?`)
+}
+
+// checkRoleDeletedMeanwhile deletes a role in a transaction that is still open
+// when the acceptance has found the role and wants to assign it. The acceptance
+// waits, fails on the foreign key once the deletion is committed, and must then
+// start again and leave the role out. self returns the ID of a connection, and
+// waiting counts the sessions that wait for a lock of the connection it is given.
+func checkRoleDeletedMeanwhile(t *testing.T, db *sql.DB, dialect, self, waiting string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := migrated(t, db, dialect)
+	inv := testInvitation("i1")
+	at := inv.CreatedAt
+	must(st.CreateTenant(ctx, &domain.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}))
+	for _, id := range []string{"gone", "kept"} {
+		must(st.CreateRole(ctx, &domain.Role{ID: id, TenantID: "t1", Name: id, CreatedAt: at, UpdatedAt: at}))
+	}
+	_, err := st.CreateInvitation(ctx, inv)
+	must(err)
+
+	tx, err := db.BeginTx(ctx, nil)
+	must(err)
+	defer tx.Rollback()
+	var holder int64
+	must(tx.QueryRowContext(ctx, self).Scan(&holder))
+	_, err = tx.ExecContext(ctx, "DELETE FROM roles WHERE id = 'gone'")
+	must(err)
+
+	type result struct {
+		out store.InvitationOutcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := st.AcceptInvitation(ctx, store.InvitationAcceptance{InvitationID: inv.ID, TokenHash: inv.TokenHash,
+			RoleIDs: []string{"gone", "kept"}, At: at, User: &domain.User{ID: "u1", TenantID: "t1", Email: inv.Email,
+				PasswordHash: "h", Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}})
+		done <- result{out, err}
+	}()
+	// MySQL refreshes INNODB_TRX only if nobody has read it for 100 ms, so asking
+	// more often would show the same answer for ever.
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	limit := time.After(15 * time.Second)
+	for waiters := 0; waiters == 0; {
+		select {
+		case r := <-done:
+			t.Fatalf("the acceptance did not wait for the deletion: %+v, %v", r.out, r.err)
+		case <-limit:
+			t.Fatal("the acceptance was not seen waiting for the deletion within 15 seconds")
+		case <-tick.C:
+			must(db.QueryRowContext(ctx, waiting, holder).Scan(&waiters))
+		}
+	}
+	must(tx.Commit())
+	r := <-done
+	must(r.err)
+	if !slices.Equal(r.out.SkippedRoles, []string{"gone"}) {
+		t.Fatalf("skipped roles %q, want the deleted one", r.out.SkippedRoles)
+	}
+	roles, err := st.ListUserRoles(ctx, "t1", "u1")
+	must(err)
+	if len(roles) != 1 || roles[0].ID != "kept" {
+		t.Fatalf("the user has %d roles, want the one that was kept", len(roles))
+	}
+	got, err := st.GetInvitation(ctx, "t1", inv.ID, at)
+	must(err)
+	if got.Status != domain.InvitationAccepted || got.UserID != "u1" {
+		t.Fatalf("the invitation is %s with the user %q", got.Status, got.UserID)
 	}
 }

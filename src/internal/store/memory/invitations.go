@@ -20,10 +20,10 @@ func cloneInvitation(i *domain.Invitation) *domain.Invitation {
 }
 
 // readInvitation is the copy a read returns: without the fields if it has
-// expired.
+// expired, or if the reader gave no time to tell.
 func readInvitation(i *domain.Invitation, now time.Time) *domain.Invitation {
 	c := cloneInvitation(i)
-	if c.StatusAt(now) == domain.InvitationExpired {
+	if now.IsZero() || c.StatusAt(now) == domain.InvitationExpired {
 		c.Fields = nil
 	}
 	return c
@@ -93,7 +93,7 @@ func (s *Store) GetInvitationByTokenHash(_ context.Context, hash string, at time
 	defer s.mu.Unlock()
 	for _, i := range s.invitations {
 		if i.TokenHash == hash && i.StatusAt(at) == domain.InvitationPending {
-			return cloneInvitation(i), nil
+			return readInvitation(i, at), nil
 		}
 	}
 	return nil, domain.ErrNotFound
@@ -157,7 +157,7 @@ func (s *Store) AcceptInvitation(_ context.Context, a store.InvitationAcceptance
 	if err != nil {
 		return out, err
 	}
-	if i.TokenHash != a.TokenHash || !i.ExpiresAt.After(a.At) {
+	if i.Email != a.User.Email || i.TokenHash != a.TokenHash || !i.ExpiresAt.After(a.At) {
 		return out, domain.ErrNotFound
 	}
 	if err := s.createUserLocked(a.User); err != nil {

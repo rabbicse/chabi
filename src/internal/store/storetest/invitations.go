@@ -192,6 +192,9 @@ func testInvitations(t *testing.T, f fixture) {
 	listed(domain.InvitationAccepted, expiry, accepted)
 	listed(domain.InvitationRevoked, expiry, revoked)
 	listed("other", expiry)
+	// Without Now nothing counts as expired, and no fields are returned.
+	listed("", time.Time{}, withoutFields(long), accepted, revoked, withoutFields(bare), withoutFields(full))
+	listed(domain.InvitationPending, time.Time{}, withoutFields(long), withoutFields(bare), withoutFields(full))
 	none, total, err := f.st.ListInvitations(ctx, "no-such-tenant", store.InvitationFilter{Now: at}, store.Page{Limit: 10})
 	must(t, err)
 	if none == nil || len(none) != 0 || total != 0 {
@@ -415,6 +418,11 @@ func testInvitationAccept(t *testing.T, f fixture) {
 	refused("an unknown invitation", domain.ErrNotFound, func(x *store.InvitationAcceptance) { x.InvitationID = "missing" })
 	refused("a wrong token", domain.ErrNotFound, func(x *store.InvitationAcceptance) { x.TokenHash = "wrong" })
 	refused("an expired invitation", domain.ErrNotFound, func(x *store.InvitationAcceptance) { x.At = inv.ExpiresAt })
+	refused("another address", domain.ErrNotFound, func(x *store.InvitationAcceptance) {
+		u := *x.User
+		u.Email = "eve@example.com"
+		x.User = &u
+	})
 	refused("51 groups", domain.ErrUserGroupLimitReached, func(x *store.InvitationAcceptance) {
 		x.GroupIDs = nil
 		for i := range domain.MaxGroupsPerUser + 1 {

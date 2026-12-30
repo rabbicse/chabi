@@ -15,7 +15,7 @@ var _ store.Invitations = (*Store)(nil)
 const invitationCols = "id, tenant_id, email, name, token_hash, role_ids, group_ids, fields, status, invited_by_type, invited_by, mailed, user_id, expires_at, created_at, updated_at, closed_at, delete_at"
 
 // scanInvitation returns a scan that leaves out the fields of an invitation
-// that has expired at now.
+// that has expired at now, and of every invitation if now is not set.
 func scanInvitation(now time.Time) func(scanner) (*domain.Invitation, error) {
 	return func(r scanner) (*domain.Invitation, error) {
 		var i domain.Invitation
@@ -30,7 +30,7 @@ func scanInvitation(now time.Time) func(scanner) (*domain.Invitation, error) {
 		i.RoleIDs, i.GroupIDs = listFromJSON(roles), listFromJSON(groups)
 		i.ExpiresAt, i.CreatedAt, i.UpdatedAt = fromMs(expires), fromMs(created), fromMs(updated)
 		i.ClosedAt, i.DeleteAt = fromNullMs(closed), fromMs(deletes)
-		if i.StatusAt(now) == domain.InvitationExpired {
+		if now.IsZero() || i.StatusAt(now) == domain.InvitationExpired {
 			return &i, nil
 		}
 		var err error
@@ -173,8 +173,8 @@ func (s *Store) acceptInvitation(ctx context.Context, tx *sql.Tx, a store.Invita
 	u := a.User
 	// This comes first: its row lock makes another acceptance, a revoke or a
 	// resend wait for the end of this transaction, and then match nothing.
-	res, err := tx.ExecContext(ctx, s.q(closeInvitation+"id = ? AND tenant_id = ? AND token_hash = ? AND status = 'pending' AND expires_at > ?"),
-		closeArgs(domain.InvitationAccepted, u.ID, a.At, a.InvitationID, u.TenantID, a.TokenHash, ms(a.At))...)
+	res, err := tx.ExecContext(ctx, s.q(closeInvitation+"id = ? AND tenant_id = ? AND email = ? AND token_hash = ? AND status = 'pending' AND expires_at > ?"),
+		closeArgs(domain.InvitationAccepted, u.ID, a.At, a.InvitationID, u.TenantID, u.Email, a.TokenHash, ms(a.At))...)
 	if err != nil {
 		return out, err
 	}
@@ -245,9 +245,11 @@ func (s *Store) giveExisting(ctx context.Context, tx *sql.Tx, table, links, col 
 }
 
 func (s *Store) PurgeInvitations(ctx context.Context, now time.Time) (int, error) {
-	if _, err := s.exec(ctx, "UPDATE invitations SET fields = '{}' WHERE status = 'pending' AND expires_at <= ? AND fields <> '{}'", ms(now)); err != nil {
+	// The deletion comes first, so that a failing update does not stop it.
+	n, err := s.exec(ctx, "DELETE FROM invitations WHERE delete_at <= ?", ms(now))
+	if err != nil {
 		return 0, err
 	}
-	n, err := s.exec(ctx, "DELETE FROM invitations WHERE delete_at <= ?", ms(now))
+	_, err = s.exec(ctx, "UPDATE invitations SET fields = '{}' WHERE status = 'pending' AND expires_at <= ? AND fields <> '{}'", ms(now))
 	return int(n), err
 }
