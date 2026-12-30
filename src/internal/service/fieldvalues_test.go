@@ -250,64 +250,144 @@ func (w *world) declareFillers(prefix string, mod func(*service.UserFieldInput))
 
 func hidden(*service.UserFieldInput) {}
 
+// everyOtherVisible makes the first field visible, the second one hidden and so
+// on: all of them are fields that only administrators edit.
+func everyOtherVisible() func(*service.UserFieldInput) {
+	n := 0
+	return func(in *service.UserFieldInput) {
+		in.VisibleToUser = ptr(n%2 == 0)
+		n++
+	}
+}
+
+// changeField updates the declaration with this name.
+func (w *world) changeField(name string, in service.UserFieldInput) {
+	w.t.Helper()
+	list, err := w.Svc.ListUserFields(ctx, w.tenant.ID)
+	must(w.t, err)
+	i := slices.IndexFunc(list, func(f *domain.UserField) bool { return f.Name == name })
+	_, err = w.Svc.UpdateUserField(ctx, w.tenant.ID, list[i].ID, in, meta)
+	must(w.t, err)
+}
+
+// wantTooLarge wants the refusal of the values that who sets.
+func wantTooLarge(t *testing.T, err error, who string) {
+	t.Helper()
+	wantOnlyField(t, err, "fields")
+	want := "the values that " + who + " must be at most 2048 bytes of JSON in all"
+	var de *domain.Error
+	if errors.As(err, &de); de.Details["fields"] != want {
+		t.Fatalf("got %q, want %q", de.Details["fields"], want)
+	}
+}
+
+const (
+	theUserSets = "the user sets"
+	adminsSet   = "administrators set"
+)
+
 func TestFieldSizeHalves(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")
-	w.declareFillers("v", visible)
-	w.declareFillers("h", hidden)
-	for _, half := range []string{"v", "h"} { // the second one with the first one full
-		wantOnlyField(t, w.adminSets(u, filler(half, 2049)), "fields")
-		must(t, w.adminSets(u, filler(half, 2048)))
-		wantOnlyField(t, w.adminSets(u, filler(half, 2049)), "fields")
+	w.declareFillers("v", userEditable)
+	w.declareFillers("h", everyOtherVisible())
+	// Visible or hidden, the values that administrators set share one half. It is
+	// tried with the other one full.
+	for _, half := range []struct{ prefix, who string }{{"v", theUserSets}, {"h", adminsSet}} {
+		wantTooLarge(t, w.adminSets(u, filler(half.prefix, 2049)), half.who)
+		must(t, w.adminSets(u, filler(half.prefix, 2048)))
+		wantTooLarge(t, w.adminSets(u, filler(half.prefix, 2049)), half.who)
 	}
 	create := func(email string, in raws) error {
 		_, err := w.Svc.AdminCreateUser(ctx, w.tenant.ID, service.UserInput{Email: &email, Password: ptr(password), Fields: in}, meta)
 		return err
 	}
-	wantOnlyField(t, create("bob@example.com", filler("h", 2049)), "fields")
+	wantTooLarge(t, create("bob@example.com", filler("h", 2049)), adminsSet)
 	must(t, create("bob@example.com", filler("h", 2048)))
 
-	// A user over the limit: a hidden field was shown.
-	list, err := w.Svc.ListUserFields(ctx, w.tenant.ID)
-	must(t, err)
-	i := slices.IndexFunc(list, func(f *domain.UserField) bool { return f.Name == "h0" })
-	_, err = w.Svc.UpdateUserField(ctx, w.tenant.ID, list[i].ID, service.UserFieldInput{VisibleToUser: ptr(true)}, meta)
-	must(t, err)
-	wantOnlyField(t, w.adminSets(u, sent("v4", quoted(strings.Repeat("x", 39)))), "fields") // one more than before
-	must(t, w.adminSets(u, sent("v4", quoted(strings.Repeat("x", 38)))))                    // as long as before
-	must(t, w.adminSets(u, sent("v4", quoted("short"))))
+	// A user over the limit: a field that administrators edited is now theirs.
+	w.changeField("h1", service.UserFieldInput{Edit: ptr(domain.UserFieldEditUser)})
+	for _, set := range []func(*domain.User, raws) error{w.adminSets, w.userSets} {
+		wantTooLarge(t, set(u, sent("v4", quoted(strings.Repeat("x", 39)))), theUserSets) // one more than before
+		must(t, set(u, sent("v4", quoted(strings.Repeat("x", 38)))))                      // as long as before
+	}
+	must(t, w.userSets(u, sent("v4", quoted("short"))))
 	must(t, w.adminSets(u, sent("v0", "null")))
-	_, err = w.Svc.UpdateProfile(ctx, w.self(u), service.ProfileInput{Name: ptr("Ada L")}, meta)
+	_, err := w.Svc.UpdateProfile(ctx, w.self(u), service.ProfileInput{Name: ptr("Ada L")}, meta)
 	must(t, err)
 }
 
-// TestHiddenValuesDoNotChangeWhatAUserMayStore: a user cannot find out how long
-// the values are that they do not see.
-func TestHiddenValuesDoNotChangeWhatAUserMayStore(t *testing.T) {
+// TestUsersOwnValuesDoNotStopAnAdministrator: a user who fills up their own
+// values cannot keep an administrator from writing a field that they see.
+func TestUsersOwnValuesDoNotStopAnAdministrator(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")
 	w.declareFillers("v", userEditable)
-	w.declareFillers("h", hidden)
-	largest := func() int {
-		n := 0
-		for total := 2030; total <= 2070; total++ {
-			w.setFields(u.ID, w.hiddenOnly(u.ID))
-			if w.userSets(u, filler("v", total)) == nil {
-				n = total
-			}
-		}
-		return n
-	}
-	without := largest()
-	w.setFields(u.ID, nil)
-	must(t, w.adminSets(u, filler("h", 2048)))
-	if with := largest(); without != 2048 || with != without {
-		t.Fatalf("the largest value is %d without and %d with hidden values, want 2048", without, with)
+	verified, plan := w.field("verified", domain.UserFieldBoolean, visible), w.field("plan", domain.UserFieldString, visible)
+	must(t, w.userSets(u, filler("v", 2048)))
+	must(t, w.adminSets(u, sent("verified", "true", "plan", `"pro"`)))
+	must(t, w.adminSets(u, sent("verified", "false")))
+	must(t, w.adminSets(u, sent("plan", `"free"`)))
+	got := w.storedUser(u.ID).Fields
+	if string(got[verified.ID]) != "false" || string(got[plan.ID]) != `"free"` {
+		t.Fatalf("stored %s and %s", got[verified.ID], got[plan.ID])
 	}
 }
 
-// hiddenOnly are the stored values of the fields that users do not see.
-func (w *world) hiddenOnly(userID string) raws {
+// TestAdministratorsValuesDoNotStopAUser: also not when they are over the limit,
+// after a field with long values was taken from the users.
+func TestAdministratorsValuesDoNotStopAUser(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	w.declareFillers("v", userEditable)
+	w.declareFillers("h", everyOtherVisible())
+	w.field("more", domain.UserFieldString, func(in *service.UserFieldInput) { userEditable(in); longText(in) })
+	must(t, w.userSets(u, filler("v", 2048)))
+	must(t, w.adminSets(u, filler("h", 2048)))
+	w.changeField("v0", service.UserFieldInput{Edit: ptr(domain.UserFieldEditAdmin)})
+
+	// The 502 bytes of v0 are free again in the user's half.
+	must(t, w.userSets(u, sent("more", quoted(strings.Repeat("x", 500)))))
+	wantTooLarge(t, w.userSets(u, sent("v4", quoted(strings.Repeat("x", 39)))), theUserSets)
+	must(t, w.userSets(u, sent("more", "null")))
+	// The other half is over the limit: it can change, but not grow.
+	wantTooLarge(t, w.adminSets(u, sent("h4", quoted(strings.Repeat("x", 39)))), adminsSet)
+	must(t, w.adminSets(u, sent("h4", quoted(strings.Repeat("x", 38)))))
+}
+
+// TestHiddenValuesDoNotChangeWhatAUserMayStore: a user cannot find out how long
+// the values are that they do not see, or that there are any: the largest value
+// that they can store and the refusal of a larger one are the same.
+func TestHiddenValuesDoNotChangeWhatAUserMayStore(t *testing.T) {
+	for what, mod := range map[string]func(*service.UserFieldInput){"hidden": hidden, "hidden and visible": everyOtherVisible()} {
+		t.Run(what, func(t *testing.T) {
+			w := newWorld(t, nil)
+			u := w.register("ada@example.com")
+			w.declareFillers("v", userEditable)
+			w.declareFillers("h", mod)
+			largest := func() (n int) {
+				for total := 2030; total <= 2070; total++ {
+					w.setFields(u.ID, w.administratorsOnly(u.ID))
+					if err := w.userSets(u, filler("v", total)); err == nil {
+						n = total
+					} else {
+						wantTooLarge(t, err, theUserSets)
+					}
+				}
+				return n
+			}
+			without := largest()
+			w.setFields(u.ID, nil)
+			must(t, w.adminSets(u, filler("h", 2048)))
+			if with := largest(); without != 2048 || with != without {
+				t.Fatalf("the largest value is %d without and %d with hidden values, want 2048", without, with)
+			}
+		})
+	}
+}
+
+// administratorsOnly are the stored values of the fields that users cannot edit.
+func (w *world) administratorsOnly(userID string) raws {
 	w.t.Helper()
 	u, err := w.Store.GetUser(ctx, w.tenant.ID, userID)
 	must(w.t, err)
@@ -315,7 +395,7 @@ func (w *world) hiddenOnly(userID string) raws {
 	must(w.t, err)
 	out := raws{}
 	for _, f := range list {
-		if v, ok := u.Fields[f.ID]; ok && !f.VisibleToUser {
+		if v, ok := u.Fields[f.ID]; ok && f.Edit != domain.UserFieldEditUser {
 			out[f.ID] = v
 		}
 	}

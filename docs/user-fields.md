@@ -218,12 +218,14 @@ for the first three: `user.*` does not match them.
 |---|---|
 | Fields in a tenant | About 30 (`user_field_limit_reached`). Creates at the same moment can exceed it by a few |
 | Fields in the `token_fields` of an application | 10 |
-| Values of one user | 2048 bytes of JSON for the fields the user can see, and 2048 bytes for the others |
+| Values of one user | 2048 bytes of JSON for the fields with `edit: user`, and 2048 bytes for the fields with `edit: admin`, visible or hidden |
 
-**Why two halves:** with one limit for all values, a user could make their own values longer until
-Chabi refuses them, and so learn how long the hidden ones are. Showing or hiding a field moves its
-values to the other half. A user whose values are then over the limit keeps them, and can still
-change them to something no longer than before.
+**Why two halves:** with one limit for all values, users could make their own values longer until
+Chabi refuses them. They would learn how long the hidden ones are, and could stop an administrator
+from writing. So a user's own values never stop an administrator from setting a field with
+`edit: admin`, and the other way round. Changing `edit` moves the values of the field to the other
+half; showing or hiding a field does not. A user whose values are then over the limit keeps them, and
+they can still be changed to something no longer than before.
 
 ## Damaged stored values
 

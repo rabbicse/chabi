@@ -902,8 +902,9 @@ users. The main protections are:
   not tell a hidden field from one that does not exist, and a tag of the user's own profile is made
   only from what they see. Each API has a
   [test over every answer about a user](testing.md#when-a-hidden-field-could-reach-a-user).
-- **The length of hidden values is not given away.** They have a size limit of their own, so a user
-  cannot fill up a shared one and measure what is left.
+- **The length of hidden values is not given away.** The values that administrators set, hidden or
+  not, have a size limit of their own, so users cannot fill up a shared one and measure what is left.
+  Nor can they stop an administrator from setting a value by filling up their own.
 - **No value is in the audit trail, a webhook, an error or Chabi's log,** at any log level. The names
   of fields are.
 - **A field reaches an app only if an administrator lists it** for that application, and only while

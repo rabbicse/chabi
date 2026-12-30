@@ -23,9 +23,10 @@ import (
 const (
 	// maxFieldInteger is the largest integer that every JSON reader keeps exact.
 	maxFieldInteger int64 = 1<<53 - 1
-	// maxFieldBytes is for the values of one user that they may see, and again
-	// for the others. With one limit for both, a user could grow their own
-	// values until they are refused, and so learn how long the hidden ones are.
+	// maxFieldBytes is for the values of one user in the fields that users edit,
+	// and again for those that only administrators edit. With one limit for both,
+	// or one for what the user sees, users could fill it up: they would learn how
+	// long the hidden values are, or stop an administrator from writing.
 	maxFieldBytes = 2048
 )
 
@@ -145,27 +146,27 @@ func (fs *fieldSet) merge(have, set map[string]json.RawMessage, clear []string) 
 		}
 	}
 	slices.Sort(changed)
-	// A user can be over the limit, as showing or hiding a field moves its
+	// A user can be over the limit, as a change of who edits a field moves its
 	// values from one half to the other. They can still write what is no longer
 	// than before.
-	for _, visible := range []bool{true, false} {
-		if n := fs.size(values, visible); n > maxFieldBytes && n > fs.size(before, visible) {
-			which := "can see"
-			if !visible {
-				which = "cannot see"
+	for _, byUser := range []bool{true, false} {
+		if n := fs.size(values, byUser); n > maxFieldBytes && n > fs.size(before, byUser) {
+			who := "the user sets"
+			if !byUser {
+				who = "administrators set"
 			}
-			return nil, nil, domain.Invalid("fields", "the values that the user "+which+" must be at most "+itoa(maxFieldBytes)+" bytes of JSON in all")
+			return nil, nil, domain.Invalid("fields", "the values that "+who+" must be at most "+itoa(maxFieldBytes)+" bytes of JSON in all")
 		}
 	}
 	return values, changed, nil
 }
 
-// size is the length of the values of the fields that the user can see, or of
-// the others.
-func (fs *fieldSet) size(values map[string]json.RawMessage, visible bool) int {
+// size is the length of the values of the fields that users edit, or of those
+// that only administrators edit.
+func (fs *fieldSet) size(values map[string]json.RawMessage, byUser bool) int {
 	n := 0
 	for id, value := range values {
-		if fs.byID[id].VisibleToUser == visible {
+		if (fs.byID[id].Edit == domain.UserFieldEditUser) == byUser {
 			n += len(value)
 		}
 	}

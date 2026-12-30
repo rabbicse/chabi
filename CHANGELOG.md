@@ -26,8 +26,8 @@ breaking changes; they are marked **Breaking**.
   - **`token_fields` of an application** lists up to 10 fields whose values go into its users' access
     tokens and userinfo, in one claim, `fields`. It is empty by default, so tokens do not change until an
     administrator sets it. The values count towards the 16 KiB of a token (`token_too_large`).
-  - **Limits:** about 30 fields for each tenant, and 2048 bytes of JSON each for the values that a user
-    can see and for the others.
+  - **Limits:** about 30 fields for each tenant. For each user, 2048 bytes of JSON for the values that
+    the user sets, and 2048 for those that only administrators set.
   - New audit events: `user_field.created`, `user_field.updated` and `user_field.deleted`.
     `user.registered`, `user.created` and `user.updated` name the fields that changed, and
     `application.created` and `application.updated` the `token_fields`. No event has a value. A webhook

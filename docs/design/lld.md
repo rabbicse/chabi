@@ -2300,7 +2300,7 @@ until it expires. The new refresh token does not work, because the session is re
 | DPoP proof (new, not independently reviewed) | At most 60 s old and 10 s ahead, 4096 bytes, `jti` of 1 to 128 characters (fixed). Each application can require one (`require_dpop`, off) |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Groups (new, not independently reviewed) | 500 for each tenant, 50 roles for each group, 50 groups for each user (fixed). The store holds these, also when requests race |
-| User fields (new, not independently reviewed) | About 30 for each tenant: creates at the same moment can exceed it by a few. 50 options, a label of 80 and a string of 500 characters, 10 fields in the tokens of an application, and 2048 bytes of JSON each for the values that a user can see and for the others (fixed) |
+| User fields (new, not independently reviewed) | About 30 for each tenant: creates at the same moment can exceed it by a few. 50 options, a label of 80 and a string of 500 characters, 10 fields in the tokens of an application, and 2048 bytes of JSON each for the values of one user that the user sets (`edit: user`) and for those that administrators set (fixed) |
 | Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
 | Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
 | Webhooks: body, connect time, attempt, lease | 256 KiB, 5 s, 10 s, 1 min (fixed) |

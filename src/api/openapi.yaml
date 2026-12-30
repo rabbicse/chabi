@@ -6085,9 +6085,10 @@ components:
         field that is left out keeps the one it has; `fields: null` is the same as no `fields`. A
         value that does not fit is `400 validation_failed` on `fields.<name>`, and so is a name
         that is not declared or that the caller cannot set. A number has to be written as a whole
-        number, without a fraction or an exponent. The values that a user can see take at most 2048
-        bytes of JSON in all, and so do the others. Values over that limit, and a name that no
-        field can have, are refused on `fields` alone. An answer never has a null in it.
+        number, without a fraction or an exponent. The values of one user take at most 2048 bytes
+        of JSON in all for the fields with `edit: user`, and as much again for those with
+        `edit: admin`. Values over that limit, and a name that no field can have, are refused on
+        `fields` alone. An answer never has a null in it.
       additionalProperties:
         anyOf:
           - { type: string, nullable: true, maxLength: 500 }
