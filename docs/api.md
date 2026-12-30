@@ -87,7 +87,7 @@ rate limited.
 
 The values are an object, `fields`, with the names as keys:
 
-- **Every answer that shows a user has it**, `{}` when there are no values. Administrators see every
+- **Every answer that shows a user has it**, `{}` when there are no values. The administration operations show every
   value; users see only those of fields with `visible_to_user`.
 - **Requests that take it:** `POST /api/v1/auth/register`, `POST /api/v1/auth/opaque/register/start`,
   `PATCH /api/v1/users/me`, and `POST` and `PATCH` on a tenant's users. A name that is left out keeps
@@ -535,8 +535,9 @@ checks, `/graphql`) these headers are ignored.
   role's tag.
 - Giving a group a role or a member, or taking one away, changes neither the group's
   `updated_at` nor its tag.
-- A user's tag covers the values of the [user fields](#user-fields) that its reader sees. Showing,
-  hiding or deleting a field therefore changes the tag of the users who have a value for it. A
+- A user's tag covers the values of the [user fields](#user-fields) that its reader sees. Deleting a field
+  changes the tag of the users who have a value for it. Showing or hiding one changes only their tag of
+  `/users/me`, as administrators see every field. A
   change of a value that the user cannot see changes `updated_at`, and with it the tag of
   `/users/me`.
 

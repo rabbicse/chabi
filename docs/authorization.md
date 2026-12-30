@@ -498,7 +498,8 @@ The way back is the root admin key (`CHABI_ADMIN_KEY`).
 - A sign-in opens no session, and a code from an authenticator app or a recovery code is not
   used up.
 - A refresh token is not spent. It works again once the user's roles are reduced.
-- An authorization code issued before the roles grew is spent, and its session ends.
+- An authorization code issued before the roles, or the listed values of user fields, grew is spent, and its
+  session ends.
 - A token [bound to a key](authentication.md#sender-constrained-tokens-dpop) is a little longer,
   for its `cnf` claim. So a request with a DPoP proof can be refused where the same request
   without one is not. If that happens to a code exchange, the code is spent as above.
@@ -513,7 +514,8 @@ or another administrator whose token still fits.
 
 The values of [user fields](user-fields.md) (new, not independently reviewed) count as well, if the
 application lists them in `token_fields`. Then an administrator can also shorten the user's values,
-or take a field off the application.
+or take a field off the application. **Users can cause this themselves** with long values in a listed
+field with `edit: user`; if they can no longer sign in, they need an administrator.
 
 ## Users, sessions and the audit trail
 

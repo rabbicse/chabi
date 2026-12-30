@@ -129,10 +129,11 @@ database and key directory.
   the refreshed token no longer have it.
 - **User fields (new, not independently reviewed).** `TestUserFieldsEndToEnd` follows a
   [field](user-fields.md) over REST: declared, required at sign-up, changed, in the token and UserInfo,
-  hidden, deleted and declared again. `TestUserFieldsAcrossInstances` runs two servers on one SQLite
+  deleted and declared again, and hiding a listed field refused. `TestUserFieldsAcrossInstances` runs two servers on one SQLite
   database and checks that what one changes holds on the other. `TestFieldValuesNeverLeaveInEvents`
   (`cmd/chabi`) runs the server in process with webhooks on and its log at `debug`, writes values over
-  REST and GraphQL, and looks for them in every delivery, the audit list, the audit export and the log.
+  REST, GraphQL, gRPC and an OPAQUE sign-up (with a stand-in protocol), and looks for them in every
+  delivery, the audit list, the audit export and the log.
 - `TestNormalRateLimit` runs a server with its default rate limits and checks that repeated
   invalid sign-ins are answered with 429, `rate_limited` and a `Retry-After` header. The
   journeys lift the limits.

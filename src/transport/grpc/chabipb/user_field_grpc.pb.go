@@ -19,8 +19,8 @@ const _ = grpc.SupportPackageIsVersion7
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type UserFieldServiceClient interface {
 	// CreateUserField declares a field. A name that is taken is ALREADY_EXISTS
-	// with the reason "name_taken". A tenant has at most 30 fields; one more is
-	// ALREADY_EXISTS with the reason "user_field_limit_reached".
+	// with the reason "name_taken". A tenant has at most about 30 fields; one
+	// more is ALREADY_EXISTS with the reason "user_field_limit_reached".
 	CreateUserField(ctx context.Context, in *CreateUserFieldRequest, opts ...grpc.CallOption) (*CreateUserFieldResponse, error)
 	// GetUserField returns one field.
 	GetUserField(ctx context.Context, in *GetUserFieldRequest, opts ...grpc.CallOption) (*GetUserFieldResponse, error)
@@ -99,8 +99,8 @@ func (c *userFieldServiceClient) DeleteUserField(ctx context.Context, in *Delete
 // for forward compatibility
 type UserFieldServiceServer interface {
 	// CreateUserField declares a field. A name that is taken is ALREADY_EXISTS
-	// with the reason "name_taken". A tenant has at most 30 fields; one more is
-	// ALREADY_EXISTS with the reason "user_field_limit_reached".
+	// with the reason "name_taken". A tenant has at most about 30 fields; one
+	// more is ALREADY_EXISTS with the reason "user_field_limit_reached".
 	CreateUserField(context.Context, *CreateUserFieldRequest) (*CreateUserFieldResponse, error)
 	// GetUserField returns one field.
 	GetUserField(context.Context, *GetUserFieldRequest) (*GetUserFieldResponse, error)

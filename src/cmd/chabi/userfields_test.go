@@ -3,21 +3,32 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/server"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
 	"github.com/rabbicse/chabi/src/internal/webhook/webhooktest"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
+	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
+	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // undoUserFields puts a migrated database back to before the migration, with
@@ -149,15 +160,19 @@ func checkUserFieldsMigration(t *testing.T, db *sql.DB, dialect, version string)
 	}
 }
 
-// TestFieldValuesNeverLeaveInEvents writes values in every way that ends in an
-// audit event, through the real server with its log at debug level, and looks
+// TestFieldValuesNeverLeaveInEvents writes values through REST, GraphQL, gRPC and an
+// OPAQUE sign-up, also for an address that is taken, and has some refused. It runs
+// the real server with its log at debug level, and looks
 // for them in the four places that people and programs other than an
 // administrator of the users read: webhook deliveries, the audit list, the audit
 // export and the log. The names of the fields must be in the first three.
 func TestFieldValuesNeverLeaveInEvents(t *testing.T) {
 	receiver := webhooktest.New(t)
-	in := start(t, t.TempDir(), map[string]string{"CHABI_WEBHOOK_KEY": testWebhookKey, "CHABI_LOG_LEVEL": "debug"},
-		graphqlapi.Extension(), server.Extension{Name: "test-webhooks", Webhooks: receiver.Sender()})
+	grpcAddr := freeAddr(t)
+	in := start(t, t.TempDir(), map[string]string{"CHABI_WEBHOOK_KEY": testWebhookKey, "CHABI_OPAQUE_KEY": testWebhookKey,
+		"CHABI_GRPC_ADDR": grpcAddr, "CHABI_LOG_LEVEL": "debug", "CHABI_REQUIRE_EMAIL_VERIFICATION": "true"},
+		graphqlapi.Extension(), grpcapi.Extension(), server.Extension{Name: "test-webhooks", Webhooks: receiver.Sender()},
+		server.Extension{Name: "test-opaque", OPAQUE: func([]byte) (pake.Server, error) { return paketest.Server{}, nil }})
 	defer in.stop()
 
 	// Every write has a value of its own, so a failure says which one got out.
@@ -202,6 +217,52 @@ func TestFieldValuesNeverLeaveInEvents(t *testing.T) {
 	}
 	in.want("register", 201, &user, "POST", "/api/v1/auth/register", client,
 		signUp(map[string]any{"note": canary("registration"), "points": number("registration, integer", "7350918264001")}))
+
+	// OPAQUE, with a stand-in for the protocol, and gRPC. The address of ada is
+	// taken: the answer is that of a new user, and the event another one.
+	opaqueSignUp := func(email, note string) {
+		t.Helper()
+		var begun struct {
+			RegistrationID       string `json:"registration_id"`
+			RegistrationResponse string `json:"registration_response"`
+		}
+		in.want("OPAQUE start", 200, &begun, "POST", "/api/v1/auth/opaque/register/start", client, map[string]any{"email": email,
+			"registration_request": base64.RawURLEncoding.EncodeToString(paketest.RegistrationRequest()), "fields": map[string]any{"note": note}})
+		response, err := base64.RawURLEncoding.DecodeString(begun.RegistrationResponse)
+		record, ok := paketest.Upload(response)
+		if err != nil || !ok {
+			t.Fatal("OPAQUE start: not a registration response")
+		}
+		in.want("OPAQUE finish", 201, nil, "POST", "/api/v1/auth/opaque/register/finish", client,
+			map[string]any{"registration_id": begun.RegistrationID, "record": base64.RawURLEncoding.EncodeToString(record)})
+	}
+	opaqueSignUp("dave@example.com", canary("OPAQUE sign-up"))
+	opaqueSignUp("ada@example.com", canary("OPAQUE sign-up, taken address"))
+	in.want("register a taken address", 201, nil, "POST", "/api/v1/auth/register", client,
+		signUp(map[string]any{"note": canary("registration, taken address")}))
+	conn, err := grpc.NewClient(grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	grpcSignUp := func(email string, points *chabipb.FieldValue) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// The gRPC listener starts beside the HTTP one, so it can be a little later.
+		_, err := chabipb.NewAuthServiceClient(conn).Register(ctx, &chabipb.RegisterRequest{ClientId: app.ClientID, ClientSecret: app.ClientSecret,
+			Email: email, Password: creds["password"].(string), Fields: map[string]*chabipb.FieldValue{"points": points}}, grpc.WaitForReady(true))
+		return err
+	}
+	const overGRPC = 7350918264003
+	number("gRPC, integer", strconv.Itoa(overGRPC))
+	if err := grpcSignUp("carol@example.com", &chabipb.FieldValue{Kind: &chabipb.FieldValue_IntegerValue{IntegerValue: overGRPC}}); err != nil {
+		t.Fatalf("register over gRPC: %v", status.Code(err))
+	}
+	if err := grpcSignUp("eve@example.com", &chabipb.FieldValue{Kind: &chabipb.FieldValue_StringValue{StringValue: canary("gRPC, refused type")}}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("refused type over gRPC: got %v, want InvalidArgument", status.Code(err))
+	}
+	in.want("confirm the address", 200, nil, "PATCH", path+"/users/"+user.ID, testAdminKey, map[string]any{"email_verified": true})
+
 	var login struct {
 		AccessToken string `json:"access_token"`
 	}
@@ -247,31 +308,36 @@ func TestFieldValuesNeverLeaveInEvents(t *testing.T) {
 
 	// The three trails, complete: every event of the list has arrived and is in
 	// the export, which holds back the last ten seconds.
-	status, list, _ := in.send("GET", path+"/audit-events?limit=100", testAdminKey, nil)
+	code, list, _ := in.send("GET", path+"/audit-events?limit=100", testAdminKey, nil)
 	var events []struct {
 		ID, Type string
 		Metadata map[string]string
 	}
-	if status != 200 || json.Unmarshal(list, &events) != nil {
-		t.Fatalf("the audit list: status %d", status)
+	if code != 200 || json.Unmarshal(list, &events) != nil {
+		t.Fatalf("the audit list: status %d", code)
 	}
-	named := map[string][]string{} // field names by event type, oldest first
+	named := map[string][]string{} // field names by event type, sorted: events of one millisecond have no fixed order
 	expected := map[string]bool{}
-	for _, e := range slices.Backward(events) {
+	for _, e := range events {
 		switch {
 		case strings.HasPrefix(e.Type, "user_field."):
 			named[e.Type] = append(named[e.Type], e.Metadata["name"])
 		case e.Type == "user.registered" || e.Type == "user.created" || e.Type == "user.updated":
 			named[e.Type] = append(named[e.Type], e.Metadata["fields"])
-		default:
-			continue
+		case e.Type == "application.created":
+			continue // before there was an endpoint
+		case !strings.HasPrefix(e.Type, "user.") && !strings.HasPrefix(e.Type, "application."):
+			continue // the filters of the endpoint do not match it
 		}
 		expected[e.ID] = true
 	}
+	for _, names := range named {
+		slices.Sort(names)
+	}
 	if want := map[string][]string{
-		"user_field.created": {"note", "points", "badge"},
-		"user.registered":    {"note points"},
-		"user.updated":       {"note", "note points", "badge points", "points"},
+		"user_field.created": {"badge", "note", "points"},
+		"user.registered":    {"note", "note points", "points"},
+		"user.updated":       {"", "badge points", "note", "note points", "points"},
 		"user.created":       {"badge note"},
 		"user_field.updated": {"badge"},
 		"user_field.deleted": {"points"},
@@ -297,12 +363,14 @@ func TestFieldValuesNeverLeaveInEvents(t *testing.T) {
 		if strings.HasPrefix(e.Type, "user_field.") {
 			names = e.Metadata["name"]
 		}
-		if expected[e.ID] && (!strings.Contains(deliveries[e.ID], `"`+names+`"`) || !strings.Contains(export[e.ID], `"`+names+`"`)) {
+		if expected[e.ID] && names != "" && (!strings.Contains(deliveries[e.ID], `"`+names+`"`) || !strings.Contains(export[e.ID], `"`+names+`"`)) {
 			t.Errorf("%s: the delivery or the export does not name %q", e.Type, names)
 		}
 	}
-	if !in.logged("route=\"PATCH /api/v1/users/me\"") {
-		t.Fatal("the log of the requests is not read")
+	// A server without its debug lines would hide a value in one of them.
+	in.log.Debug("the log has its debug lines")
+	if !in.logged("route=\"PATCH /api/v1/users/me\"") || !in.logged("the log has its debug lines") {
+		t.Fatal("the log lacks the requests or the debug lines")
 	}
 
 	contains := func(texts map[string]string) func(string) bool {
