@@ -201,6 +201,20 @@ type Query {
   "New, not independently reviewed."
   userField(tenantId: ID!, id: ID!): UserField
 
+  # ---- invitations (new, not independently reviewed) ----
+  #
+  # Both need an administrator of the tenant or the root admin key. Neither
+  # shows a token.
+
+  """
+  New, not independently reviewed. The tenant's invitations, newest first.
+  status is pending, accepted, expired or revoked. They are deleted 30 days after
+  they were accepted or revoked, or expired.
+  """
+  invitations(tenantId: ID!, status: String, limit: Int, offset: Int, cursor: String): InvitationConnection
+  "New, not independently reviewed."
+  invitation(tenantId: ID!, id: ID!): Invitation
+
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int, cursor: String): SessionConnection
 
@@ -419,6 +433,61 @@ type Mutation {
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
   """
   finishOpaqueReset(token: String!, registrationId: String!, record: String!): Boolean
+
+  """
+  New, not independently reviewed. Says what an invitation is for, before the
+  person accepts it. token is the one from the mail, or from the administrator. It
+  is a secret: whoever has it can accept. Send it only as an argument in the body
+  of a request, best as a variable. This changes nothing and does not use the
+  token up; it is a mutation to keep the token out of addresses and caches.
+  Authenticates the application as register does. A token that is unknown,
+  expired, used, revoked, replaced or of another tenant fails with
+  invalid_verification_token, and so does one for an invitation that makes an
+  administrator while the one who sent it is no administrator any more.
+  Rate limited.
+  """
+  inspectInvitation(token: String!, clientId: String, clientSecret: String): InvitationInfo
+
+  """
+  New, not independently reviewed. Accepts an invitation with a password: creates
+  the user with its roles, groups and values, uses the token up, and answers as
+  register does, without a session. It works also when the tenant has closed
+  sign-up. Without name the invitation's stays. fields are as in register: null
+  clears a value that the administrator filled in, and a name that is not there
+  leaves it. A field with requiredAtSignUp needs a value from one of the two.
+  The token is a secret, as in inspectInvitation, and fails as there, before
+  anything is said about the password. A refused password, name or value does
+  not use it up. If the address got an account meanwhile, it fails with
+  email_taken and changes nothing. invitation_in_progress: another request is
+  accepting it, try again in a minute. The address counts as verified only if
+  Chabi mailed the token; otherwise Chabi sends the verification email.
+  Rate limited.
+  """
+  acceptInvitation(token: String!, password: String!, name: String, fields: UserFields, clientId: String, clientSecret: String): User
+
+  """
+  New, not independently reviewed. Starts accepting an invitation with OPAQUE.
+  token (a secret), name and fields are as in acceptInvitation and are checked
+  here; email_taken can come here already. registrationRequest is the client's
+  first registration message, as base64url without padding. Finish with
+  finishOpaqueInvitation and the same token within expiresIn seconds: until then
+  the token is not used up. The password never reaches the server, so the
+  application must apply its own password rules.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  startOpaqueInvitation(token: String!, name: String, fields: UserFields, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+
+  """
+  New, not independently reviewed. Finishes accepting an invitation with OPAQUE
+  and answers as acceptInvitation does. token (a secret) is the one it was started
+  with, and is checked again. record is what the client made from
+  registrationResponse, as base64url without padding. A value from the start whose
+  field was deleted or is no longer for users is left out.
+  Experimental, off by default, not independently
+  reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
+  """
+  finishOpaqueInvitation(token: String!, registrationId: String!, record: String!, clientId: String, clientSecret: String): User
 
   """
   Exchanges a refresh token for new tokens. Refresh tokens are single use:
@@ -956,6 +1025,46 @@ type Mutation {
   the value they carry until they expire. Returns true.
   """
   deleteUserField(tenantId: ID!, id: ID!): Boolean
+
+  # ---- invitations (new, not independently reviewed) ----
+
+  """
+  New, not independently reviewed. Invites a person into the tenant, who gets the
+  roles, the groups and the field values when they accept. Works also when the
+  tenant has closed sign-up (signUp, see TenantPolicy). Replaces the pending
+  invitation of the same address, whose token stops working. At most 50 roles and
+  50 groups, all of the tenant. fields are values of any of the tenant's fields.
+  expiresInSeconds is from 3600 (an hour) to 2592000 (30 days), 604800 (7 days)
+  when it is not sent.
+  Chabi mails the token to the address, and the answer has none. With sendEmail:
+  false nothing is mailed and token has it, once: it is a secret, so give it to
+  the person only, and do not log it.
+  An invitation that gives chabi:admin, by a role or a group, works only while the
+  one who sent it is an administrator.
+  Fails with email_taken if the address has an account, with
+  invitation_in_progress while the pending one is being accepted, and with
+  conflict when others invite the same address at the same moment. There is no
+  idempotencyKey: repeating a create replaces the invitation and mails again.
+  """
+  createInvitation(tenantId: ID!, email: String!, name: String, roleIds: [ID!], groupIds: [ID!], fields: UserFields, expiresInSeconds: Int, sendEmail: Boolean): InvitationWithToken
+
+  """
+  New, not independently reviewed. Gives a pending or expired invitation a new
+  token and a new lifetime, and makes the caller the one who sent it. The old
+  token stops working. expiresInSeconds, sendEmail and the token are as in
+  createInvitation, and there is no idempotencyKey either. The field values of an
+  invitation that had expired are gone. Fails with invitation_closed if it was
+  accepted or revoked, and otherwise as createInvitation does.
+  """
+  resendInvitation(tenantId: ID!, id: ID!, expiresInSeconds: Int, sendEmail: Boolean): InvitationWithToken
+
+  """
+  New, not independently reviewed. The token stops working; the invitation stays
+  in the list as revoked. Fails with invitation_closed if it was accepted or
+  revoked already, and with invitation_in_progress while it is being accepted.
+  Returns true.
+  """
+  revokeInvitation(tenantId: ID!, id: ID!): Boolean
 
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
@@ -1507,6 +1616,51 @@ type Group {
   etag: String!
 }
 
+"An invitation as administrators see it. New, not independently reviewed. Its token is shown only by createInvitation and resendInvitation."
+type Invitation {
+  id: ID!
+  tenantId: ID!
+  email: String!
+  "Empty if none was given. The person can choose another."
+  name: String!
+  "pending, accepted, revoked or expired."
+  status: String!
+  "What the person gets with the account. A role or a group that is deleted before that is left out then, and stays in the list."
+  roleIds: [ID!]!
+  groupIds: [ID!]!
+  "The values given to the invitation, by the name of the field, also those the person does not see; {} once it is accepted, revoked or expired."
+  fields: UserFields!
+  "Who sent it last: root or user."
+  invitedByType: String!
+  "The ID of that user; admin-key for the root admin key."
+  invitedBy: String!
+  "Whether Chabi mailed the current token. Only then the address counts as verified when the person accepts."
+  mailed: Boolean!
+  "The user it created. Null until it is accepted."
+  userId: ID
+  expiresAt: Time!
+  createdAt: Time!
+  updatedAt: Time!
+  "When it was accepted or revoked. Null before."
+  closedAt: Time
+}
+
+"The answer of createInvitation and resendInvitation."
+type InvitationWithToken {
+  invitation: Invitation!
+  "The token, a secret that is shown only here. Null if Chabi mailed it."
+  token: String
+}
+
+"What the invited person sees before accepting. New, not independently reviewed."
+type InvitationInfo {
+  tenantName: String!
+  email: String!
+  "Empty if none was given."
+  name: String!
+  expiresAt: Time!
+}
+
 type Role {
   id: ID!
   tenantId: ID!
@@ -1897,6 +2051,15 @@ type RoleConnection {
 
 type GroupConnection {
   items: [Group!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+  "Pass as cursor to get the next page. Null on the last page."
+  nextCursor: String
+}
+
+type InvitationConnection {
+  items: [Invitation!]!
   total: Int!
   limit: Int!
   offset: Int!
