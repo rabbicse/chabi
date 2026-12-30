@@ -45,6 +45,7 @@ type Store struct {
 	webhookOutbox      map[string]*domain.WebhookEvent       // by ID
 	webhookDeliveries  map[string]*domain.WebhookDelivery    // by ID
 	audit              []*domain.AuditEvent
+	auditIDs           map[string]bool // the IDs in audit
 }
 
 var _ store.Store = (*Store)(nil)
@@ -79,6 +80,7 @@ func New() *Store {
 		webhookEndpoints:   map[string]*domain.WebhookEndpoint{},
 		webhookOutbox:      map[string]*domain.WebhookEvent{},
 		webhookDeliveries:  map[string]*domain.WebhookDelivery{},
+		auditIDs:           map[string]bool{},
 	}
 }
 
@@ -1098,9 +1100,17 @@ func (s *Store) GetLegacyCredential(_ context.Context, tenantID, username string
 func (s *Store) AppendAuditEvent(_ context.Context, e *domain.AuditEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.auditIDs[e.ID] {
+		return domain.ErrConflict
+	}
+	s.appendAuditLocked(e)
+	return nil
+}
+
+func (s *Store) appendAuditLocked(e *domain.AuditEvent) {
 	c := *e
 	s.audit = append(s.audit, &c)
-	return nil
+	s.auditIDs[c.ID] = true
 }
 
 func (s *Store) ListAuditEvents(_ context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {

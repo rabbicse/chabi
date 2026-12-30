@@ -121,9 +121,14 @@ type WebhookDeliveryFilter struct {
 //
 // Every method that takes a tenant ID matches it exactly: "" selects
 // server-wide records only, never a tenant's, and the other way round.
+//
+// Times, leases and due times included, are kept and compared to the
+// millisecond. A lease token is never "": a write made with "" is ErrStale.
 type Webhooks interface {
 	// CreateWebhookEndpoint returns domain.ErrNotFound if e.TenantID is set
-	// and there is no such tenant, and domain.ErrConflict on a duplicate ID.
+	// and there is no such tenant, and domain.ErrConflict on a duplicate ID. It
+	// enforces no limit on the number of endpoints: the service counts before
+	// it creates, so its limit of 10 is approximate under concurrent creates.
 	CreateWebhookEndpoint(ctx context.Context, e *domain.WebhookEndpoint) error
 	GetWebhookEndpoint(ctx context.Context, tenantID, id string) (*domain.WebhookEndpoint, error)
 	ListWebhookEndpoints(ctx context.Context, tenantID string, p Page) ([]*domain.WebhookEndpoint, int, error)
@@ -141,18 +146,21 @@ type Webhooks interface {
 	// ConsecutiveFailures, clears FailingSince and sets LastSuccessAt. A
 	// failure counts up atomically, sets FailingSince if empty and
 	// LastFailureAt, and then disables the endpoint as WebhookResult says, in
-	// one conditional write that also sets UpdatedAt. disabled is true for
-	// exactly the caller whose write did that.
+	// one conditional write that also sets UpdatedAt to the later of At and
+	// the old UpdatedAt plus a millisecond. disabled is true for exactly the
+	// caller whose write did that.
 	RecordWebhookResult(ctx context.Context, tenantID, id string, r WebhookResult) (disabled bool, err error)
 	// DeleteWebhookEndpoint also deletes the endpoint's deliveries.
 	DeleteWebhookEndpoint(ctx context.Context, tenantID, id string) error
 
 	// AppendAuditEventWithOutbox stores the event and its outbox row, in one
-	// transaction where the store has them.
+	// transaction where the store has them. An event or a row that exists is
+	// domain.ErrConflict, and then no new outbox row is left.
 	AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditEvent, o *domain.WebhookEvent) error
 	// ClaimWebhookEvents takes up to limit outbox rows whose LeaseUntil is
-	// before now, oldest CreatedAt first, each by one conditional write that
-	// sets token and leaseUntil. It returns only the rows this call claimed.
+	// before now, oldest CreatedAt first and ties by ID ascending, each by one
+	// conditional write that sets token and leaseUntil. It returns only the
+	// rows this call claimed; a limit of 0 or less claims nothing.
 	ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error)
 	// FanOutWebhookEvent inserts the deliveries, skipping without error an ID
 	// that exists and an endpoint that is gone, then deletes the outbox row if
@@ -161,22 +169,27 @@ type Webhooks interface {
 	// fan-out from doubling them.
 	FanOutWebhookEvent(ctx context.Context, eventID, token string, deliveries []*domain.WebhookDelivery) error
 
-	// CreateWebhookDelivery returns domain.ErrNotFound if the endpoint is
-	// missing and domain.ErrConflict on a duplicate ID.
+	// CreateWebhookDelivery stores d as given, its lease included. It returns
+	// domain.ErrNotFound if there is no endpoint d.EndpointID of d.TenantID
+	// (FanOutWebhookEvent skips such a delivery) and domain.ErrConflict on a
+	// duplicate ID.
 	CreateWebhookDelivery(ctx context.Context, d *domain.WebhookDelivery) error
 	GetWebhookDelivery(ctx context.Context, tenantID, endpointID, id string) (*domain.WebhookDelivery, error)
 	ListWebhookDeliveries(ctx context.Context, tenantID, endpointID string, f WebhookDeliveryFilter, p Page) ([]*domain.WebhookDelivery, int, error)
 	// ClaimWebhookDeliveries takes, as ClaimWebhookEvents does, up to limit
 	// pending deliveries with NextAttemptAt at or before now and LeaseUntil
-	// before now, earliest NextAttemptAt first.
+	// before now, earliest NextAttemptAt first and ties by ID ascending. The
+	// conditional write checks the state again, not only the lease.
 	ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error)
 	// FinishWebhookAttempt writes State, Attempts, NextAttemptAt, LastStatus,
 	// LastError, FinishedAt and ExpiresAt of d and clears the lease, only if
 	// the delivery is pending and holds token. Otherwise it returns ErrStale.
 	FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error
 	// RequeueWebhookDelivery makes a delivered or failed delivery pending
-	// again: Attempts 0, NextAttemptAt at, FinishedAt nil, ExpiresAt expires.
-	// A pending one is domain.ErrConflict.
+	// again: Attempts 0, NextAttemptAt at, FinishedAt nil, ExpiresAt expires,
+	// and no lease, so the token of an earlier attempt is spent. It is one
+	// conditional write: a pending delivery is domain.ErrConflict, and of
+	// several callers exactly one succeeds.
 	RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID, id string, at, expires time.Time) error
 }
 

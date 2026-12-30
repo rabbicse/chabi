@@ -1,6 +1,8 @@
 package storetest
 
 import (
+	"cmp"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -267,6 +269,19 @@ func testWebhookEndpointResults(t *testing.T, f fixture) {
 		t.Fatal("not disabled at the boundary")
 	}
 
+	// An automatic disable is a change like any other: updated_at moves
+	// forward even when the attempt's time is not later than it.
+	for _, at := range []time.Time{ts(time.Minute), ts(time.Hour)} {
+		ahead := f.endpoint(w, tn.ID, ts(time.Hour))
+		if !record(ahead.ID, store.WebhookResult{At: at, DisableIfFailingSince: ts(2 * time.Hour), MinFailures: 1}) {
+			t.Fatal("not disabled")
+		}
+		if got = getEndpoint(t, w, tn.ID, ahead.ID); !got.UpdatedAt.Equal(ts(time.Hour + time.Millisecond)) {
+			t.Fatalf("updated_at after disabling at %v = %v", at, got.UpdatedAt)
+		}
+		wantErr(t, w.UpdateWebhookEndpoint(ctx, ahead, ahead.UpdatedAt), store.ErrStale)
+	}
+
 	// An endpoint an administrator disabled keeps that reason.
 	off := endpoint(tn.ID, ts(0))
 	off.Status, off.DisabledReason = domain.WebhookDisabled, domain.WebhookReasonAdmin
@@ -407,6 +422,7 @@ func testWebhookOutbox(t *testing.T, f fixture) {
 	a1, o1 := outboxEvent(tn.ID, ts(0))
 	a2, o2 := outboxEvent(tn.ID, ts(time.Second))
 	a3, o3 := outboxEvent(tn.ID, ts(2*time.Second))
+	o1.Payload = bigText()
 	must(t, w.AppendAuditEventWithOutbox(ctx, a2, o2))
 	must(t, w.AppendAuditEventWithOutbox(ctx, a3, o3))
 	must(t, w.AppendAuditEventWithOutbox(ctx, a1, o1))
@@ -419,9 +435,19 @@ func testWebhookOutbox(t *testing.T, f fixture) {
 	if got := listed(); !slices.Equal(got, []string{a3.ID, a2.ID, a1.ID}) {
 		t.Fatalf("audit events = %v", got)
 	}
-	if err := w.AppendAuditEventWithOutbox(ctx, a1, o1); err == nil {
-		t.Fatal("the same event was appended twice")
+	for _, limit := range []int{0, -1} {
+		if got := claimEvents(t, w, ts(time.Hour), "none", limit); len(got) != 0 {
+			t.Fatalf("a claim with limit %d took %v", limit, eventIDs(got))
+		}
 	}
+	wantErr(t, w.AppendAuditEventWithOutbox(ctx, a1, o1), domain.ErrConflict)
+	wantErr(t, f.st.AppendAuditEvent(ctx, a1), domain.ErrConflict)
+	// An event that is already in the trail leaves no outbox row behind.
+	plain, orphan := outboxEvent(tn.ID, ts(-time.Second))
+	must(t, f.st.AppendAuditEvent(ctx, plain))
+	wantErr(t, w.AppendAuditEventWithOutbox(ctx, plain, orphan), domain.ErrConflict)
+	// An unclaimed row holds no token, and "" is not one.
+	wantErr(t, w.FanOutWebhookEvent(ctx, o1.ID, "", nil), store.ErrStale)
 
 	now := ts(time.Hour)
 	lease := now.Add(time.Minute)
@@ -433,7 +459,7 @@ func testWebhookOutbox(t *testing.T, f fixture) {
 		!g.ExpiresAt.Equal(o1.ExpiresAt) || g.LeaseToken != "t1" || !g.LeaseUntil.Equal(lease) {
 		t.Fatalf("claimed row = %+v", g)
 	}
-	// Three rows, not four: the refused append added none.
+	// Three rows, not four or five: the refused appends added none.
 	if rest := claimEvents(t, w, now, "t2", 10); !slices.Equal(eventIDs(rest), []string{o3.ID}) {
 		t.Fatalf("second claim = %v", eventIDs(rest))
 	}
@@ -564,8 +590,7 @@ func testWebhookDeliveries(t *testing.T, f fixture) {
 	d1 := f.delivery(w, e, ts(0))
 	d2 := f.delivery(w, e, ts(time.Minute))
 	d3 := delivery(e, ts(2*time.Minute))
-	unit := "{\"q\":\"'\\\" é € 😀 \\\\ \\n\"}\n\t"
-	d3.Payload = strings.Repeat(unit, 60<<10/len(unit))
+	d3.Payload = bigText()
 	must(t, w.CreateWebhookDelivery(ctx, d3))
 	for _, d := range []*domain.WebhookDelivery{d1, d2, d3} {
 		sameDelivery(t, getDelivery(t, w, d), d)
@@ -589,6 +614,16 @@ func testWebhookDeliveries(t *testing.T, f fixture) {
 	if got, total := list(tn.ID, e.ID, "", d3); total != 3 || !slices.Equal(got, []string{d2.ID, d1.ID}) {
 		t.Fatalf("list after the newest = %v total %d", got, total)
 	}
+
+	for _, limit := range []int{0, -1} {
+		if got := claimDeliveries(t, w, ts(time.Hour), "none", limit); len(got) != 0 {
+			t.Fatalf("a claim with limit %d took %v", limit, deliveryIDs(got))
+		}
+	}
+	unclaimed := *d1
+	unclaimed.State = domain.DeliveryFailed
+	wantErr(t, w.FinishWebhookAttempt(ctx, &unclaimed, ""), store.ErrStale)
+	sameDelivery(t, getDelivery(t, w, d1), d1)
 
 	// Only what is due, the earliest first.
 	got := claimDeliveries(t, w, ts(0), "c1", 10)
@@ -631,10 +666,13 @@ func testWebhookDeliveries(t *testing.T, f fixture) {
 		d.State, d.Attempts, d.LastError, d.FinishedAt = domain.DeliveryFailed, 10, "timeout", &finished
 	})
 	wantErr(t, w.FinishWebhookAttempt(ctx, d1, "c3"), store.ErrStale)
-	// A finished row holds no token; only its state refuses this one.
-	wantErr(t, w.FinishWebhookAttempt(ctx, d1, ""), store.ErrStale)
+	// A row that is not pending takes no result, whatever token it holds.
+	held := delivery(e, ts(0))
+	held.State, held.LeaseToken, held.LeaseUntil = domain.DeliveryFailed, "held", ts(time.Hour)
+	must(t, w.CreateWebhookDelivery(ctx, held))
+	wantErr(t, w.FinishWebhookAttempt(ctx, held, "held"), store.ErrStale)
 	wantErr(t, w.FinishWebhookAttempt(ctx, delivery(e, ts(0)), "c3"), store.ErrStale)
-	if got, total := list(tn.ID, e.ID, domain.DeliveryFailed, nil); total != 1 || !slices.Equal(got, []string{d3.ID}) {
+	if got, total := list(tn.ID, e.ID, domain.DeliveryFailed, nil); total != 2 || !slices.Contains(got, d3.ID) {
 		t.Fatalf("failed = %v total %d", got, total)
 	}
 	if got := claimDeliveries(t, w, ts(30*time.Minute), "c5", 10); len(got) != 0 {
@@ -754,4 +792,281 @@ func testWebhookExpiry(t *testing.T, f fixture) {
 		t.Fatalf("outbox rows left = %v", eventIDs(got))
 	}
 	getEndpoint(t, w, tn.ID, e.ID)
+}
+
+// bigText is 60 KiB of text with quotes, backslashes and non-ASCII runes.
+func bigText() string {
+	unit := "{\"q\":\"'\\\" é € 😀 \\\\ \\n\"}\n\t"
+	return strings.Repeat(unit, 60<<10/len(unit))
+}
+
+// pageByTwo walks a list two at a time and returns the IDs in the order seen.
+func pageByTwo[T any](t *testing.T, at time.Time, id func(T) string, list func(store.Page) ([]T, int, error)) []string {
+	t.Helper()
+	seen := []string{}
+	p := store.Page{Limit: 2}
+	for range 10 {
+		items, total, err := list(p)
+		must(t, err)
+		if total != 5 {
+			t.Fatalf("total = %d, want 5", total)
+		}
+		for _, x := range items {
+			seen = append(seen, id(x))
+		}
+		if len(items) < 2 {
+			break
+		}
+		p.After = &store.Cursor{CreatedAt: at, ID: id(items[1])}
+	}
+	return seen
+}
+
+// testWebhookTiedPages: rows with one created_at are paged in ID order, none
+// repeated or skipped.
+func testWebhookTiedPages(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	var endpoints, deliveries []string
+	var first *domain.WebhookEndpoint
+	for range 5 {
+		e := f.endpoint(w, tn.ID, ts(0))
+		if first == nil {
+			first = e
+		}
+		endpoints = append(endpoints, e.ID)
+	}
+	for range 5 {
+		deliveries = append(deliveries, f.delivery(w, first, ts(0)).ID)
+	}
+	slices.Sort(endpoints)
+	slices.Sort(deliveries)
+	got := pageByTwo(t, ts(0), func(e *domain.WebhookEndpoint) string { return e.ID },
+		func(p store.Page) ([]*domain.WebhookEndpoint, int, error) {
+			return w.ListWebhookEndpoints(ctx, tn.ID, p)
+		})
+	if !slices.Equal(got, endpoints) {
+		t.Fatalf("endpoints = %v, want %v", got, endpoints)
+	}
+	got = pageByTwo(t, ts(0), func(d *domain.WebhookDelivery) string { return d.ID },
+		func(p store.Page) ([]*domain.WebhookDelivery, int, error) {
+			return w.ListWebhookDeliveries(ctx, tn.ID, first.ID, store.WebhookDeliveryFilter{}, p)
+		})
+	if !slices.Equal(got, deliveries) {
+		t.Fatalf("deliveries = %v, want %v", got, deliveries)
+	}
+}
+
+// testWebhookClaimOrder: claims go by the time a row is due, then by ID, not
+// by the order rows were made in.
+func testWebhookClaimOrder(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	e := f.endpoint(w, tn.ID, ts(0))
+
+	// Due in the opposite order to their creation, two of them at each time.
+	var deliveries []*domain.WebhookDelivery
+	for i := range 6 {
+		d := delivery(e, ts(0))
+		d.CreatedAt, d.NextAttemptAt = ts(time.Duration(i)*time.Second), ts(time.Duration(3-i/2)*time.Minute)
+		must(t, w.CreateWebhookDelivery(ctx, d))
+		deliveries = append(deliveries, d)
+	}
+	slices.SortFunc(deliveries, func(a, b *domain.WebhookDelivery) int {
+		return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
+	})
+	for i, want := range deliveries {
+		got := claimDeliveries(t, w, ts(time.Hour), "c", 1)
+		if !slices.Equal(deliveryIDs(got), []string{want.ID}) {
+			t.Fatalf("claim %d = %v, want %s", i, deliveryIDs(got), want.ID)
+		}
+	}
+
+	var rows []*domain.WebhookEvent
+	for i := range 6 {
+		a, o := outboxEvent(tn.ID, ts(time.Duration(3-i/2)*time.Minute))
+		must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
+		rows = append(rows, o)
+	}
+	slices.SortFunc(rows, func(a, b *domain.WebhookEvent) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	for i, want := range rows {
+		got := claimEvents(t, w, ts(time.Hour), "c", 1)
+		if !slices.Equal(eventIDs(got), []string{want.ID}) {
+			t.Fatalf("event claim %d = %v, want %s", i, eventIDs(got), want.ID)
+		}
+	}
+}
+
+// testWebhookFinishClearsLease: a result ends the lease, so the old token is
+// spent and the row can be claimed again as soon as it is due.
+func testWebhookFinishClearsLease(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	e := f.endpoint(w, tn.ID, ts(0))
+	d := f.delivery(w, e, ts(0))
+	claim := func(token string) {
+		t.Helper()
+		// Always inside the first lease's minute.
+		if got := claimDeliveries(t, w, ts(time.Second), token, 1); len(got) != 1 {
+			t.Fatalf("claim %s = %v", token, deliveryIDs(got))
+		}
+	}
+
+	claim("one")
+	retry := *d
+	retry.Attempts, retry.LastError = 1, "status"
+	must(t, w.FinishWebhookAttempt(ctx, &retry, "one"))
+	wantErr(t, w.FinishWebhookAttempt(ctx, &retry, "one"), store.ErrStale)
+
+	claim("two")
+	done := retry
+	finished := ts(time.Second)
+	done.State, done.Attempts, done.FinishedAt = domain.DeliveryFailed, 2, &finished
+	must(t, w.FinishWebhookAttempt(ctx, &done, "two"))
+	must(t, w.RequeueWebhookDelivery(ctx, tn.ID, e.ID, d.ID, ts(0), ts(time.Hour)))
+	wantErr(t, w.FinishWebhookAttempt(ctx, &done, "two"), store.ErrStale)
+	claim("three")
+}
+
+// testWebhookFinishedClaimRace: a claimer that records success at once, while
+// others are still claiming, leaves nothing for them to take again.
+func testWebhookFinishedClaimRace(t *testing.T, f fixture) {
+	w := f.webhooks()
+	e := f.endpoint(w, f.tenant("acme").ID, ts(0))
+	var ids []string
+	for i := range 50 {
+		ids = append(ids, f.delivery(w, e, ts(time.Duration(i)*time.Millisecond)).ID)
+	}
+	claimRace(t, ids, func(token string) ([]string, error) {
+		deliveries, err := w.ClaimWebhookDeliveries(ctx, ts(time.Hour), ts(2*time.Hour), token, 5)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range deliveries {
+			done := *d
+			finished := ts(time.Hour)
+			done.State, done.Attempts, done.FinishedAt = domain.DeliveryDelivered, 1, &finished
+			if err := w.FinishWebhookAttempt(ctx, &done, token); err != nil {
+				return nil, err
+			}
+		}
+		return deliveryIDs(deliveries), nil
+	})
+}
+
+// together runs the functions at the same moment and returns their errors in
+// the same order.
+func together(fns ...func() error) []error {
+	var wg sync.WaitGroup
+	errs := make([]error, len(fns))
+	start := make(chan struct{})
+	for i, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = fn()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return errs
+}
+
+func testWebhookRequeueRace(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	e := f.endpoint(w, tn.ID, ts(0))
+	for range 10 {
+		d := delivery(e, ts(0))
+		d.State = domain.DeliveryFailed
+		must(t, w.CreateWebhookDelivery(ctx, d))
+		requeue := func() error { return w.RequeueWebhookDelivery(ctx, tn.ID, e.ID, d.ID, ts(0), ts(time.Hour)) }
+		won := 0
+		for _, err := range together(slices.Repeat([]func() error{requeue}, 8)...) {
+			if err == nil {
+				won++
+				continue
+			}
+			wantErr(t, err, domain.ErrConflict)
+		}
+		if won != 1 {
+			t.Fatalf("%d callers requeued the delivery, want 1", won)
+		}
+	}
+}
+
+// testWebhookEndpointDeleteRace: whatever is being added while an endpoint is
+// deleted, nothing of it is left to send.
+func testWebhookEndpointDeleteRace(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	kept := f.endpoint(w, tn.ID, ts(0))
+	want := []string{}
+	for range 10 {
+		gone := f.endpoint(w, tn.ID, ts(0))
+		var rows []*domain.WebhookEvent
+		for range 8 {
+			a, o := outboxEvent(tn.ID, ts(0))
+			must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
+			rows = append(rows, o)
+		}
+		if got := claimEvents(t, w, ts(time.Hour), "fan", len(rows)); len(got) != len(rows) {
+			t.Fatalf("claimed %d rows, want %d", len(got), len(rows))
+		}
+		var creates, others []func() error
+		for _, o := range rows {
+			lost, made := delivery(gone, ts(0)), delivery(gone, ts(0))
+			stays := delivery(kept, ts(0))
+			want = append(want, stays.ID)
+			creates = append(creates, func() error { return w.CreateWebhookDelivery(ctx, made) })
+			others = append(others, func() error {
+				return w.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{lost, stays})
+			})
+		}
+		others = append(others, func() error { return w.DeleteWebhookEndpoint(ctx, tn.ID, gone.ID) })
+		errs := together(append(creates, others...)...)
+		for i, err := range errs {
+			if i < len(creates) && errors.Is(err, domain.ErrNotFound) {
+				continue
+			}
+			must(t, err)
+		}
+	}
+	got := deliveryIDs(claimDeliveries(t, w, ts(time.Hour), "c", 1000))
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%d deliveries can be claimed, want the %d of the endpoint that stays", len(got), len(want))
+	}
+}
+
+// testWebhookDeliveryTenant: a delivery belongs to its endpoint's tenant.
+func testWebhookDeliveryTenant(t *testing.T, f fixture) {
+	w := f.webhooks()
+	a, b := f.tenant("a"), f.tenant("b")
+	inA, server := f.endpoint(w, a.ID, ts(0)), f.endpoint(w, "", ts(0))
+	row, o := outboxEvent(a.ID, ts(0))
+	must(t, w.AppendAuditEventWithOutbox(ctx, row, o))
+	claimEvents(t, w, ts(time.Hour), "fan", 1)
+
+	var wrong []*domain.WebhookDelivery
+	for _, c := range []struct {
+		e        *domain.WebhookEndpoint
+		tenantID string
+	}{{inA, b.ID}, {inA, ""}, {server, a.ID}} {
+		d := delivery(c.e, ts(0))
+		d.TenantID = c.tenantID
+		wantErr(t, w.CreateWebhookDelivery(ctx, d), domain.ErrNotFound)
+		d = delivery(c.e, ts(0))
+		d.TenantID = c.tenantID
+		wrong = append(wrong, d)
+	}
+	right := delivery(inA, ts(0))
+	must(t, w.FanOutWebhookEvent(ctx, o.ID, "fan", append(wrong, right)))
+	if got := claimDeliveries(t, w, ts(time.Hour), "c", 10); !slices.Equal(deliveryIDs(got), []string{right.ID}) {
+		t.Fatalf("claimable = %v, want only the delivery of the endpoint's tenant", deliveryIDs(got))
+	}
 }

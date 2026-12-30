@@ -127,6 +127,11 @@ func (s *Store) RecordWebhookResult(_ context.Context, tenantID, id string, r st
 		e.FailingSince.After(r.DisableIfFailingSince) || e.ConsecutiveFailures < r.MinFailures {
 		return false, nil
 	}
+	// updated_at must move, so that an update made from an earlier read of the
+	// endpoint is refused.
+	if next := e.UpdatedAt.Add(time.Millisecond); at.Before(next) {
+		at = next
+	}
 	e.Status, e.DisabledReason, e.UpdatedAt = domain.WebhookDisabled, domain.WebhookReasonFailures, at
 	return true, nil
 }
@@ -161,11 +166,10 @@ func (s *Store) AppendAuditEventWithOutbox(_ context.Context, e *domain.AuditEve
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Both or neither: check before writing either.
-	if s.webhookOutbox[o.ID] != nil || slices.ContainsFunc(s.audit, func(x *domain.AuditEvent) bool { return x.ID == e.ID }) {
+	if s.webhookOutbox[o.ID] != nil || s.auditIDs[e.ID] {
 		return domain.ErrConflict
 	}
-	c := *e
-	s.audit = append(s.audit, &c)
+	s.appendAuditLocked(e)
 	s.webhookOutbox[o.ID] = cloneWebhookEvent(o)
 	return nil
 }
@@ -193,11 +197,11 @@ func (s *Store) ClaimWebhookEvents(_ context.Context, now, leaseUntil time.Time,
 func (s *Store) FanOutWebhookEvent(_ context.Context, eventID, token string, deliveries []*domain.WebhookDelivery) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if o := s.webhookOutbox[eventID]; o == nil || o.LeaseToken != token {
+	if o := s.webhookOutbox[eventID]; o == nil || token == "" || o.LeaseToken != token {
 		return store.ErrStale
 	}
 	for _, d := range deliveries {
-		if s.webhookDeliveries[d.ID] == nil && s.webhookEndpoints[d.EndpointID] != nil {
+		if s.webhookDeliveries[d.ID] == nil && s.endpointOfLocked(d) {
 			s.webhookDeliveries[d.ID] = cloneWebhookDelivery(d)
 		}
 	}
@@ -208,7 +212,7 @@ func (s *Store) FanOutWebhookEvent(_ context.Context, eventID, token string, del
 func (s *Store) CreateWebhookDelivery(_ context.Context, d *domain.WebhookDelivery) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.webhookEndpoints[d.EndpointID] == nil {
+	if !s.endpointOfLocked(d) {
 		return domain.ErrNotFound
 	}
 	if s.webhookDeliveries[d.ID] != nil {
@@ -216,6 +220,12 @@ func (s *Store) CreateWebhookDelivery(_ context.Context, d *domain.WebhookDelive
 	}
 	s.webhookDeliveries[d.ID] = cloneWebhookDelivery(d)
 	return nil
+}
+
+// endpointOfLocked reports whether d's endpoint exists and is of d's tenant.
+func (s *Store) endpointOfLocked(d *domain.WebhookDelivery) bool {
+	_, err := s.webhookEndpointLocked(d.TenantID, d.EndpointID)
+	return err == nil
 }
 
 // webhookDeliveryLocked returns the stored delivery of exactly that tenant and
@@ -276,7 +286,7 @@ func (s *Store) FinishWebhookAttempt(_ context.Context, d *domain.WebhookDeliver
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.webhookDeliveries[d.ID]
-	if cur == nil || cur.State != domain.DeliveryPending || cur.LeaseToken != token {
+	if cur == nil || cur.State != domain.DeliveryPending || token == "" || cur.LeaseToken != token {
 		return store.ErrStale
 	}
 	cur.State, cur.Attempts, cur.NextAttemptAt = d.State, d.Attempts, d.NextAttemptAt
