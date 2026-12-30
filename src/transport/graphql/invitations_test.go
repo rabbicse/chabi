@@ -583,19 +583,6 @@ func hasPieceOf(text, token string) bool {
 	return false
 }
 
-// Only a token is masked: a name that has its prefix inside stays readable.
-func TestErrorsKeepNamesThatLookLikeATokenInside(t *testing.T) {
-	h := newHarness(t, nil)
-	for name, query := range map[string]string{
-		"machi_name":    `mutation { inspectInvitation(token: "x", machi_name: "x") { email } }`,
-		"tai_chi_level": `mutation { inspectInvitation(token: "x") { tai_chi_level } }`,
-	} {
-		if r := h.gql("", query, nil); r.codes()[0] != "invalid_query" || !strings.Contains(r.Errors[0].Message, `"`+name+`"`) {
-			t.Errorf("%s is not named: %s", name, r.Raw)
-		}
-	}
-}
-
 // A token is a secret: whatever is wrong with a request, no error repeats it and
 // no log line has it.
 func TestInvitationTokenIsInNoErrorAndNoLog(t *testing.T) {

@@ -3,8 +3,6 @@ package graphqlapi
 import (
 	"context"
 	"errors"
-	"regexp"
-	"strings"
 
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 
@@ -17,11 +15,6 @@ import (
 const codeInvalidQuery = "invalid_query"
 
 var errInternal = domain.E(domain.KindInternal, "internal_error", "an internal error occurred")
-
-// invitationToken finds the token of an invitation in a message. No letter, digit
-// or "_" stands before it, but for the end of an escape: the engine writes a line
-// break as \n.
-var invitationToken = regexp.MustCompile(`(\\[abfnrtv]|\\u[0-9a-fA-F]{4}|\b)chi_[A-Za-z0-9_-]+`)
 
 // present rewrites one error of the engine into Chabi's error shape:
 // extensions.code, extensions.request_id and, when there are any,
@@ -44,14 +37,9 @@ func (h *Handler) present(e *gqlerrors.QueryError, requestID string) {
 		h.log.Error("execution error", "request_id", requestID, "transport", "graphql", "path", e.Path, "error", e.Message)
 		de = errInternal
 	default:
-		// The engine refused the document; its message says why.
-		msg := e.Message
-		if !h.introspection {
-			// "Did you mean ...?" would name parts of the schema nobody asked about.
-			msg, _, _ = strings.Cut(msg, " Did you mean")
-		}
-		msg = invitationToken.ReplaceAllString(msg, "${1}chi_...") // it repeats what it does not understand
-		de = domain.E(domain.KindInvalid, codeInvalidQuery, msg)
+		// The engine refused the document. Its message repeats parts of the
+		// request, so the client gets one of ours.
+		de = domain.E(domain.KindInvalid, codeInvalidQuery, queryMessage(e.Message, h.names, h.introspection))
 	}
 	e.Message = de.Message
 	e.Extensions = extensions(de, requestID)

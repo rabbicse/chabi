@@ -192,13 +192,17 @@ GraphQL:
 | `invalid_query` | The document was refused before execution: a syntax error, an unknown field or argument, a value of the wrong type, or one of the limits below. `message` says which. The response has no `data`. |
 | `internal_error` | Something failed inside Chabi. The message is always `an internal error occurred`; the cause is in the server log under the same request ID. |
 
+An `invalid_query` message does not repeat what was sent: no value, variable, unknown name or
+`operationName`. It is made of fixed text and names of the schema, and `locations`, when there is
+one, says where to look. With introspection on, it can suggest a name that you may have meant.
+
 A document that is refused looks like this:
 
 ```json
 {
   "errors": [
     {
-      "message": "Cannot query field \"passwordHash\" on type \"User\".",
+      "message": "Unknown field on type \"User\".",
       "locations": [{ "line": 1, "column": 15 }],
       "extensions": {
         "code": "invalid_query",
@@ -944,9 +948,8 @@ curl -s localhost:8080/graphql -H "Authorization: Bearer $ADMIN_TOKEN" -H "Conte
 
 - **`token` is a secret.** `createInvitation` and `resendInvitation` answer it only with
   `sendEmail: false`, once; otherwise it is `null`.
-- **Send the token and the password as variables,** never inside the document. An `invalid_query` message
-  goes back to the sender only, but it can repeat a part of the document. It shows an invitation token as
-  `chi_...`, if the token is whole.
+- **Send the token and the password as variables,** never inside the document, which clients and proxies are
+  more likely to keep. An `invalid_query` message does not repeat either.
 - `inspectInvitation` changes nothing. It is a mutation to keep the token out of addresses and caches.
 - `createInvitation` and `resendInvitation` have no `idempotencyKey`, and `Invitation` has no `etag`.
 - **What the engine refuses is `invalid_query`,** where REST answers another code: a missing `email`,
