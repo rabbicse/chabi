@@ -85,6 +85,8 @@ func TestValidation(t *testing.T) {
 		"https://app.example.com/hunter2": false, "https://{tenant}.example.com/hunter2": false,
 		"https://hunter2.example.com/{x}/{token}": false, "https://hunter2.example.com/{token}{": false, "https://hunter2.example.com/}{token}": false,
 		"https://hunter2.example.com/{{token}}": false, "/hunter2/{token}": false, "hunter2.example.com/{token}": false, "//hunter2.example.com/{token}": false,
+		"https://hunter2.example.com/my app/{token}": false, "https://hunter2.example.com/{token}\u00a0x": false, "https://:8080/hunter2/{token}": false,
+		"https://{token}.example.com/hunter2": false, "myapp://{token}/hunter2": false, "http://hunter2:80{token}/": false,
 		"localhost:3000/hunter2/{token}": false, "https:///hunter2/{token}": false, "https://hunter2 .example.com/{token}": false,
 	} {
 		c, err := load(env(map[string]string{"CHABI_INVITATION_URL": template}))

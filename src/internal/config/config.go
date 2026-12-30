@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/rabbicse/chabi/src/jwt"
 )
@@ -363,22 +364,29 @@ func (c *Config) validate() []error {
 		}
 	}
 	if !validInvitationURL(c.InvitationURL) {
-		bad("CHABI_INVITATION_URL must be an absolute URL such as https://app.example.com/invite?token={token}, with {token} and at most {tenant} as placeholders")
+		bad("CHABI_INVITATION_URL must be an absolute URL such as https://app.example.com/invite?token={token}, with {token} after the host, at most {tenant} beside it, and no spaces")
 	}
 	return errs
 }
 
 // validInvitationURL checks the link template of invitation mails. A custom
 // scheme is allowed, for app links. An opaque URL is not: it is how
-// localhost:3000/invite parses, which lacks its scheme.
+// localhost:3000/invite parses, which lacks its scheme. Mail programs end a link
+// at white space, and a host name ignores case, which a token does not.
 func validInvitationURL(template string) bool {
 	if template == "" {
 		return true
 	}
-	sample := strings.NewReplacer("{token}", "chi_sample", "{tenant}", "acme").Replace(template)
+	const token = "chi_sample"
+	sample := strings.NewReplacer("{token}", token, "{tenant}", "acme").Replace(template)
 	u, err := url.Parse(sample)
-	return strings.Contains(template, "{token}") && !strings.ContainsAny(sample, "{}") &&
-		err == nil && u.IsAbs() && u.Opaque == "" && (u.Host != "" || (u.Scheme != "http" && u.Scheme != "https"))
+	if err != nil || !u.IsAbs() || u.Opaque != "" || strings.Contains(u.Host, token) {
+		return false
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "" {
+		return false
+	}
+	return strings.Contains(template, "{token}") && !strings.ContainsAny(sample, "{}") && !strings.ContainsFunc(sample, unicode.IsSpace)
 }
 
 // legacySQLite returns the DSN of a keyora.db that sits where the DSN's

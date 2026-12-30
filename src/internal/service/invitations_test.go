@@ -1,10 +1,12 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
@@ -358,6 +361,9 @@ func TestResendInvitation(t *testing.T) {
 	// An expired one comes back without its values.
 	w.Clock.Advance(2 * time.Hour)
 	w.wantInvitationStatus("at its expiry", v.ID, domain.InvitationExpired)
+	if read, err := w.Svc.GetInvitation(ctx, tid, v.ID); err != nil || len(read.Fields) != 0 {
+		t.Errorf("read at its expiry: %v, %v", read.Fields, err)
+	}
 	got, token, err = w.Svc.ResendInvitation(ctx, tid, v.ID, service.ResendInput{SendEmail: ptr(false)}, rootMeta)
 	must(t, err)
 	w.wantToken("resent after expiry", token, v.ID)
@@ -394,10 +400,11 @@ func TestRevokeInvitation(t *testing.T) {
 	tid := w.tenant.ID
 	w.field("badge", domain.UserFieldInteger, nil)
 	v, token := w.invite(service.InvitationInput{Fields: sent("badge", "42"), SendEmail: ptr(false)}, rootMeta)
+	w.Clock.Advance(time.Hour)
 	must(t, w.Svc.RevokeInvitation(ctx, tid, v.ID, rootMeta))
 	w.wantToken("revoked", token, "")
 	w.wantInvitationStatus("revoked", v.ID, domain.InvitationRevoked)
-	if got := w.storedInvitation(v.ID); len(got.Fields) != 0 || got.ClosedAt == nil {
+	if got := w.storedInvitation(v.ID); len(got.Fields) != 0 || got.ClosedAt == nil || !got.ClosedAt.Equal(w.Clock.Now()) {
 		t.Errorf("revoked: %+v", got)
 	}
 	w.wantEvent("invitation.revoked", v.ID, nil)
@@ -734,6 +741,13 @@ func (s *invitationStore) DeleteExpired(c context.Context, before time.Time) (in
 	return s.Store.DeleteExpired(c, before)
 }
 
+func (s *invitationStore) PurgeInvitations(c context.Context, now time.Time) (int, error) {
+	if err := s.check("PurgeInvitations"); err != nil {
+		return 0, err
+	}
+	return s.Store.PurgeInvitations(c, now)
+}
+
 func newInvitationStoreWorld(t *testing.T) (*world, *invitationStore) {
 	t.Helper()
 	st := &invitationStore{failReadStore: failReadStore{Store: memory.New()}}
@@ -840,4 +854,107 @@ func TestPurgeInvitationsAfterAFailure(t *testing.T) {
 	if _, err := w.Svc.GetInvitation(ctx, w.tenant.ID, v.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("after the purge: %v", err)
 	}
+}
+
+// An invitation purge that fails is reported, with what the rest deleted.
+func TestPurgeReportsFailedInvitations(t *testing.T) {
+	w, st := newInvitationStoreWorld(t)
+	w.register("ada@example.com") // leaves a verification token
+	w.Clock.Advance(72 * time.Hour)
+	st.fail = "PurgeInvitations"
+	if n, err := w.Svc.PurgeExpired(ctx); n == 0 || !errors.Is(err, errRead) {
+		t.Errorf("purged %d with error %v", n, err)
+	}
+}
+
+type failingMail struct{}
+
+func (failingMail) Send(context.Context, mailer.Message) error { return errors.New("no relay") }
+
+// newInvitationLogWorld is a world with the given mailer and a log, of every
+// level, that the test can read.
+func newInvitationLogWorld(t *testing.T, mail mailer.Mailer) (*world, *bytes.Buffer) {
+	t.Helper()
+	var opt service.Options
+	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { opt = *o })
+	opt.Clock = env.Clock.Now
+	logs := &bytes.Buffer{}
+	svc, err := service.New(env.Store, testutil.KeyRing(t), mail, opt,
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	must(t, err)
+	env.Svc = svc
+	w := &world{Env: env, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	return w, logs
+}
+
+// wantNoSecrets looks for secrets in the log, whatever their case, and empties it.
+func wantNoSecrets(t *testing.T, what string, logs *bytes.Buffer, secrets ...string) {
+	t.Helper()
+	text := strings.ToLower(logs.String())
+	logs.Reset()
+	for _, s := range secrets {
+		if s == "" || strings.Contains(text, strings.ToLower(s)) {
+			t.Errorf("%s: the log holds %q: %s", what, s, text)
+		}
+	}
+}
+
+// Neither a call that works nor a mail that fails puts anything of the person or
+// the token in the log, and a mail that fails does not fail the call.
+func TestInvitationLogHasNoSecrets(t *testing.T) {
+	const name, value = "Grace Hopper-Unusual", "a value nobody else has"
+	for what, mail := range map[string]mailer.Mailer{"mail works": &mailer.Recorder{}, "mail fails": failingMail{}} {
+		w, logs := newInvitationLogWorld(t, mail)
+		w.field("note", domain.UserFieldString, nil)
+		tid := w.tenant.ID
+		secrets := []string{invitee, name, "Hopper", value, "chi_"}
+		in := service.InvitationInput{Name: ptr(name), Fields: sent("note", quoted(value))}
+		v, _ := w.invite(in, rootMeta)
+		secrets = append(secrets, w.storedInvitation(v.ID).TokenHash)
+		_, _, err := w.Svc.ResendInvitation(ctx, tid, v.ID, service.ResendInput{}, rootMeta)
+		must(t, err)
+		secrets = append(secrets, w.storedInvitation(v.ID).TokenHash)
+		in.SendEmail = ptr(false)
+		v, _ = w.invite(in, rootMeta)
+		must(t, w.Svc.RevokeInvitation(ctx, tid, v.ID, rootMeta))
+		_, _, err = w.Svc.ResendInvitation(ctx, tid, v.ID, service.ResendInput{}, rootMeta)
+		wantErr(t, err, domain.ErrInvitationClosed)
+		if n := strings.Count(logs.String(), "email delivery failed"); (n == 2) != (what == "mail fails") {
+			t.Errorf("%s: %d failed mails in the log", what, n)
+		}
+		wantNoSecrets(t, what, logs, secrets...)
+	}
+}
+
+// A damaged value in an invitation does not stop an administrator: the answer
+// leaves it out, and the log names the invitation and the field.
+func TestDamagedValueInAnInvitation(t *testing.T) {
+	w, logs := newInvitationLogWorld(t, &mailer.Recorder{})
+	tid, now := w.tenant.ID, w.Clock.Now()
+	secret, good := w.field("secret", domain.UserFieldInteger, nil), w.field("good", domain.UserFieldInteger, nil)
+	_, err := w.Store.CreateInvitation(ctx, &domain.Invitation{ID: "damaged", TenantID: tid, Email: invitee, TokenHash: "old", InvitedByType: "root",
+		InvitedBy: "admin-key", Fields: raws{secret.ID: json.RawMessage("7654321.5"), good.ID: json.RawMessage("1")}, ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now})
+	must(t, err)
+	for what, call := range map[string]func() (*service.InvitationView, error){
+		"get": func() (*service.InvitationView, error) { return w.Svc.GetInvitation(ctx, tid, "damaged") },
+		"list": func() (*service.InvitationView, error) {
+			list, _, err := w.Svc.ListInvitations(ctx, tid, "", service.PageRequest{})
+			must(t, err)
+			return list[0], nil
+		},
+		"resend": func() (*service.InvitationView, error) {
+			v, _, err := w.Svc.ResendInvitation(ctx, tid, "damaged", service.ResendInput{}, rootMeta)
+			return v, err
+		},
+	} {
+		logs.Reset()
+		v, err := call()
+		must(t, err)
+		wantValues(t, what, v.Fields, map[string]string{"good": "1"})
+		if text := logs.String(); strings.Count(text, "\n") != 1 || !strings.Contains(text, "invitation_id=damaged field_id="+secret.ID) || strings.Contains(text, "7654321") {
+			t.Errorf("%s: the log %s", what, text)
+		}
+	}
+	must(t, w.Svc.RevokeInvitation(ctx, tid, "damaged", rootMeta))
 }

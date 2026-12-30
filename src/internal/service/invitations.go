@@ -2,7 +2,9 @@ package service
 
 // An invitation lets one person create an account in a tenant, with the rights
 // and the field values that an administrator chose. Its token is stored as a
-// hash only, and nothing about the person is logged or audited.
+// hash only. No audit event or error has the token, or the address, the name or a
+// field value of the person. Nor does the log, with one exception: the error of a
+// mail server, which deliver logs, can repeat the address.
 
 import (
 	"context"
