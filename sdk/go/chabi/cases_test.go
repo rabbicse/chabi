@@ -38,13 +38,20 @@ func sharedCases(t *testing.T) (cases struct {
 		Name, Bearer, Path string
 		Shown              bool
 	} `json:"error_paths"`
+	Fields struct {
+		Malformed []string
+		Repeats   []struct {
+			Name, Text string
+			Fields     json.RawMessage
+		}
+	}
 }) {
 	t.Helper()
 	if err := json.Unmarshal(must(os.ReadFile("../../testdata/cases.json"))(t), &cases); err != nil {
 		t.Fatal(err)
 	}
 	if len(cases.Paths.Refused) == 0 || len(cases.Paths.Sent) == 0 || len(cases.IDs.Refused) == 0 || len(cases.Repeats) == 0 ||
-		len(cases.NoRepeats) == 0 || len(cases.ErrorPaths) == 0 {
+		len(cases.NoRepeats) == 0 || len(cases.ErrorPaths) == 0 || len(cases.Fields.Malformed) == 0 || len(cases.Fields.Repeats) == 0 {
 		t.Fatal("a part of the shared cases is missing")
 	}
 	return cases

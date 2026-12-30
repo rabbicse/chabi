@@ -82,6 +82,11 @@ func callsOf(t *testing.T, c *fakechabi.Chabi, client *ConfidentialClient) []con
 		}, true, false, map[string]any{"mfa_token": mfaToken.Reveal(), "mfa_code": c.MFAUser.MFACode}},
 		{fakechabi.Introspect, func(ctx context.Context) error { _, err := client.Introspect(ctx, tokens.AccessToken); return err }, true, true, map[string]any{"token": tokens.AccessToken.Reveal()}},
 		{fakechabi.Me, func(ctx context.Context) error { _, err := client.Profile(ctx, tokens.AccessToken); return err }, false, false, map[string]any{}},
+		{fakechabi.Me, func(ctx context.Context) error {
+			_, err := client.UpdateProfile(ctx, tokens.AccessToken, ProfileUpdate{Name: new("Ada")})
+			return err
+		}, false, false, map[string]any{"name": "Ada"}},
+		{fakechabi.SignUpFields, func(ctx context.Context) error { _, err := client.SignUpFields(ctx); return err }, true, false, map[string]any{}},
 		{fakechabi.Refresh, func(ctx context.Context) error { _, err := client.Refresh(ctx, tokens.RefreshToken); return err }, true, false, map[string]any{"refresh_token": tokens.RefreshToken.Reveal()}},
 		{fakechabi.Logout, func(ctx context.Context) error { return client.Logout(ctx, tokens.RefreshToken) }, true, false, map[string]any{"refresh_token": tokens.RefreshToken.Reveal()}},
 		{fakechabi.Authorize, func(ctx context.Context) error { _, err := client.Authorize(ctx, signIn); return err }, false, false, nil},
@@ -129,7 +134,7 @@ func TestTheConfidentialClientUsesHTTPBasic(t *testing.T) {
 	if body := lastTo(t, c, fakechabi.Authorize).Body; body["client_id"] != c.ClientID {
 		t.Errorf("asked for a code with %v", body)
 	}
-	for _, name := range []string{"Register", "Login", "LoginMFA", "Introspect", "Profile", "Refresh", "Logout", "Authorize", "ExchangeCode", "ClientCredentials", "Request"} {
+	for _, name := range []string{"Register", "Login", "LoginMFA", "Introspect", "Profile", "UpdateProfile", "SignUpFields", "Refresh", "Logout", "Authorize", "ExchangeCode", "ClientCredentials", "Request"} {
 		methods[name] = true
 	}
 	for _, g := range groupCalls() { // see groups_test.go

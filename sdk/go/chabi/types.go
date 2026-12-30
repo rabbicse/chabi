@@ -12,17 +12,49 @@ import (
 // Secret too.
 
 // User is a user as Chabi describes one.
+//
+// Neither fmt nor log/slog shows Fields and Raw when it prints a User or a pointer to one, also
+// inside another value, and the same holds for [Profile] and [Claims]. There are limits, because the
+// values are plain ones and not each a [Secret]:
+//   - fmt does not ask a type how to print it with %w and %p, and cannot in an unexported field of
+//     another struct. There it can show them, also those of Tokens.User. Behind a pointer it does so
+//     only with a verb that is not one for pointers, such as %s: %v, %+v and %#v show an address.
+//   - slog's JSON handler shows them for a struct, slice or map with a User inside, as [Tokens] says.
 type User struct {
 	ID, Email, Name string
 	EmailVerified   bool
-	Raw             json.RawMessage
+	// Fields are the values of the tenant's user fields that the caller may see, by the name of the
+	// field (new, not independently reviewed): a string, an int64 or a bool each. It is empty, and
+	// not nil, when there are none, and with a server that has no user fields.
+	Fields map[string]any
+	Raw    json.RawMessage
 }
+
+func (u User) shown() []shown {
+	return []shown{{"ID", u.ID}, {"Email", u.Email}, {"Name", u.Name}, {"EmailVerified", u.EmailVerified}}
+}
+
+// Format implements fmt.Formatter without the values of the fields.
+func (u User) Format(s fmt.State, verb rune) { formatShown(s, verb, "User", u.shown()) }
+
+// LogValue implements slog.LogValuer without the values of the fields.
+func (u User) LogValue() slog.Value { return logShown(u.shown()) }
 
 // Profile is a user with their roles and permissions.
 type Profile struct {
 	User
 	Roles, Permissions []string
 }
+
+func (p Profile) shown() []shown {
+	return append(p.User.shown(), shown{"Roles", p.Roles}, shown{"Permissions", p.Permissions})
+}
+
+// Format implements fmt.Formatter without the values of the fields.
+func (p Profile) Format(s fmt.State, verb rune) { formatShown(s, verb, "Profile", p.shown()) }
+
+// LogValue implements slog.LogValuer without the values of the fields.
+func (p Profile) LogValue() slog.Value { return logShown(p.shown()) }
 
 // Device is the device of a sign-in, for an application that tracks devices. Token is set
 // only when the device is new: Chabi shows it once.

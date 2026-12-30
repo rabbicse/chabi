@@ -35,8 +35,10 @@ const (
 	Logout     = "/api/v1/auth/logout"
 	Introspect = "/api/v1/auth/introspect"
 	Me         = "/api/v1/users/me"
-	Authorize  = "/api/v1/oauth/authorize"
-	Token      = "/api/v1/oauth/token"
+	// SignUpFields lists Options.Fields.
+	SignUpFields = "/api/v1/auth/sign-up-fields"
+	Authorize    = "/api/v1/oauth/authorize"
+	Token        = "/api/v1/oauth/token"
 	// Redirect answers 307 to Login.
 	Redirect = "/redirect"
 	// Garbage answers 200 with text that is not JSON.
@@ -58,6 +60,8 @@ type Options struct {
 	AccessTTL    time.Duration
 	// TrackDevices answers a sign-in and an authorization with a device.
 	TrackDevices bool
+	// Fields are the user fields that the tenant declares.
+	Fields []Field
 }
 
 // User is a user of the fake. One with an MFACode has MFA.
@@ -66,6 +70,8 @@ type User struct {
 	Roles, Permissions        []string
 	MFACode                   string
 	Disabled                  bool
+	// Fields are the values of user fields that the user has. A new server always sends them.
+	Fields map[string]any
 }
 
 // Request is one entry of the request log.
@@ -74,7 +80,7 @@ type Request struct {
 	// URI is the request line's target as it was sent.
 	URI    string
 	Header http.Header
-	// Body is the JSON or form body.
+	// Body is the JSON or form body. A number in "fields" is a json.Number.
 	Body map[string]any
 	// Overlaps says that another request with the same refresh token had not been
 	// answered yet.
@@ -512,6 +518,7 @@ func parseBody(r *http.Request, text []byte) (body map[string]any, bad bool) {
 		return body, err != nil
 	}
 	err := json.Unmarshal(text, &body)
+	keepNumbers(text, body)
 	return body, err != nil
 }
 
@@ -533,7 +540,8 @@ func next[T any](lists map[string][]T, route string) (first T, ok bool) {
 // members are what each JSON route reads. Chabi refuses a body with any other member
 // (400 invalid_json; src/internal/httpapi/respond.go, decode), and so does the fake.
 var members = map[string][]string{
-	Register: {"client_id", "client_secret", "email", "password", "name"},
+	Register: {"client_id", "client_secret", "email", "password", "name", "fields"},
+	Me:       {"name", "fields"},
 	Login:    {"client_id", "client_secret", "email", "password", "device_token"},
 	LoginMFA: {
 		"client_id", "client_secret", "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential",
@@ -561,7 +569,7 @@ func (c *Chabi) answer(r *http.Request, body map[string]any, badBody bool) *answ
 	}
 
 	// Chabi does not read an empty body at logout.
-	if known := members[route]; known != nil && !(route == Logout && r.ContentLength == 0) {
+	if known := members[route]; known != nil && !(route == Logout && r.ContentLength == 0) && r.Method != http.MethodGet {
 		if contentType := r.Header.Get("Content-Type"); contentType != "" {
 			if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
 				return refuse(400, "unsupported_media_type", "Content-Type must be application/json")
@@ -578,16 +586,18 @@ func (c *Chabi) answer(r *http.Request, body map[string]any, badBody bool) *answ
 	}
 
 	handler := map[string]func(*http.Request, map[string]any) *answer{
-		"GET " + JWKS:        c.jwks,
-		"POST " + Register:   c.register,
-		"POST " + Login:      c.login,
-		"POST " + LoginMFA:   c.loginMFA,
-		"POST " + Refresh:    c.refresh,
-		"POST " + Logout:     c.logout,
-		"POST " + Introspect: c.introspect,
-		"GET " + Me:          c.me,
-		"POST " + Authorize:  c.authorize,
-		"POST " + Token:      c.token,
+		"GET " + JWKS:         c.jwks,
+		"POST " + Register:    c.register,
+		"POST " + Login:       c.login,
+		"POST " + LoginMFA:    c.loginMFA,
+		"POST " + Refresh:     c.refresh,
+		"POST " + Logout:      c.logout,
+		"POST " + Introspect:  c.introspect,
+		"GET " + Me:           c.me,
+		"PATCH " + Me:         c.updateMe,
+		"GET " + SignUpFields: c.signUpFields,
+		"POST " + Authorize:   c.authorize,
+		"POST " + Token:       c.token,
 	}[r.Method+" "+route]
 	if handler == nil {
 		if a := c.groups(r, body, badBody); a != nil {
@@ -645,7 +655,7 @@ func (c *Chabi) client(r *http.Request, body map[string]any, need bool) *answer 
 }
 
 func publicUser(u *User) map[string]any {
-	return map[string]any{"id": u.ID, "email": u.Email, "name": u.Name, "email_verified": true, "status": "active"}
+	return map[string]any{"id": u.ID, "email": u.Email, "name": u.Name, "email_verified": true, "status": "active", "fields": merge(map[string]any{}, u.Fields)}
 }
 
 func (c *Chabi) register(r *http.Request, body map[string]any) *answer {
@@ -661,7 +671,11 @@ func (c *Chabi) register(r *http.Request, body map[string]any) *answer {
 	if c.users[email] != nil {
 		return refuse(409, "email_taken", "email is already registered")
 	}
-	u := &User{ID: random("user_"), Email: email, Password: str(body, "password"), Name: str(body, "name"), Roles: []string{}, Permissions: []string{}}
+	values, refused := c.setFields(nil, body, true)
+	if refused != nil {
+		return refused
+	}
+	u := &User{ID: random("user_"), Email: email, Password: str(body, "password"), Name: str(body, "name"), Roles: []string{}, Permissions: []string{}, Fields: values}
 	c.users[email] = u
 	data := publicUser(u)
 	data["email_verified"] = false
@@ -874,9 +888,13 @@ func (c *Chabi) me(r *http.Request, _ map[string]any) *answer {
 	if refused != nil {
 		return refused
 	}
+	return &answer{status: 200, data: profile(u)}
+}
+
+func profile(u *User) map[string]any {
 	data := publicUser(u)
 	data["roles"], data["permissions"] = u.Roles, u.Permissions
-	return &answer{status: 200, data: data}
+	return data
 }
 
 func (c *Chabi) authorize(_ *http.Request, body map[string]any) *answer {

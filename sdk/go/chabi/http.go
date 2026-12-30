@@ -558,7 +558,7 @@ func shorten(text string) string {
 }
 
 // publicMembers are the members of a request that an error may show. The value of every
-// other one counts as a secret, also of one that this SDK does not know.
+// other one counts as a secret, also of one that this SDK does not know. Inside "fields" none is public.
 var publicMembers = map[string]bool{
 	"client_id": true, "email": true, "name": true, "redirect_uri": true, "scope": true, "grant_type": true, "response_type": true,
 	"code_challenge": true, "code_challenge_method": true,
@@ -619,27 +619,33 @@ func secretsIn(r request, body []byte) []string {
 			}
 		}
 	}
-	var walk func(v any)
-	walk = func(v any) {
+	// all is set inside "fields": there the names are the tenant's own, also when one is that of a
+	// public member, and a boolean is a value too.
+	var walk func(v any, all bool)
+	walk = func(v any, all bool) {
 		switch v := v.(type) {
 		case string:
 			add(v)
 		case json.Number:
 			add(v.String())
+		case bool:
+			if all {
+				add(strconv.FormatBool(v))
+			}
 		case []any:
 			for _, member := range v {
-				walk(member)
+				walk(member, all)
 			}
 		case map[string]any:
 			for name, member := range v {
-				if !publicMembers[name] {
-					walk(member)
+				if all || !publicMembers[name] {
+					walk(member, all || name == "fields")
 				}
 			}
 		}
 	}
 	if r.json != nil {
-		walk(decodeAny(body))
+		walk(decodeAny(body), false)
 	}
 	return secrets
 }
