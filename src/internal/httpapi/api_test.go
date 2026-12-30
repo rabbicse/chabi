@@ -12,7 +12,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
-	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/jwt"
@@ -31,13 +31,13 @@ type harness struct {
 
 func newHarness(t *testing.T, mod func(*httpapi.Config)) *harness {
 	t.Helper()
-	return newHarnessOn(t, memory.New(), mod)
+	return newHarnessWith(t, nil, mod)
 }
 
-// newHarnessOn is newHarness on a store of the caller's.
-func newHarnessOn(t *testing.T, st store.Store, mod func(*httpapi.Config)) *harness {
+// newHarnessWith is newHarness with service options.
+func newHarnessWith(t *testing.T, opt func(*service.Options), mod func(*httpapi.Config)) *harness {
 	t.Helper()
-	env := testutil.NewEnv(t, st, nil)
+	env := testutil.NewEnv(t, memory.New(), opt)
 	cfg := httpapi.Config{AdminKey: adminKey, MetricsEnabled: true, Version: "test", OpenAPI: []byte("openapi: 3.0.3\n"),
 		CORSAllowedOrigins: []string{"https://console.test"}}
 	if mod != nil {

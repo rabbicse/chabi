@@ -17,87 +17,92 @@ import (
 	"github.com/rabbicse/chabi/src/api"
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
-// The two fields of every user in TestNoUserSeesAHiddenField, and their values.
+// The two fields of the tenants in TestNoUserSeesAHiddenField, and their values.
 const (
 	hiddenID, hiddenName, hiddenValue    = "id-of-the-hidden-field", "hidden_note", "HIDDEN-CANARY"
 	visibleID, visibleName, visibleValue = "id-of-the-visible-field", "visible_note", "VISIBLE-CANARY"
 )
 
-func canaryValues() map[string]json.RawMessage {
-	return map[string]json.RawMessage{hiddenID: json.RawMessage(`"` + hiddenValue + `"`), visibleID: json.RawMessage(`"` + visibleValue + `"`)}
-}
-
-// declareCanaries declares the two fields for the tenant, unless it has them.
-func declareCanaries(ctx context.Context, st store.Store, tenantID string) error {
-	declared, err := st.ListUserFields(ctx, tenantID)
-	if err != nil || len(declared) > 0 {
-		return err
-	}
-	at := time.Now().UTC().Truncate(time.Millisecond)
-	for _, f := range []*domain.UserField{{ID: hiddenID, Name: hiddenName}, {ID: visibleID, Name: visibleName, VisibleToUser: true}} {
-		f.TenantID, f.Label, f.Type, f.MaxLength, f.Edit = tenantID, f.Name, domain.UserFieldString, 200, domain.UserFieldEditAdmin
+// declareCanaries declares the two fields for the tenant and makes all its
+// applications list both of them for their tokens. No request can list the
+// hidden one; the list is what a race between listing and hiding could leave.
+func (h *harness) declareCanaries(tenantID string) {
+	h.t.Helper()
+	ctx, at := context.Background(), h.env.Clock.Now()
+	for _, f := range []*domain.UserField{
+		{ID: hiddenID, Name: hiddenName, Edit: domain.UserFieldEditAdmin},
+		{ID: visibleID, Name: visibleName, Edit: domain.UserFieldEditUser, VisibleToUser: true},
+	} {
+		f.TenantID, f.Label, f.Type, f.MaxLength = tenantID, f.Name, domain.UserFieldString, 200
 		f.Options, f.CreatedAt, f.UpdatedAt = []string{}, at, at
-		if err := st.CreateUserField(ctx, f); err != nil {
-			return err
+		if err := h.env.Store.CreateUserField(ctx, f); err != nil {
+			h.t.Fatal(err)
 		}
 	}
-	return nil
-}
-
-// canaryStore gives every new user the two values, so that the answer to the
-// creation itself has them.
-type canaryStore struct{ store.Store }
-
-func (s canaryStore) CreateUser(ctx context.Context, u *domain.User) error {
-	if err := declareCanaries(ctx, s.Store, u.TenantID); err != nil {
-		return err
-	}
-	u.Fields = canaryValues()
-	return s.Store.CreateUser(ctx, u)
-}
-
-// giveCanaries gives a user who exists already the two values.
-func (h *harness) giveCanaries(tenantID, userID string) {
-	h.t.Helper()
-	ctx := context.Background()
-	if err := declareCanaries(ctx, h.env.Store, tenantID); err != nil {
-		h.t.Fatal(err)
-	}
-	u, err := h.env.Store.GetUser(ctx, tenantID, userID)
+	apps, _, err := h.env.Store.ListApplications(ctx, tenantID, store.Page{})
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	u.Fields = canaryValues()
-	if err := h.env.Store.UpdateUser(ctx, u, u.UpdatedAt); err != nil {
-		h.t.Fatal(err)
+	for _, a := range apps {
+		a.TokenFields = []string{hiddenID, visibleID}
+		if err := h.env.Store.UpdateApplication(ctx, a, a.UpdatedAt); err != nil {
+			h.t.Fatal(err)
+		}
 	}
 }
 
-// userExit is an operation that answers with a user, or with what is known
-// about one.
+// giveCanaries declares the two fields and gives the user a value for both.
+func (h *harness) giveCanaries(tenantID, userID string) {
+	h.t.Helper()
+	h.declareCanaries(tenantID)
+	h.setCanaries(tenantID, userID)
+}
+
+func (h *harness) setCanaries(tenantID, userID string) {
+	h.t.Helper()
+	h.expect(h.do("PATCH", "/api/v1/tenants/"+tenantID+"/users/"+userID, adminKey, M{"fields": bothValues()}), 200, "")
+}
+
+func bothValues() M  { return M{hiddenName: hiddenValue, visibleName: visibleValue} }
+func shownValue() M  { return M{visibleName: visibleValue} }
+func hiddenOnly() M  { return M{hiddenName: hiddenValue} }
+func unknownOnly() M { return M{"no_such_note": hiddenValue} }
+
+// userExit is an operation that answers with a user, with what is known about
+// one, or with tokens for one.
 type userExit struct {
 	admin  bool // an administrator reads the answer
-	noUser bool // the answer has no user in it, so no values either
+	noUser bool // the answer has no user in it, so no values outside its tokens
+	tokens bool // the answer has an access token of the user
 	run    func(t *testing.T) []response
 }
 
-// adaWorld is a tenant whose users all have the two values, with ada signed in.
+// adaWorld is a tenant with ada signed in, who has both values.
 type adaWorld struct {
 	*harness
-	base, client, id, access string
+	tenantID, base, client, id, access, refresh string
 }
 
 func newAdaWorld(t *testing.T) *adaWorld {
 	t.Helper()
-	h := newHarnessOn(t, canaryStore{memory.New()}, nil)
+	h := newHarness(t, nil)
 	tenantID, client := h.tenant("acme")
-	id, access, _ := h.user(client, "ada@example.com")
-	return &adaWorld{h, "/api/v1/tenants/" + tenantID, client, id, access}
+	id, _, _ := h.user(client, "ada@example.com")
+	h.giveCanaries(tenantID, id)
+	w := &adaWorld{harness: h, tenantID: tenantID, base: "/api/v1/tenants/" + tenantID, client: client, id: id}
+	login := h.expect(w.login(password), 200, "")
+	w.access, w.refresh = login.get(t, "access_token"), login.get(t, "refresh_token")
+	return w
+}
+
+func (w *adaWorld) login(pw string) response {
+	return w.do("POST", "/api/v1/auth/login", w.client, M{"email": "ada@example.com", "password": pw})
 }
 
 // asAdmin is an exit for administrators that takes one request.
@@ -115,48 +120,62 @@ func adaPath(w *adaWorld) string { return w.base + "/users/" + w.id }
 var userExits = map[string]userExit{
 	"register": {run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{w.expect(w.do("POST", "/api/v1/auth/register", w.client, M{"email": "bob@example.com", "password": password}), 201, "")}
+		return []response{w.expect(w.do("POST", "/api/v1/auth/register", w.client,
+			M{"email": "bob@example.com", "password": password, "fields": shownValue()}), 201, "")}
 	}},
-	"login": {run: func(t *testing.T) []response {
+	"login": {tokens: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{w.expect(w.do("POST", "/api/v1/auth/login", w.client, M{"email": "ada@example.com", "password": password}), 200, "")}
+		return []response{w.expect(w.login(password), 200, "")}
 	}},
-	"loginMFA":           {run: secondSteps},
-	"finishPasskeyLogin": {run: passkeySignIn},
-	"opaqueLoginFinish": {run: func(t *testing.T) []response {
+	"loginMFA":           {tokens: true, run: secondSteps},
+	"finishPasskeyLogin": {tokens: true, run: passkeySignIn},
+	"opaqueLoginFinish": {tokens: true, run: func(t *testing.T) []response {
 		h := newOPAQUEHarness(t, true, nil)
 		h.giveCanaries(h.tenantID, h.signUp("ada@example.com"))
 		return []response{h.expect(h.finish(h.start("ada@example.com")), 200, "")}
 	}},
 	"opaqueRegisterFinish": {run: func(t *testing.T) []response {
 		h := newOPAQUEHarness(t, true, nil)
-		h.audits.Store = canaryStore{h.audits.Store}
-		id, record := h.registration(opaqueSignUpStart, h.client, M{"email": "ada@example.com"})
+		h.declareCanaries(h.tenantID)
+		id, record := h.registration(opaqueSignUpStart, h.client, M{"email": "ada@example.com", "fields": shownValue()})
 		return []response{h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 201, "")}
 	}},
-	"finishExternalSignIn": {run: externalSignIn},
+	"finishExternalSignIn": {tokens: true, run: externalSignIn},
+	"refresh": {noUser: true, tokens: true, run: func(t *testing.T) []response {
+		w := newAdaWorld(t)
+		return []response{w.expect(w.do("POST", "/api/v1/auth/refresh", w.client, M{"refresh_token": w.refresh}), 200, "")}
+	}},
+	"oauthToken": {noUser: true, tokens: true, run: tokenGrants},
 	"getMe": {run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
 		return []response{w.expect(w.do("GET", "/api/v1/users/me", w.access, nil), 200, "")}
 	}},
 	"updateMe": {run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{w.expect(w.do("PATCH", "/api/v1/users/me", w.access, M{"name": "Ada L"}), 200, "")}
+		return []response{
+			w.expect(w.do("PATCH", "/api/v1/users/me", w.access, M{"name": "Ada L"}), 200, ""),
+			w.expect(w.do("PATCH", "/api/v1/users/me", w.access, M{"fields": shownValue()}), 200, ""),
+		}
 	}},
 
+	"userinfo": {run: func(t *testing.T) []response {
+		w := newAdaWorld(t)
+		return []response{w.expect(w.do("GET", "/api/v1/oauth/userinfo", w.access, nil), 200, "")}
+	}},
 	"introspect": {noUser: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{active(t, w.expect(w.do("POST", "/api/v1/auth/introspect", w.client, M{"token": w.access}), 200, ""))}
+		return []response{unlisted(t, w.expect(w.do("POST", "/api/v1/auth/introspect", w.client, M{"token": w.access}), 200, ""))}
 	}},
 	"oauthIntrospect": {noUser: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{active(t, w.plainForm("/api/v1/oauth/introspect", url.Values{"token": {w.access}}, w.client))}
+		return []response{unlisted(t, w.plainForm("/api/v1/oauth/introspect", url.Values{"token": {w.access}}, w.client))}
 	}},
 
 	"createUser": {admin: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
 		create := func() response {
-			return w.expect(w.do("POST", w.base+"/users", adminKey, M{"email": "bob@example.com", "password": password}, "Idempotency-Key", "k1"), 201, "")
+			return w.expect(w.do("POST", w.base+"/users", adminKey,
+				M{"email": "bob@example.com", "password": password, "fields": bothValues()}, "Idempotency-Key", "k1"), 201, "")
 		}
 		first, replay := create(), create()
 		if replay.Header.Get("Idempotent-Replayed") != "true" {
@@ -216,22 +235,71 @@ func externalSignIn(t *testing.T) []response {
 	h := newSocialHarness(t, true, nil)
 	h.allowCallbacks()
 	h.configure("google", true)
+	h.declareCanaries(h.tenantID)
 	signIn := func() response {
 		st := h.startSignIn("google")
 		return h.expect(h.finishSignIn("google", st, h.consent(st, googleGrace)), 200, "")
 	}
-	grace := data[struct{ User struct{ ID string } }](t, signIn()).User.ID
-	h.giveCanaries(h.tenantID, grace)
+	first := signIn()
+	userExit{noUser: true}.check(t, first)
+	h.setCanaries(h.tenantID, data[struct{ User struct{ ID string } }](t, first).User.ID)
 	return []response{signIn()}
 }
 
-// active wants the answer to an introspection to be about a live token.
-func active(t *testing.T, r response) response {
+// tokenGrants redeems a code, for an ID token too, and the refresh token that
+// came with it. A client-credentials token has no user, so no fields.
+func tokenGrants(t *testing.T) []response {
+	h := newMFAHarness(t, nil)
+	h.giveCanaries(h.tenantID, h.userID)
+	body := authBody(h.spa, "ada@example.com", password)
+	body["scope"] = "openid email profile"
+	code := h.expect(h.authorize(body), 200, "").get(t, "code")
+	first := h.plainForm("/api/v1/oauth/token", exchange(h.spa, code), "")
+	var tokens struct {
+		RefreshToken string `json:"refresh_token"`
+		IDToken      string `json:"id_token"`
+	}
+	if err := json.Unmarshal([]byte(first.Raw), &tokens); err != nil {
+		t.Fatal(err)
+	}
+	if claims := claimsOf(t, tokens.IDToken); claims["sub"] != h.userID || claims["fields"] != nil {
+		t.Errorf("the ID token has fields, or is not ada's: %v", claims)
+	}
+	refreshed := h.plainForm("/api/v1/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {h.spa},
+		"refresh_token": {tokens.RefreshToken}}, "")
+	machine := h.plainForm("/api/v1/oauth/token", url.Values{"grant_type": {"client_credentials"}}, h.client)
+	userExit{noUser: true}.check(t, unlisted(t, machine))
+	return []response{first, refreshed}
+}
+
+// unlisted wants an answer without any value, also in its tokens: the fields of
+// an application are for its own user tokens and UserInfo only.
+func unlisted(t *testing.T, r response) response {
 	t.Helper()
-	if !strings.Contains(r.Raw, `"active":true`) {
+	if strings.Contains(r.Raw, `"active":false`) {
 		t.Fatalf("the token is not active: %s", r.Raw)
 	}
+	for _, text := range append(payloads(t, r), r.Raw) {
+		if strings.Contains(text, visibleValue) || strings.Contains(text, `"fields"`) {
+			t.Errorf("the answer has fields: %s", text)
+		}
+	}
 	return r
+}
+
+var jwtRe = regexp.MustCompile(`eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+`)
+
+// payloads are the claims of every JWT in the answer, as text.
+func payloads(t *testing.T, r response) (out []string) {
+	t.Helper()
+	for _, token := range jwtRe.FindAllString(r.Raw, -1) {
+		raw, err := b64url.DecodeString(strings.Split(token, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(raw))
+	}
+	return out
 }
 
 // plainForm posts a form to an endpoint that answers without the envelope.
@@ -244,10 +312,21 @@ func (h *harness) plainForm(path string, form url.Values, basic string) response
 	return response{Status: status, Header: header, Raw: string(raw)}
 }
 
+// giveLegacyCanaries gives both values to the one user of the legacy tenant.
+func giveLegacyCanaries(t *testing.T, h *harness) {
+	t.Helper()
+	tenants := data[[]struct{ ID string }](t, h.expect(h.do("GET", "/api/v1/tenants", adminKey, nil), 200, ""))
+	users := data[[]struct{ ID string }](t, h.expect(h.do("GET", "/api/v1/tenants/"+tenants[0].ID+"/users", adminKey, nil), 200, ""))
+	if len(tenants) != 1 || len(users) != 1 {
+		t.Fatalf("%d tenants and %d users, want one of each", len(tenants), len(users))
+	}
+	h.giveCanaries(tenants[0].ID, users[0].ID)
+}
+
 // legacyAnswers walks once through the tutorial-compatibility API and returns
 // its answers by route.
 func legacyAnswers(t *testing.T) map[string]response {
-	c := legacySetupOn(t, canaryStore{memory.New()})
+	c := legacySetup(t)
 	out := map[string]response{}
 	call := func(method, path string, status int, auth string, body any) (answer map[string]any) {
 		t.Helper()
@@ -265,6 +344,7 @@ func legacyAnswers(t *testing.T) map[string]response {
 	call("GET", "/health", 200, "", nil)
 	call("POST", "/users/register", 201, "", M{"username": "ada", "email": "ada@example.com",
 		"salt": b64url.EncodeToString([]byte("0123456789abcdef")), "verifier": b64url.EncodeToString(key)})
+	giveLegacyCanaries(t, c.h)
 	ch := call("POST", "/login/challenge", 200, "", M{"username": "ada"})
 	challenge, _ := b64url.DecodeString(ch["challenge"].(string))
 	mac := hmac.New(sha256.New, key)
@@ -277,7 +357,7 @@ func legacyAnswers(t *testing.T) map[string]response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the text of this answer is looked at, not what is inside its tokens.
+
 	out["POST /token"] = c.h.plainForm("/token", url.Values{"grant_type": {"authorization_code"}, "code": {to.Query().Get("code")},
 		"redirect_uri": {"http://localhost:3000/callback"}, "client_id": {c.clientID}, "client_secret": {c.secret}}, "")
 	var tokens struct {
@@ -287,34 +367,51 @@ func legacyAnswers(t *testing.T) map[string]response {
 		t.Fatal(err)
 	}
 	call("POST", "/oauth/introspect", 200, c.clientID+":"+c.secret, M{"token": tokens.AccessToken})
-	active(t, out["POST /oauth/introspect"])
+	unlisted(t, out["POST /oauth/introspect"])
 	return out
+}
+
+// seesHidden reports what a user could learn of the hidden field from the
+// answer: from its headers, its text, or the claims of the tokens in it.
+func seesHidden(t *testing.T, r response) {
+	t.Helper()
+	for _, text := range append(payloads(t, r), fmt.Sprintln(r.Header)+r.Raw) {
+		for what, secret := range map[string]string{"value": hiddenValue, "name": hiddenName, "ID": hiddenID} {
+			if strings.Contains(text, secret) {
+				t.Errorf("the user sees the %s of a hidden field: %s", what, text)
+			}
+		}
+	}
 }
 
 // check wants the values of the answer to be those that its reader may see.
 func (e userExit) check(t *testing.T, r response) {
 	t.Helper()
-	answer := fmt.Sprintln(r.Header) + r.Raw
 	pair := func(name, value string) string { return `"` + name + `":"` + value + `"` }
 	if !e.admin {
-		for what, secret := range map[string]string{"value": hiddenValue, "name": hiddenName, "ID": hiddenID} {
-			if strings.Contains(answer, secret) {
-				t.Errorf("the user sees the %s of a hidden field: %s", what, answer)
-			}
-		}
+		seesHidden(t, r)
 	} else if !strings.Contains(r.Raw, pair(hiddenName, hiddenValue)) {
-		t.Errorf("the administrator does not see the hidden field: %s", answer)
+		t.Errorf("the administrator does not see the hidden field: %s", r.Raw)
 	}
 	if !e.noUser && !strings.Contains(r.Raw, pair(visibleName, visibleValue)) {
-		t.Errorf("the visible field is missing: %s", answer)
+		t.Errorf("the visible field is missing: %s", r.Raw)
+	}
+	if e.tokens && !slices.ContainsFunc(payloads(t, r), func(claims string) bool {
+		return strings.Contains(claims, pair(visibleName, visibleValue))
+	}) {
+		t.Errorf("no token has the visible field: %s", r.Raw)
 	}
 }
 
 // TestNoUserSeesAHiddenField performs every operation that answers with a user,
-// for a user with one hidden and one visible value. A new operation without a
-// function in userExits fails here by its name.
+// about one, or with tokens, for a user with one hidden and one visible value. A
+// new operation without a function in userExits fails here by its name.
+//
+// It finds the operations in openapi.yaml, so it trusts that document: an answer
+// that is described there without the schema User, Profile, UserInfo,
+// Introspection or Tokens, or an access_token of its own, is not noticed.
 func TestNoUserSeesAHiddenField(t *testing.T) {
-	documented := operationsAnswering(t, "User", "Profile", "Introspection")
+	documented := operationsAnswering(t, "User", "Profile", "UserInfo", "Introspection", "Tokens")
 	if len(documented) == 0 {
 		t.Fatal("no operation was read from openapi.yaml")
 	}
@@ -322,7 +419,7 @@ func TestNoUserSeesAHiddenField(t *testing.T) {
 		t.Run(op, func(t *testing.T) {
 			e, ok := userExits[op]
 			if !ok {
-				t.Fatalf("%s answers with a user, or about one, and has no function in userExits", op)
+				t.Fatalf("%s answers with a user, about one or with tokens, and has no function in userExits", op)
 			}
 			for _, r := range e.run(t) {
 				e.check(t, r)
@@ -353,12 +450,148 @@ func TestNoUserSeesAHiddenField(t *testing.T) {
 				t.Errorf("legacyAnswers does not call %s", route)
 				continue
 			}
-			userExit{noUser: true}.check(t, r)
+			userExit{noUser: true, tokens: route == "POST /token"}.check(t, r)
 		}
 		if legacy == 0 {
 			t.Error("no route of the compatibility API was found")
 		}
 	})
+}
+
+// TestRefusalsDoNotTellOfAHiddenField reads the answers without a user that are
+// given for ada or to her. She learns nothing of the hidden field from them, and
+// one that names it is answered like one that names no field at all.
+func TestRefusalsDoNotTellOfAHiddenField(t *testing.T) {
+	t.Run("writes", func(t *testing.T) {
+		h := newOPAQUEHarness(t, true, nil)
+		h.giveCanaries(h.tenantID, h.signUp("ada@example.com"))
+		login := h.expect(h.finish(h.start("ada@example.com")), 200, "")
+		writes := map[string]func(fields M) response{
+			"updateMe": func(fields M) response {
+				return h.do("PATCH", "/api/v1/users/me", login.get(t, "access_token"), M{"fields": fields})
+			},
+			"register": func(fields M) response {
+				return h.do("POST", "/api/v1/auth/register", h.client,
+					M{"email": "bob@example.com", "password": password, "fields": fields})
+			},
+			"register taken": func(fields M) response {
+				return h.do("POST", "/api/v1/auth/register", h.client,
+					M{"email": "ada@example.com", "password": password, "fields": fields})
+			},
+			"opaqueRegisterStart": func(fields M) response {
+				req := b64(regRequest)
+				return h.do("POST", opaqueSignUpStart, h.client,
+					M{"email": "bob@example.com", "registration_request": req, "fields": fields})
+			},
+		}
+		for what, write := range writes {
+			hidden, unknown := write(hiddenOnly()), write(unknownOnly())
+			h.expect(hidden, 400, "validation_failed")
+			if strings.Contains(hidden.Raw, hiddenValue) || strings.Contains(hidden.Raw, hiddenID) {
+				t.Errorf("%s repeats the value or shows the ID: %s", what, hidden.Raw)
+			}
+			// Each names the field that was sent; nothing else may differ.
+			got, want := hidden.Body.Error.Details["fields."+hiddenName], unknown.Body.Error.Details["fields.no_such_note"]
+			if got == "" || got != want || len(hidden.Body.Error.Details) != 1 ||
+				hidden.Body.Error.Message != unknown.Body.Error.Message {
+				t.Errorf("%s: a hidden field is refused with %s, an unknown one with %s", what, hidden.Raw, unknown.Raw)
+			}
+		}
+		// A wrong value of the visible field, too: ada's own values are not repeated.
+		long := M{visibleName: strings.Repeat("x", 201)}
+		for what, write := range writes {
+			r := h.expect(write(long), 400, "validation_failed")
+			seesHidden(t, r)
+			if strings.Contains(r.Raw, visibleValue) || strings.Contains(r.Raw, "xx") {
+				t.Errorf("%s: the refusal has a value: %s", what, r.Raw)
+			}
+		}
+	})
+
+	t.Run("sign-in", func(t *testing.T) {
+		h := newMFAHarness(t, nil)
+		h.giveCanaries(h.tenantID, h.userID)
+		none := func(r response, status int, code string) response {
+			t.Helper()
+			h.expect(r, status, code)
+			seesHidden(t, r)
+			if strings.Contains(r.Raw, visibleName) || strings.Contains(r.Raw, visibleValue) {
+				t.Errorf("the refusal tells of ada's values: %s", r.Raw)
+			}
+			return r
+		}
+		tokens := h.expect(h.login(), 200, "")
+		access, refresh := tokens.get(t, "access_token"), tokens.get(t, "refresh_token")
+		signIn := func(pw string) response {
+			return h.do("POST", "/api/v1/auth/login", h.client, M{"email": "ada@example.com", "password": pw})
+		}
+		none(signIn("not the password at all"), 401, "invalid_credentials")
+		none(h.do("POST", "/api/v1/auth/register", h.client, M{"email": "ada@example.com", "password": password}), 409, "email_taken")
+		none(h.do("PATCH", "/api/v1/users/me", access, M{"name": "Ada L"}, "If-Match", `"stale"`), 412, "precondition_failed")
+		none(h.do("PATCH", "/api/v1/users/me", access, M{}), 400, "validation_failed")
+		h.expect(h.do("POST", "/api/v1/auth/refresh", h.client, M{"refresh_token": refresh}), 200, "")
+		h.env.Clock.Advance(time.Minute)
+		none(h.do("POST", "/api/v1/auth/refresh", h.client, M{"refresh_token": refresh}), 401, "refresh_token_reused")
+
+		h.expect(h.do("PATCH", "/api/v1/tenants/"+h.tenantID+"/policy", adminKey, M{"mfa_required": "all"}), 200, "")
+		none(h.login(), 401, "mfa_enrollment_required")
+		h.expect(h.do("PATCH", "/api/v1/tenants/"+h.tenantID+"/policy", adminKey, M{"mfa_required": "off"}), 200, "")
+		h.enrol()
+		token := h.challenge(h.login())
+		none(h.login(), 401, "mfa_required")
+		none(h.second(token, h.wrongCode()), 401, "invalid_mfa_code")
+	})
+}
+
+// TestThePlaceholderHasNoValuesOfTheExistingUser: with email verification
+// required, registering ada's address looks like any registration, and has the
+// values that were sent, not hers.
+func TestThePlaceholderHasNoValuesOfTheExistingUser(t *testing.T) {
+	verify := func(o *service.Options) { o.RequireEmailVerification = true }
+	const sent = "sent by a stranger"
+	for _, c := range []struct {
+		what string
+		new  func(t *testing.T) (h *harness, tenantID, adaID string, register func(fields any) response)
+	}{
+		{"register", func(t *testing.T) (*harness, string, string, func(any) response) {
+			h := newHarnessWith(t, verify, nil)
+			tenantID, client := h.tenant("acme")
+			register := func(fields any) response {
+				return h.expect(h.do("POST", "/api/v1/auth/register", client,
+					M{"email": "ada@example.com", "password": password, "fields": fields}), 201, "")
+			}
+			return h, tenantID, register(nil).get(t, "id"), register
+		}},
+		{"opaqueRegister", func(t *testing.T) (*harness, string, string, func(any) response) {
+			h := newOPAQUEHarnessWith(t, true, verify, nil)
+			register := func(fields any) response {
+				id, record := h.registration(opaqueSignUpStart, h.client, M{"email": "ada@example.com", "fields": fields})
+				return h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 201, "")
+			}
+			return h.harness, h.tenantID, register(nil).get(t, "id"), register
+		}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			h, tenantID, adaID, register := c.new(t)
+			h.giveCanaries(tenantID, adaID)
+			for want, fields := range map[string]any{
+				`"fields":{"visible_note":"` + sent + `"}`: M{visibleName: sent},
+				`"fields":{}`: nil,
+			} {
+				r := register(fields)
+				seesHidden(t, r)
+				if strings.Contains(r.Raw, visibleValue) || strings.Contains(r.Raw, adaID) {
+					t.Errorf("the placeholder shows ada: %s", r.Raw)
+				}
+				if !strings.Contains(r.Raw, want) {
+					t.Errorf("no %s in the placeholder: %s", want, r.Raw)
+				}
+			}
+			if r := h.do("GET", "/api/v1/tenants/"+tenantID+"/users/"+adaID, adminKey, nil); !strings.Contains(r.Raw, visibleValue) {
+				t.Errorf("ada's values changed: %s", r.Raw)
+			}
+		})
+	}
 }
 
 var (
@@ -367,7 +600,8 @@ var (
 )
 
 // operationsAnswering returns the operations of openapi.yaml, by operationId,
-// one of whose answers has one of the schemas in it, directly or through others.
+// one of whose answers has one of the schemas in it, directly or through others,
+// or an access_token written out in its own description.
 func operationsAnswering(t *testing.T, schemas ...string) []string {
 	t.Helper()
 	known, refs := map[string]bool{}, map[string][]string{} // by component: "schemas/User"
@@ -417,6 +651,10 @@ func operationsAnswering(t *testing.T, schemas ...string) []string {
 			continue
 		}
 		if !answers || slices.Contains(out, op) {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "access_token:") {
+			out = append(out, op)
 			continue
 		}
 		for _, m := range specRefRe.FindAllStringSubmatch(line, -1) {

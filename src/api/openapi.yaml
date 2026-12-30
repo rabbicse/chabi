@@ -135,6 +135,8 @@ tags:
       New, not independently reviewed: a tenant declares up to about 30 typed fields (text, whole
       number, or true/false) that its users can have a value for. A field says who can set the value and
       whether the user sees it. Declaring fields is for tenant administrators and the root key.
+      A value is set at registration, by the user on their own profile, or by an administrator, and
+      an application can have values in its access tokens (`token_fields`).
   - name: Sessions and audit
     description: Inspect and revoke sessions, and read the security audit trail.
   - name: Webhooks
@@ -298,6 +300,10 @@ paths:
 
         Passwords on the built-in list of common and breached passwords are refused with
         `400 validation_failed` on the `password` field.
+
+        `fields` has values of the tenant's user fields (new, not independently reviewed), and
+        needs one for each that is `required_at_sign_up`: `GET /api/v1/auth/sign-up-fields`
+        lists the fields. The placeholder user has the values that were sent.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -312,6 +318,7 @@ paths:
                     email: { type: string, format: email, example: ada@example.com }
                     password: { type: string, format: password, minLength: 8, maxLength: 256 }
                     name: { type: string, maxLength: 200, example: Ada Lovelace }
+                    fields: { $ref: "#/components/schemas/UserFieldValues" }
       responses:
         "201":
           description: User created
@@ -1046,7 +1053,7 @@ paths:
       description: |
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). The first of two requests that create a user whose password never
-        reaches the server. The email and name are checked as at
+        reaches the server. The email, name and `fields` are checked as at
         `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
         The password never reaches the server, so the application applies its own
         password rules. `403 sign_up_closed` when the tenant has closed sign-up.
@@ -1063,6 +1070,7 @@ paths:
                   properties:
                     email: { type: string, format: email, example: ada@example.com }
                     name: { type: string, maxLength: 200, example: Ada Lovelace }
+                    fields: { $ref: "#/components/schemas/UserFieldValues" }
                     registration_request: { $ref: "#/components/schemas/OPAQUEBytes" }
       responses:
         "200": { $ref: "#/components/responses/OPAQUERegistration" }
@@ -1671,11 +1679,11 @@ paths:
         "400":
           description: |
             The OAuth error object. `token_too_large` means the access token would be over
-            16 KiB: reduce the roles or permissions of the user or the application, or ask
-            for a narrower `scope`. A refresh token is not spent; an authorization code is,
-            and its session ends. For `invalid_dpop_proof`, `error_description` ends with the
-            reason, for example `(reason: time)`. The reasons are those of the `401` answers
-            of the routes outside OAuth.
+            16 KiB: reduce the roles or permissions of the user or the application, ask
+            for a narrower `scope`, or list fewer `token_fields`. A refresh token is not spent;
+            an authorization code is, and its session ends. For `invalid_dpop_proof`,
+            `error_description` ends with the reason, for example `(reason: time)`. The reasons
+            are those of the `401` answers of the routes outside OAuth.
           content:
             application/json:
               schema:
@@ -1806,13 +1814,7 @@ paths:
           description: User claims
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  sub: { type: string }
-                  email: { type: string }
-                  email_verified: { type: boolean }
-                  name: { type: string }
+              schema: { $ref: "#/components/schemas/UserInfo" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/users/me:
@@ -1846,7 +1848,11 @@ paths:
     patch:
       tags: [Self-service]
       operationId: updateMe
-      summary: Change your display name
+      summary: Change your display name and your own fields
+      description: |
+        Send `name`, at least one value in `fields` (new, not independently reviewed), or both.
+        What is left out keeps its value. You can set the fields whose `edit` is `user`; any
+        other name is refused as one that does not exist.
       security: [{ userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -1858,9 +1864,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [name]
               properties:
                 name: { type: string, maxLength: 200 }
+                fields: { $ref: "#/components/schemas/UserFieldValues" }
       responses:
         "200":
           description: Your profile after the update, with its new `ETag`.
@@ -3231,6 +3237,9 @@ paths:
       tags: [Users]
       operationId: createUser
       summary: Create a user as an administrator
+      description: |
+        `fields` can set every user field of the tenant (new, not independently reviewed). One
+        that is `required_at_sign_up` can be left out here.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3247,6 +3256,7 @@ paths:
                 password: { type: string, format: password, minLength: 8 }
                 name: { type: string, maxLength: 200 }
                 email_verified: { type: boolean, default: false }
+                fields: { $ref: "#/components/schemas/UserFieldValues" }
       responses:
         "201": { $ref: "#/components/responses/UserCreated" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3308,7 +3318,10 @@ paths:
       tags: [Users]
       operationId: updateUser
       summary: Update a user
-      description: Setting `status` to `disabled` revokes all of the user's sessions. Email and password cannot be changed here.
+      description: |
+        Setting `status` to `disabled` revokes all of the user's sessions. Email and password
+        cannot be changed here. `fields` can set every user field of the tenant (new, not
+        independently reviewed); a value that is left out stays.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3323,6 +3336,7 @@ paths:
                 name: { type: string, maxLength: 200 }
                 status: { type: string, enum: [active, disabled] }
                 email_verified: { type: boolean }
+                fields: { $ref: "#/components/schemas/UserFieldValues" }
       responses:
         "200": { $ref: "#/components/responses/TaggedUser" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -4105,6 +4119,7 @@ paths:
         **New, not independently reviewed.** `name`, `label` and `type` are required, and `name`
         and `type` cannot be changed later. A name is unique in the tenant (`409 name_taken`). At
         most about 30 fields per tenant (`409 user_field_limit_reached`).
+        In every member that is optional, null counts as left out.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -5095,7 +5110,7 @@ components:
       description: |
         The access token would be over 16 KiB, which Chabi's own verification refuses, so
         none is issued (`token_too_large`). Reduce the roles or permissions of the user, those
-        that come from the user's groups included.
+        that come from the user's groups included, or the `token_fields` of the application.
         A sign-in is refused before it opens a session, and a refresh before it spends the
         refresh token.
       content:
@@ -5826,6 +5841,14 @@ components:
             stood in for both). A social sign-in and a remembered device add nothing. Absent
             when empty, and on client-credentials tokens. A refresh does not change it.
         auth_time: { type: integer, description: "When the user signed in, in seconds since the Unix epoch. Absent on client-credentials tokens." }
+        fields:
+          allOf:
+            - $ref: "#/components/schemas/UserFieldValues"
+          description: |
+            The user's values of the fields that the application lists in `token_fields` (new, not
+            independently reviewed), as they were when the token was issued. Absent when there are
+            none, and on client-credentials tokens. A token keeps a value until it expires, also
+            after the value changes and after the field is hidden or deleted.
     Introspection:
       type: object
       required: [active]
@@ -5977,6 +6000,18 @@ components:
           items: { type: string }
         track_devices: { $ref: "#/components/schemas/TrackDevices" }
         require_dpop: { $ref: "#/components/schemas/RequireDPoP" }
+        token_fields:
+          type: array
+          nullable: true
+          maxItems: 10
+          uniqueItems: true
+          items: { type: string }
+          description: |
+            Names of the user fields whose values go into the `fields` claim of this application's
+            access tokens and into its UserInfo answers (new, not independently reviewed). Only
+            fields that users can see. `[]` clears the list; left out or null keeps it. Everyone who
+            holds an access token can read the values in it, and a token issued earlier keeps them
+            until it expires.
     RequireDPoP:
       type: boolean
       description: |
@@ -6036,11 +6071,41 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         fields:
-          type: object
-          additionalProperties: true
+          allOf:
+            - $ref: "#/components/schemas/UserFieldValues"
           description: |
             The user's values, by the name of the field; empty when there are none. An
             administrator sees every field, the user only the ones that they may see.
+    UserFieldValues:
+      type: object
+      nullable: true
+      description: |
+        Values of user fields, by the name of the field. In a request, null removes a value, and a
+        field that is left out keeps the one it has; `fields: null` is the same as no `fields`. A
+        value that does not fit is `400 validation_failed` on `fields.<name>`, and so is a name
+        that is not declared or that the caller cannot set. A number has to be written as a whole
+        number, without a fraction or an exponent. The values that a user can see take at most 2048
+        bytes of JSON in all, and so do the others. An answer never has a null in it.
+      additionalProperties:
+        anyOf:
+          - { type: string, nullable: true, maxLength: 500 }
+          - { type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991 }
+          - { type: boolean }
+      example: { team: Research, seats: 12, newsletter: true }
+    UserInfo:
+      type: object
+      properties:
+        sub: { type: string }
+        email: { type: string }
+        email_verified: { type: boolean }
+        name: { type: string }
+        fields:
+          allOf:
+            - $ref: "#/components/schemas/UserFieldValues"
+          description: |
+            The user's present values of the fields that the token's application lists in
+            `token_fields` (new, not independently reviewed); absent when there are none. This is
+            Chabi's own claim, not one of OpenID Connect.
     Profile:
       allOf:
         - $ref: "#/components/schemas/User"

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -25,6 +26,12 @@ func (a *API) createUserField(w http.ResponseWriter, r *http.Request) error {
 	}
 	created(w, r, f, service.ETag(f), replayed)
 	return nil
+}
+
+// userFieldValues is the member of a request that has values of user fields. They
+// are kept as they were sent, so that the service checks a number by its digits.
+type userFieldValues struct {
+	Fields map[string]json.RawMessage `json:"fields"`
 }
 
 // listUserFields answers all fields at once: a tenant has only a few.

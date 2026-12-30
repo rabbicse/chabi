@@ -266,3 +266,298 @@ func TestSignUpFieldsRoute(t *testing.T) {
 		t.Error("the 429 does not say when to try again")
 	}
 }
+
+// fieldWorld is a tenant with a field of each kind, an application that lists
+// some of them for its tokens, and ada signed in to it.
+type fieldWorld struct {
+	*harness
+	tenantID, base, client, appPath, id, access string
+	fieldIDs                                    map[string]string
+}
+
+func newFieldWorld(t *testing.T) *fieldWorld {
+	t.Helper()
+	h := newHarness(t, nil)
+	tenantID, client := h.tenant("acme")
+	w := &fieldWorld{harness: h, tenantID: tenantID, base: "/api/v1/tenants/" + tenantID, client: client, fieldIDs: map[string]string{}}
+	for _, f := range []M{
+		{"name": "note", "type": "string", "edit": "user", "visible_to_user": true, "max_length": 20},
+		{"name": "points", "type": "integer", "edit": "user", "visible_to_user": true},
+		{"name": "news", "type": "boolean", "edit": "user", "visible_to_user": true},
+		{"name": "badge", "type": "string", "edit": "admin", "visible_to_user": true},
+		{"name": "risk", "type": "string", "edit": "admin", "visible_to_user": false},
+	} {
+		f["label"] = f["name"]
+		w.fieldIDs[f["name"].(string)] = h.expect(h.do("POST", w.base+"/user-fields", adminKey, f), 201, "").get(t, "id")
+	}
+	apps := data[[]struct{ ID string }](t, h.expect(h.do("GET", w.base+"/applications", adminKey, nil), 200, ""))
+	w.appPath = w.base + "/applications/" + apps[0].ID
+	w.id, w.access, _ = h.user(client, "ada@example.com")
+	return w
+}
+
+// fieldsIn is the text of the fields in an answer, as it was sent.
+func fieldsIn(t *testing.T, r response) string {
+	t.Helper()
+	d := data[struct {
+		Fields json.RawMessage `json:"fields"`
+		User   struct {
+			Fields json.RawMessage `json:"fields"`
+		} `json:"user"`
+	}](t, r)
+	if d.Fields == nil {
+		return string(d.User.Fields)
+	}
+	return string(d.Fields)
+}
+
+// raw is JSON that is sent as it stands, digits included.
+func raw(s string) json.RawMessage { return json.RawMessage(s) }
+
+const maxInteger = "9007199254740991"
+
+// TestFieldValuesOverREST sends values in each request that takes them.
+func TestFieldValuesOverREST(t *testing.T) {
+	// Every write creates bob or changes ada, and answers with the user.
+	type write struct {
+		creates, admin bool
+		send           func(w *fieldWorld, body M) response
+	}
+	writes := map[string]write{
+		"register": {creates: true, send: func(w *fieldWorld, body M) response {
+			body["email"], body["password"] = "bob@example.com", password
+			return w.do("POST", "/api/v1/auth/register", w.client, body)
+		}},
+		"admin create": {creates: true, admin: true, send: func(w *fieldWorld, body M) response {
+			body["email"], body["password"] = "bob@example.com", password
+			return w.do("POST", w.base+"/users", adminKey, body)
+		}},
+		"own profile": {send: func(w *fieldWorld, body M) response {
+			body["name"] = "Ada L"
+			return w.do("PATCH", "/api/v1/users/me", w.access, body)
+		}},
+		"admin update": {admin: true, send: func(w *fieldWorld, body M) response {
+			body["name"] = "Ada L"
+			return w.do("PATCH", w.base+"/users/"+w.id, adminKey, body)
+		}},
+	}
+	for name, wr := range writes {
+		status := 200
+		if wr.creates {
+			status = 201
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newFieldWorld(t)
+			set, all := `{"news":false,"note":"","points":-`+maxInteger+`}`, `{"news":false,"note":"","points":-`+maxInteger+`}`
+			if wr.admin {
+				set = `{"news":false,"note":"","points":-` + maxInteger + `,"badge":"gold","risk":"low"}`
+				all = `{"badge":"gold","news":false,"note":"","points":-` + maxInteger + `,"risk":"low"}`
+			}
+			if got := fieldsIn(t, w.expect(wr.send(w, M{"fields": raw(set)}), status, "")); got != all {
+				t.Errorf("fields = %s, want %s", got, all)
+			}
+			if wr.creates {
+				return
+			}
+			for what, body := range map[string]M{"absent": {}, "null": {"fields": nil}, "empty": {"fields": M{}}} {
+				if got := fieldsIn(t, w.expect(wr.send(w, body), 200, "")); got != all {
+					t.Errorf("%s: fields = %s, want them unchanged: %s", what, got, all)
+				}
+			}
+			want := strings.Replace(all, `"note":"",`, "", 1)
+			if got := fieldsIn(t, w.expect(wr.send(w, M{"fields": raw(`{"note":null}`)}), 200, "")); got != want {
+				t.Errorf("after null: fields = %s, want %s", got, want)
+			}
+		})
+		if wr.creates {
+			for what, body := range map[string]M{"absent": {}, "null": {"fields": nil}, "a null value": {"fields": raw(`{"note":null}`)}} {
+				t.Run(name+"/"+what, func(t *testing.T) {
+					w := newFieldWorld(t)
+					if got := fieldsIn(t, w.expect(wr.send(w, body), 201, "")); got != `{}` {
+						t.Errorf("fields = %s, want {}", got)
+					}
+				})
+			}
+		}
+		t.Run(name+"/numbers", func(t *testing.T) {
+			w := newFieldWorld(t)
+			for _, bad := range []string{"9007199254740993", "-9007199254740992", `"5"`, "1.0", "1e3", "1.5", "true", "[5]", `{"a":5}`} {
+				r := w.expect(wr.send(w, M{"fields": raw(`{"points":` + bad + `}`)}), 400, "validation_failed")
+				if d := r.Body.Error.Details; len(d) != 1 || d["fields.points"] == "" {
+					t.Errorf("%s is refused with %v, want fields.points", bad, d)
+				}
+				if strings.Contains(r.Raw, "9007199254740993") {
+					t.Errorf("the refusal repeats the value: %s", r.Raw)
+				}
+			}
+			if got := fieldsIn(t, w.expect(wr.send(w, M{"fields": raw(`{"points":` + maxInteger + `}`)}), status, "")); got != `{"points":`+maxInteger+`}` {
+				t.Errorf("fields = %s, want every digit of %s", got, maxInteger)
+			}
+		})
+		t.Run(name+"/names", func(t *testing.T) {
+			w := newFieldWorld(t)
+			for _, f := range []string{"no_such", "badge", "risk"} {
+				if wr.admin && f != "no_such" {
+					continue
+				}
+				r := w.expect(wr.send(w, M{"fields": M{f: "gold"}}), 400, "validation_failed")
+				if r.Body.Error.Details["fields."+f] == "" {
+					t.Errorf("%s: the refusal does not name it: %s", f, r.Raw)
+				}
+			}
+			w.expect(wr.send(w, M{"fields": "gold"}), 400, "invalid_json")
+			w.expect(wr.send(w, M{"fields": []string{"gold"}}), 400, "invalid_json")
+		})
+	}
+}
+
+// TestOPAQUERegistrationTakesFieldValues: they are sent with the start, checked
+// there, and are in the user that the finish answers with.
+func TestOPAQUERegistrationTakesFieldValues(t *testing.T) {
+	h := newOPAQUEHarness(t, true, nil)
+	h.expect(h.do("POST", "/api/v1/tenants/"+h.tenantID+"/user-fields", adminKey,
+		M{"name": "points", "label": "Points", "type": "integer", "edit": "user", "visible_to_user": true}), 201, "")
+	start := func(email string, fields any) response {
+		req := b64(regRequest)
+		return h.do("POST", opaqueSignUpStart, h.client, M{"email": email, "registration_request": req, "fields": fields})
+	}
+	for _, bad := range []string{"9007199254740993", `"5"`, "1.0"} {
+		r := h.expect(start("bad@example.com", raw(`{"points":`+bad+`}`)), 400, "validation_failed")
+		if r.Body.Error.Details["fields.points"] == "" {
+			t.Errorf("%s: the refusal does not name the field: %s", bad, r.Raw)
+		}
+	}
+	for i, c := range []struct {
+		fields any
+		want   string
+	}{
+		{raw(`{"points":` + maxInteger + `}`), `{"points":` + maxInteger + `}`},
+		{raw(`{"points":null}`), `{}`},
+		{nil, `{}`},
+	} {
+		id, record := h.registration(opaqueSignUpStart, h.client, M{"email": fmt.Sprintf("u%d@example.com", i), "fields": c.fields})
+		r := h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 201, "")
+		if got := fieldsIn(t, r); got != c.want {
+			t.Errorf("fields = %s, want %s", got, c.want)
+		}
+	}
+}
+
+// TestOwnProfileNeedsANameOrAField: the name is no longer required, but an
+// update must ask for something.
+func TestOwnProfileNeedsANameOrAField(t *testing.T) {
+	w := newFieldWorld(t)
+	w.expect(w.do("PATCH", "/api/v1/users/me", w.access, M{"name": "Ada L"}), 200, "")
+	r := w.expect(w.do("PATCH", "/api/v1/users/me", w.access, M{"fields": M{"note": "hello"}}), 200, "")
+	if r.get(t, "name") != "Ada L" || fieldsIn(t, r) != `{"note":"hello"}` {
+		t.Errorf("only the field may change: %s", r.Raw)
+	}
+	for what, body := range map[string]M{"nothing": {}, "fields null": {"fields": nil}, "no fields": {"fields": M{}}} {
+		r := w.expect(w.do("PATCH", "/api/v1/users/me", w.access, body), 400, "validation_failed")
+		if r.Body.Error.Details["name"] == "" {
+			t.Errorf("%s: the refusal does not name name: %s", what, r.Raw)
+		}
+	}
+}
+
+// tokenFieldsOf reads the token_fields of an application.
+func tokenFieldsOf(t *testing.T, r response) []string {
+	t.Helper()
+	return data[struct {
+		TokenFields []string `json:"token_fields"`
+	}](t, r).TokenFields
+}
+
+// TestTokenFieldsOverREST: an application names the fields of its tokens, and
+// its tokens and UserInfo have them, digit for digit.
+func TestTokenFieldsOverREST(t *testing.T) {
+	w := newFieldWorld(t)
+	want := func(r response, status int, names ...string) {
+		t.Helper()
+		if got := tokenFieldsOf(t, w.expect(r, status, "")); !reflect.DeepEqual(got, append([]string{}, names...)) {
+			t.Errorf("token_fields = %v, want %v", got, names)
+		}
+	}
+	patch := func(body M) response { return w.do("PATCH", w.appPath, adminKey, body) }
+	want(w.do("POST", w.base+"/applications", adminKey, M{"name": "a", "type": "public", "token_fields": []string{"note"}}), 201, "note")
+	want(w.do("POST", w.base+"/applications", adminKey, M{"name": "b", "type": "public"}), 201)
+	want(patch(M{"token_fields": []string{"badge", "points"}}), 200, "badge", "points")
+	want(patch(M{"name": "web"}), 200, "badge", "points")
+	want(patch(M{"token_fields": nil}), 200, "badge", "points")
+	many := []string{}
+	for i := range 11 {
+		many = append(many, fmt.Sprintf("f%d", i))
+	}
+	for what, names := range map[string][]string{"unknown": {"no_such"}, "hidden": {"risk"}, "twice": {"note", "note"}, "eleven": many} {
+		r := w.expect(patch(M{"token_fields": names}), 400, "validation_failed")
+		if r.Body.Error.Details["token_fields"] == "" {
+			t.Errorf("%s: the refusal does not name token_fields: %s", what, r.Raw)
+		}
+	}
+	want(w.do("GET", w.appPath, adminKey, nil), 200, "badge", "points")
+
+	w.expect(w.do("PATCH", w.base+"/users/"+w.id, adminKey,
+		M{"fields": raw(`{"badge":"gold","note":"n","risk":"high","points":` + maxInteger + `}`)}), 200, "")
+	userinfo := func(access string) string {
+		t.Helper()
+		r := w.expect(w.do("GET", "/api/v1/oauth/userinfo", access, nil), 200, "")
+		var out struct{ Fields json.RawMessage }
+		if err := json.Unmarshal([]byte(r.Raw), &out); err != nil {
+			t.Fatal(err)
+		}
+		return string(out.Fields)
+	}
+	login := w.expect(w.do("POST", "/api/v1/auth/login", w.client, M{"email": "ada@example.com", "password": password}), 200, "")
+	const listed = `{"badge":"gold","points":` + maxInteger + `}`
+	if got := payloads(t, login); len(got) == 0 || !strings.Contains(got[0], `"fields":`+listed) {
+		t.Errorf("the access token has no %s: %v", listed, got)
+	}
+	access := login.get(t, "access_token")
+	if got := userinfo(access); got != listed {
+		t.Errorf("UserInfo has fields %s, want %s", got, listed)
+	}
+
+	// A listed field cannot be hidden. When it is deleted the list and UserInfo
+	// drop it; a token that was issued before keeps the value.
+	points := w.base + "/user-fields/" + w.fieldIDs["points"]
+	w.expect(w.do("PATCH", points, adminKey, M{"visible_to_user": false, "edit": "admin"}), 409, "user_field_in_token")
+	w.expect(w.do("DELETE", points, adminKey, nil), 204, "")
+	want(w.do("GET", w.appPath, adminKey, nil), 200, "badge")
+	if got := userinfo(access); got != `{"badge":"gold"}` {
+		t.Errorf("UserInfo has fields %s after the deletion", got)
+	}
+	want(patch(M{"token_fields": []string{}}), 200)
+	if got := userinfo(access); got != "" {
+		t.Errorf("UserInfo has fields %s, and the application lists none", got)
+	}
+}
+
+// TestADamagedValueStaysInTheStore: a stored value that is not JSON is neither
+// answered nor logged, and the next request is served.
+func TestADamagedValueStaysInTheStore(t *testing.T) {
+	h := newMFAHarness(t, nil)
+	h.giveCanaries(h.tenantID, h.userID)
+	ctx := context.Background()
+	u, err := h.env.Store.GetUser(ctx, h.tenantID, h.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const damaged = `DAMAGED-CANARY`
+	u.Fields[visibleID] = json.RawMessage(damaged)
+	if err := h.env.Store.UpdateUser(ctx, u, u.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	user := "/api/v1/tenants/" + h.tenantID + "/users/" + h.userID
+	for what, r := range map[string]response{
+		"own profile":   h.do("GET", "/api/v1/users/me", h.access, nil),
+		"administrator": h.do("GET", user, adminKey, nil),
+	} {
+		if strings.Contains(r.Raw, damaged) || r.Body.Meta.RequestID == "" {
+			t.Errorf("%s: want an answer without the value: %d %s", what, r.Status, r.Raw)
+		}
+	}
+	if strings.Contains(h.logs.String(), damaged) {
+		t.Error("the log has the damaged value")
+	}
+	h.expect(h.do("GET", "/api/v1/tenants/"+h.tenantID, adminKey, nil), 200, "")
+}

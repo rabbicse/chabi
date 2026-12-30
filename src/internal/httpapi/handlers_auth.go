@@ -22,6 +22,7 @@ func (a *API) register(w http.ResponseWriter, r *http.Request) error {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 		Name     string `json:"name"`
+		userFieldValues
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -30,7 +31,7 @@ func (a *API) register(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	u, err := a.svc.Register(r.Context(), app, service.RegisterInput{Email: req.Email, Password: req.Password, Name: req.Name}, metaFrom(r))
+	u, err := a.svc.Register(r.Context(), app, service.RegisterInput{Email: req.Email, Password: req.Password, Name: req.Name, Fields: req.Fields}, metaFrom(r))
 	if err != nil {
 		return err
 	}
@@ -222,11 +223,12 @@ func (a *API) updateMe(w http.ResponseWriter, r *http.Request) error {
 	}
 	var req struct {
 		Name *string `json:"name"`
+		userFieldValues
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	pr, err := a.svc.UpdateProfile(r.Context(), p, service.ProfileInput{Name: req.Name}, m)
+	pr, err := a.svc.UpdateProfile(r.Context(), p, service.ProfileInput{Name: req.Name, Fields: req.Fields}, m)
 	if err != nil {
 		return err
 	}
