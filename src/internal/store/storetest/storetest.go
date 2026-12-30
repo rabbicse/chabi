@@ -141,6 +141,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ExternalIdentities":                testExternalIdentities,
 		"ExternalIdentitiesAreUnique":       testExternalIdentitiesAreUnique,
 		"ExternalIdentityRace":              testExternalIdentityRace,
+		"IdentityProviderOIDCFields":        testIdentityProviderOIDCFields,
+		"ExternalIdentityIssuer":            testExternalIdentityIssuer,
 		"ExternalLogins":                    testExternalLogins,
 		"ExternalLoginRace":                 testExternalLoginRace,
 		"ExternalDeletes":                   testExternalDeletes,

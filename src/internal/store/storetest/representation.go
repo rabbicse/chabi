@@ -91,4 +91,34 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 		t.Fatalf("ListRoles: %d roles", len(roles))
 	}
 	same("a role without permissions (ListRoles)", r, roles[0])
+
+	// A provider with its lists empty, as a built-in one has them, and one
+	// that uses every field; a link with an issuer and one without.
+	builtIn := &domain.IdentityProvider{TenantID: tn.ID, Provider: domain.ProviderGoogle, ClientID: "id", ClientSecret: "sealed",
+		AllowedDomains: []string{}, Scopes: []string{}, CreatedAt: at, UpdatedAt: at}
+	generic := f.genericIdP(tn.ID, "acme-sso")
+	generic.CreatedAt, generic.UpdatedAt = at, at
+	for _, p := range []*domain.IdentityProvider{builtIn, generic} {
+		must(t, f.st.PutIdentityProvider(ctx, p, store.PutCondition{}))
+		x, err := f.st.GetIdentityProvider(ctx, tn.ID, p.Provider)
+		must(t, err)
+		same("identity provider "+p.Provider, p, x)
+	}
+	providers, err := f.st.ListIdentityProviders(ctx, tn.ID)
+	must(t, err)
+	if len(providers) != 2 {
+		t.Fatalf("ListIdentityProviders: %d providers", len(providers))
+	}
+	same("a generic provider (ListIdentityProviders)", generic, providers[0])
+	same("a built-in provider (ListIdentityProviders)", builtIn, providers[1])
+
+	for _, e := range []*domain.ExternalIdentity{
+		{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID, Provider: domain.ProviderGoogle, Subject: "1", CreatedAt: at},
+		{ID: security.NewID(), TenantID: tn.ID, UserID: u.ID, Provider: "acme-sso", Subject: "1", Issuer: generic.Issuer, CreatedAt: at},
+	} {
+		must(t, f.st.CreateExternalIdentity(ctx, e))
+		x, err := f.st.GetExternalIdentity(ctx, tn.ID, e.Provider, e.Subject)
+		must(t, err)
+		same("an external identity at "+e.Provider, e, x)
+	}
 }
