@@ -159,5 +159,9 @@ func (r *resolver) Userinfo(ctx context.Context) (*userInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &userInfo{Sub: graphql.ID(info.Subject), Email: optional(info.Email), EmailVerified: info.EmailVerified, Name: optional(info.Name)}, nil
+	out := &userInfo{Sub: graphql.ID(info.Subject), Email: optional(info.Email), EmailVerified: info.EmailVerified, Name: optional(info.Name)}
+	if len(info.Fields) > 0 {
+		out.Fields = (*fieldValues)(&info.Fields)
+	}
+	return out, nil
 }

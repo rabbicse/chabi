@@ -38,10 +38,11 @@ type setup struct {
 // harness serves the real handler the way a Chabi binary does: mounted on
 // the REST API, behind its middleware.
 type harness struct {
-	t    *testing.T
-	env  *testutil.Env
-	srv  *httptest.Server
-	logs *logBuffer
+	t        *testing.T
+	env      *testutil.Env
+	srv      *httptest.Server
+	logs     *logBuffer
+	onAnswer func(auth string, r result) // when set, called with every answer to post
 }
 
 func newHarness(t *testing.T, mod func(*setup)) *harness {
@@ -144,6 +145,9 @@ func (h *harness) post(auth, contentType string, body io.Reader, headers ...stri
 	}
 	_ = json.Unmarshal(raw, &parsed)
 	out.Data, out.Errors = parsed.Data, parsed.Errors
+	if h.onAnswer != nil {
+		h.onAnswer(auth, out)
+	}
 	return out
 }
 

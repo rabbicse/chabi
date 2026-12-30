@@ -2,10 +2,15 @@ package graphqlapi_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 )
 
 const (
@@ -248,5 +253,347 @@ func TestGraphQLFieldsAreAnsweredAsStored(t *testing.T) {
 		if values, _ := r.at(path).(M); len(values) != 5 || values["team"] != text {
 			t.Errorf("%s: %q", path, values)
 		}
+	}
+}
+
+// fieldsHarness is a tenant with an integer, a string and a boolean field that
+// users fill in themselves, one that only administrators see, and ada.
+func fieldsHarness(t *testing.T) (h *harness, tid, client, uid, access string) {
+	t.Helper()
+	h = newHarness(t, nil)
+	tid, client = h.tenant("acme")
+	uid, access, _ = h.user(client, "ada@example.com")
+	h.userField(tid, "badge", "integer", "user", true)
+	h.userField(tid, "team", "string", "user", true)
+	h.userField(tid, "remote", "boolean", "user", true)
+	h.userField(tid, "rating", "integer", "admin", false)
+	return h, tid, client, uid, access
+}
+
+const (
+	setMine   = `mutation($f: UserFields) { updateMe(fields: $f) { fields } }`
+	setTheirs = `mutation($t: ID!, $u: ID!, $f: UserFields) { updateUser(tenantId: $t, id: $u, fields: $f) { fields } }`
+)
+
+// refusedOn wants a refusal that names one key and does not repeat the value.
+func (h *harness) refusedOn(r result, key, value string) {
+	h.t.Helper()
+	h.fails(r, "validation_failed")
+	if d := r.Errors[0].Extensions.Details; len(d) != 1 || d[key] == "" {
+		h.t.Errorf("want one detail, for %s: %s", key, r.Raw)
+	}
+	if value != "" && strings.Contains(r.Raw, value) {
+		h.t.Errorf("the refusal repeats the value: %s", r.Raw)
+	}
+}
+
+func TestGraphQLFieldNumbers(t *testing.T) {
+	h, tid, _, uid, _ := fieldsHarness(t)
+	stored := func() string {
+		t.Helper()
+		return h.ok(h.gql(adminKey, `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`, M{"t": tid, "u": uid})).Raw
+	}
+	for _, c := range []struct {
+		sent, want string // want is "" when it is refused
+	}{
+		{"9007199254740991", "9007199254740991"}, {"-9007199254740991", "-9007199254740991"}, {"0", "0"}, {"-7", "-7"}, {"2147483648", "2147483648"},
+		{"1.0", "1"}, {"-0.0", "0"}, {"1e3", "1000"},
+		{"9007199254740992", ""}, {"9007199254740993", ""}, {"-9007199254740992", ""}, {"1.5", ""}, {"1e300", ""}, {"9223372036854775807", ""},
+		{`"1204"`, ""}, {"true", ""}, {"[8812088120881]", ""}, {`{"n": 8812088120881}`, ""},
+	} {
+		literal := strings.Replace(c.sent, `"n"`, "n", 1)
+		// A value inside a literal can be a variable too.
+		inside := M{"t": tid, "u": uid, "n": json.RawMessage(c.sent)}
+		kind := "Float"
+		if json.Unmarshal([]byte(c.sent), new(float64)) != nil {
+			kind = "UserFields"
+			inside["n"] = M{"n": 8812088120881}
+		}
+		for how, r := range map[string]result{
+			"literal":               h.gql(adminKey, `mutation($t: ID!, $u: ID!) { updateUser(tenantId: $t, id: $u, fields: {badge: `+literal+`}) { fields } }`, M{"t": tid, "u": uid}),
+			"variable":              h.gql(adminKey, setTheirs, M{"t": tid, "u": uid, "f": M{"badge": json.RawMessage(c.sent)}}),
+			"variable in a literal": h.gql(adminKey, `mutation($t: ID!, $u: ID!, $n: `+kind+`) { updateUser(tenantId: $t, id: $u, fields: {badge: $n}) { fields } }`, inside),
+		} {
+			if c.want == "" {
+				h.refusedOn(r, "fields.badge", strings.Trim(c.sent, `"`))
+				continue
+			}
+			if h.ok(r); !strings.Contains(r.Raw, `"badge":`+c.want+`}`) || !strings.Contains(stored(), `"badge":`+c.want+`}`) {
+				t.Errorf("%s as a %s: got %s, stored %s", c.sent, how, r.Raw, stored())
+			}
+		}
+	}
+	before := stored()
+	// The engine refuses a literal that no Go number can hold. Its text is a
+	// value, so it is in neither the answer nor the log.
+	const huge = "99999999999999999999"
+	for _, literal := range []string{huge, huge + "e999"} {
+		r := h.gql(adminKey, `mutation($t: ID!, $u: ID!) { updateUser(tenantId: $t, id: $u, fields: {badge: `+literal+`}) { fields } }`, M{"t": tid, "u": uid})
+		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "invalid_query" || strings.Contains(r.Raw, huge) {
+			t.Errorf("%s: got %s, want invalid_query", literal, r.Raw)
+		}
+	}
+	h.refusedOn(h.gql(adminKey, setTheirs, M{"t": tid, "u": uid, "f": M{"badge": json.RawMessage(huge)}}), "fields.badge", huge)
+	if after := stored(); after != before {
+		t.Errorf("a refused number changed the value: %s, before %s", after, before)
+	}
+	for _, s := range []string{huge, "9007199254740993", "8812088120881"} {
+		if strings.Contains(h.logs.String(), s) {
+			t.Errorf("the log has %s", s)
+		}
+	}
+}
+
+func TestGraphQLFieldsNullAndAbsent(t *testing.T) {
+	h, tid, _, uid, access := fieldsHarness(t)
+	mine := func(q string, v M) result { return h.gql(access, q, v) }
+	theirs := func(q string, v M) result {
+		q = strings.Replace(strings.Replace(q, "mutation(", "mutation($t: ID!, $u: ID!, ", 1), "mutation {", "mutation($t: ID!, $u: ID!) {", 1)
+		v2 := M{"t": tid, "u": uid}
+		for k, x := range v {
+			v2[k] = x
+		}
+		return h.gql(adminKey, strings.Replace(q, "updateMe(", "updateUser(tenantId: $t, id: $u, ", 1), v2)
+	}
+	for field, do := range map[string]func(string, M) result{"updateMe": mine, "updateUser": theirs} {
+		want := func(r result, badge, team any) {
+			t.Helper()
+			got, _ := h.ok(r).at(field + ".fields").(M)
+			if got["badge"] != badge || got["team"] != team {
+				t.Fatalf("%s: got %s, want badge %v and team %v", field, r.Raw, badge, team)
+			}
+		}
+		const set = `mutation($f: UserFields) { updateMe(name: "Ada", fields: $f) { fields } }`
+		want(do(set, M{"f": M{"badge": 1204, "team": "red"}}), 1204.0, "red")
+		// Nothing changes.
+		want(do(`mutation { updateMe(name: "Ada") { fields } }`, nil), 1204.0, "red")
+		want(do(`mutation { updateMe(name: "Ada", fields: null) { fields } }`, nil), 1204.0, "red")
+		want(do(`mutation { updateMe(name: "Ada", fields: {}) { fields } }`, nil), 1204.0, "red")
+		want(do(set, nil), 1204.0, "red")
+		want(do(set, M{"f": nil}), 1204.0, "red")
+		// A null clears the one it names; "" is a value.
+		want(do(`mutation { updateMe(name: "Ada", fields: {badge: null}) { fields } }`, nil), nil, "red")
+		want(do(set, M{"f": M{"badge": 7, "team": nil}}), 7.0, nil)
+		want(do(set, M{"f": M{"team": ""}}), 7.0, "")
+		if r := h.ok(h.gql(access, `{ me { fields } }`, nil)); r.at("me.fields.badge") != 7.0 || r.at("me.fields.team") != "" {
+			t.Fatalf("stored: %s", r.Raw)
+		}
+		// So does a variable that is not set, inside a literal: the engine gives null.
+		want(do(`mutation($b: Int) { updateMe(name: "Ada", fields: {team: "red", badge: $b}) { fields } }`, nil), nil, "red")
+		want(do(set, M{"f": M{"badge": 7, "team": ""}}), 7.0, "")
+		// Only an object holds values.
+		for _, f := range []any{"red", 5, []any{M{"team": "red"}}} {
+			if r := do(set, M{"f": f}); len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "invalid_query" || strings.Contains(r.Raw, "red") {
+				t.Errorf("%s with fields %v: got %s, want invalid_query", field, f, r.Raw)
+			}
+		}
+	}
+	// updateMe needs a name or a value.
+	if r := h.ok(h.gql(access, setMine, M{"f": M{"badge": 8}})); r.at("updateMe.fields.badge") != 8.0 {
+		t.Fatalf("without a name: %s", r.Raw)
+	}
+	h.refusedOn(h.gql(access, `mutation { updateMe { id } }`, nil), "name", "")
+	h.refusedOn(h.gql(access, `mutation { updateMe(name: null, fields: null) { id } }`, nil), "name", "")
+	// The profile's tag guards the values too.
+	tag := h.ok(h.gql(access, `{ me { etag } }`, nil)).str("me.etag")
+	const guarded = `mutation($f: UserFields, $m: String) { updateMe(fields: $f, ifMatch: $m) { etag } }`
+	next := h.ok(h.gql(access, guarded, M{"f": M{"badge": 9}, "m": tag})).str("updateMe.etag")
+	h.fails(h.gql(access, guarded, M{"f": M{"badge": 10}, "m": tag}), "precondition_failed")
+	if r := h.ok(h.gql(access, `{ me { etag fields } }`, nil)); r.str("me.etag") != next || r.at("me.fields.badge") != 9.0 {
+		t.Fatalf("after a stale write: %s", r.Raw)
+	}
+}
+
+// Every field that writes a user takes values, checks them, and names the field
+// of a wrong one without its value. To a user, a field that only administrators
+// edit is one that does not exist.
+func TestGraphQLFieldValuesAreChecked(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	tid, client := e.tenant, e.client
+	uid, access, _ := e.user(client, "ada@example.com")
+	e.ok(e.gql(adminKey, createUserField, M{"t": tid, "n": "team", "l": "Team", "ty": "string", "o": []string{"red", "blue"}, "e": "user", "r": true}))
+	e.userField(tid, "badge", "integer", "user", true)
+	e.userField(tid, "note", "string", "user", true)
+	e.userField(tid, "rating", "integer", "admin", false)
+
+	n := 0
+	register := func(f M) result {
+		n++
+		return e.gql(client, `mutation($e: String!, $p: String!, $f: UserFields) { register(email: $e, password: $p, fields: $f) { fields } }`,
+			M{"e": fmt.Sprintf("r%d@example.com", n), "p": password, "f": f})
+	}
+	start := func(f M) result {
+		n++
+		return e.gql(client, `mutation($e: String!, $r: String!, $f: UserFields) {
+			startOpaqueRegister(email: $e, registrationRequest: $r, fields: $f) { registrationId registrationResponse expiresIn } }`,
+			M{"e": fmt.Sprintf("o%d@example.com", n), "r": pake.EncodeText(paketest.RegistrationRequest()), "f": f})
+	}
+	create := func(f M) result {
+		n++
+		return e.gql(adminKey, `mutation($t: ID!, $e: String!, $p: String!, $f: UserFields) { createUser(tenantId: $t, email: $e, password: $p, fields: $f) { fields } }`,
+			M{"t": tid, "e": fmt.Sprintf("c%d@example.com", n), "p": password, "f": f})
+	}
+	updateMe := func(f M) result { return e.gql(access, setMine, M{"f": f}) }
+	updateUser := func(f M) result { return e.gql(adminKey, setTheirs, M{"t": tid, "u": uid, "f": f}) }
+
+	for field, do := range map[string]func(M) result{"register": register, "startOpaqueRegister": start, "createUser": create, "updateMe": updateMe, "updateUser": updateUser} {
+		r := e.ok(do(M{"team": "red", "badge": 1204}))
+		if field == "startOpaqueRegister" {
+			id, record := e.registered(field, r)
+			field = "finishOpaqueRegister"
+			r = e.ok(e.gql(client, `mutation($id: String!, $r: String!) { finishOpaqueRegister(registrationId: $id, record: $r) { fields } }`, M{"id": id, "r": record}))
+		}
+		if got, _ := r.at(field + ".fields").(M); len(got) != 2 || got["team"] != "red" || got["badge"] != 1204.0 {
+			t.Errorf("%s: %s", field, r.Raw)
+		}
+		e.refusedOn(do(M{"team": "green-canary"}), "fields.team", "green-canary")
+		e.refusedOn(do(M{"team": "red", "badge": "8812088120881"}), "fields.badge", "8812088120881")
+		e.refusedOn(do(M{"team": "red", "nosuch": "x-canary"}), "fields.nosuch", "x-canary")
+		e.refusedOn(do(M{"team": "red", "Not A Name": "x-canary"}), "fields", "Not A Name")
+	}
+	for name, do := range map[string]func(M) result{"register": register, "startOpaqueRegister": start, "updateMe": updateMe} {
+		hidden, unknown := do(M{"team": "red", "rating": 5}), do(M{"team": "red", "nosuch": 5})
+		e.refusedOn(hidden, "fields.rating", "")
+		if h, u := hidden.Errors[0], unknown.Errors[0]; h.Message != u.Message || h.Extensions.Details["fields.rating"] != u.Extensions.Details["fields.nosuch"] {
+			t.Errorf("%s tells a hidden field from none: %s and %s", name, hidden.Raw, unknown.Raw)
+		}
+	}
+	// Required for those who sign themselves up only.
+	e.refusedOn(register(nil), "fields.team", "")
+	e.refusedOn(start(M{"badge": 1}), "fields.team", "")
+	if r := e.ok(create(M{"rating": 5})); r.at("createUser.fields.rating") != 5.0 {
+		t.Errorf("createUser: %s", r.Raw)
+	}
+	for _, s := range []string{"green-canary", "x-canary", "8812088120881"} {
+		if strings.Contains(e.logs.String(), s) {
+			t.Errorf("the log has %s", s)
+		}
+	}
+	// A string that is not UTF-8 is refused, not repaired.
+	r := e.gql(access, `mutation { updateMe(fields: {note: "re\xffd"}) { fields } }`, nil)
+	e.refusedOn(r, "fields.note", "")
+}
+
+func TestGraphQLTokenFields(t *testing.T) {
+	h, tid, client, uid, access := fieldsHarness(t)
+	const (
+		create = `mutation($t: ID!, $n: String!, $f: [String!]) { createApplication(tenantId: $t, input: {name: $n, tokenFields: $f}) { application { id tokenFields } } }`
+		update = `mutation($t: ID!, $a: ID!, $f: [String!]) { updateApplication(tenantId: $t, id: $a, input: {tokenFields: $f}) { tokenFields etag } }`
+		read   = `query($t: ID!, $a: ID!) { application(tenantId: $t, id: $a) { tokenFields etag } applications(tenantId: $t) { items { id tokenFields } } }`
+	)
+	made := h.ok(h.gql(adminKey, create, M{"t": tid, "n": "lists", "f": []string{"team", "badge"}}))
+	if got := stringList(made, "createApplication.application.tokenFields"); strings.Join(got, " ") != "team badge" {
+		t.Fatalf("create: %s", made.Raw)
+	}
+	if r := h.ok(h.gql(adminKey, create, M{"t": tid, "n": "lists nothing"})); r.size("createApplication.application.tokenFields") != 0 {
+		t.Fatalf("create without a list: %s", r.Raw)
+	}
+	h.refusedOn(h.gql(adminKey, create, M{"t": tid, "n": "hidden", "f": []string{"rating"}}), "token_fields", "")
+
+	// The application that ada signs in to.
+	app := ""
+	id, _, _ := strings.Cut(client, ":")
+	for _, a := range h.ok(h.gql(adminKey, `query($t: ID!) { applications(tenantId: $t) { items { id clientId } } }`, M{"t": tid})).at("applications.items").([]any) {
+		if a := a.(M); a["clientId"] == id {
+			app = a["id"].(string)
+		}
+	}
+	h.ok(h.gql(adminKey, setTheirs, M{"t": tid, "u": uid, "f": M{"badge": json.RawMessage("9007199254740991"), "team": "red", "rating": 5}}))
+	login := func() string {
+		t.Helper()
+		token := h.ok(h.gql(client, loginMutation, M{"email": "ada@example.com", "password": password})).str("login.tokens.accessToken")
+		raw, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	userinfo := func() string { t.Helper(); return h.ok(h.gql(access, `{ userinfo { fields } }`, nil)).Raw }
+	if c, u := login(), userinfo(); strings.Contains(c, `"fields"`) || !strings.Contains(u, `"fields":null`) {
+		t.Fatalf("an application that lists nothing gets %s and %s", c, u)
+	}
+	set := h.ok(h.gql(adminKey, update, M{"t": tid, "a": app, "f": []string{"badge"}}))
+	if r := h.ok(h.gql(adminKey, read, M{"t": tid, "a": app})); strings.Join(stringList(r, "application.tokenFields"), " ") != "badge" ||
+		r.str("application.etag") != set.str("updateApplication.etag") || !strings.Contains(r.Raw, `"id":"`+app+`","tokenFields":["badge"]`) {
+		t.Fatalf("read: %s", r.Raw)
+	}
+	const want = `"fields":{"badge":9007199254740991}`
+	if c, u := login(), userinfo(); !strings.Contains(c, want) || !strings.Contains(u, want) {
+		t.Fatalf("want %s in the claims %s and in %s", want, c, u)
+	}
+
+	// Null keeps the list; so does another change. A refused list changes nothing.
+	for _, f := range [][]string{{"rating"}, {"nosuch"}, {"badge", "badge"}} {
+		h.refusedOn(h.gql(adminKey, update, M{"t": tid, "a": app, "f": f}), "token_fields", "")
+	}
+	if r := h.ok(h.gql(adminKey, update, M{"t": tid, "a": app, "f": nil})); strings.Join(stringList(r, "updateApplication.tokenFields"), " ") != "badge" {
+		t.Fatalf("null: %s", r.Raw)
+	}
+	// A listed field cannot be hidden.
+	team := ""
+	for _, f := range h.ok(h.gql(adminKey, listUserFields, M{"t": tid})).at("userFields").([]any) {
+		if f := f.(M); f["name"] == "team" {
+			team = f["id"].(string)
+		}
+	}
+	h.fails(h.gql(adminKey, updateUserField, M{"t": tid, "f": team, "e": "admin", "v": false}), "user_field_in_token")
+	if r := h.ok(h.gql(adminKey, update, M{"t": tid, "a": app, "f": []string{}})); r.size("updateApplication.tokenFields") != 0 {
+		t.Fatalf("an empty list: %s", r.Raw)
+	}
+	if u := userinfo(); !strings.Contains(u, `"fields":null`) {
+		t.Fatalf("after the list was emptied: %s", u)
+	}
+}
+
+// Only a damaged database has such a value. The answer is an error without it,
+// the log does not have it, and the server goes on.
+func TestGraphQLDamagedFieldValue(t *testing.T) {
+	// The log can have the first character, which the JSON package quotes.
+	const damaged = `Zebra-CANARY`
+	h, tid, _, uid, access := fieldsHarness(t)
+	team := ""
+	fields, err := h.env.Store.ListUserFields(context.Background(), tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fields {
+		if f.Name == "team" {
+			team = f.ID
+		}
+	}
+	h.setFields(tid, uid, map[string]json.RawMessage{team: json.RawMessage(damaged)})
+	for _, r := range []result{
+		h.gql(access, `{ me { fields } }`, nil),
+		h.gql(adminKey, `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`, M{"t": tid, "u": uid}),
+	} {
+		h.fails(r, "internal_error")
+		if strings.Contains(r.Raw, damaged[1:]) {
+			t.Errorf("the answer has the value: %s", r.Raw)
+		}
+	}
+	if logs := h.logs.String(); !strings.Contains(logs, "/graphql") || strings.Contains(logs, damaged[1:]) {
+		t.Errorf("no log, or the value is in it: %s", logs)
+	}
+	h.ok(h.gql(adminKey, listUserFields, M{"t": tid}))
+}
+
+// One request cannot read the sign-up list without limit, under many aliases.
+func TestAliasedSignUpFieldsAreThrottled(t *testing.T) {
+	h := newHarness(t, nil)
+	_, client := h.tenant("acme")
+	limited := &harness{t: t, env: h.env, logs: h.logs}
+	limited.srv = limited.serve(func(s *setup) { s.API.Limiter = fixedLimiter(3) })
+	r := limited.gql(client, `{ a: signUpFields { name } b: signUpFields { name } c: signUpFields { name } d: signUpFields { name } e: signUpFields { name } }`, nil)
+	answered, refused := 0, 0
+	for _, alias := range []string{"a", "b", "c", "d", "e"} {
+		switch {
+		case r.codeAt(alias) == "rate_limited" && r.at(alias) == nil:
+			refused++
+		case r.codeAt(alias) == "" && r.size(alias) == 0:
+			answered++
+		}
+	}
+	if answered != 3 || refused != 2 {
+		t.Fatalf("%d answered and %d refused, want 3 and 2: %s", answered, refused, r.Raw)
 	}
 }

@@ -2,7 +2,6 @@ package graphqlapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,51 +14,42 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/graph-gophers/graphql-go/ast"
 
-	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/fido/fidotest"
+	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/service"
-	"github.com/rabbicse/chabi/src/internal/store"
-	"github.com/rabbicse/chabi/src/internal/store/memory"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
-// The two fields of every user in these tests, and their values.
+// The two fields of these tests, and their values. Users fill in the visible one
+// themselves; only administrators can set the hidden one.
 const (
 	hiddenName, hiddenValue   = "hidden_canary_name", "HIDDEN-CANARY"
 	visibleName, visibleValue = "visible_canary_name", "VISIBLE-CANARY"
 	exitUser                  = "fay@example.com"
+
+	hiddenPair, visiblePair = `"` + hiddenName + `":"` + hiddenValue + `"`, `"` + visibleName + `":"` + visibleValue + `"`
 )
 
-// filledStore gives every user it creates a value for each of the two fields,
-// so that the answer that creates a user has values too.
-type filledStore struct{ store.Store }
-
-func (s *filledStore) CreateUser(ctx context.Context, u *domain.User) error {
-	declared, err := s.ListUserFields(ctx, u.TenantID)
-	if err != nil {
-		return err
-	}
-	u.Fields = map[string]json.RawMessage{}
-	for _, f := range declared {
-		u.Fields[f.ID] = json.RawMessage(map[string]string{hiddenName: `"` + hiddenValue + `"`, visibleName: `"` + visibleValue + `"`}[f.Name])
-	}
-	return s.Store.CreateUser(ctx, u)
-}
+var (
+	ownValues = M{visibleName: visibleValue}
+	allValues = M{visibleName: visibleValue, hiddenName: hiddenValue}
+)
 
 // exitEnv is a server with every way to sign in, and a tenant with the two
-// fields and a user who signed up with a password.
+// fields and a user, with both values, who signed up with a password. The
+// tokens of the application they use list the visible field.
 type exitEnv struct {
 	*socialHarness
-	hiddenID       string
-	userID, access string
+	hiddenID, appID         string
+	userID, access, refresh string
+	toUsers                 []result // every answer but those to the root key
 }
 
 func newExitEnv(t *testing.T) *exitEnv {
 	t.Helper()
 	e := &exitEnv{socialHarness: newSocialHarness(t, true, func(s *setup) {
 		social := s.Service
-		s.Store = &filledStore{memory.New()}
 		s.Service = func(o *service.Options) {
 			social(o)
 			o.MFAKey, o.MaxFailedLogins = strings.Repeat("m", 32), 5
@@ -67,11 +57,39 @@ func newExitEnv(t *testing.T) *exitEnv {
 			o.OPAQUE, o.OPAQUEKey = paketest.Server{}, bytes.Repeat([]byte{7}, 32)
 		}
 	})}
+	e.onAnswer = func(auth string, r result) {
+		if auth != adminKey {
+			e.toUsers = append(e.toUsers, r)
+		}
+	}
 	e.hiddenID = e.userField(e.tenantID, hiddenName, "string", "admin", false)
-	e.userField(e.tenantID, visibleName, "string", "admin", true)
+	e.userField(e.tenantID, visibleName, "string", "user", true)
 	e.setRP(e.tenantID, "web")
-	e.userID, e.access, _ = e.user(e.client, exitUser)
+	for _, a := range e.ok(e.admin(`query($t: ID!) { applications(tenantId: $t) { items { id clientId } } }`, M{})).at("applications.items").([]any) {
+		if a := a.(M); a["clientId"] == e.clientID() {
+			e.appID = a["id"].(string)
+		}
+	}
+	e.listFields(visibleName)
+	e.userID, e.access, e.refresh = e.user(e.client, exitUser)
+	e.fill(e.userID)
+	// The first token is from before the values.
+	login := e.ok(e.signIn(` { tokens { accessToken refreshToken } }`))
+	e.access, e.refresh = login.str("login.tokens.accessToken"), login.str("login.tokens.refreshToken")
 	return e
+}
+
+// listFields sets the fields that the application's tokens and userinfo have.
+func (e *exitEnv) listFields(names ...string) {
+	e.t.Helper()
+	e.ok(e.admin(`mutation($t: ID!, $id: ID!, $f: [String!]) { updateApplication(tenantId: $t, id: $id, input: {tokenFields: $f}) { id } }`,
+		M{"id": e.appID, "f": append([]string{}, names...)}))
+}
+
+// fill gives a user both values, as an administrator does.
+func (e *exitEnv) fill(userID string) {
+	e.t.Helper()
+	e.ok(e.admin(`mutation($t: ID!, $u: ID!, $f: UserFields) { updateUser(tenantId: $t, id: $u, fields: $f) { id } }`, M{"u": userID, "f": allValues}))
 }
 
 func (e *exitEnv) opaque() *opaqueEnv {
@@ -100,26 +118,53 @@ func (e *exitEnv) social(selection string) result {
 }
 
 func (e *exitEnv) newUser(selection string) result {
-	return e.admin(`mutation($t: ID!) { createUser(tenantId: $t, email: "new@example.com", password: "`+password+`", idempotencyKey: "k")`+selection+` }`, M{})
+	return e.admin(`mutation($t: ID!, $f: UserFields) {
+		createUser(tenantId: $t, email: "new@example.com", password: "`+password+`", fields: $f, idempotencyKey: "k")`+selection+` }`, M{"f": allValues})
 }
 
-// userExit is one use of a root field whose answer describes a user. selection
-// is every field that the answer has.
+// opaqueSignUp signs new@example.com up with OPAQUE and a value of their own.
+func (e *exitEnv) opaqueSignUp(selection string) result {
+	o := e.opaque()
+	id, record := o.registered("startOpaqueRegister", e.gql(e.client, `mutation($r: String!, $f: UserFields) {
+		startOpaqueRegister(email: "new@example.com", registrationRequest: $r, fields: $f) { registrationId registrationResponse expiresIn } }`,
+		M{"r": pake.EncodeText(paketest.RegistrationRequest()), "f": ownValues}))
+	return e.gql(e.client, `mutation($id: String!, $r: String!) { finishOpaqueRegister(registrationId: $id, record: $r)`+selection+` }`, M{"id": id, "r": record})
+}
+
+func (e *exitEnv) token(selection string, input M) result {
+	return e.gql(e.client, `mutation($in: TokenInput!) { token(input: $in)`+selection+` }`, M{"in": input})
+}
+
+// shown says where an answer has the visible value.
+type shown int
+
+const (
+	inTheAnswer shown = iota
+	inTheToken        // and nowhere else
+	nowhere
+)
+
+// userExit is one use of a root field whose answer describes a user, itself or
+// in a token. selection is every field that the answer has.
 type userExit struct {
 	field, how string
-	// noValues marks an answer that has no values, also none that the user may see.
-	noValues bool
-	call     func(e *exitEnv, selection string) result
+	visible    shown
+	call       func(e *exitEnv, selection string) result
 }
 
 var userExits = []userExit{
 	{field: "register", call: func(e *exitEnv, s string) result {
-		return e.gql(e.client, `mutation { register(email: "new@example.com", password: "`+password+`")`+s+` }`, nil)
+		return e.gql(e.client, `mutation($f: UserFields) { register(email: "new@example.com", password: "`+password+`", fields: $f)`+s+` }`, M{"f": ownValues})
 	}},
-	{field: "login", call: func(e *exitEnv, s string) result { return e.signIn(s) }},
+	{field: "login", call: func(e *exitEnv, s string) result {
+		e.fails(e.gql(e.client, loginMutation, M{"email": exitUser, "password": "wrong"}), "invalid_credentials")
+		return e.signIn(s)
+	}},
 	{field: "loginMfa", how: "a code", call: func(e *exitEnv, s string) result {
 		secret, _ := e.enrol(e.access)
-		return e.secondStep(s, M{"t": e.challenge(e.signIn(s)), "c": totp(e.harness, secret)})
+		token := e.challenge(e.signIn(s))
+		e.fails(e.secondStep(s, M{"t": token, "c": e.wrongCode(secret)}), "invalid_mfa_code")
+		return e.secondStep(s, M{"t": token, "c": totp(e.harness, secret)})
 	}},
 	{field: "loginMfa", how: "a recovery code", call: func(e *exitEnv, s string) result {
 		_, recovery := e.enrol(e.access)
@@ -145,32 +190,57 @@ var userExits = []userExit{
 		return e.gql("", `mutation($c: String, $id: String!, $cred: String!) { finishPasskeyLogin(clientId: $c, challengeId: $id, credential: $cred)`+s+` }`,
 			M{"c": p.spa, "id": id, "cred": passkeyAssertion(key, options, rpOrigin)}, "Origin", rpOrigin)
 	}},
-	{field: "finishOpaqueRegister", call: func(e *exitEnv, s string) result {
-		id, record := e.opaque().registration("new@example.com")
-		return e.gql(e.client, `mutation($id: String!, $r: String!) { finishOpaqueRegister(registrationId: $id, record: $r)`+s+` }`, M{"id": id, "r": record})
-	}},
+	{field: "finishOpaqueRegister", call: func(e *exitEnv, s string) result { return e.opaqueSignUp(s) }},
 	{field: "finishOpaqueLogin", call: func(e *exitEnv, s string) result {
-		o := e.opaque()
-		o.signUp("new@example.com")
-		id, ke3 := o.start(e.client, "new@example.com")
+		e.fill(e.ok(e.opaqueSignUp(` { id }`)).str("finishOpaqueRegister.id"))
+		id, ke3 := e.opaque().start(e.client, "new@example.com")
 		return e.gql(e.client, `mutation($id: String!, $k: String!) { finishOpaqueLogin(loginId: $id, ke3: $k)`+s+` }`, M{"id": id, "k": ke3})
 	}},
-	{field: "finishExternalLogin", how: "signing up", call: func(e *exitEnv, s string) result {
+	// A new user from a provider has no values.
+	{field: "finishExternalLogin", how: "signing up", visible: nowhere, call: func(e *exitEnv, s string) result {
 		e.configure("google", true)
 		return e.social(s)
 	}},
 	{field: "finishExternalLogin", how: "signing in", call: func(e *exitEnv, s string) result {
 		e.configure("google", true)
-		e.ok(e.social(s))
+		e.fill(e.ok(e.social(s)).str("finishExternalLogin.user.id"))
 		return e.social(s)
 	}},
 	{field: "me", call: func(e *exitEnv, s string) result { return e.gql(e.access, `{ me`+s+` }`, nil) }},
 	{field: "updateMe", call: func(e *exitEnv, s string) result {
+		e.fails(e.gql(e.access, `mutation($f: UserFields) { updateMe(fields: $f)`+s+` }`, M{"f": M{visibleName: 5}}), "validation_failed")
 		return e.gql(e.access, `mutation { updateMe(name: "Fay")`+s+` }`, nil)
 	}},
-	{field: "userinfo", noValues: true, call: func(e *exitEnv, s string) result { return e.gql(e.access, `{ userinfo`+s+` }`, nil) }},
-	{field: "introspectToken", noValues: true, call: func(e *exitEnv, s string) result {
-		return e.gql(e.client, `query($a: String!) { introspectToken(token: $a)`+s+` }`, M{"a": e.access})
+	{field: "userinfo", call: func(e *exitEnv, s string) result { return e.gql(e.access, `{ userinfo`+s+` }`, nil) }},
+	{field: "userinfo", how: "of an application that lists nothing", visible: nowhere, call: func(e *exitEnv, s string) result {
+		e.listFields()
+		return e.gql(e.access, `{ userinfo`+s+` }`, nil)
+	}},
+	{field: "introspectToken", visible: nowhere, call: func(e *exitEnv, s string) result {
+		r := e.gql(e.client, `query($a: String!) { introspectToken(token: $a)`+s+` }`, M{"a": e.access})
+		if r.at("introspectToken.active") != true {
+			e.t.Fatalf("not an active token: %s", r.Raw)
+		}
+		return r
+	}},
+	{field: "refresh", visible: inTheToken, call: func(e *exitEnv, s string) result {
+		return e.gql(e.client, `mutation($rt: String!) { refresh(refreshToken: $rt)`+s+` }`, M{"rt": e.refresh})
+	}},
+	{field: "token", how: "for a refresh token", visible: inTheToken, call: func(e *exitEnv, s string) result {
+		return e.token(s, M{"grantType": "REFRESH_TOKEN", "refreshToken": e.refresh})
+	}},
+	{field: "token", how: "for a code", visible: inTheToken, call: func(e *exitEnv, s string) result {
+		in := authorizeInput(e.clientID())
+		in["email"], in["scope"] = exitUser, "openid profile"
+		code := e.ok(e.gql(e.client, authorizeMutation, M{"in": in})).str("authorize.code")
+		r := e.token(s, M{"grantType": "AUTHORIZATION_CODE", "code": code, "redirectUri": redirectURI, "codeVerifier": verifier})
+		if id, _ := json.Marshal(jwtClaims(e.t, e.ok(r).str("token.idToken"))); strings.Contains(string(id), visibleValue) {
+			e.t.Errorf("the ID token has a value: %s", id)
+		}
+		return r
+	}},
+	{field: "token", how: "for an application itself", visible: nowhere, call: func(e *exitEnv, s string) result {
+		return e.token(s, M{"grantType": "CLIENT_CREDENTIALS"})
 	}},
 
 	{field: "createUser", call: func(e *exitEnv, s string) result { return e.newUser(s) }},
@@ -199,20 +269,25 @@ var userExits = []userExit{
 
 // TestGraphQLNoUserSeesAHiddenField uses every root field whose answer
 // describes a user, for a user with a value in a hidden and in a visible field,
-// and asks for all that the answer has. The user never gets the hidden value or
-// its field's name or ID, in the body, a header or a token; an administrator
-// gets both values. A root field that is not in userExits fails the test.
+// and asks for all that the answer has. No answer that a user gets on the way,
+// a refusal neither, has the hidden value or its field's name or ID, in the
+// body, a header or a token; an administrator gets both values. A root field
+// that is not in userExits fails the test.
 func TestGraphQLNoUserSeesAHiddenField(t *testing.T) {
 	types := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions()).AST().Types
 	object := func(of ast.Type) *ast.ObjectTypeDefinition {
 		o, _ := types[strings.Trim(of.String(), "[]!")].(*ast.ObjectTypeDefinition)
 		return o
 	}
-	// describesUser: the type is, or reaches, one that describes a user.
-	var describesUser func(o *ast.ObjectTypeDefinition) bool
-	describesUser = func(o *ast.ObjectTypeDefinition) bool {
-		return o != nil && (slices.Contains([]string{"User", "Profile", "UserInfo", "TokenIntrospection"}, o.Name) ||
-			slices.ContainsFunc(o.Fields, func(f *ast.FieldDefinition) bool { return describesUser(object(f.Type)) }))
+	// describesUser goes by what an answer holds, not by the names of types:
+	// values of user fields, a user's access token, or whom a token is about.
+	var describesUser func(f *ast.FieldDefinition) bool
+	describesUser = func(f *ast.FieldDefinition) bool {
+		if strings.Trim(f.Type.String(), "[]!") == "UserFields" || slices.Contains([]string{"accessToken", "sub", "subject"}, f.Name) {
+			return true
+		}
+		o := object(f.Type)
+		return o != nil && slices.ContainsFunc(o.Fields, describesUser)
 	}
 	var selection func(o *ast.ObjectTypeDefinition) string
 	selection = func(o *ast.ObjectTypeDefinition) string {
@@ -229,7 +304,7 @@ func TestGraphQLNoUserSeesAHiddenField(t *testing.T) {
 	roots := map[string]*ast.FieldDefinition{}
 	for _, root := range []string{"Query", "Mutation"} {
 		for _, f := range types[root].(*ast.ObjectTypeDefinition).Fields {
-			if describesUser(object(f.Type)) {
+			if describesUser(f) {
 				roots[f.Name] = f
 			}
 		}
@@ -257,21 +332,32 @@ func TestGraphQLNoUserSeesAHiddenField(t *testing.T) {
 			if r.at(x.field) == nil {
 				t.Fatalf("no answer: %s", r.Raw)
 			}
-			answer := fmt.Sprint(r.Raw, r.Header, decodedTokens(t, r))
-			hidden, visible := `"`+hiddenName+`":"`+hiddenValue+`"`, `"`+visibleName+`":"`+visibleValue+`"`
-			if has := strings.Contains(answer, visible); has == x.noValues {
-				t.Errorf("the visible value is there: %v, want %v: %s", has, !x.noValues, r.Raw)
+			if has := strings.Contains(r.Raw, visiblePair); has != (x.visible == inTheAnswer) {
+				t.Errorf("the visible value is in the answer: %v: %s", has, r.Raw)
+			}
+			// Where the answer has the value, a token can have it or not: that
+			// depends on the application.
+			if has := strings.Contains(decodedTokens(t, r), visiblePair); has != (x.visible == inTheToken) && x.visible != inTheAnswer {
+				t.Errorf("the visible value is in a token: %v: %s", has, decodedTokens(t, r))
 			}
 			// The fields that name a tenant are the administrators'.
-			if roots[x.field].Arguments.Get("tenantId") != nil {
-				if !strings.Contains(answer, hidden) {
-					t.Errorf("the administrator does not see the hidden value: %s", r.Raw)
-				}
-				return
+			if roots[x.field].Arguments.Get("tenantId") != nil && !strings.Contains(r.Raw, hiddenPair) {
+				t.Errorf("the administrator does not see the hidden value: %s", r.Raw)
 			}
-			for _, s := range []string{hiddenValue, hiddenName, e.hiddenID} {
-				if strings.Contains(answer, s) {
-					t.Errorf("the user sees %s: %s", s, r.Raw)
+			if len(e.toUsers) == 0 {
+				t.Error("no answer to a user was recorded")
+			}
+			for _, r := range e.toUsers {
+				answer := fmt.Sprint(r.Raw, r.Header, decodedTokens(t, r))
+				for _, s := range []string{hiddenValue, hiddenName, e.hiddenID} {
+					if strings.Contains(answer, s) {
+						t.Errorf("a user sees %s: %s", s, answer)
+					}
+				}
+			}
+			for _, s := range []string{hiddenValue, visibleValue} {
+				if strings.Contains(e.logs.String(), s) {
+					t.Errorf("the log has %s", s)
 				}
 			}
 		})
@@ -285,7 +371,7 @@ var jwtForm = regexp.MustCompile(`eyJ[\w-]+\.[\w-]+\.[\w-]+`)
 func decodedTokens(t *testing.T, r result) string {
 	t.Helper()
 	found := jwtForm.FindAllString(r.Raw, -1)
-	if len(found) == 0 && strings.Contains(r.Raw, `"accessToken"`) {
+	if len(found) == 0 && strings.Contains(r.Raw, `"accessToken":"`) {
 		t.Fatalf("no token to decode: %s", r.Raw)
 	}
 	var out strings.Builder
@@ -301,24 +387,30 @@ func decodedTokens(t *testing.T, r result) string {
 	return out.String()
 }
 
-// Where the answer hides that an address is taken, it shows nothing of the
-// account that has it.
+// Where the answer hides that an address is taken, it has the values that were
+// sent, as for a new address, and nothing of the account that has it.
 func TestGraphQLTakenAddressShowsNoValues(t *testing.T) {
 	h := newHarness(t, func(s *setup) {
-		s.Store = &filledStore{memory.New()}
 		s.Service = func(o *service.Options) { o.RequireEmailVerification = true }
 	})
 	tid, client := h.tenant("acme")
 	hiddenID := h.userField(tid, hiddenName, "string", "admin", false)
-	h.userField(tid, visibleName, "string", "admin", true)
-	register := func() result {
+	h.userField(tid, visibleName, "string", "user", true)
+	register := func(value string) result {
 		t.Helper()
-		return h.ok(h.gql(client, `mutation { register(email: "`+exitUser+`", password: "`+password+`") { id email fields } }`, nil))
+		return h.ok(h.gql(client, `mutation($f: UserFields) { register(email: "`+exitUser+`", password: "`+password+`", fields: $f) { id email fields } }`,
+			M{"f": M{visibleName: value}}))
 	}
-	if first := register(); !strings.Contains(first.Raw, visibleValue) {
+	first := register(visibleValue)
+	if !strings.Contains(first.Raw, visiblePair) {
 		t.Fatalf("the account has no value: %s", first.Raw)
 	}
-	again := register()
+	h.ok(h.gql(adminKey, `mutation($t: ID!, $u: ID!, $f: UserFields) { updateUser(tenantId: $t, id: $u, fields: $f) { id } }`,
+		M{"t": tid, "u": first.str("register.id"), "f": allValues}))
+	again := register("other")
+	if got, _ := again.at("register.fields").(M); len(got) != 1 || got[visibleName] != "other" {
+		t.Errorf("the answer for a taken address differs from that for a new one: %s", again.Raw)
+	}
 	for _, s := range []string{hiddenValue, hiddenName, hiddenID, visibleValue} {
 		if strings.Contains(again.Raw, s) {
 			t.Errorf("the answer for a taken address has %s: %s", s, again.Raw)
