@@ -168,7 +168,8 @@ func finishSignIn(ctx context.Context, client *chabi.ConfidentialClient, mfaToke
 ```
 
 After a wrong code (`invalid_mfa_code`) the same MFA token can be tried again. The client also has
-`Register`, `SignUpFields`, `Refresh`, `Logout`, `Profile`, `UpdateProfile`, `Authorize`, `ExchangeCode`, `Introspect` and
+`Register`, `SignUpFields`, `InspectInvitation`, `AcceptInvitation`, `Refresh`, `Logout`, `Profile`,
+`UpdateProfile`, `Authorize`, `ExchangeCode`, `Introspect` and
 `ClientCredentials`. The last one gets a token for the application itself, with no user in it.
 
 **Say who the call is for.** Without that, Chabi sees your server for every user, and all of them
@@ -386,6 +387,56 @@ func addToSupport(ctx context.Context, client *chabi.ConfidentialClient, admin c
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the meantime.
   `Request` does not give or take these headers either: where you need them, call the route with
   `net/http`.
+
+### Invite people
+
+**New, not independently reviewed.** An administrator of a tenant invites a person by email. The user is
+created when that person accepts, with the roles, the groups and the values of user fields that the
+invitation gives. That works also while the tenant has closed sign-up; `Register` then fails with
+`CodeSignUpClosed`.
+
+```go
+// invite has Chabi mail the token to the address.
+func invite(ctx context.Context, client *chabi.ConfidentialClient, admin chabi.Secret, tenantID, email, roleID string) (*chabi.Invitation, error) {
+	sent, err := client.CreateInvitation(ctx, admin, tenantID, chabi.InvitationInput{
+		Email: email, RoleIDs: []string{roleID}, ExpiresIn: new(72 * time.Hour),
+	})
+	if err != nil {
+		return nil, err // CodeEmailTaken: the address has an account in the tenant
+	}
+	return &sent.Invitation, nil
+}
+
+// join is what your page does for the person, with the token from the link.
+func join(ctx context.Context, client *chabi.ConfidentialClient, token chabi.Secret, askForPassword func(tenant, email string) chabi.Secret) (*chabi.User, error) {
+	invitation, err := client.InspectInvitation(ctx, token)
+	if err != nil {
+		return nil, err // invalid_verification_token: unknown, used, expired or revoked; Chabi does not say which
+	}
+	password := askForPassword(invitation.TenantName, invitation.Email)
+	return client.AcceptInvitation(ctx, chabi.InvitationAcceptance{Token: token, Password: password}) // then Login
+}
+```
+
+- **The token is a secret.** Whoever has it can create the account. The SDK sends it in the body of a
+  request only, and it is of the type `Secret`. A page that gets it in a link should load nothing from other
+  sites, and remove it from the address bar.
+- **Chabi mails the token** unless `SendEmail` is `new(false)`. Then, and only then, `SentInvitation.Token`
+  has it, this once, for you to hand over. The address does not count as verified in that case.
+- **What you leave out is not sent.** `Name`, `ExpiresIn` and `SendEmail` are pointers: nil is left out, and
+  `new("")` is sent. `ExpiresIn` is in whole seconds, from an hour to 30 days, and 7 days by default.
+- `InspectInvitation` and `AcceptInvitation` are in both clients. The application must be one of the tenant
+  that invited. In `InvitationAcceptance`, a `Name` replaces the one in the invitation, and `Fields` can set
+  the fields that `SignUpFields` lists; nil clears a value, and one that is left out stays.
+- The others are only in `ConfidentialClient`: `CreateInvitation`, `ListInvitations`, `GetInvitation`,
+  `ResendInvitation` and `RevokeInvitation`. They take an administrator's token or the root key, and what is
+  said about it, about IDs and about pages under [groups](#manage-groups) holds here too.
+- **A second `CreateInvitation` for an address replaces the first**, and so does one after a lost answer: the
+  earlier token stops working. A resend does the same with the token, and the values of user fields of an
+  invitation that had expired are gone.
+- `CodeInvitationClosed` means that the invitation was accepted or revoked before, and
+  `CodeInvitationInProgress` that it is being accepted at this moment: try again in a minute.
+- Accepting an invitation with OPAQUE (experimental) has no method here.
 
 ## Command-line and desktop programs
 
@@ -627,5 +678,5 @@ includes the same tests. CI also runs the SDK against a real Chabi, in two ways:
   that the second step needs.
 
 The tests against a real Chabi do not show everything. Device tokens, `RememberDevice` and the rule that
-`account_disabled` ends a session are tested with the fake only, and the live tests do not show that
+`account_disabled` ends a session are tested with the fake only, and so are invitations. The live tests do not show that
 Chabi uses the address of `Forwarded`.

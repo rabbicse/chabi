@@ -668,6 +668,10 @@ func callsWithAResult(ctx context.Context, client *PublicClient) map[string]stru
 		"Register": {false, func() (any, error) {
 			return client.Register(ctx, Registration{Email: "ada@example.com", Password: credentials.Password})
 		}},
+		"InspectInvitation": {false, func() (any, error) { return client.InspectInvitation(ctx, invitationToken) }},
+		"AcceptInvitation": {false, func() (any, error) {
+			return client.AcceptInvitation(ctx, InvitationAcceptance{Token: invitationToken, Password: credentials.Password})
+		}},
 		"Login":         {false, func() (any, error) { return client.Login(ctx, credentials) }},
 		"LoginMFA":      {false, func() (any, error) { return client.LoginMFA(ctx, MFAStep{Token: NewSecret("t"), Code: NewSecret("c")}) }},
 		"Refresh":       {false, func() (any, error) { return client.Refresh(ctx, NewSecret("r")) }},

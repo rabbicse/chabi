@@ -216,8 +216,14 @@ func (r route) pathFor(ids []argument) (string, error) {
 }
 
 // pageQuery leaves out what is 0. Chabi refuses what is out of range.
-func pageQuery(limit, offset int) string {
+func pageQuery(limit, offset int) string { return listQuery("", limit, offset) }
+
+// listQuery is pageQuery with a status to filter by, which is left out when it is empty.
+func listQuery(status string, limit, offset int) string {
 	query := url.Values{}
+	if status != "" {
+		query.Set("status", status)
+	}
 	if limit != 0 {
 		query.Set("limit", strconv.Itoa(limit))
 	}

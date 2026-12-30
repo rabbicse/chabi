@@ -137,6 +137,8 @@ func secretBearing() map[string]any {
 		panic(err)
 	}
 	registration := Registration{Email: "ada@example.com", Password: NewSecret("PASSWORD-MARKER"), Name: "Ada"}
+	sent := SentInvitation{Invitation: Invitation{ID: "invitation-1"}, Token: NewSecret("INVITATION-MARKER"), Raw: NewSecret(`{"token":"RAW-MARKER"}`)}
+	acceptance := InvitationAcceptance{Token: NewSecret("INVITATION-MARKER"), Password: NewSecret("PASSWORD-MARKER"), Name: new("Ada")}
 	credentials := Credentials{Email: "ada@example.com", Password: NewSecret("PASSWORD-MARKER"), DeviceToken: NewSecret("DEVICE-MARKER")}
 	step := MFAStep{Token: NewSecret("MFA-MARKER"), Code: NewSecret("CODE-MARKER"), DeviceToken: NewSecret("DEVICE-MARKER")}
 	authorize := AuthorizeRequest{RedirectURI: "https://app.example.com/cb", PKCE: pkce, Credentials: &credentials, MFA: &step, Nonce: "nonce-1"}
@@ -170,6 +172,7 @@ func secretBearing() map[string]any {
 		"Authorization": authorization, "*Authorization": &authorization,
 		"PKCE": pkce, "*PKCE": &pkce, "TokenStore": store, "*Session": session, "*RefreshGate": gate,
 		"Registration": registration, "*Registration": &registration, "Credentials": credentials, "*Credentials": &credentials,
+		"SentInvitation": sent, "*SentInvitation": &sent, "InvitationAcceptance": acceptance, "*InvitationAcceptance": &acceptance,
 		"MFAStep": step, "*MFAStep": &step, "AuthorizeRequest": authorize, "*AuthorizeRequest": &authorize,
 		"CodeExchange": exchange, "*CodeExchange": &exchange, "RequestOptions": options, "*RequestOptions": &options,
 	}

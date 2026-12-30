@@ -18,7 +18,7 @@ import (
 
 var admin = NewSecret(fakechabi.AdminToken)
 
-// groupCall is one method for groups. ids are the IDs it takes, and %s in the path is where
+// groupCall is one method for groups or invitations. ids are the IDs it takes, and %s in the path is where
 // each one goes.
 type groupCall struct {
 	name, method, path, query string
@@ -104,6 +104,18 @@ func withoutRaw(t *testing.T, name string, result any) any {
 		for i := range result {
 			drop(&result[i].Raw)
 		}
+	case *Invitation:
+		drop(&result.Raw)
+	case []Invitation:
+		for i := range result {
+			drop(&result[i].Raw)
+		}
+	case *SentInvitation:
+		drop(&result.Invitation.Raw)
+		if !json.Valid([]byte(result.Raw.Reveal())) {
+			t.Errorf("%s: Raw is not JSON", name)
+		}
+		result.Raw = Secret{}
 	case []Role:
 		for i := range result {
 			drop(&result[i].Raw)
@@ -120,7 +132,7 @@ func TestGroupCallsAreTheAdministrators(t *testing.T) {
 	c, client := confidentialApp(t, fakechabi.Options{})
 	ctx := WithForwarded(t.Context(), Forwarded{IP: netip.MustParseAddr("203.0.113.9")})
 	basic := strings.TrimPrefix(basicOf(c.ClientID, clientSecret), "Basic ")
-	for _, g := range groupCalls() {
+	for _, g := range managementCalls() {
 		result, err := g.call(ctx, client, admin, g.ids)
 		if err != nil {
 			t.Errorf("%s: %v", g.name, err)
@@ -142,8 +154,8 @@ func TestGroupCallsAreTheAdministrators(t *testing.T) {
 		}
 		noMarker(t, g.name, fmt.Sprint(got.URI, got.Header, got.Body), "CLIENT-SECRET-MARKER", basic, c.ClientID)
 	}
-	if sent := len(c.Requests()); sent != 12 {
-		t.Errorf("%d requests were sent, want 12", sent)
+	if sent := len(c.Requests()); sent != len(managementCalls()) {
+		t.Errorf("%d requests were sent, want %d", sent, len(managementCalls()))
 	}
 }
 
@@ -152,7 +164,7 @@ var longID = strings.Repeat("x", 4000)
 
 func TestAnIDIsOnePathSegment(t *testing.T) {
 	c, client := confidentialApp(t, fakechabi.Options{})
-	for _, g := range groupCalls() {
+	for _, g := range managementCalls() {
 		for i := range g.ids {
 			ids := slices.Clone(g.ids)
 			for id, escaped := range map[string]string{
@@ -288,7 +300,7 @@ func TestTheAdministratorsTokenIsInNoError(t *testing.T) {
 		return nil, errors.New("cannot send " + r.Header.Get("Authorization"))
 	})
 	garbage := over(answerWith(200, `"`+fakechabi.AdminToken+`"`))
-	for _, g := range groupCalls() {
+	for _, g := range managementCalls() {
 		for what, broken := range map[string]*ConfidentialClient{"a server that repeats it": repeats, "a transport that quotes it": quotes, "an answer that is it": garbage} {
 			_, err := g.call(t.Context(), broken, admin, g.ids)
 			if err == nil {

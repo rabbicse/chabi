@@ -161,6 +161,14 @@ func fieldReaders(t *testing.T) map[string]func(member string) (map[string]any, 
 			}
 			return tokens.User.Fields, nil
 		},
+		"an invitation": func(member string) (map[string]any, error) {
+			i, err := invitationOf(with(`{"id":"i","tenant_id":"t","email":"e","status":"pending","role_ids":[],"group_ids":[],"invited_by_type":"root","mailed":true,`+
+				`"expires_at":"2026-12-30T10:00:00Z","created_at":"2026-12-30T10:00:00Z","updated_at":"2026-12-30T10:00:00Z"`, member))
+			if err != nil {
+				return nil, err
+			}
+			return i.Fields, nil
+		},
 		"a token": func(member string) (map[string]any, error) {
 			changes := map[string]any{}
 			if member != "" {
@@ -300,9 +308,15 @@ func fieldBearing() map[string]any {
 	claims := Claims{Subject: "shown-1", Roles: []string{"member"}, Fields: fields, Raw: raw}
 	registration := Registration{Email: "shown-1@example.com", Password: NewSecret("PASSWORD-MARKER"), Fields: fields}
 	update := ProfileUpdate{Name: new("shown-1"), Fields: fields}
+	invitation := Invitation{ID: "shown-1", Fields: fields, Raw: raw}
+	sent := SentInvitation{Invitation: invitation, Token: NewSecret("TOKEN-MARKER")}
+	input := InvitationInput{Email: "shown-1@example.com", Fields: fields}
+	acceptance := InvitationAcceptance{Token: NewSecret("TOKEN-MARKER"), Name: new("shown-1"), Fields: fields}
 	return map[string]any{
 		"User": user, "*User": &user, "Profile": profile, "*Profile": &profile, "Claims": claims, "*Claims": &claims,
 		"Registration": registration, "*Registration": &registration, "ProfileUpdate": update, "*ProfileUpdate": &update,
+		"Invitation": invitation, "*Invitation": &invitation, "SentInvitation": sent, "*SentInvitation": &sent,
+		"InvitationInput": input, "*InvitationInput": &input, "InvitationAcceptance": acceptance, "*InvitationAcceptance": &acceptance,
 	}
 }
 
@@ -369,7 +383,7 @@ func TestNoFieldValueIsPrinted(t *testing.T) {
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
 		noMarkerIn(t, fmt.Errorf("failed for "+verb, &registration), "MARKER", "9007199254740991")
 	}
-	for _, v := range []any{(*User)(nil), (*Profile)(nil), (*Claims)(nil), (*ProfileUpdate)(nil), User{}, Profile{}, Claims{}, ProfileUpdate{}} {
+	for _, v := range []any{(*User)(nil), (*Profile)(nil), (*Claims)(nil), (*ProfileUpdate)(nil), (*Invitation)(nil), (*SentInvitation)(nil), User{}, Profile{}, Claims{}, ProfileUpdate{}, Invitation{}, SentInvitation{}, InvitationInput{}, InvitationAcceptance{}} {
 		if forms := printed(v); forms["%v"] == "" || strings.Contains(forms["%v"], "PANIC") {
 			t.Errorf("%T prints as %q", v, forms["%v"])
 		}

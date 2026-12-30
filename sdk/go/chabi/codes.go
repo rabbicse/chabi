@@ -24,6 +24,8 @@ const (
 	CodeSignUpClosed          = "sign_up_closed"
 	CodeNotFound              = "not_found"
 	CodeEmailTaken            = "email_taken"
+	CodeInvitationClosed      = "invitation_closed"
+	CodeInvitationInProgress  = "invitation_in_progress"
 	CodeNameTaken             = "name_taken"
 	CodeGroupLimitReached     = "group_limit_reached"
 	CodeGroupRoleLimitReached = "group_role_limit_reached"
