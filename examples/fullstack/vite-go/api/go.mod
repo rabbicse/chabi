@@ -3,8 +3,8 @@ module example.com/chabi-fullstack-vite-go
 go 1.27.0
 
 require (
-	github.com/rabbicse/chabi/src v0.0.0
-	github.com/rabbicse/chabi/src/transport/grpc v0.0.0
+	github.com/rabbicse/chabi/src v0.3.0
+	github.com/rabbicse/chabi/src/transport/grpc v0.3.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12

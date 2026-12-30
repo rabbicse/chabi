@@ -58,9 +58,9 @@ WantedBy=multi-user.target
 ### Container
 
 ```sh
-docker build -t chabi:0.2.0 --build-arg VERSION=0.2.0 src
+docker build -t chabi:0.3.0 --build-arg VERSION=0.3.0 src
 docker run -d --name chabi -p 8080:8080 -p 9090:9090 -v chabi-data:/data \
-  -e CHABI_ADMIN_KEY="$CHABI_ADMIN_KEY" -e CHABI_ISSUER=https://id.example.com chabi:0.2.0
+  -e CHABI_ADMIN_KEY="$CHABI_ADMIN_KEY" -e CHABI_ISSUER=https://id.example.com chabi:0.3.0
 ```
 
 The image is distroless, runs as a non-root user, keeps all state under `/data`, and

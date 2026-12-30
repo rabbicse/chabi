@@ -69,10 +69,11 @@ func (l *logLines) with(message string) []map[string]any {
 	return out
 }
 
-// eventually waits until ok, for longer than a loaded machine needs.
+// eventually waits until ok, for up to a minute: with CHABI_KEYS_ENCRYPTION_KEY a first start
+// takes about 5 seconds under the race detector, and several times that on a loaded machine.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for range 2000 {
+	for range 12000 {
 		if ok() {
 			return
 		}

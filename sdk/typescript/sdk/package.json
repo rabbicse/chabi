@@ -1,6 +1,6 @@
 {
   "name": "@chabi/sdk",
-  "version": "0.0.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Chabi SDK for TypeScript and JavaScript: offline access-token verification and a client for the auth API. New, not independently reviewed, not published yet.",
   "license": "GPL-3.0-only",
