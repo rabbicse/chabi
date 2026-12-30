@@ -71,6 +71,24 @@ class SharedCasesTest(unittest.TestCase):
                     exchange(broken, build("GET", case["path"], bearer=case["bearer"]))
                 self.assertEqual(case["path"].split("?")[0] in str(caught.exception), case["shown"])
 
+    def test_requests_and_what_their_errors_show(self) -> None:
+        self.assertTrue(CASES["requests"])
+        for case in CASES["requests"]:
+            request = build(case["method"], case["path"], body=case.get("body"))
+            error = {"code": "invalid_input", "message": case["message"]}
+            body = json.dumps({"error": error, "meta": {"request_id": case["request_id"]}}).encode()
+            with self.subTest(case["name"]):
+                with self.assertRaises(ChabiApiError) as caught:
+                    read(exchange(lambda _, body=body: Response(400, {}, body), request))
+                self.assertEqual(
+                    (caught.exception.code, caught.exception.message, caught.exception.request_id),
+                    (
+                        "invalid_input",
+                        case["message"] if case["message_shown"] else HIDDEN,
+                        case["request_id"] if case["request_id_shown"] else None,
+                    ),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

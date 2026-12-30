@@ -35,6 +35,7 @@ class Codes:
     ACCOUNT_DISABLED = "account_disabled"
     EMAIL_NOT_VERIFIED = "email_not_verified"
     SIGN_UP_CLOSED = "sign_up_closed"
+    CONFLICT = "conflict"
     INVALID_VERIFICATION_TOKEN = "invalid_verification_token"
     INVITATION_CLOSED = "invitation_closed"
     INVITATION_IN_PROGRESS = "invitation_in_progress"

@@ -584,7 +584,8 @@ def path_for(
             raise TypeError(f"{name} must be a whole number")
         query[name] = number
     for name, text in (filters or {}).items():
-        _put_text(query, name, text)
+        if text != "":  # which filters nothing
+            _put_text(query, name, text)
     return f"{path}?{urllib.parse.urlencode(query)}" if query else path
 
 
@@ -839,6 +840,13 @@ def _texts(raw: Mapping[str, Any], name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _given_texts(raw: Mapping[str, Any], name: str) -> tuple[str, ...]:
+    """A list of strings that has to be there: an absent one shown as empty would mislead."""
+    if raw.get(name) is None:
+        raise _invalid(name)
+    return _texts(raw, name)
+
+
 def _flag(raw: Mapping[str, Any], name: str) -> bool:
     value = raw.get(name)
     if not isinstance(value, bool):
@@ -913,8 +921,8 @@ def to_invitation(answer: Any) -> Invitation:
         email=_text(raw, "email"),
         name=_optional_text(raw, "name") or "",
         status=_text(raw, "status"),
-        role_ids=_texts(raw, "role_ids"),
-        group_ids=_texts(raw, "group_ids"),
+        role_ids=_given_texts(raw, "role_ids"),
+        group_ids=_given_texts(raw, "group_ids"),
         invited_by_type=_text(raw, "invited_by_type"),
         invited_by=_optional_text(raw, "invited_by") or "",
         mailed=_flag(raw, "mailed"),

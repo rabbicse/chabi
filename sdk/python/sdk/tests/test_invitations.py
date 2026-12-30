@@ -210,6 +210,8 @@ class AdministratorTest(unittest.TestCase):
                     ({"limit": 7}, "?limit=7"),
                     ({"offset": 40}, "?offset=40"),
                     ({"status": "expired"}, "?status=expired"),
+                    ({"status": ""}, ""),
+                    ({"limit": 7, "status": ""}, "?limit=7"),
                     ({"limit": 1, "offset": 0, "status": "a&b=\u00e9"}, "?limit=1&offset=0&status=a%26b%3D%C3%A9"),
                 ):
                     done(client.list_invitations(ADMIN_TOKEN, "tenant-1", **given))
@@ -258,6 +260,17 @@ class AdministratorTest(unittest.TestCase):
                         self.assertIsNone(result.token)
                         self.assertIs(result.invitation.mailed, True)
 
+    def test_send_email_decides_on_the_token(self) -> None:
+        with server_side() as (fake, _):
+            for client in both_confidential(fake):
+                for name in ("create_invitation", "resend_invitation"):
+                    ids = (*called(name).ids, *called(name).arguments)
+                    for given, mailed in (({}, True), ({"send_email": True}, True), ({"send_email": False}, False)):
+                        with self.subTest(client=type(client).__name__, call=name, given=given):
+                            result = done(getattr(client, name)(ADMIN_TOKEN, *ids, **given))
+                            self.assertIs(result.invitation.mailed, mailed)
+                            self.assertEqual(result.token, None if mailed else INVITATION_TOKEN)
+
     def test_without_a_bearer_nothing_is_sent(self) -> None:
         with server_side() as (fake, _):
             for client in both_confidential(fake):
@@ -284,6 +297,8 @@ class AdministratorTest(unittest.TestCase):
             wrong: list[Any] = [None, "TOKEN-MARKER", 7, [], {}, having(role_ids="r")(INVITATION)]
             for name in ("id", "tenant_id", "email", "status", "invited_by_type", "mailed", "expires_at", "created_at", "updated_at"):
                 wrong += [without(name)(INVITATION), having(**{name: ["TOKEN-MARKER"]})(INVITATION)]
+            for name in ("role_ids", "group_ids"):
+                wrong += [without(name)(INVITATION), having(**{name: None})(INVITATION)]
             for name in ("name", "group_ids", "invited_by", "user_id", "closed_at"):
                 wrong.append(having(**{name: 7})(INVITATION))
             return wrong
@@ -541,7 +556,8 @@ class SecretTest(unittest.TestCase):
         codes = (Codes.SIGN_UP_CLOSED, Codes.INVITATION_CLOSED, Codes.INVITATION_IN_PROGRESS)
         self.assertEqual(codes, ("sign_up_closed", "invitation_closed", "invitation_in_progress"))
         self.assertEqual(Codes.INVALID_VERIFICATION_TOKEN, "invalid_verification_token")
-        self.assertLessEqual({*codes, Codes.INVALID_VERIFICATION_TOKEN}, Codes.ALL)
+        self.assertEqual(Codes.CONFLICT, "conflict")
+        self.assertLessEqual({*codes, Codes.INVALID_VERIFICATION_TOKEN, Codes.CONFLICT}, Codes.ALL)
         with server_side() as (fake, _):
             for client in both_confidential(fake):
                 for call, path, code in (

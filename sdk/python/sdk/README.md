@@ -256,6 +256,10 @@ user = client.accept_invitation(token, password, name, fields={"team": None})  #
   (`Codes.INVALID_VERIFICATION_TOKEN`), whatever is wrong with it.
 - **A new invitation for the same address replaces the open one,** whose token stops working. There is no
   `Idempotency-Key`: when an answer is lost, make the invitation again.
+- **An invitation that gives `chabi:admin`** works only while the administrator who sent it last is one. One
+  that was sent with the root key always does.
+- When two administrators invite the same address, or send an invitation again, at the same time, one of them
+  gets `conflict` (`Codes.CONFLICT`), and the token of the other works.
 - The values of an invitation are gone once it is closed or expired. One that is sent again after it expired
   has lost them.
 - `accept_invitation` does not sign the user in. When its answer is lost, the account may have been made: try

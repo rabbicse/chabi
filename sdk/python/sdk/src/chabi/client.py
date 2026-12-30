@@ -953,7 +953,8 @@ class ConfidentialClient(ConfidentialRules):
 
         The person gets the roles, the groups and the values of ``fields``, also of fields that only
         administrators see. A role with the permission ``chabi:admin`` makes them an administrator
-        of the tenant.
+        of the tenant, and such an invitation works only while the one who sent it last is an
+        administrator; one sent with the root key always does.
 
         An open invitation for the same address is replaced, and its token stops working. So when an
         answer is lost, making the invitation again is safe, and mails again. ``email_taken``: the
@@ -984,7 +985,8 @@ class ConfidentialClient(ConfidentialRules):
     ) -> list[Invitation]:
         """One page of the invitations of the tenant, the newest first; as ``list_groups``.
 
-        ``status`` is ``pending``, ``accepted``, ``revoked`` or ``expired``, and leaves the others out.
+        ``status`` is ``pending``, ``accepted``, ``revoked`` or ``expired``, and leaves the others out;
+        an empty one is no filter.
         """
         page, filters = {"limit": limit, "offset": offset}, {"status": status}
         request = self._manage(
@@ -1013,7 +1015,11 @@ class ConfidentialClient(ConfidentialRules):
 
         ``expires_in_seconds``, ``send_email`` and the result are as in ``create_invitation``: what
         was given there does not count here. The values of the fields of an expired invitation are
-        gone. ``invitation_closed``: it was accepted or revoked.
+        gone. The bearer becomes its sender: see ``create_invitation``.
+
+        ``invitation_closed``: it was accepted or revoked. ``email_taken``: the address has an account
+        by now. ``invitation_in_progress``: it is being accepted. ``conflict``: somebody else sent it
+        again at the same time, and their token is the one that works.
         """
         ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
         body = _ops.invitation_sending(expires_in_seconds, send_email)
@@ -1026,7 +1032,7 @@ class ConfidentialClient(ConfidentialRules):
         """Ends an invitation, also an expired one: its token stops working.
 
         ``invitation_closed``: it was accepted or revoked before. ``invitation_in_progress``: it is
-        being accepted at this moment.
+        being accepted at this moment. ``conflict``: somebody sent it again at the same time.
         """
         ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
         _ops.read_nothing(self._send(self._manage(_ops.REVOKE_INVITATION, bearer, ids), forwarded))

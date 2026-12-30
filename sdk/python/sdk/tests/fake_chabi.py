@@ -1080,7 +1080,7 @@ INVITATION_INFO: dict[str, Any] = {
 }
 
 _SENDING = ("expires_in_seconds", "send_email")
-_SENT = {"invitation": INVITATION, "token": INVITATION_TOKEN}
+_SENT = object()  # the answer depends on the request
 # What each route answers, and the members it knows.
 _INVITATION_ROUTES: dict[tuple[str, str], tuple[Any, tuple[str, ...]]] = {
     ("POST", "tenants/*/invitations"): (_SENT, ("email", "name", "role_ids", "group_ids", "fields", *_SENDING)),
@@ -1111,7 +1111,13 @@ def _managed(method: str, path: str, headers: dict[str, str], body: bytes) -> _A
         raise _error(400, "invalid_json", "this route takes no body")
     if route in _INVITATION_ROUTES:
         data = _INVITATION_ROUTES[route][0]
-        return _Answer(204) if data is None else _Answer(200, {"data": data})
+        if data is None:
+            return _Answer(204)
+        if data is _SENT:
+            # As Chabi: the token is there only when it was not mailed.
+            mailed = given.get("send_email") is not False
+            data = {"invitation": {**INVITATION, "mailed": mailed}, **({} if mailed else {"token": INVITATION_TOKEN})}
+        return _Answer(201 if route == ("POST", "tenants/*/invitations") else 200, {"data": data})
     data = _GROUP_ROUTES[route]
     if data is None:
         return _Answer(204)
