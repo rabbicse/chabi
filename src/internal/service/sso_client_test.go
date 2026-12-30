@@ -53,7 +53,7 @@ func ssoClientSetup(t *testing.T, st store.Store, mod func(*service.Options)) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	return env, tn, app, secret
+	return env, tn, app.Application, secret
 }
 
 func TestAuthenticateSSOClientRefusesOrigin(t *testing.T) {
@@ -136,7 +136,7 @@ func TestAuthenticateSSOClient(t *testing.T) {
 			// Give it a secret hash that matches the secret sent, so that only
 			// the type rule can refuse it.
 			p.ClientSecretHash = security.HashToken("chs_public")
-			if err := env.Store.UpdateApplication(ctx, p, p.UpdatedAt); err != nil {
+			if err := env.Store.UpdateApplication(ctx, p.Application, p.UpdatedAt); err != nil {
 				t.Fatal(err)
 			}
 			return p.ClientID, "chs_public"

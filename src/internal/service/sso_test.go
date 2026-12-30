@@ -926,9 +926,9 @@ func TestSSONeverUsesTheLookup(t *testing.T) {
 // sign-in app, even where it would skip it for the sign-in app's own login.
 func TestSSORememberedDeviceDoesNotSkipMFA(t *testing.T) {
 	w := newSSOWorldWith(t, withMFA)
-	var err error
-	w.signIn, err = w.Svc.UpdateApplication(ctx, w.tenant.ID, w.signIn.ID, service.ApplicationInput{TrackDevices: ptr(true)}, meta)
+	signIn, err := w.Svc.UpdateApplication(ctx, w.tenant.ID, w.signIn.ID, service.ApplicationInput{TrackDevices: ptr(true)}, meta)
 	must(t, err)
+	w.signIn = signIn.Application
 	_, err = w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(30)}, meta)
 	must(t, err)
 	secret := w.enrolMFA(w.user)

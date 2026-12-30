@@ -19,7 +19,7 @@ func (a *api) GetMe(ctx context.Context, _ *chabipb.GetMeRequest) (*chabipb.GetM
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.GetMeResponse{User: userMsg(pr.User), Roles: pr.Roles, Permissions: pr.Permissions, Etag: service.ProfileETag(pr)}, nil
+	return &chabipb.GetMeResponse{User: userMsg(pr.UserView), Roles: pr.Roles, Permissions: pr.Permissions, Etag: service.ProfileETag(pr)}, nil
 }
 
 func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chabipb.UpdateMeResponse, error) {
@@ -37,7 +37,7 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.UpdateMeResponse{User: userMsg(pr.User), Etag: service.ProfileETag(pr)}, nil
+	return &chabipb.UpdateMeResponse{User: userMsg(pr.UserView), Etag: service.ProfileETag(pr)}, nil
 }
 
 func (a *api) ChangePassword(ctx context.Context, req *chabipb.ChangePasswordRequest) (*chabipb.ChangePasswordResponse, error) {

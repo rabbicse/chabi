@@ -40,7 +40,7 @@ func (r *resolver) UpdateMe(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	u := newUser(pr.User)
+	u := newUser(pr.UserView)
 	u.Etag = service.ProfileETag(pr)
 	return u, nil
 }

@@ -14,7 +14,7 @@ type clientFields struct {
 
 type loginResponse struct {
 	*service.Tokens
-	User *domain.User `json:"user"`
+	User *service.UserView `json:"user"`
 }
 
 func (a *API) register(w http.ResponseWriter, r *http.Request) error {

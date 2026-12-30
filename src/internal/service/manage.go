@@ -217,9 +217,9 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 // the returned secret is shown exactly once; only its hash is stored, so a
 // public application, and a replay under m.IdempotencyKey (which makes the
 // create idempotent), return "".
-func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
+func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*ApplicationView, string, error) {
 	var (
-		a      *domain.Application
+		a      *ApplicationView
 		secret string
 	)
 	err := s.idempotent(ctx, m, opApplicationCreate, tenantID, in,
@@ -230,7 +230,7 @@ func (s *Service) CreateApplication(ctx context.Context, tenantID string, in App
 			return a.ID, nil
 		},
 		func(id string) (err error) {
-			a, err = s.store.GetApplication(ctx, tenantID, id)
+			a, err = s.GetApplication(ctx, tenantID, id)
 			return err
 		})
 	if err != nil {
@@ -239,7 +239,7 @@ func (s *Service) CreateApplication(ctx context.Context, tenantID string, in App
 	return a, secret, nil
 }
 
-func (s *Service) createApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*domain.Application, string, error) {
+func (s *Service) createApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*ApplicationView, string, error) {
 	typ := deref(in.Type)
 	if typ == "" {
 		typ = domain.AppConfidential
@@ -265,6 +265,12 @@ func (s *Service) createApplication(ctx context.Context, tenantID string, in App
 		secret = security.NewToken("chs_")
 		a.ClientSecretHash = security.HashToken(secret)
 	}
+	// Before the write: the secret is shown once, so a failed read must not
+	// follow it.
+	view, err := s.applicationView(ctx, a)
+	if err != nil {
+		return nil, "", err
+	}
 	if err := s.store.CreateApplication(ctx, a); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, "", domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
@@ -273,28 +279,46 @@ func (s *Service) createApplication(ctx context.Context, tenantID string, in App
 	}
 	s.originsVersion.Add(1)
 	s.audit(ctx, tenantID, "application.created", m, a.ID, map[string]string{"client_id": a.ClientID, "type": a.Type})
-	return a, secret, nil
+	return view, secret, nil
 }
 
-func (s *Service) GetApplication(ctx context.Context, tenantID, id string) (*domain.Application, error) {
-	return s.store.GetApplication(ctx, tenantID, id)
+func (s *Service) GetApplication(ctx context.Context, tenantID, id string) (*ApplicationView, error) {
+	a, err := s.store.GetApplication(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.applicationView(ctx, a)
 }
 
-func (s *Service) ListApplications(ctx context.Context, tenantID string, req PageRequest) ([]*domain.Application, PageInfo, error) {
-	return listPage(req, listScope("applications", tenantID), func(a *domain.Application) store.Cursor { return store.Cursor{CreatedAt: a.CreatedAt, ID: a.ID} },
+func (s *Service) ListApplications(ctx context.Context, tenantID string, req PageRequest) ([]*ApplicationView, PageInfo, error) {
+	as, info, err := listPage(req, listScope("applications", tenantID), func(a *domain.Application) store.Cursor { return store.Cursor{CreatedAt: a.CreatedAt, ID: a.ID} },
 		func(p store.Page) ([]*domain.Application, int, error) {
 			return s.store.ListApplications(ctx, tenantID, p)
 		})
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	views, err := s.applicationViews(ctx, tenantID, as)
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	return views, info, nil
 }
 
-func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in ApplicationInput, m Meta) (*domain.Application, error) {
+func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in ApplicationInput, m Meta) (*ApplicationView, error) {
 	var a *domain.Application
 	err := writeCAS(m.IfMatch != "", func() (err error) {
 		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
 			return err
 		}
-		if err := checkIfMatch(m.IfMatch, a); err != nil {
-			return err
+		if m.IfMatch != "" {
+			current, err := s.applicationView(ctx, a)
+			if err != nil {
+				return err
+			}
+			if err := checkIfMatch(m.IfMatch, current); err != nil {
+				return err
+			}
 		}
 		read := a.UpdatedAt
 		if in.Type != nil && *in.Type != a.Type {
@@ -335,7 +359,7 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 			}
 		}
 	}
-	return a, nil
+	return s.applicationView(ctx, a)
 }
 
 // DeleteApplication deletes an application with its sessions. Deleting the
@@ -368,11 +392,12 @@ func (s *Service) DeleteApplication(ctx context.Context, tenantID, id string, m 
 }
 
 // RotateApplicationSecret replaces the client secret; the old one stops working immediately.
-func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id string, m Meta) (*domain.Application, string, error) {
+func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id string, m Meta) (*ApplicationView, string, error) {
 	secret := security.NewToken("chs_")
-	var a *domain.Application
+	var view *ApplicationView
 	err := writeCAS(false, func() (err error) {
-		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
+		a, err := s.store.GetApplication(ctx, tenantID, id)
+		if err != nil {
 			return err
 		}
 		if a.Type != domain.AppConfidential {
@@ -380,13 +405,17 @@ func (s *Service) RotateApplicationSecret(ctx context.Context, tenantID, id stri
 		}
 		read := a.UpdatedAt
 		a.ClientSecretHash, a.UpdatedAt = security.HashToken(secret), s.touch(read)
+		// Before the write, as in createApplication.
+		if view, err = s.applicationView(ctx, a); err != nil {
+			return err
+		}
 		return s.store.UpdateApplication(ctx, a, read)
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	s.audit(ctx, tenantID, "application.secret_rotated", m, a.ID, nil)
-	return a, secret, nil
+	s.audit(ctx, tenantID, "application.secret_rotated", m, view.ID, nil)
+	return view, secret, nil
 }
 
 // OriginsVersion changes every time an application is created, updated or
@@ -413,7 +442,7 @@ type UserInput struct {
 // AdminCreateUser creates a user on behalf of an administrator.
 // m.IdempotencyKey makes it idempotent; the password is left out of the
 // request's fingerprint, so a retry that differs only in it replays.
-func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
+func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*UserView, error) {
 	scrubbed := in
 	scrubbed.Password = nil
 	var u *domain.User
@@ -431,7 +460,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserI
 	if err != nil {
 		return nil, err
 	}
-	return u, nil
+	return s.adminUserView(ctx, u)
 }
 
 func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
@@ -446,21 +475,37 @@ func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserI
 	return u, nil
 }
 
-func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*domain.User, error) {
-	return s.store.GetUser(ctx, tenantID, id)
+func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*UserView, error) {
+	u, err := s.store.GetUser(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.adminUserView(ctx, u)
 }
 
-func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*domain.User, PageInfo, error) {
-	return listPage(req, listScope("users", tenantID, f.Email, f.Status), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
+func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*UserView, PageInfo, error) {
+	us, info, err := listPage(req, listScope("users", tenantID, f.Email, f.Status), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
 		func(p store.Page) ([]*domain.User, int, error) { return s.store.ListUsers(ctx, tenantID, f, p) })
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	views, err := s.adminUserViews(ctx, tenantID, us)
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	return views, info, nil
 }
 
 // UpdateUser edits profile fields. Disabling a user ends their shared
 // sign-ins, revokes all their sessions and ends the trust of their remembered
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
-func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*domain.User, error) {
-	return s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return u, nil })
+func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*UserView, error) {
+	u, err := s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return s.adminUserView(ctx, u) })
+	if err != nil {
+		return nil, err
+	}
+	return s.adminUserView(ctx, u)
 }
 
 // updateUser is UpdateUser with If-Match compared against view(u), the
@@ -530,7 +575,7 @@ func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) e
 }
 
 // UnlockUser clears the lockouts for wrong passwords and wrong MFA codes.
-func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*domain.User, error) {
+func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*UserView, error) {
 	if err := s.store.ClearLoginFailures(ctx, tenantID, id, nil); err != nil {
 		return nil, err
 	}
@@ -538,7 +583,7 @@ func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "user.unlocked", m, id, nil)
-	return s.store.GetUser(ctx, tenantID, id)
+	return s.GetUser(ctx, tenantID, id)
 }
 
 // ---- permissions & roles ----
@@ -957,7 +1002,7 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 // Profile is the signed-in user as /users/me shows it in every transport:
 // the user with the names of their roles and permissions, read live.
 type Profile struct {
-	*domain.User
+	*UserView
 	Roles       []string `json:"roles"`
 	Permissions []string `json:"permissions"`
 }
@@ -979,7 +1024,11 @@ func (s *Service) profileOf(ctx context.Context, u *domain.User) (*Profile, erro
 	if perms == nil {
 		perms = []string{}
 	}
-	return &Profile{User: u, Roles: roles, Permissions: perms}, nil
+	view, err := s.userView(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return &Profile{UserView: view, Roles: roles, Permissions: perms}, nil
 }
 
 // GetProfile is the profile of the principal's user.

@@ -74,7 +74,7 @@ func tenantPolicyMsg(p *service.TenantPolicy) *chabipb.TenantPolicy {
 	}
 }
 
-func applicationMsg(a *domain.Application) *chabipb.Application {
+func applicationMsg(a *service.ApplicationView) *chabipb.Application {
 	return &chabipb.Application{
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
@@ -84,7 +84,7 @@ func applicationMsg(a *domain.Application) *chabipb.Application {
 	}
 }
 
-func userMsg(u *domain.User) *chabipb.User {
+func userMsg(u *service.UserView) *chabipb.User {
 	return &chabipb.User{
 		Id: u.ID, TenantId: u.TenantID, Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified,

@@ -109,7 +109,7 @@ func spaRequest(t *testing.T, w *world) (*domain.Application, service.AuthorizeR
 		RedirectURIs: &[]string{"https://app.example.com/cb"}, TrackDevices: ptr(true)}, meta)
 	must(t, err)
 	sum := sha256.Sum256([]byte(strings.Repeat("v", 43)))
-	return app, service.AuthorizeRequest{ClientID: app.ClientID, RedirectURI: "https://app.example.com/cb",
+	return app.Application, service.AuthorizeRequest{ClientID: app.ClientID, RedirectURI: "https://app.example.com/cb",
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256"}
 }
 
@@ -284,7 +284,7 @@ func TestRefreshLeavesTheDeviceAloneWhenTheAppStopsTracking(t *testing.T) {
 	w.Clock.Advance(time.Hour)
 	m := meta
 	m.IP = "198.51.100.8"
-	_, err = w.Svc.Refresh(ctx, app, tok.RefreshToken, m)
+	_, err = w.Svc.Refresh(ctx, app.Application, tok.RefreshToken, m)
 	must(t, err)
 	if d := w.device(w.tenant.ID, u.ID, tok.Device.ID); !d.LastSeenAt.Equal(before.LastSeenAt) || d.LastIP != before.LastIP {
 		t.Fatalf("refresh touched the device of an app that no longer tracks devices: %+v", d)
@@ -341,7 +341,7 @@ func TestSkippedMFADoesNotSurviveItsDeviceBeingRemovedOPAQUE(t *testing.T) {
 			_, err := w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{MFARememberDays: ptr(7)}, meta)
 			must(t, err)
 			rec := ow.registerOPAQUE(w.user)
-			signIn := func(m service.Meta) (*service.Tokens, *domain.User, error) {
+			signIn := func(m service.Meta) (*service.Tokens, *service.UserView, error) {
 				s, err := w.Svc.OPAQUELoginStart(ctx, w.app, w.user.Email, ke1, m)
 				must(t, err)
 				return w.Svc.OPAQUELoginFinish(ctx, w.app, s.LoginID, proof(rec.Record, ke1), m)

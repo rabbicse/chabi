@@ -82,7 +82,7 @@ func (s *Service) StartExternalAuthorize(ctx context.Context, req AuthorizeReque
 // FinishExternalLogin finishes a sign-in from StartExternalLogin with the
 // code the provider sent back. For a user with MFA, it returns
 // ErrMFARequired, and LoginMFA (or a security key) finishes the sign-in.
-func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Application, provider, state, code string, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Application, provider, state, code string, m Meta) (*Tokens, *UserView, error) {
 	if !s.SocialEnabled() {
 		return nil, nil, domain.ErrNotFound
 	}

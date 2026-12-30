@@ -192,7 +192,7 @@ type RegisterInput struct {
 // stored. Without required verification the caller learns of the conflict
 // (ErrEmailTaken): an unverified address proves nothing about its owner, so
 // there is no inbox to move the answer to.
-func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
+func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*UserView, error) {
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
@@ -206,14 +206,14 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
 	s.sendVerification(ctx, u)
-	return u, nil
+	return s.userView(ctx, u)
 }
 
 // registerTaken handles a registration for an address that has an account.
 // The input was fully validated (and the password hashed, or the OPAQUE
 // upload checked) before the conflict was found, so the work done matches a
 // real sign-up.
-func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*UserView, error) {
 	email, _ := normalizeEmail(in.Email)
 	name, _ := validateDisplayName("name", in.Name, false)
 	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, email)
@@ -233,8 +233,8 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in
 	}
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
 	now := s.now()
-	return &domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: email, Name: name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}, nil
+	return s.userView(ctx, &domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: email, Name: name,
+		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now})
 }
 
 func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
@@ -290,7 +290,7 @@ func (s *Service) createUserWithHash(ctx context.Context, id, tenantID, email, n
 
 // Login verifies credentials and opens a session. For a user with MFA, it
 // returns ErrMFARequired instead, and LoginMFA finishes the sign-in.
-func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *UserView, error) {
 	// Before the password: with a bad proof a right and a wrong one must not
 	// be answered differently.
 	if err := s.checkIssuance(app, m); err != nil {
@@ -304,10 +304,16 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 }
 
 // signIn opens a session for a user who has completed every sign-in step.
-func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *UserView, error) {
 	// Before the proof is recorded: a sign-in refused for its size writes
 	// nothing but its audit event.
 	g, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Also before anything is written, so that a failed read leaves no session.
+	// The view holds u itself, which gets its last_login_at below.
+	view, err := s.userView(ctx, u)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -335,7 +341,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 		md["method"] = m.method
 	}
 	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, s.bindingMetadata(ctx, md, m, tokens))
-	return tokens, u, nil
+	return tokens, view, nil
 }
 
 // verifyCredentials is the first step of every password sign-in: lockout,

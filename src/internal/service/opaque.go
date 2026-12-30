@@ -164,7 +164,7 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 
 // OPAQUELoginFinish is the second step of an OPAQUE sign-in. For a user with
 // MFA, it returns ErrMFARequired, and LoginMFA finishes the sign-in.
-func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application, loginID string, ke3 []byte, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application, loginID string, ke3 []byte, m Meta) (*Tokens, *UserView, error) {
 	if s.opaque == nil {
 		return nil, nil, domain.ErrNotFound
 	}
@@ -394,7 +394,7 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 // within OPAQUERegistrationTTL after that user was deleted, though, creates
 // the user again with the same ID (the same sub): that is what lets a
 // sign-up whose record could not be stored be finished again.
-func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
+func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*UserView, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
 	}
@@ -442,7 +442,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
 	s.sendVerification(ctx, u)
-	return u, nil
+	return s.userView(ctx, u)
 }
 
 // storeOPAQUERecord stores rec as u's password, with the compare-and-swap

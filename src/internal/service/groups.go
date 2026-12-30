@@ -52,14 +52,22 @@ func (s *Service) ListGroups(ctx context.Context, tenantID string, req PageReque
 }
 
 // ListGroupMembers lists the group's users, newest user first.
-func (s *Service) ListGroupMembers(ctx context.Context, tenantID, groupID string, req PageRequest) ([]*domain.User, PageInfo, error) {
+func (s *Service) ListGroupMembers(ctx context.Context, tenantID, groupID string, req PageRequest) ([]*UserView, PageInfo, error) {
 	if _, err := s.store.GetGroup(ctx, tenantID, groupID); err != nil {
 		return nil, PageInfo{}, err
 	}
-	return listPage(req, listScope("group_members", tenantID, groupID), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
+	us, info, err := listPage(req, listScope("group_members", tenantID, groupID), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
 		func(p store.Page) ([]*domain.User, int, error) {
 			return s.store.ListGroupMembers(ctx, tenantID, groupID, p)
 		})
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	views, err := s.adminUserViews(ctx, tenantID, us)
+	if err != nil {
+		return nil, PageInfo{}, err
+	}
+	return views, info, nil
 }
 
 // UpdateGroup changes the name and the description; nil leaves one as it is.

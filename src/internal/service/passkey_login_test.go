@@ -43,12 +43,12 @@ func answer(st *service.PasskeyStart, pk fidotest.Passkey, mods ...func(*fidotes
 	return pk.Assertion()
 }
 
-func (w *passkeyWorld) finish(st *service.PasskeyStart, pk fidotest.Passkey, mods ...func(*fidotest.Passkey)) (*service.Tokens, *domain.User, error) {
+func (w *passkeyWorld) finish(st *service.PasskeyStart, pk fidotest.Passkey, mods ...func(*fidotest.Passkey)) (*service.Tokens, *service.UserView, error) {
 	return w.Svc.FinishPasskeyLogin(ctx, w.app, st.ChallengeID, answer(st, pk, mods...), meta)
 }
 
 // signIn runs the whole ceremony.
-func (w *passkeyWorld) signIn(pk fidotest.Passkey, mods ...func(*fidotest.Passkey)) (*service.Tokens, *domain.User, error) {
+func (w *passkeyWorld) signIn(pk fidotest.Passkey, mods ...func(*fidotest.Passkey)) (*service.Tokens, *service.UserView, error) {
 	return w.finish(w.start(), pk, mods...)
 }
 
@@ -193,7 +193,7 @@ func TestPasskeyChallengeRules(t *testing.T) {
 	pk := w.addPasskey("pk-1")
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
-	w.setRP(other, rpID, rpOrigin)
+	w.setRP(other.Application, rpID, rpOrigin)
 
 	cases := map[string]func() (string, []byte){
 		"used": func() (string, []byte) {
@@ -209,7 +209,7 @@ func TestPasskeyChallengeRules(t *testing.T) {
 			return st.ChallengeID, answer(st, pk)
 		},
 		"other application": func() (string, []byte) {
-			st, err := w.Svc.BeginPasskeyLogin(ctx, other, meta)
+			st, err := w.Svc.BeginPasskeyLogin(ctx, other.Application, meta)
 			must(t, err)
 			return st.ChallengeID, answer(st, pk)
 		},

@@ -465,7 +465,7 @@ func TestRememberedDeviceInTheCodeFlow(t *testing.T) {
 	if res.Device == nil || res.Device.Token == "" {
 		t.Fatal("the authorization must return the new device")
 	}
-	tok, _, err := w.Svc.ExchangeCode(ctx, app, res.Code, req.RedirectURI, verifier, meta)
+	tok, _, err := w.Svc.ExchangeCode(ctx, app.Application, res.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if tok.Device != nil || w.session(tok.SessionID).DeviceID != res.Device.ID {
 		t.Fatal("the code's session must be on the device")
@@ -672,10 +672,11 @@ func TestLegacyLockForgetsRememberedDevices(t *testing.T) {
 	app, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("legacy"),
 		RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
 	must(t, err)
-	w.user, err = w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+	u, err := w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 		base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")), meta)
 	must(t, err)
-	must(t, w.Svc.ForgotPassword(ctx, app, "ada@example.com", meta))
+	w.user = u.User
+	must(t, w.Svc.ForgotPassword(ctx, app.Application, "ada@example.com", meta))
 	must(t, w.Svc.ResetPassword(ctx, w.lastToken("chp_"), password, meta))
 	w.p = w.principal(w.login("ada@example.com"))
 	w.enrol()
@@ -683,9 +684,9 @@ func TestLegacyLockForgetsRememberedDevices(t *testing.T) {
 	must(t, err)
 	tok := w.remember("")
 	for range 5 {
-		id, _, _, err := w.Svc.LegacyChallenge(ctx, app, "ada")
+		id, _, _, err := w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 		must(t, err)
-		w.Svc.LegacyVerify(ctx, app, "ada", id, make([]byte, 32), meta)
+		w.Svc.LegacyVerify(ctx, app.Application, "ada", id, make([]byte, 32), meta)
 	}
 	if u, _ := w.Store.GetUser(ctx, w.tenant.ID, w.user.ID); u.LockedUntil == nil {
 		t.Fatal("the user is not locked")
@@ -734,7 +735,7 @@ func TestDevicesAreOffUnlessTheApplicationTracksThem(t *testing.T) {
 	}
 	mailsBefore := len(w.Mail.Messages)
 	for _, token := range []string{"", known.Device.Token} {
-		tok, _, err := w.Svc.Login(ctx, plain, u.Email, password, withDevice(token))
+		tok, _, err := w.Svc.Login(ctx, plain.Application, u.Email, password, withDevice(token))
 		must(t, err)
 		if tok.Device != nil || w.session(tok.SessionID).DeviceID != "" {
 			t.Fatalf("a non-tracking application got device %+v", tok.Device)
@@ -749,7 +750,7 @@ func TestDevicesAreOffUnlessTheApplicationTracksThem(t *testing.T) {
 	if az.Device != nil {
 		t.Fatalf("a non-tracking application's authorization got device %+v", az.Device)
 	}
-	tok, _, err := w.Svc.ExchangeCode(ctx, plain, az.Code, req.RedirectURI, verifier, meta)
+	tok, _, err := w.Svc.ExchangeCode(ctx, plain.Application, az.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if w.session(tok.SessionID).DeviceID != "" {
 		t.Fatal("a non-tracking application's code opened a session on a device")
@@ -767,7 +768,7 @@ func TestDevicesAreOffUnlessTheApplicationTracksThem(t *testing.T) {
 	if !on.TrackDevices {
 		t.Fatal("tracking was not turned on")
 	}
-	if tok, _, err := w.Svc.Login(ctx, on, u.Email, password, withDevice(known.Device.Token)); err != nil || tok.Device == nil || tok.Device.ID != known.Device.ID {
+	if tok, _, err := w.Svc.Login(ctx, on.Application, u.Email, password, withDevice(known.Device.Token)); err != nil || tok.Device == nil || tok.Device.ID != known.Device.ID {
 		t.Fatalf("a tracking application must use the device: %+v, %v", tok, err)
 	}
 }
@@ -782,7 +783,7 @@ func TestTrustIsNotHonouredOnANonTrackingApp(t *testing.T) {
 	}
 	plain, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("plain")}, meta)
 	must(t, err)
-	got, _, err := w.Svc.Login(ctx, plain, w.user.Email, password, withDevice(tok.Device.Token))
+	got, _, err := w.Svc.Login(ctx, plain.Application, w.user.Email, password, withDevice(tok.Device.Token))
 	if got != nil {
 		t.Fatal("a non-tracking application honoured a remembered device")
 	}

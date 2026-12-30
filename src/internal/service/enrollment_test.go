@@ -264,15 +264,15 @@ func TestTenantMFARuleCoversEveryFirstStep(t *testing.T) {
 			RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
 		must(t, err)
 		verifier := []byte("0123456789abcdef0123456789abcdef")
-		u, err := w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+		u, err := w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 			base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString(verifier), meta)
 		must(t, err)
 		verify := func() (string, error) {
-			id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app, "ada")
+			id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 			must(t, err)
 			mac := hmac.New(sha256.New, verifier)
 			mac.Write(challenge)
-			return w.Svc.LegacyVerify(ctx, app, "ada", id, mac.Sum(nil), meta)
+			return w.Svc.LegacyVerify(ctx, app.Application, "ada", id, mac.Sum(nil), meta)
 		}
 		authorize := func(login string) error {
 			_, err := w.Svc.LegacyAuthorize(ctx, login, service.AuthorizeRequest{ClientID: app.ClientID,
@@ -436,7 +436,7 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 	must(t, err)
 	_, foreignApp, _ := w.newTenant("globex")
 	for name, bad := range map[string]error{
-		"another application": begin(otherApp, token),
+		"another application": begin(otherApp.Application, token),
 		"another tenant":      begin(foreignApp, token),
 		"damaged":             begin(w.app, token[:len(token)-4]+"AAAA"),
 		"garbage":             begin(w.app, "garbage"),
@@ -455,7 +455,7 @@ func TestEnrollmentTokenIsBound(t *testing.T) {
 	if stranger.TenantID == w.tenant.ID {
 		t.Fatal("the stranger is in this tenant")
 	}
-	crossed := service.EnrollmentTokenFor(w.Svc, w.app, stranger)
+	crossed := service.EnrollmentTokenFor(w.Svc, w.app, stranger.User)
 	wantErr(t, begin(w.app, crossed), domain.ErrInvalidEnrollmentToken)
 	_, _, err = w.Svc.LoginSecondStep(ctx, w.app, enrolIn(crossed, "123456"), meta)
 	wantErr(t, err, domain.ErrInvalidEnrollmentToken)

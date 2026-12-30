@@ -156,7 +156,7 @@ func (q applicationRequest) input() service.ApplicationInput {
 
 // applicationWithSecret is returned only by create and rotate-secret.
 type applicationWithSecret struct {
-	*domain.Application
+	*service.ApplicationView
 	ClientSecret string `json:"client_secret,omitempty"`
 }
 
@@ -174,7 +174,7 @@ func (a *API) createApplication(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	created(w, r, applicationWithSecret{Application: app, ClientSecret: secret}, service.ETag(app), replayed)
+	created(w, r, applicationWithSecret{ApplicationView: app, ClientSecret: secret}, service.ETag(app), replayed)
 	return nil
 }
 
@@ -245,7 +245,7 @@ func (a *API) rotateSecret(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, applicationWithSecret{Application: app, ClientSecret: secret})
+	respond(w, r, http.StatusOK, applicationWithSecret{ApplicationView: app, ClientSecret: secret})
 	return nil
 }
 

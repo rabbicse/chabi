@@ -102,7 +102,7 @@ type application struct {
 	Etag                   string
 }
 
-func newApplication(a *domain.Application) *application {
+func newApplication(a *service.ApplicationView) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
@@ -127,7 +127,7 @@ type user struct {
 	Etag                     string
 }
 
-func newUser(u *domain.User) *user {
+func newUser(u *service.UserView) *user {
 	return &user{ID: graphql.ID(u.ID), TenantID: graphql.ID(u.TenantID), Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt),
 		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: service.ETag(u)}
@@ -140,7 +140,7 @@ type profile struct {
 }
 
 func newProfile(p *service.Profile) *profile {
-	return &profile{User: newUser(p.User), Roles: p.Roles, Permissions: p.Permissions, Etag: service.ProfileETag(p)}
+	return &profile{User: newUser(p.UserView), Roles: p.Roles, Permissions: p.Permissions, Etag: service.ProfileETag(p)}
 }
 
 type permission struct {
@@ -269,7 +269,7 @@ type loginResult struct {
 	RecoveryCodes *[]string
 }
 
-func newLoginResult(t *service.Tokens, u *domain.User) *loginResult {
+func newLoginResult(t *service.Tokens, u *service.UserView) *loginResult {
 	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device), RecoveryCodes: optionalList(t.RecoveryCodes)}
 }
 

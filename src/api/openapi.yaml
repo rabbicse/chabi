@@ -5820,6 +5820,7 @@ components:
         track_devices: { $ref: "#/components/schemas/TrackDevices" }
         require_dpop: { $ref: "#/components/schemas/RequireDPoP" }
         sso_enabled: { type: boolean, description: "Whether single sign-on may open sessions for this application (not ready to use); absent when off." }
+        token_fields: { type: array, items: { type: string }, description: "Names of the user fields that this application's tokens list; empty when there are none." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationWithSecret:
@@ -5844,6 +5845,12 @@ components:
         last_login_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        fields:
+          type: object
+          additionalProperties: true
+          description: |
+            The user's values, by the name of the field; empty when there are none. An
+            administrator sees every field, the user only the ones that they may see.
     Profile:
       allOf:
         - $ref: "#/components/schemas/User"

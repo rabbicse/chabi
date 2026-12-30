@@ -268,7 +268,7 @@ func (w *opaqueWorld) start(email string) *service.OPAQUEStart {
 	return st
 }
 
-func (w *opaqueWorld) finish(st *service.OPAQUEStart, ke3 []byte) (*service.Tokens, *domain.User, error) {
+func (w *opaqueWorld) finish(st *service.OPAQUEStart, ke3 []byte) (*service.Tokens, *service.UserView, error) {
 	return w.Svc.OPAQUELoginFinish(ctx, w.app, st.LoginID, ke3, meta)
 }
 
@@ -611,7 +611,7 @@ func TestOPAQUELoginIsBoundToTheApplication(t *testing.T) {
 	u, rec := w.registered("ada@example.com")
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
-	_, _, err = w.Svc.OPAQUELoginFinish(ctx, other, w.start(u.Email).LoginID, proof(rec.Record, ke1), meta)
+	_, _, err = w.Svc.OPAQUELoginFinish(ctx, other.Application, w.start(u.Email).LoginID, proof(rec.Record, ke1), meta)
 	wantErr(t, err, domain.ErrInvalidCredentials)
 	if w.events("user.login.succeeded") != 0 {
 		t.Fatal("another application signed the user in")
@@ -804,11 +804,11 @@ func TestOPAQUEAuthorize(t *testing.T) {
 	_, err = w.Svc.AuthorizeWithOPAQUE(ctx, req, w.start(u.Email).LoginID, proof(rec.Record, ke1), "", meta)
 	wantErr(t, err, domain.ErrInvalidCredentials)
 
-	st, err := w.Svc.OPAQUELoginStart(ctx, app, u.Email, ke1, meta)
+	st, err := w.Svc.OPAQUELoginStart(ctx, app.Application, u.Email, ke1, meta)
 	must(t, err)
 	res, err := w.Svc.AuthorizeWithOPAQUE(ctx, req, st.LoginID, proof(rec.Record, ke1), "https://app.example.com", meta)
 	must(t, err)
-	tok, scope, err := w.Svc.ExchangeCode(ctx, app, res.Code, req.RedirectURI, verifier, meta)
+	tok, scope, err := w.Svc.ExchangeCode(ctx, app.Application, res.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if tok.IDToken == "" || scope != "openid" || res.State != "s" {
 		t.Fatalf("unexpected result %+v %q", tok, scope)
@@ -880,7 +880,7 @@ func (w *opaqueWorld) signUp(email string) (*domain.User, *domain.OPAQUERecord) 
 	must(w.t, err)
 	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	must(w.t, err)
-	return u, w.record(u.ID)
+	return u.User, w.record(u.ID)
 }
 
 // switchTo registers a new record for the signed-in caller.
@@ -1092,7 +1092,7 @@ func TestOPAQUERegistrationID(t *testing.T) {
 	for name, id := range map[string]string{
 		"damaged":               string(damaged),
 		"empty":                 "",
-		"another application's": start(other, "ada@example.com").RegistrationID,
+		"another application's": start(other.Application, "ada@example.com").RegistrationID,
 		"a login_id":            login.LoginID,
 		"a record ID":           otherRec.ID,
 	} {

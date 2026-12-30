@@ -122,7 +122,7 @@ func NewWorld(t *testing.T, st store.Store, mod func(*service.Options)) *World {
 		a, _, err := w.Svc.CreateApplication(ctx, w.Tenant.ID, service.ApplicationInput{Name: &name, Type: &typ,
 			RedirectURIs: &[]string{redirect}}, Meta)
 		w.must("create the application "+name, err)
-		return a
+		return a.Application
 	}
 	w.SignIn = app("sign-in", domain.AppConfidential, "https://login.example.com/cb")
 	w.Target = app("b", domain.AppPublic, Redirect)
@@ -147,7 +147,7 @@ func (w *World) Register(email string) *domain.User {
 	w.T.Helper()
 	u, err := w.Svc.Register(ctx, w.Other, service.RegisterInput{Email: email, Password: Password, Name: "Ada"}, Meta)
 	w.must("register "+email, err)
-	return u
+	return u.User
 }
 
 // Req is an authorization request for the target application.

@@ -145,7 +145,7 @@ func socialPasskeyWorld(t *testing.T) (*socialWorld, *passkeyWorld) {
 	tok, u, err := sw.signInWith(sw.app, googleAda)
 	must(t, err)
 	mw := &mfaWorld{world: sw.world}
-	mw.user, mw.p = u, sw.principal(tok)
+	mw.user, mw.p = u.User, sw.principal(tok)
 	return sw, &passkeyWorld{webauthnWorld: &webauthnWorld{mfaWorld: mw}}
 }
 

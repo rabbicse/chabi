@@ -79,7 +79,7 @@ func (l *legacyState) sweep(now time.Time) {
 
 // LegacyRegister creates a user from a client-derived salt and verifier.
 // Like Register, it is refused if the tenant has closed sign-up.
-func (s *Service) LegacyRegister(ctx context.Context, app *domain.Application, username, rawEmail, saltB64, verifierB64 string, m Meta) (*domain.User, error) {
+func (s *Service) LegacyRegister(ctx context.Context, app *domain.Application, username, rawEmail, saltB64, verifierB64 string, m Meta) (*UserView, error) {
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (s *Service) LegacyRegister(ctx context.Context, app *domain.Application, u
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID, "flow": "legacy"})
-	return u, nil
+	return s.userView(ctx, u)
 }
 
 // LegacyChallenge starts a login. Unknown usernames get a believable salt and

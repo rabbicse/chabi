@@ -100,3 +100,12 @@ func (s *Service) ProofForTest(ctx context.Context, d *DPoP) (*jwt.DPoPProof, er
 
 // CheckProofForTest exposes checkProof, which verifies without recording.
 func (s *Service) CheckProofForTest(d *DPoP) error { return s.checkProof(d) }
+
+// UserViewOf, AdminUserViewOf, AdminUserViewsOf and ApplicationViewsOf expose
+// the functions that make the views.
+var (
+	UserViewOf         = (*Service).userView
+	AdminUserViewOf    = (*Service).adminUserView
+	AdminUserViewsOf   = (*Service).adminUserViews
+	ApplicationViewsOf = (*Service).applicationViews
+)

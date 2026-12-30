@@ -362,9 +362,9 @@ func updatedAt(t *testing.T, update func(service.Meta) (any, error)) time.Time {
 	switch v := v.(type) {
 	case *domain.Tenant:
 		return v.UpdatedAt
-	case *domain.Application:
+	case *service.ApplicationView:
 		return v.UpdatedAt
-	case *domain.User:
+	case *service.UserView:
 		return v.UpdatedAt
 	case *service.Profile:
 		return v.UpdatedAt
@@ -445,10 +445,10 @@ func TestUpdatedAtMovesForwardOnOtherWrites(t *testing.T) {
 		must(t, err)
 		app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
 		must(t, err)
-		u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+		u, err := weak.Svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
 		must(t, err)
 		strong := testutil.NewEnv(t, st, func(o *service.Options) { o.PBKDF2Iterations = 4000; o.Clock = weak.Clock.Now })
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err)
 		got, err := st.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
@@ -651,12 +651,12 @@ func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testin
 		case *domain.Tenant:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateTenant(ctx, v, time.Time{}))
-		case *domain.Application:
+		case *service.ApplicationView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
-			must(t, st.UpdateApplication(ctx, v, time.Time{}))
-		case *domain.User:
+			must(t, st.UpdateApplication(ctx, v.Application, time.Time{}))
+		case *service.UserView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
-			must(t, st.UpdateUser(ctx, v, time.Time{}))
+			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
 		case *service.Profile:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
@@ -897,11 +897,11 @@ func TestOtherWritesAreCompareAndSwap(t *testing.T) {
 		must(t, err)
 		app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
 		must(t, err)
-		u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+		u, err := weak.Svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
 		must(t, err)
 		strong := testutil.NewEnv(t, s, func(o *service.Options) { o.PBKDF2Iterations = 4000; o.Clock = weak.Clock.Now })
 		s.reset(renameUser(t, inner, tn.ID, u.ID, "Renamed"), false)
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err) // the sign-in goes on
 		got, err := inner.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
@@ -909,7 +909,7 @@ func TestOtherWritesAreCompareAndSwap(t *testing.T) {
 			t.Fatalf("%d writes, %+v; want the rehash skipped (1 write) and the other change kept", n, got)
 		}
 		// The next sign-in rehashes.
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err)
 		got, err = inner.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
