@@ -27,10 +27,7 @@ func TestRefusalsRepeatNothingTheCallerTyped(t *testing.T) {
 		h := newHarness(t, func(s *setup) { s.GraphQL.Introspection = introspection })
 		check := func(what string, r result) {
 			t.Helper()
-			// A list or an object for a single value is found only when the value
-			// is read, after which the engine still runs what it can: other
-			// errors and data can then follow the refusal.
-			if len(r.Errors) == 0 || r.Errors[0].Extensions.Code != "invalid_query" || r.Errors[0].Extensions.RequestID == "" || r.Errors[0].Message == "" {
+			if len(r.Errors) == 0 || r.Data != nil || r.Errors[0].Extensions.Code != "invalid_query" || r.Errors[0].Extensions.RequestID == "" || r.Errors[0].Message == "" {
 				t.Errorf("%s: not refused: %.300s", what, r.Raw)
 				return
 			}

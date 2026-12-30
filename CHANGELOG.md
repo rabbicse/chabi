@@ -91,6 +91,10 @@ breaking changes; they are marked **Breaking**.
 
 ### Fixed
 
+- **A GraphQL request answered `invalid_query` no longer runs in part.** A list or an object
+  where a single value belongs, or a `null` over a default, was found only after validation, and
+  the engine then ran what it could: `mutation { logout @include(if: ["x"]) }` answered
+  `invalid_query` and also signed the caller out. Such a request now runs nothing.
 - **GraphQL `invalid_query` messages no longer repeat the request.** They came from the GraphQL
   library and quoted what was sent, so a mistyped document or a variable of the wrong type could
   send a password, a reset token or a client secret back to the caller. Chabi now writes these
