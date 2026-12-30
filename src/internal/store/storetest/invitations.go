@@ -331,6 +331,45 @@ func testInvitationReplaceRace(t *testing.T, f fixture) {
 			t.Fatalf("round %d: %d revoked invitations, want %d", round, total, created-1)
 		}
 	}
+	replaceAcceptRace(t, f)
+}
+
+// replaceAcceptRace runs an acceptance against a new invitation for the same
+// address. The first invitation ends as one of the two left it.
+func replaceAcceptRace(t *testing.T, f fixture) {
+	tn := f.tenant("beta")
+	for round := range 20 {
+		inv := f.invite(newInvitation(tn.ID, fmt.Sprintf("u%d@example.com", round), ts(0)))
+		next := newInvitation(tn.ID, inv.Email, ts(2*time.Minute))
+		a := acceptance(inv, ts(time.Minute))
+		replaced := ""
+		fns := []func() error{
+			func() error { _, err := f.st.AcceptInvitation(ctx, a); return err },
+			func() (err error) { replaced, err = f.st.CreateInvitation(ctx, next); return err },
+		}
+		first := round % 2
+		errs := together(fns[first], fns[1-first])
+		accepted, created := errs[first], errs[1-first]
+		if accepted != nil && !errors.Is(accepted, domain.ErrNotFound) || created != nil && !errors.Is(created, store.ErrInvitationBusy) {
+			t.Fatalf("round %d: acceptance %v, create %v", round, accepted, created)
+		}
+		if accepted == nil {
+			f.checkInvitation("after the acceptance won", closed(inv, domain.InvitationAccepted, a.User.ID, a.At), ts(0))
+			if replaced != "" {
+				t.Fatalf("round %d: the create says that it replaced %q, which was accepted", round, replaced)
+			}
+		} else {
+			must(t, created)
+			f.checkInvitation("after the create won", closed(inv, domain.InvitationRevoked, "", next.CreatedAt), ts(0))
+			if replaced != inv.ID {
+				t.Fatalf("round %d: replaced %q, want %q", round, replaced, inv.ID)
+			}
+			f.noAccount(a)
+		}
+		if created == nil {
+			f.checkInvitation("the new invitation", next, ts(0))
+		}
+	}
 }
 
 // rights makes two roles and two groups, one of which has a role of its own, and
