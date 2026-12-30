@@ -623,6 +623,8 @@ email address. The person's side is in [AuthService](#authservice).
   removes it.
 - `email_taken`, `invitation_closed`, `invitation_in_progress` and `conflict` are `ALREADY_EXISTS`. Every
   token that does not work is `INVALID_ARGUMENT` with the reason `invalid_verification_token`.
+- After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the
+  account any roles: somebody else can have registered the address.
 - `CreateInvitation` and `ResendInvitation` have no `idempotency_key`, and `Invitation` has no `etag`.
 
 ### SessionService

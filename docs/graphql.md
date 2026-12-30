@@ -914,6 +914,8 @@ curl -s localhost:8080/graphql -H "Authorization: Bearer $ACCESS_TOKEN" -H "Cont
 
 New, not independently reviewed. An administrator [invites a person](authentication.md#invitations) by
 email address, and the person creates the account. The rules and the error codes are those of REST.
+After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the account
+any roles: somebody else can have registered the address.
 
 | Field | REST |
 |---|---|

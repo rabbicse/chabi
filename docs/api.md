@@ -137,6 +137,8 @@ An invitation is `id`, `tenant_id`, `email`, `name`, `status`, `role_ids`, `grou
   `validation_failed` on `role_ids` or `group_ids`.
 - **The errors** include `email_taken`, `invitation_closed`, `invitation_in_progress` and `conflict`, all
   `409`, and `400 invalid_verification_token` for every token that does not work.
+  After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the
+  account any roles: somebody else can have registered the address.
 
 ### Machine clients
 

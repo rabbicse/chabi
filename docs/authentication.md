@@ -996,9 +996,12 @@ curl -s -X POST $CHABI/api/v1/auth/invitations/accept -H 'Content-Type: applicat
 # 201 with the user, as registration answers it
 ```
 
+`nickname` is a [user field](user-fields.md) with `edit: user`. Leave `fields` out if your tenant has none.
+
 - **The token is a secret in a link.** Whoever has it can create the account, with everything that the
   invitation gives. The page should load no third-party content, and should remove the token from the
-  address bar. Send the token to Chabi in the request body only, and do not log it.
+  address bar. Send the token to Chabi in the request body only, and do not log it. Keep the query string
+  of this page out of access logs, also those of a proxy in front of it.
 - **The application must be of the invitation's tenant.** It identifies itself as for registration: a
   confidential one also sends its secret.
 - **`name`** replaces the name in the invitation, `""` with none. Leave it out to keep the name.
@@ -1014,7 +1017,7 @@ curl -s -X POST $CHABI/api/v1/auth/invitations/accept -H 'Content-Type: applicat
 |---|---|
 | `400 invalid_verification_token` | The token does not work. It is unknown, used, expired, revoked, replaced, of another tenant, or [for an administrator whose sender is none any more](#what-the-person-gets). The answer is always the same, and comes before anything about the password |
 | `400 validation_failed` | The password, the name or a value is refused |
-| `409 email_taken` | The address has got an account since. That account is not changed, and the invitation stays open. The person signs in or [resets the password](#password-reset). The administrator gives the roles by hand and revokes the invitation |
+| `409 email_taken` | The address has got an account since. That account is not changed, and the invitation stays open. The person signs in or [resets the password](#password-reset). **Somebody else can have registered the address without owning it.** So before an administrator gives this account any roles, the person should reset the password, which needs their mailbox. Then give the roles by hand and revoke the invitation |
 | `409 invitation_in_progress` | Only with MongoDB: another request is accepting the invitation. Try again in a minute |
 
 Inspecting does not check whether the address has an account. Accepting does. So whoever has a token
@@ -1066,6 +1069,8 @@ on, the person can accept without sending the password. Send the `token` in both
   does not bring them back:** if it had values, invite the address again.
 - **The invitation is deleted about 30 days** after it was accepted, revoked or replaced, or after it
   expired. Until then it has the address and the name, also if you delete the user. The audit events stay.
+- **If you delete a user, also revoke a pending invitation for that address.** Otherwise its link can create
+  the account again.
 - **If two calls change one invitation at the same moment,** one can get `409 conflict`. A resend that
   loses mails nothing, so the token of the other one works.
 - **On MongoDB** there is [more to know](deployment.md#invitations-on-mongodb) about clocks, crashes and
@@ -1077,9 +1082,9 @@ on, the person can accept without sending the password. Send the `token` in both
 |---|---|
 | `invitation.created`, `invitation.resent` | `mailed`; `grants_admin` = `true` if it gives `chabi:admin`; `roles` and `groups`, the IDs with spaces between them; `fields`, the names of the fields; and `replaced`, the ID of the invitation that a new one replaced |
 | `invitation.revoked` | None. The `created` event of the same invitation has the roles and groups |
-| `invitation.accepted` | `user_id`, `email_verified`, `grants_admin`, and the IDs in `skipped_roles` and `skipped_groups` that did not exist any more |
+| `invitation.accepted` | `user_id`, `email_verified`, `grants_admin`, and the IDs in `skipped_roles` and `skipped_groups` that did not exist any more. `recovered` = `true` [on MongoDB](deployment.md#invitations-on-mongodb), after an acceptance that had stopped |
 | `invitation.refused` | `reason` = `sender_not_admin`: somebody used the token of an invitation that gives `chabi:admin`, and its sender is no administrator any more |
-| `user.registered` | `client_id`, `flow` = `invitation`, and `fields` |
+| `user.registered` | `client_id`, `flow` = `invitation`, `fields`, and `recovered` as above |
 
 The target is the invitation, and the new user for `user.registered`. **No event has the address, the
 name, a value or the token,** and so no [webhook](integration.md#receiving-webhooks) has them. A

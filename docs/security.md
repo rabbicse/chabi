@@ -939,7 +939,9 @@ by email address, with roles, groups and field values. The main protections are:
 - **Every token that does not work gets the same answer,** whatever the reason, and before anything is
   said about the password.
 - **An invitation never changes an account that exists.** Somebody else can have registered the address
-  without owning it. The answer is then `409 email_taken`, and that account gets no rights.
+  without owning it. The answer is then `409 email_taken`, and that account gets no rights. Before an
+  administrator gives it any by hand, the person should [reset the
+  password](authentication.md#password-reset), which needs their mailbox.
 - **A former administrator cannot come back through an invitation of their own.** One that gives
   `chabi:admin` works only while its sender is an administrator. A use after that is audited as
   `invitation.refused`.

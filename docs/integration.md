@@ -706,8 +706,8 @@ Every error has this shape; branch on `error.code`, never on `message`:
 | `401 invalid_dpop_proof` | Only with [DPoP](authentication.md#when-a-proof-is-refused). Read `reason`, fix the cause and send a new proof; never the same one. |
 | `403 forbidden` | The user lacks the permission. Do not retry. |
 | `409 email_taken` | On registration: the account exists. Not returned when Chabi requires email verification; show "check your email" for every successful sign-up instead. |
-| `400 invalid_verification_token` on an [invitation](authentication.md#invitations) | The link does not work, whatever the reason. Tell the person to ask for a new one. |
-| `409 email_taken` on an invitation | The person has an account: send them to sign in or to reset the password. |
+| `400 invalid_verification_token` on an [invitation](authentication.md#invitations) | The link does not work, whatever the reason. Tell the person to ask for a new one. The SDKs name the code: `CodeInvalidVerificationToken` in Go, `Codes.invalidVerificationToken` in TypeScript, `Codes.INVALID_VERIFICATION_TOKEN` in Python. |
+| `409 email_taken` on an invitation | The address has an account: send the person to sign in or to reset the password. Somebody else can have registered the address, so the person should reset the password [before an administrator gives the account any roles](authentication.md#the-page-that-the-link-opens). |
 | `429 rate_limited` | Back off for `Retry-After` seconds. |
 | `5xx` or no response | Chabi is unavailable. Local token verification keeps working with cached keys; sign-in does not. |
 

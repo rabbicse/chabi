@@ -347,23 +347,25 @@ accepting one is a single transaction. On MongoDB it is several writes: Chabi re
 for a minute, creates the user, then closes the invitation.
 
 - **If Chabi stops in between,** the invitation can answer `409 invitation_in_progress` for up to a
-  minute. The next call for that invitation, or the hourly clean-up, then finds out whether the user was
-  created. If so, it closes the invitation as accepted. A person who tries again gets `409 email_taken`:
-  the account exists, so they sign in or reset the password.
-- **Such an acceptance can lack its audit events.** If the person tries again, the events are written
-  then, with `recovered` = `true`. Their `grants_admin` says what the roles and groups give at that
-  moment, not what they gave when the user was created, and skipped roles and groups are not listed. If a
-  resend, a revocation, a new invitation or the clean-up closes the invitation, there is no
-  `invitation.accepted` and no `user.registered`. Chabi's log then has a warning, `closed an invitation
-  whose acceptance had stopped halfway`, with `tenant_id` and `invitation_id`. The invitation has the
-  `user_id`.
+  minute. The next call that accepts or revokes the invitation, or the hourly clean-up, then finds out
+  whether the user was created. If so, it closes the invitation as accepted. Until then it is shown as
+  `pending`, and sending it again or inviting the address again answers `409 email_taken` and does not
+  close it. A person who tries again gets `409 email_taken` too: the account exists, so they sign in or
+  reset the password.
+- **Such an acceptance can lack its audit events.** If the person tries again with a password, the events
+  are written then, with `recovered` = `true`. A new start with OPAQUE (experimental) answers `email_taken`
+  and writes none. The `grants_admin` of these events says what the roles and groups give at that moment,
+  not what they gave when the user was created, and skipped roles and groups are not listed. If a
+  revocation or the clean-up closes the invitation instead, there is no `invitation.accepted` and no
+  `user.registered`. Chabi's log then has a warning, `closed an invitation whose acceptance had stopped
+  halfway`, with `tenant_id` and `invitation_id`. The invitation has the `user_id`.
 - **After deleting a user, revoke a pending invitation for that address too.** If Chabi stopped before it
   closed the invitation, and you delete the user before it is closed, the link works again.
 - **Keep the clocks of all servers synchronised.** If they differ by more than about 40 seconds, an
   account can remain although its invitation was revoked. A server whose clock is ahead can also block an
   invitation (`invitation_in_progress`) for as long as it is ahead.
-- **A create that answers `409 conflict` can have revoked the earlier invitation.** Its ID is then in no
-  audit event.
+- **A create that answers `409 conflict` can have revoked the earlier invitation.** No audit event then says
+  that it was revoked.
 - **An invitation that is closed late can be deleted at once.** The 30 days count from when the user was
   created. The clean-up keeps an invitation that it cannot close, logs an error, and tries again an hour
   later.

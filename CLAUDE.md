@@ -102,9 +102,9 @@ server settings, so never point them at a server that anything else uses.
   anything else is said. The store's `AcceptInvitation` creates the user with everything the invitation
   gives and closes the invitation: one transaction on SQL. MongoDB claims the invitation for a minute,
   inserts the user as one document, then closes the invitation if it still has the claim. After a claim ran
-  out, whoever changes the invitation settles it first (`changePending`, `settle`): **every other write to a
-  pending invitation goes through `changePending`.** Take `At` right before the store call. Never log or
-  audit the token, the address, the name or a value.
+  out, whoever changes the invitation settles it first (`changePending`, `settle`): **a new operation that
+  changes a pending invitation must go through `changePending`.** Take `At` right before the store call.
+  Never log or audit the token, the address, the name or a value.
 - **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
   audit events to registered endpoints. With them on, an audit event is stored together with a row
   in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two loops
