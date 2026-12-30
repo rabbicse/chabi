@@ -984,6 +984,11 @@ func (s *Store) CreateAuthorizationCode(ctx context.Context, c *domain.Authoriza
 		eq("user_id", c.UserID), eq("application_id", c.ApplicationID))})
 }
 
+func (s *Store) GetAuthorizationCode(ctx context.Context, hash string) (*domain.AuthorizationCode, error) {
+	d, err := findOne[codeDoc](ctx, s.codes, bson.D{eq("code_hash", hash)})
+	return (*domain.AuthorizationCode)(d), err
+}
+
 func (s *Store) ConsumeAuthorizationCode(ctx context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	d, reused, err := consumeOnce[codeDoc](ctx, s.codes, bson.D{eq("code_hash", hash)}, at)
 	return (*domain.AuthorizationCode)(d), reused, err

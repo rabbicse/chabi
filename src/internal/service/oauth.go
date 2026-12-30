@@ -247,7 +247,31 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if code == "" {
 		return nil, "", domain.ErrInvalidGrant
 	}
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, "", err
+	}
 	now := s.now()
+	redeemable := func(ac *domain.AuthorizationCode) bool {
+		matches := (ac.CodeChallenge == "") == legacy
+		if matches && !legacy {
+			matches = verifyPKCE(verifier, ac.CodeChallenge)
+		}
+		return matches && now.Before(ac.ExpiresAt) && ac.RedirectURI == redirectURI
+	}
+	// The proof is recorded here, before the code is spent, so that a replayed
+	// one spends nothing; and only for a code this request can redeem, so that
+	// a junk one writes nothing.
+	if m.DPoP.Sent() {
+		ac, err := s.store.GetAuthorizationCode(ctx, security.HashToken(code))
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, "", err
+		}
+		if err == nil && ac.ApplicationID == app.ID && ac.UsedAt == nil && redeemable(ac) {
+			if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	ac, reused, err := s.store.ConsumeAuthorizationCode(ctx, security.HashToken(code), now)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, "", domain.ErrInvalidGrant
@@ -266,11 +290,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		s.audit(ctx, ac.TenantID, "code.reuse_detected", m, ac.UserID, map[string]string{"session_id": ac.SessionID})
 		return nil, "", domain.ErrInvalidGrant
 	}
-	proofOK := (ac.CodeChallenge == "") == legacy
-	if proofOK && !legacy {
-		proofOK = verifyPKCE(verifier, ac.CodeChallenge)
-	}
-	if !now.Before(ac.ExpiresAt) || ac.RedirectURI != redirectURI || !proofOK {
+	if !redeemable(ac) {
 		// The code is spent either way; a wrong verifier does not get a second try.
 		_ = s.store.RevokeSession(ctx, ac.SessionID, now)
 		return nil, "", domain.ErrInvalidGrant
@@ -299,7 +319,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if err != nil {
 		return nil, "", err
 	}
-	tokens, err := s.issueTokens(ctx, app, u, sess)
+	tokens, err := s.issueTokens(ctx, app, u, sess, m, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -308,7 +328,8 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 			return nil, "", err
 		}
 	}
-	s.audit(ctx, ac.TenantID, "token.code_exchanged", m, ac.UserID, map[string]string{"session_id": sess.ID})
+	s.audit(ctx, ac.TenantID, "token.code_exchanged", m, ac.UserID,
+		s.bindingMetadata(ctx, map[string]string{"session_id": sess.ID}, m, tokens))
 	return tokens, ac.Scope, nil
 }
 
@@ -317,8 +338,12 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 // code, invalid_grant, for every unusable grant, and Chabi gives no hint
 // about which check failed (unknown, expired, replayed, wrong verifier or
 // redirect URI, reused refresh token). Internal errors pass through
-// unchanged so they are logged and masked as usual.
+// unchanged so they are logged and masked as usual. So does a refused DPoP
+// proof, which is about the request and not the grant.
 func GrantError(err error) error {
+	if errors.Is(err, domain.ErrInvalidDPoPProof) {
+		return err
+	}
 	var de *domain.Error
 	if errors.As(err, &de) && de.Kind != domain.KindInternal {
 		return domain.ErrInvalidGrant

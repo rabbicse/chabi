@@ -295,6 +295,9 @@ type Store interface {
 	GetVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error)
 
 	CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error
+	// GetAuthorizationCode returns the code, used or expired ones included,
+	// and changes nothing.
+	GetAuthorizationCode(ctx context.Context, hash string) (*domain.AuthorizationCode, error)
 	// ConsumeAuthorizationCode atomically marks the code used. reused is true
 	// when it had already been redeemed, which the caller treats as an attack.
 	ConsumeAuthorizationCode(ctx context.Context, hash string, at time.Time) (c *domain.AuthorizationCode, reused bool, err error)

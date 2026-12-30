@@ -237,6 +237,10 @@ func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domai
 
 // LoginMFA is the second step of Login.
 func (s *Service) LoginMFA(ctx context.Context, app *domain.Application, mfaToken, code string, m Meta) (*Tokens, *domain.User, error) {
+	// Before anything of this step is spent.
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, nil, err
+	}
 	u, m, err := s.completeMFA(ctx, app, mfaToken, code, m)
 	if err != nil {
 		return nil, nil, err
@@ -264,6 +268,10 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // fields did not exist. A passkey field is always refused: a passkey is a
 // first step.
 func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+	// Before anything of this step is spent.
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, nil, err
+	}
 	// A passkey sign-in finishes at its own route, never here.
 	if in.passkey() {
 		if !s.passkeys {

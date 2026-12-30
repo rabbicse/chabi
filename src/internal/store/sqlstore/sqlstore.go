@@ -966,23 +966,31 @@ func (s *Store) CreateAuthorizationCode(ctx context.Context, c *domain.Authoriza
 	return err
 }
 
+func (s *Store) GetAuthorizationCode(ctx context.Context, hash string) (*domain.AuthorizationCode, error) {
+	var c domain.AuthorizationCode
+	var created, expires int64
+	var used sql.NullInt64
+	err := s.db.QueryRowContext(ctx, s.q("SELECT "+codeCols+" FROM authorization_codes WHERE code_hash = ?"), hash).
+		Scan(&c.ID, &c.CodeHash, &c.TenantID, &c.ApplicationID, &c.UserID, &c.SessionID, &c.RedirectURI, &c.CodeChallenge, &c.Scope, &c.Nonce,
+			&created, &expires, &used)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	c.CreatedAt, c.ExpiresAt, c.UsedAt = fromMs(created), fromMs(expires), fromNullMs(used)
+	return &c, nil
+}
+
 func (s *Store) ConsumeAuthorizationCode(ctx context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	// As with refresh tokens, the conditional UPDATE picks exactly one winner.
 	n, err := s.exec(ctx, "UPDATE authorization_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL", ms(at), hash)
 	if err != nil {
 		return nil, false, err
 	}
-	var c domain.AuthorizationCode
-	var created, expires int64
-	var used sql.NullInt64
-	err = s.db.QueryRowContext(ctx, s.q("SELECT "+codeCols+" FROM authorization_codes WHERE code_hash = ?"), hash).
-		Scan(&c.ID, &c.CodeHash, &c.TenantID, &c.ApplicationID, &c.UserID, &c.SessionID, &c.RedirectURI, &c.CodeChallenge, &c.Scope, &c.Nonce,
-			&created, &expires, &used)
+	c, err := s.GetAuthorizationCode(ctx, hash)
 	if err != nil {
-		return nil, false, mapErr(err)
+		return nil, false, err
 	}
-	c.CreatedAt, c.ExpiresAt, c.UsedAt = fromMs(created), fromMs(expires), fromNullMs(used)
-	return &c, n == 0, nil
+	return c, n == 0, nil
 }
 
 func (s *Store) CreateLegacyCredential(ctx context.Context, c *domain.LegacyCredential) error {

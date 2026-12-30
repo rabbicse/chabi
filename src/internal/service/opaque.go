@@ -168,6 +168,10 @@ func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application
 	if s.opaque == nil {
 		return nil, nil, domain.ErrNotFound
 	}
+	// Before anything of this step is spent.
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, nil, err
+	}
 	u, m, err := s.verifyOPAQUE(ctx, app, loginID, ke3, m)
 	if err != nil {
 		return nil, nil, err

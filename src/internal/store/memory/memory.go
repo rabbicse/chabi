@@ -982,6 +982,18 @@ func (s *Store) CreateAuthorizationCode(_ context.Context, c *domain.Authorizati
 	return nil
 }
 
+func (s *Store) GetAuthorizationCode(_ context.Context, hash string) (*domain.AuthorizationCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	cp := *c
+	cp.UsedAt = timePtr(c.UsedAt)
+	return &cp, nil
+}
+
 func (s *Store) ConsumeAuthorizationCode(_ context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

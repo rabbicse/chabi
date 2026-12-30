@@ -14,7 +14,9 @@ import (
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
-// Tokens is what a successful sign-in or refresh returns.
+// Tokens is what a successful sign-in or refresh returns. TokenType is
+// TokenTypeDPoP when the access token is bound to the key of the request's
+// proof, and TokenTypeBearer otherwise.
 type Tokens struct {
 	AccessToken      string `json:"access_token"`
 	TokenType        string `json:"token_type"`
@@ -289,11 +291,15 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
+	// Before a session is opened: a refused proof leaves no trace.
+	if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
+		return nil, nil, err
+	}
 	m, sess, device, err := s.openOnDevice(ctx, app, u, m)
 	if err != nil {
 		return nil, nil, err
 	}
-	tokens, err := s.issueTokens(ctx, app, u, sess)
+	tokens, err := s.issueTokens(ctx, app, u, sess, m, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -302,7 +308,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if m.method != "" {
 		md["method"] = m.method
 	}
-	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, md)
+	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, s.bindingMetadata(ctx, md, m, tokens))
 	return tokens, u, nil
 }
 
@@ -573,29 +579,42 @@ func (s *Service) openSession(ctx context.Context, app *domain.Application, u *d
 
 // issueTokens mints an access token plus a fresh refresh token for the
 // session. Its auth_time and amr come from the session as stored, so they are
-// those of the sign-in however often the session is refreshed.
-func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *domain.User, sess *domain.Session) (*Tokens, error) {
+// those of the sign-in however often the session is refreshed. With a proof
+// both are bound to its key (issuanceKey, to which boundTo is passed); the
+// refresh token only for a public application.
+func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *domain.User, sess *domain.Session, m Meta, boundTo string) (*Tokens, error) {
 	now := s.now()
+	jkt, err := s.issuanceKey(ctx, app, m, boundTo)
+	if err != nil {
+		return nil, err
+	}
 	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return nil, err
 	}
+	cnf, tokenType := binding(jkt)
 	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TenantID: u.TenantID, ClientID: app.ClientID,
 		Email: u.Email, Roles: roles, Permissions: perms, TokenUse: jwt.UseAccess,
-		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods),
+		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods), Confirmation: cnf,
 	})
 	if err != nil {
 		return nil, err
 	}
 	refresh := security.NewToken("chr_")
-	if err := s.store.CreateRefreshToken(ctx, &domain.RefreshToken{ID: security.NewID(), SessionID: sess.ID,
-		TokenHash: security.HashToken(refresh), CreatedAt: now, ExpiresAt: sess.ExpiresAt}); err != nil {
+	rt := &domain.RefreshToken{ID: security.NewID(), SessionID: sess.ID,
+		TokenHash: security.HashToken(refresh), CreatedAt: now, ExpiresAt: sess.ExpiresAt}
+	// A confidential application's secret already ties its refresh tokens to
+	// it, and it may change keys (RFC 9449 section 5).
+	if app.Type == domain.AppPublic {
+		rt.DPoPJKT = jkt
+	}
+	if err := s.store.CreateRefreshToken(ctx, rt); err != nil {
 		return nil, err
 	}
-	return &Tokens{AccessToken: access, TokenType: "Bearer", ExpiresIn: app.AccessTokenTTL,
+	return &Tokens{AccessToken: access, TokenType: tokenType, ExpiresIn: app.AccessTokenTTL,
 		RefreshToken: refresh, RefreshExpiresIn: int64(sess.ExpiresAt.Sub(now).Seconds()), SessionID: sess.ID}, nil
 }
 
@@ -625,14 +644,31 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	if refreshToken == "" {
 		return nil, domain.ErrInvalidRefreshToken
 	}
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	hash := security.HashToken(refreshToken)
-	// A session that no longer meets the tenant's MFA rule is refused before
-	// its refresh token is spent, so that turning the rule off brings the
-	// session back with the same token. The check after consuming stays, for
-	// a rule changed in between.
-	if s.refreshPolicyUnmet(ctx, app, hash, now) {
-		return nil, domain.ErrInvalidRefreshToken
+	// What refuses a token that is still good does so before it is spent. A
+	// token that is not reaches the checks after consuming, so that a used one
+	// still revokes its session.
+	live, liveSess, err := s.liveRefreshToken(ctx, app, hash, now)
+	if err != nil {
+		return nil, err
+	}
+	if live != nil {
+		// A session that no longer meets the tenant's MFA rule keeps its
+		// token, so that turning the rule off brings it back. The check after
+		// consuming stays, for a rule changed in between.
+		if errors.Is(s.checkSessionPolicy(ctx, liveSess), errPolicyUnmet) {
+			return nil, domain.ErrInvalidRefreshToken
+		}
+		// A bound token without a proof of its key is refused. This is also
+		// where the proof is recorded: only for a good token, so that a junk
+		// one writes nothing, and a replayed proof spends none.
+		if _, err := s.issuanceKey(ctx, app, m, live.DPoPJKT); err != nil {
+			return nil, err
+		}
 	}
 	t, reused, err := s.store.ConsumeRefreshToken(ctx, hash, now)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -688,29 +724,35 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 		return nil, err
 	}
 	s.touchSessionDevice(ctx, app, sess, m)
-	tokens, err := s.issueTokens(ctx, app, u, sess)
+	tokens, err := s.issueTokens(ctx, app, u, sess, m, t.DPoPJKT)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, sess.TenantID, "token.refreshed", m, sess.UserID, map[string]string{"session_id": sess.ID})
+	s.audit(ctx, sess.TenantID, "token.refreshed", m, sess.UserID,
+		s.bindingMetadata(ctx, map[string]string{"session_id": sess.ID}, m, tokens))
 	return tokens, nil
 }
 
-// refreshPolicyUnmet reports whether hash is an unused, unexpired refresh
-// token of a live session of app that the tenant's MFA rule refuses. It only
-// reads. Anything else, a read error included, is false, and Refresh goes on
-// exactly as it would without it: a token already used still reaches reuse
-// detection, which revokes its session.
-func (s *Service) refreshPolicyUnmet(ctx context.Context, app *domain.Application, hash string, now time.Time) bool {
+// liveRefreshToken returns the token and session when hash names an unused,
+// unexpired refresh token of a live session of app, and nils when it does not.
+// It only reads. A read error is returned: a token that could not be read may
+// be bound to a key, and must not be spent without that check.
+func (s *Service) liveRefreshToken(ctx context.Context, app *domain.Application, hash string, now time.Time) (*domain.RefreshToken, *domain.Session, error) {
 	t, err := s.store.GetRefreshTokenByHash(ctx, hash)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil, nil
+	}
 	if err != nil || t.UsedAt != nil || !now.Before(t.ExpiresAt) {
-		return false
+		return nil, nil, err
 	}
 	sess, err := s.store.GetSession(ctx, t.SessionID)
-	if err != nil || sess.ApplicationID != app.ID || !sess.Active(now) {
-		return false
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil, nil
 	}
-	return errors.Is(s.checkSessionPolicy(ctx, sess), errPolicyUnmet)
+	if err != nil || sess.ApplicationID != app.ID || !sess.Active(now) {
+		return nil, nil, err
+	}
+	return t, sess, nil
 }
 
 // Logout revokes the session a refresh token belongs to. It always succeeds,

@@ -615,6 +615,18 @@ func testAuthorizationCodes(t *testing.T, f fixture) {
 	wantErr(t, f.st.CreateAuthorizationCode(ctx, &domain.AuthorizationCode{ID: security.NewID(), CodeHash: "code-1", TenantID: tn.ID,
 		ApplicationID: a.ID, UserID: u.ID, SessionID: s.ID, CreatedAt: ts(0), ExpiresAt: ts(time.Minute)}), domain.ErrConflict)
 
+	// Reading a code does not use it.
+	for range 2 {
+		read, err := f.st.GetAuthorizationCode(ctx, "code-1")
+		must(t, err)
+		if read.UsedAt != nil || read.ApplicationID != a.ID || read.UserID != u.ID || read.SessionID != s.ID ||
+			read.RedirectURI != "https://a.test/cb" || read.CodeChallenge != "challenge" || !read.ExpiresAt.Equal(ts(time.Minute)) {
+			t.Fatalf("read code=%+v", read)
+		}
+	}
+	_, err := f.st.GetAuthorizationCode(ctx, "unknown")
+	wantErr(t, err, domain.ErrNotFound)
+
 	got, reused, err := f.st.ConsumeAuthorizationCode(ctx, "code-1", ts(time.Second))
 	must(t, err)
 	if reused || got.SessionID != s.ID || got.RedirectURI != "https://a.test/cb" || got.CodeChallenge != "challenge" ||
@@ -625,6 +637,11 @@ func testAuthorizationCodes(t *testing.T, f fixture) {
 	must(t, err)
 	if !reused {
 		t.Fatal("second consume must report reuse")
+	}
+	read, err := f.st.GetAuthorizationCode(ctx, "code-1")
+	must(t, err)
+	if read.UsedAt == nil {
+		t.Fatal("a redeemed code reads as unused")
 	}
 	_, _, err = f.st.ConsumeAuthorizationCode(ctx, "unknown", ts(0))
 	wantErr(t, err, domain.ErrNotFound)

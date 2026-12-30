@@ -128,7 +128,12 @@ func (s *Service) spendProof(ctx context.Context, d *DPoP) (*jwt.DPoPProof, erro
 // returns its error. It is not audited, so that a stranger cannot fill the
 // audit log.
 func (s *Service) refuseProof(d *DPoP, reason string) *domain.Error {
-	s.log.Info("dpop proof refused", "reason", reason, "request_id", d.RequestID)
+	// d is nil when the transport built none.
+	requestID := ""
+	if d != nil {
+		requestID = d.RequestID
+	}
+	s.log.Info("dpop proof refused", "reason", reason, "request_id", requestID)
 	return proofError(reason)
 }
 
@@ -157,4 +162,82 @@ func proofReason(err error) string {
 	default:
 		return "malformed"
 	}
+}
+
+// The token_type of an access token.
+const (
+	TokenTypeBearer = "Bearer"
+	TokenTypeDPoP   = "DPoP"
+)
+
+// issuanceKey is the rule for minting: it returns the thumbprint the tokens
+// are to be bound to, "" for bearer tokens. boundTo is the thumbprint of the
+// refresh token being rotated, "" everywhere else.
+//
+//	proof in the request | app requires one | boundTo        | result
+//	none                 | no               | ""             | bearer
+//	none                 | yes              | any            | missing
+//	none                 | any              | set            | missing
+//	invalid or replayed  | any              | any            | its reason
+//	valid                | any              | "" or the same | its thumbprint
+//	valid                | any              | another        | key_mismatch
+//
+// A bad proof is an error even when the application does not require one: a
+// request that carries a proof never gets a bearer token. The proof is
+// recorded here.
+func (s *Service) issuanceKey(ctx context.Context, app *domain.Application, m Meta, boundTo string) (string, error) {
+	if !m.DPoP.Sent() {
+		if app.RequireDPoP || boundTo != "" {
+			return "", s.refuseProof(m.DPoP, "missing")
+		}
+		return "", nil
+	}
+	p, err := s.proof(ctx, m.DPoP)
+	if err != nil {
+		return "", err
+	}
+	if boundTo != "" && p.Thumbprint != boundTo {
+		return "", s.refuseProof(m.DPoP, "key_mismatch")
+	}
+	return p.Thumbprint, nil
+}
+
+// checkIssuance is what can be refused before anything is looked up or spent:
+// a proof that is required and missing, or one that does not verify. It writes
+// nothing and allows nothing by itself; issuanceKey decides.
+func (s *Service) checkIssuance(app *domain.Application, m Meta) error {
+	if m.DPoP.Sent() {
+		return s.checkProof(m.DPoP)
+	}
+	if app.RequireDPoP {
+		return s.refuseProof(m.DPoP, "missing")
+	}
+	return nil
+}
+
+// binding is the cnf claim and token_type of an access token bound to jkt, or
+// of a bearer token when jkt is "".
+func binding(jkt string) (*jwt.Confirmation, string) {
+	if jkt == "" {
+		return nil, TokenTypeBearer
+	}
+	return &jwt.Confirmation{JKT: jkt}, TokenTypeDPoP
+}
+
+// bindingMetadata adds dpop_jkt to the audit metadata of an issuance when the
+// tokens are bound, and returns md as it is when they are not.
+func (s *Service) bindingMetadata(ctx context.Context, md map[string]string, m Meta, t *Tokens) map[string]string {
+	if t.TokenType != TokenTypeDPoP {
+		return md
+	}
+	// The request's proof, as already recorded: it costs nothing.
+	p, err := s.proof(ctx, m.DPoP)
+	if err != nil || p == nil {
+		return md
+	}
+	if md == nil {
+		md = map[string]string{}
+	}
+	md["dpop_jkt"] = p.Thumbprint
+	return md
 }
