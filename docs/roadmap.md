@@ -66,7 +66,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **More per-tenant settings**: password rules beyond a minimum length, signing keys, issuers.
   The [tenant policy](authentication.md#tenant-policy) already sets the minimum length, the
   lockout and the MFA rule.
-- **Webhooks.**
 - **An admin console** (web UI) over the management API.
 - **Publishing the SDKs.** A Go SDK ([`sdk/go`](../sdk/go/README.md)), a TypeScript SDK
   ([`sdk/typescript/sdk`](../sdk/typescript/sdk/README.md)) and a Python SDK

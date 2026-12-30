@@ -43,6 +43,7 @@ chabi/
 │   │   ├── pake/                 interface to the OPAQUE server in src/opaque (the core cannot import it)
 │   │   ├── fido/                 interface to the WebAuthn verifier in src/webauthn (the core cannot import it)
 │   │   ├── social/               Google and GitHub clients for social sign-in (new, not independently reviewed): standard library and src/jwt only; socialtest/ holds fake providers for tests
+│   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library only; webhooktest/ holds a receiver for tests
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
@@ -264,4 +265,4 @@ The pieces that planned features plug into already exist:
 | Single sign-on across applications (built, **not ready to use**, not independently reviewed) | `service/sso*.go` and the `sso_sessions` table. Still to come: an independent review, mobile examples and checks on real devices ([roadmap](roadmap.md)) |
 | More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
 | Passkeys in Android, iOS and Flutter apps, and passkey-only accounts (passkey sign-in for browsers and security keys as a second factor are built) | The `passkeys` table, `service/passkey.go` and `fido.Verifier.VerifyPasskey`. Native apps need their own origins and are untested; an account with no password would need a rule for what a passkey replaces, which the code does not have (a passkey never counts as a sign-in method) |
-| Webhooks | `service.audit`, the single place every security event passes through |
+| More ways to send audit events out (webhooks are built, new, not independently reviewed) | `service.audit`, the single place every security event passes through. With webhooks on, it also writes the event to an outbox, which a worker loop on each instance empties: `service/webhooks.go`, and the sender in `internal/webhook`, which `server.Extension.Webhooks` can replace in a test. See the [low-level design](design/lld.md#510-webhooks) |

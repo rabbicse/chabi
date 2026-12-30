@@ -5252,7 +5252,7 @@ components:
             An `https` URL without user name, password or fragment. An address that is not public
             is refused, here if the URL holds it and otherwise when a delivery is sent.
           example: https://siem.example.com/chabi
-        description: { type: string }
+        description: { type: string, description: At most 200 bytes. }
         event_types:
           type: array
           minItems: 1

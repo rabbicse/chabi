@@ -83,6 +83,16 @@ server settings, so never point them at a server that anything else uses.
   by all three transports and is off unless `CHABI_SOCIAL_KEY` is set. The provider
   endpoints are fixed in code (`social.Production`); tests never call the real providers.
   Docs and comments must not claim OpenID Connect certification or conformance for it.
+- **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
+  audit events to registered endpoints. With them on, an audit event is stored together with a row
+  in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two
+  passes each second: `DispatchWebhooks` turns outbox rows into deliveries, `DeliverWebhooks` sends
+  them. Both claim rows with a one-minute lease, so several instances can run it.
+  `internal/webhook` (standard library only) has the URL and address rules, the signature and the
+  sender; tests use the receiver in `internal/webhook/webhooktest`, never a real endpoint. A signing
+  secret is returned only by create and rotate. Never
+  log or audit a secret, a signature or a full URL (the host is allowed). Tenant ID `""` means
+  server-wide, for the root key only: `access.Gate.WebhookAdmin` decides it.
 - **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
   applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
   versioned kinds (`application:4`, `tenant:4`): bump the version when those structs gain
@@ -107,6 +117,8 @@ server settings, so never point them at a server that anything else uses.
   `src/webauthn`, which the core reaches only through `internal/fido`. Passkey sign-in
   (new, not independently reviewed) is in all three transports, off unless `CHABI_PASSKEYS` is
   set, and always alongside a password or another sign-in method: there is no passkey sign-up.
+  Webhooks (new, not independently reviewed, off by default) are in all three transports. An event
+  can arrive twice, out of order or not at all: do not promise more.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
 - **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
   `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be

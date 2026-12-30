@@ -53,6 +53,8 @@ not keep running with only some of its APIs. Redis is different: Chabi keeps run
 without it.
 
 Expired records are removed every hour. The first cleanup runs an hour after startup.
+With `CHABI_WEBHOOK_KEY` set, a loop also sends [webhooks](#510-webhooks). At shutdown the server
+waits for its running pass before it closes the database.
 
 ## 2. Request handling
 
@@ -800,6 +802,72 @@ sequenceDiagram
   the secret is sealed with the vault, tied to the tenant and provider, and opened only to
   call the provider.
 
+### 5.10 Webhooks
+
+New, not independently reviewed, and off without `CHABI_WEBHOOK_KEY`. The use cases are in
+`internal/service/webhooks.go`, and `internal/webhook` has the rules for a target, the signature and
+the sender. [Security](../security.md#webhooks) explains what an endpoint may be and what is not
+promised.
+
+A request never waits for an endpoint. It writes one row more, and a worker loop does the rest:
+
+```mermaid
+flowchart LR
+    R["A request writes<br/>an audit event"]:::part -->|"same transaction<br/>(not on MongoDB)"| O[("webhook_outbox")]:::data
+    O -->|"claim up to 20 rows"| D["DispatchWebhooks<br/>matches the filters"]:::part
+    D -->|"one per endpoint"| Q[("webhook_deliveries")]:::data
+    Q -->|"claim up to 20 due"| S["DeliverWebhooks<br/>signs and sends, 8 at a time"]:::part
+    S --> T["Receiver"]:::secret
+    S -->|"result"| Q
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+```
+
+- **The loop** runs in each instance, unless `CHABI_WEBHOOK_WORKER=false`. Every second it repeats the
+  two passes until neither finds work.
+- **A claim** gives a row to one worker for a minute: it writes a random `lease_token` and a
+  `lease_until`. Every later write needs the same token. If the worker stops, the row is free again
+  when the lease ends. Every store reads the candidates, then takes each one with a conditional
+  update that checks again that it is free.
+- **Two workers cannot double a fan-out.** A delivery's ID is a hash of the event ID and the
+  endpoint ID, so the second insert finds it there.
+- **The filter is evaluated in the dispatch pass,** not when the event happens. An endpoint made
+  or changed in between is matched as it is then.
+- **Taking turns.** The delivery pass claims 5 at a time and leaves out the tenants that it has
+  already claimed for. If nobody else has work, the rest of the 20 goes to whoever is first. To
+  leave tenants out, the query walks past their due deliveries.
+- **A send starts only if the lease outlasts it** (15 seconds). Otherwise, the row waits for its next
+  claim.
+- **At shutdown** nothing new is started. A send that is cut off is not counted as an attempt. A result that
+  is already known is still written, for at most 20 seconds.
+
+A delivery:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: dispatch, or a test event
+    Pending --> Pending: a failed attempt, waits 1 min to 6 h
+    Pending --> Delivered: 2xx
+    Pending --> Failed: 10th failed attempt, or the endpoint is not active
+    Delivered --> Pending: sent again by an administrator
+    Failed --> Pending: sent again by an administrator
+    Delivered --> [*]: 7 days
+    Failed --> [*]: 30 days
+
+    classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
+    classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
+    classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
+    class Pending part
+    class Delivered data
+    class Failed secret
+```
+
+A result is then counted for the endpoint, in a separate write: a success clears the run of failures,
+and a failure adds to it and disables the endpoint once there are 5 or more and the first is 24
+hours old. A secret that cannot be opened (`secret_unreadable`) counts for the delivery only.
+
 ## 6. Tokens and keys
 
 ### Claims
@@ -907,10 +975,11 @@ at a time with an atomic rename.
 | Social sign-in `state` | `chx_` + 256 random bits | SHA-256 |
 | Social PKCE verifier, nonce and authorization request | 32 random bytes in base64url; `chn_` + 256 random bits; JSON | AES-256-GCM, tied to the state's row |
 | Provider client secret | From the provider | AES-256-GCM, tied to its tenant and provider |
+| Webhook signing secret | `whsec_` + 256 random bits | AES-256-GCM, tied to its endpoint |
 
 The three MFA secrets use separate encryption and MAC keys, both derived from
 `CHABI_MFA_KEY`. The OPAQUE ones use keys derived from `CHABI_OPAQUE_KEY`, and the social
-sign-in ones from `CHABI_SOCIAL_KEY`.
+sign-in ones from `CHABI_SOCIAL_KEY`. The webhook secret uses one derived from `CHABI_WEBHOOK_KEY`.
 Without `CHABI_MFA_KEY`, a database copy cannot be used to check guesses at recovery codes.
 
 A fast hash is safe for random 256-bit values, because there are too many to guess.
@@ -1480,6 +1549,67 @@ erDiagram
 - A provider's configuration is replaced as a whole by `PutIdentityProvider`; `created_at` of an
   existing one stays.
 
+**Webhooks**
+
+```mermaid
+erDiagram
+    tenants |o--o{ webhook_endpoints : ""
+    webhook_endpoints ||--o{ webhook_deliveries : ""
+
+    webhook_endpoints {
+        text id PK
+        text tenant_id FK "nullable: a server-wide endpoint"
+        text url
+        text description
+        text event_types "JSON list"
+        text secret "sealed"
+        text previous_secret "sealed, or empty"
+        bigint previous_secret_until "nullable"
+        text status "active or disabled"
+        text disabled_reason "admin, failures or empty"
+        int consecutive_failures
+        bigint failing_since "nullable"
+        bigint last_success_at "nullable"
+        bigint last_failure_at "nullable"
+        bigint created_at
+        bigint updated_at
+    }
+    webhook_outbox {
+        text id PK "the audit event's ID"
+        text tenant_id "not a foreign key"
+        text type
+        text payload "the event, as the export has it"
+        text lease_token
+        bigint lease_until
+        bigint created_at
+        bigint expires_at
+    }
+    webhook_deliveries {
+        text id PK
+        text endpoint_id FK
+        text tenant_id "nullable; not a foreign key"
+        text event_id
+        text event_type
+        text payload "a copy of the event"
+        text state "pending, delivered or failed"
+        int attempts
+        bigint next_attempt_at
+        text lease_token
+        bigint lease_until
+        int last_status "0 if no answer"
+        text last_error "one of a few fixed words"
+        bigint created_at
+        bigint finished_at "nullable"
+        bigint expires_at
+    }
+```
+
+- The tables come with migration `0017_webhooks` on PostgreSQL and SQLite and `0014_webhooks` on
+  MySQL. An instance on the previous version ignores them, so the events it writes have no outbox
+  row and give no webhook.
+- Cleanup deletes the outbox rows and deliveries that have passed `expires_at`. An outbox row or a
+  pending delivery lasts 7 days.
+
 | Index | Columns |
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
@@ -1499,6 +1629,9 @@ erDiagram
 | `idx_sessions_device` | `sessions (device_id)` |
 | `idx_devices_user` | `devices (tenant_id, user_id)` |
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
+| `idx_webhook_endpoints_tenant` | `webhook_endpoints (tenant_id, created_at)` |
+| `idx_webhook_outbox_created`, `idx_webhook_outbox_expires` | `webhook_outbox (created_at)`, `(expires_at)` |
+| `idx_webhook_deliveries_due`, `idx_webhook_deliveries_endpoint`, `idx_webhook_deliveries_expires` | `webhook_deliveries (state, next_attempt_at)`, `(endpoint_id, created_at)`, `(expires_at)` |
 
 Primary keys and unique rules have indexes too.
 
@@ -1543,12 +1676,17 @@ is how the SQL stores do it:
 | `DetachSession` | Needs all four IDs, a session that is not revoked or expired, and a non-empty link. The caller checks the shared sign-in before and after |
 | `ConsumeOPAQUELogin` | `UPDATE … SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`. A used or expired sign-in is not found |
 | `SetOPAQUERecord` | One transaction: set the user's `password_hash` to the marker, then replace their record |
+| `ClaimWebhookEvents`, `ClaimWebhookDeliveries` | Read the candidates, then `UPDATE … SET lease_token = ?, lease_until = ? WHERE id = ? AND lease_until < ?` for each, and for a delivery also that it is pending and due. A row that another worker took no longer matches |
+| `FanOutWebhookEvent` | One transaction: delete the outbox row that holds the token, then insert the deliveries, skipping an ID that is there |
+| `FinishWebhookAttempt` | Needs the token and `state = 'pending'`, and clears the lease |
+| `RecordWebhookResult` | `consecutive_failures = consecutive_failures + 1`, then an update that disables the endpoint only if it is active and qualifies. Only one caller's update matches |
 
 After a consume method's `UPDATE`, it reads the row with a separate query. MongoDB uses
 one conditional update of one record, and the memory store uses a lock, for the same
 result.
 
-In the SQL stores, `SetRolePermissions` uses a transaction. So do migrations, as far as
+In the SQL stores, `SetRolePermissions` uses a transaction, and so does writing an audit event with its
+outbox row when webhooks are on. So do migrations, as far as
 each [database allows](#database-differences). **Most use cases that write more than once do not.** For example, if creating a tenant fails
 partway through, the tenant can exist without its admin permission, role or the link
 between them.
@@ -1644,6 +1782,19 @@ after upgrading to a version with passkeys run `chabi migrate` (or leave
 and on `(tenant_id, user_id, provider)`) and `external_logins`, indexed on `expires_at`. A
 link is a child of its user, so it is inserted with `insertChild`. A login is a plain insert,
 and `ConsumeExternalLogin` is one conditional update. Cleanup deletes expired logins.
+
+**Webhooks** (new) use three collections: `webhook_endpoints`, `webhook_outbox` and
+`webhook_deliveries`, with indexes for the same reads as SQL. As there are new indexes, run
+`chabi migrate` after upgrading if `CHABI_AUTO_MIGRATE` is `false`. An endpoint of a tenant is
+inserted with a check that the tenant exists, and a delivery is a child of its endpoint, with the
+parent check above. **Three things are not atomic here:**
+
+- An audit event and its outbox row are two inserts. If Chabi stops between them, the event is in the
+  trail but gives no webhook.
+- A fan-out inserts the deliveries, then deletes the outbox row. If it stops in between, the next
+  worker does it again, and the IDs stop a second delivery.
+- Deleting an endpoint closes it, deletes its deliveries, then deletes it. A delivery that is being
+  sent at that moment still arrives.
 
 **OPAQUE records** are an `opaque` field of the user document, so a record can never
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
@@ -1830,6 +1981,13 @@ until it expires. The new refresh token does not work, because the session is re
 | Recovery codes | 10 for each user (fixed) |
 | Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
+| Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
+| Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
+| Webhooks: body, connect time, attempt, lease, batch, sends at once | 256 KiB, 5 s, 10 s, 1 min, 20 and 8 for each instance (fixed) |
+| Webhooks: attempts | 10, over about 23 h (fixed) |
+| Webhooks: endpoint disabled | After 5 or more failures in a row, the first at least 24 h ago (fixed) |
+| Webhooks: how long the old secret also signs | 24 h (fixed) |
+| Webhooks: how long rows are kept | An event not dispatched or a pending delivery 7 days, a delivered one 7 days, a failed one 30 days (fixed) |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
@@ -1855,6 +2013,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
+| Webhooks | `webhook.created`, `webhook.updated`, `webhook.deleted`, `webhook.secret_rotated`, `webhook.disabled` (by Chabi, after failures only). They hold the host of the URL. Changes to a server-wide endpoint are in the log at `info` instead. `webhook.test` is only sent to an endpoint, and is not in the trail |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
 needs the right password first, so it can mean that someone else knows it.
@@ -1884,7 +2043,7 @@ does not count matches.
 - **Known limit:** the MySQL index on `(tenant_id, created_at)` orders ties by ID ascending,
   so MySQL sorts all the events left in the range on every page. An index with the ID
   descending would avoid it; there is none today. The read needed no migration.
-- **One line format.** `NewAuditLine` is the only place that turns an event into a line of
+- **One format.** `NewAuditLine` is the only place that turns an event into a webhook's `event` or a line of
   the REST export. GraphQL and gRPC return their usual audit event type.
 
 ## 12. Tests
@@ -1898,6 +2057,7 @@ does not count matches.
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
 | WebAuthn module (`webauthn`) | Registration and sign-in with a software authenticator (`softkey`, not for production) with ES256 and EdDSA keys, and the `none` and `packed` statement formats; refusal of a wrong origin, RP ID hash, challenge, signature, missing user presence, wrong type, cross-origin and unsupported algorithms; Android and localhost origins |
 | Social sign-in (`internal/social`) | Google's ID token rules and GitHub's email rule, each refused when broken; the verifier; the timeout, redirect and size limits; the production endpoints. Fake providers (`socialtest`) sign real tokens; the real providers are never called |
+| Webhooks (`internal/webhook`, `internal/service`, `internal/server`) | The rules for URLs and addresses, the signature, redirects, time and size limits, against a local receiver (`webhooktest`); the claims, retries, disabling and rotation with a test clock; the loop and its shutdown. `cmd/chabi` runs the whole server, and two instances that share a database |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

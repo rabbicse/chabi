@@ -112,7 +112,9 @@ With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must
   an instance cannot check any user's codes or recognise the others' `mfa_token`s;
 - **the same `CHABI_SOCIAL_KEY`**, if you use sign-in with Google or GitHub. With a different
   key, an instance cannot read the providers' client secrets or the sign-in state another
-  instance made.
+  instance made;
+- **the same `CHABI_WEBHOOK_KEY`**, if you use webhooks, and accurate clocks. An instance with
+  another key cannot sign deliveries: see [webhooks](#webhooks).
 
 Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
 database. With MongoDB, creating the same index more than once is safe.
@@ -414,6 +416,7 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 | `CHABI_MFA_KEY` | Same, **and backed up apart from the database**. See [the MFA key](#the-mfa-key). |
 | `CHABI_OPAQUE_KEY`, if you use OPAQUE sign-in | Same, **and backed up apart from the database**. Every instance needs the same value, and it cannot be changed or lost while anyone uses OPAQUE sign-in. |
 | `CHABI_SOCIAL_KEY`, if you use sign-in with Google or GitHub | Same, **and backed up apart from the database**. Every instance needs the same value. If it is changed or lost, configure the providers again. |
+| `CHABI_WEBHOOK_KEY`, if you use webhooks | Same, **and backed up apart from the database**. Every instance needs the same value. If it is changed or lost, rotate the secret of every endpoint: see [webhooks](#webhooks). |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
 
@@ -434,6 +437,37 @@ The browser goes to `accounts.google.com` and `github.com` and comes back to you
 to Chabi, so Chabi needs no inbound route for it. Each call has a 10 second timeout, so a
 provider outage makes sign-ins fail with `external_sign_in_failed` and does not stop
 anything else. If Chabi runs behind an egress filter, allow those hosts.
+
+### Webhooks
+
+[Webhooks](integration.md#receiving-webhooks) are new, not independently reviewed, and off
+until `CHABI_WEBHOOK_KEY` is set. Every instance with the key looks for work each second and
+sends it.
+
+- **Outbound HTTPS.** The sending instances connect to the endpoints directly, on whatever port
+  their URLs name, and need DNS. They use no proxy, even if `HTTPS_PROXY` is set. Set
+  `CHABI_WEBHOOK_WORKER=false` on instances that may not connect out, and leave it on for at
+  least one. If none sends for 7 days, waiting events are dropped.
+- **Endpoints must have public addresses.** A private, loopback or link-local address is
+  refused, and no setting allows one.
+- **An IPv6-only host that reaches IPv4 through NAT64** cannot call endpoints that have only an IPv4
+  address: the translated addresses (`64:ff9b::/96`) are refused. Send from an instance with IPv4.
+- **The key.** With another key, or a lost one, the stored signing secrets cannot be opened. The
+  log has an error that names `CHABI_WEBHOOK_KEY`, and each delivery is tried again on the
+  usual schedule for about 23 hours, with the reason `secret_unreadable`, before it fails.
+  This does not count against the endpoint. Put the right key back within that time and
+  nothing is lost. If the key is gone, set a new one, rotate the secret of every endpoint, give
+  each receiver its new secret, and send the failed deliveries again.
+- **Clocks.** An instance reserves what it is about to send for one minute. The further apart the
+  clocks of two instances are, the likelier it is that an event is sent twice. A receiver
+  refuses a signature that is more than a few minutes away from its own clock.
+- **A shutdown can take about 40 seconds** if the database does not answer, because an
+  instance first records the results it already has. Give the container more time than that
+  before it is killed; what a killed instance had not recorded is sent again.
+- **Logs.** A failed attempt is logged at `info` with the delivery, the endpoint, the status and
+  a short reason, never with the URL, a signature or a secret. **Changes to a server-wide
+  endpoint are in the log only, at `info`**, so `CHABI_LOG_LEVEL=warn` hides them. The errors of
+  the database driver are logged as they are and can name the database host.
 
 ### The MFA key
 
@@ -479,13 +513,19 @@ only a password, and only the server's own password and lockout limits apply. Up
 **every** instance before you turn a rule on, and turn the rules off before you go back to
 an older version.
 
+**The version that adds webhooks needs its migration even while they are off.** With
+`CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. During a rolling
+upgrade, an event that an instance on the older version writes is in the audit trail but gives
+no webhook, so register endpoints once every instance runs the new version.
+
 ## Backup and restore
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
 **`CHABI_MFA_KEY`**, but keep it apart from the database. Without it, a restored database
 still asks those users for codes, but cannot check them. The same goes for
 **`CHABI_SOCIAL_KEY`**: without it, the providers' client secrets in a restored database
-cannot be read, and you configure them again.
+cannot be read, and you configure them again; and for **`CHABI_WEBHOOK_KEY`**: without it,
+nothing can be sent to the endpoints of a restored database until each has a new secret.
 
 **SQLite.** The database runs in WAL mode, so do not copy the file while Chabi is
 running unless you use SQLite's online backup:
