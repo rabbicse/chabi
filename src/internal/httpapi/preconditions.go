@@ -48,6 +48,10 @@ var conditionalRoutes = map[string]headerUse{
 	"PUT " + tenantPath + "/roles/{id}/permissions":        useIfMatch,
 	"PATCH /api/v1/users/me":                               useIfMatch,
 	"PUT " + tenantPath + "/identity-providers/{provider}": useIfMatch | useIfNoneMatch,
+	// The read of a webhook answers a tag but takes no If-None-Match: the tag
+	// leaves out the delivery counters (service.WebhookETag).
+	"PATCH " + tenantPath + "/webhooks/{id}": useIfMatch,
+	"PATCH " + serverWebhooks + "/{id}":      useIfMatch,
 
 	"POST /api/v1/tenants":                 useIdempotencyKey,
 	"POST " + tenantPath + "/applications": useIdempotencyKey,

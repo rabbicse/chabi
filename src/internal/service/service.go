@@ -24,6 +24,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/social"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -63,6 +64,14 @@ type Options struct {
 	// social.Default() once SocialKey is set, and it needs SocialKey.
 	SocialKey []byte
 	Social    *social.Client
+	// WebhookKey is CHABI_WEBHOOK_KEY: it turns on webhooks and seals their
+	// signing secrets. Webhooks sends the requests; nil means
+	// webhook.Default() once WebhookKey is set, and it needs WebhookKey.
+	// WebhookJitter lengthens the wait before a retry; nil adds up to 10% at
+	// random.
+	WebhookKey    []byte
+	Webhooks      webhook.Sender
+	WebhookJitter func(time.Duration) time.Duration
 	// SocialOIDC is CHABI_SOCIAL_OIDC: it lets tenants name their own OpenID
 	// Connect providers, whose URLs the server then fetches. It needs
 	// SocialKey.
@@ -91,7 +100,7 @@ type Meta struct {
 	IP        string
 	UserAgent string
 	RequestID string
-	ActorType string // "user", "application", "root", "anonymous"
+	ActorType string // "user", "application", "root", "anonymous", "system"
 	ActorID   string
 	// DeviceToken is the device_token a sign-in sent, or "". It must never be
 	// logged or audited.
@@ -154,6 +163,9 @@ type Service struct {
 	// socialVault and social are nil unless social sign-in is on.
 	socialVault *security.Vault
 	social      *social.Client
+	// webhookVault and webhooks are nil unless webhooks are on.
+	webhookVault *security.Vault
+	webhooks     webhook.Sender
 	// socialOIDC is true when generic providers are on (needs socialVault).
 	socialOIDC bool
 	// discoveries limits the creates of generic providers in progress.
@@ -254,6 +266,25 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	} else if opt.Social != nil {
 		return nil, errors.New("service: Social needs SocialKey")
 	}
+	if len(opt.WebhookKey) > 0 {
+		secret, err := hkdf.Key(sha256.New, opt.WebhookKey, nil, "chabi webhook vault v1", 32)
+		if err != nil {
+			return nil, errors.New("service: cannot derive the webhook vault key")
+		}
+		v, err := security.NewVault(hex.EncodeToString(secret))
+		if err != nil {
+			return nil, err
+		}
+		s.webhookVault, s.webhooks = v, opt.Webhooks
+		if s.webhooks == nil {
+			s.webhooks = webhook.Default()
+		}
+		if s.opt.WebhookJitter == nil {
+			s.opt.WebhookJitter = defaultWebhookJitter
+		}
+	} else if opt.Webhooks != nil {
+		return nil, errors.New("service: Webhooks needs WebhookKey")
+	}
 	if opt.SocialOIDC && s.socialVault == nil {
 		return nil, errors.New("service: SocialOIDC needs SocialKey")
 	}
@@ -303,7 +334,7 @@ func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targe
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
-	if err := s.store.AppendAuditEvent(ctx, e); err != nil {
+	if err := s.appendAudit(ctx, e); err != nil {
 		s.log.Error("audit event not recorded", "type", typ, "tenant_id", tenantID, "error", err)
 	}
 }

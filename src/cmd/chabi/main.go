@@ -25,12 +25,15 @@ import (
 var version = "dev"
 
 func main() {
-	// REST is built in. GraphQL is mounted on the HTTP listener; gRPC runs
-	// its own listener when CHABI_GRPC_ADDR is set. MongoDB is used when
-	// CHABI_DB_DRIVER is mongodb, and Redis when CHABI_REDIS_URL is set. OPAQUE sign-in is
-	// on when CHABI_OPAQUE_KEY is set. WebAuthn provides the verifier that checks security-key
-	// responses.
-	os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr,
-		graphqlapi.Extension(), grpcapi.Extension(), mongostore.Extension(), rediscache.Extension(), opaque.Extension(),
-		webauthn.Extension()))
+	os.Exit(server.Main(os.Args[1:], version, os.Stdout, os.Stderr, extensions()...))
+}
+
+// extensions is what this program links besides the core. REST is built in.
+// GraphQL is mounted on the HTTP listener; gRPC runs its own listener when
+// CHABI_GRPC_ADDR is set. MongoDB is used when CHABI_DB_DRIVER is mongodb, and
+// Redis when CHABI_REDIS_URL is set. OPAQUE sign-in is on when CHABI_OPAQUE_KEY
+// is set. WebAuthn provides the verifier that checks security-key responses.
+func extensions() []server.Extension {
+	return []server.Extension{graphqlapi.Extension(), grpcapi.Extension(), mongostore.Extension(), rediscache.Extension(),
+		opaque.Extension(), webauthn.Extension()}
 }

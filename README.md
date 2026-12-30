@@ -283,6 +283,8 @@ independently reviewed).
   device
 - Per-device sessions you can list and revoke
 - Live token introspection
+- New, not independently reviewed: access tokens bound to a key the client holds
+  ([DPoP](docs/authentication.md#sender-constrained-tokens-dpop), ES256 proofs only)
 
 </td>
 <td width="50%" valign="top">
@@ -318,6 +320,8 @@ independently reviewed).
 - JSON logs, request IDs, Prometheus metrics, health probes
 - Rate limiting (shared across instances with Redis), CORS, security headers
 - Audit trail of every security event
+- New, not independently reviewed: [webhooks](docs/integration.md#receiving-webhooks) that post
+  audit events, signed, to your own systems. Off until you turn them on
 - Graceful shutdown, non-root container
 
 </td>
@@ -382,6 +386,8 @@ Users can add a second step (MFA).
   Off unless `CHABI_SOCIAL_KEY` is set.
 - [Sign in with an OpenID Connect provider that a tenant names](docs/authentication.md#a-generic-openid-connect-provider).
   Off unless `CHABI_SOCIAL_OIDC` is set too.
+- [Sender-constrained tokens (DPoP)](docs/authentication.md#sender-constrained-tokens-dpop): a
+  client can bind its access tokens to a key it holds. An application can require it.
 - [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental), where the password
   never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set.
 
@@ -665,6 +671,8 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
 | **New, not independently reviewed** | [Sign in with an OpenID Connect provider that a tenant names](docs/authentication.md#a-generic-openid-connect-provider), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_OIDC` is set. Public providers with RSA-signed ID tokens only. Not an OpenID Connect certification claim; the tests use a fake provider |
+| **New, not independently reviewed** | [Sender-constrained tokens (DPoP)](docs/authentication.md#sender-constrained-tokens-dpop), over REST, GraphQL and gRPC: a client that sends a proof (ES256 only) gets an access token bound to its key, and an application can require it (off by default). No server nonce, and no claim of conformance to RFC 9449 |
+| **New, not independently reviewed** | [Webhooks](docs/integration.md#receiving-webhooks), managed over REST, GraphQL and gRPC, off unless `CHABI_WEBHOOK_KEY` is set: Chabi posts signed audit events to public HTTPS addresses, retries failures, and can deliver an event more than once |
 | **New, not independently reviewed** | [Go SDK](sdk/go/README.md), **not published yet**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
 | **New, not independently reviewed** | [TypeScript SDK](sdk/typescript/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from an app without one. Install it from a checkout |
 | **New, not independently reviewed** | [Python SDK](sdk/python/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |

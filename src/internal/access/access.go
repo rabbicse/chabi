@@ -113,6 +113,32 @@ func (g *Gate) TenantAdmin(ctx context.Context, token, tenantID string, m servic
 	return m, nil
 }
 
+// WebhookAdmin authorises management of webhook endpoints and returns the
+// tenant ID to give to the service. A nil tenantID names the server-wide
+// endpoints, which only the root key manages; the service knows them as "". An
+// empty tenant ID in a request is a mistake of the caller and must not mean the
+// whole server, so it is refused. The order of the checks is part of the
+// contract: the same caller gets the same error on every transport.
+func (g *Gate) WebhookAdmin(ctx context.Context, token string, tenantID *string, m service.Meta) (string, service.Meta, error) {
+	p, m, err := g.Principal(ctx, token, m)
+	if err != nil {
+		return "", m, err
+	}
+	id := ""
+	if tenantID != nil {
+		if id = *tenantID; id == "" {
+			return "", m, domain.Invalid("tenant_id", "must not be empty")
+		}
+	}
+	if !p.Root && (tenantID == nil || !p.CanManage(id)) {
+		return "", m, domain.ErrForbidden
+	}
+	if !g.svc.WebhooksEnabled() {
+		return "", m, domain.ErrWebhooksUnavailable // whatever else the request holds
+	}
+	return id, m, nil
+}
+
 // Client authenticates the calling application. origin is the browser's
 // Origin header, empty for other callers.
 func (g *Gate) Client(ctx context.Context, clientID, secret, origin string, requireConfidential bool) (*domain.Application, error) {

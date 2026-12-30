@@ -93,6 +93,9 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Provider client secrets, if [social sign-in](#sign-in-with-google-or-github) is on | AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Tied to its tenant and provider. Write-only: never returned, audited or logged. |
 | Social sign-ins in progress | The state as a SHA-256 hash; the PKCE verifier, nonce and authorization request AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Used once, and lasts 10 minutes. |
 | `CHABI_SOCIAL_KEY` | Not stored; read from the environment | With this key and the database, someone can read the providers' client secrets. Keep it apart from the database and its backups. |
+| Webhook signing secrets, if [webhooks](#webhooks) are on | AES-256-GCM, with a key derived from `CHABI_WEBHOOK_KEY` | 256 random bits, shown once at creation or rotation. Each is tied to its endpoint, so it cannot be copied to another. Never audited or logged. |
+| Webhook payloads waiting, and those of listed deliveries | Not encrypted, like the audit trail they come from | They hold IP addresses and user agents. Delivered ones are kept about 7 days and failed ones about 30. |
+| `CHABI_WEBHOOK_KEY` | Not stored; read from the environment | With this key and the database, someone can forge a delivery to any endpoint. Keep it apart from the database and its backups. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
 | Cached applications and tenants, if Redis is on | AES-256-GCM in Redis, with a key derived from `CHABI_REDIS_SECRET` | Each copy is tied to its Redis key and has its own expiry time, so it cannot be changed, forged, moved, or used after it expires. Includes the client secret's hash, never the secret. |
@@ -862,7 +865,7 @@ documents for the independent reviewer:
 
 | Defence | Detail |
 |---|---|
-| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
+| Rate limiting | Per-IP token bucket on `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`, `/api/v1/users/me/password` and `/api/v1/users/me/mfa/*`, the test and "send again" operations of webhooks, and their GraphQL and gRPC equivalents, for each instance or, with Redis, all of them together. |
 | Account lockout | After N consecutive wrong passwords, for a fixed period. Signing in, changing the password and changing MFA settings share the count. |
 | Enumeration resistance | Unknown user and wrong password give the same response, and both cost one PBKDF2 computation. Forgot-password and resend-verification always answer `202`, with email sent in the background. With `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, registering an address that has an account answers exactly like a new registration (same status, same shape, a placeholder user that is never stored, same password-hashing cost) and the owner is emailed instead. |
 | Input | Strict JSON (unknown fields rejected), 1 MiB body limit, per-field validation, control characters refused. |
@@ -936,6 +939,89 @@ shows how. For security, know this:
   passwords, tokens or secrets. What the receiving system keeps, and for how long, is
   outside Chabi's control: events of a deleted user stay in both places.
 
+## Webhooks
+
+**New, off by default and not independently reviewed.** With `CHABI_WEBHOOK_KEY` set, Chabi
+posts audit events to HTTPS endpoints that administrators register. This makes the server call
+addresses that other people chose, so every target is treated as untrusted.
+[Receiving webhooks](integration.md#receiving-webhooks) shows the receiver's side.
+
+> **Warning: a root client that leaves out the tenant registers a server-wide endpoint.** In
+> GraphQL a missing or `null` `tenantId`, and in gRPC an unset `tenant_id`, name the server-wide
+> endpoints. Such an endpoint **receives the events of every tenant**, with their IP addresses
+> and user agents. Only the root admin key can do this, and an empty tenant ID is refused with
+> `validation_failed`, but a program that forgets the field gets no error. Check that the tenant
+> of the returned webhook is the one you meant, and use a tenant administrator's token for work
+> on one tenant. In REST the two have different paths.
+
+**Who may manage them.** The root admin key, or an administrator of the tenant for that tenant's
+endpoints. The server-wide ones need the root admin key. An endpoint of another tenant, or a
+server-wide one asked for under a tenant, is `not_found`. Sending a test event and sending a
+delivery again make the server call out, so they count against the rate limit of sign-in.
+
+**Where Chabi will call:**
+
+- `https` URLs only, without a user name, a password or a fragment, with TLS 1.2 or later and a
+  certificate that the system's roots accept.
+- Public addresses only. Private, loopback, link-local, shared and other special ranges are
+  refused, and so is `169.254.169.254`, the metadata address of many clouds. Chabi resolves the name for
+  each attempt, refuses it if **any** of its addresses is not public, and connects to an address
+  it has checked, so a name cannot change between the check and the call. No setting loosens
+  this.
+- No redirect is followed and no proxy is used.
+- **Every public address can be called, on any port, also those of your own network.** A service
+  of yours that has a public address and is protected only by a firewall towards the outside can be
+  reached from Chabi. Block it for the sending instances in an egress filter.
+- An attempt has 10 seconds, and 5 of them to connect. Chabi reads at most 16 KiB of headers and
+  64 KiB of body from an answer.
+
+**What is kept of an answer** is the status code and one of a few fixed reasons, never a header,
+a body or an error text, so the list of deliveries cannot be used to read from a target. For a
+tenant's endpoint, an address that was refused is shown as `dns`, the same as a name that does
+not resolve, so a tenant cannot find out which names exist on the operator's network. The
+server's log has the exact reason, `blocked_address`, and so do the deliveries of server-wide
+endpoints.
+
+**The signature** is an HMAC-SHA256 over the time of the attempt and the body. It shows a
+receiver that has the secret that the request comes from Chabi, unchanged. The receiver has to
+check the time as well, because a captured request stays correctly signed.
+
+**The secret** is shown once, when an endpoint is created and when its secret is rotated. After a
+rotation, requests carry a signature of the old secret too, for 24 hours. **A second rotation
+within that time drops the oldest secret at once.** If a secret has leaked, rotate twice: the
+leaked one then no longer signs anything, and the receiver needs the newest.
+
+**What is not promised:**
+
+- **An event can arrive more than once**, for example when an instance stops between the
+  answer and the record of it. **There is no order.**
+- **An event can be missing.** An audit event that could not be written gives no webhook.
+  On MongoDB the event and its place in the queue are two writes, so a crash between them
+  leaves an event in the trail that is not sent. A delivery fails for good after 10 attempts,
+  and none is made while an endpoint is disabled. The [audit export](#audit-trail) is the
+  record to compare with.
+- **Changes to server-wide endpoints are not audited**, because an audit event belongs to a
+  tenant. They are logged, at `info` only: with `CHABI_LOG_LEVEL=warn` there is no record.
+- **An endpoint can be disabled by one new failure.** Chabi disables one that has failed at
+  least 5 times in a row, the first of them 24 hours ago or more. If it failed four times long
+  ago and had no events since, the next failure is enough. A success ends the run.
+- **The limit of 10 endpoints** for each tenant, and for the server, is approximate: endpoints
+  created at the same moment can exceed it by a few.
+- **One tenant's slow receivers hold up that tenant, not the others.** An instance has 20 sends
+  in flight at most, and at most 5 of them for one tenant; the server-wide endpoints together count
+  as one tenant. A slot that becomes free goes first to the tenants that hold the fewest, and
+  no send delays the step that turns events into deliveries. **What remains:**
+  - Four or more tenants whose endpoints do not answer can together fill all 20 slots. Each such
+    send ends after 10 seconds, so the instance then makes only about 2 attempts a second, and every
+    other tenant waits for a slot. This lasts until the endpoints are disabled, after a day of
+    failures, and a tenant administrator can enable one again. Every further sending instance adds 20
+    slots, 5 for each tenant.
+  - A tenant that has more events than its 5 slots can send falls behind. What waits longer than
+    about 7 days is dropped without a failed delivery. Chabi logs the number, at `warn`.
+  - To find the others' deliveries, the database passes over those of the tenants that have
+    enough slots, so a very long backlog of one tenant makes these reads slower.
+- **The events hold personal data.** What a receiver keeps is outside Chabi's control.
+
 ## Known trade-offs
 
 These are decisions, with their cost stated.
@@ -985,6 +1071,8 @@ These are decisions, with their cost stated.
   [OPAQUE sign-in](#opaque-sign-in-experimental).
 - **Sign in with Google or GitHub is new and has limits** of its own. See
   [Sign in with Google or GitHub](#sign-in-with-google-or-github).
+- **Webhooks are new and have limits** of their own, and a root client that leaves out the tenant
+  registers an endpoint for every tenant's events. See [Webhooks](#webhooks).
 - **Tokens are bearer tokens unless the client uses DPoP.** Whoever holds a copied bearer
   token can use it until it expires. [DPoP](#sender-constrained-tokens-dpop) is new, not
   independently reviewed, and helps only where the binding is checked.
@@ -1128,6 +1216,10 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] Leave `CHABI_SOCIAL_OIDC` off unless you trust every tenant's administrators to choose
       public addresses that your server calls. See
       [generic providers](#generic-openid-connect-providers) (new, not independently reviewed).
+- [ ] Leave `CHABI_WEBHOOK_KEY` unset unless you want [webhooks](#webhooks), which are new and not
+      independently reviewed. If you set it, use a secret manager, give every instance the same
+      value and back it up apart from the database. Look through the server-wide endpoints
+      (`GET /api/v1/webhooks`) from time to time: each one receives every tenant's events.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites

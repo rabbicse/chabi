@@ -1,0 +1,287 @@
+package mongostore
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
+)
+
+// TestMongoWebhookClaimsUseAnIndex: an index gives each claim its candidates in
+// order, so that a claim never sorts the whole backlog.
+func TestMongoWebhookClaimsUseAnIndex(t *testing.T) {
+	st := newStore(t)
+	for name, c := range map[string]struct {
+		c *mongo.Collection
+		q claimQuery
+	}{
+		"events":                     {st.webhookOutbox, eventsDue(now, 10)},
+		"deliveries":                 {st.webhookDeliveries, deliveriesDue(now, 10, nil)},
+		"deliveries of some tenants": {st.webhookDeliveries, deliveriesDue(now, 10, []string{"t1", ""})},
+	} {
+		var got struct {
+			Planner struct {
+				Winning bson.Raw `bson:"winningPlan"`
+			} `bson:"queryPlanner"`
+		}
+		must(t, c.c.Database().RunCommand(t.Context(), bson.D{
+			eq("explain", bson.D{eq("find", c.c.Name()), eq("filter", c.q.filter), eq("sort", c.q.sort), eq("limit", c.q.limit)}),
+			eq("verbosity", "queryPlanner"),
+		}).Decode(&got))
+		stages := planStages(got.Planner.Winning)
+		if !slices.Contains(stages, "IXSCAN") || slices.Contains(stages, "SORT") {
+			t.Errorf("%s: stages %v, want an index scan and no sort", name, stages)
+		}
+	}
+}
+
+// planStages returns the name of every stage in a query plan.
+func planStages(doc bson.Raw) []string {
+	elems, _ := doc.Elements()
+	var out []string
+	for _, e := range elems {
+		v := e.Value()
+		switch v.Type {
+		case bson.TypeString:
+			if e.Key() == "stage" {
+				out = append(out, v.StringValue())
+			}
+		case bson.TypeEmbeddedDocument, bson.TypeArray:
+			out = append(out, planStages(bson.Raw(v.Value))...)
+		}
+	}
+	return out
+}
+
+// TestMongoWebhookRepeatedFanOutRemovesFromAClosedEndpoint: a fan-out that
+// finds its delivery already there checks the endpoint like a new one, whether
+// it was closed before the fan-out looked or just after.
+func TestMongoWebhookRepeatedFanOutRemovesFromAClosedEndpoint(t *testing.T) {
+	var next atomic.Pointer[func()]
+	st := newStore(t, func(command, collection string, _ bson.Raw) {
+		if command == "insert" && collection == "webhook_deliveries" {
+			if do := next.Swap(nil); do != nil {
+				(*do)()
+			}
+		}
+	})
+	p := addPeople(t, st)
+	ctx := t.Context()
+	for name, during := range map[string]bool{"closed before": false, "closed between the check and the insert": true} {
+		e := webhookEndpoint(p.tenant.ID)
+		must(t, st.CreateWebhookEndpoint(ctx, e))
+		d := webhookDelivery(e)
+		must(t, st.CreateWebhookDelivery(ctx, d))
+		closeIt := func() {
+			if _, err := closeRecords(context.Background(), st.webhookEndpoints, owned(e.TenantID, e.ID)); err != nil {
+				t.Errorf("%s: close: %v", name, err)
+			}
+		}
+		if during {
+			next.Store(&closeIt)
+		} else {
+			closeIt()
+		}
+		a, o := webhookRow(p.tenant.ID)
+		o.LeaseToken = "fan"
+		must(t, st.AppendAuditEventWithOutbox(ctx, a, o))
+		must(t, st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{d}))
+		if next.Swap(nil) != nil {
+			t.Fatalf("%s: there was no insert", name)
+		}
+		if n := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}); n != 0 {
+			t.Errorf("%s: the delivery of a closed endpoint is still there", name)
+		}
+	}
+}
+
+// TestMongoWebhookFanOutKeepsWhatItCannotCheck cancels a fan-out at the recheck
+// of the endpoint. Whether the endpoint is there is unknown, so the delivery
+// stays, and so does the outbox row, for the next fan-out to check again.
+func TestMongoWebhookFanOutKeepsWhatItCannotCheck(t *testing.T) {
+	var cancel atomic.Pointer[context.CancelFunc]
+	st := newStore(t, func(command, collection string, full bson.Raw) {
+		if c := cancel.Load(); c != nil && command == "find" && collection == "webhook_endpoints" && linearizable(full) {
+			(*c)()
+		}
+	})
+	p := addPeople(t, st)
+	e := webhookEndpoint(p.tenant.ID)
+	must(t, st.CreateWebhookEndpoint(t.Context(), e))
+	a, o := webhookRow(p.tenant.ID)
+	o.LeaseToken = "fan"
+	must(t, st.AppendAuditEventWithOutbox(t.Context(), a, o))
+	d := webhookDelivery(e)
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	cancel.Store(&stop)
+	err := st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{d})
+	cancel.Store(nil)
+	if err == nil {
+		t.Fatal("the fan-out was not cancelled")
+	}
+	if n, rows := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}), count(t, st.webhookOutbox, bson.D{eq("_id", o.ID)}); n != 1 || rows != 1 {
+		t.Errorf("%d deliveries and %d outbox rows, want 1 and 1", n, rows)
+	}
+	must(t, st.FanOutWebhookEvent(t.Context(), o.ID, "fan", []*domain.WebhookDelivery{d}))
+	if n, rows := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}), count(t, st.webhookOutbox, bson.D{eq("_id", o.ID)}); n != 1 || rows != 0 {
+		t.Errorf("after the next fan-out: %d deliveries and %d outbox rows, want 1 and 0", n, rows)
+	}
+}
+
+// TestMongoWebhookClosedEndpointIsNotActive: an endpoint that is being deleted
+// gets no more events.
+func TestMongoWebhookClosedEndpointIsNotActive(t *testing.T) {
+	st := newStore(t)
+	p := addPeople(t, st)
+	ctx := t.Context()
+	gone, kept := webhookEndpoint(p.tenant.ID), webhookEndpoint(p.tenant.ID)
+	must(t, st.CreateWebhookEndpoint(ctx, gone))
+	must(t, st.CreateWebhookEndpoint(ctx, kept))
+	_, err := closeRecords(ctx, st.webhookEndpoints, owned(gone.TenantID, gone.ID))
+	must(t, err)
+	active, err := st.ListActiveWebhookEndpoints(ctx, p.tenant.ID)
+	must(t, err)
+	if len(active) != 1 || active[0].ID != kept.ID {
+		t.Errorf("%d active endpoints, want only the one that stays", len(active))
+	}
+}
+
+// TestMongoWebhookDocKeys pins the field names that filters, updates and
+// indexes use. It needs no server.
+func TestMongoWebhookDocKeys(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc  any
+		want []string
+	}{
+		"endpoint": {&webhookEndpointDoc{}, []string{"_id", "consecutive_failures", "created_at", "description",
+			"disabled_reason", "event_types", "failing_since", "last_failure_at", "last_success_at", "previous_secret",
+			"previous_secret_until", "secret", "status", "tenant_id", "updated_at", "url"}},
+		"event": {&webhookEventDoc{}, []string{"_id", "created_at", "expires_at", "lease_token", "lease_until",
+			"payload", "tenant_id", "type"}},
+		"delivery": {&webhookDeliveryDoc{}, []string{"_id", "attempts", "created_at", "endpoint_id", "event_id",
+			"event_type", "expires_at", "finished_at", "last_error", "last_status", "lease_token", "lease_until",
+			"next_attempt_at", "payload", "state", "tenant_id"}},
+	} {
+		raw, err := bson.Marshal(c.doc)
+		must(t, err)
+		var m bson.M
+		must(t, bson.Unmarshal(raw, &m))
+		if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: keys %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func webhookEndpoint(tenantID string) *domain.WebhookEndpoint {
+	return &domain.WebhookEndpoint{ID: security.NewID(), TenantID: tenantID, URL: "https://hooks.example/",
+		EventTypes: []string{"*"}, Status: domain.WebhookActive, CreatedAt: now, UpdatedAt: now}
+}
+
+func webhookDelivery(e *domain.WebhookEndpoint) *domain.WebhookDelivery {
+	return &domain.WebhookDelivery{ID: security.NewID(), EndpointID: e.ID, TenantID: e.TenantID, EventID: security.NewID(),
+		EventType: "a.b", Payload: "{}", State: domain.DeliveryPending, NextAttemptAt: now, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour)}
+}
+
+func webhookRow(tenantID string) (*domain.AuditEvent, *domain.WebhookEvent) {
+	id := security.NewID()
+	return &domain.AuditEvent{ID: id, TenantID: tenantID, Type: "a.b", CreatedAt: now},
+		&domain.WebhookEvent{ID: id, TenantID: tenantID, Type: "a.b", Payload: "{}", CreatedAt: now,
+			ExpiresAt: now.Add(time.Hour)}
+}
+
+// TestMongoWebhookDeliveryOnAnEndpointBeingDeleted: once deleting an endpoint
+// has begun, no delivery can be added to it, neither directly nor by fan-out.
+func TestMongoWebhookDeliveryOnAnEndpointBeingDeleted(t *testing.T) {
+	st := newStore(t)
+	p := addPeople(t, st)
+	ctx := t.Context()
+	for _, tenantID := range []string{p.tenant.ID, ""} {
+		e := webhookEndpoint(tenantID)
+		must(t, st.CreateWebhookEndpoint(ctx, e))
+		_, err := closeRecords(ctx, st.webhookEndpoints, owned(e.TenantID, e.ID))
+		must(t, err)
+		if err := st.CreateWebhookDelivery(ctx, webhookDelivery(e)); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("tenant %q: got %v, want ErrNotFound", tenantID, err)
+		}
+		a, o := webhookRow(p.tenant.ID)
+		o.LeaseToken = "fan"
+		must(t, st.AppendAuditEventWithOutbox(ctx, a, o))
+		must(t, st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{webhookDelivery(e)}))
+		if n := count(t, st.webhookDeliveries, bson.D{eq("endpoint_id", e.ID)}); n != 0 {
+			t.Errorf("tenant %q: %d deliveries were added", tenantID, n)
+		}
+		// Deleting again finishes what was begun.
+		must(t, st.DeleteWebhookEndpoint(ctx, e.TenantID, e.ID))
+	}
+}
+
+// TestMongoWebhookClaimKeepsWhatItTook cancels a claim as it takes its second
+// row. It returns the row it had taken, which would otherwise wait for its
+// lease to run out.
+func TestMongoWebhookClaimKeepsWhatItTook(t *testing.T) {
+	var cancel atomic.Pointer[context.CancelFunc]
+	var takes atomic.Int32
+	st := newStore(t, func(command, collection string, _ bson.Raw) {
+		if c := cancel.Load(); c != nil && command == "findAndModify" && takes.Add(1) == 2 {
+			(*c)()
+		}
+	})
+	p := addPeople(t, st)
+	e := webhookEndpoint(p.tenant.ID)
+	must(t, st.CreateWebhookEndpoint(t.Context(), e))
+	for range 3 {
+		must(t, st.CreateWebhookDelivery(t.Context(), webhookDelivery(e)))
+		a, o := webhookRow(p.tenant.ID)
+		must(t, st.AppendAuditEventWithOutbox(t.Context(), a, o))
+	}
+	for name, claim := range map[string]func(context.Context) (int, error){
+		"deliveries": func(ctx context.Context) (int, error) {
+			got, err := st.ClaimWebhookDeliveries(ctx, now, now.Add(time.Minute), "c", 10, nil)
+			return len(got), err
+		},
+		"events": func(ctx context.Context) (int, error) {
+			got, err := st.ClaimWebhookEvents(ctx, now.Add(time.Second), now.Add(time.Minute), "c", 10)
+			return len(got), err
+		},
+	} {
+		ctx, stop := context.WithCancel(t.Context())
+		takes.Store(0)
+		cancel.Store(&stop)
+		n, err := claim(ctx)
+		cancel.Store(nil)
+		stop()
+		if err != nil || n != 1 {
+			t.Errorf("%s: claimed %d, err=%v; want the 1 taken before the cancel", name, n, err)
+		}
+	}
+}
+
+// TestMongoWebhookAuditStaysWithoutOutbox: the two inserts are not one
+// transaction, so the audit event stays when the outbox row is refused.
+func TestMongoWebhookAuditStaysWithoutOutbox(t *testing.T) {
+	st := newStore(t)
+	p := addPeople(t, st)
+	a, o := webhookRow(p.tenant.ID)
+	must(t, insert(t.Context(), st.webhookOutbox, (*webhookEventDoc)(o)))
+	if err := st.AppendAuditEventWithOutbox(t.Context(), a, o); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	events, _, err := st.ListAuditEvents(t.Context(), p.tenant.ID, store.AuditFilter{}, store.Page{Limit: 10})
+	must(t, err)
+	if len(events) != 1 || events[0].ID != a.ID {
+		t.Errorf("audit events = %v, want the one appended", events)
+	}
+}

@@ -175,13 +175,23 @@ func mysqlErrorNumber(msg string) string {
 // is tried again.
 const maxAttempts = 5
 
-// retryDeadlock runs fn again if MySQL chose it as a deadlock victim. InnoDB
-// has then rolled back all of its changes, so running it again is safe. fn
-// must return the driver's error, not one from mapErr.
+// isDeadlock reports whether the database ended the work to break a deadlock:
+// error 1213 on MySQL, SQLSTATE 40P01 on PostgreSQL.
+func isDeadlock(err error) bool {
+	var st interface{ SQLState() string }
+	if errors.As(err, &st) && st.SQLState() == "40P01" {
+		return true
+	}
+	return mysqlErrorNumber(err.Error()) == "1213"
+}
+
+// retryDeadlock runs fn again if the database chose it as a deadlock victim.
+// The database has then rolled back all of its changes, so running it again is
+// safe. fn must return the driver's error, not one from mapErr.
 func retryDeadlock(ctx context.Context, fn func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := fn()
-		if err == nil || mysqlErrorNumber(err.Error()) != "1213" || attempt == maxAttempts || ctx.Err() != nil {
+		if err == nil || !isDeadlock(err) || attempt == maxAttempts || ctx.Err() != nil {
 			return err
 		}
 		// A short random wait keeps the same transactions from colliding again.
@@ -1206,13 +1216,14 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	if err != nil {
 		return int(total), err
 	}
-	// And idempotency records, done or not.
-	n, err = s.exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", ms(before))
-	total += n
-	if err != nil {
-		return int(total), err
+	// And idempotency records, done or not, the records of DPoP proofs, webhook
+	// outbox rows and webhook deliveries.
+	for _, table := range []string{"idempotency_keys", "dpop_proofs", "webhook_outbox", "webhook_deliveries"} {
+		n, err = s.exec(ctx, "DELETE FROM "+table+" WHERE expires_at < ?", ms(before))
+		total += n
+		if err != nil {
+			return int(total), err
+		}
 	}
-	// And the records of DPoP proofs.
-	n, err = s.exec(ctx, "DELETE FROM dpop_proofs WHERE expires_at < ?", ms(before))
-	return int(total + n), err
+	return int(total), nil
 }

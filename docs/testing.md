@@ -151,6 +151,18 @@ database and key directory.
   fake, which must receive nothing. The test signs up, restarts the server, signs in, resets the
   password and checks that the link is gone, and turns the switch off. No test resolves a
   public name, so no test connects to a public provider over HTTPS.
+- **Webhooks (new, not independently reviewed).** Both tests are in `cmd/chabi`, run the real
+  server in process and send to a receiver on the loopback address. Only the address rule of the
+  sender is replaced.
+  - `TestServerWebhooks` (SQLite) registers an endpoint of a tenant and a server-wide one, checks
+    the signature of each request, and compares what arrives with the audit export. Then the
+    receiver answers `500`, and the delivery must stay pending.
+  - `TestWebhookInstancesShareDeliveries` runs two servers on one database, with
+    `CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_MYSQL_DSN` and `CHABI_TEST_MONGODB_DSN`, one subtest
+    each. In round one, 200 events must give 200 requests, some from each server. In round two one
+    server stops while it is sending, and the other must deliver the rest. That waits for a
+    one-minute lease to run out, so each subtest takes over a minute; they run at the same time.
+    The subtest `sqlite` needs no variable and does round one only.
 - **OPAQUE sign-in (experimental).** The end-to-end tests use the OPAQUE library's own
   client, set up with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
   `CHABI_MFA_KEY`, and signs up, signs in (once per `login_id`; the password route refuses
@@ -401,6 +413,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Sessions: list and end a user's sessions as an administrator | `TestAdminSessionRevocation` (list and end), `TestManagementCRUD` (a disabled user has no active sessions) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit export (new): order, cursor, filters, the events held back, limits, errors, tenant isolation | `TestAuditExportOverREST`, `TestAuditExportIsTenantScoped`, `TestAuditExportErrorsUseTheEnvelope`, `TestAuditExportDeclaresItsLength` | `TestAuditExport`, `TestAuditExportTimes`, `TestOneAuditExportPerRequest`, `TestAuditExportContinuesFromREST`, `TestFailedAuditExportKeepsOtherFields`, `TestCrossTenantAccessIsDenied` | `TestExportAuditEvents`, `TestAuditEventsWithInvalidUTF8`, `TestCrossTenantAccessIsDenied` |
+| Webhooks (new): endpoints of a tenant and server-wide, the secret shown once, scopes, off without a key, deliveries, test and redelivery, rate limits, errors | `TestWebhooksOverREST`, `TestWebhookSecretIsShownOnce`, `TestWebhookRoutesAreTenantScoped`, `TestWebhookRoutesNeedTheKey`, `TestWebhookTestIsThrottled` | `TestWebhooks`, `TestWebhookScopes`, `TestWebhookSecretIsShownOnce`, `TestWebhooksWithoutAKey` | `TestWebhookService`, `TestWebhookScopes`, `TestWebhookEmptyTenantIsRefused`, `TestWebhookSecretIsShownOnce`, `TestWebhooksWithoutAKey` |
 | Security keys (WebAuthn; new): add, list, remove, sign in with `/auth/login/mfa` and `/oauth/authorize`, public clients, off without a verifier, rate limits, errors | `TestWebAuthnOverHTTP`, `TestWebAuthnAuthorizeOverHTTP`, `TestWebAuthnOffWithoutVerifier`, `TestLoginMFACodeOnlyIsUnchanged`, `TestWebAuthnRoutesAreRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` |
 | Sign in with Google or GitHub (new): provider administration, sign-in and sign-up, link and unlink, the authorization code flow, off without a key, rate limits, errors, the secret never shown | `TestSocialOverHTTP`, `TestSocialAuthorizeOverHTTP`, `TestSocialOffWithoutKey`, `TestSocialRoutesAreRateLimited`, `TestIdentityProvidersNeedTenantAdmin` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` |
 | Generic OpenID Connect providers (new): configuration, sign-up and sign-in, errors, off without the switch | `TestGenericProviderOverHTTP`, `TestGenericProvidersOffOverHTTP` | `TestGenericProvider`, `TestGenericProvidersOff` | `TestGenericProvider`, `TestGenericProvidersOff` |

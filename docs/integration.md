@@ -423,6 +423,254 @@ All parameters are in the [API conventions](api.md#audit-export). [GraphQL](grap
 (`auditExport`) and [gRPC](grpc.md#auditservice) (`AuditService.ExportAuditEvents`) offer the
 same read, with the cursor in the answer instead of a header.
 
+## Receiving webhooks
+
+New, off by default and not independently reviewed. Instead of
+[pulling the audit trail](#pulling-the-audit-trail-into-a-siem), you can let Chabi post each event
+to an HTTPS endpoint of yours. The operator turns it on with
+[`CHABI_WEBHOOK_KEY`](configuration.md#webhooks). An administrator of the tenant then registers
+the endpoint:
+
+```sh
+curl -s "https://id.example.com/api/v1/tenants/$TENANT_ID/webhooks" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"url":"https://hooks.example.com/chabi","event_types":["user.login.*","user.locked"]}'
+```
+
+The answer has the `webhook` and its signing `secret` (`whsec_…`). **The secret is not shown
+again.** `POST …/webhooks/{id}/test` then sends an event of type `webhook.test`, and
+`GET …/webhooks/{id}/deliveries` shows what came of it. All operations are in the
+[API conventions](api.md#webhooks).
+
+> **Warning: a server-wide endpoint receives the events of every tenant.** The root administrator
+> registers one at `/api/v1/webhooks`. In GraphQL and gRPC the same happens when a client with the
+> root admin key **leaves out** `tenantId` or `tenant_id`, with no error. Check that the tenant of
+> the returned webhook is the one you meant.
+
+### What arrives
+
+```
+POST /chabi HTTP/1.1
+Content-Type: application/json
+User-Agent: Chabi-Webhooks
+Chabi-Event-Id: 5b0c…
+Chabi-Event-Type: user.login.succeeded
+Chabi-Delivery-Id: 9f2e…
+Chabi-Delivery-Attempt: 1
+Chabi-Signature: t=1893499200,v1=6d1f…
+
+{"version":1,"delivery_id":"9f2e…","event":{"id":"5b0c…","type":"user.login.succeeded","created_at":"2030-01-01T12:00:00.000Z","tenant_id":"…",…}}
+```
+
+A body is at most 256 KiB. `event` is the same object as a line of the [audit export](api.md#audit-export). It holds personal
+data: user IDs, IP addresses and user agents. The types are listed in
+[the design](design/lld.md#11-audit-events), and new ones can be added, so ignore a type that you
+do not know. An `event_types` filter is a type, a prefix such as `user.*`, or `*` for all.
+
+### What the receiver has to do
+
+1. **Verify the signature** before anything else, over the body exactly as it arrived.
+   `Chabi-Signature` has a Unix time `t` and one or more `v1`. Each `v1` is the hexadecimal
+   HMAC-SHA256 of `<t>.<body>`, and the key is the whole secret as text, `whsec_` included. Accept
+   the request if any `v1` is right. Compare in constant time.
+2. **Refuse an old `t`,** more than 5 minutes from your clock. A captured request keeps its
+   right signature, so only the time shows that it is old. Each attempt is signed anew.
+3. **Drop duplicates by `event.id`.** The same event can arrive more than once. Take the ID from the
+   body: the other `Chabi-` headers are not signed.
+4. **Answer `2xx` fast, and finish the response.** An attempt has 10 seconds in all. Store the
+   event, answer, and work on it afterwards. Anything but a `2xx` that ends in time counts as a
+   failure, and so does a redirect.
+
+These receivers use only the standard library. They listen on `127.0.0.1:9000`: put your HTTPS
+proxy in front. In Go:
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// verify reports whether a v1 of the header was made with secret, less than 5
+// minutes from now.
+func verify(secret, header string, body []byte) bool {
+	var t string
+	var signatures []string
+	for _, part := range strings.Split(header, ",") {
+		switch key, value, _ := strings.Cut(part, "="); key {
+		case "t":
+			t = value
+		case "v1":
+			signatures = append(signatures, value)
+		}
+	}
+	unix, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return false
+	}
+	if age := time.Since(time.Unix(unix, 0)); age > 5*time.Minute || age < -5*time.Minute {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(t + "."))
+	mac.Write(body)
+	want := []byte(hex.EncodeToString(mac.Sum(nil)))
+	for _, s := range signatures {
+		if hmac.Equal([]byte(s), want) { // constant time
+			return true
+		}
+	}
+	return false
+}
+
+// save stands for an insert into your database with the event ID as the unique
+// key, which another job works through. It reports whether the event is new.
+var (
+	mu   sync.Mutex
+	seen = map[string]bool{}
+)
+
+func save(id string, event json.RawMessage) (bool, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if seen[id] {
+		return false, nil
+	}
+	seen[id] = true
+	return true, nil
+}
+
+func main() {
+	secret := os.Getenv("WEBHOOK_SECRET")
+	if secret == "" {
+		log.Fatal("set WEBHOOK_SECRET")
+	}
+	http.HandleFunc("POST /chabi", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "cannot read the body", http.StatusBadRequest)
+			return
+		}
+		if !verify(secret, r.Header.Get("Chabi-Signature"), body) {
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		var message struct{ Event json.RawMessage }
+		var event struct{ ID, Type string }
+		if json.Unmarshal(body, &message) != nil || json.Unmarshal(message.Event, &event) != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		isNew, err := save(event.ID, message.Event)
+		if err != nil { // Chabi sends it again later
+			http.Error(w, "cannot store the event", http.StatusInternalServerError)
+			return
+		}
+		if isNew {
+			log.Printf("new event %q %q", event.Type, event.ID)
+		}
+		w.WriteHeader(http.StatusNoContent) // for a duplicate too
+	})
+	log.Fatal(http.ListenAndServe("127.0.0.1:9000", nil))
+}
+```
+
+In Python:
+
+```python
+import hashlib
+import hmac
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SECRET = os.environ["WEBHOOK_SECRET"].encode()
+if not SECRET:
+    raise SystemExit("set WEBHOOK_SECRET")
+lock = threading.Lock()
+seen = set()
+
+
+def verify(header, body):
+    """Whether a v1 of the header was made with SECRET, less than 5 minutes from now."""
+    parts = [part.partition("=") for part in header.split(",")]
+    t = next((value for key, _, value in parts if key == "t"), "")
+    try:
+        if abs(time.time() - int(t)) > 300:
+            return False
+    except (ValueError, OverflowError):
+        return False
+    want = hmac.new(SECRET, t.encode() + b"." + body, hashlib.sha256).hexdigest().encode()
+    # compare_digest takes the same time wherever the values differ.
+    return any(key == "v1" and hmac.compare_digest(value.encode(), want) for key, _, value in parts)
+
+
+def save(event):
+    """Stands for an insert into your database with the event ID as the unique
+    key, which another job works through. Returns whether the event is new."""
+    with lock:
+        if event["id"] in seen:
+            return False
+        seen.add(event["id"])
+        return True
+
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or int(length) > 1 << 20:
+            return self.answer(400)
+        body = self.rfile.read(int(length))
+        if not verify(self.headers.get("Chabi-Signature", ""), body):
+            return self.answer(401)
+        event = json.loads(body)["event"]
+        if save(event):
+            print("new event", repr(event["type"]), repr(event["id"]), flush=True)
+        self.answer(204)  # for a duplicate too
+
+    def answer(self, status):
+        self.send_response(status)
+        self.end_headers()
+
+
+ThreadingHTTPServer(("127.0.0.1", 9000), Receiver).serve_forever()
+```
+
+### What to know
+
+- **An event can come twice, late, out of order, or not at all.** Order them by `created_at` if it
+  matters. If you need every event, compare with the
+  [audit export](#pulling-the-audit-trail-into-a-siem) from time to time.
+  [security.md](security.md#webhooks) lists the ways an event can be missing.
+- **Retries.** A failed delivery is tried 10 times in all. The waits are 1, 5 and 15 minutes, then
+  1, 2, 4, 4, 6 and 6 hours, each up to a tenth longer: about 23 hours. Then it is `failed`.
+- **An endpoint that only fails is disabled:** after at least 5 failures in a row, the first of
+  them 24 hours ago or more. After a quiet time that can happen on **one** new failure. The
+  webhook then has `disabled_reason` `failures`, and events are not kept for it. Repair the
+  receiver, set `enabled` to `true`, and send the failed deliveries again.
+- **Sending again** (`…/deliveries/{delivery_id}/redeliver`) keeps the event ID and the delivery ID,
+  so a receiver that stored the event drops it.
+- **Rotating the secret.** `POST …/rotate-secret` answers the new secret, and for 24 hours each
+  request has a `v1` of the new and one of the old secret. Change the receiver in that time. **A
+  second rotation drops the oldest secret at once.**
+- **A new endpoint can get a few events from just before it was registered,** because an event is
+  matched with the endpoints a moment after it is written.
+- **The URL must be public.** `last_error` `dns` on a tenant's endpoint means that the name does
+  not resolve, **or** that it leads to a private address. Chabi does not say which.
+
 ## Handling errors
 
 Every error has this shape; branch on `error.code`, never on `message`:

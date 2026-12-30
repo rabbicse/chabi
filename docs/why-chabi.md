@@ -249,11 +249,14 @@ marks them.
   authenticator rather than real devices;
   [passkey sign-in](authentication.md#passkey-sign-in) with a discoverable passkey and no
   password step, off unless `CHABI_PASSKEYS` is set, always alongside a password or another
-  sign-in method, with the same testing limits; and
+  sign-in method, with the same testing limits;
   [sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github), off
   unless `CHABI_SOCIAL_KEY` is set, or with an
   [OpenID Connect provider that a tenant names](authentication.md#a-generic-openid-connect-provider),
-  off unless `CHABI_SOCIAL_OIDC` is set too, all tested against fake providers. None of
+  off unless `CHABI_SOCIAL_OIDC` is set too, all tested against fake providers;
+  [tokens bound to a client's key (DPoP)](authentication.md#sender-constrained-tokens-dpop);
+  and [webhooks](integration.md#receiving-webhooks) for audit events, off unless
+  `CHABI_WEBHOOK_KEY` is set. None of
   these makes a conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is

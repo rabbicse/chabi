@@ -356,6 +356,29 @@ func TestConfigPasskeysDefaultsOff(t *testing.T) {
 	}
 }
 
+func TestWebhookKey(t *testing.T) {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i*7 + 1)
+	}
+	c, err := load(env(nil))
+	if err != nil || c.WebhookKey != nil || !c.WebhookWorker {
+		t.Fatalf("unset: key %v, worker %v, error %v", c.WebhookKey, c.WebhookWorker, err)
+	}
+	c, err = load(env(map[string]string{
+		"CHABI_WEBHOOK_KEY": base64.StdEncoding.EncodeToString(raw), "CHABI_WEBHOOK_WORKER": "false"}))
+	if err != nil || !bytes.Equal(c.WebhookKey, raw) || c.WebhookWorker {
+		t.Fatalf("set: key %x, worker %v, error %v", c.WebhookKey, c.WebhookWorker, err)
+	}
+	short := base64.StdEncoding.EncodeToString(raw[:31])
+	for name, v := range map[string]string{"31 bytes": short, "bad base64": "not*base64*but-long-enough-to-look-like-a-key!!"} {
+		_, err := load(env(map[string]string{"CHABI_WEBHOOK_KEY": v}))
+		if err == nil || !strings.Contains(err.Error(), "CHABI_WEBHOOK_KEY") || strings.Contains(err.Error(), v) {
+			t.Errorf("%s: got error %v", name, err)
+		}
+	}
+}
+
 func TestConfigSocialOIDCDefaultsOff(t *testing.T) {
 	c, err := load(env(nil))
 	if err != nil || c.SocialOIDC {

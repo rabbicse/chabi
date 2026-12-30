@@ -41,8 +41,12 @@ type Store struct {
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
 	idempotency        map[string]*domain.IdempotencyRecord  // by ID
+	webhookEndpoints   map[string]*domain.WebhookEndpoint    // by ID
+	webhookOutbox      map[string]*domain.WebhookEvent       // by ID
+	webhookDeliveries  map[string]*domain.WebhookDelivery    // by ID
 	dpopProofs         map[string]time.Time                  // expiry by ID
 	audit              []*domain.AuditEvent
+	auditIDs           map[string]bool // the IDs in audit
 }
 
 var _ store.Store = (*Store)(nil)
@@ -74,6 +78,10 @@ func New() *Store {
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
 		idempotency:        map[string]*domain.IdempotencyRecord{},
+		webhookEndpoints:   map[string]*domain.WebhookEndpoint{},
+		webhookOutbox:      map[string]*domain.WebhookEvent{},
+		webhookDeliveries:  map[string]*domain.WebhookDelivery{},
+		auditIDs:           map[string]bool{},
 		dpopProofs:         map[string]time.Time{},
 	}
 }
@@ -1106,9 +1114,17 @@ func (s *Store) GetLegacyCredential(_ context.Context, tenantID, username string
 func (s *Store) AppendAuditEvent(_ context.Context, e *domain.AuditEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.auditIDs[e.ID] {
+		return domain.ErrConflict
+	}
+	s.appendAuditLocked(e)
+	return nil
+}
+
+func (s *Store) appendAuditLocked(e *domain.AuditEvent) {
 	c := *e
 	s.audit = append(s.audit, &c)
-	return nil
+	s.auditIDs[c.ID] = true
 }
 
 func (s *Store) ListAuditEvents(_ context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
@@ -1190,6 +1206,7 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
 	n += s.deleteExpiredExternalLoginsLocked(before)
 	n += s.deleteExpiredIdempotencyLocked(before)
+	n += s.deleteExpiredWebhooksLocked(before)
 	n += s.deleteExpiredDPoPProofsLocked(before)
 	return n, nil
 }

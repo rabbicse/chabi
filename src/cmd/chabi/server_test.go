@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,25 +53,11 @@ func (b *syncBuffer) contains(s string) bool {
 // logged reports whether the server's log contains s. It never exposes the log.
 func (in *instance) logged(s string) bool { return in.logs.contains(s) }
 
-// start boots the real server (config -> store -> migrations -> HTTP) on a free port.
+// start boots the real server (config -> store -> migrations -> HTTP) on a free
+// port. Its settings stay in the environment until the test ends.
 func start(t *testing.T, dir string, env map[string]string, exts ...server.Extension) *instance {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
-	vars := map[string]string{
-		"CHABI_HTTP_ADDR": addr, "CHABI_ISSUER": "https://id.chabi.test", "CHABI_ADMIN_KEY": testAdminKey,
-		"CHABI_DB_DRIVER": "sqlite", "CHABI_DB_DSN": "file:" + filepath.Join(dir, "chabi.db"),
-		"CHABI_KEYS_DIR": filepath.Join(dir, "keys"), "CHABI_RSA_BITS": "2048", "CHABI_PBKDF2_ITERATIONS": "100000",
-		"CHABI_SHUTDOWN_TIMEOUT": "5s",
-	}
-	for k, v := range env {
-		vars[k] = v
-	}
+	vars := settings(t, dir, env)
 	for k, v := range vars {
 		t.Setenv(k, v)
 	}
@@ -79,8 +65,40 @@ func start(t *testing.T, dir string, env map[string]string, exts ...server.Exten
 	if err != nil {
 		t.Fatal(err)
 	}
+	return startWith(t, cfg, exts...)
+}
+
+// startParallel is start for a parallel test, which may not change the
+// environment.
+func startParallel(t *testing.T, dir string, env map[string]string, exts ...server.Extension) *instance {
+	t.Helper()
+	vars := settings(t, dir, env)
+	cfg, err := config.LoadFrom(func(key string) string { return vars[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startWith(t, cfg, exts...)
+}
+
+// settings are those of a test server on a free port, with env in place of the
+// defaults.
+func settings(t *testing.T, dir string, env map[string]string) map[string]string {
+	t.Helper()
+	vars := map[string]string{
+		"CHABI_HTTP_ADDR": freeAddr(t), "CHABI_ISSUER": "https://id.chabi.test", "CHABI_ADMIN_KEY": testAdminKey,
+		"CHABI_DB_DRIVER": "sqlite", "CHABI_DB_DSN": "file:" + filepath.Join(dir, "chabi.db"),
+		"CHABI_KEYS_DIR": filepath.Join(dir, "keys"), "CHABI_RSA_BITS": "2048", "CHABI_PBKDF2_ITERATIONS": "100000",
+		"CHABI_SHUTDOWN_TIMEOUT": "5s",
+	}
+	maps.Copy(vars, env)
+	return vars
+}
+
+// startWith runs the server and waits until it is ready.
+func startWith(t *testing.T, cfg *config.Config, exts ...server.Extension) *instance {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	in := &instance{t: t, base: "http://" + addr, cancel: cancel, done: make(chan error, 1), logs: &syncBuffer{}}
+	in := &instance{t: t, base: "http://" + cfg.HTTPAddr, cancel: cancel, done: make(chan error, 1), logs: &syncBuffer{}}
 	go func() {
 		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
 	}()

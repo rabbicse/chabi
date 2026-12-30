@@ -19,10 +19,22 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store/storetest"
 )
 
-// mysqlDB creates an empty database on the server named by
-// CHABI_TEST_MYSQL_DSN and drops it when the test ends. It opens the database
+// mysqlDB opens an empty database of its own: see mysqlDatabase. It opens it
 // the way the server does, from a DSN without Chabi's required settings.
 func mysqlDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("mysql", server.MySQLDSN(mysqlDatabase(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(20)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// mysqlDatabase creates an empty database on the server named by
+// CHABI_TEST_MYSQL_DSN, drops it when the test ends, and returns its DSN.
+func mysqlDatabase(t *testing.T) string {
 	t.Helper()
 	cfg, err := mysql.ParseDSN(serviceDSN(t, "CHABI_TEST_MYSQL_DSN"))
 	if err != nil {
@@ -37,20 +49,14 @@ func mysqlDB(t *testing.T) *sql.DB {
 	if _, err := admin.Exec("CREATE DATABASE " + name + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"); err != nil {
 		t.Fatal(err)
 	}
-	cfg.DBName = name
-	db, err := sql.Open("mysql", server.MySQLDSN(cfg.FormatDSN()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(20)
 	t.Cleanup(func() {
-		db.Close()
 		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
 			t.Errorf("drop test database: %v", err)
 		}
 		admin.Close()
 	})
-	return db
+	cfg.DBName = name
+	return cfg.FormatDSN()
 }
 
 // TestMySQLConformance runs the storage suite against MySQL when
@@ -123,8 +129,8 @@ func TestMySQLSchema(t *testing.T) {
 		FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()`).Scan(&fks, &cascades); err != nil {
 		t.Fatal(err)
 	}
-	if fks != 43 || cascades != fks {
-		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 43 of each", fks, cascades)
+	if fks != 45 || cascades != fks {
+		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 45 of each", fks, cascades)
 	}
 	// A few columns are ASCII by design: rp_id and credential_id so that their
 	// unique key fits.

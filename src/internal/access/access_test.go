@@ -64,6 +64,100 @@ func TestTenantAdminNeedsATenant(t *testing.T) {
 	}
 }
 
+func TestWebhookAdmin(t *testing.T) {
+	st := memory.New()
+	env := testutil.NewEnv(t, st, func(o *service.Options) { o.WebhookKey = []byte("0123456789abcdef0123456789abcdef") })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const password = "correct horse battery"
+	// newTenant returns its ID and the access tokens of its administrator and
+	// of a user without a role.
+	newTenant := func(slug string) (id, admin, user string) {
+		t.Helper()
+		tn, err := env.Svc.CreateTenant(ctx, service.TenantInput{Slug: &slug, Name: &slug}, service.Meta{})
+		must(err)
+		app, _, err := env.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, service.Meta{})
+		must(err)
+		signIn := func(email string, isAdmin bool) string {
+			t.Helper()
+			u, err := env.Svc.Register(ctx, app, service.RegisterInput{Email: email, Password: password}, service.Meta{})
+			must(err)
+			if isAdmin {
+				roles, _, err := env.Svc.ListRoles(ctx, tn.ID, service.PageRequest{Limit: 10})
+				must(err)
+				if len(roles) != 1 || roles[0].Name != domain.RoleAdmin {
+					t.Fatalf("roles of a new tenant: %+v", roles)
+				}
+				must(env.Svc.AssignRole(ctx, tn.ID, u.ID, roles[0].ID, service.Meta{}))
+			}
+			tok, _, err := env.Svc.Login(ctx, app, email, password, service.Meta{})
+			must(err)
+			return tok.AccessToken
+		}
+		return tn.ID, signIn("admin@"+slug+".example", true), signIn("user@"+slug+".example", false)
+	}
+	a, adminA, userA := newTenant("a-corp")
+	_, adminB, _ := newTenant("b-corp")
+	g, noAdminKey := access.New(env.Svc, unitAdminKey, nil), access.New(env.Svc, "", nil)
+	// The same store on a server without CHABI_WEBHOOK_KEY.
+	off := access.New(testutil.NewEnv(t, st, nil).Svc, unitAdminKey, nil)
+
+	const forbidden, unauthenticated, invalidToken = "forbidden", "unauthenticated", "invalid_token"
+	server, empty := (*string)(nil), ptr("")
+	for _, c := range []struct {
+		name, token string
+		tenantID    *string
+		gate        *access.Gate
+		want        string // error code, "" for none
+		actor       string
+	}{
+		{"server, root", unitAdminKey, server, g, "", "root"},
+		{"server, tenant administrator", adminA, server, g, forbidden, ""},
+		{"server, user", userA, server, g, forbidden, ""},
+		{"server, no token", "", server, g, unauthenticated, ""},
+		{"tenant, root", unitAdminKey, &a, g, "", "root"},
+		{"tenant, its administrator", adminA, &a, g, "", "user"},
+		{"tenant, another administrator", adminB, &a, g, forbidden, ""},
+		{"tenant, user", userA, &a, g, forbidden, ""},
+		{"tenant, no token", "", &a, g, unauthenticated, ""},
+		{"no admin key: server, the key", unitAdminKey, server, noAdminKey, invalidToken, ""},
+		{"no admin key: server, tenant administrator", adminA, server, noAdminKey, forbidden, ""},
+		{"no admin key: server, no token", "", server, noAdminKey, unauthenticated, ""},
+		// An empty tenant ID is a mistake, not the server, whoever makes it.
+		// Someone unknown learns nothing about it.
+		{"empty, root", unitAdminKey, empty, g, "validation_failed", ""},
+		{"empty, tenant administrator", adminA, empty, g, "validation_failed", ""},
+		{"empty, no token", "", empty, g, unauthenticated, ""},
+		{"empty, wrong token", "nonsense", empty, g, invalidToken, ""},
+		// Whether webhooks are on is said last, and only to an administrator.
+		{"off: server, root", unitAdminKey, server, off, "webhooks_unavailable", ""},
+		{"off: tenant, its administrator", adminA, &a, off, "webhooks_unavailable", ""},
+		{"off: tenant, user", userA, &a, off, forbidden, ""},
+		{"off: server, no token", "", server, off, unauthenticated, ""},
+		{"off: empty, root", unitAdminKey, empty, off, "validation_failed", ""},
+	} {
+		id, m, err := c.gate.WebhookAdmin(ctx, c.token, c.tenantID, service.Meta{})
+		var de *domain.Error
+		if c.want != "" {
+			if !errors.As(err, &de) || de.Code != c.want || id != "" {
+				t.Errorf("%s: tenant %q, error %v; want %s", c.name, id, err, c.want)
+			}
+			continue
+		}
+		wantID := ""
+		if c.tenantID != nil {
+			wantID = *c.tenantID
+		}
+		if err != nil || m.ActorType != c.actor || id != wantID {
+			t.Errorf("%s: tenant %q, actor %q, error %v; want %q, %q", c.name, id, m.ActorType, err, wantID, c.actor)
+		}
+	}
+}
+
 func TestThrottle(t *testing.T) {
 	g := newGate(t, unitAdminKey, ratelimit.New(60, 1))
 	if err := g.Throttle("192.0.2.1"); err != nil {

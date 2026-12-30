@@ -536,3 +536,63 @@ type IdempotencyRecord struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 }
+
+// Webhook endpoint states, and why an endpoint is disabled.
+const (
+	WebhookActive   = "active"
+	WebhookDisabled = "disabled"
+
+	WebhookReasonAdmin    = "admin"
+	WebhookReasonFailures = "failures"
+)
+
+// Webhook delivery states.
+const (
+	DeliveryPending   = "pending"
+	DeliveryDelivered = "delivered"
+	DeliveryFailed    = "failed"
+)
+
+// WebhookTestEvent is the type of the made-up event of a test delivery.
+const WebhookTestEvent = "webhook.test"
+
+// WebhookEndpoint is where events are posted. TenantID "" means server-wide.
+// Secret and PreviousSecret are sealed; never log, audit or return them.
+type WebhookEndpoint struct {
+	ID, TenantID, URL, Description string
+	EventTypes                     []string // "*", "user.*", "user.login.failed"
+	Secret                         string   `json:"-"`
+	PreviousSecret                 string   `json:"-"` // "" unless a rotation is in its overlap
+	PreviousSecretUntil            *time.Time
+	Status                         string // WebhookActive or WebhookDisabled
+	DisabledReason                 string // "", WebhookReasonAdmin or WebhookReasonFailures
+	ConsecutiveFailures            int
+	FailingSince                   *time.Time
+	LastSuccessAt                  *time.Time
+	LastFailureAt                  *time.Time
+	CreatedAt, UpdatedAt           time.Time
+}
+
+// WebhookEvent is an outbox row: one audit event waiting to be fanned out. ID
+// is the audit event's ID and Payload is its version 1 export line.
+type WebhookEvent struct {
+	ID, TenantID, Type, Payload string
+	LeaseToken                  string
+	LeaseUntil                  time.Time
+	CreatedAt, ExpiresAt        time.Time
+}
+
+// WebhookDelivery is one event for one endpoint. TenantID is the endpoint's.
+type WebhookDelivery struct {
+	ID, EndpointID, TenantID, EventID, EventType, Payload string
+	State                                                 string // DeliveryPending, DeliveryDelivered or DeliveryFailed
+	Attempts                                              int
+	NextAttemptAt                                         time.Time
+	LeaseToken                                            string
+	LeaseUntil                                            time.Time
+	LastStatus                                            int    // HTTP status of the last attempt, 0 if none arrived
+	LastError                                             string // a fixed reason, "" after success
+	CreatedAt                                             time.Time
+	FinishedAt                                            *time.Time
+	ExpiresAt                                             time.Time
+}

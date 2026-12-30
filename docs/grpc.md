@@ -90,7 +90,8 @@ Credentials travel in request metadata, in the same form as the REST API's
   client secret.
 - An OpenID Connect ID token is not an access token and is refused
   (`UNAUTHENTICATED`, reason `invalid_token`).
-- Every management RPC names the tenant in `tenant_id`. A tenant administrator who
+- Every management RPC names the tenant in `tenant_id`. **In [`WebhookService`](#webhookservice) an
+  unset `tenant_id` means the server-wide endpoints**, for the root administrator. A tenant administrator who
   names another tenant gets `PERMISSION_DENIED`. An ID of another tenant's resource,
   sent together with the administrator's own `tenant_id`, gets `NOT_FOUND`.
 
@@ -197,7 +198,7 @@ counts against the per-address limit on requests that take credentials, like the
 under `/api/v1/auth`, `/api/v1/oauth` and `/api/v1/sso`. So do `ChangePassword`, `BeginTOTP`, `ConfirmTOTP`,
 `RegenerateRecoveryCodes`, `DisableMFA`, the four WebAuthn RPCs and the four passkey RPCs of `AccountService` (the list included), and
 `StartExternalLink`, `FinishExternalLink` and `UnlinkExternalIdentity`, and `StartOPAQUESwitch`
-and `FinishOPAQUESwitch`. Over the limit, an RPC
+and `FinishOPAQUESwitch`, and `TestWebhook` and `RedeliverWebhook` of `WebhookService`. Over the limit, an RPC
 fails with `RESOURCE_EXHAUSTED`, reason `rate_limited`, and `retry_after_seconds` in the
 error metadata. `StartExternalLogin` and `FinishExternalLogin` are `AuthService` RPCs, so
 they are limited too. `ListMyExternalIdentities` and the other RPCs are not limited.
@@ -563,6 +564,33 @@ One response holds a whole page. A client that gets `RESOURCE_EXHAUSTED` because
 larger than its receive limit (4 MiB by default in many gRPC libraries) should ask again
 with a lower `limit` and the same `cursor`, or raise that limit.
 
+### WebhookService
+
+New, not independently reviewed. Every RPC fails with `PERMISSION_DENIED`, reason
+`webhooks_unavailable`, until the server has `CHABI_WEBHOOK_KEY`.
+
+| RPC | REST |
+|---|---|
+| `CreateWebhook` | `POST …/webhooks` |
+| `ListWebhooks` | `GET …/webhooks` |
+| `GetWebhook` | `GET …/webhooks/{id}` |
+| `UpdateWebhook` | `PATCH …/webhooks/{id}` |
+| `DeleteWebhook` | `DELETE …/webhooks/{id}` |
+| `RotateWebhookSecret` | `POST …/webhooks/{id}/rotate-secret` |
+| `TestWebhook` | `POST …/webhooks/{id}/test` |
+| `ListWebhookDeliveries` | `GET …/webhooks/{id}/deliveries` |
+| `RedeliverWebhook` | `POST …/webhooks/{id}/deliveries/{delivery_id}/redeliver` |
+
+> **Warning: an unset `tenant_id` means the server-wide endpoints.** With the root admin key,
+> `CreateWebhook` then registers an endpoint that **receives the events of every tenant**, with no
+> error. Check that `webhook.tenant_id` of the response is the tenant you meant: it is empty for a
+> server-wide endpoint. A `tenant_id` that is set but empty is `INVALID_ARGUMENT`
+> (`validation_failed`).
+
+`secret` is only in the responses of `CreateWebhook` and `RotateWebhookSecret`, once. The rules are
+those of the [REST routes](api.md#webhooks), and
+[Receiving webhooks](integration.md#receiving-webhooks) is the guide for the receiver.
+
 ## Message conventions
 
 - **Lists** take `limit` (1 to 100; 0 or unset means 20) and `offset`, and return the
@@ -573,12 +601,13 @@ with a lower `limit` and the same `cursor`, or raise that limit.
   cursor, or one together with a nonzero `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
   filters are those of the REST API: `email` and `status` for users, `user_id` and
   `active_only` for sessions, `type` and `actor_id` for audit events.
-- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`)
+- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`, `UpdateWebhook`)
   change only the fields that are set in the request. Scalar fields are declared
   `optional`, so that setting a field to `""` or `false` is different from leaving it
   out. `UpdateMe` has one such field, `name`, and it is required. The list fields of `UpdateApplication` (`redirect_uris`,
   `allowed_origins`) are wrapped in a `StringList` message: leave the field unset to
   keep the stored list, set it to replace the list, set it with no values to clear it.
+  `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
 - **Timestamps** are `google.protobuf.Timestamp`. A timestamp that does not apply, such
   as `revoked_at` of a session that is not revoked, is unset.
 - **Lifetimes** (`expires_in`, `access_token_ttl_seconds` and the like) are whole
@@ -592,10 +621,10 @@ with a lower `limit` and the same `cursor`, or raise that limit.
 New. They work as in the [REST API](api.md#conditional-requests), with fields instead of
 headers.
 
-- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role` and
+- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Webhook` and
   `IdentityProvider`, a quoted string.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
-  `UpdateRole`, `SetRolePermissions`, `UpdateMe` and `SetIdentityProvider`. Send an
+  `UpdateRole`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and `SetIdentityProvider`. Send an
   `etag` you read, a comma-separated list, or `"*"`. A stale tag fails with
   `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
 - **`optional string if_none_match`** is on `SetIdentityProvider` only; `"*"` means create

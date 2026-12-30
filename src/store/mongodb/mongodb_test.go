@@ -195,6 +195,8 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 		"device and user":                   {"devices", "users"},
 		"session and device":                {"sessions", "devices"},
 		"passkey and user":                  {"passkeys", "users"},
+		"delivery and endpoint":             {"webhook_deliveries", "webhook_endpoints"},
+		"delivery by fan-out and endpoint":  {"webhook_deliveries", "webhook_endpoints"},
 	}
 	cases := map[string]func(t *testing.T) (remove, create func(context.Context) error, left func() int64){
 		"session and application": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
@@ -272,6 +274,34 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 					return st.CreatePasskey(ctx, passkey(u, "example.com", []byte(security.NewID())))
 				},
 				func() int64 { return count(t, st.passkeys, bson.D{eq("user_id", u.ID)}) }
+		},
+		"delivery and endpoint": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			e := webhookEndpoint(tenant)
+			must(t, st.CreateWebhookEndpoint(t.Context(), e))
+			return func(ctx context.Context) error { return st.DeleteWebhookEndpoint(ctx, tenant, e.ID) },
+				func(ctx context.Context) error { return st.CreateWebhookDelivery(ctx, webhookDelivery(e)) },
+				func() int64 { return count(t, st.webhookDeliveries, bson.D{eq("endpoint_id", e.ID)}) }
+		},
+		"delivery by fan-out and endpoint": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			e := webhookEndpoint(tenant)
+			must(t, st.CreateWebhookEndpoint(t.Context(), e))
+			return func(ctx context.Context) error { return st.DeleteWebhookEndpoint(ctx, tenant, e.ID) },
+				func(ctx context.Context) error {
+					_, o := webhookRow(tenant)
+					o.LeaseToken = "fan"
+					if err := insert(ctx, st.webhookOutbox, (*webhookEventDoc)(o)); err != nil {
+						return err
+					}
+					d := webhookDelivery(e)
+					if err := st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{d}); err != nil {
+						return err
+					}
+					// A fan-out skips a delivery without an error: look for it,
+					// to report ErrNotFound as the other cases do.
+					_, err := st.GetWebhookDelivery(ctx, tenant, e.ID, d.ID)
+					return err
+				},
+				func() int64 { return count(t, st.webhookDeliveries, bson.D{eq("endpoint_id", e.ID)}) }
 		},
 		// A device's sessions are revoked, not deleted, so only an active one
 		// would outlive it.

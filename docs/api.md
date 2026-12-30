@@ -36,6 +36,7 @@ and do not use the envelope.
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 | [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
+| [Webhooks](#webhooks) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/webhooks*`, and `/api/v1/webhooks*` for the whole server | Root admin key or tenant administrator; the root admin key for the whole server. `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset. |
 
 ### Machine clients
 
@@ -213,6 +214,7 @@ they do, and how they differ from the RFCs, is in
 | `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY`. This also answers a policy change that requires MFA, and the sign-in of a user whom the tenant requires to set it up. |
 | `mfa_required_by_policy` | 403 | The tenant requires MFA of this user, so it cannot be turned off |
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |
+| `webhooks_unavailable` | 403 | Chabi has no `CHABI_WEBHOOK_KEY`. Only a caller who may manage the webhooks is told. |
 | `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. After a [password reset](authentication.md#password-reset), every provider account answers this until it is linked again. See [no linking by email](authentication.md#sign-in-with-google-or-github) and, for generic providers, [signing up](authentication.md#signing-up). |
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
@@ -233,7 +235,9 @@ they do, and how they differ from the RFCs, is in
 | `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or it is a generic provider and `CHABI_SOCIAL_OIDC` is off |
 | `external_identity_in_use` | 409 | The provider account is linked to another user |
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
-| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), or an update kept colliding with other writes (see below) |
+| `webhook_limit_reached` | 409 | The tenant, or the server, already has 10 webhook endpoints |
+| `webhook_disabled` | 409 | A test event, or sending a delivery again, for a disabled webhook endpoint. Enable it first. |
+| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, or an update kept colliding with other writes (see below) |
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `provider_discovery_failed` | 422 | The discovery document of a new [generic provider](authentication.md#a-generic-openid-connect-provider) could not be read or was not accepted. `details.reason` says why. Nothing was stored. |
@@ -330,6 +334,55 @@ envelope.
 has the loop to run. The same read exists as GraphQL `auditExport` and gRPC
 `AuditService.ExportAuditEvents`, which return typed events instead of lines.
 
+## Webhooks
+
+New, not independently reviewed, and off until `CHABI_WEBHOOK_KEY` is set. Chabi posts audit
+events, signed, to the endpoints that these operations manage.
+[Receiving webhooks](integration.md#receiving-webhooks) is the guide for the receiver, and
+[security.md](security.md#webhooks) has the rules and the limits.
+
+Every operation exists under two prefixes: `/api/v1/tenants/{tenant_id}/webhooks` for one
+tenant's endpoints, and `/api/v1/webhooks` for the server-wide ones, **which receive the events of
+every tenant** and need the root admin key.
+
+| Route under either prefix | Answer |
+|---|---|
+| `POST` | `201` with `webhook` and its signing `secret`, which is not shown again |
+| `GET` | A [page](#pagination-and-filtering) of endpoints, newest first |
+| `GET /{id}` | One endpoint, with an `ETag` |
+| `PATCH /{id}` | The changed endpoint. Takes [`If-Match`](#conditional-requests). |
+| `DELETE /{id}` | `204`. Its deliveries are deleted too. |
+| `POST /{id}/rotate-secret` | `webhook` and a new `secret`. The old one also signs for 24 hours; a second rotation in that time drops the oldest at once. |
+| `POST /{id}/test` | `202` with the delivery of a made-up event of type `webhook.test`, whatever the endpoint's filters are. Rate limited. |
+| `GET /{id}/deliveries` | A page of deliveries, newest first; `state` is `pending`, `delivered` or `failed` |
+| `POST /{id}/deliveries/{delivery_id}/redeliver` | `202` with the delivery, pending again with 10 new attempts and the same IDs. Rate limited. |
+
+The body of a create or an update:
+
+| Field | Rule |
+|---|---|
+| `url` | An `https` URL of at most 2048 bytes, without a user name, password or fragment. An IP address must be public; what a name resolves to is checked at each attempt. |
+| `event_types` | 1 to 50 filters of at most 100 characters each: `*`, an event type such as `user.login.failed`, or a prefix such as `user.*`. Whether a type exists is not checked. |
+| `description` | Optional, at most 200 **bytes**, so fewer characters if some are not ASCII |
+| `enabled` | `true` when left out of a create. Disabling ends the pending deliveries as failed; enabling, or changing the URL, forgets the failures. |
+
+- **There can be about 10 endpoints** for each tenant and for the server. Endpoints created at
+  the same moment can exceed it by a few.
+- **`disabled_reason`** is `admin`, or `failures` when Chabi disabled the endpoint because it had
+  only failed for 24 hours.
+- **The `ETag`** leaves out the counters and times that deliveries change, so a delivery does not
+  make an update fail. A read takes no `If-None-Match`.
+- **`last_error`** of a delivery is `dns`, `connect`, `tls`, `timeout`, `redirect`, `status`,
+  `endpoint_not_active`, `secret_unreadable` or `blocked_address`. For a tenant's endpoint, a
+  refused address reads `dns`: there, `dns` means that the name does not resolve **or** that it
+  leads to an address that is not public.
+- **Kept:** delivered deliveries for about 7 days, failed ones for about 30. The clean-up removes them up to a
+  day later.
+
+GraphQL has the same operations as [fields](graphql.md#webhooks) and gRPC as
+[`WebhookService`](grpc.md#webhookservice). **There, leaving out the tenant means the server-wide
+endpoints.**
+
 ## Request correlation
 
 Every response has an `X-Request-ID` header, repeated as `meta.request_id` and in
@@ -355,13 +408,14 @@ carries its tag in an `etag` field, the same tag its `PUT` answers: an administr
 list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
 list's items carry tags.
 
-**`If-Match` on updates.** These eight operations accept it:
+**`If-Match` on updates.** These nine kinds of operation accept it:
 
 - `PATCH` on a tenant, an application, a user or a role,
 - `PATCH /api/v1/tenants/{tenant_id}/policy`, with the tenant's tag,
 - `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
 - `PATCH /api/v1/users/me`,
-- `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`.
+- `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`,
+- `PATCH` on a [webhook endpoint](#webhooks), of a tenant or server-wide.
 
 The update happens only if the resource's current tag is in the list you send (strong
 comparison, so a weak tag, `W/"…"`, never matches). `*` matches any existing resource.
@@ -370,6 +424,9 @@ step, so two clients holding the same tag cannot both succeed. An empty or malfo
 value answers `400 validation_failed`. `If-Match` on an identity provider that is not configured
 answers `412 precondition_failed`, not `404`: the `PUT` would create it, and no current
 tag can match.
+
+A webhook endpoint has an `ETag` on every answer that shows one endpoint, but its `GET` takes no `If-None-Match`, because
+its tag leaves out the counters that deliveries change.
 
 **`If-None-Match` on reads.** The same single-resource `GET`s answer `304` with the
 `ETag` and no body when the tag in `If-None-Match` matches (weak comparison; `*`

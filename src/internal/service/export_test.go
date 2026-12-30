@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
@@ -54,6 +55,23 @@ func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) str
 func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
 }
+
+// WebhookJitter applies the service's retry jitter to d.
+func WebhookJitter(s *Service, d time.Duration) time.Duration { return s.opt.WebhookJitter(d) }
+
+// OpenWebhookSecret opens a sealed signing secret as the service's vault does.
+func OpenWebhookSecret(s *Service, purpose, endpointID, sealed string) ([]byte, error) {
+	return s.webhookVault.Open(purpose, endpointID, sealed)
+}
+
+// ValidWebhookFilters and WebhookMatches expose the filter rules.
+var (
+	ValidWebhookFilters = validWebhookFilters
+	WebhookMatches      = webhookMatches
+)
+
+// AuditWebhook exposes auditWebhook.
+var AuditWebhook = (*Service).auditWebhook
 
 // SealProviderSecret seals a provider's client secret as SetIdentityProvider
 // does, for records a test writes into the store itself.

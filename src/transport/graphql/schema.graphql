@@ -171,6 +171,28 @@ type Query {
   from (inclusive) and to (exclusive) are RFC 3339 times. A request may contain one auditExport field; any other fails with validation_failed.
   """
   auditExport(tenantId: ID!, type: String, actorId: String, from: String, to: String, cursor: String, limit: Int): AuditExportPage
+
+  # ---- webhooks (new, not independently reviewed) ----
+  #
+  # Chabi posts audit events, signed, to https endpoints. tenantId names the
+  # tenant whose endpoints are meant and needs one of its administrators or the
+  # root admin key. Without tenantId (or with null) the server-wide endpoints
+  # are meant, which get the events of every tenant and need the root admin
+  # key: a root client that leaves it out by mistake registers an endpoint for
+  # every tenant, so check the tenantId of the answer. An empty tenantId fails
+  # with validation_failed. Every field fails with
+  # webhooks_unavailable while the server has no CHABI_WEBHOOK_KEY.
+
+  "New, not independently reviewed. Webhook endpoints, newest first. Without tenantId: the server-wide ones (root admin key only)."
+  webhooks(tenantId: ID, limit: Int, offset: Int, cursor: String): WebhookConnection
+  "New, not independently reviewed. Without tenantId: a server-wide endpoint (root admin key only)."
+  webhook(tenantId: ID, id: ID!): Webhook
+  """
+  New, not independently reviewed. An endpoint's deliveries, newest first,
+  optionally only those in one state (pending, delivered or failed). Delivered
+  ones are kept for 7 days and failed ones for 30.
+  """
+  webhookDeliveries(tenantId: ID, webhookId: ID!, state: String, limit: Int, offset: Int, cursor: String): WebhookDeliveryConnection
 }
 
 type Mutation {
@@ -676,6 +698,47 @@ type Mutation {
   deleteIdentityProvider(tenantId: ID!, provider: String!): Boolean
 
   """
+  New, not independently reviewed. Registers a webhook endpoint; url and
+  eventTypes are required. Without tenantId it is server-wide: it gets the
+  events of every tenant and needs the root admin key. The signing secret is
+  not shown again. At most about 10 endpoints for each tenant and for the
+  server (webhook_limit_reached). Fails with webhooks_unavailable while the
+  server has no CHABI_WEBHOOK_KEY.
+  """
+  createWebhook(tenantId: ID, input: WebhookInput!): WebhookWithSecret
+
+  """
+  New, not independently reviewed. Omitted fields keep their value. enabled:
+  false stops deliveries, and pending ones end as failed; enabled: true starts
+  the endpoint again and forgets its failures.
+  """
+  updateWebhook(tenantId: ID, id: ID!, input: WebhookInput!, ifMatch: String): Webhook
+
+  "New, not independently reviewed. Deletes the endpoint and its deliveries. Returns true."
+  deleteWebhook(tenantId: ID, id: ID!): Boolean
+
+  """
+  New, not independently reviewed. Gives the endpoint a new signing secret,
+  which is not shown again. For 24 hours requests are signed with both the new
+  and the old one.
+  """
+  rotateWebhookSecret(tenantId: ID, id: ID!): WebhookWithSecret
+
+  """
+  New, not independently reviewed. Queues a made-up event of type webhook.test
+  for the endpoint, whatever its filters are. Fails with webhook_disabled on a
+  disabled endpoint. Rate limited.
+  """
+  testWebhook(tenantId: ID, id: ID!): WebhookDelivery
+
+  """
+  New, not independently reviewed. Sends a delivered or failed delivery again,
+  with the same IDs and a full set of attempts. Fails with conflict while it is
+  pending and with webhook_disabled on a disabled endpoint. Rate limited.
+  """
+  redeliverWebhook(tenantId: ID, webhookId: ID!, deliveryId: ID!): WebhookDelivery
+
+  """
   Replaces the client secret of a confidential application. The previous
   secret stops working at once; the new one is not shown again. With the memory
   cache (CHABI_MEMORY_CACHE_TTL, off by default), other instances may accept the
@@ -912,6 +975,20 @@ input IdentityProviderClaimsInput {
   emailVerified: String
   "Default: name."
   name: String
+}
+
+"A webhook endpoint. Fields left out of an update keep their value."
+input WebhookInput {
+  "An https URL without user name, password or fragment, at a public address."
+  url: String
+  description: String
+  """
+  1 to 50 audit event types, prefixes such as "user.*", or "*" for all. Whether
+  such a type exists is not checked.
+  """
+  eventTypes: [String!]
+  "true when left out of a create."
+  enabled: Boolean
 }
 
 enum GrantType {
@@ -1216,7 +1293,7 @@ type AuditEvent {
   tenantId: ID!
   "Event name, for example user.login or application.created."
   type: String!
-  "user, application, root or anonymous."
+  "user, application, root, anonymous or system."
   actorType: String!
   actorId: String!
   targetId: String
@@ -1639,4 +1716,85 @@ type Passkey {
   "Null until the passkey has been used to sign in."
   lastUsedAt: Time
   backedUp: Boolean!
+}
+
+"A webhook endpoint. New, not independently reviewed. Its signing secret is shown only by createWebhook and rotateWebhookSecret."
+type Webhook {
+  id: ID!
+  "Null for a server-wide endpoint."
+  tenantId: ID
+  url: String!
+  description: String!
+  eventTypes: [String!]!
+  "active or disabled."
+  status: String!
+  "admin, or failures if Chabi disabled it after a day in which every delivery failed. Null while active."
+  disabledReason: String
+  "Failed attempts since the last success."
+  consecutiveFailures: Int!
+  failingSince: Time
+  lastSuccessAt: Time
+  lastFailureAt: Time
+  "Until when the secret before the last rotation also signs. Null when there is none."
+  previousSecretUntil: Time
+  createdAt: Time!
+  updatedAt: Time!
+  """
+  The entity tag, a quoted string. Pass it as ifMatch to updateWebhook to make
+  it fail with precondition_failed if the endpoint has changed since. It leaves
+  out what deliveries count: the failures and the times of the last success and
+  failure.
+  """
+  etag: String!
+}
+
+"An endpoint and its new signing secret, which is shown only here."
+type WebhookWithSecret {
+  webhook: Webhook!
+  secret: String!
+}
+
+type WebhookConnection {
+  items: [Webhook!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+  "Pass as cursor to get the next page. Null on the last page."
+  nextCursor: String
+}
+
+"One event for one endpoint. Of the receiver's answer only the status code is kept."
+type WebhookDelivery {
+  id: ID!
+  endpointId: ID!
+  "The audit event's ID. A receiver drops duplicates by it."
+  eventId: ID!
+  eventType: String!
+  "The event as it is sent. Its tenantId is empty in a test event of a server-wide endpoint."
+  event: AuditEvent!
+  "pending, delivered or failed."
+  state: String!
+  attempts: Int!
+  "Null unless pending."
+  nextAttemptAt: Time
+  "HTTP status of the last attempt. Null if none arrived."
+  lastStatus: Int
+  """
+  Why the last attempt failed: blocked_address, dns, connect, tls, timeout,
+  redirect, status, endpoint_not_active or secret_unreadable. Null after a
+  success. For an endpoint of a tenant, a refused address reads dns.
+  """
+  lastError: String
+  createdAt: Time!
+  "Null while pending."
+  finishedAt: Time
+}
+
+type WebhookDeliveryConnection {
+  items: [WebhookDelivery!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+  "Pass as cursor to get the next page. Null on the last page."
+  nextCursor: String
 }

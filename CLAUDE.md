@@ -89,6 +89,18 @@ server settings, so never point them at a server that anything else uses.
   cannot be changed and is stored on each link. A password reset removes every link and passkey
   (`removeForReset`). Tests never call the real providers. Docs and comments must not claim OpenID
   Connect certification or conformance for it.
+- **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
+  audit events to registered endpoints. With them on, an audit event is stored together with a row
+  in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two loops
+  side by side: `DispatchWebhooks` turns outbox rows into deliveries, and `SendWebhooks` sends them,
+  20 at a time and at most 5 for one tenant, counting what is in flight, so that an endpoint that hangs
+  costs its own tenant only (`DeliverWebhooks` is one pass of it, for tests). Both claim rows with
+  a one-minute lease, so several instances can run them; a delivery is claimed only for a free slot.
+  `internal/webhook` (standard library and `internal/netguard` only) has the URL rules, the signature and the
+  sender; tests use the receiver in `internal/webhook/webhooktest`, never a real endpoint. A signing
+  secret is returned only by create and rotate. Never
+  log or audit a secret, a signature or a full URL (the host is allowed). Tenant ID `""` means
+  server-wide, for the root key only: `access.Gate.WebhookAdmin` decides it.
 - **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
   applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
   versioned kinds (`application:5`, `tenant:4`): bump the version when those structs gain
@@ -113,6 +125,8 @@ server settings, so never point them at a server that anything else uses.
   `src/webauthn`, which the core reaches only through `internal/fido`. Passkey sign-in
   (new, not independently reviewed) is in all three transports, off unless `CHABI_PASSKEYS` is
   set, and always alongside a password or another sign-in method: there is no passkey sign-up.
+  Webhooks (new, not independently reviewed, off by default) are in all three transports. An event
+  can arrive twice, out of order or not at all: do not promise more.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` for anything a user would notice.
 - **CI (`.github/workflows/ci.yml`) requires named tests to pass**, through
   `.github/scripts/require-passed.sh`. A new test that needs a database or Redis must be

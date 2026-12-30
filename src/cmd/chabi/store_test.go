@@ -56,9 +56,20 @@ func TestPostgresConformance(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) store.Store { return migrated(t, postgresDB(t), sqlstore.DialectPostgres) })
 }
 
-// postgresDB creates an empty schema on the server named by
-// CHABI_TEST_POSTGRES_DSN and drops it when the test ends.
+// postgresDB opens an empty schema of its own: see postgresSchema.
 func postgresDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", postgresSchema(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// postgresSchema creates an empty schema on the server named by
+// CHABI_TEST_POSTGRES_DSN, drops it when the test ends, and returns its DSN.
+func postgresSchema(t *testing.T) string {
 	t.Helper()
 	dsn := serviceDSN(t, "CHABI_TEST_POSTGRES_DSN")
 	admin, err := sql.Open("pgx", dsn)
@@ -69,20 +80,15 @@ func postgresDB(t *testing.T) *sql.DB {
 	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+		admin.Close()
+	})
 	sep := "?"
 	if contains(dsn, "?") {
 		sep = "&"
 	}
-	db, err := sql.Open("pgx", dsn+sep+"search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		admin.Exec("DROP SCHEMA " + schema + " CASCADE")
-		admin.Close()
-	})
-	return db
+	return dsn + sep + "search_path=" + schema
 }
 
 func migrated(t *testing.T, db *sql.DB, dialect string) store.Store {
@@ -151,9 +157,9 @@ func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
 	}
 	return func(t *testing.T) store.Store {
 		// One shared schema: empty it between subtests. tenants cascades to
-		// every table that hangs off it; idempotency_keys and dpop_proofs have
-		// no foreign key, so they are named.
-		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys, dpop_proofs CASCADE"); err != nil {
+		// every table that hangs off it; idempotency_keys, dpop_proofs and
+		// webhook_outbox have no foreign key, so they are named.
+		if _, err := db.Exec("TRUNCATE tenants, idempotency_keys, dpop_proofs, webhook_outbox CASCADE"); err != nil {
 			t.Fatal(err)
 		}
 		return noClose{st}

@@ -56,8 +56,13 @@ type Config struct {
 	// Connect providers, whose URLs the server then fetches. It needs
 	// SocialKey. Off by default.
 	SocialOIDC bool
-	RSABits    int
-	AdminKey   string
+	// WebhookKey is the decoded CHABI_WEBHOOK_KEY (at least 32 bytes). Nil
+	// means webhooks are off. WebhookWorker is CHABI_WEBHOOK_WORKER: false
+	// lets an instance serve the API without delivering.
+	WebhookKey    []byte
+	WebhookWorker bool
+	RSABits       int
+	AdminKey      string
 
 	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
 	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
@@ -142,6 +147,10 @@ var fileExists = func(path string) bool {
 // Load reads configuration from the environment and validates it.
 func Load() (*Config, error) { return load(os.Getenv) }
 
+// LoadFrom is Load with get in place of the environment, for a caller that
+// cannot change the environment, such as tests that run in parallel.
+func LoadFrom(get func(string) string) (*Config, error) { return load(get) }
+
 func load(get func(string) string) (*Config, error) {
 	l := &loader{get: get}
 	c := &Config{
@@ -224,6 +233,8 @@ func load(get func(string) string) (*Config, error) {
 	}
 	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
 	c.SocialKey = l.opaqueKey("CHABI_SOCIAL_KEY")
+	c.WebhookKey = l.opaqueKey("CHABI_WEBHOOK_KEY")
+	c.WebhookWorker = l.bool("CHABI_WEBHOOK_WORKER", true)
 	c.Passkeys = l.bool("CHABI_PASSKEYS", false)
 	c.SocialOIDC = l.bool("CHABI_SOCIAL_OIDC", false)
 	c.LegacyEnv = l.legacy

@@ -55,6 +55,7 @@ Credentials travel in HTTP headers, exactly as for REST.
 | Management: tenants, applications, users, roles, permissions, sessions, audit events | `Authorization: Bearer <root admin key>`, or the access token of a user who administers the tenant named in `tenantId`. `tenants`, `createTenant`, `updateTenant` and `setTenantSSOApplication` need the root admin key. |
 | Application: `register`, `login`, `loginMfa`, `beginMfaEnrollment`, `beginWebauthnLogin`, `beginPasskeyLogin`, `finishPasskeyLogin`, `startExternalLogin`, `finishExternalLogin`, `refresh`, `logout`, `introspectToken`, `requestEmailVerification`, `forgotPassword`, `token`, `revokeToken`, and the OPAQUE fields (experimental) `startOpaqueLogin`, `finishOpaqueLogin`, `startOpaqueRegister`, `finishOpaqueRegister`, `startOpaqueReset` | HTTP Basic `client_id:client_secret`, or the `clientId` and `clientSecret` arguments. HTTP Basic wins when both are present. Public applications send only the client ID. |
 | Social sign-in administration: `identityProviders`, `setIdentityProvider`, `deleteIdentityProvider` | As for management: the root admin key, or the access token of an administrator of the tenant. |
+| [Webhooks](#webhooks): `webhooks`, `webhook`, `webhookDeliveries`, `createWebhook`, `updateWebhook`, `deleteWebhook`, `rotateWebhookSecret`, `testWebhook`, `redeliverWebhook` (new, not independently reviewed) | With `tenantId`, as for management. **Without it, the root admin key: it then means the server-wide endpoints.** |
 | `ssoAuthorize`, `ssoLogout` ([single sign-on](authentication.md#single-sign-on-not-ready), not ready to use) | HTTP Basic with the client ID and secret of the tenant's sign-in app, or the `signInClientId` and `signInClientSecret` arguments (inside `input` for `ssoAuthorize`). A request with an `Origin` header is refused. |
 | `confirmEmail`, `resetPassword`, `finishOpaqueReset` | None; the emailed token is the credential. |
 | `authorize` | The application's `clientId` and the user's email and password, in the input. For the second step of MFA, `mfaToken` and `mfaCode` (or `webauthnChallengeId` and `webauthnCredential`) replace the email and password. For a user who [has to set up MFA first](#tenant-policy-and-enrolment-at-sign-in), `enrollmentToken` and `mfaCode` replace them. For a [social sign-in](#sign-in-with-google-or-github), `externalState` and `externalCode` replace them. For an [OPAQUE sign-in](#opaque-sign-in-experimental) (experimental), `opaqueLoginId` and `ke3` replace them. |
@@ -214,9 +215,9 @@ New. They work as in the [REST API](api.md#conditional-requests), with arguments
 of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counterpart.
 
 - **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`,
-  `IdentityProvider` and `Profile`, including the items of lists. It is a quoted string.
+  `IdentityProvider`, `Webhook` and `Profile`, including the items of lists. It is a quoted string.
 - **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`,
-  `updateRole`, `setRolePermissions`, `updateMe` and `setIdentityProvider`. Pass an
+  `updateRole`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass an
   `etag` you read, a comma-separated list of them, or `"*"` for any existing resource.
   A stale tag fails the field with `precondition_failed`. Weak tags never match.
 - **`ifNoneMatch`** is an argument of `setIdentityProvider` only, and only `"*"` is
@@ -282,7 +283,8 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
 `confirmPasskeyRegistration`, `removePasskey`, `startExternalLogin`, `finishExternalLogin`,
 `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity`, `startOpaqueLogin`,
 `finishOpaqueLogin`, `startOpaqueRegister`, `finishOpaqueRegister`, `startOpaqueReset`,
-`finishOpaqueReset`, `startOpaqueSwitch`, `finishOpaqueSwitch`, and `ssoAuthorize` and
+`finishOpaqueReset`, `startOpaqueSwitch`, `finishOpaqueSwitch`, `testWebhook`, `redeliverWebhook`,
+and `ssoAuthorize` and
 `ssoLogout` (single sign-on, not ready to use).
 `myExternalIdentities` is not limited, and neither are the administrator's `userPasskeys` and
 `removeUserPasskey`.
@@ -638,6 +640,35 @@ mutation {
   }
 }
 ```
+
+### Webhooks
+
+New, not independently reviewed, and `webhooks_unavailable` until the server has
+`CHABI_WEBHOOK_KEY`. The fields do what the [REST routes](api.md#webhooks) do, and
+[Receiving webhooks](integration.md#receiving-webhooks) is the guide for the receiver.
+
+```graphql
+mutation ($tenant: ID!) {
+  createWebhook(
+    tenantId: $tenant
+    input: { url: "https://hooks.example.com/chabi", eventTypes: ["user.login.*"] }
+  ) {
+    secret
+    webhook { id tenantId status etag }
+  }
+}
+```
+
+> **Warning: leaving out `tenantId`, or sending `null`, means the server-wide endpoints.** With
+> the root admin key, `createWebhook` then registers an endpoint that **receives the events of
+> every tenant**, with no error. Declare the variable as `ID!`, as above, so that a forgotten value
+> is refused, and check that `webhook.tenantId` of the answer is the tenant you meant: it is `null`
+> for a server-wide endpoint. An empty `tenantId` fails with `validation_failed`.
+
+- `secret` is only in the answers of `createWebhook` and `rotateWebhookSecret`, once.
+- `updateWebhook` changes the input fields that are present and takes `ifMatch`.
+- `webhooks` and `webhookDeliveries` are ordinary lists with `limit`, `offset` and `cursor`.
+- `testWebhook` and `redeliverWebhook` are rate limited, as they make Chabi call out.
 
 ### Read the signed-in user
 

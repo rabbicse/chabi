@@ -2,6 +2,7 @@ package graphqlapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
@@ -293,4 +295,57 @@ func (h *harness) restLogin(client, email, pw string) int {
 	}
 	res.Body.Close()
 	return res.StatusCode
+}
+
+// hookSender stands in for the network of the webhooks. It applies the real
+// URL rules and answers result (200 when zero) to every request.
+type hookSender struct {
+	mu     sync.Mutex
+	result webhook.Result
+}
+
+func (s *hookSender) CheckURL(raw string) error {
+	return webhook.CheckURL(raw, false, webhook.Public)
+}
+
+func (s *hookSender) Send(context.Context, webhook.Request) webhook.Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.result == (webhook.Result{}) {
+		return webhook.Result{Status: 200}
+	}
+	return s.result
+}
+
+func (s *hookSender) answer(r webhook.Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.result = r
+}
+
+// withWebhooks turns webhooks on. Deliveries are made only by work.
+func withWebhooks(sender *hookSender) func(*setup) {
+	return func(s *setup) {
+		s.Service = func(o *service.Options) {
+			o.WebhookKey, o.Webhooks = []byte("0123456789abcdef0123456789abcdef"), sender
+		}
+	}
+}
+
+// work makes one dispatch pass, and delivery passes until nothing is due: one
+// pass sends at most five deliveries of a tenant.
+func (h *harness) work() {
+	h.t.Helper()
+	if _, err := h.env.Svc.DispatchWebhooks(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	for {
+		n, err := h.env.Svc.DeliverWebhooks(context.Background())
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+	}
 }

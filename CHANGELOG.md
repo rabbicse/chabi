@@ -204,6 +204,42 @@ breaking changes; they are marked **Breaking**.
     matters, and drop duplicates by `id`.
   - There is no migration. On MySQL, every page sorts all the events left in its range.
   - See `docs/integration.md` for the loop a client runs.
+- **Webhooks. New, not independently reviewed, off by default.** Chabi can post audit events,
+  signed, to HTTPS endpoints that a tenant administrator registers for the tenant, or the root
+  administrator for the whole server. See
+  [receiving webhooks](docs/integration.md#receiving-webhooks).
+  - `CHABI_WEBHOOK_KEY` (base64 of at least 32 bytes) turns them on and seals the signing
+    secrets. Every instance needs the same value. `CHABI_WEBHOOK_WORKER=false` keeps an
+    instance from sending.
+  - Nine operations: create, list, read, update and delete an endpoint, rotate its secret, send
+    a test event, list its deliveries and send one again. REST:
+    `/api/v1/tenants/{tenant_id}/webhooks` and, for the whole server, `/api/v1/webhooks`.
+    GraphQL: `webhooks`, `webhook`, `webhookDeliveries`, `createWebhook`, `updateWebhook`,
+    `deleteWebhook`, `rotateWebhookSecret`, `testWebhook` and `redeliverWebhook`. gRPC: the new
+    `WebhookService`.
+  - **A root client that leaves out `tenantId` (GraphQL) or `tenant_id` (gRPC) creates a
+    server-wide endpoint, which receives the events of every tenant.** Check the tenant of the
+    answer. An empty tenant ID is `validation_failed`.
+  - The `Chabi-Signature` header holds the time of the attempt and an HMAC-SHA256 of that time
+    and the body.
+  - An event can arrive more than once and in any order: drop duplicates by the event's `id`.
+  - A failed delivery is tried up to 10 times over about 23 hours. An endpoint that has only
+    failed for 24 hours, at least 5 times, is disabled.
+  - An instance sends up to 20 deliveries at a time, at most 5 of them for one tenant, so an
+    endpoint that does not answer delays its own tenant's events. What could not be sent for
+    about 7 days is dropped, and the log has the number at `warn`.
+  - Only public addresses over HTTPS are called, and no redirect is followed. No setting
+    changes that, so a receiver on a private network cannot be used.
+  - The payload is the audit event as the audit export has it, with its IP address and user
+    agent.
+  - New audit events `webhook.created`, `webhook.updated`, `webhook.deleted`,
+    `webhook.secret_rotated` and `webhook.disabled`. Changes to a server-wide endpoint are only
+    in the server's log.
+  - New error codes `webhooks_unavailable`, `webhook_limit_reached` and `webhook_disabled`.
+  - New tables (migration `0017_webhooks` on PostgreSQL and SQLite, `0014_webhooks` on MySQL)
+    and MongoDB collections. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before
+    starting this version, with webhooks on or off. During a rolling upgrade, events written by
+    an instance on the previous version are in the audit trail but give no webhook.
 - The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
   has the number of distinct names in `permission_count`. Before, it held the list as sent,
   so a request that repeated one name could leave an event of about 1 MiB.
