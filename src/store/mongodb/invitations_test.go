@@ -830,3 +830,71 @@ func TestInvitationDocs(t *testing.T) {
 	wantNames(t, "keys of a user with rights", keys(invitedUserDoc{Roles: []roleOfUserDoc{{}}, Groups: []groupOfUserDoc{{}},
 		OPAQUE: &opaqueRecordDoc{}}), full...)
 }
+
+// TestMongoInvitationPurgeUnreadable: an invitation that cannot be decoded is
+// kept and named in the error, and the others are settled, deleted and cleared.
+func TestMongoInvitationPurgeUnreadable(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	// claimed gives inv a claim that has run out, of a user who was not created.
+	claimed := func(inv *domain.Invitation) {
+		t.Helper()
+		must(t, update(ctx, st.invitations, owned(inv.TenantID, inv.ID), set(eq("claim_token", security.NewID()),
+			eq("claim_until", now), eq("claimed_user_ids", bson.A{security.NewID()}))))
+	}
+	damage := func(inv *domain.Invitation) {
+		t.Helper()
+		must(t, update(ctx, st.invitations, owned(inv.TenantID, inv.ID),
+			set(eq("tenant_id", 7), eq("claimed_user_ids", "damaged-value"))))
+	}
+	// The unreadable ones are first, so that the others come after them. One
+	// has a claim that has run out, and the other has none any more.
+	withClaim, withoutClaim := invite(t, st), invite(t, st)
+	claimed(withClaim)
+	damage(withClaim)
+	damage(withoutClaim)
+
+	plain, noUser, withUser := invite(t, st), invite(t, st), invite(t, st)
+	claimed(noUser)
+	a := acceptance(withUser, now)
+	resume := s.run(t, afterUser, accept(t, st, a))
+	later := newInvitation(addTenant(t, st)) // expired at the purge, but not due
+	later.ExpiresAt = now.Add(2 * time.Hour)
+	_, err := st.CreateInvitation(ctx, later)
+	must(t, err)
+
+	stored := func(inv *domain.Invitation, also ...bson.E) bool {
+		t.Helper()
+		return count(t, st.invitations, append(bson.D{eq("_id", inv.ID)}, also...)) == 1
+	}
+	due := plain.ExpiresAt.Add(domain.InvitationRetention)
+	for _, want := range []int{3, 0} {
+		n, err := st.PurgeInvitations(ctx, due)
+		if n != want || err == nil {
+			t.Fatalf("purge: %d deleted, %v, want %d and an error", n, err, want)
+		}
+		for _, inv := range []*domain.Invitation{withClaim, withoutClaim} {
+			if !strings.Contains(err.Error(), inv.ID) {
+				t.Fatalf("the error does not name the invitation %s: %v", inv.ID, err)
+			}
+			for _, secret := range []string{inv.Email, inv.TokenHash, "secret", "damaged-value"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Fatalf("the error has %q: %v", secret, err)
+				}
+			}
+			if !stored(inv) {
+				t.Fatal("the purge deleted an invitation that it cannot read")
+			}
+		}
+	}
+	for name, inv := range map[string]*domain.Invitation{"plain": plain, "without a user": noUser, "with a user": withUser} {
+		if stored(inv) {
+			t.Fatalf("the invitation %q is still there", name)
+		}
+	}
+	if !stored(later, eq("fields", nil)) || !stored(withoutClaim, eq("fields", nil)) {
+		t.Fatal("the fields are still there after the purge")
+	}
+	must(t, resume())
+	wantUsers(t, st, withUser.TenantID, 1)
+}

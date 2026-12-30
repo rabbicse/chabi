@@ -471,31 +471,64 @@ func (s *Store) withdrawUser(ctx context.Context, a store.InvitationAcceptance) 
 	return domain.ErrNotFound
 }
 
+// stoppedInvitations reads the invitations that filter matches. One that cannot
+// be decoded is left out and named in unreadable, by its ID only: the error of
+// the decoder may quote the document. err means that the list is not complete.
+func (s *Store) stoppedInvitations(ctx context.Context, filter bson.D) (docs []claimedInvitationDoc, unreadable, err error) {
+	cur, err := s.invitations.Find(ctx, filter)
+	if err != nil {
+		return nil, nil, mapErr(err)
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var d claimedInvitationDoc
+		if cur.Decode(&d) != nil {
+			id, _ := cur.Current.Lookup("_id").StringValueOK()
+			unreadable = errors.Join(unreadable, fmt.Errorf("read invitation %s: cannot decode the document", id))
+			continue
+		}
+		docs = append(docs, d)
+	}
+	return docs, unreadable, mapErr(cur.Err())
+}
+
 // PurgeInvitations first settles every pending invitation that had a claim, so that
 // one whose user exists is closed as accepted. It leaves alone what is being
 // accepted; the next purge takes care of that. It deletes before it clears the
-// fields. An invitation that cannot be settled is kept, because it may be the only
-// sign of its user, but it does not stop the rest.
+// fields. An invitation that cannot be read or settled is kept, because it may be
+// the only sign of its user, but it does not stop the rest.
 func (s *Store) PurgeInvitations(ctx context.Context, now time.Time) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
 	defer cancel()
 	due := bson.D{eq("$lte", now)}
-	stopped, err := findAll[claimedInvitationDoc](ctx, s.invitations,
-		bson.D{eq("status", domain.InvitationPending), eq("$or", bson.A{bson.D{eq("claim_until", due)},
-			bson.D{eq("claim_token", nil), eq("claimed_user_ids.0", bson.D{eq("$exists", true)})}})})
+	// Claimed user IDs of any type but an empty list, so that damaged ones are
+	// reported too.
+	someClaimed := bson.D{eq("$exists", true), eq("$not", bson.D{eq("$size", 0)})}
+	stopped, failed, err := s.stoppedInvitations(ctx, bson.D{eq("status", domain.InvitationPending),
+		eq("$or", bson.A{bson.D{eq("claim_until", due)},
+			bson.D{eq("claim_token", nil), eq("claimed_user_ids", someClaimed)}})})
 	if err != nil {
 		return 0, err
 	}
-	var failed error
-	unsettled := bson.A{}
+	noUser := bson.A{}
 	for i := range stopped {
-		if _, err := s.settle(ctx, &stopped[i]); err != nil {
+		none, err := s.settle(ctx, &stopped[i])
+		if err != nil {
 			failed = errors.Join(failed, err)
-			unsettled = append(unsettled, stopped[i].Invitation.ID)
+		} else if none {
+			noUser = append(noUser, stopped[i].Invitation.ID)
 		}
 	}
+	// Only what cannot be the only sign of a user is deleted: a closed
+	// invitation, one that never had a claim, and one just settled as without a
+	// user. This also keeps what was not read above, or has changed since.
 	res, err := s.invitations.DeleteMany(ctx, bson.D{eq("delete_at", due), eq("claim_token", nil),
-		eq("_id", bson.D{eq("$nin", unsettled)})})
+		eq("$or", bson.A{
+			bson.D{eq("status", bson.D{eq("$in", bson.A{domain.InvitationAccepted, domain.InvitationRevoked})})},
+			bson.D{eq("claimed_user_ids", bson.D{eq("$exists", false)})},
+			bson.D{eq("claimed_user_ids", bson.D{eq("$size", 0)})},
+			bson.D{eq("_id", bson.D{eq("$in", noUser)})},
+		})})
 	if err != nil {
 		return 0, errors.Join(failed, mapErr(err))
 	}
