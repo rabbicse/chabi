@@ -174,7 +174,9 @@ func (s *Service) AssignApplicationRole(ctx context.Context, tenantID, applicati
 	if err := s.store.AssignApplicationRole(ctx, tenantID, applicationID, roleID, s.now()); err != nil {
 		return err
 	}
-	s.audit(ctx, tenantID, "application.role.assigned", m, applicationID, map[string]string{"role_id": roleID})
+	md := map[string]string{"role_id": roleID}
+	noteAdminGrant(md, r)
+	s.audit(ctx, tenantID, "application.role.assigned", m, applicationID, md)
 	return nil
 }
 

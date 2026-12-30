@@ -2184,7 +2184,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked` (with a `reason` when a password reset removed the link), **`user.external.failed`** (with a `reason`), `identity_provider.updated` (with the `issuer` of a generic provider), `identity_provider.deleted`. They never hold a client secret, code, `state` or provider token |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `token.refused` (a token would have been over 16 KiB; `reason` and `client_id` only), `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
-| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
+| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned`. Four of them mark administrator grants with `grants_admin`; see below |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 | Webhooks | `webhook.created`, `webhook.updated`, `webhook.deleted`, `webhook.secret_rotated`, `webhook.disabled` (by Chabi, after failures only). They hold the host of the URL. Changes to a server-wide endpoint are in the log at `info` instead. `webhook.test` is only sent to an endpoint, and is not in the trail |
 
@@ -2201,6 +2201,13 @@ thumbprint in `dpop_jkt` when the tokens are bound. A refused proof is logged, n
 that a stranger cannot fill the trail. The exception is a proof refused after the sign-in steps
 have passed, which is mostly a replayed one: it is `user.login.failed` with the reason
 `dpop_proof`.
+
+**Administrator grants.** `role.created`, `role.permissions_set`, `user.role.assigned` and
+`application.role.assigned` have `grants_admin` set to `true` when the role holds
+`chabi:admin`, whatever its name is; otherwise the key is absent. `role.permissions_set` has it
+each time the role holds the permission after the change, also if it did before, and also when
+the list of names was cut before it. An application never gets the permission itself in a
+token. If the role cannot be read, the assignment is refused.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does

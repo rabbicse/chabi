@@ -115,10 +115,14 @@ func (s *Service) DeleteGroup(ctx context.Context, tenantID, id string, m Meta) 
 // role can hold it.
 func noteAdminGrant(md map[string]string, roles ...*domain.Role) {
 	for _, r := range roles {
-		if slices.Contains(r.Permissions, domain.PermissionAdmin) {
-			md["grants_admin"] = "true"
-			return
-		}
+		noteAdminPermission(md, r.Permissions)
+	}
+}
+
+// noteAdminPermission is noteAdminGrant for a list of permissions.
+func noteAdminPermission(md map[string]string, permissions []string) {
+	if slices.Contains(permissions, domain.PermissionAdmin) {
+		md["grants_admin"] = "true"
 	}
 }
 
