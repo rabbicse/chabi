@@ -126,5 +126,8 @@ type Invitations interface {
 	// PurgeInvitations clears the Fields of the invitations that have expired at
 	// now, deletes those whose DeleteAt has come, and returns how many it
 	// deleted, also together with an error. If clearing fails, it still deletes.
+	// A store without transactions may keep an invitation that is due if it cannot
+	// find out whether an acceptance that was stopped had created its user. It then
+	// returns an error, and the next call tries again.
 	PurgeInvitations(ctx context.Context, now time.Time) (int, error)
 }
