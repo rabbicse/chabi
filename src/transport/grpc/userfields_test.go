@@ -504,9 +504,10 @@ func TestGRPCTokenFields(t *testing.T) {
 }
 
 // A value that the store damaged is an internal error for whoever reads it, and
-// is in no answer and no log. It uses up nothing, a list of users goes on
-// without it, and so does the server.
+// is in no answer and no log. It uses up nothing, and stops neither a list of
+// users nor an administrator who changes, unlocks or repairs the user.
 func TestGRPCDamagedValues(t *testing.T) {
+	const leftOut = "a damaged field value is left out of an answer"
 	// The harness drops what the service logs. Here both logs are one.
 	logs, clock, st := &logBuffer{}, testutil.NewClock(), memory.New()
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -528,7 +529,7 @@ func TestGRPCDamagedValues(t *testing.T) {
 	me := h.bearer(tok.GetAccessToken())
 	login := &chabipb.LoginRequest{Email: "ada@example.com", Password: password}
 	refresh := &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()}
-	for _, damaged := range []string{`7654321.5`, `null`, `{"x":7654321}`, `[7654321]`, `"7654321"`, `true`, `7654321x`, `Zebra7654321`, `"7654321`, ``} {
+	for i, damaged := range []string{`7654321.5`, `null`, `{"x":7654321}`, `[7654321]`, `"7654321"`, `true`, `7654321x`, `Zebra7654321`, `"7654321`, ``} {
 		h.setValues(tid, uid, map[string]json.RawMessage{id: json.RawMessage(damaged)})
 		for call, err := range map[string]error{
 			"GetUser":  second(h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: uid})),
@@ -549,9 +550,47 @@ func TestGRPCDamagedValues(t *testing.T) {
 		if ada, ok := shown[uid]; len(shown) != 2 || !ok || len(ada) != 0 || !proto.Equal(shown[other]["badge"], number(5)) {
 			t.Fatalf("%s: the list shows %v", damaged, shown)
 		}
-	}
-	if n := len(logs.records(t, "a damaged field value is left out of a list")); n == 0 {
-		t.Error("the log of the service is not read")
+
+		// An administrator can still change and unlock the user: the answer
+		// leaves the value out, the log says where it is, and it stays stored.
+		logged := len(logs.records(t, leftOut))
+		name := fmt.Sprintf("Ada %d", i)
+		upd := must(h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Name: &name}))(t).GetUser()
+		unl := must(h.users.UnlockUser(h.root(), &chabipb.UnlockUserRequest{TenantId: tid, Id: uid}))(t).GetUser()
+		if upd.GetName() != name || len(upd.GetFields()) != 0 || unl.GetId() != uid || len(unl.GetFields()) != 0 {
+			t.Fatalf("%s: updated %v, unlocked %v", damaged, upd, unl)
+		}
+		recs := logs.records(t, leftOut)[logged:]
+		if len(recs) != 2 {
+			t.Fatalf("%s: logged %v", damaged, recs)
+		}
+		for _, r := range recs {
+			if r["user_id"] != uid || r["field_id"] != id {
+				t.Fatalf("%s: the log names %v", damaged, r)
+			}
+		}
+		// With an expected tag the whole user counts, so nothing is written.
+		for _, tag := range []string{upd.GetEtag(), "*"} {
+			_, err := h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Name: strp("Eve"), IfMatch: &tag})
+			expect(t, err, codes.Internal, "internal_error")
+		}
+		u := must(st.GetUser(context.Background(), tid, uid))(t)
+		if u.Name != upd.GetName() || string(u.Fields[id]) != damaged {
+			t.Fatalf("%s: stored %q with the name %q", damaged, u.Fields[id], u.Name)
+		}
+
+		// They can replace the value or clear it.
+		for _, x := range []struct{ send, want values }{
+			{values{"badge": number(7)}, values{"badge": number(7)}},
+			{values{"badge": {Kind: &chabipb.FieldValue_NullValue{}}}, values{}},
+		} {
+			h.setValues(tid, uid, map[string]json.RawMessage{id: json.RawMessage(damaged)})
+			must(h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Fields: x.send}))(t)
+			got := must(h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: uid}))(t).GetUser()
+			if !proto.Equal(&chabipb.User{Fields: got.GetFields()}, &chabipb.User{Fields: x.want}) {
+				t.Fatalf("%s: repaired to %v, want %v", damaged, got.GetFields(), x.want)
+			}
+		}
 	}
 	for what, text := range map[string]string{"answer": h.answers.String(), "log": h.logs.String()} {
 		for _, s := range []string{"7654321", "Zebra", "invalid character"} {
