@@ -15,6 +15,7 @@ import { assertFunction, createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
+import { isClientSecret } from "./secrets.js";
 import type { Authorization, Introspection, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput } from "./types.js";
 
 /**
@@ -60,17 +61,12 @@ export function connect(options: ClientOptions): { http: Http; issuer: string; c
   return { http, issuer, clientId };
 }
 
-/** The names Chabi reads a client secret by (the second on the single sign-on routes), and each in camelCase. */
-const SECRET_NAMES: readonly string[] = ["CLIENT_SECRET", "SIGN_IN_CLIENT_SECRET", "CLIENTSECRET", "SIGNINCLIENTSECRET"];
-
 /**
- * Whether Chabi would read a client secret from this body. Go matches the members of a
- * JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
- * s); toUpperCase folds at least as much for these names.
+ * Whether Chabi would read a client secret from this body.
  */
 export function namesClientSecret(body: unknown): boolean {
   if (typeof body !== "object" || body === null) return false;
-  return Object.keys(body).some((name) => SECRET_NAMES.includes(name.toUpperCase()));
+  return Object.keys(body).some((name) => isClientSecret(name));
 }
 
 // ---- answers ----

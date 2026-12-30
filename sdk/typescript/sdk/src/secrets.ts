@@ -18,6 +18,18 @@ const PUBLIC: ReadonlySet<string> = new Set([
   "description", "limit", "offset",
 ]);
 
+/** The names Chabi reads a client secret by (the second on the single sign-on routes), and each in camelCase. */
+const SECRET_NAMES: readonly string[] = ["CLIENT_SECRET", "SIGN_IN_CLIENT_SECRET", "CLIENTSECRET", "SIGNINCLIENTSECRET"];
+
+/**
+ * Whether Chabi would read a client secret from a member of this name. Go matches the members
+ * of a JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
+ * s); toUpperCase folds at least as much for these names.
+ */
+export function isClientSecret(name: string): boolean {
+  return SECRET_NAMES.includes(name.toUpperCase());
+}
+
 /** From this many bytes on a secret is looked for inside a code or a path too. */
 const LONG_BYTES = 16;
 
@@ -40,7 +52,8 @@ export interface RequestSecrets {
   /**
    * Whether a request ID has one of them in it. One of the body that is under 16 bytes counts only
    * when it is the whole ID: the values of user fields can be as short as "3", which many a good
-   * ID has in it. Those of the header and of the query count as in `quotedIn`.
+   * ID has in it. Those of the header and of the query, and a client secret in the body, count as
+   * in `quotedIn`.
    */
   inRequestId(id: string): boolean;
   /** Whether the error code of an answer can be one. Codes are printed, so text that is none, such as a request that came back, is not taken for one. */
@@ -55,11 +68,14 @@ export interface RequestSecrets {
  */
 export function secretsOf(sent: Sent): RequestSecrets {
   const some = (secrets: string[]) => secrets.filter((secret) => secret !== "");
-  const outside = some([...inAuthorization(sent.authorization ?? ""), ...inQuery(sent.query)]);
-  const body = some([
-    ...Object.entries(sent.form ?? {}).flatMap(([name, value]) => (PUBLIC.has(name) ? [] : [String(value)])),
+  const inBody: Found[] = [
+    ...Object.entries(sent.form ?? {}).flatMap(([name, value]): Found[] => (PUBLIC.has(name) ? [] : [[String(value), isClientSecret(name)]])),
     ...(sent.json === undefined ? [] : inJson(sent.json)),
-  ]);
+  ];
+  const body = some(inBody.map(([secret]) => secret));
+  // What hides a request ID by being a part of it, however short.
+  const credentials = some(inBody.flatMap(([secret, isCredential]) => (isCredential ? [secret] : [])));
+  const outside = some([...inAuthorization(sent.authorization ?? ""), ...inQuery(sent.query), ...credentials]);
   const all = [...outside, ...body];
   // A short one, such as a password, may well be a part of a good code or path, and is
   // compared with the whole of it.
@@ -109,26 +125,30 @@ function inQuery(query: string): string[] {
   });
 }
 
-function inJson(text: string): string[] {
+/** A secret of the body, and whether it is a client secret. */
+type Found = [secret: string, isCredential: boolean];
+
+function inJson(text: string): Found[] {
   // Each value with whether it is a part of `fields`: those are what the application stores
   // about its users, and a field can have the name of a public member. Go matches the names of
   // members without regard to case (see namesClientSecret), so "Fields" works too.
-  let left: [value: unknown, ofFields: boolean][];
+  let left: [value: unknown, ofFields: boolean, isCredential: boolean][];
   try {
-    left = [[JSON.parse(text), false]];
+    left = [[JSON.parse(text), false, false]];
   } catch {
-    return [text];
+    return [[text, false]];
   }
-  const found: string[] = [];
+  const found: Found[] = [];
   // Not a function that calls itself: a body can be nested deeply.
   for (let next = left.pop(); next !== undefined; next = left.pop()) {
-    const [value, ofFields] = next;
-    if (typeof value === "string") found.push(value);
-    else if (typeof value === "number" || (ofFields && typeof value === "boolean")) found.push(String(value));
-    else if (Array.isArray(value)) for (const member of value) left.push([member, ofFields]);
+    const [value, ofFields, isCredential] = next;
+    if (typeof value === "string") found.push([value, isCredential]);
+    else if (typeof value === "number" || (ofFields && typeof value === "boolean")) found.push([String(value), isCredential]);
+    else if (Array.isArray(value)) for (const member of value) left.push([member, ofFields, isCredential]);
     else if (typeof value === "object" && value !== null) {
       for (const [name, member] of Object.entries(value)) {
-        if (ofFields || !PUBLIC.has(name)) left.push([member, ofFields || name.toUpperCase() === "FIELDS"]);
+        // A user field can have any name, that of a client secret too.
+        if (ofFields || !PUBLIC.has(name)) left.push([member, ofFields || name.toUpperCase() === "FIELDS", !ofFields && isClientSecret(name)]);
       }
     }
   }
