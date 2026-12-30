@@ -1,21 +1,12 @@
 package e2e
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	healthpb "google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 // Every operation is served over REST, GraphQL and gRPC. The table below names
@@ -24,7 +15,8 @@ import (
 //
 // A new operation needs a row with all three names. That the documents match what
 // is served is tested elsewhere: the routes in internal/httpapi, the schema by
-// the GraphQL library at the start, and the RPCs by TestEveryRPCIsImplemented.
+// the GraphQL library at the start, and the RPCs by the compiler and TestReflection
+// in transport/grpc.
 
 // operation is one operation: the operationId of REST, "Query.field" or
 // "Mutation.field" of GraphQL, and "Service.Method" of gRPC. One form can be in
@@ -338,32 +330,4 @@ func TestTransportsOfferTheSameOperations(t *testing.T) {
 
 func (o operation) String() string {
 	return fmt.Sprintf("{%q %q %q}", o.rest, o.graphql, o.grpc)
-}
-
-// TestEveryRPCIsImplemented calls every RPC of the proto files on a real server.
-// The generated code answers Unimplemented for one that Chabi does not implement,
-// or whose service is not registered, and the compiler does not notice. The
-// requests are empty and have the root key, so that nothing stops them earlier.
-func TestEveryRPCIsImplemented(t *testing.T) {
-	p := startProcess(t, nil)
-	conn, err := grpc.NewClient(p.GRPCAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy())
-	if err != nil {
-		t.Fatal("cannot dial the gRPC address")
-	}
-	defer conn.Close()
-	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+p.AdminKey), time.Minute)
-	defer cancel()
-	call := func(name string) codes.Code {
-		method := "/chabi.v1." + strings.Replace(name, ".", "/", 1)
-		// Any message without members is an empty request.
-		return status.Code(conn.Invoke(ctx, method, &healthpb.HealthCheckRequest{}, &healthpb.HealthCheckRequest{}))
-	}
-	if got := call("InvitationService.NoSuchMethod"); got != codes.Unimplemented {
-		t.Fatalf("an RPC that does not exist answers %s, want Unimplemented", got)
-	}
-	for _, name := range grpcOperations(t) {
-		if got := call(name); got == codes.Unimplemented || got == codes.Unavailable || got == codes.DeadlineExceeded {
-			t.Errorf("%s answers %s", name, got)
-		}
-	}
 }
