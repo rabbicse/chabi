@@ -118,7 +118,7 @@ func newEnv(t *testing.T) *env {
 		// Every field that was added later is set, so that the lookups that
 		// compare a cached copy with these show the field survives the cache.
 		tenant: &domain.Tenant{ID: "ten_1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now,
-			MFARememberDays: 30, MFARequired: domain.MFARequiredAdmins, PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800},
+			MFARememberDays: 30, MFARequired: domain.MFARequiredAdmins, PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800, SignUp: domain.SignUpInvited},
 		app: &domain.Application{ID: "app_1", TenantID: "ten_1", Name: "Web", Type: domain.AppConfidential, ClientID: "client-1",
 			ClientSecretHash: "hash-1", RedirectURIs: []string{"https://app.example/cb"}, AllowedOrigins: []string{},
 			WebAuthnRPID: "app.example", WebAuthnOrigins: []string{"https://app.example"}, TrackDevices: true,
@@ -650,8 +650,8 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
 			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool, WebAuthnRPID string, WebAuthnOrigins []string, " +
 			"TrackDevices bool, RequireDPoP bool"},
-		{cached.TenantKind, "tenant:4", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
-			"SSOApplicationID string, MFARememberDays int, MFARequired string, PasswordMinLength int, MaxFailedLogins int, LockoutSeconds int"},
+		{cached.TenantKind, "tenant:5", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
+			"SSOApplicationID string, MFARememberDays int, MFARequired string, PasswordMinLength int, MaxFailedLogins int, LockoutSeconds int, SignUp string"},
 	} {
 		var fields []string
 		for _, f := range reflect.VisibleFields(reflect.TypeOf(c.record)) {
@@ -659,6 +659,41 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		}
 		if got := strings.Join(fields, ", "); got != c.fields || c.kind != c.wantKind {
 			t.Errorf("%s has the fields %q; if they changed, change its kind, then update this test", c.kind, got)
+		}
+	}
+}
+
+// A copy that the previous version cached has no sign_up, so this version must
+// not use it: the setting would look empty, which reads as open.
+func TestTenantCopiesOfTheOldKindAreNotUsed(t *testing.T) {
+	e := newEnv(t)
+	s := e.instance(cached.Aside)
+	tn, err := e.db.GetTenant(t.Context(), "ten_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *tn
+	next.SignUp = domain.SignUpInvited
+	if err := e.db.UpdateTenant(t.Context(), &next, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	key := e.sealer.Key("tenant:4", "ten_1")
+	other := cache.Backend(e.redis)
+	_, fence, err := other.Read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []byte(`{"id":"ten_1","slug":"acme","name":"Old copy","status":"active","mfa_required":"off"}`)
+	if err := other.Fill(t.Context(), key, fence, e.sealer.Seal(key, old, e.clock.Now(), e.clock.Now().Add(time.Hour)), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // from the main database, then from the cache
+		got, err := s.Lookup().GetTenant(t.Context(), "ten_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SignUp != domain.SignUpInvited || got.Name == "Old copy" {
+			t.Fatalf("got %+v, want the stored tenant with sign_up invited", got)
 		}
 	}
 }

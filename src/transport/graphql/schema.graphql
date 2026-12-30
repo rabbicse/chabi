@@ -215,7 +215,11 @@ type Query {
 type Mutation {
   # ---- authentication (application credentials; every field is rate limited) ----
 
-  "Creates a user in the application's tenant and sends the verification email."
+  """
+  Creates a user in the application's tenant and sends the verification email.
+  Fails with sign_up_closed, for any address, when the tenant has closed
+  sign-up (signUp, see TenantPolicy).
+  """
   register(email: String!, password: String!, name: String, clientId: String, clientSecret: String): User
 
   """
@@ -338,6 +342,8 @@ type Mutation {
   registration message, as base64url without padding. Finish with
   finishOpaqueRegister within expiresIn seconds. The password never reaches the
   server, so the application must apply its own password rules.
+  Fails with sign_up_closed when the tenant has closed sign-up, and so does
+  the finish.
   Experimental, off by default, not independently
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
   """
@@ -439,7 +445,9 @@ type Mutation {
   the provider allows it, and at a generic provider only when the tenant also
   trusts its verified emails (trustEmailVerified) and it says that this one is;
   an existing user is never found by email
-  (external_account_not_linked). deviceToken works as in login: a device the
+  (external_account_not_linked). When the tenant has closed sign-up (signUp),
+  every provider account that is not linked fails with sign_up_closed, whether
+  or not its address has an account. deviceToken works as in login: a device the
   user chose to remember skips the MFA step here too. Rate limited.
   """
   finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String, deviceToken: String): LoginResult
@@ -657,7 +665,9 @@ type Mutation {
   admins covers the users who hold chabi:admin at the time of each check. A
   longer passwordMinLength applies to passwords set from now on. A lower
   maxFailedLogins or a longer lockoutSeconds applies from the next wrong
-  attempt and never shortens a lock that is running.
+  attempt and never shortens a lock that is running. With signUp invited,
+  nobody creates an account by themselves from the next request on; see
+  TenantPolicy. An instance on a version without the setting does not follow it.
   """
   updateTenantPolicy(tenantId: ID!, input: TenantPolicyInput!, ifMatch: String): TenantPolicy
 
@@ -1102,6 +1112,8 @@ input TenantPolicyInput {
   maxFailedLogins: Int
   "0, or inside limits.lockoutSeconds."
   lockoutSeconds: Int
+  "open or invited."
+  signUp: String
 }
 
 input ApplicationInput {
@@ -1219,6 +1231,8 @@ type Tenant {
   maxFailedLogins: Int!
   "As stored; 0 follows the server. See TenantPolicy."
   lockoutSeconds: Int!
+  "Who can create an account by themselves, as stored: open or invited. Changed with updateTenantPolicy; see TenantPolicy."
+  signUp: String!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -1449,6 +1463,13 @@ type TenantPolicy {
   maxFailedLogins: Int!
   "How long a lock lasts, in seconds."
   lockoutSeconds: Int!
+  """
+  Who can create an account by themselves: anyone (open, the default) or
+  nobody (invited). With invited, register, the OPAQUE sign-up pair and a
+  sign-in with a provider account that is not linked fail with sign_up_closed.
+  Administrators can still create users. New, not independently reviewed.
+  """
+  signUp: String!
   "The values enforced."
   effective: TenantPolicyValues!
   limits: TenantPolicyLimits!
@@ -1462,6 +1483,7 @@ type TenantPolicyValues {
   passwordMinLength: Int!
   maxFailedLogins: Int!
   lockoutSeconds: Int!
+  signUp: String!
 }
 
 "The ranges this server accepts for a tenant's numbers, besides 0."

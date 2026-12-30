@@ -93,6 +93,7 @@ func (r *resolver) UpdateTenant(ctx context.Context, args struct {
 type tenantPolicyInput struct {
 	MfaRequired                                        *string
 	PasswordMinLength, MaxFailedLogins, LockoutSeconds *int32
+	SignUp                                             *string
 }
 
 // TenantPolicy and UpdateTenantPolicy go through tenantAdmin: unlike the
@@ -123,7 +124,8 @@ func (r *resolver) UpdateTenantPolicy(ctx context.Context, args struct {
 	}
 	in := args.Input
 	p, err := r.svc.UpdateTenantPolicy(ctx, tenantID, service.TenantPolicyInput{MFARequired: in.MfaRequired,
-		PasswordMinLength: narrow(in.PasswordMinLength), MaxFailedLogins: narrow(in.MaxFailedLogins), LockoutSeconds: narrow(in.LockoutSeconds)}, m)
+		PasswordMinLength: narrow(in.PasswordMinLength), MaxFailedLogins: narrow(in.MaxFailedLogins), LockoutSeconds: narrow(in.LockoutSeconds),
+		SignUp: in.SignUp}, m)
 	if err != nil {
 		return nil, err
 	}

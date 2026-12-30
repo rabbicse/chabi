@@ -20,6 +20,8 @@ const _ = grpc.SupportPackageIsVersion7
 type AuthServiceClient interface {
 	// Register creates a user in the application's tenant and sends the
 	// verification email. It does not sign the user in.
+	// PERMISSION_DENIED "sign_up_closed", for any address, when the tenant has
+	// closed sign-up (sign_up, see TenantPolicy).
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	// Login checks an email and password and opens a session.
 	//
@@ -129,13 +131,16 @@ type AuthServiceClient interface {
 	// StartOPAQUERegister starts a sign-up with OPAQUE. Use the application's
 	// credentials as for Register. Finish with FinishOPAQUERegister within
 	// expires_in seconds. The password never reaches the server, so the
-	// application must apply its own password rules. Experimental, off by
+	// application must apply its own password rules. PERMISSION_DENIED
+	// "sign_up_closed" when the tenant has closed sign-up. Experimental, off by
 	// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
 	// set.
 	StartOPAQUERegister(ctx context.Context, in *StartOPAQUERegisterRequest, opts ...grpc.CallOption) (*StartOPAQUERegisterResponse, error)
 	// FinishOPAQUERegister creates the user with the record the client made,
 	// and sends the verification email, as Register does. It does not sign the
 	// user in. Use the credentials of the application that started the sign-up.
+	// PERMISSION_DENIED "sign_up_closed" when the tenant has closed sign-up, even
+	// if the start came before that.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error)
@@ -179,7 +184,10 @@ type AuthServiceClient interface {
 	// tenant allows it, and at a generic provider only when the tenant also
 	// trusts its verified emails and it says that this one is; an existing user
 	// is never found by email
-	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
+	// (PERMISSION_DENIED, "external_account_not_linked"). When the tenant has
+	// closed sign-up, every provider account that is not linked fails with
+	// PERMISSION_DENIED "sign_up_closed", whether or not its address has an
+	// account. Every failure at the
 	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
 	// is INVALID_ARGUMENT "invalid_external_state".
 	FinishExternalLogin(ctx context.Context, in *FinishExternalLoginRequest, opts ...grpc.CallOption) (*FinishExternalLoginResponse, error)
@@ -433,6 +441,8 @@ func (c *authServiceClient) ResetPassword(ctx context.Context, in *ResetPassword
 type AuthServiceServer interface {
 	// Register creates a user in the application's tenant and sends the
 	// verification email. It does not sign the user in.
+	// PERMISSION_DENIED "sign_up_closed", for any address, when the tenant has
+	// closed sign-up (sign_up, see TenantPolicy).
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	// Login checks an email and password and opens a session.
 	//
@@ -542,13 +552,16 @@ type AuthServiceServer interface {
 	// StartOPAQUERegister starts a sign-up with OPAQUE. Use the application's
 	// credentials as for Register. Finish with FinishOPAQUERegister within
 	// expires_in seconds. The password never reaches the server, so the
-	// application must apply its own password rules. Experimental, off by
+	// application must apply its own password rules. PERMISSION_DENIED
+	// "sign_up_closed" when the tenant has closed sign-up. Experimental, off by
 	// default, not independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is
 	// set.
 	StartOPAQUERegister(context.Context, *StartOPAQUERegisterRequest) (*StartOPAQUERegisterResponse, error)
 	// FinishOPAQUERegister creates the user with the record the client made,
 	// and sends the verification email, as Register does. It does not sign the
 	// user in. Use the credentials of the application that started the sign-up.
+	// PERMISSION_DENIED "sign_up_closed" when the tenant has closed sign-up, even
+	// if the start came before that.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error)
@@ -592,7 +605,10 @@ type AuthServiceServer interface {
 	// tenant allows it, and at a generic provider only when the tenant also
 	// trusts its verified emails and it says that this one is; an existing user
 	// is never found by email
-	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
+	// (PERMISSION_DENIED, "external_account_not_linked"). When the tenant has
+	// closed sign-up, every provider account that is not linked fails with
+	// PERMISSION_DENIED "sign_up_closed", whether or not its address has an
+	// account. Every failure at the
 	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
 	// is INVALID_ARGUMENT "invalid_external_state".
 	FinishExternalLogin(context.Context, *FinishExternalLoginRequest) (*FinishExternalLoginResponse, error)

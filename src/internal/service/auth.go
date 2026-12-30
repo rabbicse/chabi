@@ -182,6 +182,8 @@ type RegisterInput struct {
 }
 
 // Register creates a user in the application's tenant.
+// It is refused with ErrSignUpClosed, whatever the input, if the tenant has
+// closed sign-up.
 //
 // When email verification is required, registering an address that already
 // has an account answers exactly like a new registration, so the endpoint
@@ -191,6 +193,9 @@ type RegisterInput struct {
 // (ErrEmailTaken): an unverified address proves nothing about its owner, so
 // there is no inbox to move the answer to.
 func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
+	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
+		return nil, err
+	}
 	u, err := s.createUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
 		return s.registerTaken(ctx, app, in, m)

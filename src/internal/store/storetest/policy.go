@@ -256,3 +256,63 @@ func testSSOSessionAuthMethods(t *testing.T, f fixture) {
 	must(t, f.st.CreateSSOSession(ctx, y))
 	check(y.ID, "hash-y", nil)
 }
+
+// testTenantSignUp checks that a tenant's sign_up setting is written by
+// CreateTenant and UpdateTenant and read back by every tenant read, that an
+// empty one reads as open, and that a value this version does not know is
+// kept as it is, since the service counts it as closed.
+func testTenantSignUp(t *testing.T, f fixture) {
+	check := func(id, want string) {
+		t.Helper()
+		got, err := f.st.GetTenant(ctx, id)
+		must(t, err)
+		if got.SignUp != want {
+			t.Fatalf("GetTenant: sign_up = %q, want %q", got.SignUp, want)
+		}
+		all, _, err := f.st.ListTenants(ctx, store.Page{Limit: 10})
+		must(t, err)
+		n := 0
+		for _, x := range all {
+			if x.ID == id {
+				n++
+				if x.SignUp != want {
+					t.Fatalf("ListTenants: sign_up = %q, want %q", x.SignUp, want)
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("ListTenants returned the tenant %d times", n)
+		}
+	}
+	create := func(slug, signUp string) *domain.Tenant {
+		t.Helper()
+		tn := &domain.Tenant{ID: security.NewID(), Slug: slug, Name: slug, Status: domain.StatusActive,
+			CreatedAt: ts(0), UpdatedAt: ts(0), SignUp: signUp}
+		must(t, f.st.CreateTenant(ctx, tn))
+		return tn
+	}
+	open, invited := create("open", domain.SignUpOpen), create("invited", domain.SignUpInvited)
+	unset, unknown := create("unset", ""), create("unknown", "by-letter")
+	check(open.ID, domain.SignUpOpen)
+	check(invited.ID, domain.SignUpInvited)
+	check(unset.ID, domain.SignUpOpen)
+	check(unknown.ID, "by-letter")
+
+	open.SignUp, open.UpdatedAt = domain.SignUpInvited, ts(time.Minute)
+	must(t, f.st.UpdateTenant(ctx, open, ts(0)))
+	check(open.ID, domain.SignUpInvited)
+	check(unset.ID, domain.SignUpOpen) // left alone
+
+	// A stale update changes nothing, and neither does setting the shared
+	// sign-in application.
+	stale := *open
+	stale.SignUp, stale.UpdatedAt = domain.SignUpOpen, ts(2*time.Minute)
+	wantErr(t, f.st.UpdateTenant(ctx, &stale, ts(0)), store.ErrStale)
+	check(open.ID, domain.SignUpInvited)
+	must(t, f.st.SetTenantSSOApplication(ctx, open.ID, f.app(open.ID, "web").ID, ts(3*time.Minute)))
+	check(open.ID, domain.SignUpInvited)
+
+	open.SignUp, open.UpdatedAt = "", ts(4*time.Minute)
+	must(t, f.st.UpdateTenant(ctx, open, ts(3*time.Minute)))
+	check(open.ID, domain.SignUpOpen)
+}

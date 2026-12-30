@@ -24,6 +24,7 @@ export const Codes = Object.freeze({
   originNotAllowed: "origin_not_allowed",
   accountDisabled: "account_disabled",
   emailNotVerified: "email_not_verified",
+  signUpClosed: "sign_up_closed",
   notFound: "not_found",
   emailTaken: "email_taken",
   nameTaken: "name_taken",

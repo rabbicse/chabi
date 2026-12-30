@@ -414,8 +414,8 @@ The tests in this module use a stand-in protocol. One end-to-end test,
 
 **New, not independently reviewed.** The rules are those of the
 [REST flow](authentication.md#sign-in-with-google-or-github), and the error reasons are the REST
-codes. The status of each: `social_login_unavailable` and `external_account_not_linked` are
-`PERMISSION_DENIED`, `external_sign_in_failed` is `UNAUTHENTICATED`, `invalid_external_state`
+codes. The status of each: `social_login_unavailable`, `external_account_not_linked` and
+`sign_up_closed` are `PERMISSION_DENIED`, `external_sign_in_failed` is `UNAUTHENTICATED`, `invalid_external_state`
 and `invalid_redirect_uri` are `INVALID_ARGUMENT`, and `provider_not_configured`,
 `external_identity_in_use`, `last_sign_in_method` and `conflict` are `ALREADY_EXISTS`, as for
 the REST `409`. While the server has no `CHABI_SOCIAL_KEY`, the user
@@ -461,8 +461,11 @@ also a tenant administrator.
 | `GetTenantPolicy` | `GET /api/v1/tenants/{tenant_id}/policy` |
 | `UpdateTenantPolicy` | `PATCH /api/v1/tenants/{tenant_id}/policy` |
 
-`Tenant` has the four stored policy values (`mfa_required`, `password_min_length`,
-`max_failed_logins`, `lockout_seconds`, fields 10 to 13). The policy RPCs return
+`Tenant` has the five stored policy values (`mfa_required`, `password_min_length`,
+`max_failed_logins`, `lockout_seconds`, fields 10 to 13, and `sign_up`, field 14). While
+`sign_up` is `invited` (new, not independently reviewed), signing up answers
+`PERMISSION_DENIED` with the reason `sign_up_closed`; see
+[closing sign-up](authentication.md#closing-sign-up). The policy RPCs return
 `GetTenantPolicyResponse` and `UpdateTenantPolicyResponse`, each with a `TenantPolicy` in
 `policy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
 (`TenantPolicyLimits`, one `PolicyRange` for each number) and the tenant's `etag`. In

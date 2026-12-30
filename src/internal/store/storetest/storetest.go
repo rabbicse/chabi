@@ -121,6 +121,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"DeviceRemovalRace":                 testDeviceRemovalRace,
 		"TenantMFARememberDays":             testTenantMFARememberDays,
 		"TenantPolicy":                      testTenantPolicy,
+		"TenantSignUp":                      testTenantSignUp,
 		"SessionAuthMethods":                testSessionAuthMethods,
 		"SSOSessionAuthMethods":             testSSOSessionAuthMethods,
 		"WebAuthnApplicationFields":         testWebAuthnApplicationFields,

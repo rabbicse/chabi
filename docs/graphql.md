@@ -464,8 +464,10 @@ Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
 The same as the [REST flow](authentication.md#tenant-policy). Root and the tenant's
 administrators read the policy with `tenantPolicy(tenantId)` and change it with
 `updateTenantPolicy(tenantId, input, ifMatch)`; `ifMatch` takes the tenant's `etag`.
-`Tenant` has the four stored values too (`mfaRequired`, `passwordMinLength`,
-`maxFailedLogins`, `lockoutSeconds`).
+`Tenant` has the five stored values too (`mfaRequired`, `passwordMinLength`,
+`maxFailedLogins`, `lockoutSeconds`, `signUp`). While `signUp` is `invited` (new, not
+independently reviewed), signing up fails with `sign_up_closed`; see
+[closing sign-up](authentication.md#closing-sign-up).
 
 ```graphql
 mutation {
@@ -593,7 +595,7 @@ The tests in this module use a stand-in protocol. One end-to-end test,
 
 **New, not independently reviewed.** The same as the [REST flow](authentication.md#sign-in-with-google-or-github),
 with the same rules and the same error codes (`invalid_external_state`,
-`external_sign_in_failed`, `external_account_not_linked`, `external_identity_in_use`,
+`external_sign_in_failed`, `external_account_not_linked`, `sign_up_closed`, `external_identity_in_use`,
 `last_sign_in_method`, `provider_not_configured`, `invalid_redirect_uri`, `conflict`,
 `social_login_unavailable`). While the server has no `CHABI_SOCIAL_KEY`, every field below
 fails with `not_found`, except the administration fields, which fail with

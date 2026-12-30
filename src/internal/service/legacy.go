@@ -78,7 +78,11 @@ func (l *legacyState) sweep(now time.Time) {
 }
 
 // LegacyRegister creates a user from a client-derived salt and verifier.
+// Like Register, it is refused if the tenant has closed sign-up.
 func (s *Service) LegacyRegister(ctx context.Context, app *domain.Application, username, rawEmail, saltB64, verifierB64 string, m Meta) (*domain.User, error) {
+	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
+		return nil, err
+	}
 	if !usernameRe.MatchString(username) {
 		return nil, domain.Invalid("username", "must be 3-64 letters, digits, '.', '_' or '-'")
 	}

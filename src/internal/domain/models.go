@@ -30,6 +30,15 @@ const (
 	MFARequiredAll    = "all"
 )
 
+// The values of Tenant.SignUp: who can create an account by themselves. Stores
+// write and read "" as SignUpOpen.
+const (
+	// SignUpOpen lets anyone sign up.
+	SignUpOpen = "open"
+	// SignUpInvited closes every self-service way to create an account.
+	SignUpInvited = "invited"
+)
+
 // The sign-in methods a session records in AuthMethods. They are Chabi's own
 // names for what it checked, not claim values.
 const (
@@ -67,6 +76,10 @@ type Tenant struct {
 	PasswordMinLength int `json:"password_min_length"`
 	MaxFailedLogins   int `json:"max_failed_logins"`
 	LockoutSeconds    int `json:"lockout_seconds"`
+	// SignUp says who can create an account by themselves: SignUpOpen or
+	// SignUpInvited. Stores read "" as SignUpOpen. The service counts any
+	// other value as closed.
+	SignUp string `json:"sign_up"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an

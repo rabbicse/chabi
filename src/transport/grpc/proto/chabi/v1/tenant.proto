@@ -58,7 +58,9 @@ service TenantService {
   // at the time of each check. A longer password_min_length applies to
   // passwords set from now on. A lower max_failed_logins or a longer
   // lockout_seconds applies from the next wrong attempt and never shortens a
-  // lock that is running. It is the gRPC form of
+  // lock that is running. With sign_up "invited", nobody creates an account by
+  // themselves from the next request on; see TenantPolicy. An instance on a
+  // version without the setting does not follow it. It is the gRPC form of
   // PATCH /api/v1/tenants/{tenant_id}/policy.
   rpc UpdateTenantPolicy(UpdateTenantPolicyRequest) returns (UpdateTenantPolicyResponse);
 }
@@ -153,6 +155,8 @@ message UpdateTenantPolicyRequest {
   // Entity tag precondition: the tenant's etag (or "*"). Unset means no
   // condition; supplied but empty is validation_failed.
   optional string if_match = 6;
+  // "open" or "invited".
+  optional string sign_up = 7;
 }
 
 message UpdateTenantPolicyResponse {
