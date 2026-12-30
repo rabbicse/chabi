@@ -25,7 +25,10 @@ var errPreconditionFailed = domain.E(domain.KindPreconditionFailed, "preconditio
 func ETag(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
-		// The representations are plain structs; this cannot happen.
+		// The representations are plain structs that always marshal, but for the
+		// values of user fields, which are JSON from the store: a damaged one
+		// ends up here. There is no right tag then. Every transport answers a
+		// panic with internal_error, and no tag.
 		panic("service: cannot compute the entity tag: " + err.Error())
 	}
 	sum := sha256.Sum256(b)

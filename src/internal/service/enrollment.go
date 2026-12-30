@@ -168,6 +168,9 @@ func (s *Service) completeEnrollment(ctx context.Context, app *domain.Applicatio
 	if !ok {
 		return nil, m, domain.ErrInvalidMFACode
 	}
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
+	}
 	codes, hashes := s.newRecoveryCodes(rec)
 	rec.ConfirmedAt, rec.LastStep, rec.RecoveryHashes = &now, step, hashes
 	if err := s.store.UpdateMFA(ctx, rec); err != nil {

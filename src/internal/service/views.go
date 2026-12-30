@@ -7,17 +7,37 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
 
-// UserView is a user as one reader sees them: the user themselves, or an
-// administrator. A user leaves the service only as a view, so that every answer
-// has decided which fields its reader may see.
+// A user leaves the service only as a view for one reader: UserView for the
+// user, AdminUserView for an administrator. Both have the same JSON. They are two
+// types so that a method cannot give one reader the view of the other, and only
+// this file makes them.
 //
-// The values are the stored bytes. The transports escape HTML in their JSON, which
-// rewrites <, > and & on the wire; a client decodes the same value.
+// The User in a view is a copy without its Fields: whoever converts a view by
+// hand cannot reach a value that its reader may not see. The values in a view are
+// the stored bytes. The transports escape HTML in their JSON, which rewrites <, >
+// and & on the wire; a client decodes the same value.
+
+// UserView is a user as they see themselves: without the values of hidden fields.
 type UserView struct {
 	*domain.User
 	// Fields are the values by the name of the field; never nil.
 	Fields map[string]json.RawMessage `json:"fields"`
+	_      userReads
 }
+
+// AdminUserView is a user as an administrator of the tenant sees them.
+type AdminUserView struct {
+	*domain.User
+	// Fields are the values by the name of the field; never nil.
+	Fields map[string]json.RawMessage `json:"fields"`
+	_      adminReads
+}
+
+// userReads and adminReads make the two views different types to a conversion.
+type (
+	userReads  struct{}
+	adminReads struct{}
+)
 
 // ApplicationView is an application as an administrator sees it.
 type ApplicationView struct {
@@ -26,17 +46,32 @@ type ApplicationView struct {
 	TokenFields []string `json:"token_fields"`
 }
 
-// userView is u as u may see it: without the values of hidden fields.
+// userView is u as u may see it.
 func (s *Service) userView(ctx context.Context, u *domain.User) (*UserView, error) {
 	declared, err := s.declarations(ctx, u.TenantID, len(u.Fields) > 0)
 	if err != nil {
 		return nil, err
 	}
-	return newUserView(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser }), nil
+	return &UserView{User: withoutFields(u),
+		Fields: namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}, nil
+}
+
+// signedIn takes over what recording the sign-in changed in u after v was made.
+func (v *UserView) signedIn(u *domain.User) {
+	v.LastLoginAt, v.LockedUntil = u.LastLoginAt, u.LockedUntil
+}
+
+// prepareView makes the view for the answer of a sign-in step before the step
+// uses anything up, if the caller of the step will answer with one.
+func (s *Service) prepareView(ctx context.Context, u *domain.User, m *Meta) (err error) {
+	if m.answersUser {
+		m.view, err = s.userView(ctx, u)
+	}
+	return err
 }
 
 // adminUserView is u as an administrator of the tenant sees it.
-func (s *Service) adminUserView(ctx context.Context, u *domain.User) (*UserView, error) {
+func (s *Service) adminUserView(ctx context.Context, u *domain.User) (*AdminUserView, error) {
 	vs, err := s.adminUserViews(ctx, u.TenantID, []*domain.User{u})
 	if err != nil {
 		return nil, err
@@ -46,7 +81,7 @@ func (s *Service) adminUserView(ctx context.Context, u *domain.User) (*UserView,
 
 // adminUserViews is adminUserView for users of one tenant, with one read of the
 // declarations.
-func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*domain.User) ([]*UserView, error) {
+func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*domain.User) ([]*AdminUserView, error) {
 	filled := false
 	for _, u := range us {
 		filled = filled || len(u.Fields) > 0
@@ -55,23 +90,30 @@ func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*dom
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*UserView, len(us))
+	out := make([]*AdminUserView, len(us))
 	for i, u := range us {
-		out[i] = newUserView(u, declared, func(*domain.UserField) bool { return true })
+		out[i] = &AdminUserView{User: withoutFields(u),
+			Fields: namedValues(u, declared, func(*domain.UserField) bool { return true })}
 	}
 	return out, nil
 }
 
-// newUserView gives u's values their names. A value without a declaration, or whose
+func withoutFields(u *domain.User) *domain.User {
+	c := *u
+	c.Fields = nil
+	return &c
+}
+
+// namedValues are u's values by name. A value without a declaration, or whose
 // declaration show refuses, is left out.
-func newUserView(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool) *UserView {
-	v := &UserView{User: u, Fields: map[string]json.RawMessage{}}
+func namedValues(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{}
 	for _, f := range declared {
 		if value, ok := u.Fields[f.ID]; ok && show(f) {
-			v.Fields[f.Name] = value
+			out[f.Name] = value
 		}
 	}
-	return v
+	return out
 }
 
 func (s *Service) applicationView(ctx context.Context, a *domain.Application) (*ApplicationView, error) {

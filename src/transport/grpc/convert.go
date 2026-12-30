@@ -84,12 +84,17 @@ func applicationMsg(a *service.ApplicationView) *chabipb.Application {
 	}
 }
 
-func userMsg(u *service.UserView) *chabipb.User {
+func userMsg(u *service.UserView) *chabipb.User { return userOf(u.User, service.ETag(u)) }
+
+// adminUserMsg is the user as an administrator sees them.
+func adminUserMsg(u *service.AdminUserView) *chabipb.User { return userOf(u.User, service.ETag(u)) }
+
+func userOf(u *domain.User, etag string) *chabipb.User {
 	return &chabipb.User{
 		Id: u.ID, TenantId: u.TenantID, Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified,
 		LockedUntil:   optionalTimestamp(u.LockedUntil), LastLoginAt: optionalTimestamp(u.LastLoginAt),
-		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt), Etag: service.ETag(u),
+		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt), Etag: etag,
 	}
 }
 

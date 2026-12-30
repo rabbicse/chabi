@@ -311,11 +311,13 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
-	// Also before anything is written, so that a failed read leaves no session.
-	// The view holds u itself, which gets its last_login_at below.
-	view, err := s.userView(ctx, u)
-	if err != nil {
-		return nil, nil, err
+	// Also before the session, so that a failed read leaves none behind. A
+	// second step has made the view already, before it was spent.
+	view := m.view
+	if view == nil {
+		if view, err = s.userView(ctx, u); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Before a session is opened. The entry points have already refused a
 	// proof that is missing or does not verify, so what is left is mostly a
@@ -331,6 +333,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
+	view.signedIn(u) // a sign-in that skipped MFA is recorded only now
 	tokens, err := s.issueTokens(ctx, app, u, sess, m, "", g)
 	if err != nil {
 		return nil, nil, err

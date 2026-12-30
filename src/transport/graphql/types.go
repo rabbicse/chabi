@@ -127,10 +127,15 @@ type user struct {
 	Etag                     string
 }
 
-func newUser(u *service.UserView) *user {
+func newUser(u *service.UserView) *user { return userOf(u.User, service.ETag(u)) }
+
+// newAdminUser is the user as an administrator sees them.
+func newAdminUser(u *service.AdminUserView) *user { return userOf(u.User, service.ETag(u)) }
+
+func userOf(u *domain.User, etag string) *user {
 	return &user{ID: graphql.ID(u.ID), TenantID: graphql.ID(u.TenantID), Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt),
-		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: service.ETag(u)}
+		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: etag}
 }
 
 type profile struct {

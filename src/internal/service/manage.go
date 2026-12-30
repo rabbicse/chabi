@@ -306,7 +306,10 @@ func (s *Service) ListApplications(ctx context.Context, tenantID string, req Pag
 }
 
 func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in ApplicationInput, m Meta) (*ApplicationView, error) {
-	var a *domain.Application
+	var (
+		a    *domain.Application
+		view *ApplicationView
+	)
 	err := writeCAS(m.IfMatch != "", func() (err error) {
 		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
 			return err
@@ -335,6 +338,10 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 			}
 		}
 		a.UpdatedAt = s.touch(read)
+		// Before the write, so that a failed read cannot follow it.
+		if view, err = s.applicationView(ctx, a); err != nil {
+			return err
+		}
 		err = s.store.UpdateApplication(ctx, a, read)
 		if errors.Is(err, domain.ErrConflict) {
 			return domain.E(domain.KindConflict, "name_taken", "an application with this name already exists in the tenant")
@@ -359,7 +366,7 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 			}
 		}
 	}
-	return s.applicationView(ctx, a)
+	return view, nil
 }
 
 // DeleteApplication deletes an application with its sessions. Deleting the
@@ -442,7 +449,7 @@ type UserInput struct {
 // AdminCreateUser creates a user on behalf of an administrator.
 // m.IdempotencyKey makes it idempotent; the password is left out of the
 // request's fingerprint, so a retry that differs only in it replays.
-func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*UserView, error) {
+func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*AdminUserView, error) {
 	scrubbed := in
 	scrubbed.Password = nil
 	var u *domain.User
@@ -475,7 +482,7 @@ func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserI
 	return u, nil
 }
 
-func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*UserView, error) {
+func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*AdminUserView, error) {
 	u, err := s.store.GetUser(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
@@ -483,7 +490,7 @@ func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*UserView, 
 	return s.adminUserView(ctx, u)
 }
 
-func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*UserView, PageInfo, error) {
+func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFilter, req PageRequest) ([]*AdminUserView, PageInfo, error) {
 	us, info, err := listPage(req, listScope("users", tenantID, f.Email, f.Status), func(u *domain.User) store.Cursor { return store.Cursor{CreatedAt: u.CreatedAt, ID: u.ID} },
 		func(p store.Page) ([]*domain.User, int, error) { return s.store.ListUsers(ctx, tenantID, f, p) })
 	if err != nil {
@@ -500,7 +507,7 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // sign-ins, revokes all their sessions and ends the trust of their remembered
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
-func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*UserView, error) {
+func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*AdminUserView, error) {
 	u, err := s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return s.adminUserView(ctx, u) })
 	if err != nil {
 		return nil, err
@@ -575,7 +582,7 @@ func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) e
 }
 
 // UnlockUser clears the lockouts for wrong passwords and wrong MFA codes.
-func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*UserView, error) {
+func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*AdminUserView, error) {
 	if err := s.store.ClearLoginFailures(ctx, tenantID, id, nil); err != nil {
 		return nil, err
 	}
