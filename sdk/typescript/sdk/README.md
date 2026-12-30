@@ -519,7 +519,7 @@ the error.
 
 **An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
 server that repeats the request. When its message or its request ID has one of the values below in it,
-the message is replaced by one that says so, and `requestId` is left out (a value of the body under 16 bytes hides
+the message is replaced by one that says so, and `requestId` is left out (a value of the body under 16 bytes, but for a client secret, hides
 the ID only when it is all of it). The path of the call is left out of
 an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
 

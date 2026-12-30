@@ -47,7 +47,7 @@ function assertClean(error, ...markers) {
 
 /** The cases below whose secret is in a body and under 16 bytes. */
 const SHORT = new Set([
-  "a client secret in the form", "an MFA code", "a code that is a number", "a member this SDK does not know", "a member further in", "JSON text of the caller",
+  "an MFA code", "a code that is a number", "a member this SDK does not know", "a member further in", "JSON text of the caller",
   "a password beside a description", "a password beside half of a pair",
 ]);
 
@@ -156,6 +156,12 @@ test("a request ID is hidden for a short secret of the body only when it is all 
     ["a short bearer token", ["GET", "/x", { bearer: "abc123" }], "req-abc123", false],
     ["a short client secret", ["POST", "/x", { authorization: `Basic ${Buffer.from("app:s3cr3t").toString("base64")}` }], "req-s3cr3t", false],
     ["a short value of the query", get("/x?token=abc123"), "req-abc123", false],
+    ...["client_secret", "Client_Secret", "clientSecret", "sign_in_client_secret", "client_\u017fecret"].flatMap((name) => [
+      [`a short ${name}`, post({ [name]: "s3cr3t" }), "req-s3cr3t", false],
+      [`a short ${name} in a form`, form(name, "s3cr3t"), "req-s3cr3t", false],
+    ]),
+    ["a short client secret further in", post({ a: [{ client_secret: "s3cr3t" }] }), "req-s3cr3t", false],
+    ["a user field of that name", post({ fields: { client_secret: "s3cr3t" } }), "req-s3cr3t", true],
   ]) {
     assert.deepEqual(await idFor(request, id), shown ? [id, id] : [undefined, undefined], name);
   }
