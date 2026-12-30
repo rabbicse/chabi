@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 )
@@ -168,8 +169,8 @@ func (a *API) legacyVerify(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *API) legacyAuthorize(w http.ResponseWriter, r *http.Request) error {
-	token := bearer(r)
-	if token == "" {
+	token, dpop := access.Credential(r.Header.Get("Authorization"))
+	if token == "" || dpop {
 		return legacyError(w, http.StatusUnauthorized, "missing login token")
 	}
 	q := r.URL.Query()
@@ -233,7 +234,7 @@ func (a *API) legacyToken(w http.ResponseWriter, r *http.Request) error {
 		return a.legacyFail(w, r, err, 0)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "token_type": "Bearer",
+		"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "token_type": tokens.TokenType,
 		"expires_in": tokens.ExpiresIn, "scope": scope, "id_token": tokens.IDToken,
 	})
 	return nil
