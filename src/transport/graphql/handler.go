@@ -53,6 +53,7 @@ type Handler struct {
 	schema        *graphql.Schema
 	log           *slog.Logger
 	introspection bool
+	names         schemaNames
 }
 
 // NewHandler builds the handler. It fails if the resolvers do not match Schema.
@@ -76,7 +77,7 @@ func NewHandler(gate *access.Gate, log *slog.Logger, opt Options) (*Handler, err
 	if err != nil {
 		return nil, fmt.Errorf("graphql schema: %w", err)
 	}
-	h.schema = schema
+	h.schema, h.names = schema, namesOf(schema.ASTSchema())
 	return h, nil
 }
 
