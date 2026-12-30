@@ -94,6 +94,8 @@ var (
 	ErrGroupLimitReached           = E(KindConflict, "group_limit_reached", "the maximum number of groups in the tenant has been reached")
 	ErrGroupRoleLimitReached       = E(KindConflict, "group_role_limit_reached", "the maximum number of roles in the group has been reached")
 	ErrUserGroupLimitReached       = E(KindConflict, "user_group_limit_reached", "the user is in the maximum number of groups")
+	ErrUserFieldLimitReached       = E(KindConflict, "user_field_limit_reached", "the maximum number of user fields in the tenant has been reached")
+	ErrUserFieldInToken            = E(KindConflict, "user_field_in_token", "an application lists this field in token_fields")
 	ErrProviderNotConfigured       = E(KindConflict, "provider_not_configured", "this tenant has no such sign-in provider, or it is turned off")
 	ErrProviderDiscoveryFailed     = E(KindUnprocessable, "provider_discovery_failed", "the provider's discovery document could not be read or was not accepted")
 	ErrInvalidExternalState        = E(KindInvalid, "invalid_external_state", "the sign-in is invalid, expired or already used; start again")
