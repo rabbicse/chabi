@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -11,9 +12,17 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/rabbicse/chabi/src/internal/access"
+	"github.com/rabbicse/chabi/src/internal/config"
+	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
+	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
@@ -354,12 +363,16 @@ func TestGRPCFieldValues(t *testing.T) {
 		})
 	}
 
-	// A user cannot tell a field for administrators from one that is not there.
+	// A user cannot tell a field for administrators from one that is not there,
+	// nor learn its type.
 	for name, write := range self {
-		_, err := write(values{"badge": number(5)})
-		_, unknown := write(values{"nothing": number(5)})
-		if a, b := refused(t, err, "fields.badge"), refused(t, unknown, "fields.nothing"); a != b {
-			t.Fatalf("%s: %q for a hidden field, %q for none", name, a, b)
+		for _, v := range []*chabipb.FieldValue{number(5), text("x"), boolean(true), {Kind: &chabipb.FieldValue_NullValue{}}, {}} {
+			_, err := write(values{"badge": v})
+			_, unknown := write(values{"nothing": v})
+			a, b := refused(t, err, "fields.badge"), refused(t, unknown, "fields.nothing")
+			if a != b || status.Convert(err).Message() != status.Convert(unknown).Message() {
+				t.Fatalf("%s: %v: %v for a hidden field, %v for none", name, v, err, unknown)
+			}
 		}
 	}
 
@@ -491,30 +504,68 @@ func TestGRPCTokenFields(t *testing.T) {
 }
 
 // A value that the store damaged is an internal error for whoever reads it, and
-// is in no answer and no log. The server goes on.
+// is in no answer and no log. It uses up nothing, a list of users goes on
+// without it, and so does the server.
 func TestGRPCDamagedValues(t *testing.T) {
-	h := newHarness(t, nil)
+	// The harness drops what the service logs. Here both logs are one.
+	logs, clock, st := &logBuffer{}, testutil.NewClock(), memory.New()
+	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	svc := must(service.New(st, testutil.KeyRing(t), &mailer.Recorder{},
+		service.Options{Issuer: "https://id.test", PBKDF2Iterations: 1000, Clock: clock.Now}, log))(t)
+	h := serve(t, server.Deps{Service: svc, Gate: access.New(svc, adminKey, nil), Config: &config.Config{}, Log: log},
+		&testutil.Env{Svc: svc, Store: st, Clock: clock}, logs)
 	tid, c := h.tenant("acme")
 	uid, tok := h.user(c, "ada@example.com")
 	other, _ := h.user(c, "bob@example.com")
 	id := must(h.fields.CreateUserField(h.root(), &chabipb.CreateUserFieldRequest{TenantId: tid, Name: "badge", Label: "Badge", Type: "integer", Edit: strp("user")}))(t).GetUserField().GetId()
 	must(h.apps.UpdateApplication(h.root(), &chabipb.UpdateApplicationRequest{TenantId: tid, Id: appID(t, h, tid, c.id), TokenFields: &chabipb.StringList{Values: []string{"badge"}}}))(t)
-	me := h.bearer(tok.GetAccessToken())
-	for _, damaged := range []string{`7654321.5`, `null`, `{"x":7654321}`, `[7654321]`, `7654321x`, `"7654321`, ``} {
-		h.setValues(tid, uid, map[string]json.RawMessage{id: json.RawMessage(damaged)})
-		_, err := h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: uid})
-		expect(t, err, codes.Internal, "internal_error")
-		_, err = h.account.GetMe(me, &chabipb.GetMeRequest{})
-		expect(t, err, codes.Internal, "internal_error")
-		_, err = h.oauth.UserInfo(me, &chabipb.UserInfoRequest{})
-		expect(t, err, codes.Internal, "internal_error")
-		must(h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: other}))(t)
+	must(h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: other, Fields: values{"badge": number(5)}}))(t)
+	sessions := func() int64 {
+		t.Helper()
+		return must(h.sessions.ListSessions(h.root(), &chabipb.ListSessionsRequest{TenantId: tid}))(t).GetTotal()
 	}
-	for what, text := range map[string]string{"answer": h.answers.String(), "log": h.logs.String()} {
-		if strings.Contains(text, "7654321") {
-			t.Errorf("a value is in the %s: %s", what, text)
+	before := sessions()
+	me := h.bearer(tok.GetAccessToken())
+	login := &chabipb.LoginRequest{Email: "ada@example.com", Password: password}
+	refresh := &chabipb.RefreshRequest{RefreshToken: tok.GetRefreshToken()}
+	for _, damaged := range []string{`7654321.5`, `null`, `{"x":7654321}`, `[7654321]`, `"7654321"`, `true`, `7654321x`, `Zebra7654321`, `"7654321`, ``} {
+		h.setValues(tid, uid, map[string]json.RawMessage{id: json.RawMessage(damaged)})
+		for call, err := range map[string]error{
+			"GetUser":  second(h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: uid})),
+			"GetMe":    second(h.account.GetMe(me, &chabipb.GetMeRequest{})),
+			"UserInfo": second(h.oauth.UserInfo(me, &chabipb.UserInfoRequest{})),
+			"Login":    second(h.auth.Login(h.basic(c), login)),
+			"Refresh":  second(h.auth.Refresh(h.basic(c), refresh)),
+		} {
+			t.Run(call+" "+damaged, func(t *testing.T) { expect(t, err, codes.Internal, "internal_error") })
+		}
+		if n := sessions(); n != before {
+			t.Fatalf("%s: %d sessions, want %d", damaged, n, before)
+		}
+		shown := map[string]values{}
+		for _, u := range must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tid}))(t).GetUsers() {
+			shown[u.GetId()] = u.GetFields()
+		}
+		if ada, ok := shown[uid]; len(shown) != 2 || !ok || len(ada) != 0 || !proto.Equal(shown[other]["badge"], number(5)) {
+			t.Fatalf("%s: the list shows %v", damaged, shown)
 		}
 	}
+	if n := len(logs.records(t, "a damaged field value is left out of a list")); n == 0 {
+		t.Error("the log of the service is not read")
+	}
+	for what, text := range map[string]string{"answer": h.answers.String(), "log": h.logs.String()} {
+		for _, s := range []string{"7654321", "Zebra", "invalid character"} {
+			if strings.Contains(text, s) {
+				t.Errorf("%q is in the %s: %s", s, what, text)
+			}
+		}
+	}
+
+	// Once the value is right again, the refresh token still works.
 	h.setValues(tid, uid, map[string]json.RawMessage{id: json.RawMessage(`5`)})
-	must(h.users.GetUser(h.root(), &chabipb.GetUserRequest{TenantId: tid, Id: uid}))(t)
+	must(h.auth.Refresh(h.basic(c), refresh))(t)
+	must(h.auth.Login(h.basic(c), login))(t)
 }
+
+// second is the error of a call.
+func second[T any](_ T, err error) error { return err }

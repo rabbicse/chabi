@@ -128,8 +128,33 @@ func (h *harness) opaqueSignUpWith(c client, values map[string]*chabipb.FieldVal
 func plantedCode(t *testing.T) (p planted, spa string) {
 	t.Helper()
 	h, tid, _, spa := pkceSetup(t)
-	ada := must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tid}))(t).GetUsers()[0]
-	return h.plant(tid, ada.GetId()), spa
+	return h.plantAda(tid), spa
+}
+
+// plantAda is plant for the only user of a tenant.
+func (h *harness) plantAda(tenantID string) planted {
+	h.t.Helper()
+	return h.plant(tenantID, must(h.users.ListUsers(h.root(), &chabipb.ListUsersRequest{TenantId: tenantID}))(h.t).GetUsers()[0].GetId())
+}
+
+// redeem exchanges the code of a request with the scope openid. The ID token
+// must describe the user and have none of the fields, whatever the application
+// lists.
+func (p planted) redeem(clientID, code string) {
+	p.t.Helper()
+	parts := strings.Split(must(p.oauth.Token(p.ctx(), exchange(clientID, code)))(p.t).GetTokens().GetIdToken(), ".")
+	if len(parts) != 3 {
+		p.t.Fatal("no ID token")
+	}
+	claims := string(must(base64.RawURLEncoding.DecodeString(parts[1]))(p.t))
+	if !strings.Contains(claims, `"sub":"`+p.userID) {
+		p.t.Fatalf("not an ID token of the user: %s", claims)
+	}
+	for _, s := range []string{"visible_field", "VISIBLE-CANARY", "hidden_field", "HIDDEN-CANARY", p.visibleID, p.hiddenID, `"fields"`} {
+		if strings.Contains(claims, s) {
+			p.t.Errorf("the ID token has %s: %s", s, claims)
+		}
+	}
 }
 
 // plantedUser is ada with the values, and her tokens.
@@ -274,12 +299,26 @@ var userExits = []userExit{
 	{"OAuthService/Token", "listed in token_fields", theUser, func(t *testing.T) planted {
 		p, spa := plantedCode(t)
 		p.lists(client{id: spa})
-		must(p.oauth.Token(p.ctx(), exchange(spa, signIn(t, p.harness, spa))))(t)
+		req := authorizeRequest(spa)
+		req.Scope = "openid profile"
+		p.redeem(spa, must(p.oauth.Authorize(p.ctx(), req))(t).GetCode())
 		return p
 	}},
 	{"OAuthService/Token", "nothing in token_fields", noFields, func(t *testing.T) planted {
 		p, spa := plantedCode(t)
-		must(p.oauth.Token(p.ctx(), exchange(spa, signIn(t, p.harness, spa))))(t)
+		req := authorizeRequest(spa)
+		req.Scope = "openid profile"
+		p.redeem(spa, must(p.oauth.Authorize(p.ctx(), req))(t).GetCode())
+		return p
+	}},
+	{"OAuthService/Token", "listed in token_fields, shared sign-in", theUser, func(t *testing.T) planted {
+		w := ssoSetup(t, nil)
+		p := w.h.plantAda(w.tenantID)
+		p.lists(client{id: w.target})
+		shared := must(p.sso.Authorize(p.basic(w.signIn), w.request(withLogin)))(t).GetSsoToken()
+		p.redeem(w.target, must(p.sso.Authorize(p.basic(w.signIn), w.request(func(r *chabipb.SSOAuthorizeRequest) {
+			r.SsoToken, r.Scope = shared, "openid profile"
+		})))(t).GetCode())
 		return p
 	}},
 	{"AuthService/Introspect", "listed in token_fields", noFields, func(t *testing.T) planted {
@@ -478,8 +517,8 @@ func TestGRPCNoUserSeesAHiddenField(t *testing.T) {
 		})
 	}
 	// Login twice, LoginMFA four times, passkey, OPAQUE, the two providers,
-	// Refresh twice and Token twice.
-	if signIns != 14 {
-		t.Errorf("read the access tokens of %d answers, want 14", signIns)
+	// Refresh twice and Token three times.
+	if signIns != 15 {
+		t.Errorf("read the access tokens of %d answers, want 15", signIns)
 	}
 }
