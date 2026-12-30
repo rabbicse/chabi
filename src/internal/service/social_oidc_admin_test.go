@@ -179,7 +179,8 @@ func TestGenericProviderValidation(t *testing.T) {
 			try("acme-sso", "claim_mapping", func(in *service.IdentityProviderInput) { in.ClaimMapping = &m })
 		}
 	}
-	for _, name := range []string{"a\x01b", "a\nb", "a\u0085b", "a\xffb", strings.Repeat("é", 65)} {
+	for _, name := range []string{"a\x01b", "a\nb", "a\u0085b", "a\xffb", strings.Repeat("é", 65),
+		"https://evil.example", "Acme://", "=?utf-8?q?Acme?=", "Acme =?"} {
 		try("acme-sso", "display_name", func(in *service.IdentityProviderInput) { in.DisplayName = &name })
 	}
 	try("acme-sso", "allowed_domains", func(in *service.IdentityProviderInput) { in.AllowedDomains = &[]string{"example.com"} })
@@ -226,6 +227,16 @@ func TestGenericProviderValidation(t *testing.T) {
 }
 
 // The subject is always sub (S15).
+// Discovery takes time: the provider is dated when it is stored.
+func TestGenericProviderIsDatedAfterDiscovery(t *testing.T) {
+	w := newGenericWorld(t)
+	w.oidc.TamperDiscovery = func(map[string]any) { w.Clock.Advance(3 * time.Second) }
+	v := w.configureOIDC("acme-sso", nil)
+	if now := w.Clock.Now(); !v.CreatedAt.Equal(now) || !v.UpdatedAt.Equal(now) {
+		t.Fatalf("created %v, updated %v, stored at %v", v.CreatedAt, v.UpdatedAt, now)
+	}
+}
+
 func TestClaimMappingCannotReplaceSubject(t *testing.T) {
 	w := newGenericWorld(t)
 	for _, m := range []domain.ClaimMapping{{Email: "sub"}, {EmailVerified: "sub"}, {Name: "sub"}} {

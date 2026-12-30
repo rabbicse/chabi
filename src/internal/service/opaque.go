@@ -628,7 +628,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 	rec.UserID = u.ID
 	m.ActorType, m.ActorID = "user", u.ID
 	// Fails closed, before the record is stored: see ResetPassword.
-	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+	if err := s.removeForReset(ctx, u, m); err != nil {
 		return err
 	}
 	if err := s.storeOPAQUERecord(ctx, u, rec); errors.Is(err, domain.ErrNotFound) {
@@ -641,7 +641,7 @@ func (s *Service) OPAQUEResetFinish(ctx context.Context, token, registrationID s
 		return err
 	}
 	// A second sweep, after the sessions end: see ResetPassword.
-	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+	if err := s.removeForReset(ctx, u, m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {

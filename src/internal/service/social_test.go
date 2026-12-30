@@ -51,21 +51,54 @@ type recordingStore struct {
 	logins []domain.ExternalLogin
 	// identityErr, when set, is what CreateExternalIdentity returns.
 	identityErr error
+	// editLogin, when set, changes a login before it is stored.
+	editLogin func(l *domain.ExternalLogin)
 	// beforeCreateUser, when set, runs before a user is created.
 	beforeCreateUser func(u *domain.User)
 	// afterList, when set, runs after ListExternalIdentities has read.
 	afterList func()
+	// listIdentitiesErr and deleteIdentityErr, when set, are what listing and
+	// deleting external identities return.
+	listIdentitiesErr, deleteIdentityErr error
+	// beforeConsume runs before a verification token is used up, afterRevoke
+	// after a user's sessions are revoked.
+	beforeConsume, afterRevoke func()
 	// beforeGetProvider and beforePutProvider, when set, run before a provider
 	// is read or written; each clears itself first when it is to run once.
 	beforeGetProvider, beforePutProvider func()
 }
 
 func (r *recordingStore) ListExternalIdentities(ctx context.Context, tenantID, userID string) ([]*domain.ExternalIdentity, error) {
+	if r.listIdentitiesErr != nil {
+		return nil, r.listIdentitiesErr
+	}
 	ids, err := r.Store.ListExternalIdentities(ctx, tenantID, userID)
 	if r.afterList != nil {
 		r.afterList()
 	}
 	return ids, err
+}
+
+func (r *recordingStore) DeleteExternalIdentity(ctx context.Context, tenantID, userID, id string) error {
+	if r.deleteIdentityErr != nil {
+		return r.deleteIdentityErr
+	}
+	return r.Store.DeleteExternalIdentity(ctx, tenantID, userID, id)
+}
+
+func (r *recordingStore) ConsumeVerificationToken(ctx context.Context, hash, purpose string, now time.Time) (*domain.VerificationToken, error) {
+	if r.beforeConsume != nil {
+		r.beforeConsume()
+	}
+	return r.Store.ConsumeVerificationToken(ctx, hash, purpose, now)
+}
+
+func (r *recordingStore) RevokeUserSessions(ctx context.Context, tenantID, userID, keep string, now time.Time) (int, error) {
+	n, err := r.Store.RevokeUserSessions(ctx, tenantID, userID, keep, now)
+	if err == nil && r.afterRevoke != nil {
+		r.afterRevoke()
+	}
+	return n, err
 }
 
 func (r *recordingStore) GetIdentityProvider(ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, error) {
@@ -97,6 +130,9 @@ func (r *recordingStore) CreateExternalIdentity(ctx context.Context, x *domain.E
 }
 
 func (r *recordingStore) CreateExternalLogin(ctx context.Context, l *domain.ExternalLogin) error {
+	if r.editLogin != nil {
+		r.editLogin(l)
+	}
 	r.mu.Lock()
 	r.logins = append(r.logins, *l)
 	r.mu.Unlock()

@@ -338,6 +338,138 @@ func TestGenericStateIsBoundToItsProvider(t *testing.T) {
 	}
 }
 
+// The name is not enough: a provider made again under it at another issuer must
+// not be sent the code and the PKCE verifier of a sign-in started at the first.
+func TestGenericStateIsBoundToTheIssuer(t *testing.T) {
+	w := newGenericWorld(t)
+	two := socialtest.NewOIDC(t)
+	two.Now = w.Clock.Now
+	hits := func() int { return two.Hits("discovery") + two.Hits("jwks") + two.Hits("token") }
+	req, _ := authRequest(w.app)
+	for i, finish := range []func(state, code string) error{
+		func(state, code string) error {
+			_, _, err := w.Svc.FinishExternalLogin(ctx, w.app, "acme-sso", state, code, meta)
+			return err
+		},
+		func(state, code string) error {
+			_, err := w.Svc.AuthorizeWithExternal(ctx, req, state, code, appOrigin, meta)
+			return err
+		},
+	} {
+		w.configureOIDC("acme-sso", signUpOn)
+		start := func() (*service.ExternalStart, error) {
+			if i == 0 {
+				return w.Svc.StartExternalLogin(ctx, w.app, "acme-sso", socialCallback, meta)
+			}
+			return w.Svc.StartExternalAuthorize(ctx, req, "acme-sso", socialCallback, appOrigin, meta)
+		}
+		st, err := start()
+		must(t, err)
+		code, state := w.oidc.Consent(st.AuthorizationURL, oidcAda)
+
+		w.deleteProvider("acme-sso")
+		w.configureOIDC("acme-sso", issuedBy(two, signUpOn))
+		// Creating it read the discovery document; the finish must not even need
+		// that again.
+		w.Clock.Advance(2 * time.Minute)
+		before := hits()
+		for range 2 { // refused, then used up
+			wantErr(t, finish(state, code), domain.ErrInvalidExternalState)
+		}
+		if hits() != before || w.oidc.Hits("token") != 0 || w.userCount() != 0 {
+			t.Fatalf("%d requests to the second provider, %d to the first token endpoint, %d users",
+				hits()-before, w.oidc.Hits("token"), w.userCount())
+		}
+		if n := w.failures(w.tenant.ID, "state_mismatch"); n != i+1 {
+			t.Fatalf("%d refusals audited, want %d", n, i+1)
+		}
+		w.deleteProvider("acme-sso")
+	}
+
+	// Made again at the same issuer, the state still holds.
+	w.configureOIDC("acme-sso", signUpOn)
+	code, state := w.oidc.Consent(w.start(w.app, "acme-sso").AuthorizationURL, oidcAda)
+	w.deleteProvider("acme-sso")
+	w.configureOIDC("acme-sso", signUpOn)
+	_, _, err := w.Svc.FinishExternalLogin(ctx, w.app, "acme-sso", state, code, meta)
+	must(t, err)
+}
+
+// Only the issuer part of a generic state reads as a mismatch. A state that does
+// not open for another reason is the server's fault, as it is for Google, whose
+// states are sealed as they always were.
+func TestExternalStateThatDoesNotOpen(t *testing.T) {
+	w := newGenericWorld(t)
+	w.configureOIDC("acme-sso", signUpOn)
+	w.configure(w.tenant.ID, "google", true)
+	for name, c := range map[string]struct {
+		provider string
+		edit     func(l *domain.ExternalLogin)
+	}{
+		"generic_verifier": {"acme-sso", func(l *domain.ExternalLogin) { l.Verifier = l.Nonce }},
+		"google_verifier":  {"google", func(l *domain.ExternalLogin) { l.Verifier = l.Nonce }},
+		"google_nonce":     {"google", func(l *domain.ExternalLogin) { l.Nonce = l.Verifier }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w.rec.editLogin = c.edit
+			st := w.start(w.app, c.provider)
+			w.rec.editLogin = nil
+			_, _, err := w.Svc.FinishExternalLogin(ctx, w.app, c.provider, st.State, "code", meta)
+			var de *domain.Error
+			if err == nil || errors.As(err, &de) || !strings.Contains(err.Error(), "cannot be decrypted") {
+				t.Fatalf("got %v, want the unseal error", err)
+			}
+			if w.failures(w.tenant.ID, "state_mismatch") != 0 {
+				t.Fatal("audited as a mismatch")
+			}
+		})
+	}
+
+	w.start(w.app, "google")
+	w.start(w.app, "acme-sso")
+	logins := w.rec.stored()
+	google, generic := logins[len(logins)-2], logins[len(logins)-1]
+	if !w.Svc.ExternalNonceOpensWith(&google, google.ID) || w.Svc.ExternalNonceOpensWith(&generic, generic.ID) {
+		t.Fatal("a Google nonce is sealed for the state alone, a generic one is not")
+	}
+}
+
+// The session of a generic sign-in stores how it was made, and claims no more.
+func TestGenericSignInMethods(t *testing.T) {
+	w := newGenericWorld(t)
+	w.configureOIDC("acme-sso", signUpOn)
+	f := newAMRFlow(w.world)
+	st, err := w.Svc.StartExternalAuthorize(ctx, f.req, "acme-sso", socialCallback, appOrigin, meta)
+	must(t, err)
+	code, state := w.oidc.Consent(st.AuthorizationURL, oidcAda)
+	tok, at := f.finish(externalInput(state, code), meta)
+	wantAMR(t, w.world, w.app, tok, []string{domain.AuthExternal}, nil, at, true)
+}
+
+// A tenant that requires MFA requires it of a generic provider's users too.
+func TestGenericSignInMustEnrol(t *testing.T) {
+	w := newGenericWorld(t, policyServer)
+	w.configureOIDC("acme-sso", signUpOn)
+	w.setPolicy(w.tenant.ID, mfaRule("all"))
+	for range 2 { // up, then in
+		tok, u, err := w.signInAt(w.app, "acme-sso", oidcAda)
+		enrollmentFrom(t, tok == nil && u == nil, err)
+	}
+	ada, err := w.Store.GetUserByEmail(ctx, w.tenant.ID, oidcAda.Email)
+	must(t, err)
+	if w.sessionsOf(ada.ID) != 0 {
+		t.Fatal("a session was started without MFA")
+	}
+	tok, u, err := w.signInAt(w.app, "acme-sso", oidcAda)
+	token := enrollmentFrom(t, tok == nil && u == nil, err)
+	secret := w.enrolSetup(w.app, token)
+	tok, _, err = w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, w.codeOf(secret)), meta)
+	must(t, err)
+	if tok == nil || w.sessionsOf(ada.ID) != 1 {
+		t.Fatal("enrolling must finish the sign-in")
+	}
+}
+
 func TestRecreatedProviderDoesNotInheritLinks(t *testing.T) {
 	w := newGenericWorld(t)
 	two := socialtest.NewOIDC(t)

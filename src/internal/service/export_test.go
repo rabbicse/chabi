@@ -59,3 +59,9 @@ func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 func SealProviderSecret(s *Service, tenantID, provider, secret string) string {
 	return s.socialVault.Seal(secretPurpose, secretOwner(tenantID, provider), []byte(secret))
 }
+
+// ExternalNonceOpensWith reports whether the sealed nonce of l opens for owner.
+func (s *Service) ExternalNonceOpensWith(l *domain.ExternalLogin, owner string) bool {
+	_, err := s.socialVault.Open(sealExternalNonce, owner, l.Nonce)
+	return err == nil
+}

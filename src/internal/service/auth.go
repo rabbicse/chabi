@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -994,11 +995,28 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if len(keys) > 0 {
 		body += "\nResetting your password removes every passkey on your account. You can add new ones after you sign in.\n"
 	}
+	ids, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(ids, func(x *domain.ExternalIdentity) bool { return x.Issuer != "" }) {
+		body += "\nResetting your password also unlinks the accounts you sign in with at other providers, except Google and GitHub. " +
+			"You can link them again after you sign in.\n"
+	}
 	body += "\nIf you did not ask for this, you can ignore this email.\n"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: "Reset your password", Body: body})
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, u.TenantID, "user.password.reset_requested", m, u.ID, nil)
 	return nil
+}
+
+// removeForReset removes what must not outlive a password reset: every passkey,
+// and the links to generic providers.
+func (s *Service) removeForReset(ctx context.Context, u *domain.User, m Meta) error {
+	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+		return err
+	}
+	return s.removeGenericLinks(ctx, u, "password_reset", m)
 }
 
 // ResetPassword sets a new password from a reset token and signs the user out everywhere.
@@ -1033,12 +1051,12 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 		return domain.ErrInvalidVerification
 	}
 	m.ActorType, m.ActorID = "user", u.ID
-	// A reset is how a user takes an account back, so no passkey outlives it.
-	// This comes first and fails closed: if the passkeys cannot be removed the
-	// password stays as it was and the user asks for a new reset. Passkeys have
-	// no backstop like the security stamp, so they must not be left live next to
-	// a new password.
-	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+	// A reset is how a user takes an account back, so no passkey and
+	// no link to a generic provider outlives it. This comes first and fails
+	// closed: if they cannot be removed the password stays as it was and the
+	// user asks for a new reset. They have no backstop like the security stamp,
+	// so they must not be left live next to a new password.
+	if err := s.removeForReset(ctx, u, m); err != nil {
 		return err
 	}
 	// setPassword reads the tenant's policy a second time. That is on
@@ -1054,10 +1072,10 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	if _, err := s.store.RevokeUserSessions(ctx, u.TenantID, u.ID, "", now); err != nil {
 		return err
 	}
-	// A second sweep, after the sessions end: a passkey added from a session
-	// that was open during the reset is gone too. (A registration already in
-	// flight can still finish after this; that is a known limit.)
-	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
+	// A second sweep, after the sessions end: a passkey or link added from a
+	// session that was open during the reset is gone too. (One already
+	// in flight can still finish after this; that is a known limit.)
+	if err := s.removeForReset(ctx, u, m); err != nil {
 		return err
 	}
 	if err := s.store.ClearLoginFailures(ctx, u.TenantID, u.ID, nil); err != nil {

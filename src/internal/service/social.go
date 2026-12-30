@@ -148,7 +148,7 @@ func (s *Service) startExternal(ctx context.Context, app *domain.Application, pr
 	l := &domain.ExternalLogin{ID: security.HashToken(state), TenantID: app.TenantID, ApplicationID: app.ID,
 		Provider: provider, RedirectURI: redirectURI, LinkUserID: linkUserID, ExpiresAt: s.now().Add(ExternalLoginTTL)}
 	l.Verifier = s.socialVault.Seal(sealExternalVerifier, l.ID, []byte(verifier))
-	l.Nonce = s.socialVault.Seal(sealExternalNonce, l.ID, []byte(nonce))
+	l.Nonce = s.socialVault.Seal(sealExternalNonce, externalNonceOwner(l, p), []byte(nonce))
 	if req != nil {
 		raw, err := json.Marshal(req)
 		if err != nil {
@@ -160,6 +160,16 @@ func (s *Service) startExternal(ctx context.Context, app *domain.Application, pr
 		return nil, err
 	}
 	return &ExternalStart{AuthorizationURL: target, State: state, ExpiresIn: int(ExternalLoginTTL.Seconds())}, nil
+}
+
+// externalNonceOwner is what the nonce of l is sealed for. At a generic
+// provider that includes the issuer, which binds the state to it: the name
+// alone can come to mean another provider before the finish.
+func externalNonceOwner(l *domain.ExternalLogin, p *domain.IdentityProvider) string {
+	if p.Generic() {
+		return l.ID + "\n" + p.Issuer
+	}
+	return l.ID
 }
 
 // finishExternal uses up the state, checks that it is finished where it was
@@ -208,7 +218,12 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	if err != nil {
 		return nil, nil, m, errUnsealExternal
 	}
-	nonce, err := s.socialVault.Open(sealExternalNonce, l.ID, l.Nonce)
+	nonce, err := s.socialVault.Open(sealExternalNonce, externalNonceOwner(l, p), l.Nonce)
+	if err != nil && p.Generic() {
+		// The verifier opened, so the key is right: the provider was deleted and
+		// created again at another issuer, which must not be sent the code.
+		return refuse("state_mismatch", domain.ErrInvalidExternalState)
+	}
 	if err != nil {
 		return nil, nil, m, errUnsealExternal
 	}
@@ -404,6 +419,9 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	s.audit(ctx, app.TenantID, "user.external.signed_up", m, u.ID, map[string]string{"provider": p.Provider, "client_id": app.ClientID})
+	if p.Generic() {
+		s.notifyExternalSignUp(ctx, u, p)
+	}
 	return s.afterFirstFactor(ctx, app, u, m, externalFactor)
 }
 

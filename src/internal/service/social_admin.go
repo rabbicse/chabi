@@ -172,8 +172,7 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 		}
 		var cond store.PutCondition
 		if creating {
-			now := s.now()
-			p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true, CreatedAt: now, UpdatedAt: now}
+			p = domain.IdentityProvider{TenantID: tenantID, Provider: provider, Enabled: true}
 			cond.MustNotExist = true
 			if generic {
 				if in.Issuer == nil {
@@ -262,6 +261,10 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 			if err := s.checkNewProvider(ctx, &p); err != nil {
 				return err
 			}
+		}
+		if creating {
+			p.CreatedAt = s.now() // the check above can take seconds
+			p.UpdatedAt = p.CreatedAt
 		}
 		return s.store.PutIdentityProvider(ctx, &p, cond)
 	})
@@ -438,6 +441,11 @@ func validateProviderDisplayName(provider, v string) (string, error) {
 	}
 	if utf8.RuneCountInString(v) > maxProviderDisplayName {
 		return "", domain.Invalid("display_name", "must be at most "+itoa(maxProviderDisplayName)+" characters")
+	}
+	// It goes into the subject and body of emails: no link, and nothing a mail
+	// program would decode.
+	if strings.Contains(v, "://") || strings.Contains(v, "=?") {
+		return "", domain.Invalid("display_name", `must not contain "://" or "=?"`)
 	}
 	return v, validateProviderText("display_name", v, maxProviderDisplayName*utf8.UTFMax)
 }

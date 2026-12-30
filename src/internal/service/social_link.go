@@ -200,6 +200,46 @@ func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, 
 		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
 }
 
+// notifyExternalSignUp tells the address that the generic provider p asserted
+// that an account was made for it. A tenant administrator chose the provider,
+// so the owner of the mailbox may know nothing of it.
+func (s *Service) notifyExternalSignUp(ctx context.Context, u *domain.User, p *domain.IdentityProvider) {
+	what := "An account was created with " + displayNameOf(p.Provider, p.DisplayName)
+	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
+		Body: what + " for this email address.\n\nIf this was not you, reset your password and contact support.\n"})
+}
+
+// removeGenericLinks deletes u's links to generic providers, whether or not
+// social sign-in is switched on, and audits each. A tenant chooses those
+// providers and what they say about an address, so an account can have been
+// made or linked through one by someone else. Links to Google and GitHub stay.
+// No email is sent: the reset that calls it has already said so.
+func (s *Service) removeGenericLinks(ctx context.Context, u *domain.User, reason string, m Meta) error {
+	failed := func(err error) error {
+		s.log.Error("external identities not removed", "user_id", u.ID, "reason", reason, "error", err)
+		return err
+	}
+	ids, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return failed(err)
+	}
+	for _, x := range ids {
+		if x.Issuer == "" {
+			continue
+		}
+		err := s.store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, x.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue // removed meanwhile
+		}
+		if err != nil {
+			return failed(err)
+		}
+		s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID,
+			map[string]string{"provider": x.Provider, "identity_id": x.ID, "reason": reason})
+	}
+	return nil
+}
+
 // keepLastSignInMethod restores x, the identity just deleted, if the user has
 // no password and no identity left, and returns ErrLastSignInMethod. Two
 // unlinks that both listed the same identities can each pass the first check;
