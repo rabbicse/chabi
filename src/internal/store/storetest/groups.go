@@ -3,6 +3,7 @@ package storetest
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -784,6 +785,150 @@ func testGroupLimitRace(t *testing.T, f fixture) {
 			must(t, remove(callers+i))
 		}
 		race(t, 4, domain.ErrUserGroupLimitReached, domain.MaxGroupsPerUser, count, add, remove)
+	})
+}
+
+// testGroupDeleteRace: assignments and memberships are added and removed while
+// the group, the role or the user they name is deleted. Each call succeeds or
+// finds something missing, so a deadlock that the database reports must not
+// reach the caller. Whoever comes first, nothing of the deleted record is left.
+func testGroupDeleteRace(t *testing.T, f fixture) {
+	gs := f.groups()
+	tn := f.tenant("acme")
+	// The names of what is deleted start with "gone", and no others do.
+	const adders, callers, deleters, rounds = 6, 8, 2, 5
+	// Calls tend to start in order, so each race starts its deletes elsewhere.
+	turn := 0
+	race := func(t *testing.T, add, remove func(i int) error, del func() error) {
+		t.Helper()
+		var fns []func() error
+		for range deleters {
+			fns = append(fns, del)
+		}
+		for i := range callers {
+			if i < adders {
+				fns = append(fns, func() error { return add(i) })
+			} else {
+				must(t, add(i))
+				fns = append(fns, func() error { return remove(i) })
+			}
+		}
+		turn = (turn + deleters) % len(fns)
+		fns = slices.Concat(fns[turn:], fns[:turn])
+		deleted := false
+		for i, err := range together(fns...) {
+			call := (i + turn) % len(fns) // as numbered before the turn
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("call %d (first %d deletes, then %d adds and %d removals): got %v, want nil or ErrNotFound",
+					call, deleters, adders, callers-adders, err)
+			}
+			deleted = deleted || call < deleters && err == nil
+		}
+		if !deleted {
+			t.Fatal("no delete succeeded")
+		}
+	}
+	noneGone := func(t *testing.T, what string, list []string) {
+		t.Helper()
+		if strings.Contains(strings.Join(list, " "), "gone") {
+			t.Fatalf("%s still name what was deleted: %q", what, list)
+		}
+	}
+	// lastPlace: a list that was one short of its limit before the race has
+	// room for exactly one more after it.
+	lastPlace := func(t *testing.T, full error, add, remove func(i int) error) {
+		t.Helper()
+		if err := add(0); err != nil {
+			t.Fatalf("what was deleted still counts toward the limit: %v", err)
+		}
+		wantErr(t, add(1), full)
+		must(t, remove(0))
+	}
+
+	// users[0] is in all of the first 49 groups, and groups[0] has all of the
+	// first 49 roles. The last two of each are spare.
+	groups := f.fillGroups(tn.ID, "g", domain.MaxGroupsPerUser+1)
+	roles := make([]*domain.Role, domain.MaxRolesPerGroup+1)
+	for i := range roles {
+		roles[i] = f.role(tn.ID, fmt.Sprintf("r-%d", i))
+	}
+	users := make([]*domain.User, callers)
+	for i := range users {
+		users[i] = f.user(tn.ID, fmt.Sprintf("u%d@example.com", i))
+	}
+	for _, g := range groups[:domain.MaxGroupsPerUser-1] {
+		must(t, gs.AddGroupMember(ctx, tn.ID, g.ID, users[0].ID, ts(0)))
+	}
+	for _, r := range roles[:domain.MaxRolesPerGroup-1] {
+		must(t, gs.AssignGroupRole(ctx, tn.ID, groups[0].ID, r.ID, ts(0)))
+	}
+
+	t.Run("assign role and delete group", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		member := users[1]
+		for round := range rounds {
+			gone := f.group(tn.ID, fmt.Sprintf("gone-a%d", round))
+			must(t, gs.AddGroupMember(ctx, tn.ID, gone.ID, member.ID, ts(0)))
+			race(t, func(i int) error { return gs.AssignGroupRole(ctx, tn.ID, gone.ID, roles[i].ID, ts(0)) },
+				func(i int) error { return gs.UnassignGroupRole(ctx, tn.ID, gone.ID, roles[i].ID) },
+				func() error { return gs.DeleteGroup(ctx, tn.ID, gone.ID) })
+			wantText(t, "roles of the deleted group", f.groupRoles(tn.ID, gone.ID))
+			wantText(t, "groups of its member", f.userGroups(tn.ID, member.ID))
+			wantText(t, "effective roles of its member", f.effective(tn.ID, member.ID))
+		}
+	})
+
+	t.Run("assign role and delete role", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		spare := roles[domain.MaxRolesPerGroup-1:]
+		for round := range rounds {
+			gone := f.role(tn.ID, fmt.Sprintf("gone-%d", round))
+			race(t, func(i int) error { return gs.AssignGroupRole(ctx, tn.ID, groups[i].ID, gone.ID, ts(0)) },
+				func(i int) error { return gs.UnassignGroupRole(ctx, tn.ID, groups[i].ID, gone.ID) },
+				func() error { return f.st.DeleteRole(ctx, tn.ID, gone.ID) })
+			for _, g := range groups[:callers] {
+				noneGone(t, "the roles of "+g.Name, f.groupRoles(tn.ID, g.ID))
+			}
+			noneGone(t, "the effective roles of a member", f.effective(tn.ID, users[0].ID))
+			lastPlace(t, domain.ErrGroupRoleLimitReached,
+				func(i int) error { return gs.AssignGroupRole(ctx, tn.ID, groups[0].ID, spare[i].ID, ts(0)) },
+				func(i int) error { return gs.UnassignGroupRole(ctx, tn.ID, groups[0].ID, spare[i].ID) })
+		}
+	})
+
+	t.Run("add member and delete group", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		spare := groups[domain.MaxGroupsPerUser-1:]
+		for round := range rounds {
+			gone := f.group(tn.ID, fmt.Sprintf("gone-b%d", round))
+			must(t, gs.AssignGroupRole(ctx, tn.ID, gone.ID, roles[0].ID, ts(0)))
+			race(t, func(i int) error { return gs.AddGroupMember(ctx, tn.ID, gone.ID, users[i].ID, ts(0)) },
+				func(i int) error { return gs.RemoveGroupMember(ctx, tn.ID, gone.ID, users[i].ID) },
+				func() error { return gs.DeleteGroup(ctx, tn.ID, gone.ID) })
+			wantText(t, "members of the deleted group", f.members(tn.ID, gone.ID))
+			for _, u := range users {
+				noneGone(t, "the groups of "+u.Email, f.userGroups(tn.ID, u.ID))
+				noneGone(t, "the effective roles of "+u.Email, f.effective(tn.ID, u.ID))
+			}
+			lastPlace(t, domain.ErrUserGroupLimitReached,
+				func(i int) error { return gs.AddGroupMember(ctx, tn.ID, spare[i].ID, users[0].ID, ts(0)) },
+				func(i int) error { return gs.RemoveGroupMember(ctx, tn.ID, spare[i].ID, users[0].ID) })
+		}
+	})
+
+	t.Run("add member and delete user", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		for round := range rounds {
+			gone := f.user(tn.ID, fmt.Sprintf("gone-%d@example.com", round))
+			race(t, func(i int) error { return gs.AddGroupMember(ctx, tn.ID, groups[i].ID, gone.ID, ts(0)) },
+				func(i int) error { return gs.RemoveGroupMember(ctx, tn.ID, groups[i].ID, gone.ID) },
+				func() error { return f.st.DeleteUser(ctx, tn.ID, gone.ID) })
+			wantText(t, "groups of the deleted user", f.userGroups(tn.ID, gone.ID))
+			wantText(t, "effective roles of the deleted user", f.effective(tn.ID, gone.ID))
+			for _, g := range groups[:callers] {
+				noneGone(t, "the members of "+g.Name, f.members(tn.ID, g.ID))
+			}
+		}
 	})
 }
 
