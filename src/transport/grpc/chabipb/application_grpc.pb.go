@@ -33,8 +33,10 @@ type ApplicationServiceClient interface {
 	DeleteApplication(ctx context.Context, in *DeleteApplicationRequest, opts ...grpc.CallOption) (*DeleteApplicationResponse, error)
 	// RotateApplicationSecret replaces the client secret of a confidential
 	// application and returns the new one. The old secret stops working at
-	// once. A public application has no secret: INVALID_ARGUMENT with the
-	// reason "not_confidential".
+	// once. With the memory cache (CHABI_MEMORY_CACHE_TTL, off by default), other
+	// instances may accept the old secret until their copy expires. A public
+	// application has no secret: INVALID_ARGUMENT with the reason
+	// "not_confidential".
 	RotateApplicationSecret(ctx context.Context, in *RotateApplicationSecretRequest, opts ...grpc.CallOption) (*RotateApplicationSecretResponse, error)
 	// SetApplicationSSO turns single sign-on (not ready to use; not
 	// independently reviewed) on or off for an application. A tenant
@@ -181,8 +183,10 @@ type ApplicationServiceServer interface {
 	DeleteApplication(context.Context, *DeleteApplicationRequest) (*DeleteApplicationResponse, error)
 	// RotateApplicationSecret replaces the client secret of a confidential
 	// application and returns the new one. The old secret stops working at
-	// once. A public application has no secret: INVALID_ARGUMENT with the
-	// reason "not_confidential".
+	// once. With the memory cache (CHABI_MEMORY_CACHE_TTL, off by default), other
+	// instances may accept the old secret until their copy expires. A public
+	// application has no secret: INVALID_ARGUMENT with the reason
+	// "not_confidential".
 	RotateApplicationSecret(context.Context, *RotateApplicationSecretRequest) (*RotateApplicationSecretResponse, error)
 	// SetApplicationSSO turns single sign-on (not ready to use; not
 	// independently reviewed) on or off for an application. A tenant

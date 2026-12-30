@@ -10,6 +10,12 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **An optional memory cache.** `CHABI_MEMORY_CACHE_TTL` (from `1s` to `1m`, off by
+  default) keeps applications and tenants, and nothing else, in each instance's memory,
+  without Redis. Instances do not tell each other about changes: disabling an application
+  or tenant, or rotating a client secret, can take up to the TTL to reach the other
+  instances. It cannot be used together with a Redis cache or with the `memory` database.
+  See [the memory cache](docs/deployment.md#memory-cache).
 - **Roles and permissions for machine clients.** A tenant administrator can give a
   confidential application the tenant's roles, and its client-credentials tokens then carry
   their permissions. See [machine clients](docs/authorization.md#machine-clients).

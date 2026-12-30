@@ -1676,7 +1676,7 @@ changes, but together they are not all or nothing.
 | Writes | Saved to the journal of most members (`w: majority`, `j: true`) |
 | Reads | From the primary, and only data that most members have. The second check is linearizable. Transactions use snapshots |
 | Retries | The driver retries reads and writes |
-| Time limits | 15 seconds for each operation, unless the DSN sets `timeoutMS` or the caller has its own limit. A delete or cleanup can take 5 minutes, and creating indexes an hour. With the cache on, deleting an application can take 10 seconds |
+| Time limits | 15 seconds for each operation, unless the DSN sets `timeoutMS` or the caller has its own limit. A delete or cleanup can take 5 minutes, and creating indexes an hour. With the Redis cache on, deleting an application can take 10 seconds |
 
 The DSN can change only the first of these time limits. **Text that is not valid UTF-8 is
 refused** with an error, not changed. See the
@@ -1688,6 +1688,24 @@ Implement every method in `store.Store`, then pass `storetest.Run`. **The operat
 above must stay atomic across instances**, records must not outlive their parents, and the
 tenant checks must remain. A store that needs a third-party driver belongs in its own
 module, and joins the server as an `Extension` with a `Database`.
+
+### Memory cache
+
+`cached.Memory` (`CHABI_MEMORY_CACHE_TTL`, off by default) serves the same two lookups
+from the memory of one instance, as encoded bytes, so each caller decodes its own copy.
+A write through it removes the copy when it ends, whatever its result, and raises a
+counter. A load during which the counter changed is not kept, so it cannot bring back an
+old record. There is one counter for all records, so a write to any application or tenant
+also discards the loads of other records that overlap it; the next lookup reads again.
+Instances do not tell each other about writes: a copy expires by itself. See
+[what this means](../deployment.md#memory-cache).
+
+A tenant's administrator decides how large an application is, so the cache is bounded in
+bytes as well as in records: at most 10,000 records and 64 MiB of encoded records and keys,
+and no record over 64 KiB. A key is a copy of the ID, because the caller's string can be a
+slice of a large request body.
+The entries are also listed by expiry time. Every lookup and fill first frees the expired
+ones, whatever their key, and a full cache then drops the one that expires soonest.
 
 ### Shared cache
 
@@ -1784,6 +1802,7 @@ Everything that Chabi keeps in memory:
 |---|---|---|---|---|
 | Rate limits | `ratelimit.Limiter`, and Redis if set up | Mutex, and one atomic script in Redis | Separate on each instance, unless Redis shares them. All three APIs on an instance share its limit | Local limits reset. Shared limits stay in Redis |
 | Redis status, and copies still to be removed | `cache.Guard`, `cached.Store` | Mutex | Separate on each instance | Lost. Copies expire by themselves |
+| Cached applications and tenants, if the memory cache is on | `cached.Memory` | Mutex. At most 10,000 records and 64 MiB | Separate: another instance's change is seen when the copy expires | Read again |
 | Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
 | Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
 | HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
@@ -1837,6 +1856,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
+| Memory cache, if `CHABI_MEMORY_CACHE_TTL` is set | Off; 1 s to 1 min. At most 10,000 records and 64 MiB, and 64 KiB for each record (fixed) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
 | Request size | 1 MiB for HTTP and gRPC; 64 KiB limit for HTTP and gRPC headers |
 | GraphQL | 16 KiB query, depth 16, 2,000 fields, 4 resolvers at once (fixed) |
@@ -1897,7 +1917,7 @@ does not count matches.
 | Test | What it covers |
 |---|---|
 | Unit and component | Packages, with the real service and memory store where possible |
-| `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
+| `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the Redis cache in both modes, and with the memory cache |
 | `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
