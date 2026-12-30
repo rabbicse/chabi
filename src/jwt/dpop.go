@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"net/url"
 	"strings"
@@ -33,6 +34,8 @@ const (
 	maxDPoPID         = 128
 	defaultDPoPMaxAge = 60 * time.Second
 	defaultDPoPLeeway = 10 * time.Second
+	// maxNumericDate is far beyond any real date and converts exactly.
+	maxNumericDate = 1 << 53
 	// p256Size is the length of a coordinate, and of each half of a signature.
 	p256Size = 32
 )
@@ -73,9 +76,9 @@ type DPoPProof struct {
 }
 
 // Matches reports whether the proof names this access token. A proof without
-// ath names none.
+// ath names none, and so does a nil proof.
 func (p *DPoPProof) Matches(accessToken string) bool {
-	if p.AccessTokenHash == "" {
+	if p == nil || p.AccessTokenHash == "" {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(p.AccessTokenHash), []byte(AccessTokenHash(accessToken))) == 1
@@ -209,7 +212,8 @@ func VerifyDPoP(proof string, v DPoPValidation) (*DPoPProof, error) {
 		return nil, ErrDPoPURL
 	}
 
-	var iat int64
+	// A NumericDate is any JSON number (RFC 7519 section 2).
+	var iat float64
 	if raw, ok := claims["iat"]; ok {
 		if err := json.Unmarshal(raw, &iat); err != nil {
 			return nil, ErrDPoPMalformed
@@ -226,8 +230,13 @@ func VerifyDPoP(proof string, v DPoPValidation) (*DPoPProof, error) {
 	if leeway == 0 {
 		leeway = defaultDPoPLeeway
 	}
-	p.IssuedAt = time.Unix(iat, 0)
-	if iat <= 0 || p.IssuedAt.Before(now.Add(-maxAge)) || p.IssuedAt.After(now.Add(leeway)) {
+	// Bounded before the conversion, which is undefined for a huge number.
+	if iat <= 0 || iat > maxNumericDate {
+		return nil, ErrDPoPTime
+	}
+	sec, frac := math.Modf(iat)
+	p.IssuedAt = time.Unix(int64(sec), int64(frac*1e9))
+	if p.IssuedAt.Before(now.Add(-maxAge)) || p.IssuedAt.After(now.Add(leeway)) {
 		return nil, ErrDPoPTime
 	}
 
@@ -293,15 +302,15 @@ func jsonString(m map[string]json.RawMessage, name string) (string, bool) {
 }
 
 // sameTarget compares the htu of a proof with the URL of the request: scheme
-// and host without case, a default port dropped, the path exactly. Query and
-// fragment are ignored.
+// and host without case, a default port dropped, the path exactly, an empty
+// one being "/". Query and fragment are ignored.
 func sameTarget(htu, request string) bool {
 	a, ok := target(htu)
 	if !ok {
 		return false
 	}
 	b, ok := target(request)
-	return ok && strings.EqualFold(a.scheme, b.scheme) && strings.EqualFold(a.host, b.host) &&
+	return ok && a.scheme == b.scheme && a.host == b.host &&
 		a.port == b.port && a.path == b.path
 }
 
@@ -319,7 +328,23 @@ func target(s string) (urlTarget, bool) {
 	if (t.scheme == "http" && t.port == "80") || (t.scheme == "https" && t.port == "443") {
 		t.port = ""
 	}
+	if t.path == "" {
+		t.path = "/"
+	}
+	t.host = lowerASCII(t.host)
 	return t, true
+}
+
+// lowerASCII folds the case of ASCII letters only. strings.EqualFold and
+// strings.ToLower would take U+212A, the Kelvin sign, for a k.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // DPoPClaims is the content of a proof that SignDPoP makes.

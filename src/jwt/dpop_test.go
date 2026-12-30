@@ -359,6 +359,7 @@ func TestVerifyDPoPBindsMethodAndURL(t *testing.T) {
 		"https://id.example.com/X",
 		"https://id.example.com/%78",
 		"https://id.example.com",
+		"https://id.example.com/",
 		"https://user@id.example.com/x",
 		"//id.example.com/x",
 		"/x",
@@ -368,6 +369,17 @@ func TestVerifyDPoPBindsMethodAndURL(t *testing.T) {
 	} {
 		wantErr(t, "htu "+htu, proofFor(testMethod, htu), v, ErrDPoPURL)
 	}
+
+	// An empty path is "/", on either side.
+	v2.URL = "https://id.example.com/"
+	wantOK(t, "htu without a path", proofFor(testMethod, "https://id.example.com"), v2)
+	v2.URL = "https://id.example.com"
+	wantOK(t, "request without a path", proofFor(testMethod, "https://id.example.com/"), v2)
+
+	// Hosts fold case in ASCII only: U+212A, the Kelvin sign, is not k.
+	v2.URL = "https://k.example.com/x"
+	wantOK(t, "upper-case K", proofFor(testMethod, "https://K.example.com/x"), v2)
+	wantErr(t, "Kelvin sign", proofFor(testMethod, "https://\u212a.example.com/x"), v2, ErrDPoPURL)
 
 	// Nothing to compare with is an error, never a skipped check.
 	for name, v := range map[string]DPoPValidation{
@@ -402,6 +414,14 @@ func TestVerifyDPoPEnforcesTheTimeWindow(t *testing.T) {
 		for _, iat := range []int64{-1, 0, 939, 1011, math.MaxInt64, math.MinInt64} {
 			wantErr(t, name, proofAt(iat), v, ErrDPoPTime)
 		}
+		// NumericDate (RFC 7519) is any JSON number; the fraction counts.
+		for _, iat := range []string{"1000.0", "1000.5", "1e3", "940.0", "1010.0"} {
+			wantOK(t, name+" "+iat, proofAt(json.RawMessage(iat)), v)
+		}
+		for _, iat := range []string{"939.9", "1010.5", "-1000.5", "1e300", "-1e300", "null"} {
+			wantErr(t, name+" "+iat, proofAt(json.RawMessage(iat)), v, ErrDPoPTime)
+		}
+		wantErr(t, name+", beyond float64", proofAt(json.RawMessage("1e400")), v, ErrDPoPTime, ErrDPoPMalformed)
 		wantErr(t, name+", missing", proofAt(nil), v, ErrDPoPTime)
 		wantErr(t, name+", string", proofAt("1000"), v, ErrDPoPMalformed)
 	}
@@ -409,6 +429,15 @@ func TestVerifyDPoPEnforcesTheTimeWindow(t *testing.T) {
 	early := validation()
 	early.Now = at(5)
 	wantErr(t, "missing, early clock", proofAt(nil), early, ErrDPoPTime)
+
+	half := wantOK(t, "fraction kept", proofAt(json.RawMessage("1000.5")), validation())
+	if !half.IssuedAt.Equal(time.Unix(1000, 500_000_000)) {
+		t.Errorf("IssuedAt = %v", half.IssuedAt)
+	}
+	// A huge iat stays refused with a window that would hold any clock skew.
+	huge := validation()
+	huge.MaxAge, huge.Leeway = math.MaxInt64, math.MaxInt64
+	wantErr(t, "1e300, widest window", proofAt(json.RawMessage("1e300")), huge, ErrDPoPTime)
 
 	wide := validation()
 	wide.MaxAge, wide.Leeway = 120*time.Second, 30*time.Second
@@ -545,6 +574,10 @@ func TestProofMatchesOnlyItsAccessToken(t *testing.T) {
 	if p.Matches("tok2") || p.Matches("") {
 		t.Error("another token matches")
 	}
+	var missing *DPoPProof
+	if missing.Matches("tok") || missing.Matches("") {
+		t.Error("a nil proof matches")
+	}
 	none := proof("")
 	if none.Matches("tok") || none.Matches("") {
 		t.Error("a proof without ath matches")
@@ -583,5 +616,38 @@ func TestClaimsCarryTheConfirmation(t *testing.T) {
 		case cnf != nil && !strings.Contains(string(raw), `"cnf":{"jkt":"x"}`):
 			t.Errorf("%s: cnf in another shape: %s", name, raw)
 		}
+	}
+}
+
+// Of duplicate members the last one wins (RFC 7515 section 4 allows that or a
+// refusal). A private key is refused however often it is named.
+func TestVerifyDPoPDuplicateMembers(t *testing.T) {
+	key := newKey(t)
+	jwk, err := json.Marshal(jwkOf(t, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// signed takes the members of both objects as text, to repeat them.
+	signed := func(header, payload string) string {
+		input := b64.EncodeToString([]byte("{"+header+"}")) + "." + b64.EncodeToString([]byte("{"+payload+"}"))
+		return input + "." + b64.EncodeToString(es256(t, key, input))
+	}
+	header := `"typ":"dpop+jwt","alg":"ES256","jwk":` + string(jwk)
+	payload := `"jti":"id-1","htm":"POST","htu":"` + testURL + `","iat":1000`
+	v := validation()
+	wantOK(t, "control", signed(header, payload), v)
+
+	wantOK(t, "typ, good last", signed(`"typ":"JWT",`+header, payload), v)
+	wantErr(t, "typ, bad last", signed(header+`,"typ":"JWT"`, payload), v, ErrDPoPAlgorithm)
+	wantOK(t, "htm, good last", signed(header, `"htm":"GET",`+payload), v)
+	wantErr(t, "htm, bad last", signed(header, payload+`,"htm":"GET"`), v, ErrDPoPMethod)
+
+	open := strings.TrimSuffix(string(jwk), "}")
+	for name, d := range map[string]string{
+		"d twice":           `,"d":"AQ","d":"AQ"}`,
+		"d then a null d":   `,"d":"AQ","d":null}`,
+		"d then an empty d": `,"d":"AQ","d":""}`,
+	} {
+		wantErr(t, name, signed(`"typ":"dpop+jwt","alg":"ES256","jwk":`+open+d, payload), v, ErrDPoPKey)
 	}
 }
