@@ -20,8 +20,9 @@ import (
 // at once, and keeps nothing about a user.
 //
 // The client ID and the secret go as HTTP Basic with every call but Profile, Authorize, and
-// Request with a Bearer or with NoIdentify. The client sends the secret nowhere else, and
-// shows it in no error and in no printed form of itself.
+// Request with a Bearer or with NoIdentify, and but the ones for groups, which take the token of
+// an administrator. The client sends the secret nowhere else, and shows it in no error and in no
+// printed form of itself.
 //
 // Chabi sees the address of this server and the name of the SDK as those of the user, unless
 // the context of a call says otherwise: see [WithForwarded].

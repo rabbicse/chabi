@@ -4,6 +4,7 @@
  * raises the typed errors. Both clients sit on it; it is not exported from any entry.
  */
 import { apiError, ChabiUnavailableError } from "./errors.js";
+import { secretsOf } from "./secrets.js";
 
 /** The largest answer that is read. Chabi's own answers are far smaller. */
 export const MAX_BODY_BYTES = 1 << 20;
@@ -63,6 +64,40 @@ export function assertHeader(name: string, value: unknown): void {
   if (typeof value !== "string" || !/^[\t\x20-\x7e\x80-\xff]*$/.test(value)) {
     throw new TypeError(`the ${name} header holds a character that cannot be sent (a line break, a control character or one above U+00FF)`);
   }
+}
+
+/**
+ * A "." or ".." between slashes or backslashes, also when something follows that some servers
+ * drop, or blanks come before it.
+ */
+const PART_OF_DOTS = /(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)/;
+
+/** Whether a text has a "." or ".." as a part of a path (see PART_OF_DOTS), as it is or percent-decoded up to so many times. */
+export function hasDots(text: string, decodings: number): boolean {
+  for (let i = 0; i < decodings; i++) {
+    if (PART_OF_DOTS.test(text)) return true;
+    text = text.replace(/%([0-7][0-9A-Fa-f])/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+  }
+  return PART_OF_DOTS.test(text);
+}
+
+/**
+ * Refuses a path that could lead out from under the base URL, or that would not be sent as it
+ * is. A base URL with a path of its own shares its host with something else, which must not get
+ * the call, and a server on the way may decode a path before it resolves `..`. So a "." or ".."
+ * as a part of the path is refused as it is, and decoded up to four times: one more than in an
+ * ID, which is encoded once in its path. A query is allowed, and may have dots.
+ *
+ * It looks at the text, before `new URL` resolves or drops anything. The rule is the same in the
+ * Go and the Python SDK (testdata/cases.json). The errors never quote the path.
+ */
+export function assertPath(path: string): void {
+  if (!path.startsWith("/") || path.startsWith("//")) throw new TypeError("the path must start with one /");
+  if (!/^[\x21-\x7e]*$/.test(path) || /[#\\]/.test(path)) {
+    throw new TypeError('the path must not hold "#", a backslash, white space, a control character or one outside ASCII: percent-encode it');
+  }
+  if (/%(?![0-9A-Fa-f]{2})/.test(path)) throw new TypeError("the path must not hold a percent sign that is not part of an escape");
+  if (hasDots(path.replace(/\?.*$/, ""), 4)) throw new TypeError('the path must stay under the base URL: it has "." or ".." as a segment');
 }
 
 /** Refuses an option that is there and is not a function. */
@@ -198,18 +233,15 @@ export function createHttp(options: HttpOptions): Http {
 
   async function call<T>(method: string, path: string, callOptions: CallOptions = {}): Promise<T> {
     const { body, json, form, bearer, authorization } = callOptions;
-    if (!path.startsWith("/")) throw new TypeError("the path must start with /");
+    assertPath(path);
     if ([body, json, form].filter((one) => one !== undefined).length > 1) throw new TypeError("a call takes one of body, json and form");
     if (bearer !== undefined && authorization !== undefined) throw new TypeError("a call takes a bearer token or an Authorization header, not both");
     const hasBody = body !== undefined || json !== undefined || form !== undefined;
     if (hasBody && (method === "GET" || method === "HEAD")) throw new TypeError(`a ${method} call takes no body`);
 
     const url = new URL(prefix + path);
-    // `..` (also as %2e%2e, or behind a backslash) is resolved by now: a base URL with a
-    // path of its own shares its host with something else, which must not get this call.
+    // assertPath has refused what could lead elsewhere. This holds whatever `new URL` makes of the rest.
     if (url.origin !== origin || !url.pathname.startsWith(`${basePath}/`)) throw new TypeError("the path must stay under the base URL");
-    // What an error says about the call: the method and the path. Not the query, a header or the body.
-    const label = `${method} ${url.pathname}`;
 
     const headers: Record<string, string> = { ...callOptions.headers };
     for (const name of Object.keys(headers)) {
@@ -227,6 +259,11 @@ export function createHttp(options: HttpOptions): Http {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
       payload = new URLSearchParams(form).toString();
     }
+
+    const secrets = secretsOf({ authorization: headers["Authorization"], query: url.search.slice(1), json: form === undefined ? payload : undefined, form });
+    // What an error says about the call: the method and the path. Not the query, a header or the body,
+    // and not a path with a secret in it, such as a token that was given in place of an ID.
+    const label = `${method} ${secrets.inPath(url.pathname) ? "(the path repeats a secret of the request and is not shown)" : url.pathname}`;
 
     const doFetch = customFetch ?? globalThis.fetch;
     let response: Response;
@@ -260,13 +297,17 @@ export function createHttp(options: HttpOptions): Http {
     const status = response.status;
     const ok = status >= 200 && status < 300;
     const invalid = (why: string) => new ChabiUnavailableError("invalid_response", `${label}: the answer (status ${status}) ${why}`);
-    const failure = (code: string, message: string, details?: Record<string, string>, requestId?: string) =>
+    // No error repeats a secret of the request, whoever answered.
+    const messageOf = (said: string) =>
+      secrets.quotedIn(said) ? `status ${status}; the message repeats a secret of the request and is not shown` : said;
+    const requestIdOf = (said: string | null) => (said === null || secrets.quotedIn(said) ? undefined : said);
+    const failure = (code: string, message: string, details?: Record<string, string>, requestId = response.headers.get("x-request-id")) =>
       apiError({
         status,
         code,
         message,
         details,
-        requestId: requestId ?? response.headers.get("x-request-id") ?? undefined,
+        requestId: requestIdOf(requestId),
         retryAfter: retryAfterSeconds(response.headers.get("retry-after")),
       });
 
@@ -285,16 +326,16 @@ export function createHttp(options: HttpOptions): Http {
     if (!isObject(answer)) throw invalid("is not a JSON object");
 
     const error = answer["error"];
-    if (isObject(error) && typeof error["code"] === "string" && error["code"] !== "") {
+    if (isObject(error) && typeof error["code"] === "string" && secrets.allowCode(error["code"])) {
       const meta = answer["meta"];
       const requestId = isObject(meta) && typeof meta["request_id"] === "string" ? meta["request_id"] : undefined;
-      const message = typeof error["message"] === "string" ? error["message"] : error["code"];
+      const message = typeof error["message"] === "string" ? messageOf(error["message"]) : error["code"];
       throw failure(error["code"], message, stringDetails(error["details"]), requestId);
     }
-    if (typeof error === "string" && error !== "") {
+    if (typeof error === "string" && secrets.allowCode(error)) {
       // The token endpoint's shape (RFC 6749 section 5.2).
       const description = answer["error_description"];
-      throw failure(error, typeof description === "string" && description !== "" ? description : error);
+      throw failure(error, typeof description === "string" && description !== "" ? messageOf(description) : error);
     }
     if (!ok) throw failure("unexpected", `${label}: status ${status} with no error code`);
 

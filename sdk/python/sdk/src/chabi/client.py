@@ -12,14 +12,14 @@ New, not independently reviewed, not published yet.
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, ContextManager, Sequence
+from typing import Any, Callable, ContextManager, Mapping, Sequence
 
 from . import _ops
 from ._http import BaseUrl, Transport, UrllibTransport, exchange
 from ._wire import Request, Response, add_headers
 from .pkce import Pkce, create_pkce, random_token
 from .session import Session, TokenStore
-from .types import Authorization, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
+from .types import Authorization, Forwarded, Group, Introspection, Profile, Role, Tokens, TotpSetup, User
 
 __all__ = ["ConfidentialClient", "PublicClient"]
 
@@ -101,6 +101,18 @@ class ConfidentialRules(ClientRules):
             bearer=bearer,
             check_body=lambda sent: _ops.refuse_own_secret(sent, self.__client_secret, bearer),
         )
+
+    def _manage(
+        self,
+        route: tuple[str, str],
+        bearer: str,
+        ids: Mapping[str, object],
+        body: Any = None,
+        page: Mapping[str, object] | None = None,
+    ) -> Request:
+        """A call of an administrator. Without a ``bearer`` it is refused, and not sent with the client secret."""
+        method, path = route
+        return self._other(method, _ops.path_for(path, ids, page), body, _ops.need(bearer, "bearer"), False)
 
     def _made_for(self, request: Request, forwarded: Forwarded | None) -> Request:
         return add_headers(request, _ops.forwarded_headers(forwarded))
@@ -363,11 +375,15 @@ class ConfidentialClient(ConfidentialRules):
     options are those of ``PublicClient``, and ``client_secret``: take it from the server's
     configuration, never from code. The program that has it must not leave the server.
 
-    The client ID and the secret go as HTTP Basic with every call but ``profile`` and
-    ``authorize``. With ``request`` they go only with a POST, not with ``bearer`` or
-    ``identify=False``, and never to ``/api/v1/oauth/authorize``.
+    The client ID and the secret go as HTTP Basic with every call but ``profile``,
+    ``authorize`` and those for groups. With ``request`` they go only with a POST, not with
+    ``bearer`` or ``identify=False``, and never to ``/api/v1/oauth/authorize``.
     The secret goes nowhere else, and ``repr()`` does not show it; ``vars()`` does, as of
     any Python object.
+
+    The methods for groups are an administrator's. ``bearer`` is the access token of one, or
+    Chabi's root key: whoever has either controls the tenant, or all of Chabi, so it stays on
+    the server too. They give the ``data`` of an answer only, without its ``ETag``.
 
     ``forwarded`` names the user a call is made for: see ``Forwarded``. A value that cannot
     be passed on is a ``ValueError``. Without it Chabi sees this server's address, and the
@@ -617,3 +633,149 @@ class ConfidentialClient(ConfidentialRules):
         """
         request = self._other(method, path, body, bearer, identify)
         return _ops.read_request(self._send(request, forwarded))
+
+    # -- groups, for an administrator of the tenant --
+
+    def create_group(
+        self,
+        bearer: str,
+        tenant_id: str,
+        name: str,
+        description: str | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> Group:
+        """Makes a group.
+
+        The name is unique in the tenant (``name_taken``). A tenant has at most 500 groups
+        (``group_limit_reached``), and a description 500 bytes.
+        """
+        body = _ops.group_body(_ops.need(name, "name"), description)
+        request = self._manage(_ops.CREATE_GROUP, bearer, {"tenant_id": tenant_id}, body)
+        return _ops.read_group(self._send(request, forwarded))
+
+    def list_groups(
+        self,
+        bearer: str,
+        tenant_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> list[Group]:
+        """One page of the tenant's groups, the newest first.
+
+        ``limit`` is 20 unless given, and at most 100. A page with fewer groups than its limit
+        is the last one.
+        """
+        page = {"limit": limit, "offset": offset}
+        request = self._manage(_ops.LIST_GROUPS, bearer, {"tenant_id": tenant_id}, page=page)
+        return _ops.read_groups(self._send(request, forwarded))
+
+    def get_group(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> Group:
+        """A group, without its roles and members."""
+        request = self._manage(_ops.GET_GROUP, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        return _ops.read_group(self._send(request, forwarded))
+
+    def update_group(
+        self,
+        bearer: str,
+        tenant_id: str,
+        group_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Group:
+        """Changes what is given; ``None`` keeps a value, and an empty ``description`` clears it.
+        An empty ``name`` is refused.
+
+        The roles and members stay. It overwrites what somebody else changed since the group
+        was read.
+        """
+        ids = {"tenant_id": tenant_id, "group_id": group_id}
+        request = self._manage(_ops.UPDATE_GROUP, bearer, ids, _ops.group_body(name, description))
+        return _ops.read_group(self._send(request, forwarded))
+
+    def delete_group(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Deletes a group. Its members stay users, and lose the roles they had only through it."""
+        request = self._manage(_ops.DELETE_GROUP, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        _ops.read_nothing(self._send(request, forwarded))
+
+    def list_group_roles(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> list[Role]:
+        """All roles of a group, sorted by name. There are at most 50."""
+        request = self._manage(_ops.LIST_GROUP_ROLES, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        return _ops.read_roles(self._send(request, forwarded))
+
+    def assign_group_role(
+        self, bearer: str, tenant_id: str, group_id: str, role_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Gives a role to every member of a group, those who join later too. It can be repeated.
+
+        A role with the permission ``chabi:admin`` makes all of them administrators of the
+        tenant. A group has at most 50 roles (``group_role_limit_reached``).
+        """
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "role_id": role_id}
+        _ops.read_nothing(self._send(self._manage(_ops.ASSIGN_GROUP_ROLE, bearer, ids), forwarded))
+
+    def unassign_group_role(
+        self, bearer: str, tenant_id: str, group_id: str, role_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Takes a role from a group. A second time it is ``not_found``.
+
+        A member keeps it who also has it directly or through another group, and access
+        tokens that were issued keep it until they expire.
+        """
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "role_id": role_id}
+        _ops.read_nothing(self._send(self._manage(_ops.UNASSIGN_GROUP_ROLE, bearer, ids), forwarded))
+
+    def list_group_members(
+        self,
+        bearer: str,
+        tenant_id: str,
+        group_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> list[User]:
+        """One page of the users in a group, the newest user first; as ``list_groups``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id}
+        request = self._manage(_ops.LIST_GROUP_MEMBERS, bearer, ids, page={"limit": limit, "offset": offset})
+        return _ops.read_members(self._send(request, forwarded))
+
+    def add_group_member(
+        self, bearer: str, tenant_id: str, group_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Puts a user into a group, and so gives them all of its roles. It can be repeated.
+
+        If one of the roles has the permission ``chabi:admin``, the user becomes an
+        administrator of the tenant. A user is in at most 50 groups
+        (``user_group_limit_reached``).
+        """
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "user_id": user_id}
+        _ops.read_nothing(self._send(self._manage(_ops.ADD_GROUP_MEMBER, bearer, ids), forwarded))
+
+    def remove_group_member(
+        self, bearer: str, tenant_id: str, group_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Takes a user out of a group, and with it the roles they had only through it.
+
+        Access tokens that were issued keep them until they expire. A second time it is
+        ``not_found``.
+        """
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "user_id": user_id}
+        _ops.read_nothing(self._send(self._manage(_ops.REMOVE_GROUP_MEMBER, bearer, ids), forwarded))
+
+    def list_user_groups(
+        self, bearer: str, tenant_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> list[Group]:
+        """All groups a user is in, sorted by name. There are at most 50."""
+        request = self._manage(_ops.LIST_USER_GROUPS, bearer, {"tenant_id": tenant_id, "user_id": user_id})
+        return _ops.read_groups(self._send(request, forwarded))

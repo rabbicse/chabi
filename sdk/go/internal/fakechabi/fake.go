@@ -590,6 +590,9 @@ func (c *Chabi) answer(r *http.Request, body map[string]any, badBody bool) *answ
 		"POST " + Token:      c.token,
 	}[r.Method+" "+route]
 	if handler == nil {
+		if a := c.groups(r, body, badBody); a != nil {
+			return a
+		}
 		switch route {
 		case Redirect:
 			return &answer{status: 307, header: map[string]string{"Location": Login}}
