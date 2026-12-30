@@ -451,37 +451,60 @@ func TestInvitationFields(t *testing.T) {
 	w.wantStored("accepted", u.ID, map[string]string{phone.ID: `"123"`, nick.ID: `"Bo"`})
 }
 
-// The person may fill their half to its limit, and is refused past it, just the
-// same whether the hidden half is empty or full.
-func TestInvitationHiddenHalfIsNotTold(t *testing.T) {
-	w := newWorld(t, nil)
-	half := func(prefix string, last int) raws { // 2048 bytes with last = 38
-		in := raws{}
-		for i := range 5 {
-			n := 500
-			if i == 4 {
-				n = last
-			}
-			in[fmt.Sprint(prefix, i)] = json.RawMessage(quoted(strings.Repeat("x", n)))
+// administratorsValuesAreNotTold: what the person may send does not depend on what
+// the administrator filled in, whether in a field for administrators, seen or not,
+// in one that the person could have set, or in one that is the person's only since.
+// The largest values fit and the refusal of larger ones is the same as with an
+// empty invitation. try accepts, or starts to, with these values.
+func administratorsValuesAreNotTold(w *world, try func(token string, fields raws) error) {
+	w.t.Helper()
+	w.declareFillers("mine", userEditable)
+	w.declareFillers("filled", userEditable)
+	w.declareFillers("admins", everyOtherVisible())
+	w.declareFillers("moved", everyOtherVisible())
+	i, tokens := 0, map[string]string{}
+	for _, prefix := range []string{"", "filled", "admins", "moved"} {
+		var fields raws
+		if prefix != "" {
+			fields = filler(prefix, 2048)
 		}
-		return in
+		i++
+		_, tokens[prefix] = w.inviteToken(service.InvitationInput{Email: fmt.Sprintf("u%d@example.com", i), Fields: fields}, rootMeta)
 	}
-	for i := range 5 {
-		w.field(fmt.Sprint("secret", i), domain.UserFieldString, longText)
-		w.field(fmt.Sprint("mine", i), domain.UserFieldString, func(in *service.UserFieldInput) { userEditable(in); longText(in) })
+	for n := range 5 {
+		w.changeField(fmt.Sprint("moved", n), service.UserFieldInput{Edit: ptr(domain.UserFieldEditUser)})
 	}
-	var refusals []error
-	for i, fields := range []raws{nil, half("secret", 38)} {
-		_, token := w.inviteToken(service.InvitationInput{Email: fmt.Sprintf("u%d@example.com", i), Fields: fields}, rootMeta)
-		_, err := w.accept(w.app, service.AcceptInput{Token: token, Fields: half("mine", 39)})
-		wantOnlyField(t, err, "fields")
-		refusals = append(refusals, err)
-		_, err = w.accept(w.app, service.AcceptInput{Token: token, Fields: half("mine", 38)})
-		must(t, err)
+	_, want := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: "self@example.com", Password: password, Fields: filler("mine", 2049)}, meta)
+	wantTooLarge(w.t, want, theUserSets)
+	for prefix, token := range tokens {
+		if err := try(token, filler("mine", 2049)); !reflect.DeepEqual(err, want) {
+			w.t.Errorf("filled in %q, 2049 bytes: got %v, want %v", prefix, err, want)
+		}
+		if err := try(token, filler("mine", 2048)); err != nil {
+			w.t.Errorf("filled in %q, 2048 bytes: %v", prefix, err)
+		}
 	}
-	if !reflect.DeepEqual(refusals[0], refusals[1]) {
-		t.Errorf("a full hidden half is told apart: %+v, %+v", refusals[0], refusals[1])
-	}
+}
+
+func TestInvitationAdministratorsValuesAreNotTold(t *testing.T) {
+	w := newWorld(t, nil)
+	administratorsValuesAreNotTold(w, func(token string, fields raws) error {
+		u, err := w.accept(w.app, service.AcceptInput{Token: token, Fields: fields})
+		if err != nil {
+			return err
+		}
+		n := 0
+		for _, value := range w.storedUser(u.ID).Fields {
+			n += len(value)
+		}
+		if u.Email == "u1@example.com" && n != 2048 || u.Email != "u1@example.com" && n != 4096 {
+			t.Errorf("%s has %d bytes of values", u.Email, n)
+		}
+		// Over the limit or not, the user can go on as any user: change, not grow.
+		must(t, w.userSets(u.User, sent("mine0", quoted(strings.Repeat("y", 500)))))
+		wantTooLarge(t, w.userSets(u.User, sent("mine4", quoted(strings.Repeat("y", 39)))), theUserSets)
+		return nil
+	})
 }
 
 // A damaged value stops the acceptance before anything is used up, shown to the

@@ -465,7 +465,7 @@ func scanUser(r scanner) (*domain.User, error) {
 	u.LockedUntil, u.LastLoginAt = fromNullMs(locked), fromNullMs(last)
 	u.CreatedAt, u.UpdatedAt = fromMs(c), fromMs(up)
 	var err error
-	if u.Fields, err = valuesFromJSON(values); err != nil {
+	if u.Fields, err = valuesFromJSON("users.fields of user "+u.ID, values); err != nil {
 		return nil, err
 	}
 	return &u, nil

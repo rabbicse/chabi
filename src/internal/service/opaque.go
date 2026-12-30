@@ -36,7 +36,7 @@ import (
 // Registering takes two requests too. The start picks a new record ID and
 // answers the client's registration request for the credential ID
 // tenant_id:user_id; the finish stores the record the client uploads.
-// Nothing is stored in between: the registration_id is sealed and names its
+// Nothing is stored between them: the registration_id is sealed and names its
 // kind (sign-up, switch, reset or invitation) and its owner (the application,
 // the user, or the reset or invitation token). Each registration_id can give
 // its record ID to one user only: a switch's is its user's, a reset's is its
@@ -44,9 +44,11 @@ import (
 // create, which no other user can have. A new record ID gives the user a new
 // password hash marker, which ends whatever the old one allowed (an mfa_token,
 // a sign-in in progress). A switch finishes only while the user's password
-// hash is still the one at its start, and a reset's token works once, so
-// replaying either, even after a later registration, cannot bring an old marker
-// back.
+// hash is still the one at its start, and the token of a reset or an invitation
+// works once, so replaying any of them, even after a later registration, cannot
+// bring an old marker back. A sign-up's registration_id works once too, and its
+// use is stored (spendRegistration): the user it created would not show it, since
+// for a taken email there is none.
 //
 // None of ke1, ke2, ke3, records, login IDs, registration IDs or sealed state
 // may be logged or audited.
@@ -64,6 +66,7 @@ const (
 	sealOPAQUELogin        = "opaque-login"
 	sealOPAQUERegistration = "opaque-registration"
 	macRegistrationHash    = "opaque-registration-password"
+	usedOPAQUERegistration = "opaque-registration-used"
 )
 
 var (
@@ -411,12 +414,15 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 // OPAQUESignUpFinish creates the user, started for the same application,
 // with the uploaded record as their password. A taken email gets the answer
 // Register gives. A value is dropped if its field was deleted since the start,
-// or is now for administrators only. The user gets the ID chosen at the start,
-// so a replay, even after the user changed their email, is refused
-// (invalid_input) instead of creating a second user with the same record ID. A
-// replay within OPAQUERegistrationTTL after that user was deleted, though,
-// creates the user again with the same ID (the same sub): that is what lets a
-// sign-up whose record could not be stored be finished again.
+// or is now for administrators only. The registration_id works once, whatever
+// the email: every finish after the first is refused with invalid_input (or,
+// once the tenant has closed sign-up, ErrSignUpClosed), also after the user
+// changed their email or was deleted. If the first one fails for an internal
+// reason, the caller starts again.
+//
+// When email verification is required, a new email and a taken one get the
+// same answer (see Register), so nothing in it, and nothing in what a second
+// finish answers, may depend on which it was.
 func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*UserView, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
@@ -431,6 +437,9 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	if reg.TenantID != app.TenantID || reg.UserID == "" {
 		return nil, errBadRegistrationID
 	}
+	// Read before the registration is used up, so that a read that fails costs
+	// nothing. No field is refused here: the start checked them, and a value
+	// that the user may not set any more is dropped.
 	n := &newUser{email: reg.Email, name: reg.Name, hash: rec.PasswordHash(), fields: &fieldSet{}}
 	if len(reg.Fields) > 0 {
 		if n.fields, err = s.declaredFields(ctx, app.TenantID); err != nil {
@@ -438,17 +447,16 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		}
 		n.values = n.fields.userEditable(reg.Fields)
 	}
-	u, err := s.createUser(ctx, reg.UserID, app.TenantID, n)
-	if errors.Is(err, domain.ErrEmailTaken) {
-		// The conflict may be the ID: this registration_id has been used.
-		if _, gerr := s.store.GetUser(ctx, app.TenantID, reg.UserID); gerr == nil {
-			return nil, errBadRegistrationID
-		} else if !errors.Is(gerr, domain.ErrNotFound) {
-			return nil, gerr
-		}
+	// Before the email is looked up: a taken one creates no user whose ID
+	// could show that the registration_id was used.
+	if err := s.spendRegistration(ctx, reg); err != nil {
+		return nil, err
 	}
+	// One reading of the clock for both answers, before the email is looked up.
+	u := s.newUser(reg.UserID, app.TenantID, n)
+	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, n, m)
+		return s.registerTaken(ctx, app, u, n, m)
 	}
 	if err != nil {
 		return nil, err
@@ -470,7 +478,33 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	s.registered(ctx, app, u, n, m)
-	return userViewFrom(u, n.fields.declared)
+	// Storing the record moved the user's updated_at on, which the
+	// compare-and-swap needs. The answer does not say so: the placeholder for
+	// a taken email has no such second write, and a later updated_at would
+	// tell the caller that the email was new. A made-up delay in the
+	// placeholder would not do, because the real one varies.
+	answer := *u
+	answer.UpdatedAt = answer.CreatedAt
+	return userViewFrom(&answer, n.fields.declared)
+}
+
+// spendRegistration uses up the registration_id of a sign-up. Of several
+// calls with one registration_id exactly one succeeds; the others get
+// errBadRegistrationID.
+//
+// The use is kept with the used DPoP proofs, until the registration has
+// expired. Its ID is a hash of the record ID, which is new for every start,
+// and not of the registration_id, which can be spelt in more than one way
+// (base64 decoders skip line breaks). A proof's ID is a hash of a key
+// thumbprint of 43 characters, a line break and the jti; the text before the
+// first line break here is shorter, so the two never meet.
+func (s *Service) spendRegistration(ctx context.Context, reg *opaqueRegistration) error {
+	id := security.HashToken(usedOPAQUERegistration + "\n" + reg.RecordID)
+	err := s.store.UseDPoPProof(ctx, id, time.UnixMilli(reg.Expires))
+	if errors.Is(err, domain.ErrConflict) {
+		return errBadRegistrationID
+	}
+	return err
 }
 
 // storeOPAQUERecord stores rec as u's password, with the compare-and-swap

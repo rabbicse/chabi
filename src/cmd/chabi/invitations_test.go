@@ -181,6 +181,28 @@ func TestSQLitePurgeDeletesWhenClearingFails(t *testing.T) {
 	}
 }
 
+// TestUnreadableInvitationFieldsNameTheInvitation: as for a user, the error says
+// which row to repair and repeats no part of it.
+func TestUnreadableInvitationFieldsNameTheInvitation(t *testing.T) {
+	ctx, db := context.Background(), sqliteDB(t)
+	st := migrated(t, db, sqlstore.DialectSQLite)
+	inv := testInvitation("inv-1")
+	if err := st.CreateTenant(ctx, &domain.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: domain.StatusActive,
+		CreatedAt: inv.CreatedAt, UpdatedAt: inv.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInvitation(ctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE invitations SET fields = '{"f":"CANARY"'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.GetInvitation(ctx, "t1", "inv-1", inv.CreatedAt)
+	if want := "invitations.fields of invitation inv-1 is not a JSON object"; err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
 func TestPostgresInvitationRoleDeletedMeanwhile(t *testing.T) {
 	checkRoleDeletedMeanwhile(t, postgresDB(t), sqlstore.DialectPostgres, "SELECT pg_backend_pid()",
 		"SELECT COUNT(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))")

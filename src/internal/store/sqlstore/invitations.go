@@ -34,8 +34,8 @@ func scanInvitation(now time.Time) func(scanner) (*domain.Invitation, error) {
 			return &i, nil
 		}
 		var err error
-		if i.Fields, err = valuesFromJSON(fields); err != nil {
-			return nil, errors.New("invitations.fields is not a JSON object")
+		if i.Fields, err = valuesFromJSON("invitations.fields of invitation "+i.ID, fields); err != nil {
+			return nil, err
 		}
 		return &i, nil
 	}

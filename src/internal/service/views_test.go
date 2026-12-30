@@ -245,7 +245,7 @@ func TestSignInWithoutDeclarationsOpensNothing(t *testing.T) {
 
 func TestApplicationViewNamesTokenFields(t *testing.T) {
 	w, st := newFieldWorld(t)
-	team, rating := w.declare("team", true), w.declare("rating", false)
+	team, rating, badge := w.declare("team", true), w.declare("rating", true), w.declare("badge", false)
 	st.reads = 0
 	get := func(want ...string) *service.ApplicationView {
 		t.Helper()
@@ -261,10 +261,11 @@ func TestApplicationViewNamesTokenFields(t *testing.T) {
 		t.Fatalf("%d reads for %s", st.reads, b)
 	}
 
-	// In the order of the list, without the one whose declaration is gone.
+	// In the order of the list, without the one whose declaration is gone and the
+	// one that users do not see: no token has either.
 	a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.app.ID)
 	must(t, err)
-	a.TokenFields = []string{rating.ID, security.NewID(), team.ID}
+	a.TokenFields = []string{rating.ID, security.NewID(), badge.ID, team.ID}
 	must(t, w.Store.UpdateApplication(ctx, a, a.UpdatedAt))
 	v := get("rating", "team")
 	if service.ETag(v) == service.ETag(before) {
@@ -503,8 +504,8 @@ func TestDamagedValueStopsAtTheService(t *testing.T) {
 					_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Name: ptr("New")}, ifMatch(service.ETag(members[0])))
 					return err
 				},
-				"UpdateUser with If-Match *": func() error {
-					_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Name: ptr("New")}, ifMatch("*"))
+				"UpdateProfile with If-Match *": func() error {
+					_, err := w.Svc.UpdateProfile(ctx, w.self(ada), service.ProfileInput{Name: ptr("New")}, ifMatch("*"))
 					return err
 				},
 				"UpdateProfile": func() error {
@@ -519,13 +520,16 @@ func TestDamagedValueStopsAtTheService(t *testing.T) {
 				t.Fatalf("%q: a refused call changed something: %+v, was %+v", raw, after, before)
 			}
 
-			// An administrator can still change and unlock the user.
-			logs.Reset()
-			v, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Fields: sent("good", `"new"`)}, meta)
-			must(t, err)
-			wantValues(t, "UpdateUser", v.Fields, map[string]string{"good": `"new"`})
-			wantLeftOut(t, "UpdateUser", logs, 1, ada.ID, f.ID)
-			v, err = w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta)
+			// An administrator can still change and unlock the user. "*" in If-Match
+			// compares nothing, so it is as none.
+			for _, m := range []service.Meta{meta, ifMatch("*")} {
+				logs.Reset()
+				v, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Fields: sent("good", `"new"`)}, m)
+				must(t, err)
+				wantValues(t, "UpdateUser", v.Fields, map[string]string{"good": `"new"`})
+				wantLeftOut(t, "UpdateUser", logs, 1, ada.ID, f.ID)
+			}
+			v, err := w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta)
 			must(t, err)
 			wantValues(t, "UnlockUser", v.Fields, map[string]string{"good": `"new"`})
 			wantLeftOut(t, "UnlockUser", logs, 1, ada.ID, f.ID)
@@ -610,6 +614,38 @@ func TestAdministratorHandlesADamagedUser(t *testing.T) {
 		v, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
 		must(t, err)
 		wantValues(t, "the repaired user", v.Fields, map[string]string{"a": "7", "b": "true"})
+	})
+	// "*" compares no representation, so it does not stop an administrator. A tag
+	// does: it covers every value, and there is none for a damaged one.
+	t.Run("If-Match", func(t *testing.T) {
+		w, logs := newLoggedWorld(t)
+		ada := w.register("ada@example.com")
+		secret := w.field("secret", domain.UserFieldInteger, hidden)
+		w.setFields(ada.ID, raws{secret.ID: json.RawMessage(`7654321.5`)})
+		update := func(in service.UserInput, tag string) (*service.AdminUserView, error) {
+			return w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, in, ifMatch(tag))
+		}
+		logs.Reset()
+		v, err := update(service.UserInput{Status: ptr(domain.StatusDisabled)}, "*")
+		must(t, err)
+		if v.Status != domain.StatusDisabled {
+			t.Fatalf("the answer has the status %q", v.Status)
+		}
+		wantValues(t, "UpdateUser", v.Fields, map[string]string{})
+		wantLeftOut(t, "UpdateUser", logs, 1, ada.ID, secret.ID)
+		w.wantStored("the damaged value", ada.ID, map[string]string{secret.ID: `7654321.5`})
+
+		repair := service.UserInput{Fields: sent("secret", "7")}
+		for _, tag := range []string{service.ETag(v), `"stale"`, `"stale", ` + service.ETag(v)} {
+			_, err := update(repair, tag)
+			wantDamaged(t, "UpdateUser with "+tag, err, ada.ID, secret.ID, `7654321.5`)
+			w.wantStored("the damaged value", ada.ID, map[string]string{secret.ID: `7654321.5`})
+		}
+		logs.Reset()
+		v, err = update(repair, "*")
+		must(t, err)
+		wantValues(t, "the repair", v.Fields, map[string]string{"secret": "7"})
+		wantLeftOut(t, "the repair", logs, 0, ada.ID, secret.ID)
 	})
 }
 

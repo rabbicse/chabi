@@ -554,12 +554,12 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
 //
-// Without If-Match, a damaged value that in does not set or clear stays as it is
-// and is left out of the answer, so that an administrator can always disable or
-// repair the user. With If-Match it is refused: the tag covers every value.
+// Without a tag to compare, a damaged value that in does not set or clear stays
+// as it is and is left out of the answer, so that an administrator can always
+// disable or repair the user. With one it is refused: the tag covers every value.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*AdminUserView, error) {
 	return updateUser(ctx, s, tenantID, id, in, editorAdmin, m, func(u *domain.User, fields *fieldSet) (*AdminUserView, error) {
-		if m.IfMatch == "" {
+		if !comparesTag(m.IfMatch) {
 			return s.adminUserViewWithoutDamaged(u, fields.declared)
 		}
 		return adminUserViewFrom(u, fields.declared)
@@ -591,7 +591,7 @@ func updateUser[V any](ctx context.Context, s *Service, tenantID, id string, in 
 				return err
 			}
 		}
-		if m.IfMatch != "" {
+		if comparesTag(m.IfMatch) {
 			current, err := view(u, fields)
 			if err != nil {
 				return err

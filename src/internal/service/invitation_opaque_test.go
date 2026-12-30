@@ -520,3 +520,54 @@ func TestOPAQUEInvitationChangedDuringTheFinish(t *testing.T) {
 		}
 	})
 }
+
+func TestOPAQUEInvitationAdministratorsValuesAreNotTold(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	administratorsValuesAreNotTold(w.world, func(token string, fields raws) error {
+		r, err := w.inviteStart(w.app, service.OPAQUEInvitationInput{Token: token, Fields: fields})
+		if err == nil {
+			_, err = w.inviteFinish(w.app, token, r)
+			must(t, err)
+		}
+		return err
+	})
+}
+
+// A finish that fails before the user is made uses nothing up: the same
+// registration_id finishes afterwards. So it is not spent as that of a sign-up is:
+// the token is what works once. Unlike at a sign-up, a taken address need not look
+// like a new one, as only the holder of a good token gets either answer.
+func TestOPAQUEInvitationFinishAgainAfterAFailure(t *testing.T) {
+	st := &acceptStore{invitationStore: &invitationStore{failReadStore: failReadStore{Store: memory.New()}}}
+	w := newOPAQUEWorldOn(t, st)
+	v, token := w.inviteToken(service.InvitationInput{}, rootMeta)
+	r := w.inviteStarted(service.OPAQUEInvitationInput{Token: token})
+	for name, c := range map[string]struct{ store, want error }{
+		"broken": {errRead, errRead}, "busy": {store.ErrInvitationBusy, domain.ErrInvitationInProgress}, "address taken": {domain.ErrConflict, domain.ErrEmailTaken},
+	} {
+		st.accept = func(store.InvitationAcceptance) (store.InvitationOutcome, error) {
+			return store.InvitationOutcome{}, c.store
+		}
+		for range 2 {
+			if _, err := w.inviteFinish(w.app, token, r); !errors.Is(err, c.want) {
+				t.Errorf("%s: got %v, want %v", name, err, c.want)
+			}
+		}
+	}
+	st.accept, st.fail = nil, "ListUserFields"
+	if _, err := w.inviteFinish(w.app, token, r); !errors.Is(err, errRead) {
+		t.Errorf("fields not read: got %v", err)
+	}
+	st.fail = ""
+	w.wantToken("after the failures", token, v.ID)
+	w.Clock.Advance(time.Minute)
+	u, err := w.inviteFinish(w.app, token, r)
+	must(t, err)
+	// The record is stored with the user, not after: no later updated_at tells of it,
+	// neither in the answer nor in the store.
+	if stored := w.user(u.ID); !u.UpdatedAt.Equal(u.CreatedAt) || !stored.UpdatedAt.Equal(u.UpdatedAt) || !u.CreatedAt.Equal(w.Clock.Now()) {
+		t.Errorf("created %v, updated %v, stored %v", u.CreatedAt, u.UpdatedAt, stored.UpdatedAt)
+	}
+	_, err = w.inviteFinish(w.app, token, r)
+	wantUsedToken(t, "after the success", err)
+}

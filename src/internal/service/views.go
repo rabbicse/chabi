@@ -105,7 +105,7 @@ func adminUserViewFrom(u *domain.User, declared []*domain.UserField) (*AdminUser
 
 // adminUserViewWithoutDamaged is adminUserViewFrom that leaves a damaged value out
 // and logs the IDs of the user and the field, where one must not hide the user or
-// stop an administrator: in a list, an unlock and an update without If-Match.
+// stop an administrator: in a list, an unlock and an update that compares no tag.
 func (s *Service) adminUserViewWithoutDamaged(u *domain.User, declared []*domain.UserField) (*AdminUserView, error) {
 	fields, err := namedValues(u, declared, everyField, func(u *domain.User, f *domain.UserField) error {
 		s.log.Error("a damaged field value is left out of an answer", "user_id", u.ID, "field_id", f.ID)
@@ -206,12 +206,13 @@ func (s *Service) applicationViews(ctx context.Context, tenantID string, as []*d
 }
 
 // applicationViewOf is the view of a, given the declarations of its tenant. A
-// listed field that was deleted is left out.
+// listed field that was deleted is left out, and so is one that users do not see,
+// as no token has its value (tokenFields).
 func applicationViewOf(a *domain.Application, declared []*domain.UserField) *ApplicationView {
 	v := &ApplicationView{Application: a, TokenFields: []string{}}
 	for _, id := range a.TokenFields {
 		for _, f := range declared {
-			if f.ID == id {
+			if f.ID == id && f.VisibleToUser {
 				v.TokenFields = append(v.TokenFields, f.Name)
 			}
 		}

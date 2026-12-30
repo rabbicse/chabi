@@ -540,7 +540,7 @@ func TestTokenFieldsOverREST(t *testing.T) {
 // TestADamagedValueStaysInTheStore: a stored value that no write lets in is
 // neither answered nor logged. What would show it to its user is refused, before
 // a session is opened or a refresh token is spent. A list goes without it, and it
-// does not stop an administrator, who can also mend it, except with If-Match.
+// does not stop an administrator, who can also mend it, except with a tag in If-Match.
 func TestADamagedValueStaysInTheStore(t *testing.T) {
 	for what, c := range map[string]struct {
 		field, stored string
@@ -663,15 +663,23 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 					t.Errorf("%s changes the stored value to %s", what, stored())
 				}
 			}
-			// With If-Match nothing goes through, whatever the tag: a tag covers
-			// every value, and there is none for a damaged one.
-			for _, tag := range []string{"*", `"stale"`, answers["admin update"].Header.Get("ETag")} {
+			// With a tag in If-Match nothing goes through, whatever the tag: a tag
+			// covers every value, and there is none for a damaged one.
+			for _, tag := range []string{`"stale"`, answers["admin update"].Header.Get("ETag")} {
 				r := update(M{"name": "Not written", "fields": M{c.field: nil}}, "If-Match", tag)
 				answers["admin update with If-Match "+tag] = w.expect(r, 500, "internal_error")
 			}
 			if u, err := w.env.Store.GetUser(context.Background(), w.tenantID, w.id); err != nil || u.Name != "Ada L" || stored() != c.stored {
 				t.Errorf("an update with If-Match was written: %v, %v", u, err)
 			}
+			// "*" compares nothing, so it is as no If-Match.
+			seen = len(logs.String())
+			r := w.expect(update(M{"name": "Ada M"}, "If-Match", "*"), 200, "")
+			answers["admin update with If-Match *"] = r
+			if strings.Contains(fieldsIn(t, r), c.field) || stored() != c.stored {
+				t.Errorf("If-Match *: stored %q, answered %s", stored(), r.Raw)
+			}
+			loggedSince("If-Match *", seen)
 			// She can be mended: the value is cleared, or replaced.
 			mended := map[string]string{"note": `"mended"`, "points": "7", "news": "true"}[c.field]
 			for _, value := range []string{"null", mended} {

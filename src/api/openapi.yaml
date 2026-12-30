@@ -306,7 +306,9 @@ paths:
         When the server requires email verification (`CHABI_REQUIRE_EMAIL_VERIFICATION=true`),
         registering an address that already has an account returns the same `201` response
         with a placeholder user that is not stored, and the owner of the address is emailed
-        instead, so the endpoint does not reveal which addresses are registered. Otherwise
+        instead, so this answer does not say which addresses are registered (a sign-in after it,
+        with the password just chosen, still can: `email_not_verified` for a new address,
+        `invalid_credentials` for a taken one). Otherwise
         the conflict is reported as `409 email_taken`.
 
         When the tenant has closed sign-up (`sign_up` is `invited`, see `TenantPolicy`),
@@ -1103,8 +1105,10 @@ paths:
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Send the `registration_id` from the start, with the same application's
         credentials, and the client's `record`. The answer is that of
-        `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
-        invalid, expired or already used answers `400 invalid_input`.
+        `POST /api/v1/auth/register`, a taken email included, and `updated_at` is always
+        `created_at` in it. A `registration_id` works once, whether the email was new or
+        taken: one that is invalid, expired or already used answers `400 invalid_input`. If
+        the finish fails with a `5xx` or `409 conflict`, start again.
         `403 sign_up_closed` when the tenant has closed sign-up, even if the start came
         before that.
       security: [{ clientBasic: [] }, {}]
@@ -6460,9 +6464,11 @@ components:
         field that is left out keeps the one it has; `fields: null` is the same as no `fields`. A
         value that does not fit is `400 validation_failed` on `fields.<name>`, and so is a name
         that is not declared or that the caller cannot set. A number has to be written as a whole
-        number, without a fraction or an exponent. The values that a user can see take at most 2048
-        bytes of JSON in all, and so do the others. Values over that limit, and a name that no
-        field can have, are refused on `fields` alone. An answer never has a null in it.
+        number, without a fraction or an exponent. The values of one user take at most 2048 bytes
+        of JSON in all for the fields with `edit: user`, and as much again for those with
+        `edit: admin`. What an administrator filled in for an invitation does not count towards
+        the limit of the person who accepts it. Values over that limit, and a name that no field
+        can have, are refused on `fields` alone. An answer never has a null in it.
       additionalProperties:
         anyOf:
           - { type: string, nullable: true, maxLength: 500 }

@@ -146,6 +146,26 @@ type countingStore struct {
 	// setRecordErr, if set, is what SetOPAQUERecord returns instead of
 	// storing the record.
 	setRecordErr error
+	// useErr, if set, is what UseDPoPProof returns instead of storing the use.
+	useErr error
+	uses   []storedUse // every UseDPoPProof
+}
+
+// storedUse is one call of UseDPoPProof.
+type storedUse struct {
+	id      string
+	expires time.Time
+}
+
+func (c *countingStore) UseDPoPProof(ctx context.Context, id string, expiresAt time.Time) error {
+	c.note("UseDPoPProof")
+	c.mu.Lock()
+	c.uses = append(c.uses, storedUse{id, expiresAt})
+	c.mu.Unlock()
+	if c.useErr != nil {
+		return c.useErr
+	}
+	return c.Store.UseDPoPProof(ctx, id, expiresAt)
 }
 
 func (c *countingStore) note(name string) {
@@ -1053,7 +1073,8 @@ func TestOPAQUESignUpEmailTakenWithVerification(t *testing.T) {
 	w.login(owner.Email)
 }
 
-// If the record cannot be stored, the new user is deleted again.
+// If the record cannot be stored, the new user is deleted again, and the
+// address can still sign up.
 func TestOPAQUESignUpRecordFailure(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
@@ -1068,9 +1089,11 @@ func TestOPAQUESignUpRecordFailure(t *testing.T) {
 	if w.events("user.registered") != 0 {
 		t.Fatal("a failed sign-up was audited")
 	}
+	// That registration_id is used up; the sign-up is started again.
 	w.st.setRecordErr = nil
-	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
-	must(t, err)
+	again, err := w.signUpFinish(r)
+	wantUsed(t, "after a failed finish", again, err)
+	w.signUp("ada@example.com")
 }
 
 // A registration_id that is damaged, expired, for another application or not
@@ -1492,7 +1515,7 @@ func TestOPAQUESwitchReplayAfterAnotherSwitch(t *testing.T) {
 	}
 }
 
-// A sign-up's registration_id names the user it creates, so replaying it,
+// A sign-up's registration_id works once, so replaying it,
 // even after the user changed their email, is refused instead of giving the
 // same record ID to a second user.
 func TestOPAQUESignUpReplay(t *testing.T) {
@@ -1505,7 +1528,7 @@ func TestOPAQUESignUpReplay(t *testing.T) {
 			must(t, err)
 			rec := w.record(u.ID)
 
-			// Replayed at once: the ID is taken before the email is looked at.
+			// Replayed at once: refused before the email is looked at.
 			_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 			wantErr(t, err, errBadInput)
 

@@ -140,11 +140,16 @@ func invitedName(sent *string) (*string, error) {
 // invitedValues are the values, by ID, that the new user gets: the invitation's
 // with what the person set and cleared. It refuses them if they lack a required
 // one, and if one is damaged, as the user could not be read with it.
+//
+// The limit counts only what the person sent. The administrator's values can be in
+// fields that the person may set too, and the person has not seen them: they must
+// neither make the person's own fail nor be told by that. So the user can start over
+// the limit (see checkSize).
 func invitedValues(inv *domain.Invitation, fields *fieldSet, set map[string]json.RawMessage, clear []string) (map[string]json.RawMessage, error) {
-	values, _, err := fields.merge(inv.Fields, set, clear)
-	if err != nil {
+	if err := fields.checkSize(set, nil); err != nil {
 		return nil, err
 	}
+	_, values := fields.apply(inv.Fields, set, clear)
 	if err := fields.requireSignUp(values); err != nil {
 		return nil, err
 	}
@@ -248,9 +253,12 @@ func (s *Service) OPAQUEInvitationStart(ctx context.Context, app *domain.Applica
 
 // OPAQUEInvitationFinish is AcceptInvitation with the uploaded record as the
 // password. The token is judged again in full, before anything about the
-// registration is said, and is what makes a registration_id work once. What the
-// person set or cleared at the start is dropped where the field was deleted since,
-// or is now for administrators only.
+// registration is said. It is also what makes a registration_id work once: the use
+// is not stored as that of a sign-up is (spendRegistration), so a finish that
+// failed before the user was made can be sent again. The record is stored together
+// with the user, so updated_at is created_at, as with a password. What the person
+// set or cleared at the start is dropped where the field was deleted since, or is
+// now for administrators only.
 func (s *Service) OPAQUEInvitationFinish(ctx context.Context, app *domain.Application, token, registrationID string, upload []byte, m Meta) (*UserView, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound

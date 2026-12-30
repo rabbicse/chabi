@@ -97,6 +97,13 @@ func checkIfMatch(h string, current any) error {
 	return errPreconditionFailed
 }
 
+// comparesTag reports whether checkIfMatch looks at the representation: not for
+// "" and "*". A malformed value counts as a tag, for checkIfMatch to refuse.
+func comparesTag(h string) bool {
+	any, _, _ := ParseETags(h)
+	return h != "" && !any
+}
+
 // errKeptChanging answers an update without a precondition whose record
 // changed under it on every attempt.
 var errKeptChanging = domain.E(domain.KindConflict, "conflict",

@@ -175,7 +175,10 @@ more claim:
 - **Existing values stay as they are.** Fewer `options` or a smaller `max_length` apply to the next
   value that is sent, not to the ones already stored. The same is true for `required_at_sign_up`.
 - **A field that an application lists cannot be hidden:** `user_field_in_token`. Take it out of
-  `token_fields` first.
+  `token_fields` first. If it is listed and hidden at the same moment, both can succeed. No token or
+  UserInfo has the value then, and `token_fields` in the answers does not name the field. An update of
+  the application without `token_fields` keeps it, so it counts again when you show it again. An
+  update with `token_fields` replaces the whole list.
 - **Deleting a field takes its values out of every answer at once,** and its name out of every
   `token_fields`. They leave the database later, for one user at a time: with the next
   `PATCH /users/me` of the user, or the next update of the user by an administrator. **A sign-in, a new
@@ -218,12 +221,16 @@ for the first three: `user.*` does not match them.
 |---|---|
 | Fields in a tenant | About 30 (`user_field_limit_reached`). Creates at the same moment can exceed it by a few |
 | Fields in the `token_fields` of an application | 10 |
-| Values of one user | 2048 bytes of JSON for the fields the user can see, and 2048 bytes for the others |
+| Values of one user | 2048 bytes of JSON for the fields with `edit: user`, and 2048 bytes for the fields with `edit: admin`, visible or hidden |
 
-**Why two halves:** with one limit for all values, a user could make their own values longer until
-Chabi refuses them, and so learn how long the hidden ones are. Showing or hiding a field moves its
-values to the other half. A user whose values are then over the limit keeps them, and can still
-change them to something no longer than before.
+**Why two halves:** with one limit for all values, users could make their own values longer until
+Chabi refuses them. They would learn how long the hidden ones are, and could stop an administrator
+from writing. So nothing that users write into their fields stops an administrator from setting a
+field with `edit: admin`, and the other way round. Changing `edit` moves the values of the field to
+the other half; showing or hiding a field does not. What a user wrote then counts among the values
+of the administrators. A user whose values are then over the limit keeps them, and they can still be
+changed to something no longer than before. To make room, clear or shorten one, also in the same
+request.
 
 ## Damaged stored values
 
@@ -234,17 +241,19 @@ it is damaged, a stored value can have another type. Then:
   sign-in, a refresh or UserInfo. Such a sign-in opens no session, and such a refresh does not use up
   the refresh token.
 - **Some answers leave the value out, without saying so:** the lists of users and of a group's
-  members, unlocking a user, and an administrator's update of the user without `If-Match`.
+  members, unlocking a user, and an administrator's update of the user without a tag in `If-Match`.
 - **The log names the field, never the value.** Each answer that leaves a value out logs an error,
   `a damaged field value is left out of an answer`, with `user_id` and `field_id`.
 
-**To repair it,** an administrator sends an update **without** `If-Match` that sets a new value or
-clears the field with `null`. With `If-Match`, also `*`, the update answers `internal_error`. The
-answer to an update without `If-Match` has an `ETag`, but sending that one back also answers
-`internal_error` until the damaged value is replaced or cleared.
+**To repair it,** an administrator sends an update **without a tag** in `If-Match` that sets a new
+value or clears the field with `null`. `If-Match: *` is accepted too, as it compares nothing. With a
+tag, the update answers `internal_error`, because a tag covers every value. The answer to an update
+without one has an `ETag`, but sending that one back also answers `internal_error` until the damaged
+value is replaced or cleared.
 
 **On a SQL database, all values of a user are one JSON text** (`users.fields`). If that text is not
-JSON at all, Chabi cannot read the user's record, nor a list that has it. Repair it in the database.
+JSON at all, Chabi cannot read the user's record, nor a list that has it. The log names the user, not
+the text. Repair it in the database.
 
 ## Upgrading
 

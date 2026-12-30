@@ -26,8 +26,8 @@ breaking changes; they are marked **Breaking**.
   - **`token_fields` of an application** lists up to 10 fields whose values go into its users' access
     tokens and userinfo, in one claim, `fields`. It is empty by default, so tokens do not change until an
     administrator sets it. The values count towards the 16 KiB of a token (`token_too_large`).
-  - **Limits:** about 30 fields for each tenant, and 2048 bytes of JSON each for the values that a user
-    can see and for the others.
+  - **Limits:** about 30 fields for each tenant. For each user, 2048 bytes of JSON for the values that
+    the user sets, and 2048 for those that only administrators set.
   - New audit events: `user_field.created`, `user_field.updated` and `user_field.deleted`.
     `user.registered`, `user.created` and `user.updated` name the fields that changed, and
     `application.created` and `application.updated` the `token_fields`. No event has a value. A webhook
@@ -157,6 +157,34 @@ breaking changes; they are marked **Breaking**.
   - **On MySQL, the migration must have run before this version sends webhooks.** Without the index,
     looking for work fails, with an error in the log, while a tenant with a long backlog has a
     delivery on its way. Sending then slows down for every tenant, that one included.
+
+- **An OPAQUE sign-up no longer shows whether an address has an account in what its finish
+  answers.** This concerns only servers with OPAQUE sign-in on (`CHABI_OPAQUE_KEY`; experimental,
+  off by default, not independently reviewed) and `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, also on
+  0.3.0. The finish is meant to answer the same for a new address and a taken one, but someone who
+  could sign up there could tell them apart in two ways: for a new address, `updated_at` was later
+  than `created_at`, and only for a new address was a second finish with the same
+  `registration_id` refused. For a taken one, each further finish also sent another email. Now, over
+  REST, GraphQL and gRPC:
+  - `updated_at` in the answer is always `created_at`. The stored user keeps its real time, so read
+    the user before you send an `If-Match`: the `etag` in the GraphQL and gRPC answers to the
+    sign-up no longer matches the stored user.
+  - **The `registration_id` of a sign-up works once,** also without required verification. A second
+    finish answers `invalid_input`, also where it answered `email_taken` before, and after the user
+    was deleted. If a finish fails with a `5xx` or `409 conflict`, start the sign-up again.
+  - There is no new migration: a used `registration_id` is kept, as a hash, in the table of used DPoP
+    proofs. During a rolling upgrade, instances on the old version still answer as before, and a
+    sign-up finished on an old instance can be finished again on a new one, as for a taken address:
+    no second user is made.
+- **`created_at` in the answer to a sign-up is read at the same point for a new address and a taken
+  one,** at registration with a password and at OPAQUE sign-up. With
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, it was read a little later for a taken address, after
+  Chabi had looked the account up. The difference was less than a millisecond in a test with SQLite
+  on one machine.
+- The documents said that registration does not reveal who has an account when email verification is
+  required. That is true only of the answer to the registration: a sign-in after it, with the
+  password just chosen, still shows whether the address was new. They now say so. See [known
+  trade-offs](docs/security.md#known-trade-offs).
 
 ## [0.3.0] - 2026-12-30
 

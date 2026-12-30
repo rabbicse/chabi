@@ -237,7 +237,7 @@ they do, and how they differ from the RFCs, is in
 | `invalid_json` | 400 | Not JSON, wrong types, unknown field, or more than one JSON value |
 | `unsupported_media_type` | 400 | `Content-Type` is not `application/json` |
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
-| `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token` |
+| `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token`, or an OPAQUE `registration_id` is invalid, expired or already used |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
 | `not_confidential` | 400 | Secret rotation or role assignment on a public application |
 | `invalid_scope` | 400 | The client-credentials `scope` names a permission the application does not hold, or is malformed or over 4096 bytes. The token endpoint reports it as `error`, not `error.code`. |

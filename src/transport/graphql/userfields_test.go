@@ -546,7 +546,7 @@ func TestGraphQLTokenFields(t *testing.T) {
 }
 
 // Only a damaged database has such a value. Whoever would read it gets an
-// internal error. A list, an unlock and an administrator's update without ifMatch
+// internal error. A list, an unlock and an administrator's update without a tag
 // go through without it. Neither an answer nor the log, the service's included,
 // has any part of it, and the log names the user and the field each time.
 func TestGraphQLDamagedFieldValue(t *testing.T) {
@@ -654,12 +654,17 @@ func TestGraphQLDamagedFieldValue(t *testing.T) {
 				if err != nil || u.Name != "Grace" || string(u.Fields[ids[name]]) != c.damaged {
 					t.Fatalf("after an update of the name: %v, %+v", err, u)
 				}
-				// A tag covers every value, so with ifMatch the update is refused,
-				// also with the tag just given and when it would repair the value.
-				for _, m := range []string{tag, `"x"`, "*"} {
+				// A tag covers every value, so with one the update is refused, also with
+				// the tag just given and when it would repair the value.
+				for _, m := range []string{tag, `"x"`} {
 					refused("updateUser with ifMatch", admin(update, M{"n": "Ada", "m": m}))
 					refused("a repair with ifMatch", admin(update, M{"f": repair, "m": m}))
 				}
+
+				// "*" compares nothing, so it is as no ifMatch.
+				through("updateUser with ifMatch *", good, true, admin(update, M{"n": "Ada", "m": "*"}))
+				through("a repair with ifMatch *", repaired, false, admin(update, M{"f": repair, "m": "*"}))
+				damage()
 
 				// Clearing or replacing the value repairs the user.
 				through("a null", good, false, admin(update, M{"f": M{name: nil}}))
