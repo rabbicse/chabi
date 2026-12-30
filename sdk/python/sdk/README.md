@@ -308,6 +308,9 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
   body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3". After `fields={"newsletter": False}` each message with the word "false" is hidden.
+- **A request ID is not hidden for a short value in it.** A value of the body under 16 bytes, such as a small
+  number, hides the request ID only when it is all of it. A longer one hides it as a part too, and so do a token,
+  a client secret and a value of the query of any length.
 - **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
   16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
   then has the code `unexpected`, as one without an error has, and an answer with a 2xx status is a

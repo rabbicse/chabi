@@ -32,6 +32,10 @@ _PUBLIC = frozenset(
     }
 )
 
+CLIENT_SECRET = frozenset({"client_secret", "clientsecret"})
+# What the SSO routes call the secret of the application that shows the sign-in page.
+SIGN_IN_CLIENT_SECRET = frozenset({"sign_in_client_secret", "signinclientsecret"})
+
 # From this many bytes on a secret is looked for inside a code or a path too.
 _LONG = 16
 
@@ -48,25 +52,28 @@ class RequestSecrets:
     An object, so that a tool which prints the variables of a traceback does not print them.
     """
 
-    __slots__ = ("__all", "__long")
+    __slots__ = ("__all", "__long", "__kept")
 
     def __init__(self, path: str, headers: Mapping[str, str], body: bytes | None) -> None:
-        found: list[str] = []
+        kept: list[str] = []  # credentials, and what the query has
+        found: list[tuple[str, str]] = []  # what the body has, each with the name of its member
         media = ""
         for name, value in headers.items():
             if name.lower() == "authorization":
-                found += _credentials(value)
+                kept += _credentials(value)
             elif name.lower() == "content-type":
                 media = value.split(";", 1)[0].strip().lower()
-        found += _in_query(path.partition("?")[2])
+        kept += _in_query(path.partition("?")[2])
         if body:
             text = body.decode("utf-8", "replace")
             if media == "application/x-www-form-urlencoded":
                 pairs = urllib.parse.parse_qsl(text, keep_blank_values=True)
-                found += [value for name, value in pairs if name not in _PUBLIC]
+                found += [(name, value) for name, value in pairs if name not in _PUBLIC]
             else:
                 found += _in_json(text)
-        self.__all = tuple(secret for secret in found if secret)
+        kept += [value for name, value in found if name.casefold() in CLIENT_SECRET | SIGN_IN_CLIENT_SECRET]
+        self.__kept = tuple(secret for secret in kept if secret)
+        self.__all = self.__kept + tuple(value for _, value in found if value)
         # A short one, such as a password, may well be a part of a good code or path, and is
         # compared with the whole of it.
         self.__long = tuple(
@@ -78,6 +85,12 @@ class RequestSecrets:
         URL, in any letter case. A part of a secret is not noticed.
         """
         return _quotes(text, self.__all)
+
+    def in_request_id(self, request_id: str) -> bool:
+        """Whether the request ID of an answer repeats one. A short value of the body, such as a small
+        number, is in many an ID by chance: it counts only when it is the whole of it.
+        """
+        return _quotes(request_id, self.__kept + self.__long) or _quotes(request_id, self.__all, whole=True)
 
     def allow_code(self, code: str) -> bool:
         """Whether the error code of an answer can be one. Codes are printed, so text that is
@@ -120,39 +133,42 @@ def _in_query(query: str) -> list[str]:
     return found
 
 
-def _in_json(text: str) -> list[str]:
+def _in_json(text: str) -> list[tuple[str, str]]:
+    """Each value with the name of the member of the body that it is in."""
     try:
         # A number is taken as it is written.
-        whole = json.loads(text, parse_int=str, parse_float=str)
+        body = json.loads(text, parse_int=str, parse_float=str)
     except (ValueError, RecursionError):
-        return [text]
-    found: list[str] = []
-    # Each with whether it is in ``fields``, the values of custom fields: a field can be called
-    # ``name`` or ``description`` too, and its value is not public for that.
-    left: list[tuple[Any, bool]] = [(whole, False)]
+        return [("", text)]
+    found: list[tuple[str, str]] = []
+    # Each with the member that it is in, and whether that is ``fields``, the values of custom
+    # fields: a field can be called ``name`` or ``description`` too, and its value is not public for that.
+    left: list[tuple[Any, str, bool]] = [(body, "", False)]
     while left:  # and not a function that calls itself: a body can be nested deeply
-        value, custom = left.pop()
+        value, inside, custom = left.pop()
         if isinstance(value, str):
-            found.append(value)
+            found.append((inside, value))
+        elif custom and isinstance(value, bool):
+            # A value like any other, although "true" is in many a harmless message.
+            found.append((inside, json.dumps(value)))
         elif isinstance(value, list):
-            left += [(member, custom) for member in value]
+            left += [(member, inside, custom) for member in value]
         elif isinstance(value, dict):
-            for name, member in value.items():
-                if custom and isinstance(member, bool):
-                    # A value like any other, although "true" is in many a harmless message.
-                    found.append(json.dumps(member))
-                elif custom or name not in _PUBLIC:
-                    left.append((member, custom or name.casefold() == "fields"))
+            left += [
+                (member, inside if custom else name, custom or name.casefold() == "fields")
+                for name, member in value.items()
+                if custom or name not in _PUBLIC
+            ]
     return found
 
 
-def _quotes(text: str, secrets: tuple[str, ...]) -> bool:
+def _quotes(text: str, secrets: tuple[str, ...], *, whole: bool = False) -> bool:
     # Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
     # a form, and not the secret encoded.
     texts = {text, urllib.parse.unquote(text), urllib.parse.unquote_plus(text)}
     texts |= {one.lower() for one in texts}
     return any(
-        spelling in one or spelling.lower() in one
+        one in (spelling, spelling.lower()) if whole else spelling in one or spelling.lower() in one
         for secret in secrets
         for spelling in _spellings(secret)
         for one in texts

@@ -20,6 +20,7 @@ import urllib.parse
 from dataclasses import replace
 from typing import Any, Callable, Mapping, TypeVar
 
+from ._secrets import CLIENT_SECRET, SIGN_IN_CLIENT_SECRET
 from ._version import __version__
 from ._wire import Request, Response, build, check_headers, decodings, has_dots, read, to_json
 from .errors import ChabiApiError, ChabiUnavailableError, SpentRefreshError
@@ -167,12 +168,11 @@ def _put_fields(body: dict[str, Any], fields: object) -> None:
             member = f"fields.{name}" if _FIELD_NAME.fullmatch(name) else "a value in fields"
             raise TypeError(f"{member} must be a string, a whole number (int), True, False or None")
         values[name] = value
-    body["fields"] = values
+    # An empty one says nothing, and a Chabi that is older than the fields would refuse it.
+    if values:
+        body["fields"] = values
 
 
-_CLIENT_SECRET = frozenset({"client_secret", "clientsecret"})
-# What the SSO routes call the secret of the application that shows the sign-in page.
-_SIGN_IN_CLIENT_SECRET = frozenset({"sign_in_client_secret", "signinclientsecret"})
 
 
 def _has_member(body: Any, names: frozenset[str]) -> bool:
@@ -188,7 +188,7 @@ def _has_member(body: Any, names: frozenset[str]) -> bool:
 
 def refuse_client_secret(body: Any) -> None:
     """Raise ``ValueError`` when Chabi would read a client secret from this JSON body."""
-    if _has_member(body, _CLIENT_SECRET | _SIGN_IN_CLIENT_SECRET):
+    if _has_member(body, CLIENT_SECRET | SIGN_IN_CLIENT_SECRET):
         raise ValueError(
             "the public client does not send a client secret: it belongs on a server, "
             "never in code that runs on a user's device"
@@ -203,7 +203,7 @@ def refuse_own_secret(body: Any, client_secret: str, bearer: str | None) -> None
     too, whatever its value, but not with ``bearer``: a management call can carry the secret
     of an identity provider under that name.
     """
-    if (bearer is None and _has_member(body, _CLIENT_SECRET)) or to_json(client_secret) in to_json(body):
+    if (bearer is None and _has_member(body, CLIENT_SECRET)) or to_json(client_secret) in to_json(body):
         raise ValueError(
             "the body holds a client secret: this client sends its own in the Authorization "
             "header, and nowhere else"

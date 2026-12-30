@@ -220,7 +220,7 @@ def read(response: Response, *, plain: bool = False) -> Any:
         return said
 
     def request_id_of(said: object) -> str | None:
-        return said if isinstance(said, str) and said and not secrets.quoted_in(said) else None
+        return said if isinstance(said, str) and said and not secrets.in_request_id(said) else None
 
     request_id = request_id_of(response.headers.get("x-request-id"))
     retry_after = _retry_after(response.headers.get("retry-after"))

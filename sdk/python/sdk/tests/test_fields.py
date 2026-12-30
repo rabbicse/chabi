@@ -51,9 +51,8 @@ HIDDEN = "status 400; the message repeats a secret of the request and is not sho
 FORWARDED = Forwarded(ip="203.0.113.9")
 
 
-# Beside the shared cases: true as well, and False as Python writes it.
+# Beside the shared cases: False as Python writes it.
 MORE_REPEATS: list[dict[str, Any]] = [
-    {"name": "true", "fields": {"remote": True}, "text": "remote cannot be true"},
     {"name": "False", "fields": {"limit": False}, "text": "limit cannot be False"},
 ]
 
@@ -137,7 +136,7 @@ class FieldsTest(unittest.TestCase):
             ({"name": "Ada L."}, None, "Ada L.", {"team": "a", "vip": True}),
             ({"fields": {"team": None, "seats": 2}}, None, "Ada L.", {"vip": True, "seats": 2}),
             ({"name": "", "fields": {"vip": None}}, None, "", {"seats": 2}),
-            ({"fields": {}}, None, "", {"seats": 2}),
+            ({"name": "", "fields": {}}, {"name": ""}, "", {"seats": 2}),
             ({"name": "Ada", "fields": None}, {"name": "Ada"}, "Ada", {"seats": 2}),
             ({}, None, "Ada", {"seats": 2}),
         ):
@@ -159,7 +158,8 @@ class FieldsTest(unittest.TestCase):
         done(client.register("two@example.com", PASSWORD, fields=None))
         self.assertNotIn("fields", body_of(fake.requests[-1]))
         self.assertEqual(done(client.register("three@example.com", PASSWORD, fields={})).fields, {})
-        self.assertEqual(body_of(fake.requests[-1])["fields"], {})
+        # Left out too: a Chabi that is older than the fields refuses a member it does not know.
+        self.assertNotIn("fields", body_of(fake.requests[-1]))
 
     @everywhere
     def test_an_answer_without_fields_has_an_empty_mapping(self, fake: FakeChabi, client: Any) -> None:
@@ -432,6 +432,33 @@ class SharedFieldsTest(unittest.TestCase):
                     with self.assertRaises(ChabiApiError) as caught:
                         done(client.update_profile("AT-MARKER", fields=case["fields"]))
                     self.assertEqual((caught.exception.code, caught.exception.message), ("invalid_input", HIDDEN))
+
+    def test_a_whole_body_whatever_the_case_of_its_members(self) -> None:
+        self.assertTrue(CASES["fields"]["bodies"])
+        for case in CASES["fields"]["bodies"]:
+            answer = json.dumps({"error": {"code": "invalid_input", "message": case["text"]}}).encode()
+            for client in over(lambda _, answer=answer: Response(400, {}, answer)):
+                with self.subTest(case["name"], client=type(client).__name__):
+                    with self.assertRaises(ChabiApiError) as caught:
+                        done(client.request("PATCH", ME, body=case["body"], bearer="AT-MARKER"))
+                    self.assertEqual((caught.exception.code, caught.exception.message), ("invalid_input", HIDDEN))
+
+    def test_the_request_id_of_a_registration(self) -> None:
+        self.assertTrue(CASES["fields"]["request_ids"])
+        for case in CASES["fields"]["request_ids"]:
+            request_id = case["request_id"]
+            error = {"code": "invalid_input", "message": "m"}
+            for headers, answer in (
+                ({"x-request-id": request_id}, {"error": error}),
+                ({}, {"error": error, "meta": {"request_id": request_id}}),
+            ):
+                body = json.dumps(answer).encode()
+                for client in over(lambda _, headers=headers, body=body: Response(400, headers, body)):
+                    with self.subTest(case["name"], client=type(client).__name__, headers=headers):
+                        with self.assertRaises(ChabiApiError) as caught:
+                            done(client.register(EMAIL, PASSWORD, fields=case["fields"]))
+                        self.assertEqual(caught.exception.request_id, request_id if case["shown"] else None)
+
 
 
 class FieldsClaimTest(unittest.TestCase):
