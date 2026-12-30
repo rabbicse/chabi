@@ -90,6 +90,7 @@ Possible outcomes:
 | `sid` | Session ID. |
 | `tid` | Tenant ID. |
 | `roles`, `permissions` | A snapshot taken when the token was issued. |
+| `fields` | New, not independently reviewed. The values of the [user fields](user-fields.md#values-in-tokens-and-userinfo) that the application lists, when the token was issued. Absent when there are none. The user claims the value of a field with `edit: user`: **do not give rights because of it.** |
 | `auth_time`, `amr` | When and how the user signed in. A refresh does not change them. `amr` is absent when Chabi has nothing to say, for example for a Google or GitHub sign-in without a second step, or a session opened before this was recorded. See [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time). |
 | `cnf` | Only in a token bound to a client's key: `{"jkt": "…"}`. **Do not accept such a token as a bearer token.** See [sender-constrained tokens](#sender-constrained-tokens-dpop). |
 
@@ -1951,6 +1952,8 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 | Reset a forgotten password | The reset token from `POST /api/v1/auth/password/forgot`, then `POST /api/v1/auth/opaque/reset/start` and `/reset/finish` |
 | Switch a signed-in user to OPAQUE, or to a new password | `POST /api/v1/users/me/opaque/start`, then `/finish`, within 5 minutes of signing in |
 
+- **A sign-up takes [user fields](user-fields.md) at its start,** in `fields` (new, not independently
+  reviewed). They are not part of the OPAQUE messages: the server sees them as they are.
 - **A sign-in has 2 minutes between its two requests, and a registration 5.** Each
   `login_id` works once, whether or not the proof was right.
 - **Each start counts as a failed attempt until the proof is right,** because the answer
@@ -2087,7 +2090,9 @@ statement, for the client, of who signed in.
 
 Send a random `nonce` with the authorization request and check that the ID token
 carries the same value. `GET /api/v1/oauth/userinfo` returns `sub` and the same `email`
-and `profile` claims (`email`, `email_verified`, `name`) for an access token, and
+and `profile` claims (`email`, `email_verified`, `name`) for an access token, with the values of
+the [user fields](user-fields.md#values-in-tokens-and-userinfo) that the application lists, as they
+are now, in `fields` (new, not independently reviewed; not an OpenID Connect claim), and
 `GET /.well-known/openid-configuration` describes the provider.
 
 `at_hash` ties the ID token to the access token that came with it. To check it, hash the

@@ -97,10 +97,14 @@ func settings(t *testing.T, dir string, env map[string]string) map[string]string
 // startWith runs the server and waits until it is ready.
 func startWith(t *testing.T, cfg *config.Config, exts ...server.Extension) *instance {
 	t.Helper()
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	in := &instance{t: t, base: "http://" + cfg.HTTPAddr, cancel: cancel, done: make(chan error, 1), logs: &syncBuffer{}}
 	go func() {
-		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
+		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, &slog.HandlerOptions{Level: level})), exts...)
 	}()
 	// One deadline covers every probe and every pause. It is not the server's
 	// context: the server keeps running after start returns.

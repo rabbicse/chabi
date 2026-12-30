@@ -50,6 +50,7 @@ func TestInstancesShareState(t *testing.T) {
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
+	t.Run("UserFields", func(t *testing.T) { checkUserFieldsWithRedis(t, env) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
@@ -108,6 +109,7 @@ func TestInstancesShareStateMySQL(t *testing.T) {
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
+	t.Run("UserFields", func(t *testing.T) { checkUserFieldsWithRedis(t, env) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 
@@ -162,6 +164,7 @@ func TestInstancesShareStateMongoDB(t *testing.T) {
 	checkInstancesShareState(t, a, b, env["CHABI_ADMIN_KEY"])
 	checkInstancesShareMFA(t, a, b, env["CHABI_ADMIN_KEY"])
 	t.Run("SSO", func(t *testing.T) { checkInstancesShareSSO(t, a, b, env["CHABI_ADMIN_KEY"]) })
+	t.Run("UserFields", func(t *testing.T) { checkUserFieldsWithRedis(t, env) })
 	checkInstancesShareOPAQUE(t, a, b, env["CHABI_ADMIN_KEY"])
 }
 

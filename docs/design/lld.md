@@ -982,6 +982,7 @@ hours old. A secret that cannot be opened (`secret_unreadable`) counts for the d
 | `tid`, `client_id` | ✓ | – | Tenant ID and client ID |
 | `roles`, `permissions` | If any | – | Their values when the token was issued. A user's groups count, but no claim names a group. A client-credentials token narrowed by `scope` has no `roles` |
 | `scope` | Client credentials only, if any | – | The names in `permissions`, joined by spaces |
+| `fields` | Users only, if any | – | New. The values of the [user fields](../user-fields.md) that the application lists, when the token was issued. Not an OpenID Connect claim |
 | `email` | Users only | With the `email` scope | Email address |
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
 | `name` | – | With the `profile` scope | Display name, if set |
@@ -1143,6 +1144,7 @@ erDiagram
     tenants ||--o{ roles : ""
     tenants ||--o{ permissions : ""
     tenants ||--o{ user_groups : ""
+    tenants ||--o{ user_fields : ""
     tenants ||--o{ audit_events : ""
     tenants ||--o{ legacy_credentials : ""
     tenants ||--o{ user_mfa : ""
@@ -1185,6 +1187,7 @@ erDiagram
         boolean sso_enabled
         boolean track_devices
         boolean require_dpop
+        text token_fields "JSON: IDs of user_fields"
     }
     users {
         text id PK
@@ -1199,6 +1202,7 @@ erDiagram
         bigint last_login_at "nullable"
         bigint created_at
         bigint updated_at
+        text fields "JSON: values by the ID of the field"
     }
     roles {
         text id PK
@@ -1224,6 +1228,20 @@ erDiagram
         text application_id PK, FK
         text role_id PK, FK
         bigint created_at
+    }
+    user_fields {
+        text id PK
+        text tenant_id FK
+        text name
+        text label
+        text type
+        text options "JSON"
+        integer max_length
+        text edit "user or admin"
+        boolean visible_to_user
+        boolean required_at_sign_up
+        bigint created_at
+        bigint updated_at
     }
     user_groups {
         text id PK
@@ -1866,8 +1884,25 @@ holds the proofs that were used:
 
 It has no foreign keys. Cleanup keeps a record for a day after it expires. On MongoDB,
 `dpop_proofs` is a collection with an index on `expires_at`, and the two fields read as false and
-empty when missing. The cached application record is kind `application:5`. Proofs are never
+empty when missing. Proofs are never
 cached.
+
+**User fields** (new, not independently reviewed) add the table `user_fields`, with a tenant's
+declarations, and two columns: `users.fields`, a JSON object of values by the ID of the declaration,
+and `applications.token_fields`, a JSON list of such IDs (migration `0020_user_fields` on PostgreSQL
+and SQLite, `0017_user_fields` on MySQL, where `users.fields` can be `NULL`, which means none).
+
+- **Every read ignores an ID whose declaration is gone.** So deleting a field needs no pass over the
+  users: a user's old value is dropped when their record is next changed, and a new field of the same
+  name has another ID and starts empty.
+- **Declarations are always read from the main store,** and before the user is written, so a read that
+  fails cannot follow a write.
+- **A value is stored in one canonical form** and checked against its field's type when it is read.
+  See [damaged values](../user-fields.md#damaged-stored-values).
+- **The cached application record is kind `application:6`,** as it has `token_fields`. An instance on
+  the previous version uses another kind, so neither reads the other's copies.
+
+An instance on the previous version does not see the columns and does not change them.
 
 ### Atomic operations
 
@@ -2025,6 +2060,10 @@ on `roles.role_id`, and on `(tenant_id, groups.group_id, created_at, _id)` of `u
   removed and the write is tried again.
 - **The merged roles take up to four reads:** the user, their groups, the roles and the permissions,
   one after the other. As on SQL, they are not one snapshot.
+
+**User fields** (new) are in a `user_fields` collection, unique on `(tenant_id, name)`, which is its
+only new index. The values are a `fields` object in the user document and the list is a `token_fields`
+array in the application document; a document without them reads as none.
 
 **Webhooks** (new) use three collections: `webhook_endpoints`, `webhook_outbox` and
 `webhook_deliveries`, with indexes for the same reads as SQL. As there are new indexes, run
@@ -2259,6 +2298,7 @@ until it expires. The new refresh token does not work, because the session is re
 | DPoP proof (new, not independently reviewed) | At most 60 s old and 10 s ahead, 4096 bytes, `jti` of 1 to 128 characters (fixed). Each application can require one (`require_dpop`, off) |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Groups (new, not independently reviewed) | 500 for each tenant, 50 roles for each group, 50 groups for each user (fixed). The store holds these, also when requests race |
+| User fields (new, not independently reviewed) | About 30 for each tenant: creates at the same moment can exceed it by a few. 50 options, a label of 80 and a string of 500 characters, 10 fields in the tokens of an application, and 2048 bytes of JSON each for the values that a user can see and for the others (fixed) |
 | Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
 | Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
 | Webhooks: body, connect time, attempt, lease | 256 KiB, 5 s, 10 s, 1 min (fixed) |
@@ -2295,6 +2335,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned`. Four of them mark administrator grants with `grants_admin`; see below |
 | Groups (new) | `group.created`, `group.updated`, `group.deleted` (all with the `name`), `group.role.assigned` (`role_id`, `member_count`, `grants_admin`), `group.role.unassigned` (`role_id`), `group.member.added` (`user_id`, `grants_admin`), `group.member.removed` (`user_id`). The target is the group |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
+| User fields (new) | `user_field.created`, `user_field.updated`, `user_field.deleted` (all with the `name`; an update also has `changed`, and `edit` or `visible_to_user` when users may now edit or see the field). The target is the field. `user.registered`, `user.created` and `user.updated` have the names of the changed fields in `fields`, and `application.created` and `application.updated` those of a changed list in `token_fields`. Never a value, a label or an option |
 | Webhooks | `webhook.created`, `webhook.updated`, `webhook.deleted`, `webhook.secret_rotated`, `webhook.disabled` (by Chabi, after failures only). They hold the host of the URL. Changes to a server-wide endpoint are in the log at `info` instead. `webhook.test` is only sent to an endpoint, and is not in the trail |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
@@ -2367,6 +2408,7 @@ does not count matches.
 | WebAuthn module (`webauthn`) | Registration and sign-in with a software authenticator (`softkey`, not for production) with ES256 and EdDSA keys, and the `none` and `packed` statement formats; refusal of a wrong origin, RP ID hash, challenge, signature, missing user presence, wrong type, cross-origin and unsupported algorithms; Android and localhost origins |
 | Social sign-in (`internal/social`) | Google's ID token rules and GitHub's email rule, each refused when broken; the verifier; the timeout, redirect and size limits; the production endpoints. For generic providers: the URL and address rules, discovery, the cache, and the ID token rules. Fake providers (`socialtest`) sign real tokens; the real providers are never called |
 | Webhooks (`internal/webhook`, `internal/service`, `internal/server`) | The rules for URLs and addresses, the signature, redirects, time and size limits, against a local receiver (`webhooktest`); the claims, retries, disabling and rotation with a test clock; the slots of each tenant while an endpoint hangs; the loops and their shutdown. `cmd/chabi` runs the whole server, and two instances that share a database |
+| User fields (`internal/service`, `internal/httpapi`, the two transports) | The rules for declarations and values, the size of tokens, damaged values, and that [no answer shows a user a hidden value](../testing.md#when-a-hidden-field-could-reach-a-user). `cmd/chabi` checks that no value is in a webhook, the audit trail or the log |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |
