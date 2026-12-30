@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -499,17 +500,84 @@ func TestWebhookLoopWaitsAfterAnError(t *testing.T) {
 	t.Run("a loop that always fails", func(t *testing.T) {
 		st := newHookStore()
 		svc, _ := hookEnv(t, st, webhooktest.New(t), 0)
-		var passes atomic.Int32
-		st.onClaim = func() error { passes.Add(1); return errors.New("the database is away") }
-		const every = 20 * time.Millisecond
-		running, cancel := context.WithTimeout(ctx, 10*every)
+		running, cancel := context.WithCancel(ctx)
 		defer cancel()
+		const every, enough = 20 * time.Millisecond, 5
+		passes := 0
+		st.onClaim = func() error {
+			if passes++; passes == enough {
+				cancel()
+			}
+			return errors.New("the database is away")
+		}
 		start := time.Now()
 		webhookLoop(running, svc, discard, every)
-		if n, most := int(passes.Load()), int(time.Since(start)/every)+1; n == 0 || n > most {
-			t.Errorf("%d passes in the time of %d ticks", n, most)
+		if took := time.Since(start); passes != enough || took < (enough-1)*every {
+			t.Errorf("%d passes in %v, want one for each %v", passes, took, every)
 		}
 	})
+}
+
+// At a shutdown a pass that was cut short is not an error. What failed next to
+// it still is, and so is a cancellation at any other time.
+func TestWebhookPassLogsTheShutdownAtInfo(t *testing.T) {
+	disk := errors.New("the disk is full")
+	for _, c := range []struct {
+		name     string
+		shutdown bool
+		err      error
+		want     string
+	}{
+		{"cut short", true, fmt.Errorf("claim: %w", context.Canceled), "INFO"},
+		{"every one cut short", true, errors.Join(context.Canceled, errors.Join(context.Canceled)), "INFO"},
+		{"one of them real", true, errors.Join(context.Canceled, disk), "ERROR"},
+		{"one of them real, deeper", true, fmt.Errorf("claim: %w", errors.Join(context.Canceled, errors.Join(disk))), "ERROR"},
+		{"real", true, disk, "ERROR"},
+		{"no shutdown", false, context.Canceled, "ERROR"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, log := newHookStore(), &logLines{}
+			svc, _ := hookEnv(t, st, webhooktest.New(t), 0)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st.onClaim = func() error {
+				if c.shutdown {
+					cancel()
+				}
+				return c.err
+			}
+			webhookPass(ctx, svc, slog.New(slog.NewJSONHandler(log, nil)))
+			if lines := log.with("webhook pass failed"); len(lines) != 1 || lines[0]["level"] != c.want {
+				t.Errorf("logged %v, want one line at %s", lines, c.want)
+			}
+		})
+	}
+}
+
+// When a transport of an extension fails, the whole server stops in order and
+// says why.
+func TestFailedTransportStopsTheServer(t *testing.T) {
+	fail, stopped := make(chan struct{}), make(chan struct{})
+	r := run(t, nil,
+		Extension{Name: "broken", Serve: func(context.Context, Deps) error { <-fail; return errors.New("the port is gone") }},
+		Extension{Name: "healthy", Serve: func(ctx context.Context, _ Deps) error {
+			<-ctx.Done()
+			time.Sleep(200 * time.Millisecond) // finishes its last calls
+			close(stopped)
+			return nil
+		}})
+	close(fail)
+	if err := r.ended(); err == nil || err.Error() != "broken: the port is gone" {
+		t.Errorf("Run ended with %v", err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Error("Run did not wait for the other transport")
+	}
+	if len(r.log.with("a transport failed; shutting down")) != 1 || len(r.log.with("stopped")) != 1 {
+		t.Errorf("the log: %s", r.log)
+	}
 }
 
 // A result that is being written when the server stops is written before the

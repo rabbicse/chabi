@@ -497,8 +497,10 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	}()
 	// However Run ends, the store is not closed under a running pass: its
 	// results would be lost, and the events sent again. A pass ends soon after
-	// ctx does. The sends are cut short, and only the results that are already
-	// there are still written, for at most the service's own time limit.
+	// ctx does: the sends are cut short, and only the results that are already
+	// there are still written. If the database does not answer, that takes up to
+	// about 40 seconds: the service allows 20 for a result and, when it disables
+	// the endpoint, 20 more for the audit event.
 	defer func() {
 		cancel()
 		<-webhooksDone
@@ -600,7 +602,7 @@ func webhookPass(ctx context.Context, svc *service.Service, log *slog.Logger) bo
 		if err != nil {
 			failed = true
 			level := slog.LevelError
-			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil && onlyCanceled(err) {
 				level = slog.LevelInfo // cut short by the shutdown
 			}
 			log.Log(ctx, level, "webhook pass failed", "step", step.name, "error", err)
@@ -608,6 +610,23 @@ func webhookPass(ctx context.Context, svc *service.Service, log *slog.Logger) bo
 		worked = worked || n > 0
 	}
 	return worked && !failed
+}
+
+// onlyCanceled reports whether err is a cancellation, and so is every error
+// joined in it.
+func onlyCanceled(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, part := range e.Unwrap() {
+			if !onlyCanceled(part) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyCanceled(e.Unwrap())
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 func healthcheck(args []string, stderr io.Writer) int {
