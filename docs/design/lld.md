@@ -334,6 +334,14 @@ point calls it, and nothing else reads `CHABI_PASSWORD_MIN_LENGTH`,
 once. `admins` reads the user's roles at each check, and an error reading the tenant or the
 roles is returned, never taken as "not covered".
 
+**Closing sign-up** (`sign_up`, new, not independently reviewed) is one check,
+`checkSignUpOpen`, on the same `effectivePolicy`. A stored value it does not know counts as
+`invited`, and an error reading the tenant is returned, never taken as open. `Register`, both
+steps of the OPAQUE sign-up, `LegacyRegister` and a provider sign-in with no link call it
+before the address is looked up, so `sign_up_closed` says nothing about who has an account.
+`AdminCreateUser` does not call it. The check and the new user are not one transaction, so a
+sign-up that is past the check when the setting changes may still finish.
+
 **At sign-in,** in this order:
 
 1. Rate limit and application check.
@@ -788,7 +796,8 @@ sequenceDiagram
   once, and a fetch is not repeated within a minute, whether it worked or not, so a flood of
   unknown `kid` values cannot flood Google. Several sign-ins that find the same stale set
   share one fetch.
-- **Finding the user.** The link `(tenant, provider, subject)` names the user. With no link, an
+- **Finding the user.** The link `(tenant, provider, subject)` names the user. With no link, a
+  tenant that has closed sign-up refuses first (`sign_up_closed`). Then an
   email that has an account is refused (`email_in_use`), and with none, sign-up must be on for
   the provider (`sign_up_off`). A sign-up creates a user with the verified email, no password
   hash and `email_verified`, then the link; if the link fails, the user is deleted again, so

@@ -216,6 +216,7 @@ they do, and how they differ from the RFCs, is in
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |
 | `webhooks_unavailable` | 403 | Chabi has no `CHABI_WEBHOOK_KEY`. Only a caller who may manage the webhooks is told. |
 | `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. After a [password reset](authentication.md#password-reset), every provider account answers this until it is linked again. See [no linking by email](authentication.md#sign-in-with-google-or-github) and, for generic providers, [signing up](authentication.md#signing-up). |
+| `sign_up_closed` | 403 | The tenant has [closed sign-up](authentication.md#closing-sign-up): nobody can create an account by themselves. Registration, OPAQUE sign-up and a sign-in with a provider account that is not linked answer it. |
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |

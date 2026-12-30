@@ -240,6 +240,23 @@ breaking changes; they are marked **Breaking**.
 - The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
   has the number of distinct names in `permission_count`. Before, it held the list as sent,
   so a request that repeated one name could leave an event of about 1 MiB.
+- **A tenant can close sign-up. New, not independently reviewed.** The tenant policy has a new
+  setting, `sign_up`: `open` (the default, as before) or `invited`. With `invited`, nobody can
+  create an account by themselves: registration, OPAQUE sign-up (experimental), a sign-in with a
+  provider account that is not linked, and registration in the tutorial-compatibility API are
+  refused with `403`. Administrators can still create users, and linked provider accounts still
+  sign in. See [closing sign-up](docs/authentication.md#closing-sign-up).
+  - **For apps:** a new error code, `sign_up_closed`, over REST, GraphQL and gRPC, which is also
+    in the code lists of the Go, Python and TypeScript SDKs (new, not published). `sign_up` is
+    in the tenant and in its policy: `signUp` in GraphQL, and in gRPC field 14 of `Tenant`,
+    8 of `TenantPolicy`, 5 of `TenantPolicyValues` and 7 of `UpdateTenantPolicyRequest`. A
+    refused provider sign-in is audited as `user.external.failed` with the reason
+    `sign_up_closed`.
+  - **Upgrading:** a new migration adds the column `tenants.sign_up`, with the default `open`
+    (`0022_sign_up` on PostgreSQL and SQLite, `0019_sign_up` on MySQL). With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. MongoDB needs
+    no step. **Close sign-up only once every instance runs this version:** an instance on the
+    previous version does not know the setting, and people can still sign up there.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout

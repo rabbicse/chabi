@@ -669,13 +669,14 @@ against, and its limits.
 ## Tenant policy
 
 A tenant can make sign-in stricter for its own users than the server's settings: require a
-second step (MFA), ask for longer passwords, and lock accounts sooner or for longer. Root
-and the tenant's administrators read and change it over REST, GraphQL and gRPC:
+second step (MFA), ask for longer passwords, and lock accounts sooner or for longer. It can
+also [close sign-up](#closing-sign-up), so that nobody creates an account by themselves. Root
+and the tenant's administrators read and change the policy over REST, GraphQL and gRPC:
 
 ```sh
 curl -s $CHABI/api/v1/tenants/$TENANT_ID/policy -H "Authorization: Bearer $ADMIN_TOKEN"
-# {"data":{"mfa_required":"off","password_min_length":0,"max_failed_logins":0,"lockout_seconds":0,
-#          "effective":{"mfa_required":"off","password_min_length":8,"max_failed_logins":5,"lockout_seconds":900},
+# {"data":{"mfa_required":"off","password_min_length":0,"max_failed_logins":0,"lockout_seconds":0,"sign_up":"open",
+#          "effective":{"mfa_required":"off","password_min_length":8,"max_failed_logins":5,"lockout_seconds":900,"sign_up":"open"},
 #          "limits":{"password_min_length":{"min":8,"max":128},"max_failed_logins":{"min":3,"max":5},
 #                    "lockout_seconds":{"min":900,"max":86400}}}, …}
 
@@ -689,6 +690,7 @@ curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID/policy -H "Authorization: Bear
 | `password_min_length` | 0, or from `CHABI_PASSWORD_MIN_LENGTH` to 128 | 0 | The shortest password the tenant's users can set. |
 | `max_failed_logins` | 0, or from 3 to `CHABI_MAX_FAILED_LOGINS` | 0 | Wrong passwords in a row before the account is locked, and wrong MFA codes before MFA is locked. |
 | `lockout_seconds` | 0, or from `CHABI_LOCKOUT_DURATION` (in seconds) to 86400 | 0 | How long an account lock lasts, and the first MFA lock (each MFA lock after it lasts twice as long, up to 24 hours or this value, if that is longer). |
+| `sign_up` (new, not independently reviewed) | `open`, `invited` | `open` | Who can create an account by themselves: anyone, or nobody. See [closing sign-up](#closing-sign-up). |
 
 **A tenant can be stricter than the server, never looser.** 0 means "follow the server".
 A value outside its range answers `400 validation_failed`, naming the field. If the server
@@ -722,6 +724,41 @@ rewritten.
 **Turn a rule on only after every instance runs this version.** An instance on an earlier
 version ignores the policy, so while one still serves requests, users can sign in there
 without it.
+
+### Closing sign-up
+
+**New, not independently reviewed.** With `sign_up` set to `invited`, nobody can create an
+account in the tenant by themselves:
+
+```sh
+curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID/policy -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"sign_up":"invited"}'
+```
+
+Each way to sign up then answers `403 sign_up_closed`, over REST, GraphQL and gRPC:
+
+- registration (`POST /api/v1/auth/register`);
+- [OPAQUE](#opaque-sign-in-experimental) sign-up, at the start and at the finish;
+- a sign-in with [Google, GitHub or another provider](#sign-in-with-google-or-github) whose
+  account is not linked to a user, whatever the provider's `allow_sign_up` says. The audit
+  trail has `user.external.failed` with the reason `sign_up_closed`;
+- registration in the [tutorial-compatibility API](legacy-tutorial-api.md), which is REST
+  only and has its own error format.
+
+What stays the same:
+
+- **Administrators can still create users** (`POST /api/v1/tenants/{tenant_id}/users`).
+- **Everyone who has an account still signs in,** also with a provider account that is already
+  linked. A signed-in user can still link one.
+- **The answer does not say who has an account.** It is the same for a new address and for one
+  that has an account.
+
+The setting applies from the next request on every instance. A sign-up that Chabi is already
+handling at that moment may still finish. Setting `sign_up` back to `open` lets people sign up
+again.
+
+**Close sign-up only once every instance runs this version.** An instance on the previous
+version does not know the setting, and people can still sign up there.
 
 ### Enrolment at sign-in
 
@@ -1505,6 +1542,9 @@ that the provider says is verified. Otherwise the finish answers
 was created with Acme". A tenant administrator chose the provider, so the owner of the
 address may know nothing of it. A sign-up with Google or GitHub sends no such email.
 
+When the tenant has [closed sign-up](#closing-sign-up), the finish answers
+`403 sign_up_closed` instead, whatever these three are.
+
 ### Signing in
 
 ```mermaid
@@ -1554,6 +1594,8 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/external/googl
 - **`403 external_account_not_linked`** means the provider account is not linked, and either
   signing up is off or the email already has an account. For a generic provider, see also
   [signing up](#signing-up) and [changing the issuer](#a-generic-openid-connect-provider).
+- **`403 sign_up_closed`** means the provider account is not linked, and the tenant has
+  [closed sign-up](#closing-sign-up).
 - **`409 external_identity_in_use`** at a sign-up means the provider account was linked by
   another request at the same moment.
 - A locked or disabled user, or one who has not verified their email when the server
@@ -1697,6 +1739,7 @@ Chabi, and never includes anything the provider sent:
 | `invalid_email` | The provider's email is not a usable address. |
 | `email_in_use` | The email already has an account, so the provider account was not signed in or linked. |
 | `sign_up_off` | The provider account is not linked, and the tenant does not let it sign up. |
+| `sign_up_closed` | The provider account is not linked, and the tenant has [closed sign-up](#closing-sign-up). |
 | `email_not_trusted` | A sign-up at a generic provider whose `trust_email_verified` is off. |
 | `link_issuer_changed` | The account was linked when the generic provider had another issuer. |
 | `user_deleted` | The linked user was deleted in the meantime. |
