@@ -236,16 +236,25 @@ is an administrator. The user has to sign in again, and set MFA up if they have 
 
 **A refused session is not ended.** Once the user is no longer an administrator, by leaving the
 group for example, the same session, access token and refresh token work again, unless they have
-expired or were revoked. To end the sessions for good, revoke them. The list shows refused ones
-too:
+expired or were revoked. The same goes for a shared sign-in ([single
+sign-on](configuration.md#single-sign-on-not-ready), not ready): it can open applications again.
+Revoking sessions does not end it. To end everything for good:
 
 ```sh
-curl "localhost:8080$T/sessions?user_id=$USER_ID&active=true" -H "Authorization: Bearer $AUTH"
-curl -X DELETE localhost:8080$T/sessions/$SESSION_ID -H "Authorization: Bearer $AUTH"   # for each
+# 1. End the user's shared sign-ins, and the sessions opened from them
+curl -X DELETE localhost:8080$T/users/$USER_ID/sso-sessions -H "Authorization: Bearer $AUTH"
+
+# 2. List the open sessions, refused ones too, 100 at a time.
+#    While meta.pagination.next_cursor is set, add &cursor=<next_cursor>
+curl "localhost:8080$T/sessions?user_id=$USER_ID&active=true&limit=100" -H "Authorization: Bearer $AUTH"
+
+# 3. Revoke each session of every page
+curl -X DELETE localhost:8080$T/sessions/$SESSION_ID -H "Authorization: Bearer $AUTH"
 ```
 
-The list does not say how a session was opened, so this can also sign the user out where they used
-a second step. Disabling the user revokes all of their sessions in one call.
+**Read every page:** without `limit`, a page has only 20 sessions, and those you do not see stay
+open. The list does not say how a session was opened, so this can also sign the user out where they
+used a second step. Disabling the user ends all of their sessions and shared sign-ins in one call.
 
 ### Finding administrator grants
 
@@ -263,7 +272,8 @@ There is no filter for `grants_admin`: list the events by type, or [export](api.
 them, and look at the metadata.
 
 ```sh
-curl "localhost:8080$T/audit-events?type=group.member.added" -H "Authorization: Bearer $AUTH"
+# Newest first. While meta.pagination.next_cursor is set, add &cursor=<next_cursor>
+curl "localhost:8080$T/audit-events?type=group.member.added&limit=100" -H "Authorization: Bearer $AUTH"
 # → {"data": [{"type": "group.member.added", "target_id": "<GROUP_ID>",
 #              "metadata": {"grants_admin": "true", "user_id": "<USER_ID>"}, …}], …}
 ```
@@ -272,7 +282,10 @@ curl "localhost:8080$T/audit-events?type=group.member.added" -H "Authorization: 
 
 - **Events written by Chabi 0.3.0 or earlier never have `grants_admin`,** also when they gave
   `chabi:admin`. That includes events written by an instance that still runs an old version during a
-  rolling upgrade. In those, look at the `role_id`.
+  rolling upgrade. In those, find the role and look at its permissions: it is the `role_id` in the
+  `metadata` of `user.role.assigned` and `application.role.assigned`, and the `target_id` of
+  `role.created` and `role.permissions_set`. The last also has the `permissions` that were set (a
+  long list is cut); `role.created` does not say which permissions the role got.
 - **An event can be missing.** If Chabi cannot write an event, it logs `audit event not recorded`,
   and the grant still stands.
 - A grant may have been taken back since.
@@ -295,10 +308,25 @@ The `roles` of that entry say how: `direct`, and through which `groups`. A user 
 other, so a change made meanwhile can be missed. The root key administers every tenant and is not in
 any list.
 
-For groups only, fewer calls are enough. List the roles (`GET $T/roles`) and note those with
-`chabi:admin` in `permissions`. List the groups (`GET $T/groups`), and for each the roles (`GET
-$T/groups/{id}/roles`). The members (`GET $T/groups/{id}/members`) of a group with a noted role are
-administrators. This leaves out users who have the role directly.
+For groups only, fewer calls are enough. This leaves out users who have the role directly:
+
+```sh
+# 1. All roles: note those with "chabi:admin" in "permissions"
+curl "localhost:8080$T/roles?limit=100" -H "Authorization: Bearer $AUTH"
+
+# 2. All groups
+curl "localhost:8080$T/groups?limit=100" -H "Authorization: Bearer $AUTH"
+
+# 3. The roles of each group, all in one answer: is one of them noted?
+curl localhost:8080$T/groups/$GROUP_ID/roles -H "Authorization: Bearer $AUTH"
+
+# 4. If so, all members of that group are administrators
+curl "localhost:8080$T/groups/$GROUP_ID/members?limit=100" -H "Authorization: Bearer $AUTH"
+```
+
+The lists in steps 1, 2 and 4 have pages, like the list of users: while `next_cursor` is set, ask
+for the next page. Without `limit`, a page has only 20 items. If you miss a page, you miss
+administrators.
 
 Treat the root key like a database superuser password. Prefer tenant administrators
 for routine work, since their actions are attributed to a person in the audit trail.

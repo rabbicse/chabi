@@ -171,8 +171,8 @@ an authenticator app code (TOTP), a recovery code or a
   Chabi on, a covered user cannot turn MFA off, and the rule is read from the main database,
   never the cache.
   Refused is not revoked: the sessions work again if the rule is turned off or, with `admins`,
-  if the user stops being an administrator. To end them,
-  [revoke them](authentication.md#what-turning-a-rule-on-does).
+  if the user stops being an administrator, and so do shared sign-ins (single sign-on, not
+  ready). [How to end both](authentication.md#what-turning-a-rule-on-does).
   Access tokens and introspection say how the user signed in (`amr`, `auth_time`). See
   [tenant policy](authentication.md#tenant-policy).
 - **A stolen user token is not enough to change MFA,** for a user with a password.

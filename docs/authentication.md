@@ -822,13 +822,18 @@ off](#if-a-user-loses-their-codes). The user is told by email. Turning on
 rule off again brings back sessions that have not expired or been revoked, with the same
 refresh tokens. With `admins`, so does taking `chabi:admin` away from the user: if they lose
 the role or leave the group, their refused sessions work again. To end sessions for good,
-revoke them: `GET /api/v1/tenants/{tenant_id}/sessions?user_id=…&active=true` lists them,
-refused ones too, and `DELETE /api/v1/tenants/{tenant_id}/sessions/{id}` ends one.
+revoke them: `GET /api/v1/tenants/{tenant_id}/sessions?user_id=…&active=true&limit=100` lists
+them, refused ones too, and `DELETE /api/v1/tenants/{tenant_id}/sessions/{id}` ends one. Read
+[every page](api.md#pagination-and-filtering), as sessions on a page you do not read stay open.
+
 A shared sign-in ([single sign-on](configuration.md#single-sign-on-not-ready), not
 ready) opened without a second step is not used either: opening an application from it
 answers `login_required`, with no session and no code, and the sign-in that follows asks
 for the second step or for enrolment. It does not end, so turning the rule off, or taking
-`chabi:admin` away under `admins`, brings it back too.
+`chabi:admin` away under `admins`, brings it back too. Revoking sessions does not end it
+either; `DELETE /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions` does, with the sessions
+opened from it. Disabling the user ends all of their sessions and shared sign-ins.
+
 **Access tokens that your applications verify themselves** stay valid until they expire,
 as with any revocation; use [introspection](#verifying-tokens-in-your-application) where
 that matters.
