@@ -10,6 +10,9 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **One command to try Chabi.** [`start.sh`](start.sh) starts Chabi in Docker, creates an
+  application, signs a test user up and in, and writes the settings to `chabi.env`. See the
+  [quick start](README.md#quick-start).
 - **An optional memory cache.** `CHABI_MEMORY_CACHE_TTL` (from `1s` to `1m`, off by
   default) keeps applications and tenants, and nothing else, in each instance's memory,
   without Redis. Instances do not tell each other about changes: disabling an application

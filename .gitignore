@@ -28,6 +28,8 @@ go.work.sum
 
 # env file
 .env
+# written by start.sh
+chabi.env
 
 # Editor/IDE
 # .idea/
