@@ -125,6 +125,9 @@ type Meta struct {
 	// authMethods is how the sign-in was done so far (domain.AuthPassword,
 	// domain.AuthTOTP and so on). The session it opens stores it.
 	authMethods []string
+	// grants are what this request read to check that the user's token fits,
+	// for the sign-in that follows the check; else nil.
+	grants *grants
 	// recoveryCodes are the codes of an enrolment this sign-in finished, to
 	// be returned with its answer. They must never be logged or audited.
 	recoveryCodes []string

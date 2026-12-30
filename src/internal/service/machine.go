@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -120,12 +121,17 @@ func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Applic
 	}
 	joined := strings.Join(granted, " ")
 	now := s.now()
-	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
+	access, err := s.signToken(s.keys.Signer(s.opt.AccessTokenAlg), jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: app.ClientID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,
 		Roles: roles, Permissions: granted, Scope: joined,
 	})
+	if errors.Is(err, domain.ErrTokenTooLarge) {
+		who := m
+		who.ActorType, who.ActorID = "application", app.ClientID
+		s.auditTooLarge(ctx, app, app.ID, who)
+	}
 	if err != nil {
 		return nil, "", err
 	}

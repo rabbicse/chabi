@@ -827,7 +827,8 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Token errors.** REST's `/api/v1/oauth/token` uses the OAuth 2.0 error format. The
   `token` field uses GraphQL errors, with the same codes: `invalid_client` when the
   application cannot be authenticated, and `invalid_grant` for every unusable code or
-  refresh token, without saying why.
+  refresh token, without saying why. A good request whose access token would be over
+  16 KiB is `token_too_large`.
 - **Token revocation.** REST's `/api/v1/oauth/revoke` takes a form and answers `200` with
   an empty body or the OAuth 2.0 error format. `revokeToken` takes arguments, resolves to
   `true`, and uses GraphQL errors with the same codes: `invalid_request` without a token,

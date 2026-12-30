@@ -88,6 +88,8 @@ type mfaChallenge struct {
 	// OPAQUE marks a first step with OPAQUE, which single sign-on does not
 	// accept.
 	OPAQUE bool `json:"o,omitempty"`
+	// grants are what openMFAToken checked. They are not sealed.
+	grants *grants
 }
 
 func (ch *mfaChallenge) firstFactor() firstFactor { return sealedFactor(ch.External, ch.OPAQUE) }
@@ -156,7 +158,7 @@ func (s *Service) requireMFA(ctx context.Context, app *domain.Application, u *do
 // that is already spent, but only the write that finishes the second step
 // (useMFACode or spendMFAToken) decides, since another request may spend it
 // after this check.
-func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *domain.MFA, *mfaChallenge, error) {
+func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, token string, m Meta) (*domain.User, *domain.MFA, *mfaChallenge, error) {
 	if s.vault == nil {
 		return nil, nil, nil, domain.ErrMFAUnavailable
 	}
@@ -190,6 +192,11 @@ func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, tok
 	if rec == nil || rec.ID != ch.MFAID || ch.Number <= rec.TokensSpentThrough {
 		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
+	// Before a code is used: the user's grants may have grown since the
+	// first step.
+	if ch.grants, err = s.checkTokenFits(ctx, app, u, []string{ch.firstFactor().authMethod(), domain.AuthWebAuthn}, nil, m); err != nil {
+		return nil, nil, nil, err
+	}
 	return u, rec, &ch, nil
 }
 
@@ -203,7 +210,7 @@ func (s *Service) completeMFA(ctx context.Context, app *domain.Application, toke
 // directly (a social or OPAQUE sign-in) with errSSOFirstStep, before the code
 // is checked or used.
 func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, token, code string, m Meta, passwordOnly bool) (*domain.User, Meta, error) {
-	u, rec, ch, err := s.openMFAToken(ctx, app, token)
+	u, rec, ch, err := s.openMFAToken(ctx, app, token, m)
 	if err != nil {
 		return nil, m, err
 	}
@@ -212,6 +219,7 @@ func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, 
 		return nil, m, errSSOFirstStep
 	}
 	m.ActorType, m.ActorID = "user", u.ID
+	m.grants = ch.grants
 	kind, err := s.useMFACodeFor(ctx, rec, code, ch.Number, m, s.store.UpdateMFA)
 	if err != nil {
 		return nil, m, err
@@ -901,6 +909,10 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	}
 	u, m, err := authenticate(app)
 	if err != nil {
+		return nil, err
+	}
+	// No code for a session whose tokens could not be issued.
+	if _, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants, m); err != nil {
 		return nil, err
 	}
 	m, sess, device, err := s.openOnDevice(ctx, app, u, m)
