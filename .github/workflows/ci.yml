@@ -235,11 +235,11 @@ jobs:
             TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
             TestMongoConformance/TenantPolicy TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoOldSessionHasNoAuthMethods \
             TestPostgresConformance/ApplicationRoles TestPgBouncerConformance/ApplicationRoles TestMySQLConformance/ApplicationRoles \
-            TestPostgresConformance/DPoPProofs TestPostgresConformance/DPoPProofRace TestPostgresConformance/RefreshTokenBinding TestPostgresConformance/ApplicationRequireDPoP \
-            TestPgBouncerConformance/DPoPProofs TestPgBouncerConformance/DPoPProofRace TestPgBouncerConformance/RefreshTokenBinding TestPgBouncerConformance/ApplicationRequireDPoP \
-            TestMySQLConformance/DPoPProofs TestMySQLConformance/DPoPProofRace TestMySQLConformance/RefreshTokenBinding TestMySQLConformance/ApplicationRequireDPoP \
+            TestPostgresConformance/AuthorizationCodes TestPostgresConformance/DPoPProofs TestPostgresConformance/DPoPProofRace TestPostgresConformance/RefreshTokenBinding TestPostgresConformance/ApplicationRequireDPoP \
+            TestPgBouncerConformance/AuthorizationCodes TestPgBouncerConformance/DPoPProofs TestPgBouncerConformance/DPoPProofRace TestPgBouncerConformance/RefreshTokenBinding TestPgBouncerConformance/ApplicationRequireDPoP \
+            TestMySQLConformance/AuthorizationCodes TestMySQLConformance/DPoPProofs TestMySQLConformance/DPoPProofRace TestMySQLConformance/RefreshTokenBinding TestMySQLConformance/ApplicationRequireDPoP \
             TestMySQLDPoPMigrationResumes TestMySQLDPoPMigrationResumes/after_0_statements TestMySQLDPoPMigrationResumes/after_1_statements TestMySQLDPoPMigrationResumes/after_2_statements \
-            TestMongoConformance/DPoPProofs TestMongoConformance/DPoPProofRace TestMongoConformance/RefreshTokenBinding TestMongoConformance/ApplicationRequireDPoP TestMongoOldRecordsHaveNoDPoPFields \
+            TestMongoConformance/AuthorizationCodes TestMongoConformance/DPoPProofs TestMongoConformance/DPoPProofRace TestMongoConformance/RefreshTokenBinding TestMongoConformance/ApplicationRequireDPoP TestMongoOldRecordsHaveNoDPoPFields \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

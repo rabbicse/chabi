@@ -247,9 +247,9 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if code == "" {
 		return nil, "", domain.ErrInvalidGrant
 	}
-	if err := s.checkIssuance(app, m); err != nil {
-		return nil, "", err
-	}
+	// A proof that is missing or does not verify is refused below, unless the
+	// code was used already.
+	proofErr := s.checkIssuance(app, m)
 	now := s.now()
 	redeemable := func(ac *domain.AuthorizationCode) bool {
 		matches := (ac.CodeChallenge == "") == legacy
@@ -258,15 +258,22 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		}
 		return matches && now.Before(ac.ExpiresAt) && ac.RedirectURI == redirectURI
 	}
-	// The proof is recorded here, before the code is spent, so that a replayed
-	// one spends nothing; and only for a code this request can redeem, so that
-	// a junk one writes nothing.
-	if m.DPoP.Sent() {
+	// Before the code is spent. A used code of this application goes on to
+	// revoke its session whatever the proof: it means the code leaked. A proof
+	// is recorded only for a code this request can redeem, so that a junk one
+	// writes nothing, and a replayed one spends nothing.
+	if proofErr != nil || m.DPoP.Sent() {
 		ac, err := s.store.GetAuthorizationCode(ctx, security.HashToken(code))
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return nil, "", err
 		}
-		if err == nil && ac.ApplicationID == app.ID && ac.UsedAt == nil && redeemable(ac) {
+		ours := err == nil && ac.ApplicationID == app.ID
+		switch {
+		case proofErr != nil:
+			if !ours || ac.UsedAt == nil {
+				return nil, "", proofErr
+			}
+		case ours && ac.UsedAt == nil && redeemable(ac):
 			if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
 				return nil, "", err
 			}
@@ -288,6 +295,10 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 			return nil, "", err
 		}
 		s.audit(ctx, ac.TenantID, "code.reuse_detected", m, ac.UserID, map[string]string{"session_id": ac.SessionID})
+		// The same answer as for a code that does not exist.
+		if proofErr != nil {
+			return nil, "", proofErr
+		}
 		return nil, "", domain.ErrInvalidGrant
 	}
 	if !redeemable(ac) {

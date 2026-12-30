@@ -282,6 +282,11 @@ func (s *Service) createUserWithHash(ctx context.Context, id, tenantID, email, n
 // Login verifies credentials and opens a session. For a user with MFA, it
 // returns ErrMFARequired instead, and LoginMFA finishes the sign-in.
 func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *domain.User, error) {
+	// Before the password: with a bad proof a right and a wrong one must not
+	// be answered differently.
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, nil, err
+	}
 	u, m, err := s.verifyCredentials(ctx, app, rawEmail, password, m)
 	if err != nil {
 		return nil, nil, err
@@ -291,8 +296,14 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
-	// Before a session is opened: a refused proof leaves no trace.
+	// Before a session is opened. The entry points have already refused a
+	// proof that is missing or does not verify, so what is left is mostly a
+	// replayed one, found after the sign-in steps were passed and spent: it is
+	// audited as a failed sign-in.
 	if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
+		if errors.Is(err, domain.ErrInvalidDPoPProof) {
+			s.audit(ctx, u.TenantID, "user.login.failed", m, u.ID, map[string]string{"reason": "dpop_proof", "client_id": app.ClientID})
+		}
 		return nil, nil, err
 	}
 	m, sess, device, err := s.openOnDevice(ctx, app, u, m)
@@ -644,14 +655,12 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	if refreshToken == "" {
 		return nil, domain.ErrInvalidRefreshToken
 	}
-	if err := s.checkIssuance(app, m); err != nil {
-		return nil, err
-	}
 	now := s.now()
 	hash := security.HashToken(refreshToken)
 	// What refuses a token that is still good does so before it is spent. A
-	// token that is not reaches the checks after consuming, so that a used one
-	// still revokes its session.
+	// token that is not reaches the checks after consuming, whatever the proof,
+	// so that a used one still revokes its session. That is why the proof is
+	// not looked at before the token is read.
 	live, liveSess, err := s.liveRefreshToken(ctx, app, hash, now)
 	if err != nil {
 		return nil, err
