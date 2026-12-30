@@ -364,6 +364,9 @@ func (a *authAPI) Register(ctx context.Context, r Registration) (*User, error) {
 		return nil, err
 	}
 	body := members{"email": r.Email, "password": r.Password}
+	if err := checkText("Registration.Name", r.Name); err != nil {
+		return nil, err
+	}
 	body.optional("name", r.Name)
 	if err := body.fields("Registration.Fields", r.Fields); err != nil {
 		return nil, err
@@ -614,6 +617,10 @@ func isObject(text []byte) bool { return len(text) > 0 && text[0] == '{' }
 // sign-on routes), and the same without underscores, for a slip of the application's.
 var secretNames = []string{"client_secret", "sign_in_client_secret", "clientSecret", "signInClientSecret"}
 
+func isClientSecret(name string) bool {
+	return slices.ContainsFunc(secretNames, func(secret string) bool { return strings.EqualFold(secret, name) })
+}
+
 // namesClientSecret reports whether Chabi would read a client secret from a JSON text. Go
 // matches the members of an object in any letter case, by Unicode folding (so U+017F, the
 // long s, is an s), and strings.EqualFold folds in the same way. Only an object at the top
@@ -627,7 +634,7 @@ func namesClientSecret(text []byte) bool {
 		return true
 	}
 	for name := range body {
-		if slices.ContainsFunc(secretNames, func(secret string) bool { return strings.EqualFold(secret, name) }) {
+		if isClientSecret(name) {
 			return true
 		}
 	}

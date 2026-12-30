@@ -844,17 +844,17 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		}
 		return strings.TrimSpace(b.String())
 	}
-	answers := func(r request, status int, code, message string) (errs []*Error) {
+	answers := func(r request, status int, code, message, id string) (errs []*Error) {
 		t.Helper()
 		for _, answer := range []any{
-			map[string]any{"error": map[string]any{"code": code, "message": message}, "meta": map[string]any{"request_id": message}},
+			map[string]any{"error": map[string]any{"code": code, "message": message}, "meta": map[string]any{"request_id": id}},
 			map[string]any{"error": code, "error_description": message},
 		} {
 			text, err := json.Marshal(answer)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = mustTransport(t, "https://id.example.com", httpOptions{client: canned(status, map[string]string{"X-Request-ID": message}, string(text))}).call(t.Context(), r)
+			_, err = mustTransport(t, "https://id.example.com", httpOptions{client: canned(status, map[string]string{"X-Request-ID": id}, string(text))}).call(t.Context(), r)
 			var e *Error
 			if !errors.As(err, &e) {
 				t.Fatalf("got %v", err)
@@ -898,7 +898,7 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		"after a limit and a semicolon":     {request{method: "GET", path: "/x?limit=1;token=MARKER"}, "MARKER"},
 		"a password beside a description":   {post(map[string]any{"description": "d", "limit": 1, "password": "MARKER"}), "MARKER"},
 	} {
-		for _, e := range answers(c.r, 400, "invalid_input", "read "+c.echo+": no") {
+		for _, e := range answers(c.r, 400, "invalid_input", "read "+c.echo+": no", c.echo) {
 			if e.Code != CodeInvalidInput || e.Message != "status 400; the message repeats a secret of the request and is not shown" || e.RequestID != "" {
 				t.Errorf("%s: got %q, %q, %q", name, e.Code, e.Message, e.RequestID)
 			}
@@ -906,7 +906,7 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		}
 	}
 	// A token in place of the code.
-	for _, e := range answers(form("refresh_token", "rt_MARKER"), 400, "rt_MARKER", "m") {
+	for _, e := range answers(form("refresh_token", "rt_MARKER"), 400, "rt_MARKER", "m", "") {
 		if e.Code != CodeUnexpected {
 			t.Errorf("a token was taken for the code: %v", e)
 		}
@@ -916,7 +916,7 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 	// One inside the code, in any letter case. A short one may well be a part of a good code.
 	const long = "rt_0123456789-MARKER"
 	for _, code := range []string{"unknown_token." + long, strings.ToLower(long) + "_is_wrong"} {
-		for _, e := range answers(form("refresh_token", long), 400, code, "m") {
+		for _, e := range answers(form("refresh_token", long), 400, code, "m", "") {
 			if e.Code != CodeUnexpected || e.Status != 400 {
 				t.Errorf("%s: got the code %s", code, e.Code)
 			}
@@ -924,7 +924,7 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		}
 	}
 	for _, password := range []string{"invalid", "input", "Invalid_Input"} {
-		for _, e := range answers(post(map[string]any{"password": password}), 400, "invalid_input", "m") {
+		for _, e := range answers(post(map[string]any{"password": password}), 400, "invalid_input", "m", "") {
 			if e.Code != CodeInvalidInput {
 				t.Errorf("with the password %s the code became %s", password, e.Code)
 			}
@@ -937,12 +937,12 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		"password": "", "token": nil, "remember_device": true,
 	}
 	const message = "no app_1, a@example.com, Ada, https://app.example.com/cb, openid or password; true or null"
-	for _, e := range answers(request{method: "GET", path: "/x?email=&scope&client_id=app_1"}, 400, "invalid_input", "the email, scope or app_1 is wrong") {
+	for _, e := range answers(request{method: "GET", path: "/x?email=&scope&client_id=app_1"}, 400, "invalid_input", "the email, scope or app_1 is wrong", "") {
 		if e.Message != "the email, scope or app_1 is wrong" {
 			t.Errorf("names of the query are taken for secrets: %q", e.Message)
 		}
 	}
-	for _, e := range answers(post(public), 400, "invalid_input", message) {
+	for _, e := range answers(post(public), 400, "invalid_input", message, message) {
 		if e.Message != message || e.RequestID != message {
 			t.Errorf("got %q, %q", e.Message, e.RequestID)
 		}

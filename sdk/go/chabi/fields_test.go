@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -421,5 +422,98 @@ func TestTheGateGivesEveryCallerItsOwnFields(t *testing.T) {
 	second.User.Fields["team"] = "b"
 	if first.User.Fields["team"] != "a" {
 		t.Error("two callers share the fields")
+	}
+}
+
+func TestSharedFieldBodies(t *testing.T) {
+	const hidden = "status 400; the message repeats a secret of the request and is not shown"
+	for _, c := range sharedCases(t).Fields.Bodies {
+		text := must(json.Marshal(map[string]any{"error": map[string]any{"code": "validation_failed", "message": c.Text}}))(t)
+		_, err := answeredBy(t, 400, string(text)).Request(t.Context(), "PATCH", "/api/v1/users/me", RequestOptions{Bearer: NewSecret("access"), Body: c.Body})
+		if e := failed(t, err, ErrAPI, CodeValidationFailed); e.Message != hidden {
+			t.Errorf("%s: got the message %q", c.Name, e.Message)
+		}
+	}
+	// A struct without tags is written like that.
+	text := `{"error":{"code":"validation_failed","message":"no MARKER here"}}`
+	_, err := answeredBy(t, 400, text).Request(t.Context(), "PATCH", "/api/v1/users/me", RequestOptions{
+		Bearer: NewSecret("access"), Body: ProfileUpdate{Fields: map[string]any{"email": "MARKER"}},
+	})
+	noMarkerIn(t, failed(t, err, ErrAPI, CodeValidationFailed), "MARKER")
+}
+
+func TestSharedRequestIDs(t *testing.T) {
+	ask := func(name, id string, shown bool, r request) {
+		t.Helper()
+		inMeta := must(json.Marshal(map[string]any{"error": map[string]any{"code": "email_taken", "message": "m"}, "meta": map[string]any{"request_id": id}}))(t)
+		for where, client := range map[string]httpOptions{
+			"the body":   {client: canned(409, nil, string(inMeta))},
+			"the header": {client: canned(409, map[string]string{"X-Request-ID": id}, `{"error":{"code":"email_taken","message":"m"}}`)},
+		} {
+			_, err := mustTransport(t, "https://id.example.com", client).call(t.Context(), r)
+			want := ""
+			if shown {
+				want = id
+			}
+			if e := failed(t, err, ErrAPI, CodeEmailTaken); e.RequestID != want {
+				t.Errorf("%s, in %s: got the request ID %q, want %q", name, where, e.RequestID, want)
+			}
+		}
+	}
+	post := func(body any) request { return request{method: "POST", path: "/x", json: body} }
+	for _, c := range sharedCases(t).Fields.RequestIDs {
+		ask(c.Name, c.RequestID, c.Shown, post(map[string]any{"email": "ada@example.com", "password": NewSecret(goodPassword), "fields": c.Fields}))
+	}
+	// The rule is for all of a body, but not for what the application is known by.
+	ask("a short code in a form", "id-c0de-1", true, request{method: "POST", path: "/x", form: url.Values{"code": {"c0de"}}})
+	ask("the whole of it in a form", "C0DE", false, request{method: "POST", path: "/x", form: url.Values{"code": {"c0de"}}})
+	ask("percent-encoded", "a%2Fb", false, post(map[string]any{"password": "a/b"}))
+	ask("15 bytes", "id-0123456789abcde", true, post(map[string]any{"password": "0123456789abcde"}))
+	ask("16 bytes", "id-0123456789abcdef", false, post(map[string]any{"password": "0123456789abcdef"}))
+	ask("a short bearer token", "id-t0ken-1", false, request{method: "GET", path: "/x", authorization: "Bearer t0ken"})
+	ask("a short client secret", "id-s3cret-1", false, request{method: "POST", path: "/x", authorization: basicOf("app", "s3cret")})
+	ask("a short client secret in a form", "id-s3cret-1", false, request{method: "POST", path: "/x", form: url.Values{"client_secret": {"s3cret"}}})
+	ask("a short client secret in JSON", "id-s3cret-1", false, post(map[string]any{"client_secret": "s3cret"}))
+	ask("a short value of the query", "id-t0ken-1", false, request{method: "GET", path: "/x?token=t0ken"})
+}
+
+func TestARefusedValueNamesOnlyAPossibleField(t *testing.T) {
+	c := fakechabi.New(t)
+	client := publicOf(t, c)
+	register := func(r Registration) error {
+		r.Email, r.Password = "ada@example.com", NewSecret(goodPassword)
+		_, err := client.Register(t.Context(), r)
+		return err
+	}
+	update := func(u ProfileUpdate) error {
+		_, err := client.UpdateProfile(t.Context(), NewSecret("access"), u)
+		return err
+	}
+	const broken = "MARKER\xff"
+	long := strings.Repeat("a", 41)
+	for name, named := range map[string]bool{
+		"badge": true, "a": true, long[1:]: true, long: false, "MARKER": false, "marker@example.com": false, "9marker": false, "marker\n": false, "": false, broken: false,
+	} {
+		for what, value := range map[string]any{"a float64": 1.5, "a json.Number": number("1.5"), "a broken string": broken} {
+			fields := map[string]any{name: value}
+			for _, err := range []error{register(Registration{Fields: fields}), update(ProfileUpdate{Fields: fields})} {
+				notSent(t, what, c, 0, err, "MARKER", "1.5")
+				if err == nil {
+					continue
+				}
+				if named && !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) || !named && !strings.Contains(err.Error(), "a value in fields") {
+					t.Errorf("%s as %q gave %v", what, name, err)
+				}
+				if !named && (strings.Contains(err.Error(), "marker") || strings.Contains(err.Error(), long)) {
+					t.Errorf("%s: the name is in %v", what, err)
+				}
+			}
+		}
+	}
+	for _, err := range []error{register(Registration{Name: broken}), update(ProfileUpdate{Name: new(broken)})} {
+		notSent(t, "a name that is not UTF-8", c, 0, err, "MARKER")
+		if err != nil && !strings.Contains(err.Error(), ".Name") {
+			t.Errorf("the error does not say what is wrong: %v", err)
+		}
 	}
 }
