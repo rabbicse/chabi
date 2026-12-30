@@ -15,11 +15,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 )
 
 const (
@@ -36,6 +39,9 @@ const (
 	webhookBatch       = 20
 	webhookParallel    = 8
 	webhookMaxAttempts = 10
+	// webhookSendTimeout ends a send that the sender's own, shorter limit did
+	// not. A full batch, sent webhookParallel at a time, fits in the lease.
+	webhookSendTimeout = 15 * time.Second
 
 	webhookDisableAfter       = 24 * time.Hour
 	webhookDisableMinFailures = 5
@@ -411,6 +417,172 @@ func webhookDeliveryID(eventID, endpointID string) string {
 func newWebhookDelivery(id string, e *domain.WebhookEndpoint, eventID, eventType, payload string, now time.Time) *domain.WebhookDelivery {
 	return &domain.WebhookDelivery{ID: id, EndpointID: e.ID, TenantID: e.TenantID, EventID: eventID, EventType: eventType,
 		Payload: payload, State: domain.DeliveryPending, NextAttemptAt: now, CreatedAt: now, ExpiresAt: now.Add(webhookEventTTL)}
+}
+
+// DeliverWebhooks takes a batch of due deliveries, sends up to webhookParallel
+// of them at a time and records what came of each. It is one pass, and returns
+// how many results it recorded. A delivery it could not finish, because the
+// store failed or ctx ended, is taken again when its lease has run out.
+func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
+	if !s.WebhooksEnabled() {
+		return 0, nil
+	}
+	now, token := s.now(), security.NewID()
+	claimed, err := s.store.ClaimWebhookDeliveries(ctx, now, now.Add(webhookLease), token, webhookBatch)
+	if err != nil {
+		return 0, err
+	}
+	var (
+		workers sync.WaitGroup
+		handled atomic.Int64
+		slots   = make(chan struct{}, webhookParallel)
+		errs    = make([]error, len(claimed))
+	)
+	for i, d := range claimed {
+		slots <- struct{}{}
+		workers.Go(func() {
+			defer func() { <-slots }()
+			var recorded bool
+			if recorded, errs[i] = s.deliverWebhook(ctx, d, token); recorded {
+				handled.Add(1)
+			}
+		})
+	}
+	workers.Wait()
+	return int(handled.Load()), errors.Join(errs...)
+}
+
+// deliverWebhook makes one attempt at a claimed delivery and reports whether
+// its result was recorded.
+func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery, token string) (bool, error) {
+	if ctx.Err() != nil {
+		return false, nil // shutting down: start nothing new
+	}
+	e, err := s.store.GetWebhookEndpoint(ctx, d.TenantID, d.EndpointID)
+	if errors.Is(err, domain.ErrNotFound) || err == nil && e.Status != domain.WebhookActive {
+		s.endDelivery(d, domain.DeliveryFailed, webhook.ReasonEndpointNotActive)
+		return s.recordAttempt(ctx, nil, d, token)
+	}
+	if err != nil {
+		return false, err
+	}
+	secrets := s.signingSecrets(e)
+	if len(secrets) == 0 {
+		s.endDelivery(d, domain.DeliveryFailed, webhook.ReasonSecretUnreadable)
+		return s.recordAttempt(ctx, e, d, token)
+	}
+	body, err := json.Marshal(struct {
+		Version    int             `json:"version"`
+		DeliveryID string          `json:"delivery_id"`
+		Event      json.RawMessage `json:"event"`
+	}{1, d.ID, json.RawMessage(d.Payload)})
+	if err != nil {
+		return false, err
+	}
+	now := s.now()
+	if now.Add(webhookSendTimeout).After(d.LeaseUntil) {
+		// It waited too long for its turn. Another worker could take it
+		// during the send and send it too.
+		return false, nil
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, webhookSendTimeout)
+	res := s.webhooks.Send(sendCtx, webhook.Request{URL: e.URL, Body: body, Header: map[string]string{
+		"Content-Type":           "application/json",
+		"User-Agent":             "Chabi-Webhooks",
+		"Chabi-Event-Id":         d.EventID,
+		"Chabi-Event-Type":       d.EventType,
+		"Chabi-Delivery-Id":      d.ID,
+		"Chabi-Delivery-Attempt": itoa(d.Attempts + 1),
+		"Chabi-Signature":        webhook.Signature(secrets, now, body),
+	}})
+	cancel()
+	if ctx.Err() != nil {
+		return false, nil // a shutdown, not a failure of the receiver
+	}
+	d.Attempts++
+	d.LastStatus = res.Status
+	switch {
+	case res.OK():
+		s.endDelivery(d, domain.DeliveryDelivered, "")
+	case d.Attempts >= webhookMaxAttempts:
+		s.endDelivery(d, domain.DeliveryFailed, fixedReason(res.Reason))
+	default:
+		d.LastError = fixedReason(res.Reason)
+		d.NextAttemptAt = s.now().Add(s.opt.WebhookJitter(webhookBackoff[d.Attempts-1]))
+	}
+	return s.recordAttempt(ctx, e, d, token)
+}
+
+// signingSecrets opens the endpoint's current secret and, during the overlap
+// of a rotation, the previous one after it. It returns none if the current one
+// cannot be opened. A previous one that cannot be is left out.
+func (s *Service) signingSecrets(e *domain.WebhookEndpoint) [][]byte {
+	current, err := s.webhookVault.Open(sealWebhook, e.ID, e.Secret)
+	if err != nil || len(current) == 0 {
+		return nil
+	}
+	secrets := [][]byte{current}
+	if e.PreviousSecretUntil != nil && e.PreviousSecretUntil.After(s.now()) {
+		if previous, err := s.webhookVault.Open(sealWebhook, e.ID, e.PreviousSecret); err == nil && len(previous) > 0 {
+			secrets = append(secrets, previous)
+		}
+	}
+	return secrets
+}
+
+// fixedReason returns reason if it is one that a sender may give. Anything
+// else, which could be text from the receiver, is not kept.
+func fixedReason(reason string) string {
+	switch reason {
+	case webhook.ReasonBlockedAddress, webhook.ReasonDNS, webhook.ReasonConnect, webhook.ReasonTLS,
+		webhook.ReasonTimeout, webhook.ReasonRedirect, webhook.ReasonStatus:
+		return reason
+	}
+	return webhook.ReasonConnect
+}
+
+// endDelivery puts d in its final state.
+func (s *Service) endDelivery(d *domain.WebhookDelivery, state, reason string) {
+	now, keep := s.now(), webhookKeepFailed
+	if state == domain.DeliveryDelivered {
+		keep = webhookKeepDelivered
+	}
+	d.State, d.LastError, d.FinishedAt, d.ExpiresAt = state, reason, &now, now.Add(keep)
+}
+
+// recordAttempt writes d, whose LastError says how the attempt went, and
+// applies the result to e unless e is nil. It reports whether d was written.
+// It goes on if ctx ends, for at most auditTimeout: an answer that is not
+// recorded means sending the event again.
+func (s *Service) recordAttempt(ctx context.Context, e *domain.WebhookEndpoint, d *domain.WebhookDelivery, token string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+	defer cancel()
+	if d.LastError != "" {
+		s.log.Info("webhook delivery attempt failed", "delivery_id", d.ID, "webhook_id", d.EndpointID, "tenant_id", d.TenantID,
+			"attempts", d.Attempts, "state", d.State, "status", d.LastStatus, "reason", d.LastError)
+	}
+	err := s.store.FinishWebhookAttempt(ctx, d, token)
+	if errors.Is(err, store.ErrStale) {
+		s.log.Debug("webhook delivery taken over by another worker", "delivery_id", d.ID)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if e == nil {
+		return true, nil
+	}
+	now := s.now()
+	disabled, err := s.store.RecordWebhookResult(ctx, d.TenantID, d.EndpointID, store.WebhookResult{Success: d.LastError == "",
+		At: now, DisableIfFailingSince: now.Add(-webhookDisableAfter), MinFailures: webhookDisableMinFailures})
+	if err != nil && !errors.Is(err, domain.ErrNotFound) { // deleted meanwhile
+		return true, err
+	}
+	if disabled {
+		s.auditWebhook(ctx, e, "webhook.disabled", Meta{ActorType: "system", ActorID: "webhooks"},
+			map[string]string{"reason": domain.WebhookReasonFailures})
+	}
+	return true, nil
 }
 
 // auditWebhook records a change to an endpoint: in the tenant's audit trail,

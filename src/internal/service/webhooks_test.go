@@ -26,11 +26,12 @@ import (
 )
 
 // fakeSender stands in for the network: it records each request and answers
-// from a script, then with 200. It applies the real URL rules.
+// from a script, then with otherwise. It applies the real URL rules.
 type fakeSender struct {
-	mu       sync.Mutex
-	requests []webhook.Request
-	script   []webhook.Result
+	mu        sync.Mutex
+	requests  []webhook.Request
+	script    []webhook.Result
+	otherwise webhook.Result // the zero value means 200
 	// block, when not nil, holds each send until a value arrives or it is
 	// closed.
 	block chan struct{}
@@ -43,7 +44,10 @@ func (f *fakeSender) CheckURL(raw string) error {
 func (f *fakeSender) Send(ctx context.Context, r webhook.Request) webhook.Result {
 	f.mu.Lock()
 	f.requests = append(f.requests, r)
-	res := webhook.Result{Status: 200}
+	res := f.otherwise
+	if res == (webhook.Result{}) {
+		res.Status = 200
+	}
 	if len(f.script) > 0 {
 		res, f.script = f.script[0], f.script[1:]
 	}
@@ -53,9 +57,24 @@ func (f *fakeSender) Send(ctx context.Context, r webhook.Request) webhook.Result
 		select {
 		case <-block:
 		case <-ctx.Done():
+			return webhook.Result{Reason: webhook.ReasonConnect} // as the real one
 		}
 	}
 	return res
+}
+
+// sent returns the requests so far.
+func (f *fakeSender) sent() []webhook.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
+// answer makes every later request get res.
+func (f *fakeSender) answer(res webhook.Result) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.otherwise = res
 }
 
 var webhookKey = []byte("0123456789abcdef0123456789abcdef")
@@ -117,6 +136,13 @@ func TestWebhooksNeedTheKey(t *testing.T) {
 	}
 	if after := len(on.outbox()); before == 0 || after != before {
 		t.Errorf("the outbox held %d events, then %d", before, after)
+	}
+	e, _ := on.pokeHook(on.tenant.ID)
+	on.emit()
+	on.Clock.Advance(time.Second)
+	on.dispatchAll()
+	if n, err := off.DeliverWebhooks(ctx); n != 0 || err != nil || on.only(e).State != domain.DeliveryPending {
+		t.Errorf("deliver without a key: %d, %v", n, err)
 	}
 }
 

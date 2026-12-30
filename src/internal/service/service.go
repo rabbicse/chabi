@@ -96,7 +96,7 @@ type Meta struct {
 	IP        string
 	UserAgent string
 	RequestID string
-	ActorType string // "user", "application", "root", "anonymous"
+	ActorType string // "user", "application", "root", "anonymous", "system"
 	ActorID   string
 	// DeviceToken is the device_token a sign-in sent, or "". It must never be
 	// logged or audited.
