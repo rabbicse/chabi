@@ -5,7 +5,11 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"maps"
 	"net/url"
 	"regexp"
@@ -328,6 +332,85 @@ func webhookMatches(filters []string, typ string) bool {
 		prefix, ok := strings.CutSuffix(f, "*")
 		return ok && len(typ) > len(prefix) && strings.HasPrefix(typ, prefix)
 	})
+}
+
+// ---- events to deliveries ----
+
+// appendAudit stores an audit event, and with webhooks on its outbox row with
+// it. It reads no endpoint: which ones want the event is decided by
+// DispatchWebhooks, so that a request never waits for that.
+func (s *Service) appendAudit(ctx context.Context, e *domain.AuditEvent) error {
+	if !s.WebhooksEnabled() {
+		return s.store.AppendAuditEvent(ctx, e)
+	}
+	payload, err := json.Marshal(NewAuditLine(e))
+	if err != nil {
+		return err
+	}
+	return s.store.AppendAuditEventWithOutbox(ctx, e, &domain.WebhookEvent{ID: e.ID, TenantID: e.TenantID, Type: e.Type,
+		Payload: string(payload), CreatedAt: e.CreatedAt, ExpiresAt: e.CreatedAt.Add(webhookEventTTL)})
+}
+
+// DispatchWebhooks takes a batch of audit events from the outbox and makes a
+// delivery for each active endpoint whose filters pass the event. It is one
+// pass, and returns how many events it fanned out. An event it could not fan
+// out stays in the outbox until its lease runs out.
+//
+// Several instances may run it at once. A delivery's ID comes from the event
+// and the endpoint, so an event that is fanned out twice is delivered once.
+func (s *Service) DispatchWebhooks(ctx context.Context) (int, error) {
+	if !s.WebhooksEnabled() {
+		return 0, nil
+	}
+	now, token := s.now(), security.NewID()
+	events, err := s.store.ClaimWebhookEvents(ctx, now, now.Add(webhookLease), token, webhookBatch)
+	if err != nil {
+		return 0, err
+	}
+	handled := 0
+	var errs []error
+	endpoints := map[string][]*domain.WebhookEndpoint{} // by tenant, for this pass only
+	for _, ev := range events {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		active, ok := endpoints[ev.TenantID]
+		if !ok {
+			if active, err = s.store.ListActiveWebhookEndpoints(ctx, ev.TenantID); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			endpoints[ev.TenantID] = active
+		}
+		var deliveries []*domain.WebhookDelivery
+		for _, e := range active {
+			if webhookMatches(e.EventTypes, ev.Type) {
+				deliveries = append(deliveries, newWebhookDelivery(webhookDeliveryID(ev.ID, e.ID), e, ev.ID, ev.Type, ev.Payload, now))
+			}
+		}
+		switch err := s.store.FanOutWebhookEvent(ctx, ev.ID, token, deliveries); {
+		case err == nil:
+			handled++
+		case errors.Is(err, store.ErrStale):
+			s.log.Debug("webhook event taken over by another worker", "event_id", ev.ID)
+		default:
+			errs = append(errs, err)
+		}
+	}
+	return handled, errors.Join(errs...)
+}
+
+// webhookDeliveryID names the delivery of one event to one endpoint.
+func webhookDeliveryID(eventID, endpointID string) string {
+	sum := sha256.Sum256([]byte(eventID + "\x00" + endpointID))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// newWebhookDelivery is a delivery to e that is due at once.
+func newWebhookDelivery(id string, e *domain.WebhookEndpoint, eventID, eventType, payload string, now time.Time) *domain.WebhookDelivery {
+	return &domain.WebhookDelivery{ID: id, EndpointID: e.ID, TenantID: e.TenantID, EventID: eventID, EventType: eventType,
+		Payload: payload, State: domain.DeliveryPending, NextAttemptAt: now, CreatedAt: now, ExpiresAt: now.Add(webhookEventTTL)}
 }
 
 // auditWebhook records a change to an endpoint: in the tenant's audit trail,

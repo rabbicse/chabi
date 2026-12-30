@@ -316,7 +316,7 @@ func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targe
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
-	if err := s.store.AppendAuditEvent(ctx, e); err != nil {
+	if err := s.appendAudit(ctx, e); err != nil {
 		s.log.Error("audit event not recorded", "type", typ, "tenant_id", tenantID, "error", err)
 	}
 }

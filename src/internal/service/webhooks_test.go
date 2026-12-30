@@ -100,6 +100,24 @@ func TestWebhooksNeedTheKey(t *testing.T) {
 			t.Errorf("stored without a key: %d, %v", n, err)
 		}
 	}
+
+	// Nothing is enqueued, and what an instance with the key enqueued is left.
+	w.register("ada@example.com")
+	w.login("ada@example.com")
+	if left := w.outbox(); len(left) != 0 || len(w.trail(w.tenant.ID)) == 0 {
+		t.Errorf("%d events enqueued without a key", len(left))
+	}
+	on, _ := newHookWorld(t)
+	off, err := service.New(on.Store, testutil.KeyRing(t), nil,
+		service.Options{Issuer: "https://id.test", Clock: on.Clock.Now}, testutil.Logger())
+	must(t, err)
+	before := len(on.outbox())
+	if n, err := off.DispatchWebhooks(ctx); n != 0 || err != nil {
+		t.Errorf("dispatch without a key: %d, %v", n, err)
+	}
+	if after := len(on.outbox()); before == 0 || after != before {
+		t.Errorf("the outbox held %d events, then %d", before, after)
+	}
 }
 
 // The default jitter only lengthens a wait, by at most a tenth.
