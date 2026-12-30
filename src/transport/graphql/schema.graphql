@@ -1064,7 +1064,8 @@ type Mutation {
   """
   New, not independently reviewed. The token stops working; the invitation stays
   in the list as revoked. Fails with invitation_closed if it was accepted or
-  revoked already, and with invitation_in_progress while it is being accepted.
+  revoked already, with invitation_in_progress while it is being accepted, and with
+  conflict when it is resent at the same moment.
   Returns true.
   """
   revokeInvitation(tenantId: ID!, id: ID!): Boolean
