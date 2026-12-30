@@ -35,6 +35,8 @@ type fakeSender struct {
 	// block, when not nil, holds each send until a value arrives or it is
 	// closed.
 	block chan struct{}
+	// onSend, when not nil, runs during each send.
+	onSend func()
 }
 
 func (f *fakeSender) CheckURL(raw string) error {
@@ -51,8 +53,11 @@ func (f *fakeSender) Send(ctx context.Context, r webhook.Request) webhook.Result
 	if len(f.script) > 0 {
 		res, f.script = f.script[0], f.script[1:]
 	}
-	block := f.block
+	block, onSend := f.block, f.onSend
 	f.mu.Unlock()
+	if onSend != nil {
+		onSend()
+	}
 	if block != nil {
 		select {
 		case <-block:

@@ -433,17 +433,18 @@ func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	var (
-		workers sync.WaitGroup
-		handled atomic.Int64
-		slots   = make(chan struct{}, webhookParallel)
-		errs    = make([]error, len(claimed))
+		workers    sync.WaitGroup
+		handled    atomic.Int64
+		unreadable sync.Once
+		slots      = make(chan struct{}, webhookParallel)
+		errs       = make([]error, len(claimed))
 	)
 	for i, d := range claimed {
 		slots <- struct{}{}
 		workers.Go(func() {
 			defer func() { <-slots }()
 			var recorded bool
-			if recorded, errs[i] = s.deliverWebhook(ctx, d, token); recorded {
+			if recorded, errs[i] = s.deliverWebhook(ctx, d, token, &unreadable); recorded {
 				handled.Add(1)
 			}
 		})
@@ -453,8 +454,9 @@ func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
 }
 
 // deliverWebhook makes one attempt at a claimed delivery and reports whether
-// its result was recorded.
-func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery, token string) (bool, error) {
+// its result was recorded. unreadable is one for the whole pass: a wrong key is
+// logged once, not for each delivery.
+func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery, token string, unreadable *sync.Once) (bool, error) {
 	if ctx.Err() != nil {
 		return false, nil // shutting down: start nothing new
 	}
@@ -468,8 +470,14 @@ func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery,
 	}
 	secrets := s.signingSecrets(e)
 	if len(secrets) == 0 {
-		s.endDelivery(d, domain.DeliveryFailed, webhook.ReasonSecretUnreadable)
-		return s.recordAttempt(ctx, e, d, token)
+		// This server's key is wrong, or the record is damaged. Another
+		// attempt may find it put right, and the receiver is not to blame.
+		unreadable.Do(func() {
+			s.log.Error("a webhook signing secret cannot be opened; check that CHABI_WEBHOOK_KEY is the key it was sealed with",
+				"webhook_id", e.ID)
+		})
+		s.failAttempt(d, 0, webhook.ReasonSecretUnreadable)
+		return s.recordAttempt(ctx, nil, d, token)
 	}
 	body, err := json.Marshal(struct {
 		Version    int             `json:"version"`
@@ -496,21 +504,30 @@ func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery,
 		"Chabi-Signature":        webhook.Signature(secrets, now, body),
 	}})
 	cancel()
-	if ctx.Err() != nil {
-		return false, nil // a shutdown, not a failure of the receiver
-	}
-	d.Attempts++
-	d.LastStatus = res.Status
 	switch {
 	case res.OK():
+		d.Attempts++
+		d.LastStatus = res.Status
 		s.endDelivery(d, domain.DeliveryDelivered, "")
-	case d.Attempts >= webhookMaxAttempts:
-		s.endDelivery(d, domain.DeliveryFailed, fixedReason(res.Reason))
+	case ctx.Err() != nil:
+		return false, nil // a shutdown, not a failure of the receiver
 	default:
-		d.LastError = fixedReason(res.Reason)
-		d.NextAttemptAt = s.now().Add(s.opt.WebhookJitter(webhookBackoff[d.Attempts-1]))
+		s.failAttempt(d, res.Status, fixedReason(res.Reason))
 	}
 	return s.recordAttempt(ctx, e, d, token)
+}
+
+// failAttempt counts a failed attempt on d. It is due again after the next
+// wait of webhookBackoff, or failed for good after webhookMaxAttempts.
+func (s *Service) failAttempt(d *domain.WebhookDelivery, status int, reason string) {
+	d.Attempts++
+	d.LastStatus = status
+	if d.Attempts >= webhookMaxAttempts {
+		s.endDelivery(d, domain.DeliveryFailed, reason)
+		return
+	}
+	d.LastError = reason
+	d.NextAttemptAt = s.now().Add(s.opt.WebhookJitter(webhookBackoff[d.Attempts-1]))
 }
 
 // signingSecrets opens the endpoint's current secret and, during the overlap

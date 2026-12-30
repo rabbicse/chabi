@@ -1,9 +1,11 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/internal/webhook"
 )
 
@@ -603,37 +606,142 @@ func TestAnswerIsRecordedDuringShutdown(t *testing.T) {
 	}
 }
 
-func TestUnreadableSecretFailsTheDelivery(t *testing.T) {
+// Whoever answered 200 has the event, even if the shutdown began during the
+// send.
+func TestSuccessDuringShutdownIsRecorded(t *testing.T) {
 	w, f := newHookWorld(t)
 	e, _ := w.pokeHook(w.tenant.ID)
-	another, _ := w.pokeHook("")
-	sealed := w.storedHook("", another.ID).Secret
-	for name, secret := range map[string]string{"another endpoint's": sealed, "empty": "", "damaged": "xxxx"} {
-		stored := w.storedHook(w.tenant.ID, e.ID)
-		// The previous one still opens, but does not stand in for it.
-		if stored.PreviousSecret == "" {
-			until := w.Clock.Now().Add(time.Hour)
-			stored.PreviousSecret, stored.PreviousSecretUntil = stored.Secret, &until
-		}
-		stored.Secret = secret
-		must(t, w.Store.UpdateWebhookEndpoint(ctx, stored, time.Time{}))
-		failures := stored.ConsecutiveFailures
-		ev := w.emit()
-		w.pass()
-		d, err := w.Store.GetWebhookDelivery(ctx, w.tenant.ID, e.ID, deliveryID(ev.ID, e.ID))
-		must(t, err)
-		if d.State != domain.DeliveryFailed || d.LastError != "secret_unreadable" || d.Attempts != 0 || d.FinishedAt == nil ||
-			!d.ExpiresAt.Equal(w.Clock.Now().Add(30*24*time.Hour)) {
-			t.Errorf("%s secret: %+v", name, d)
-		}
-		for _, r := range f.sent() {
-			if r.Header["Chabi-Delivery-Id"] == d.ID {
-				t.Errorf("%s secret: sent", name)
+	w.emit()
+	w.dispatchAll()
+	running, stop := context.WithCancel(ctx)
+	f.onSend = stop
+	if n, err := w.Svc.DeliverWebhooks(running); n != 1 || err != nil {
+		t.Errorf("deliver: %d, %v", n, err)
+	}
+	if d := w.only(e); d.State != domain.DeliveryDelivered || d.Attempts != 1 || d.LastStatus != 200 {
+		t.Errorf("delivery %+v", d)
+	}
+	if got := w.storedHook(w.tenant.ID, e.ID); got.LastSuccessAt == nil {
+		t.Errorf("endpoint %+v", got)
+	}
+}
+
+// A secret that does not open is the server's trouble, not the receiver's: the
+// delivery is tried again up to the cap, and nothing counts against the
+// endpoint.
+func TestUnreadableSecretFailsTheDelivery(t *testing.T) {
+	for name, damage := range map[string]func(w *world) string{
+		"another endpoint's": func(w *world) string {
+			another, _ := w.pokeHook(w.tenant.ID)
+			sealed := w.storedHook(w.tenant.ID, another.ID).Secret
+			must(w.t, w.Svc.DeleteWebhook(ctx, w.tenant.ID, another.ID, meta))
+			return sealed
+		},
+		"empty":   func(*world) string { return "" },
+		"damaged": func(*world) string { return "xxxx" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, f := newHookWorld(t)
+			e, _ := w.pokeHook(w.tenant.ID)
+			// The previous one still opens, but does not stand in for it.
+			until := w.Clock.Now().Add(1000 * time.Hour)
+			e.PreviousSecret, e.PreviousSecretUntil = e.Secret, &until
+			e.Secret = damage(w)
+			must(t, w.Store.UpdateWebhookEndpoint(ctx, e, time.Time{}))
+			before := w.storedHook(w.tenant.ID, e.ID)
+			w.emit()
+			if n := w.pass(); n != 1 {
+				t.Fatalf("%d attempts, want 1", n)
+			}
+			d := w.only(e)
+			if d.State != domain.DeliveryPending || d.Attempts != 1 || d.LastError != "secret_unreadable" || d.LastStatus != 0 ||
+				!d.NextAttemptAt.Equal(w.Clock.Now().Add(time.Minute)) || d.FinishedAt != nil {
+				t.Fatalf("after one attempt: %+v", d)
+			}
+			for d.State == domain.DeliveryPending {
+				attempts := d.Attempts
+				w.Clock.Advance(d.NextAttemptAt.Sub(w.Clock.Now()))
+				w.pass()
+				if d = w.only(e); d.Attempts != attempts+1 {
+					t.Fatalf("attempt %d: %+v", attempts+1, d)
+				}
+			}
+			if d.State != domain.DeliveryFailed || d.Attempts != 10 || d.LastError != "secret_unreadable" || d.FinishedAt == nil ||
+				!d.ExpiresAt.Equal(w.Clock.Now().Add(30*24*time.Hour)) {
+				t.Errorf("after the cap: %+v", d)
+			}
+			if len(f.sent()) != 0 {
+				t.Errorf("%d requests", len(f.sent()))
+			}
+			if got := w.storedHook(w.tenant.ID, e.ID); !reflect.DeepEqual(got, before) {
+				t.Errorf("it counted against the endpoint: %+v", got)
+			}
+		})
+	}
+}
+
+// A server with the wrong key costs an event an attempt, not its delivery, and
+// says in the log what to check.
+func TestWrongKeyDelaysADelivery(t *testing.T) {
+	w, f := newHookWorld(t)
+	e, secret := w.pokeHook(w.tenant.ID)
+	server, _ := w.pokeHook("")
+	w.emit()
+	w.emit()
+	w.dispatchAll()
+
+	logs, mu := &bytes.Buffer{}, &sync.Mutex{}
+	wrongSender := &fakeSender{}
+	opt := service.Options{Issuer: "https://id.test", PBKDF2Iterations: 1000, Clock: w.Clock.Now}
+	hookOptions(wrongSender)(&opt)
+	opt.WebhookKey = []byte("another key, 32 bytes long......")
+	wrong, err := service.New(w.Store, testutil.KeyRing(t), w.Mail, opt,
+		slog.New(slog.NewTextHandler(&lockedWriter{w: logs, mu: mu}, nil)))
+	must(t, err)
+	if n, err := wrong.DeliverWebhooks(ctx); n != 4 || err != nil || len(wrongSender.sent()) != 0 {
+		t.Fatalf("with the wrong key: %d, %v, %d requests", n, err, len(wrongSender.sent()))
+	}
+	mu.Lock()
+	text := logs.String()
+	mu.Unlock()
+	errorLines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "level=ERROR") {
+			errorLines++
+			if !strings.Contains(line, "CHABI_WEBHOOK_KEY") ||
+				!strings.Contains(line, "webhook_id="+e.ID) && !strings.Contains(line, "webhook_id="+server.ID) {
+				t.Errorf("logged %s", line)
 			}
 		}
-		if got := w.storedHook(w.tenant.ID, e.ID); got.ConsecutiveFailures != failures+1 {
-			t.Errorf("%s secret: the endpoint counts %d failures, want %d", name, got.ConsecutiveFailures, failures+1)
+	}
+	if errorLines != 1 {
+		t.Errorf("%d errors logged for one pass", errorLines)
+	}
+	for _, x := range []string{"hooks.example", "s3cr3t", "whsec_", w.storedHook(w.tenant.ID, e.ID).Secret} {
+		if strings.Contains(text, x) {
+			t.Errorf("the log holds %q", x)
 		}
+	}
+
+	w.Clock.Advance(time.Minute)
+	if n := w.deliverAll(); n != 4 {
+		t.Fatalf("with the right key: %d attempts, want 4", n)
+	}
+	for _, hook := range []*domain.WebhookEndpoint{e, server} {
+		for _, d := range w.deliveriesOf(hook) {
+			if d.State != domain.DeliveryDelivered || d.Attempts != 2 || d.LastError != "" {
+				t.Errorf("delivery %+v", d)
+			}
+		}
+	}
+	verified := 0
+	for _, r := range f.sent() {
+		if webhook.Verify([]byte(secret), r.Header["Chabi-Signature"], r.Body, w.Clock.Now(), time.Minute) {
+			verified++
+		}
+	}
+	if verified != 2 {
+		t.Errorf("%d requests verify with the endpoint's secret, want 2", verified)
 	}
 }
 
