@@ -173,6 +173,47 @@ func TestSignUpClosedSocial(t *testing.T) {
 	}
 }
 
+// TestSignUpClosedGenericProvider: a provider that the tenant named gets the
+// same answer as Google and GitHub, whatever its own sign-up settings, and
+// for a new address as for one that has an account.
+func TestSignUpClosedGenericProvider(t *testing.T) {
+	for name, trust := range map[string]bool{"email_trusted": true, "email_not_trusted": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newGenericWorld(t)
+			w.configureOIDC("acme-sso", nil)
+			// Written into the store: the service refuses sign-up without trust.
+			p, err := w.Store.GetIdentityProvider(ctx, w.tenant.ID, "acme-sso")
+			must(t, err)
+			p.AllowSignUp, p.TrustEmailVerified = true, trust
+			must(t, w.Store.PutIdentityProvider(ctx, p, store.PutCondition{}))
+			ada := w.register("ada@example.com") // has an account, not linked
+			w.closeSignUp()
+			same := w.untouched()
+			for _, c := range []struct {
+				what string
+				user socialtest.OIDCUser
+			}{
+				{"a new address", socialtest.OIDCUser{Sub: "s-grace", Email: "grace@example.com", Name: "Grace", EmailVerified: true}},
+				{"a new address, not verified", socialtest.OIDCUser{Sub: "s-alan", Email: "alan@example.com", Name: "Alan", EmailVerified: false}},
+				{"a taken address", oidcAda},
+			} {
+				tok, u, err := w.signInAt(w.app, "acme-sso", c.user)
+				wantClosed(t, c.what, err)
+				if tok != nil || u != nil {
+					t.Fatalf("%s: a refusal returned a user", c.what)
+				}
+				same(c.what)
+			}
+			if ids, err := w.Store.ListExternalIdentities(ctx, w.tenant.ID, ada.ID); err != nil || len(ids) != 0 {
+				t.Fatalf("an identity was linked: %+v, %v", ids, err)
+			}
+			if n := w.failures(w.tenant.ID, "sign_up_closed"); n != 3 {
+				t.Fatalf("%d sign_up_closed audits, want 3", n)
+			}
+		})
+	}
+}
+
 func TestSignUpClosedLegacy(t *testing.T) {
 	w := newWorld(t, nil)
 	must(t, w.legacySignUp("ada", "ada@example.com"))
