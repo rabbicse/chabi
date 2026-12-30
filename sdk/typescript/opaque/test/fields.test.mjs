@@ -1,0 +1,99 @@
+// User fields at sign-up: what goes to the server, and what is never shown.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { inspect } from "node:util";
+import { signUp, fetchTransport, ChabiOpaqueError } from "../dist/index.js";
+import { fakeChabi } from "./fake-chabi.mjs";
+
+const PW = "correct-horse-1234";
+const MARKER = "VALUE-MARKER";
+const MOST = 9007199254740991; // 2^53 - 1
+const given = (extra = {}) => ({ email: "ada@example.com", password: PW, ...extra });
+
+async function rejection(promise) {
+  try {
+    await promise;
+  } catch (e) {
+    return e;
+  }
+  assert.fail("expected a rejection");
+}
+
+function assertClean(error, ...markers) {
+  for (const text of [String(error), JSON.stringify(error), JSON.stringify({ ...error }), inspect(error, { depth: Infinity }), String(error.stack)]) {
+    for (const marker of markers) assert.equal(text.toLowerCase().includes(String(marker).toLowerCase()), false, `${marker} in ${text}`);
+  }
+}
+
+test("fields go with the start of a sign-up, and only there", async () => {
+  const { transport, requests } = await fakeChabi();
+  const fields = { team: "Research", badge: MOST, least: -MOST, remote: false, note: null, left_out: undefined };
+  await signUp(transport, given({ fields }));
+  assert.deepEqual(requests.map((r) => r.op), ["register/start", "register/finish"]);
+  assert.equal(JSON.stringify(requests[0].body.fields), `{"team":"Research","badge":${MOST},"least":-${MOST},"remote":false,"note":null}`);
+  assert.equal("fields" in requests[1].body, false);
+
+  requests.length = 0;
+  await signUp(transport, given({ email: "b@example.com" }));
+  assert.equal("fields" in requests[0].body, false);
+});
+
+test("fetchTransport sends fields as JSON, under any name", async () => {
+  const sent = [];
+  const t = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: async (_url, init) => (sent.push(init.body), new Response("{}", { status: 500 })) });
+  const fields = JSON.parse(`{"constructor":"a","__proto__":"b","badge":${MOST}}`);
+  await rejection(signUp(t, given({ fields })));
+  const body = JSON.parse(sent[0]);
+  assert.equal(JSON.stringify(body.fields), JSON.stringify(fields));
+  assert.equal(body.client_id, "c");
+});
+
+test("a value that cannot be sent as it is, is refused before a request, by its name only", async () => {
+  const { transport, requests } = await fakeChabi();
+  for (const value of [NaN, Infinity, MOST + 1, -MOST - 1, 5n, Symbol(MARKER), () => MARKER, [MARKER], { a: MARKER }, new String(MARKER)]) {
+    const error = await rejection(signUp(transport, given({ fields: { ok: 1, badge: value } })));
+    assert.ok(error instanceof ChabiOpaqueError);
+    assert.deepEqual([error.status, error.code], [400, "invalid_input"]);
+    assert.match(error.message, /^fields\.badge /);
+    assertClean(error, MARKER, "9007199254740992", "NaN", "Infinity");
+    const unnamed = await rejection(signUp(transport, given({ fields: { [`${MARKER} x`]: value } })));
+    assert.match(unnamed.message, /^A value in fields /);
+    assertClean(unnamed, MARKER);
+  }
+  for (const fields of [null, MARKER, 7, [MARKER], new Map([["team", MARKER]])]) {
+    const error = await rejection(signUp(transport, given({ fields })));
+    assert.equal(error.code, "invalid_input");
+    assertClean(error, MARKER);
+  }
+  assert.equal(requests.length, 0);
+  // Every other rule is the server's.
+  await signUp(transport, given({ fields: { half: 1.5, Name: "" } }));
+  assert.deepEqual({ ...requests[0].body.fields }, { half: 1.5, Name: "" });
+});
+
+test("no error shows a value, also when the answer repeats the request", async () => {
+  for (const [name, value] of Object.entries({ team: MARKER, email: 'a "b"/\u00e9&MARKER', badge: MOST, remote: true })) {
+    const said = String(value);
+    const ascii = JSON.stringify(said).slice(1, -1).replace(/[^\x00-\x7f]|&/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).replaceAll("/", "\\/");
+    const errors = [
+      ...[said, said.toLowerCase(), ascii, encodeURIComponent(said), new URLSearchParams([["", said]]).toString().slice(1)].map((text) => ({ code: "invalid_input", message: `read ${text}: no` })),
+      { code: "invalid_input", message: "m", details: { [`fields.${name}`]: `not ${said}` } },
+      { code: said, message: "m" },
+      { code: `it was ${said}`, message: "m" },
+    ];
+    for (const error of errors) {
+      const t = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: async () => new Response(JSON.stringify({ error }), { status: 400 }) });
+      const got = await rejection(signUp(t, given({ fields: { [name]: value } })));
+      assert.ok(got instanceof ChabiOpaqueError);
+      assert.equal(got.status, 400);
+      assertClean(got, said, "MARKER", ascii);
+    }
+  }
+  // What repeats nothing stays, and details are a property to read.
+  const error = { code: "validation_failed", message: "request validation failed", details: { "fields.team": "is required" } };
+  const t = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: async () => new Response(JSON.stringify({ error }), { status: 400 }) });
+  const got = await rejection(signUp(t, given({ fields: { team: MARKER } })));
+  assert.deepEqual([got.code, got.message, got.details["fields.team"]], ["validation_failed", "request validation failed", "is required"]);
+  const down = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: async (_url, init) => { throw new TypeError(`cannot send ${init.body}`); } });
+  assertClean(await rejection(signUp(down, given({ fields: { team: MARKER } }))), MARKER);
+});

@@ -389,3 +389,50 @@ test("live: the set-up of MFA that a tenant requires", async () => {
   const replaced = await session.accessToken({ rejected: held.accessToken });
   assert.equal((await verifierFor(native.client_id).verify(replaced)).sub, third.id);
 });
+
+test("live: user fields", async () => {
+  // A tenant of its own, so that no other test has to fill in what this one requires.
+  const admin = (method, path, body) => app.request(method, `/api/v1/tenants${path}`, { bearer: env.CHABI_ADMIN_KEY, body });
+  const tenant = await admin("POST", "", { slug: `sdk-ts-fields-${randomBytes(8).toString("hex")}`, name: "User fields" });
+  const declare = (field) => admin("POST", `/${tenant.id}/user-fields`, field);
+  await declare({ name: "team", label: "Team", type: "string", options: ["Research", "Sales"], edit: "user", required_at_sign_up: true });
+  await declare({ name: "badge", label: "Badge", type: "integer", edit: "user" });
+  await declare({ name: "constructor", label: "Constructor", type: "boolean", edit: "user" });
+  await declare({ name: "note", label: "Note", type: "string" });
+  const token_fields = ["team", "badge", "constructor"];
+  const web = await admin("POST", `/${tenant.id}/applications`, { name: "web", type: "confidential", token_fields });
+  const native = await admin("POST", `/${tenant.id}/applications`, { name: "native", type: "public" });
+
+  const most = Number.MAX_SAFE_INTEGER;
+  const values = (members) => Object.assign(Object.create(null), members);
+  for (const [client, clientId, listed] of [
+    [new ConfidentialClient({ ...connection, clientId: web.client_id, clientSecret: web.client_secret }), web.client_id, true],
+    [new PublicClient({ ...connection, clientId: native.client_id }), native.client_id, false],
+  ]) {
+    const form = await client.signUpFields();
+    assert.deepEqual(form.map(({ raw, ...field }) => field), [
+      { name: "team", label: "Team", type: "string", options: ["Research", "Sales"], maxLength: 200, requiredAtSignUp: true },
+      { name: "badge", label: "Badge", type: "integer", options: [], maxLength: 0, requiredAtSignUp: false },
+      { name: "constructor", label: "Constructor", type: "boolean", options: [], maxLength: 0, requiredAtSignUp: false },
+    ]);
+
+    const given = newUser();
+    for (const [fields, key] of [[undefined, "team"], [{ team: "Legal" }, "team"], [{ team: "Sales", badge: 1.5 }, "badge"], [{ team: "Sales", note: "x" }, "note"], [{ team: "\ud800" }, "team"]]) {
+      const error = await refused(client.register({ ...given, fields }), 400, "validation_failed");
+      assert.deepEqual(Object.keys(error.details), [`fields.${key}`]);
+    }
+    const user = await client.register({ ...given, fields: { team: "Research", badge: most, constructor: false } });
+    assert.deepEqual(user.fields, values({ team: "Research", badge: most, constructor: false }));
+
+    const tokens = await client.login(given);
+    assert.deepEqual(tokens.user.fields, user.fields);
+    const claims = await verifierFor(clientId).verify(tokens.accessToken);
+    assert.deepEqual(claims.fields, listed ? user.fields : values({}));
+
+    const profile = await client.updateProfile(tokens.accessToken, { fields: { badge: -most, constructor: null } });
+    assert.deepEqual(profile.fields, values({ team: "Research", badge: -most }));
+    assert.deepEqual((await client.updateProfile(tokens.accessToken, { name: "Ada" })).fields, profile.fields);
+    assert.deepEqual((await client.profile(tokens.accessToken)).fields, profile.fields);
+    await refused(client.updateProfile(tokens.accessToken, {}), 400, "validation_failed");
+  }
+});

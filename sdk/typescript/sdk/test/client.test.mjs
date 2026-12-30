@@ -8,6 +8,8 @@ import { toAuthorization, toIntrospection, toProfile, toTokens, toUser } from ".
 import { startFakeChabi } from "./fake-chabi.mjs";
 
 const REDIRECT = "https://app.example.com/callback";
+/** What a user without values has. */
+const NO_FIELDS = Object.create(null);
 const AUTHORIZE = "/api/v1/oauth/authorize";
 const TOKEN = "/api/v1/oauth/token";
 const LOGIN = "/api/v1/auth/login";
@@ -83,7 +85,7 @@ test("register, login, profile, logout", () =>
     assert.equal(tokens.sessionId, tokens.raw.session_id);
     assert.equal(tokens.idToken, undefined);
     assert.equal(tokens.device, undefined);
-    assert.deepEqual({ ...tokens.user, raw: undefined }, { id: chabi.user.id, email: chabi.user.email, name: "Ada", emailVerified: true, raw: undefined });
+    assert.deepEqual({ ...tokens.user, raw: undefined }, { id: chabi.user.id, email: chabi.user.email, name: "Ada", emailVerified: true, fields: NO_FIELDS, raw: undefined });
     assert.deepEqual(last(chabi, LOGIN).body, { ...password(chabi), client_id: chabi.clientId });
 
     const wrong = await rejection(client.login({ email: chabi.user.email, password: "not the password" }));
@@ -484,7 +486,7 @@ test("a malformed answer is invalid_response", () =>
     assert.equal(bare.raw.added_later, true, "a member this version does not name is still in raw");
     chabi.alterNext("/api/v1/users/me", (d) => ({ id: d.id, email: d.email, roles: null }));
     const thin = await client.profile(tokens.accessToken);
-    assert.deepEqual({ ...thin, raw: undefined }, { id: chabi.user.id, email: chabi.user.email, name: "", emailVerified: false, roles: [], permissions: [], raw: undefined });
+    assert.deepEqual({ ...thin, raw: undefined }, { id: chabi.user.id, email: chabi.user.email, name: "", emailVerified: false, fields: NO_FIELDS, roles: [], permissions: [], raw: undefined });
   }));
 
 test("answers are converted or refused", () => {
@@ -496,7 +498,7 @@ test("answers are converted or refused", () => {
   assert.deepEqual(toTokens(raw, now), {
     accessToken: "a.b.c", tokenType: "Bearer", expiresIn: 900, expiresAt: now + 900_000, refreshToken: "rt_1", refreshExpiresIn: 2592000, sessionId: "s-1",
     scope: "openid", idToken: "d.e.f", device: { id: "dev-1", token: "dev_t" },
-    user: { id: "u-1", email: "ada@example.com", name: "Ada", emailVerified: true, raw: raw.user }, raw,
+    user: { id: "u-1", email: "ada@example.com", name: "Ada", emailVerified: true, fields: NO_FIELDS, raw: raw.user }, raw,
   });
   assert.equal(toTokens(raw, now).raw, raw);
   assert.deepEqual(toTokens({ access_token: "a.b.c", expires_in: 0 }, now), { accessToken: "a.b.c", tokenType: "Bearer", expiresIn: 0, expiresAt: now, raw: { access_token: "a.b.c", expires_in: 0 } });
@@ -504,7 +506,7 @@ test("answers are converted or refused", () => {
     assert.throws(() => toTokens(bad, now), (e) => e instanceof ChabiUnavailableError && e.code === "invalid_response" && e.cause === undefined);
   }
 
-  assert.deepEqual(toUser({ id: "u-1", email: "ada@example.com" }), { id: "u-1", email: "ada@example.com", name: "", emailVerified: false, raw: { id: "u-1", email: "ada@example.com" } });
+  assert.deepEqual(toUser({ id: "u-1", email: "ada@example.com" }), { id: "u-1", email: "ada@example.com", name: "", emailVerified: false, fields: NO_FIELDS, raw: { id: "u-1", email: "ada@example.com" } });
   assert.equal(toUser({ id: "u-1", email: "ada@example.com", email_verified: "true" }).emailVerified, false, "only true is true");
   for (const bad of [undefined, null, "u-1", [], {}, { id: "u-1" }, { email: "ada@example.com" }, { id: 1, email: "ada@example.com" }, { id: "u-1", email: "ada@example.com", name: 7 }]) {
     assert.throws(() => toUser(bad), (e) => e instanceof ChabiUnavailableError && e.code === "invalid_response");
@@ -548,7 +550,7 @@ test("request reaches other routes with the same errors", () =>
     const tokens = await client.login(password(chabi));
 
     const me = await client.request("GET", "/api/v1/users/me", { bearer: tokens.accessToken });
-    assert.deepEqual(me, { id: chabi.user.id, email: chabi.user.email, name: "Ada", email_verified: true, status: "active", roles: ["member"], permissions: ["notes:read"] });
+    assert.deepEqual(me, { id: chabi.user.id, email: chabi.user.email, name: "Ada", email_verified: true, status: "active", fields: {}, roles: ["member"], permissions: ["notes:read"] });
     assert.equal(last(chabi, "/api/v1/users/me").headers.authorization, `Bearer ${tokens.accessToken}`);
 
     const bad = await rejection(client.request("GET", "/api/v1/users/me", { bearer: "not-a-token" }));
