@@ -277,11 +277,17 @@ export async function addToSupport(admin: string, tenantId: string, roleId: stri
 - **The first argument is an administrator's access token or Chabi's root key.** Whoever has it
   controls the tenant, or all of Chabi. Keep it on your server, and out of logs, of code and of
   every browser bundle. These calls do not carry the application's client secret.
+- **A token that is bound to a key (DPoP) cannot be used here.** These calls send `Bearer` and no
+  proof, and Chabi refuses such a token without one. Take an administrator's token that was issued
+  without DPoP.
 - A role with the permission `chabi:admin` makes every member of the group an administrator.
 - The others are `listGroups`, `getGroup`, `updateGroup`, `deleteGroup`, `listGroupRoles`,
   `unassignGroupRole`, `listGroupMembers`, `removeGroupMember` and `listUserGroups`.
   `updateGroup` sends only what is given: `{ description: "" }` clears the description and keeps
-  the name.
+  the name. An empty name is refused before it is sent, as in `createGroup`.
+- An ID can be any text and stays one part of the path (`a/b` is sent as `a%2Fb`). Refused before
+  anything is sent: an empty one, one with a control character, and one with `.` or `..` as a
+  part of a path, such as `../x`, also percent-encoded.
 - `listGroups` and `listGroupMembers` give one page, `{ limit, offset }`: go on with a higher
   `offset` until a page has fewer entries than its `limit` (20 unless given, at most 100).
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
@@ -461,7 +467,8 @@ yourself, it rejects with `invalid_response` or resolves without a `refreshToken
 the old token again. An answer that is not Chabi's, such as a proxy's page or JSON without a
 `data` object, keeps the session.
 
-No message and no JSON form of an error holds a token, a password or a secret. `details`,
+No message and no JSON form of an error holds a token, a password or a secret: when an answer repeats
+one that the request sent, the message says that and nothing else, and `requestId` is absent. `details`,
 `mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with the error.
 
 ## Things to know

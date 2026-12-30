@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
+import json
 import re
+import threading
 import unittest
 from dataclasses import dataclass, replace
-from typing import Any
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Iterator
 
 from chabi import ChabiApiError, ChabiUnavailableError, Codes, Forwarded, Group, Role, User
 from chabi import _ops
@@ -17,6 +21,14 @@ from chabi.client import ConfidentialClient
 from tests.fake_chabi import ADMIN_TOKEN, GROUP, MEMBER, ROLE, FakeChabi
 from tests.test_client import body_of, shown
 from tests.test_confidential import SECRET, basic, server_side
+
+# The same in the tests of the Go and the TypeScript SDK.
+REFUSED = (
+    *("", ".", "..", "../x", "a/..", "a/../b", "a/./b", "..\\x", "a\\..", "a\\.\\b"),
+    *("%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e"),
+    *("a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00"),
+    *("a\nb", "a\x00", "\x7f", "\u0085", "\ud800"),
+)
 
 GROUPS = "/api/v1/tenants/{}/groups"
 ONE = GROUPS + "/{}"
@@ -115,6 +127,66 @@ def over(transport: Any, later: Any) -> tuple[Any, ...]:
     )
 
 
+def ask(client: Any, method: str, path: str, bearer: str | None = None) -> Any:
+    """What the generic request returns, of either client."""
+    result = client.request(method, path, bearer=bearer)
+    if not inspect.isawaitable(result):
+        return result
+
+    async def waited() -> Any:
+        return await result
+
+    return asyncio.run(waited())
+
+
+# What each kind of server makes of the Authorization header it got.
+REPEATS: dict[str, Any] = {
+    "text": lambda said: said.encode(),
+    "message": lambda said: json.dumps({"error": {"code": "forbidden", "message": f"not with {said}"}}).encode(),
+    "code": lambda said: json.dumps({"error": {"code": said.split(" ")[-1], "message": "m"}}).encode(),
+    "whole-code": lambda said: json.dumps({"error": {"code": said, "message": "m"}}).encode(),
+    "request-id": lambda said: json.dumps(
+        {"error": {"code": "forbidden", "message": "m"}, "meta": {"request_id": said}}
+    ).encode(),
+    "header": lambda said: b'{"error":{"code":"forbidden","message":"m"}}',
+    "oauth": lambda said: json.dumps({"error": "invalid_client", "error_description": said}).encode(),
+    "details": lambda said: json.dumps(
+        {"error": {"code": "forbidden", "message": said, "details": {}}, "data": said}
+    ).encode(),
+}
+
+
+class _Repeats(BaseHTTPRequestHandler):
+    def _answer(self) -> None:
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        said = self.headers["authorization"]
+        way = next(part for part in self.path.split("?")[0].split("/") if part in REPEATS)
+        body = REPEATS[way](said)
+        self.send_response(403)
+        self.send_header("X-Request-ID", said)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def repeating() -> Iterator[str]:
+    """A server that repeats the Authorization header, in the way that the path names."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Repeats) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class GroupsTest(unittest.TestCase):
     def test_the_calls_are_the_administrators(self) -> None:
         encoded = basic("app_test", SECRET).removeprefix("Basic ")
@@ -155,6 +227,12 @@ class GroupsTest(unittest.TestCase):
                             ("a#b", "a%23b"),
                             ("a%2Fb", "a%252Fb"),
                             ("a{}b", "a%7B%7Db"),
+                            ("a\\b", "a%5Cb"),
+                            ("a..b", "a..b"),
+                            ("...", "..."),
+                            ("a/.b", "a%2F.b"),
+                            ("100%", "100%25"),
+                            ("x" * 4000, "x" * 4000),
                             ("a b", "a%20b"),
                             ("\u00e9", "%C3%A9"),
                         ):
@@ -164,7 +242,7 @@ class GroupsTest(unittest.TestCase):
                                     fake.requests[-1]["path"], call.path.format(*with_id(escaped)) + call.query
                                 )
                         before = len(fake.requests)
-                        for value in ("", ".", "..", "\ud800", None, 7):
+                        for value in (*REFUSED, None, 7):
                             with self.subTest(client=type(client).__name__, call=call.name, i=i, value=value):
                                 with self.assertRaises((ValueError, TypeError)) as caught:
                                     use(client, call, ids=with_id(value))
@@ -189,6 +267,9 @@ class GroupsTest(unittest.TestCase):
                 for name, description in (("", None), (None, None), (7, None), ("help", 7)):
                     with self.assertRaises((ValueError, TypeError)):
                         use(client, Call("create_group", "", "", IDS[:1], None, (name, description)))
+                for name in ("", 7):
+                    with self.assertRaises((ValueError, TypeError)):
+                        use(client, Call("update_group", "", "", IDS, None, named=(("name", name),)))
                 self.assertEqual(len(fake.requests), before)
 
     def test_pages(self) -> None:
@@ -262,6 +343,40 @@ class GroupsTest(unittest.TestCase):
                                 use(client, call, bearer)
                             self.assertNotIn(ADMIN_TOKEN, shown(refused.exception))
             self.assertEqual(fake.requests, [])
+
+    def test_a_server_that_repeats_the_authorization_header(self) -> None:
+        with repeating() as url:
+            clients = (ConfidentialClient(url, "app_test", SECRET), AsyncConfidentialClient(url, "app_test", SECRET))
+            for client in clients:
+                for way in REPEATS:
+                    for call in CALLS:
+                        with self.subTest(client=type(client).__name__, call=call.name, way=way):
+                            with self.assertRaises((ChabiApiError, ChabiUnavailableError)) as caught:
+                                use(client, call, ids=(way, *call.ids[1:]))
+                            self.assertNotIn(ADMIN_TOKEN, shown(caught.exception) + repr(vars(caught.exception)))
+                    # The generic request, and the own secret of the application with a call that carries it.
+                    encoded = basic("app_test", SECRET).removeprefix("Basic ")
+                    for method, bearer in (("GET", ADMIN_TOKEN), ("POST", None)):
+                        with self.subTest(client=type(client).__name__, method=method, way=way):
+                            with self.assertRaises((ChabiApiError, ChabiUnavailableError)) as caught:
+                                ask(client, method, f"/{way}", bearer)
+                            for own in (ADMIN_TOKEN, SECRET, encoded):
+                                self.assertNotIn(own, shown(caught.exception) + repr(vars(caught.exception)))
+
+    def test_an_id_that_is_the_token_is_not_shown(self) -> None:
+        def broken(request: Request) -> Response:
+            raise OSError("no")
+
+        async def broken_later(request: Request) -> Response:
+            return broken(request)
+
+        for client in (*over(broken, broken_later), *answered(500, ""), *answered(502, "<html>")):
+            for call in CALLS:
+                for i in range(len(call.ids)):
+                    with self.subTest(call=call.name, i=i):
+                        with self.assertRaises((ChabiApiError, ChabiUnavailableError)) as caught:
+                            use(client, call, ids=(*call.ids[:i], ADMIN_TOKEN, *call.ids[i + 1 :]))
+                        self.assertNotIn(ADMIN_TOKEN, shown(caught.exception))
 
     def test_an_answer_has_to_be_one(self) -> None:
         good = '{"id":"i","tenant_id":"t","name":"n","description":"","created_at":"c","updated_at":"u"}'

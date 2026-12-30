@@ -290,8 +290,8 @@ export class ConfidentialClient {
   }
 
   /**
-   * Changes what is given. The roles and members stay. It overwrites what somebody else
-   * changed since the group was read.
+   * Changes what is given; an empty name is refused. The roles and members stay. It overwrites
+   * what somebody else changed since the group was read.
    */
   async updateGroup(bearer: string, tenantId: string, groupId: string, input: GroupUpdate, call?: Call): Promise<Group> {
     return toGroup(await manage(this.#api, UPDATE_GROUP, bearer, { tenantId, groupId }, { body: changedGroup(input) }, extraOf(call)));

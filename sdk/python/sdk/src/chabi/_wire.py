@@ -13,7 +13,8 @@ import urllib.parse
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Mapping
 
-from .errors import ChabiUnavailableError, api_error
+from ._secrets import RequestSecrets
+from .errors import ChabiError, ChabiUnavailableError, api_error
 
 MAX_BODY_BYTES = 1 << 20
 """The most of an answer that is read (1 MiB). A longer one is not Chabi's."""
@@ -53,6 +54,8 @@ class Response:
     status: int
     headers: Mapping[str, str] = field(repr=False)
     body: bytes = field(repr=False)
+    # The request it answers, where the SDK set it: no error repeats a secret of that one.
+    request: Request | None = field(default=None, repr=False, compare=False)
 
 
 def build(
@@ -190,19 +193,39 @@ def read(response: Response, *, plain: bool = False) -> Any:
     a successful answer returns the object itself (the token endpoint, the key set).
     An error answer raises ``ChabiApiError`` with Chabi's code; an answer that is not
     one of Chabi's shapes raises ``ChabiUnavailableError("invalid_response")``.
+    No error repeats a secret of the request, when the answer says which one it is for.
     """
     status = response.status
     ok = 200 <= status < 300
-    request_id = response.headers.get("x-request-id") or None
+    asked = response.request
+    secrets = RequestSecrets(asked.path, asked.headers, asked.body) if asked else RequestSecrets("", {}, None)
+
+    def message_of(said: str) -> str:
+        if secrets.quoted_in(said):
+            return f"status {status}; the message repeats a secret of the request and is not shown"
+        return said
+
+    def request_id_of(said: object) -> str | None:
+        return said if isinstance(said, str) and said and not secrets.quoted_in(said) else None
+
+    request_id = request_id_of(response.headers.get("x-request-id"))
     retry_after = _retry_after(response.headers.get("retry-after"))
+
+    def unexpected() -> ChabiError:
+        return api_error(
+            status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
+        )
+
+    def unusable(why: str) -> ChabiError:
+        """For an error whose code cannot be one, or repeats a secret."""
+        return _invalid(why) if ok else unexpected()
+
     if len(response.body) > MAX_BODY_BYTES:
         raise _invalid("the answer is too large")
     if not response.body:
         if ok:
             return None
-        raise api_error(
-            status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
-        )
+        raise unexpected()
     parsed = True
     answer: Any = None
     try:
@@ -221,6 +244,8 @@ def read(response: Response, *, plain: bool = False) -> Any:
         code = error.get("code")
         if not isinstance(code, str) or not code:
             raise _invalid("the error has no code")
+        if not secrets.allow_code(code):
+            raise unusable("the error has no code")
         message = error.get("message")
         details = error.get("details")
         meta = answer.get("meta")
@@ -228,30 +253,30 @@ def read(response: Response, *, plain: bool = False) -> Any:
         raise api_error(
             status,
             code,
-            message if isinstance(message, str) else "",
+            message_of(message) if isinstance(message, str) else "",
             details={
                 name: value
                 for name, value in (details.items() if isinstance(details, dict) else ())
                 if isinstance(name, str) and isinstance(value, str)
             },
-            request_id=from_meta if isinstance(from_meta, str) and from_meta else request_id,
+            request_id=request_id_of(from_meta) if isinstance(from_meta, str) and from_meta else request_id,
             retry_after=retry_after,
         )
     if isinstance(error, str) and error:
+        if not secrets.allow_code(error):
+            raise unusable("the error is not a code")
         description = answer.get("error_description")
         raise api_error(
             status,
             error,
-            description if isinstance(description, str) and description else error,
+            message_of(description) if isinstance(description, str) and description else error,
             request_id=request_id,
             retry_after=retry_after,
         )
     if error is not None:
         raise _invalid("the error is not an object or a code")
     if not ok:
-        raise api_error(
-            status, "unexpected", _unexpected(status), request_id=request_id, retry_after=retry_after
-        )
+        raise unexpected()
     if plain:
         return answer
     if "data" not in answer and "meta" not in answer:

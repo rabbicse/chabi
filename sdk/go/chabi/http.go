@@ -31,7 +31,7 @@ const (
 	maxAnswerBytes = 1 << 20
 	// maxMessageBytes is how much of a message is kept. Chabi's own are shorter.
 	maxMessageBytes = 256
-	// minLongSecretBytes is the length from which a secret is looked for inside a code too.
+	// minLongSecretBytes is the length from which a secret is looked for inside a code or a path too.
 	minLongSecretBytes = 16
 	defaultTimeout     = 10 * time.Second
 	userAgent          = "chabi-sdk-go/" + Version
@@ -317,14 +317,13 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	if err != nil {
 		return nil, err
 	}
-	// What an error says about the call: not the query, a header or the body.
-	path, _, _ := strings.Cut(r.path, "?")
-	label := r.method + " " + path
+
+	whole, secrets := r.form != nil, secretsIn(r, body)
+	label := labelOf(r, secrets)
 
 	// An application's own transport may not look at the context, and must not hold the caller:
 	// a Session would be stuck. What it brings after that is dropped, unless givenUp takes it.
 	broken := unavailable(CodeUnavailable, label+": the HTTP client panicked", errPanicked)
-	whole, secrets := r.form != nil, secretsIn(r, body)
 	ended := apart(broken, func() (json.RawMessage, error) { return t.send(ctx, req, label, whole, secrets) })
 	select {
 	case o := <-ended:
@@ -340,6 +339,32 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 		}
 		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, limited.Err()))
 	}
+}
+
+// labelOf is what an error says about the call: the method and the path. Not the query, a
+// header or the body, and not a path that has one of the secrets in it, such as a token that
+// was given in place of an ID.
+func labelOf(r request, secrets []string) string {
+	path, _, _ := strings.Cut(r.path, "?")
+	if quotes(path, longOnes(secrets)) || slices.ContainsFunc(strings.Split(path, "/"), func(segment string) bool {
+		decoded, _ := url.PathUnescape(segment)
+		return slices.Contains(secrets, decoded)
+	}) {
+		return r.method + " (the path repeats a secret of the request and is not shown)"
+	}
+	return r.method + " " + path
+}
+
+// longOnes are the secrets that are looked for inside another text too. A short one, such as
+// a password, may well be a part of a good code or path, and is compared with the whole of it.
+func longOnes(secrets []string) []string {
+	var long []string
+	for _, secret := range secrets {
+		if len(secret) >= minLongSecretBytes {
+			long = append(long, secret)
+		}
+	}
+	return long
 }
 
 // outcome is what a function returned.
@@ -407,14 +432,7 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool, secre
 		}
 		return shorten(said)
 	}
-	// A short secret, such as a password, may well be a part of a good code, and is compared
-	// with the whole of it.
-	var long []string
-	for _, secret := range secrets {
-		if len(secret) >= minLongSecretBytes {
-			long = append(long, secret)
-		}
-	}
+	long := longOnes(secrets)
 	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) && !quotes(code, long) }
 	failure := func(code, message string, details map[string]string) *Error {
 		e := apiError(status, code, message, details)

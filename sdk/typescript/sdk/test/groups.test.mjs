@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { inspect } from "node:util";
 import { ChabiApiError, ChabiError, ChabiUnavailableError, Codes } from "../dist/index.js";
 import { ROUTES } from "../dist/api.js";
@@ -9,6 +10,12 @@ import { ADMIN_TOKEN, GROUP, MEMBER, ROLE, startFakeChabi } from "./fake-chabi.m
 
 const SECRET = "SECRET-MARKER";
 const GROUPS = "/api/v1/tenants/{}/groups";
+/** The same in the tests of the Go and the Python SDK. */
+const REFUSED = [
+  "", ".", "..", "../x", "a/..", "a/../b", "a/./b", "..\\x", "a\\..", "a\\.\\b",
+  "%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e", "a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00",
+  "a\nb", "a\x00", "\x7f", "\u0085", "\ud800",
+];
 const ONE = `${GROUPS}/{}`;
 
 const camel = (raw) => ({ id: raw.id, tenantId: raw.tenant_id, name: raw.name, description: raw.description, createdAt: raw.created_at, updatedAt: raw.updated_at, raw });
@@ -90,12 +97,12 @@ test("an ID is one segment of the path", () =>
   withClient(async (chabi, client) => {
     for (const call of CALLS) {
       for (let i = 0; i < call.ids.length; i++) {
-        for (const [id, escaped] of [["a/b", "a%2Fb"], ["a?b", "a%3Fb"], ["a#b", "a%23b"], ["a%2Fb", "a%252Fb"], ["a\\b", "a%5Cb"], ["a{id}", "a%7Bid%7D"], ["$&", "%24%26"], ["%2e%2e", "%252e%252e"], ["\u00e9", "%C3%A9"]]) {
+        for (const [id, escaped] of [["a/b", "a%2Fb"], ["a?b", "a%3Fb"], ["a#b", "a%23b"], ["a%2Fb", "a%252Fb"], ["a\\b", "a%5Cb"], ["a{id}", "a%7Bid%7D"], ["$&", "%24%26"], ["a b", "a%20b"], ["a..b", "a..b"], ["...", "..."], ["a/.b", "a%2F.b"], ["100%", "100%25"], ["x".repeat(4000), "x".repeat(4000)], ["\u00e9", "%C3%A9"]]) {
           await use(client, call, { ids: call.ids.with(i, id) });
           assert.equal(chabi.requests.at(-1).url, pathOf(call, call.ids.with(i, escaped)) + (call.query ?? ""), `${call.name}, ID ${i}`);
         }
         const before = chabi.requests.length;
-        for (const id of ["", ".", "..", "\ud800", undefined, null, 7]) {
+        for (const id of [...REFUSED, undefined, null, 7]) {
           const error = await rejection(use(client, call, { ids: call.ids.with(i, id) }));
           assert.ok(error instanceof TypeError && !(error instanceof ChabiError), `${call.name} with ${String(id)}: ${error}`);
           assert.match(error.message, /^(tenant|group|role|user)Id /);
@@ -124,7 +131,7 @@ test("a group is sent with what is given, and nothing else", () =>
     for (const given of [undefined, null, {}, { name: "" }, { name: 7 }, { name: "help", description: null }]) {
       assert.ok((await rejection(client.createGroup(...ids, given))) instanceof TypeError);
     }
-    for (const given of [undefined, null, { name: null }, { description: 7 }]) {
+    for (const given of [undefined, null, { name: null }, { name: "" }, { name: "", description: "x" }, { description: 7 }]) {
       assert.ok((await rejection(client.updateGroup(...ids, "group-1", given))) instanceof TypeError);
     }
     assert.equal(chabi.requests.length, before);
@@ -187,6 +194,65 @@ test("the administrator's token is in no error", () =>
     }
     assert.equal(chabi.requests.length, 0);
   }));
+
+/** What each kind of server makes of the Authorization header it got. */
+const REPEATS = {
+  text: (said) => said,
+  message: (said) => JSON.stringify({ error: { code: "forbidden", message: `not with ${said}` } }),
+  code: (said) => JSON.stringify({ error: { code: said.split(" ").at(-1), message: "m" } }),
+  "whole-code": (said) => JSON.stringify({ error: { code: said, message: "m" } }),
+  "no-message": (said) => JSON.stringify({ error: { code: said.split(" ").at(-1) } }),
+  "request-id": (said) => JSON.stringify({ error: { code: "forbidden", message: "m" }, meta: { request_id: said } }),
+  header: () => '{"error":{"code":"forbidden","message":"m"}}',
+  oauth: (said) => JSON.stringify({ error: "invalid_client", error_description: said }),
+};
+
+test("a server that repeats the Authorization header puts it into no error", async () => {
+  // It does so in the way that the path names.
+  const server = createServer((request, response) => {
+    const said = request.headers.authorization;
+    const way = request.url.split("?")[0].split("/").find((part) => part in REPEATS);
+    request.resume();
+    response.writeHead(403, { "X-Request-ID": said });
+    response.end(REPEATS[way](said));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const client = new ConfidentialClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, clientId: "app_test", clientSecret: SECRET });
+    const basic = Buffer.from(`app_test:${SECRET}`).toString("base64");
+    for (const way of Object.keys(REPEATS)) {
+      for (const call of CALLS) {
+        const error = await rejection(use(client, call, { ids: call.ids.with(0, way) }));
+        assert.ok(error instanceof ChabiError, `${call.name}, ${way}: ${error}`);
+        assertClean(error, ADMIN_TOKEN);
+      }
+      assertClean(await rejection(client.request("GET", `/${way}`, { bearer: ADMIN_TOKEN })), ADMIN_TOKEN);
+      const own = await rejection(client.request("POST", `/${way}`));
+      assertClean(own, SECRET);
+      assertClean(own, basic);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("an ID that is the token by mistake is in no error", async () => {
+  const broken = [
+    over(async () => {
+      throw new TypeError("no");
+    }),
+    answered(500, ""),
+    answered(500, "{}"),
+    answered(502, "<html>"),
+    over(async () => new Response(null, { status: 302 })),
+  ];
+  for (const call of CALLS) {
+    for (let i = 0; i < call.ids.length; i++) {
+      for (const one of broken) assertClean(await rejection(use(one, call, { ids: call.ids.with(i, ADMIN_TOKEN) })), ADMIN_TOKEN);
+    }
+  }
+});
 
 test("an answer about groups has to be one", async () => {
   const good = { id: "i", tenant_id: "t", name: "n", description: "", created_at: "c", updated_at: "u" };

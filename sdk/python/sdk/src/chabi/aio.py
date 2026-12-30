@@ -34,6 +34,7 @@ from . import _ops
 from ._http import (
     BaseUrl,
     TransportFailure,
+    answer_to,
     check_outgoing,
     failure_of,
     is_redirect,
@@ -122,7 +123,6 @@ async def _send(
 ) -> Response:
     """As ``_http.send``, with ``httpx``: over a connection of its own, or with the given ``client``."""
     check_outgoing(url, request)
-    place = place_of(request, where)
     failure: TransportFailure | None = None
     status = 0
     headers: dict[str, str] = {}
@@ -172,20 +172,22 @@ async def _send(
     except Exception as error:  # noqa: BLE001
         failure = failure_of(error)
     if failure is not None:
-        raise unanswered(place, failure)
+        raise unanswered(place_of(request, where), failure)
     if is_redirect(status):
-        raise redirected(place)
+        raise redirected(place_of(request, where))
     return Response(status, headers, bytes(body[: MAX_BODY_BYTES + 1]))
 
 
 async def _exchange(transport: AsyncTransport, request: Request) -> Response:
     """As ``_http.exchange``."""
     try:
-        return await transport(request)
+        given = await transport(request)
     except ChabiError:
         raise
     except Exception as error:  # noqa: BLE001
         failure = failure_of(error)
+    else:
+        return answer_to(request, given)
     raise unanswered(place_of(request), failure)
 
 

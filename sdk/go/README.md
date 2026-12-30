@@ -311,10 +311,16 @@ func addToSupport(ctx context.Context, client *chabi.ConfidentialClient, admin c
 - **The bearer is an administrator's access token or Chabi's root key.** Whoever has it controls the
   tenant, or all of Chabi. Keep it on your server, and out of logs and of code. These calls do not carry
   the application's client secret.
+- **A token that is bound to a key (DPoP) cannot be used here.** These calls send `Bearer` and no proof,
+  and Chabi refuses such a token without one. Take an administrator's token that was issued without DPoP.
 - A role with the permission `chabi:admin` makes every member of the group an administrator.
 - The others are `ListGroups`, `GetGroup`, `UpdateGroup`, `DeleteGroup`, `ListGroupRoles`,
   `UnassignGroupRole`, `ListGroupMembers`, `RemoveGroupMember` and `ListUserGroups`. `UpdateGroup` sends
-  only the fields that are not nil: `chabi.GroupUpdate{Description: new("")}` clears the description.
+  only the fields that are not nil: `chabi.GroupUpdate{Description: new("")}` clears the description. An
+  empty name is refused before it is sent, here as in `CreateGroup`.
+- An ID can be any text and stays one part of the path (`a/b` is sent as `a%2Fb`). Refused before
+  anything is sent: an empty one, one with a control character, and one with `.` or `..` as a part
+  of a path, such as `../x`, also percent-encoded.
 - `ListGroups` and `ListGroupMembers` give one page: go on with a higher offset until a page has fewer
   entries than its limit (20 when it is 0, and at most 100).
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the meantime.

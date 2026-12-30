@@ -4,6 +4,7 @@
  * raises the typed errors. Both clients sit on it; it is not exported from any entry.
  */
 import { apiError, ChabiUnavailableError } from "./errors.js";
+import { secretsOf } from "./secrets.js";
 
 /** The largest answer that is read. Chabi's own answers are far smaller. */
 export const MAX_BODY_BYTES = 1 << 20;
@@ -208,8 +209,6 @@ export function createHttp(options: HttpOptions): Http {
     // `..` (also as %2e%2e, or behind a backslash) is resolved by now: a base URL with a
     // path of its own shares its host with something else, which must not get this call.
     if (url.origin !== origin || !url.pathname.startsWith(`${basePath}/`)) throw new TypeError("the path must stay under the base URL");
-    // What an error says about the call: the method and the path. Not the query, a header or the body.
-    const label = `${method} ${url.pathname}`;
 
     const headers: Record<string, string> = { ...callOptions.headers };
     for (const name of Object.keys(headers)) {
@@ -227,6 +226,11 @@ export function createHttp(options: HttpOptions): Http {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
       payload = new URLSearchParams(form).toString();
     }
+
+    const secrets = secretsOf({ authorization: headers["Authorization"], query: url.search.slice(1), json: form === undefined ? payload : undefined, form });
+    // What an error says about the call: the method and the path. Not the query, a header or the body,
+    // and not a path with a secret in it, such as a token that was given in place of an ID.
+    const label = `${method} ${secrets.inPath(url.pathname) ? "(the path repeats a secret of the request and is not shown)" : url.pathname}`;
 
     const doFetch = customFetch ?? globalThis.fetch;
     let response: Response;
@@ -260,13 +264,17 @@ export function createHttp(options: HttpOptions): Http {
     const status = response.status;
     const ok = status >= 200 && status < 300;
     const invalid = (why: string) => new ChabiUnavailableError("invalid_response", `${label}: the answer (status ${status}) ${why}`);
-    const failure = (code: string, message: string, details?: Record<string, string>, requestId?: string) =>
+    // No error repeats a secret of the request, whoever answered.
+    const messageOf = (said: string) =>
+      secrets.quotedIn(said) ? `status ${status}; the message repeats a secret of the request and is not shown` : said;
+    const requestIdOf = (said: string | null) => (said === null || secrets.quotedIn(said) ? undefined : said);
+    const failure = (code: string, message: string, details?: Record<string, string>, requestId = response.headers.get("x-request-id")) =>
       apiError({
         status,
         code,
         message,
         details,
-        requestId: requestId ?? response.headers.get("x-request-id") ?? undefined,
+        requestId: requestIdOf(requestId),
         retryAfter: retryAfterSeconds(response.headers.get("retry-after")),
       });
 
@@ -285,16 +293,16 @@ export function createHttp(options: HttpOptions): Http {
     if (!isObject(answer)) throw invalid("is not a JSON object");
 
     const error = answer["error"];
-    if (isObject(error) && typeof error["code"] === "string" && error["code"] !== "") {
+    if (isObject(error) && typeof error["code"] === "string" && secrets.allowCode(error["code"])) {
       const meta = answer["meta"];
       const requestId = isObject(meta) && typeof meta["request_id"] === "string" ? meta["request_id"] : undefined;
-      const message = typeof error["message"] === "string" ? error["message"] : error["code"];
+      const message = typeof error["message"] === "string" ? messageOf(error["message"]) : error["code"];
       throw failure(error["code"], message, stringDetails(error["details"]), requestId);
     }
-    if (typeof error === "string" && error !== "") {
+    if (typeof error === "string" && secrets.allowCode(error)) {
       // The token endpoint's shape (RFC 6749 section 5.2).
       const description = answer["error_description"];
-      throw failure(error, typeof description === "string" && description !== "" ? description : error);
+      throw failure(error, typeof description === "string" && description !== "" ? messageOf(description) : error);
     }
     if (!ok) throw failure("unexpected", `${label}: status ${status} with no error code`);
 

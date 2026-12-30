@@ -173,7 +173,15 @@ The others are `list_groups`, `get_group`, `delete_group`, `list_group_roles`,
 - **The first argument is an administrator's access token or Chabi's root key.** Whoever has it
   controls the tenant, or all of Chabi. Keep it on your server, and out of logs and of code.
   These calls do not carry the application's client secret.
+- **A token that is bound to a key (DPoP) cannot be used here.** These calls send `Bearer` and no
+  proof, and Chabi refuses such a token without one. Take an administrator's token that was issued
+  without DPoP.
 - A role with the permission `chabi:admin` makes every member of the group an administrator.
+- `update_group` sends only what is given. An empty name is refused before it is sent, as in
+  `create_group`.
+- An ID can be any text and stays one part of the path (`a/b` is sent as `a%2Fb`). Refused before
+  anything is sent: an empty one, one with a control character, and one with `.` or `..` as a
+  part of a path, such as `../x`, also percent-encoded.
 - `list_groups` and `list_group_members` give one page: go on with a higher `offset` until a
   page has fewer entries than its `limit` (20 unless given, at most 100).
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
@@ -253,7 +261,8 @@ Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on
 | `KeysUnavailableError` | 503: `identity_unavailable` |
 
 `chabi.Codes` holds the known codes. `/api/v1` may add some, so treat another string as an
-error you do not know. No error's message holds a token, a password or a secret; `details`,
+error you do not know. No error's message holds a token, a password or a secret: when an answer repeats
+one that the request sent, the message says that and nothing else, and `request_id` is `None`. `details`,
 `mfa_token` and `enrollment_token` can, so do not log them. A wrong argument is a `ValueError` or `TypeError`.
 
 ## Things to know

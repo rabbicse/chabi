@@ -169,7 +169,7 @@ test("Retry-After is read", () =>
 
 test("the token endpoint's error shape is read", () =>
   withFake(async (chabi, http) => {
-    const form = { grant_type: "authorization_code", client_id: chabi.clientId, code: "no-such-code", redirect_uri: "https://app.example.com/cb", code_verifier: "v" };
+    const form = { grant_type: "authorization_code", client_id: chabi.clientId, code: "no-such-code", redirect_uri: "https://app.example.com/cb", code_verifier: "v".repeat(43) };
     const e = await rejection(http.call("POST", "/api/v1/oauth/token", { form }));
     assert.ok(e instanceof ChabiApiError);
     assert.equal(e.status, 400);

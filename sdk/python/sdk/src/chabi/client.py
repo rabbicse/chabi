@@ -690,6 +690,7 @@ class ConfidentialClient(ConfidentialRules):
         forwarded: Forwarded | None = None,
     ) -> Group:
         """Changes what is given; ``None`` keeps a value, and an empty ``description`` clears it.
+        An empty ``name`` is refused.
 
         The roles and members stay. It overwrites what somebody else changed since the group
         was read.

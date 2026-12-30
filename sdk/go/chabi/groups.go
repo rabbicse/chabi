@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // This file has the operations on groups. They are a tenant administrator's: every method
@@ -37,7 +40,7 @@ type Role struct {
 type GroupInput struct{ Name, Description string }
 
 // GroupUpdate is a change of a group. A field that is nil keeps its value, and an empty
-// Description clears it: GroupUpdate{Description: new("")}.
+// Description clears it: GroupUpdate{Description: new("")}. An empty Name is refused.
 type GroupUpdate struct{ Name, Description *string }
 
 // CreateGroup makes a group. The name is unique in the tenant (CodeNameTaken), and a tenant has
@@ -79,6 +82,9 @@ func (c *ConfidentialClient) GetGroup(ctx context.Context, bearer Secret, tenant
 func (c *ConfidentialClient) UpdateGroup(ctx context.Context, bearer Secret, tenantID, groupID string, update GroupUpdate) (*Group, error) {
 	body := members{}
 	if update.Name != nil {
+		if err := needed(argument{"GroupUpdate.Name", *update.Name}); err != nil {
+			return nil, err
+		}
 		body["name"] = *update.Name
 	}
 	if update.Description != nil {
@@ -175,20 +181,52 @@ func (c *ConfidentialClient) manage(ctx context.Context, to route, bearer Secret
 	return c.Request(ctx, to.method, path+query, options)
 }
 
-// pathFor is the path of a route with an ID in place of each {name}. An ID stays one segment,
-// whatever is in it. The errors name it and do not show it.
-func (r route) pathFor(ids []argument) (string, error) {
-	if err := needed(ids...); err != nil {
+// partOfDots finds a "." or ".." between slashes or backslashes, also when something follows
+// that some servers drop, or blanks come before it. escapeOfASCII is what decodes to one
+// ASCII character.
+var (
+	partOfDots    = regexp.MustCompile(`(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)`)
+	escapeOfASCII = regexp.MustCompile(`%[0-7][0-9A-Fa-f]`)
+)
+
+// segment is an ID as one segment of a path. Any text can be one but these, which a server on
+// the way could read as another path, or which no ID has:
+//
+//   - an empty one, one with a control character, and one that is not UTF-8;
+//   - one with a "." or ".." as a part (see partOfDots), as it is or decoded up to three times.
+//
+// The rule is the same in the Python and the TypeScript SDK. The errors do not show the ID.
+func (a argument) segment() (string, error) {
+	if err := needed(a); err != nil {
 		return "", err
 	}
+	if !utf8.ValidString(a.value) || strings.ContainsFunc(a.value, unicode.IsControl) {
+		return "", errors.New("chabi: " + a.name + " holds a character that cannot be sent")
+	}
+	text := a.value
+	for range 4 {
+		if partOfDots.MatchString(text) {
+			return "", errors.New("chabi: " + a.name + ` must not have "." or ".." as a part of a path`)
+		}
+		text = escapeOfASCII.ReplaceAllStringFunc(text, func(escape string) string {
+			c, _ := strconv.ParseUint(escape[1:], 16, 8)
+			return string(rune(c))
+		})
+	}
+	return url.PathEscape(a.value), nil
+}
+
+// pathFor is the path of a route with an ID in place of each {name}. See segment.
+func (r route) pathFor(ids []argument) (string, error) {
 	path := r.path
 	for _, id := range ids {
-		if id.value == "." || id.value == ".." {
-			return "", errors.New("chabi: " + id.name + ` must not be "." or ".."`)
+		segment, err := id.segment()
+		if err != nil {
+			return "", err
 		}
 		before, rest, _ := strings.Cut(path, "{") // PathEscape leaves no brace in an ID
 		_, after, _ := strings.Cut(rest, "}")
-		path = before + url.PathEscape(id.value) + after
+		path = before + segment + after
 	}
 	return path, nil
 }

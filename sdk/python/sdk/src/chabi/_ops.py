@@ -435,20 +435,37 @@ def build_request(
     return build(verb, path, json_text=text, bearer=bearer, authorization=authorization)
 
 
-def path_for(path: str, ids: Mapping[str, object], page: Mapping[str, object] | None = None) -> str:
-    """The path of a route with the IDs in place of each ``{name}``, in order, and a page as its query.
+# A "." or ".." between slashes or backslashes, also when something follows that some servers
+# drop, or blanks come before it; and what decodes to one ASCII character.
+_PART_OF_DOTS = re.compile(r"(?:\A|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|\Z)")
+_ESCAPE_OF_ASCII = re.compile(r"%([0-7][0-9A-Fa-f])")
 
-    An ID stays one segment, whatever is in it. The errors name it and do not show it.
+
+def _segment(value: object, name: str) -> str:
+    """An ID as one segment of a path. Any text can be one but these, which a server on the way
+    could read as another path, or which no ID has:
+
+    - an empty one, one with a control character, and one with half of a surrogate pair;
+    - one with a ``.`` or ``..`` as a part (see ``_PART_OF_DOTS``), as it is or decoded up to
+      three times.
+
+    The rule is the same in the Go and the TypeScript SDK. The errors name the ID and do not
+    show it.
     """
-    segments: list[str] = []
-    for name, value in ids.items():
-        text = need(value, name)
-        if text in (".", ".."):
-            raise ValueError(f"{name} must not be . or ..")
-        if any(unicodedata.category(ch) == "Cs" for ch in text):  # half of a pair: UTF-8 has none
-            raise ValueError(f"{name} holds a character that cannot be sent")
-        segments.append(urllib.parse.quote(text, safe=""))
-    filled = iter(segments)
+    text = need(value, name)
+    if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in text):
+        raise ValueError(f"{name} holds a character that cannot be sent")
+    decoded = text
+    for _ in range(4):
+        if _PART_OF_DOTS.search(decoded):
+            raise ValueError(f"{name} must not have . or .. as a part of a path")
+        decoded = _ESCAPE_OF_ASCII.sub(lambda escape: chr(int(escape[1], 16)), decoded)
+    return urllib.parse.quote(text, safe="")
+
+
+def path_for(path: str, ids: Mapping[str, object], page: Mapping[str, object] | None = None) -> str:
+    """The path of a route with the IDs in place of each ``{name}``, in order, and a page as its query."""
+    filled = iter([_segment(value, name) for name, value in ids.items()])
     path = re.sub(r"\{\w+\}", lambda _: next(filled), path)
     query: dict[str, int] = {}
     for name, number in (page or {}).items():
@@ -461,9 +478,10 @@ def path_for(path: str, ids: Mapping[str, object], page: Mapping[str, object] | 
 
 
 def group_body(name: str | None, description: str | None) -> dict[str, Any]:
-    """The members of a group that are given. An empty description is a given one."""
+    """The members of a group that are given. An empty description is a given one; an empty name is refused."""
     body: dict[str, Any] = {}
-    _put_text(body, "name", name)
+    if name is not None:
+        body["name"] = need(name, "name")
     _put_text(body, "description", description)
     return body
 

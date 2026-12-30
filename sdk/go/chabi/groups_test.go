@@ -147,13 +147,24 @@ func TestGroupCallsAreTheAdministrators(t *testing.T) {
 	}
 }
 
+// longID is sent as it is: Chabi says what is too long.
+var longID = strings.Repeat("x", 4000)
+
+// refusedIDs are the same in the tests of the Python and the TypeScript SDK.
+var refusedIDs = []string{
+	"", ".", "..", "../x", "a/..", "a/../b", "a/./b", `..\x`, `a\..`, `a\.\b`,
+	"%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e", "a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00",
+	"a\nb", "a\x00", "\x7f", "\u0085", "\xed\xa0\x80",
+}
+
 func TestAnIDIsOnePathSegment(t *testing.T) {
 	c, client := confidentialApp(t, fakechabi.Options{})
 	for _, g := range groupCalls() {
 		for i := range g.ids {
 			ids := slices.Clone(g.ids)
 			for id, escaped := range map[string]string{
-				"a/b": "a%2Fb", "a?b": "a%3Fb", "a#b": "a%23b", "a%2Fb": "a%252Fb", "a{b}": "a%7Bb%7D", "a b": "a%20b", "\u00e9": "%C3%A9",
+				"a/b": "a%2Fb", "a?b": "a%3Fb", "a#b": "a%23b", "a%2Fb": "a%252Fb", `a\b`: "a%5Cb", "a{b}": "a%7Bb%7D", "a b": "a%20b", "\u00e9": "%C3%A9",
+				"a..b": "a..b", "...": "...", "a/.b": "a%2F.b", "100%": "100%25", longID: longID,
 			} {
 				ids[i] = id
 				if _, err := g.call(t.Context(), client, admin, ids); err != nil {
@@ -166,7 +177,7 @@ func TestAnIDIsOnePathSegment(t *testing.T) {
 					t.Errorf("%s was sent to %s, want %s", g.name, got, want)
 				}
 			}
-			for _, id := range []string{"", ".", ".."} {
+			for _, id := range refusedIDs {
 				ids[i] = id
 				before := len(c.Requests())
 				_, err := g.call(t.Context(), client, admin, ids)
@@ -201,6 +212,8 @@ func TestAGroupUpdateSendsOnlyWhatIsGiven(t *testing.T) {
 	before := len(c.Requests())
 	_, err := client.CreateGroup(t.Context(), admin, "tenant-1", GroupInput{Description: "x"})
 	notSent(t, "a group without a name", c, before, err)
+	_, err = client.UpdateGroup(t.Context(), admin, "tenant-1", "group-1", GroupUpdate{Name: new(""), Description: new("x")})
+	notSent(t, "an update to an empty name", c, before, err)
 }
 
 func TestGroupPages(t *testing.T) {
@@ -289,6 +302,18 @@ func TestTheAdministratorsTokenIsInNoError(t *testing.T) {
 				t.Errorf("%s, %s: no error", g.name, what)
 			}
 			noMarkerIn(t, err, fakechabi.AdminToken)
+		}
+		// Nor when an ID is the token by mistake: the path is in the text of an error.
+		for i := range g.ids {
+			ids := slices.Clone(g.ids)
+			ids[i] = fakechabi.AdminToken
+			for _, broken := range []*ConfidentialClient{quotes, over(answerWith(500, "")), over(answerWith(502, "<html>")), over(answerWith(302, ""))} {
+				_, err := g.call(t.Context(), broken, admin, ids)
+				if err == nil {
+					t.Errorf("%s: no error", g.name)
+				}
+				noMarkerIn(t, err, fakechabi.AdminToken)
+			}
 		}
 		// Without a token nothing is sent: least of all the application's own secret.
 		for _, bearer := range []Secret{{}, NewSecret(fakechabi.AdminToken + "\n")} {

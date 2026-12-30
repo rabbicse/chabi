@@ -894,6 +894,9 @@ func TestAnErrorTextNeverQuotesASecretOfTheRequest(t *testing.T) {
 		"escaped as in a form":              {post(map[string]any{"password": secret}), url.QueryEscape(secret)},
 		"escaped as in a path":              {post(map[string]any{"password": secret}), strings.ToLower(url.PathEscape(secret))},
 		"after the part that is kept":       {form("refresh_token", token), strings.Repeat("x", maxMessageBytes-12-len("read : ")) + token},
+		"a secret beside a limit":           {request{method: "GET", path: "/x?limit=1&token=MARKER&offset=2"}, "MARKER"},
+		"after a limit and a semicolon":     {request{method: "GET", path: "/x?limit=1;token=MARKER"}, "MARKER"},
+		"a password beside a description":   {post(map[string]any{"description": "d", "limit": 1, "password": "MARKER"}), "MARKER"},
 	} {
 		for _, e := range answers(c.r, 400, "invalid_input", "read "+c.echo+": no") {
 			if e.Code != CodeInvalidInput || e.Message != "status 400; the message repeats a secret of the request and is not shown" || e.RequestID != "" {
