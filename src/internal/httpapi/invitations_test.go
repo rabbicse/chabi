@@ -654,6 +654,51 @@ func TestInvitationCallsAreRateLimited(t *testing.T) {
 	}
 }
 
+// TestInvitationTokensAreNotLogged makes every call that takes or answers a token,
+// the refused ones too, and looks for the tokens and their hashes in the access
+// log and the audit trail.
+func TestInvitationTokensAreNotLogged(t *testing.T) {
+	w := newInviteWorld(t)
+	var tokens []string
+	invite := func(email string) (string, string) {
+		id, token := w.invite(email, nil)
+		tokens = append(tokens, token)
+		return id, token
+	}
+	id, first := invite(invitee)
+	w.expect(w.inspect(first), 200, "")
+	resent := data[invited](t, w.expect(w.do("POST", w.list+"/"+id+"/resend", w.access, M{"send_email": false}), 200, ""))
+	second := *resent.Token
+	tokens = append(tokens, second)
+	for _, call := range w.clientCalls() {
+		w.expect(call(first, w.client, nil), 400, "invalid_verification_token") // replaced
+	}
+	w.expect(w.do("POST", inspectPath+"?token="+second, w.client, M{}), 400, "invalid_verification_token")
+	w.expect(w.do("GET", inspectPath+"?token="+second, w.client, nil), 405, "method_not_allowed")
+	w.expect(w.accept(second, M{"password": "short"}), 400, "validation_failed")
+	w.expect(w.accept(second, nil), 201, "")
+	_, third := invite("other@example.com")
+	regID, record := w.registration(opaqueInviteStart, w.client, M{"token": third})
+	w.expect(w.opaqueFinish(third, regID, record), 201, "")
+
+	logs, trail := w.logs.String(), w.audits.all()
+	for _, path := range []string{w.list, w.list + "/" + id + "/resend", inspectPath, acceptPath, opaqueInviteStart, opaqueInviteEnd} {
+		if !strings.Contains(logs, `"path":"`+path+`"`) {
+			t.Errorf("the log has no request to %s, so the check would prove nothing for it", path)
+		}
+	}
+	if !strings.Contains(trail, "Type:invitation.accepted") {
+		t.Error("the audit trail has no acceptance, so the check would prove nothing")
+	}
+	for where, text := range map[string]string{"log": logs, "audit trail": trail} {
+		for _, token := range tokens {
+			if strings.Contains(text, token) || strings.Contains(text, security.HashToken(token)) {
+				t.Errorf("the %s has the token %s or its hash", where, token)
+			}
+		}
+	}
+}
+
 // TestOpenAPIDescribesInvitations compares the schema of an invitation with what
 // is sent, and wants the codes where they are answered.
 func TestOpenAPIDescribesInvitations(t *testing.T) {
@@ -676,7 +721,7 @@ func TestOpenAPIDescribesInvitations(t *testing.T) {
 		t.Errorf("InvitationInfo has %v, want %v", got, want)
 	}
 	conflict := specBlock(t, "    InvitationConflict:", "    ")
-	for _, err := range []*domain.Error{domain.ErrEmailTaken, domain.ErrInvitationClosed, domain.ErrInvitationInProgress} {
+	for _, err := range []*domain.Error{domain.ErrEmailTaken, domain.ErrInvitationClosed, domain.ErrInvitationInProgress, domain.ErrConflict} {
 		if !strings.Contains(conflict, "`"+err.Code+"`") {
 			t.Errorf("InvitationConflict does not list %s", err.Code)
 		}
@@ -703,6 +748,39 @@ func TestOpenAPIDescribesInvitations(t *testing.T) {
 		}
 		if strings.Contains(statuses, "409") && !strings.Contains(block, `"409": { $ref: "#/components/responses/InvitationConflict" }`) {
 			t.Errorf("%s does not answer InvitationConflict", op)
+		}
+	}
+
+	// The members of each request: those of the document are these, and the route
+	// knows them all. One that a route takes and nobody lists here is not noticed.
+	inline := regexp.MustCompile(`(?m)^ {20}(\w+):`)
+	schemas := regexp.MustCompile(`(?m)^ {12,16}(?:- |schema: \{ )\$ref: "#/components/schemas/(\w+)"`)
+	for op, c := range map[string]struct{ path, auth, members string }{
+		"createInvitation":       {w.list, w.access, "email expires_in_seconds fields group_ids name role_ids send_email"},
+		"resendInvitation":       {w.list + "/" + id + "/resend", w.access, "expires_in_seconds send_email"},
+		"inspectInvitation":      {inspectPath, w.client, "client_id client_secret token"},
+		"acceptInvitation":       {acceptPath, w.client, "client_id client_secret fields name password token"},
+		"opaqueInvitationStart":  {opaqueInviteStart, w.client, "client_id client_secret fields name registration_request token"},
+		"opaqueInvitationFinish": {opaqueInviteEnd, w.client, "client_id client_secret record registration_id token"},
+	} {
+		request := specBlock(t, "      operationId: "+op, "      responses")
+		var got []string
+		for _, m := range inline.FindAllStringSubmatch(request, -1) {
+			got = append(got, m[1])
+		}
+		for _, m := range schemas.FindAllStringSubmatch(request, -1) {
+			got = append(got, members(specBlock(t, "    "+m[1]+":", "    "))...)
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != c.members {
+			t.Errorf("the request of %s has %v, want %s", op, got, c.members)
+		}
+		body := M{}
+		for _, name := range strings.Fields(c.members) {
+			body[name] = nil
+		}
+		if r := w.do("POST", c.path, c.auth, body); r.code() == "invalid_json" {
+			t.Errorf("%s does not take what is described: %s", op, r.Raw)
 		}
 	}
 }
