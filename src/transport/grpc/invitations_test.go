@@ -2,9 +2,11 @@ package grpcapi_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -417,6 +419,20 @@ func (s *inviteStore) CreateInvitation(ctx context.Context, inv *domain.Invitati
 	return s.Store.CreateInvitation(ctx, inv)
 }
 
+func (s *inviteStore) ResendInvitation(ctx context.Context, inv *domain.Invitation, oldHash string) error {
+	if err := s.meet("resend"); err != nil {
+		return err
+	}
+	return s.Store.ResendInvitation(ctx, inv, oldHash)
+}
+
+func (s *inviteStore) RevokeInvitation(ctx context.Context, tenantID, id string, at time.Time) error {
+	if err := s.meet("revoke"); err != nil {
+		return err
+	}
+	return s.Store.RevokeInvitation(ctx, tenantID, id, at)
+}
+
 func (s *inviteStore) GetInvitationByTokenHash(ctx context.Context, hash string, now time.Time) (*domain.Invitation, error) {
 	if err := s.meet("find"); err != nil {
 		return nil, err
@@ -494,6 +510,22 @@ func TestInvitationCodes(t *testing.T) {
 	}
 	expect(t, accept(token), codes.AlreadyExists, "email_taken")
 	expect(t, second(h.startInvitation(h.basic(c), token)), codes.AlreadyExists, "email_taken")
+	// The store says ErrNotFound when another call changed the pending invitation.
+	pending, _ := h.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "pending@example.com"})
+	for op, call := range map[string]func(string) error{"resend": resend, "revoke": revoke} {
+		st.fault.Store(&inviteFault{op: op, err: store.ErrInvitationBusy})
+		expect(t, call(pending.GetId()), codes.AlreadyExists, "invitation_in_progress")
+		st.fault.Store(&inviteFault{op: op, err: domain.ErrNotFound})
+		expect(t, call(pending.GetId()), codes.AlreadyExists, "conflict")
+	}
+	st.fault.Store(nil)
+	_, late := h.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "slow@example.com"})
+	id, record := h.registered(must(h.startInvitation(h.basic(c), late))(t))
+	st.fault.Store(&inviteFault{op: "accept", err: store.ErrInvitationBusy})
+	expect(t, second(h.finishInvitation(h.basic(c), late, id, record)), codes.AlreadyExists, "invitation_in_progress")
+	st.fault.Store(nil)
+	h.user(c, "slow@example.com")
+	expect(t, second(h.finishInvitation(h.basic(c), late, id, record)), codes.AlreadyExists, "email_taken")
 
 	// What only other calls at the same moment can cause.
 	_, token = h.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "busy@example.com"})
@@ -684,9 +716,12 @@ func TestInvitationTokenIsNotShown(t *testing.T) {
 	_, opaque := h.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "bob@example.com"})
 	must(h.invites.CreateInvitation(h.root(), &chabipb.CreateInvitationRequest{TenantId: tid, Email: "eve@example.com"}))(t)
 	mailed := h.mailedInvitation("eve@example.com")
+	again, _ := h.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "sam@example.com"})
+	resent := must(h.invites.ResendInvitation(h.root(), &chabipb.ResendInvitationRequest{TenantId: tid, Id: again.GetId(), SendEmail: proto.Bool(false)}))(t).GetToken()
+	h.note("invitation token", resent)
 
 	for _, rpc := range personRPCs {
-		for _, tok := range []string{token, mailed, "chi_unknown"} {
+		for _, tok := range []string{token, mailed, resent, "chi_unknown"} {
 			rpc.call(h, h.ctx(), c, tok)
 			rpc.call(h, h.ctx(), client{c.id, "wrong"}, tok)
 		}
@@ -705,10 +740,15 @@ func TestInvitationTokenIsNotShown(t *testing.T) {
 
 	logs, trail := h.logs.String(), audits.all()
 	if !strings.Contains(logs, "FinishOPAQUEInvitation") || !strings.Contains(logs, "panic recovered") || !strings.Contains(trail, "invitation.accepted") ||
-		len(h.seen["invitation token"]) != 4 {
+		len(h.seen["invitation token"]) != 6 {
 		t.Fatal("the log, the audit trail or the tokens are missing, so the check would prove nothing")
 	}
+	must(h.invites.RevokeInvitation(h.root(), &chabipb.RevokeInvitationRequest{TenantId: tid, Id: again.GetId()}))(t)
 	for _, tok := range h.seen["invitation token"] {
+		maker := "/chabi.v1.InvitationService/CreateInvitation "
+		if tok == resent {
+			maker = "/chabi.v1.InvitationService/ResendInvitation "
+		}
 		for _, secret := range []string{tok, security.HashToken(tok)} {
 			if strings.Contains(logs, secret) {
 				t.Errorf("the log has %s", secret)
@@ -722,13 +762,195 @@ func TestInvitationTokenIsNotShown(t *testing.T) {
 					continue
 				}
 				shown++
-				if !strings.HasPrefix(a, "/chabi.v1.InvitationService/CreateInvitation ") {
+				if !strings.HasPrefix(a, maker) {
 					t.Errorf("an answer has %s: %s", secret, a)
 				}
 			}
-			if want := map[bool]int{true: 1}[secret == token || secret == opaque]; shown != want {
+			if want := map[bool]int{true: 1}[secret == tok && tok != mailed && tok != "chi_unknown"]; shown != want {
 				t.Errorf("%s is in %d answers, want %d", secret, shown, want)
 			}
 		}
 	}
+}
+
+// Every refusal has the code and the details that REST gives for the same
+// request.
+func TestInvitationRefusalsAreREST(t *testing.T) {
+	st := &inviteStore{Store: memory.New()}
+	h := newHarness(t, func(s *setup) { withOPAQUE(true)(s); s.store = st })
+	rest := h.rest()
+	tid, c := h.tenant("acme")
+	otherID, _ := h.tenant("beta")
+	h.declare(tid)
+	base := "/api/v1/tenants/" + tid + "/invitations"
+	_, plainTok := h.user(c, "taken@example.com")
+	plain := plainTok.GetAccessToken()
+	invite := func(tenantID, email string) (string, string) {
+		inv, token := h.invite(&chabipb.CreateInvitationRequest{TenantId: tenantID, Email: email})
+		return inv.GetId(), token
+	}
+	foreign, foreignToken := invite(otherID, "ada@example.com")
+	closed, revoked := invite(tid, "closed@example.com")
+	must(h.invites.RevokeInvitation(h.root(), &chabipb.RevokeInvitationRequest{TenantId: tid, Id: closed}))(t)
+	open, token := invite(tid, "ada@example.com")
+	regID, record := h.registered(must(h.startInvitation(h.basic(c), token))(t))
+	late, lateToken := invite(tid, "late@example.com")
+	lateID, lateRecord := h.registered(must(h.startInvitation(h.basic(c), lateToken))(t))
+	h.user(c, "late@example.com")
+	next := must(h.invites.ListInvitations(h.root(), &chabipb.ListInvitationsRequest{TenantId: tid, Limit: 1}))(t).GetNextCursor()
+
+	type body = map[string]any
+	type row struct {
+		name   string
+		code   codes.Code
+		reason string
+		grpc   error
+		rest   restAnswer
+	}
+	check := func(rows ...row) {
+		t.Helper()
+		for _, r := range rows {
+			t.Run(r.name, func(t *testing.T) { sameAsREST(t, r.grpc, r.code, r.reason, r.rest) })
+		}
+	}
+	const invalid, exists, denied, missing = codes.InvalidArgument, codes.AlreadyExists, codes.PermissionDenied, codes.NotFound
+
+	create := func(name string, code codes.Code, reason, auth string, req *chabipb.CreateInvitationRequest, b body) {
+		t.Helper()
+		if req.Email == "" {
+			req.Email, b["email"] = "new@example.com", "new@example.com"
+		}
+		req.TenantId = tid
+		check(row{"create " + name, code, reason, second(h.invites.CreateInvitation(h.bearer(auth), req)), rest.do("POST", base, auth, b)})
+	}
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = fmt.Sprint(i)
+	}
+	create("by a user", denied, "forbidden", plain, &chabipb.CreateInvitationRequest{}, body{})
+	create("email", invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{Email: "nobody"}, body{"email": "nobody"})
+	create("name", invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{Name: strp("a\nb")}, body{"name": "a\nb"})
+	create("role", invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{RoleIds: []string{"x"}}, body{"role_ids": []string{"x"}})
+	create("groups", invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{GroupIds: many}, body{"group_ids": many})
+	create("field", invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{Fields: map[string]*chabipb.FieldValue{"visible_field": number(1)}},
+		body{"fields": body{"visible_field": 1}})
+	create("taken", exists, "email_taken", adminKey, &chabipb.CreateInvitationRequest{Email: "taken@example.com"}, body{"email": "taken@example.com"})
+	for _, s := range []int64{0, 3599, 2592001} {
+		create(fmt.Sprint("lifetime ", s), invalid, "validation_failed", adminKey, &chabipb.CreateInvitationRequest{ExpiresInSeconds: &s}, body{"expires_in_seconds": s})
+	}
+
+	list := func(name, query string, req *chabipb.ListInvitationsRequest) {
+		t.Helper()
+		req.TenantId = tid
+		check(row{"list " + name, invalid, "validation_failed", second(h.invites.ListInvitations(h.root(), req)), rest.do("GET", base+query, adminKey, nil)})
+	}
+	list("status", "?status=open", &chabipb.ListInvitationsRequest{Status: "open"})
+	list("limit", "?limit=101", &chabipb.ListInvitationsRequest{Limit: 101})
+	list("empty cursor", "?cursor=", &chabipb.ListInvitationsRequest{Cursor: strp("")})
+	list("cursor and offset", "?offset=1&cursor="+url.QueryEscape(next), &chabipb.ListInvitationsRequest{Offset: 1, Cursor: &next})
+	list("another filter's cursor", "?status=pending&cursor="+url.QueryEscape(next), &chabipb.ListInvitationsRequest{Status: "pending", Cursor: &next})
+
+	one := func(name, id string, code codes.Code, reason, auth string) {
+		t.Helper()
+		ctx := h.bearer(auth)
+		check(row{"get " + name, code, reason, second(h.invites.GetInvitation(ctx, &chabipb.GetInvitationRequest{TenantId: tid, Id: id})),
+			rest.do("GET", base+"/"+id, auth, nil)})
+	}
+	resend := func(name, id string, code codes.Code, reason string, seconds *int64) {
+		t.Helper()
+		b := body{}
+		if seconds != nil {
+			b["expires_in_seconds"] = *seconds
+		}
+		check(row{"resend " + name, code, reason, second(h.invites.ResendInvitation(h.root(), &chabipb.ResendInvitationRequest{TenantId: tid, Id: id, ExpiresInSeconds: seconds})),
+			rest.do("POST", base+"/"+id+"/resend", adminKey, b)})
+	}
+	revoke := func(name, id string, code codes.Code, reason string) {
+		t.Helper()
+		check(row{"revoke " + name, code, reason, second(h.invites.RevokeInvitation(h.root(), &chabipb.RevokeInvitationRequest{TenantId: tid, Id: id})),
+			rest.do("DELETE", base+"/"+id, adminKey, nil)})
+	}
+	one("by a user", open, denied, "forbidden", plain)
+	for name, id := range map[string]string{"unknown": "unknown", "of another tenant": foreign} {
+		one(name, id, missing, "not_found", adminKey)
+		resend(name, id, missing, "not_found", nil)
+		revoke(name, id, missing, "not_found")
+	}
+	resend("closed", closed, exists, "invitation_closed", nil)
+	revoke("closed", closed, exists, "invitation_closed")
+	resend("lifetime", open, invalid, "validation_failed", proto.Int64(3599))
+	resend("taken", late, exists, "email_taken", nil)
+
+	b64 := base64.RawURLEncoding.EncodeToString
+	request := b64(paketest.RegistrationRequest())
+	basic := basicAuthOf(c)
+	inspect := func(name string, code codes.Code, reason string, by client, token string) {
+		t.Helper()
+		check(row{"inspect " + name, code, reason, second(h.auth.InspectInvitation(h.basic(by), &chabipb.InspectInvitationRequest{Token: token})),
+			rest.do("POST", "/api/v1/auth/invitations/inspect", basicAuthOf(by), body{"token": token})})
+	}
+	accept := func(name string, code codes.Code, reason string, req *chabipb.AcceptInvitationRequest, b body) {
+		t.Helper()
+		if req.Password == "" {
+			req.Password = password
+		}
+		b["token"], b["password"] = req.Token, req.Password
+		check(row{"accept " + name, code, reason, second(h.auth.AcceptInvitation(h.basic(c), req)), rest.do("POST", "/api/v1/auth/invitations/accept", basic, b)})
+	}
+	start := func(name string, code codes.Code, reason string, req *chabipb.StartOPAQUEInvitationRequest, b body) {
+		t.Helper()
+		req.RegistrationRequest = paketest.RegistrationRequest()
+		b["token"], b["registration_request"] = req.Token, request
+		check(row{"opaque start " + name, code, reason, second(h.auth.StartOPAQUEInvitation(h.basic(c), req)), rest.do("POST", "/api/v1/auth/opaque/invitation/start", basic, b)})
+	}
+	finish := func(name string, code codes.Code, reason, token, id string, record []byte) {
+		t.Helper()
+		check(row{"opaque finish " + name, code, reason, second(h.finishInvitation(h.basic(c), token, id, record)),
+			rest.do("POST", "/api/v1/auth/opaque/invitation/finish", basic, body{"token": token, "registration_id": id, "record": b64(record)})})
+	}
+	for name, bad := range map[string]string{"empty token": "", "unknown token": "chi_x", "revoked token": revoked, "another tenant's token": foreignToken} {
+		inspect(name, invalid, "invalid_verification_token", c, bad)
+		accept(name, invalid, "invalid_verification_token", &chabipb.AcceptInvitationRequest{Token: bad, Password: "x"}, body{})
+		start(name, invalid, "invalid_verification_token", &chabipb.StartOPAQUEInvitationRequest{Token: bad}, body{})
+		finish(name, invalid, "invalid_verification_token", bad, regID, record)
+	}
+	inspect("wrong secret", codes.Unauthenticated, "invalid_client", client{c.id, "wrong"}, token)
+	accept("password", invalid, "validation_failed", &chabipb.AcceptInvitationRequest{Token: token, Password: "x"}, body{})
+	accept("name", invalid, "validation_failed", &chabipb.AcceptInvitationRequest{Token: token, Name: strp("a\nb")}, body{"name": "a\nb"})
+	start("name", invalid, "validation_failed", &chabipb.StartOPAQUEInvitationRequest{Token: token, Name: strp("a\nb")}, body{"name": "a\nb"})
+	hidden := map[string]*chabipb.FieldValue{"hidden_field": text("x")}
+	accept("administrators' field", invalid, "validation_failed", &chabipb.AcceptInvitationRequest{Token: token, Fields: hidden}, body{"fields": body{"hidden_field": "x"}})
+	start("administrators' field", invalid, "validation_failed", &chabipb.StartOPAQUEInvitationRequest{Token: token, Fields: hidden}, body{"fields": body{"hidden_field": "x"}})
+	finish("another token's registration", invalid, "invalid_input", token, lateID, lateRecord)
+	accept("taken", exists, "email_taken", &chabipb.AcceptInvitationRequest{Token: lateToken}, body{})
+	start("taken", exists, "email_taken", &chabipb.StartOPAQUEInvitationRequest{Token: lateToken}, body{})
+	finish("taken", exists, "email_taken", lateToken, lateID, lateRecord)
+
+	// What only other calls at the same moment can cause.
+	st.fault.Store(&inviteFault{op: "accept", err: store.ErrInvitationBusy})
+	accept("busy", exists, "invitation_in_progress", &chabipb.AcceptInvitationRequest{Token: token}, body{})
+	finish("busy", exists, "invitation_in_progress", token, regID, record)
+	for reason, errs := range map[string]map[string]error{
+		"invitation_in_progress": {"create": store.ErrInvitationBusy, "resend": store.ErrInvitationBusy, "revoke": store.ErrInvitationBusy},
+		"conflict":               {"create": domain.ErrConflict, "resend": domain.ErrNotFound, "revoke": domain.ErrNotFound},
+	} {
+		st.fault.Store(&inviteFault{op: "create", err: errs["create"]})
+		create(reason, exists, reason, adminKey, &chabipb.CreateInvitationRequest{}, body{})
+		st.fault.Store(&inviteFault{op: "resend", err: errs["resend"]})
+		resend(reason, open, exists, reason, nil)
+		st.fault.Store(&inviteFault{op: "revoke", err: errs["revoke"]})
+		revoke(reason, open, exists, reason)
+	}
+	st.fault.Store(nil)
+	if got := h.getInvitation(tid, open); got.GetStatus() != "pending" { // no refusal above used it up
+		t.Fatalf("after the refusals: %v", got)
+	}
+
+	// While OPAQUE is off, its RPCs are not_found whoever asks.
+	off := newHarness(t, nil)
+	offREST := off.rest()
+	_, err := off.startInvitation(off.ctx(), "chi_x")
+	sameAsREST(t, err, missing, "not_found", offREST.do("POST", "/api/v1/auth/opaque/invitation/start", "", body{"token": "chi_x", "registration_request": request}))
+	_, err = off.finishInvitation(off.ctx(), "chi_x", "x", []byte("rec:x"))
+	sameAsREST(t, err, missing, "not_found", offREST.do("POST", "/api/v1/auth/opaque/invitation/finish", "", body{"token": "chi_x", "registration_id": "x", "record": b64([]byte("rec:x"))}))
 }

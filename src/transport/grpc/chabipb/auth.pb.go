@@ -269,7 +269,8 @@ type SignUpField struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	// The key in the fields of RegisterRequest and StartOPAQUERegisterRequest.
+	// The key in the fields of RegisterRequest, StartOPAQUERegisterRequest,
+	// AcceptInvitationRequest and StartOPAQUEInvitationRequest.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// The text to show next to the input.
 	Label string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`

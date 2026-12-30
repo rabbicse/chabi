@@ -155,7 +155,9 @@ type AuthServiceClient interface {
 	//
 	// The token is a secret: send it only in the request, and never log it. Every
 	// token that does not work, whether unknown, used, expired, revoked, replaced
-	// or of another tenant, gets the same answer here and in AcceptInvitation:
+	// or of another tenant, gets the same answer here and in the other RPCs for the
+	// invited person. So does one that would give the permission "chabi:admin" when
+	// the one who sent it is no administrator any more. The answer is
 	// INVALID_ARGUMENT, reason "invalid_verification_token". New, not
 	// independently reviewed.
 	InspectInvitation(ctx context.Context, in *InspectInvitationRequest, opts ...grpc.CallOption) (*InspectInvitationResponse, error)
@@ -174,14 +176,18 @@ type AuthServiceClient interface {
 	AcceptInvitation(ctx context.Context, in *AcceptInvitationRequest, opts ...grpc.CallOption) (*AcceptInvitationResponse, error)
 	// StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
 	// what AcceptInvitation does, except the password, which never reaches the
-	// server: the application must apply its own password rules. Nothing is used
+	// server: the application must apply its own password rules. An address that
+	// got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+	// Nothing is used
 	// up. Finish with FinishOPAQUEInvitation within expires_in seconds.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
 	// CHABI_OPAQUE_KEY is set.
 	StartOPAQUEInvitation(ctx context.Context, in *StartOPAQUEInvitationRequest, opts ...grpc.CallOption) (*StartOPAQUEInvitationResponse, error)
 	// FinishOPAQUEInvitation creates the user with the record the client made, and
 	// answers as AcceptInvitation does. Send the token the start was made with; it
-	// is checked again.
+	// is checked again. A registration_id that is invalid, expired or was started
+	// with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+	// token up: start again.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
 	// CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEInvitation(ctx context.Context, in *FinishOPAQUEInvitationRequest, opts ...grpc.CallOption) (*FinishOPAQUEInvitationResponse, error)
@@ -662,7 +668,9 @@ type AuthServiceServer interface {
 	//
 	// The token is a secret: send it only in the request, and never log it. Every
 	// token that does not work, whether unknown, used, expired, revoked, replaced
-	// or of another tenant, gets the same answer here and in AcceptInvitation:
+	// or of another tenant, gets the same answer here and in the other RPCs for the
+	// invited person. So does one that would give the permission "chabi:admin" when
+	// the one who sent it is no administrator any more. The answer is
 	// INVALID_ARGUMENT, reason "invalid_verification_token". New, not
 	// independently reviewed.
 	InspectInvitation(context.Context, *InspectInvitationRequest) (*InspectInvitationResponse, error)
@@ -681,14 +689,18 @@ type AuthServiceServer interface {
 	AcceptInvitation(context.Context, *AcceptInvitationRequest) (*AcceptInvitationResponse, error)
 	// StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
 	// what AcceptInvitation does, except the password, which never reaches the
-	// server: the application must apply its own password rules. Nothing is used
+	// server: the application must apply its own password rules. An address that
+	// got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+	// Nothing is used
 	// up. Finish with FinishOPAQUEInvitation within expires_in seconds.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
 	// CHABI_OPAQUE_KEY is set.
 	StartOPAQUEInvitation(context.Context, *StartOPAQUEInvitationRequest) (*StartOPAQUEInvitationResponse, error)
 	// FinishOPAQUEInvitation creates the user with the record the client made, and
 	// answers as AcceptInvitation does. Send the token the start was made with; it
-	// is checked again.
+	// is checked again. A registration_id that is invalid, expired or was started
+	// with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+	// token up: start again.
 	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
 	// CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEInvitation(context.Context, *FinishOPAQUEInvitationRequest) (*FinishOPAQUEInvitationResponse, error)

@@ -452,7 +452,9 @@ class AuthServiceServicer:
 
         The token is a secret: send it only in the request, and never log it. Every
         token that does not work, whether unknown, used, expired, revoked, replaced
-        or of another tenant, gets the same answer here and in AcceptInvitation:
+        or of another tenant, gets the same answer here and in the other RPCs for the
+        invited person. So does one that would give the permission "chabi:admin" when
+        the one who sent it is no administrator any more. The answer is
         INVALID_ARGUMENT, reason "invalid_verification_token". New, not
         independently reviewed.
         """
@@ -481,7 +483,9 @@ class AuthServiceServicer:
     def StartOPAQUEInvitation(self, request, context):
         """StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
         what AcceptInvitation does, except the password, which never reaches the
-        server: the application must apply its own password rules. Nothing is used
+        server: the application must apply its own password rules. An address that
+        got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+        Nothing is used
         up. Finish with FinishOPAQUEInvitation within expires_in seconds.
         Experimental, off by default, not independently reviewed; NOT_FOUND unless
         CHABI_OPAQUE_KEY is set.
@@ -493,7 +497,9 @@ class AuthServiceServicer:
     def FinishOPAQUEInvitation(self, request, context):
         """FinishOPAQUEInvitation creates the user with the record the client made, and
         answers as AcceptInvitation does. Send the token the start was made with; it
-        is checked again.
+        is checked again. A registration_id that is invalid, expired or was started
+        with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+        token up: start again.
         Experimental, off by default, not independently reviewed; NOT_FOUND unless
         CHABI_OPAQUE_KEY is set.
         """

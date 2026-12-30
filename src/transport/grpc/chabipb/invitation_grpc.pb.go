@@ -44,7 +44,10 @@ type InvitationServiceClient interface {
 	ResendInvitation(ctx context.Context, in *ResendInvitationRequest, opts ...grpc.CallOption) (*ResendInvitationResponse, error)
 	// RevokeInvitation closes a pending or expired invitation: its token stops
 	// working. The record stays, with the status "revoked". One that was accepted
-	// or revoked is ALREADY_EXISTS with the reason "invitation_closed".
+	// or revoked is ALREADY_EXISTS with the reason "invitation_closed". While it
+	// is being accepted at that moment, it is ALREADY_EXISTS
+	// "invitation_in_progress"; if others change it at the same time,
+	// ALREADY_EXISTS "conflict".
 	RevokeInvitation(ctx context.Context, in *RevokeInvitationRequest, opts ...grpc.CallOption) (*RevokeInvitationResponse, error)
 }
 
@@ -131,7 +134,10 @@ type InvitationServiceServer interface {
 	ResendInvitation(context.Context, *ResendInvitationRequest) (*ResendInvitationResponse, error)
 	// RevokeInvitation closes a pending or expired invitation: its token stops
 	// working. The record stays, with the status "revoked". One that was accepted
-	// or revoked is ALREADY_EXISTS with the reason "invitation_closed".
+	// or revoked is ALREADY_EXISTS with the reason "invitation_closed". While it
+	// is being accepted at that moment, it is ALREADY_EXISTS
+	// "invitation_in_progress"; if others change it at the same time,
+	// ALREADY_EXISTS "conflict".
 	RevokeInvitation(context.Context, *RevokeInvitationRequest) (*RevokeInvitationResponse, error)
 }
 
