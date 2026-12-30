@@ -539,16 +539,23 @@ func newExternalIdentity(x *service.ExternalIdentityView) *externalIdentity {
 
 // identityProvider has no field for the client secret, which is write-only.
 type identityProvider struct {
-	Provider        string
-	ClientID        string
-	ClientSecretSet bool
-	Enabled         bool
-	AllowSignUp     bool
-	AllowedDomains  []string
-	CreatedAt       graphql.Time
-	UpdatedAt       graphql.Time
-	Etag            string
+	Provider           string
+	ClientID           string
+	ClientSecretSet    bool
+	Enabled            bool
+	AllowSignUp        bool
+	AllowedDomains     []string
+	Issuer             string
+	Scopes             []string
+	ClaimMapping       identityProviderClaims
+	TrustEmailVerified bool
+	DisplayName        string
+	CreatedAt          graphql.Time
+	UpdatedAt          graphql.Time
+	Etag               string
 }
+
+type identityProviderClaims struct{ Email, EmailVerified, Name string }
 
 func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
 	d := v.AllowedDomains
@@ -556,5 +563,7 @@ func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
 		d = []string{}
 	}
 	return &identityProvider{Provider: v.Provider, ClientID: v.ClientID, ClientSecretSet: v.ClientSecretSet, Enabled: v.Enabled,
-		AllowSignUp: v.AllowSignUp, AllowedDomains: d, CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt), Etag: service.ETag(v)}
+		AllowSignUp: v.AllowSignUp, AllowedDomains: d, Issuer: v.Issuer, Scopes: v.Scopes, ClaimMapping: identityProviderClaims(v.ClaimMapping),
+		TrustEmailVerified: v.TrustEmailVerified, DisplayName: v.DisplayName,
+		CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt), Etag: service.ETag(v)}
 }

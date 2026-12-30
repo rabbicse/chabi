@@ -356,6 +356,25 @@ func TestConfigPasskeysDefaultsOff(t *testing.T) {
 	}
 }
 
+func TestConfigSocialOIDCDefaultsOff(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil || c.SocialOIDC {
+		t.Fatalf("unset: %v, %v", c.SocialOIDC, err)
+	}
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	c, err = load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true", "CHABI_SOCIAL_KEY": key}))
+	if err != nil || !c.SocialOIDC {
+		t.Fatalf("true: %+v, %v", c, err)
+	}
+}
+
+func TestConfigSocialOIDCNeedsTheKey(t *testing.T) {
+	_, err := load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true"}))
+	if err == nil || err.Error() != "CHABI_SOCIAL_OIDC needs CHABI_SOCIAL_KEY" {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestMemoryCacheTTL(t *testing.T) {
 	c, err := load(env(nil))
 	if err != nil || c.MemoryCacheTTL != 0 {

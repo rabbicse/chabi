@@ -73,5 +73,5 @@ func (c *Client) exchangeGitHub(ctx context.Context, s Settings, code, redirectU
 	if name == "" {
 		name = user.Login
 	}
-	return &Identity{Subject: strconv.FormatInt(user.ID, 10), Email: email, Name: name}, nil
+	return &Identity{Subject: strconv.FormatInt(user.ID, 10), Email: email, Name: name, EmailVerified: true}, nil
 }

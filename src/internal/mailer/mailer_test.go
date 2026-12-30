@@ -3,7 +3,9 @@ package mailer_test
 import (
 	"bufio"
 	"context"
+	"mime"
 	"net"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +152,72 @@ func TestSMTPDelivery(t *testing.T) {
 	}
 	if body != "one\r\ntwo\r\n" {
 		t.Errorf("body = %q, want CRLF line endings", body)
+	}
+}
+
+// A header holds ASCII only, so another subject is sent as an encoded word.
+func TestSMTPEncodesTheSubject(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := serveOneSMTP(ln)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	const subject = "A Café SSO account was linked to your account"
+	if err := (mailer.SMTP{Host: host, Port: port, From: "chabi@example.test"}).Send(context.Background(),
+		mailer.Message{To: "ada@example.com", Subject: subject, Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	sess := <-got
+	m, err := mail.ReadMessage(strings.NewReader(sess.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := m.Header.Get("Subject")
+	for _, c := range []byte(raw) {
+		if c > 0x7e {
+			t.Fatalf("the header is not ASCII: %q", raw)
+		}
+	}
+	if s, err := new(mime.WordDecoder).DecodeHeader(raw); err != nil || s != subject {
+		t.Fatalf("subject %q decodes to %q, %v", raw, s, err)
+	}
+}
+
+// The longest subject the service sends, a provider's display name of 64
+// four-byte characters, fits the line limit of SMTP (998 bytes, RFC 5321).
+func TestSMTPFoldsALongSubject(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := serveOneSMTP(ln)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	subject := "A " + strings.Repeat("\U0001F511", 64) + " account was unlinked from your account"
+	if err := (mailer.SMTP{Host: host, Port: port, From: "chabi@example.test"}).Send(context.Background(),
+		mailer.Message{To: "ada@example.com", Subject: subject, Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	sess := <-got
+	head, _, _ := strings.Cut(sess.data, "\r\n\r\n")
+	for _, l := range strings.Split(head, "\r\n") {
+		// An encoded word has at most 75 bytes. The first one shares its line
+		// with the field's name, so that line alone can pass 78.
+		max := 78
+		if strings.HasPrefix(l, "Subject: ") {
+			max = len("Subject: ") + 75
+		}
+		if len(l) > max {
+			t.Errorf("a line of %d bytes: %q", len(l), l)
+		}
+	}
+	m, err := mail.ReadMessage(strings.NewReader(sess.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject")); err != nil || s != subject {
+		t.Fatalf("decodes to %q, %v", s, err)
 	}
 }

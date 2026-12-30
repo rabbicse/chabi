@@ -387,6 +387,10 @@ type Store interface {
 	// Provider), keeping an existing CreatedAt. It returns domain.ErrNotFound
 	// if the tenant does not exist. cond makes the write conditional (see
 	// PutCondition).
+	//
+	// Every write, insert or update, stores Issuer, Scopes (in order; nil
+	// reads back as an empty list), ClaimMapping, TrustEmailVerified and
+	// DisplayName, and the reads return them.
 	PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond PutCondition) error
 	// GetIdentityProvider returns domain.ErrNotFound if there is none.
 	GetIdentityProvider(ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, error)
@@ -395,10 +399,11 @@ type Store interface {
 	// DeleteIdentityProvider returns domain.ErrNotFound if there is none.
 	DeleteIdentityProvider(ctx context.Context, tenantID, provider string) error
 
-	// CreateExternalIdentity returns domain.ErrNotFound unless the user is in
-	// x.TenantID, and domain.ErrConflict on a duplicate ID, on a second
-	// identity for (tenant, provider, subject) or on a second one of the same
-	// provider for the user.
+	// CreateExternalIdentity stores Issuer, which GetExternalIdentity and
+	// ListExternalIdentities return and UseExternalIdentity leaves alone. It
+	// returns domain.ErrNotFound unless the user is in x.TenantID, and
+	// domain.ErrConflict on a duplicate ID, on a second identity for (tenant,
+	// provider, subject) or on a second one of the same provider for the user.
 	CreateExternalIdentity(ctx context.Context, x *domain.ExternalIdentity) error
 	// GetExternalIdentity returns domain.ErrNotFound if there is none.
 	GetExternalIdentity(ctx context.Context, tenantID, provider, subject string) (*domain.ExternalIdentity, error)

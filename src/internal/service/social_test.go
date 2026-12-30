@@ -18,6 +18,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/social"
 	"github.com/rabbicse/chabi/src/internal/social/socialtest"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -50,18 +51,68 @@ type recordingStore struct {
 	logins []domain.ExternalLogin
 	// identityErr, when set, is what CreateExternalIdentity returns.
 	identityErr error
+	// editLogin, when set, changes a login before it is stored.
+	editLogin func(l *domain.ExternalLogin)
 	// beforeCreateUser, when set, runs before a user is created.
 	beforeCreateUser func(u *domain.User)
 	// afterList, when set, runs after ListExternalIdentities has read.
 	afterList func()
+	// listIdentitiesErr and deleteIdentityErr, when set, are what listing and
+	// deleting external identities return.
+	listIdentitiesErr, deleteIdentityErr error
+	// beforeConsume runs before a verification token is used up, afterRevoke
+	// after a user's sessions are revoked.
+	beforeConsume, afterRevoke func()
+	// beforeGetProvider and beforePutProvider, when set, run before a provider
+	// is read or written; each clears itself first when it is to run once.
+	beforeGetProvider, beforePutProvider func()
 }
 
 func (r *recordingStore) ListExternalIdentities(ctx context.Context, tenantID, userID string) ([]*domain.ExternalIdentity, error) {
+	if r.listIdentitiesErr != nil {
+		return nil, r.listIdentitiesErr
+	}
 	ids, err := r.Store.ListExternalIdentities(ctx, tenantID, userID)
 	if r.afterList != nil {
 		r.afterList()
 	}
 	return ids, err
+}
+
+func (r *recordingStore) DeleteExternalIdentity(ctx context.Context, tenantID, userID, id string) error {
+	if r.deleteIdentityErr != nil {
+		return r.deleteIdentityErr
+	}
+	return r.Store.DeleteExternalIdentity(ctx, tenantID, userID, id)
+}
+
+func (r *recordingStore) ConsumeVerificationToken(ctx context.Context, hash, purpose string, now time.Time) (*domain.VerificationToken, error) {
+	if r.beforeConsume != nil {
+		r.beforeConsume()
+	}
+	return r.Store.ConsumeVerificationToken(ctx, hash, purpose, now)
+}
+
+func (r *recordingStore) RevokeUserSessions(ctx context.Context, tenantID, userID, keep string, now time.Time) (int, error) {
+	n, err := r.Store.RevokeUserSessions(ctx, tenantID, userID, keep, now)
+	if err == nil && r.afterRevoke != nil {
+		r.afterRevoke()
+	}
+	return n, err
+}
+
+func (r *recordingStore) GetIdentityProvider(ctx context.Context, tenantID, provider string) (*domain.IdentityProvider, error) {
+	if r.beforeGetProvider != nil {
+		r.beforeGetProvider()
+	}
+	return r.Store.GetIdentityProvider(ctx, tenantID, provider)
+}
+
+func (r *recordingStore) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvider, cond store.PutCondition) error {
+	if r.beforePutProvider != nil {
+		r.beforePutProvider()
+	}
+	return r.Store.PutIdentityProvider(ctx, p, cond)
 }
 
 func (r *recordingStore) CreateUser(ctx context.Context, u *domain.User) error {
@@ -79,6 +130,9 @@ func (r *recordingStore) CreateExternalIdentity(ctx context.Context, x *domain.E
 }
 
 func (r *recordingStore) CreateExternalLogin(ctx context.Context, l *domain.ExternalLogin) error {
+	if r.editLogin != nil {
+		r.editLogin(l)
+	}
 	r.mu.Lock()
 	r.logins = append(r.logins, *l)
 	r.mu.Unlock()
@@ -97,6 +151,61 @@ type socialWorld struct {
 	*world
 	fake *socialtest.Fake
 	rec  *recordingStore
+	// Set in a generic world only.
+	oidc *socialtest.OIDCFake
+	logs *bytes.Buffer
+}
+
+// newGenericWorld is newSocialSignInWorld with generic providers on and a fake
+// one, and with what the service logs in logs.
+func newGenericWorld(t *testing.T, mods ...func(*service.Options)) *socialWorld {
+	t.Helper()
+	return newGenericWorldWith(t, func(f *socialtest.Fake, o *socialtest.OIDCFake) *social.Client {
+		return f.ClientWith(o, 5*time.Second)
+	}, mods...)
+}
+
+// newGenericWorldWith is newGenericWorld with another provider client.
+func newGenericWorldWith(t *testing.T, client func(*socialtest.Fake, *socialtest.OIDCFake) *social.Client, mods ...func(*service.Options)) *socialWorld {
+	t.Helper()
+	fake, oidc := socialtest.New(t), socialtest.NewOIDC(t)
+	rec := &recordingStore{Store: memory.New()}
+	var opt service.Options
+	env := testutil.NewEnv(t, rec, func(o *service.Options) {
+		o.SocialKey, o.SocialOIDC, o.Social = socialKey, true, client(fake, oidc)
+		for _, mod := range mods {
+			mod(o)
+		}
+		opt = *o
+	})
+	// The same service again, with a log to read.
+	logs := &bytes.Buffer{}
+	svc, err := service.New(rec, testutil.KeyRing(t), env.Mail, opt, slog.New(slog.NewTextHandler(logs, nil)))
+	must(t, err)
+	env.Svc = svc
+	fake.Now, oidc.Now = env.Clock.Now, env.Clock.Now
+	w := &socialWorld{world: &world{Env: env, t: t}, fake: fake, rec: rec, oidc: oidc, logs: logs}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	w.allowRedirects(w.app)
+	return w
+}
+
+// oidcInput is what creating a provider at the world's fake needs.
+func (w *socialWorld) oidcInput(name string) service.IdentityProviderInput {
+	return service.IdentityProviderInput{ClientID: ptr("cid-" + name), ClientSecret: ptr(socialtest.DefaultClientSecret),
+		Issuer: ptr(w.oidc.Issuer)}
+}
+
+// configureOIDC sets up the generic provider name for the tenant.
+func (w *socialWorld) configureOIDC(name string, mod func(*service.IdentityProviderInput)) *service.IdentityProviderView {
+	w.t.Helper()
+	in := w.oidcInput(name)
+	if mod != nil {
+		mod(&in)
+	}
+	v, err := w.Svc.SetIdentityProvider(ctx, w.tenant.ID, name, in, meta)
+	must(w.t, err)
+	return v
 }
 
 func newSocialSignInWorld(t *testing.T, mods ...func(*service.Options)) *socialWorld {

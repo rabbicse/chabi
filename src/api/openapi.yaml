@@ -99,6 +99,16 @@ tags:
       back to the finish; Chabi serves no page and never redirects. While off, every user
       route answers `404 not_found` whatever the request, and a tenant administrator's call
       to configure a provider answers `403 social_login_unavailable`.
+
+      **Generic OpenID Connect providers** (new, not independently reviewed; off unless
+      `CHABI_SOCIAL_OIDC` is set as well): a tenant administrator names a provider by its
+      issuer URL, and users sign in, sign up and link at it through the same routes, with the
+      provider's name in the path. Chabi is a client of the provider; this is not a claim of
+      certification or conformance either.
+
+      A password reset, with a password or with OPAQUE, removes every provider account linked
+      to the user: Google, GitHub and generic providers alike, also while social sign-in is
+      off. The user can link them again after signing in.
   - name: Account recovery
     description: Email verification and password reset.
   - name: Self-service
@@ -840,7 +850,11 @@ paths:
       tags: [Account recovery]
       operationId: resetPassword
       summary: Finish a password reset
-      description: Sets the new password, revokes every session of the user and clears any lockout.
+      description: |
+        Sets the new password, revokes every session of the user and clears any lockout. It
+        also removes every passkey of the user and every provider account linked to the user
+        (Google, GitHub and generic providers), so none of them signs the user in until it is
+        added or linked again.
       security: []
       requestBody:
         required: true
@@ -1082,7 +1096,9 @@ paths:
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
         record in place of a new password: uses the token up, stores the record, revokes
-        every session of the user, clears any lockout and marks the email verified.
+        every session of the user, removes every passkey of the user and every provider
+        account linked to the user (Google, GitHub and generic providers), clears any lockout
+        and marks the email verified.
 
         A `registration_id` or `record` that is not valid, or a token other than the one the
         reset started with, answers `400 invalid_input` and leaves the token unused. A
@@ -1111,7 +1127,7 @@ paths:
     post:
       tags: [Social sign-in]
       operationId: startExternalSignIn
-      summary: Start signing in with Google or GitHub (new)
+      summary: Start signing in with Google, GitHub or a generic provider (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset,
         whatever the request.** Returns where to send the user (`authorization_url`) and the
@@ -1128,6 +1144,9 @@ paths:
         `external_state` and `external_code` with the same authorization request). The
         request is checked now as that endpoint checks it, no client secret is sent, and
         the call must come from one of the application's `allowed_origins`.
+
+        A start at a generic provider can need the provider's discovery document. If it
+        cannot be read, the answer is `401 external_sign_in_failed`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1157,7 +1176,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ExternalStart" }
         "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/InvalidClient" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/SocialOff" }
         "409": { $ref: "#/components/responses/SocialConflict" }
@@ -1168,7 +1187,7 @@ paths:
     post:
       tags: [Social sign-in]
       operationId: finishExternalSignIn
-      summary: Finish signing in with Google or GitHub (new)
+      summary: Finish signing in with Google, GitHub or a generic provider (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
         Send the `state` from the start and the `code` the provider sent back. The state is
@@ -1183,7 +1202,9 @@ paths:
         the provider unreachable) is the one code `401 external_sign_in_failed`. A provider
         account that is not linked signs up a new user only if the tenant allows it, and
         otherwise answers `403 external_account_not_linked`; it never signs in a user who
-        has the same email.
+        has the same email. At a generic provider a new user is signed up only if the tenant
+        also trusts the provider's `email_verified` (`trust_email_verified`) and the provider
+        says `true`; a linked account signs in without either.
 
         `device_token` works as at `POST /api/v1/auth/login`: if the application tracks
         devices, the session is on a device, returned as `device`, and a device the user
@@ -2355,7 +2376,7 @@ paths:
     get:
       tags: [Social sign-in]
       operationId: listExternalIdentities
-      summary: The Google and GitHub accounts linked to you (new)
+      summary: The provider accounts linked to you (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
         At most one account per provider. The provider's own identifier is not shown.
@@ -2381,7 +2402,7 @@ paths:
     post:
       tags: [Social sign-in]
       operationId: startExternalLink
-      summary: Start linking a Google or GitHub account (new)
+      summary: Start linking a provider account (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
         Needs the password (or, for a user without one, a recent sign-in), as a password
@@ -2389,7 +2410,8 @@ paths:
         finish at `POST /api/v1/users/me/external-identities/{provider}/finish` by the same
         user, at the same application. A provider the user has already linked answers
         `409 conflict`. `redirect_uri` must be registered on the application that issued
-        the access token (`400 invalid_redirect_uri`).
+        the access token (`400 invalid_redirect_uri`). A generic provider whose discovery
+        document cannot be read answers `401 external_sign_in_failed`.
       security: [{ userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -2418,7 +2440,7 @@ paths:
     post:
       tags: [Social sign-in]
       operationId: finishExternalLink
-      summary: Finish linking a Google or GitHub account (new)
+      summary: Finish linking a provider account (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset.**
         Send the `state` from the start and the `code` the provider sent back. A provider
@@ -2457,7 +2479,7 @@ paths:
     post:
       tags: [Social sign-in]
       operationId: removeExternalIdentity
-      summary: Unlink a Google or GitHub account (new)
+      summary: Unlink a provider account (new)
       description: |
         **New, not independently reviewed; `404 not_found` while `CHABI_SOCIAL_KEY` is unset,
         or if the user has no such link.** Needs the password (or, for a user without one, a
@@ -3858,7 +3880,7 @@ paths:
     get:
       tags: [Social sign-in]
       operationId: listIdentityProviders
-      summary: The tenant's Google and GitHub configuration (new)
+      summary: The tenant's sign-in providers (new)
       description: |
         **New, not independently reviewed; `403 social_login_unavailable` while
         `CHABI_SOCIAL_KEY` is unset.** The client secret is never returned:
@@ -3898,7 +3920,7 @@ paths:
     put:
       tags: [Social sign-in]
       operationId: setIdentityProvider
-      summary: Configure Google or GitHub for the tenant (new)
+      summary: Configure Google, GitHub or a generic provider for the tenant (new)
       description: |
         **New, not independently reviewed; `403 social_login_unavailable` while
         `CHABI_SOCIAL_KEY` is unset.** Creates or changes the configuration; fields left out
@@ -3907,6 +3929,26 @@ paths:
         sign up with it only if `allow_sign_up`, which is off by default.
         `allowed_domains` (Google only; empty means any) limits sign-in to Google Workspace
         domains: the ID token's `hd` must be one of them.
+
+        **Generic OpenID Connect providers (new, not independently reviewed; off unless
+        `CHABI_SOCIAL_OIDC` is set).** Any name other than `google` and `github` is a
+        generic provider, which Chabi uses as a client: 3 to 32 lowercase letters, digits
+        and hyphens, starting with a letter and not ending with a hyphen. Creating one also
+        needs `issuer`, and reads the provider's discovery document: if that cannot be read
+        or is not accepted, the answer is `422 provider_discovery_failed` with
+        `details.reason`, and nothing is stored. `issuer` cannot be changed afterwards.
+        `allow_sign_up` needs `trust_email_verified`. A generic provider is created only
+        while the tenant has fewer than 20 providers. While the switch is off, another name
+        than `google` or `github` answers `400 validation_failed` on `provider`.
+
+        An instance reads at most 2 discovery documents for new providers of one tenant at the
+        same time, and 16 for all tenants. One more create answers `429 rate_limited` at once,
+        with `Retry-After`, and stores nothing.
+
+        `issuer`, `scopes`, `claim_mapping`, `trust_email_verified` and `display_name` are
+        for generic providers only: for `google` and `github`, sending one, whatever its
+        value, answers `400 validation_failed`. For every field, `null` is the same as
+        leaving it out.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3925,8 +3967,46 @@ paths:
                 client_id: { type: string, maxLength: 255 }
                 client_secret: { type: string, maxLength: 512, format: password, description: Write-only. }
                 enabled: { type: boolean }
-                allow_sign_up: { type: boolean, default: false }
+                allow_sign_up: { type: boolean, default: false, description: For a generic provider it needs `trust_email_verified`. }
                 allowed_domains: { type: array, items: { type: string }, maxItems: 20 }
+                issuer:
+                  type: string
+                  format: uri
+                  maxLength: 255
+                  description: |
+                    Generic providers only; needed to create one, and never changed: another
+                    value answers `400 validation_failed`. The provider's issuer URL exactly as
+                    its discovery document has it: `https`, on a public address, without query,
+                    fragment or user info.
+                scopes:
+                  type: array
+                  items: { type: string, minLength: 1, maxLength: 64 }
+                  maxItems: 20
+                  description: |
+                    Generic providers only. The scopes to ask for, at most 20 with `openid`,
+                    which is added first if it is missing. Left out at creation: `openid`,
+                    `email` and `profile`. An empty list is `openid` alone.
+                claim_mapping:
+                  allOf:
+                    - $ref: "#/components/schemas/IdentityProviderClaims"
+                  description: |
+                    Generic providers only. Which ID token members to read. It replaces the
+                    whole mapping: a member left out or empty takes its default (`email`,
+                    `email_verified`, `name`). A name is at most 64 printable ASCII characters
+                    without space, and not a protocol claim such as `sub`, which is always the
+                    account's identifier.
+                trust_email_verified:
+                  type: boolean
+                  default: false
+                  description: |
+                    Generic providers only. Whether to believe the provider when it says that
+                    an email is verified. `allow_sign_up` needs it.
+                display_name:
+                  type: string
+                  maxLength: 64
+                  description: |
+                    Generic providers only. What emails to users call the provider; the
+                    provider's name if empty. It must not contain `://` or `=?`.
       responses:
         "200":
           description: The configuration
@@ -3945,14 +4025,24 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
         "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ProviderDiscoveryFailed" }
+        "429":
+          description: |
+            Too many generic providers are being created at the same time (`rate_limited`).
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds to wait. }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     delete:
       tags: [Social sign-in]
       operationId: deleteIdentityProvider
-      summary: Remove Google or GitHub from the tenant (new)
+      summary: Remove a sign-in provider from the tenant (new)
       description: |
         **New, not independently reviewed; `403 social_login_unavailable` while
         `CHABI_SOCIAL_KEY` is unset.** Accounts already linked stay, but cannot sign in until
-        the provider is configured again.
+        the provider is configured again. An account linked at a generic provider works again
+        only if the provider is configured with the same issuer.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3999,7 +4089,8 @@ components:
       name: provider
       in: path
       required: true
-      schema: { type: string, enum: [google, github] }
+      description: "`google`, `github`, or the name of a generic provider of the tenant."
+      schema: { type: string }
     Limit:
       name: limit
       in: query
@@ -4074,6 +4165,17 @@ components:
         ETag: { $ref: "#/components/headers/ETag" }
     PreconditionFailed:
       description: The resource no longer has a tag in `If-Match`, or `If-None-Match` is `*` and it exists (`precondition_failed`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ProviderDiscoveryFailed:
+      description: |
+        The discovery document of a new generic provider could not be read or was not
+        accepted (`provider_discovery_failed`). `details.reason` is a fixed word, such as
+        `provider_unreachable`, `provider_timeout`, `provider_status`, `discovery_invalid` or
+        `issuer_mismatch` (the document names another issuer); nothing the provider sent is
+        returned. A failure is remembered for a minute, so an attempt right after it gets the
+        same answer.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -4382,22 +4484,39 @@ components:
       required: [id, provider, email, created_at]
       properties:
         id: { type: string }
-        provider: { type: string, enum: [google, github] }
-        email: { type: string, description: The provider's verified email when the account was linked. }
+        provider: { type: string, description: "`google`, `github`, or the name of a generic provider." }
+        email: { type: string, description: The provider's email when the account was linked. Google and GitHub have verified it; a generic provider may not have. }
         created_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time, description: Absent until the account signs in. }
     IdentityProvider:
       type: object
-      required: [provider, client_id, client_secret_set, enabled, allow_sign_up, allowed_domains, created_at, updated_at]
+      required: [provider, client_id, client_secret_set, enabled, allow_sign_up, allowed_domains, issuer, scopes, claim_mapping, trust_email_verified, display_name, created_at, updated_at]
       properties:
-        provider: { type: string, enum: [google, github] }
+        provider: { type: string, description: "`google`, `github`, or the name of a generic provider." }
         client_id: { type: string }
         client_secret_set: { type: boolean, description: The secret itself is never returned. }
         enabled: { type: boolean }
         allow_sign_up: { type: boolean }
         allowed_domains: { type: array, items: { type: string } }
+        issuer: { type: string, description: The issuer URL of a generic provider; empty for `google` and `github`. }
+        scopes: { type: array, items: { type: string }, description: What a generic provider is asked for; empty for `google` and `github`. }
+        claim_mapping:
+          allOf:
+            - $ref: "#/components/schemas/IdentityProviderClaims"
+            - type: object
+              required: [email, email_verified, name]
+          description: The names in use at a generic provider; three empty strings for `google` and `github`.
+        trust_email_verified: { type: boolean, description: Always false for `google` and `github`. }
+        display_name: { type: string, description: "What emails to users call the provider: `Google`, `GitHub`, or a generic provider's own." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    IdentityProviderClaims:
+      type: object
+      description: The ID token members that a generic provider's email, whether it is verified, and name are read from.
+      properties:
+        email: { type: string, maxLength: 64 }
+        email_verified: { type: string, maxLength: 64, description: Counts only if it is the JSON boolean `true`. }
+        name: { type: string, maxLength: 64 }
     Meta:
       type: object
       required: [request_id]

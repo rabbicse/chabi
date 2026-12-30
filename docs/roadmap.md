@@ -58,11 +58,12 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   Not built yet: a Rust core with Kotlin, Swift and Dart bindings, and mobile examples that
   use it (stage 3). The design needs an independent review before anyone relies
   on it. See [the goal and its limits](../README.md#our-goal-your-password-stays-on-your-device).
-- **Generic OpenID Connect identity providers.** Google and GitHub are
-  [done](authentication.md#sign-in-with-google-or-github) (new, not independently
-  reviewed). Next: any OpenID Connect provider that a tenant names, with discovery,
-  configured per tenant. Today the providers' endpoints are fixed in the code. Also missing:
-  an independent review, and a tenant setting that requires a provider.
+- **More for external identity providers.** Google, GitHub and
+  [OpenID Connect providers that a tenant names](authentication.md#a-generic-openid-connect-provider)
+  are in place (all new, not independently reviewed; the last is off unless
+  `CHABI_SOCIAL_OIDC` is set). Still missing: an independent review, a tenant setting that
+  requires a provider, ID tokens signed with anything but RSA (RS256, RS384, RS512), and
+  providers on a private network or behind a proxy.
 - **Memory-hard password hashing** (Argon2id) as an opt-in, via a build that accepts
   the dependency.
 - **More per-tenant settings**: password rules beyond a minimum length, signing keys, issuers.

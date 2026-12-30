@@ -52,8 +52,12 @@ type Config struct {
 	// SocialKey is the decoded CHABI_SOCIAL_KEY (at least 32 bytes). Nil means
 	// social sign-in is off.
 	SocialKey []byte
-	RSABits   int
-	AdminKey  string
+	// SocialOIDC is CHABI_SOCIAL_OIDC: it lets tenants name their own OpenID
+	// Connect providers, whose URLs the server then fetches. It needs
+	// SocialKey. Off by default.
+	SocialOIDC bool
+	RSABits    int
+	AdminKey   string
 
 	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
 	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
@@ -221,6 +225,7 @@ func load(get func(string) string) (*Config, error) {
 	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
 	c.SocialKey = l.opaqueKey("CHABI_SOCIAL_KEY")
 	c.Passkeys = l.bool("CHABI_PASSKEYS", false)
+	c.SocialOIDC = l.bool("CHABI_SOCIAL_OIDC", false)
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
 	if len(l.errs) > 0 {
@@ -293,6 +298,9 @@ func (c *Config) validate() []error {
 	}
 	if c.MFAKey != "" && len(c.MFAKey) < 32 {
 		bad("CHABI_MFA_KEY must be at least 32 characters")
+	}
+	if c.SocialOIDC && len(c.SocialKey) == 0 {
+		bad("CHABI_SOCIAL_OIDC needs CHABI_SOCIAL_KEY")
 	}
 	if c.RSABits < 2048 {
 		bad("CHABI_RSA_BITS must be at least 2048")

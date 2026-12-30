@@ -210,6 +210,52 @@ func TestOversizeTokenPasskeySignIn(t *testing.T) {
 	}
 }
 
+// A provider account that is linked opens no session either, and gets no
+// second link.
+func TestOversizeTokenLinkedProviderSignIn(t *testing.T) {
+	w := newGenericWorld(t)
+	w.configureOIDC("acme-sso", signUpOn)
+	u, p := w.signedIn("ada@example.com")
+	linked, err := w.linkAt(p, "acme-sso", oidcAda)
+	must(t, err)
+	must(t, w.Svc.AssignRole(ctx, w.tenant.ID, u.ID, w.hugeRole().ID, meta))
+	sessions := w.sessionsOf(u.ID)
+	for i, c := range []struct {
+		name   string
+		signIn func() error
+	}{
+		{"direct", func() error {
+			tok, _, err := w.signInAt(w.app, "acme-sso", oidcAda)
+			if tok != nil {
+				t.Fatal("a refused sign-in returned tokens")
+			}
+			return err
+		}},
+		{"code flow", func() error {
+			req, _ := authRequest(w.app)
+			st, err := w.Svc.StartExternalAuthorize(ctx, req, "acme-sso", socialCallback, appOrigin, meta)
+			must(t, err)
+			code, state := w.oidc.Consent(st.AuthorizationURL, oidcAda)
+			res, err := w.Svc.AuthorizeWithExternal(ctx, req, state, code, appOrigin, meta)
+			if res != nil {
+				t.Fatal("a refused authorization returned a code")
+			}
+			return err
+		}},
+	} {
+		wantErr(t, c.signIn(), domain.ErrTokenTooLarge)
+		if n := w.failures(w.tenant.ID, "token_too_large"); n != i+1 {
+			t.Fatalf("%s: %d audited refusals, want %d", c.name, n, i+1)
+		}
+		if n := w.sessionsOf(u.ID); n != sessions {
+			t.Fatalf("%s: %d sessions, want %d", c.name, n, sessions)
+		}
+		if ids := w.links(u.ID); len(ids) != 1 || ids[0].ID != linked.ID || w.userCount() != 1 {
+			t.Fatalf("%s: links %+v of %d users", c.name, ids, w.userCount())
+		}
+	}
+}
+
 // The second step with a security key must not use up its challenge.
 func TestOversizeTokenWebAuthnKeepsTheChallenge(t *testing.T) {
 	w := newWebAuthnWorld(t)

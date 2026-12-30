@@ -255,7 +255,8 @@ other companies' apps to offer "Sign in with *your company*", because that needs
 consent screen. **Single sign-on is built and tested, but [not ready to use](docs/roadmap.md) and
 not independently reviewed.**
 Security keys work as a second factor, users can sign in with a passkey (off unless
-`CHABI_PASSKEYS` is set) and users can sign in with Google or GitHub (all new, not
+`CHABI_PASSKEYS` is set) and users can sign in with Google, GitHub or an OpenID Connect
+provider that a tenant names (off unless you turn them on; all new, not
 independently reviewed).
 
 ## Features
@@ -272,7 +273,7 @@ independently reviewed).
   and the application tracks devices
 - Brute-force lockout, account disable, admin unlock
 - New, not independently reviewed, and each off until you turn it on: security keys, passkeys
-  for browser apps, sign-in with Google or GitHub
+  for browser apps, sign-in with Google, GitHub or an OpenID Connect provider that a tenant names
 
 **Tokens and sessions**
 - RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
@@ -379,6 +380,8 @@ Users can add a second step (MFA).
   step. Not FIDO certified.
 - [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github).
   Off unless `CHABI_SOCIAL_KEY` is set.
+- [Sign in with an OpenID Connect provider that a tenant names](docs/authentication.md#a-generic-openid-connect-provider).
+  Off unless `CHABI_SOCIAL_OIDC` is set too.
 - [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental), where the password
   never leaves the device. Experimental, off unless `CHABI_OPAQUE_KEY` is set.
 
@@ -393,7 +396,6 @@ Users can add a second step (MFA).
 - Single sign-on across a tenant's applications. Its API is built, but it is **not ready to use** and not
   independently reviewed.
 - Passkey sign-in for Android, iOS and Flutter apps, and passkey-only accounts. Passkey sign-in for browser apps is built (new, not independently reviewed).
-- Signing in through other OpenID Connect identity providers.
 
 These are on the [roadmap](docs/roadmap.md), with no date promised.
 
@@ -627,6 +629,7 @@ Chabi uses environment variables. The first to set are `CHABI_ADMIN_KEY`,
 | `CHABI_MFA_KEY` | *(unset)* | Turns on two-step sign-in; at least 32 characters. [Do not change or lose it](docs/deployment.md#the-mfa-key) |
 | `CHABI_OPAQUE_KEY` | *(unset)* | Turns on [OPAQUE sign-in](docs/authentication.md#opaque-sign-in-experimental) (experimental); base64 of at least 32 random bytes. Back it up apart from the database; do not change or lose it |
 | `CHABI_SOCIAL_KEY` | *(unset)* | Turns on [sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github) (new, not independently reviewed); base64 of at least 32 random bytes. Back it up apart from the database; do not change or lose it |
+| `CHABI_SOCIAL_OIDC` | `false` | Lets tenants name their own [OpenID Connect providers](docs/authentication.md#a-generic-openid-connect-provider) (new, not independently reviewed); needs `CHABI_SOCIAL_KEY`. Your server then calls [addresses they choose](docs/security.md#generic-openid-connect-providers) |
 | `CHABI_ACCESS_TOKEN_ALG` | `RS512` | Signs access tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_ID_TOKEN_ALG` | `RS256` | Signs OpenID Connect ID tokens: `RS256`, `RS384` or `RS512` |
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Require a verified email to sign in; also hides which addresses are registered |
@@ -661,12 +664,13 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Security keys (WebAuthn)](docs/authentication.md#security-keys-webauthn) as a second factor after the password, over REST, GraphQL and gRPC. Not FIDO certified |
 | **New, not independently reviewed** | [Passkey sign-in](docs/authentication.md#passkey-sign-in): a user with a passkey signs in without typing a password, over REST, GraphQL and gRPC, off unless `CHABI_PASSKEYS` is set. It always sits alongside a password (or another sign-in method): there is no passkey sign-up. For browser apps; Android, iOS and Flutter are a later stage. Not FIDO certified |
 | **New, not independently reviewed** | [Sign in with Google or GitHub](docs/authentication.md#sign-in-with-google-or-github), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_KEY` is set. A provider account signs in only the user it is linked to, never by email. Not an OpenID Connect certification claim; the tests use fake providers |
+| **New, not independently reviewed** | [Sign in with an OpenID Connect provider that a tenant names](docs/authentication.md#a-generic-openid-connect-provider), over REST, GraphQL and gRPC, off unless `CHABI_SOCIAL_OIDC` is set. Public providers with RSA-signed ID tokens only. Not an OpenID Connect certification claim; the tests use a fake provider |
 | **New, not independently reviewed** | [Go SDK](sdk/go/README.md), **not published yet**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
 | **New, not independently reviewed** | [TypeScript SDK](sdk/typescript/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from an app without one. Install it from a checkout |
 | **New, not independently reviewed** | [Python SDK](sdk/python/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
 | **Experimental** | [Sign-in without sending the password](#our-goal-your-password-stays-on-your-device) (OPAQUE): off by default, not independently reviewed, over REST, GraphQL and gRPC. The only client for apps is an experimental TypeScript one, not published |
 | **Not ready to use** | Single sign-on across a tenant's applications: built and tested, off by default, not independently reviewed |
-| **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, generic OpenID Connect identity providers, an admin console, SDKs for other languages, and publishing them |
+| **Planned** | Passkeys for Android, iOS and Flutter apps, passkey-only accounts, an admin console, SDKs for other languages, and publishing them |
 
 See the [roadmap](docs/roadmap.md) for details and priorities.
 

@@ -14,6 +14,8 @@ func idpKey(tenantID, provider string) string { return tenantID + "\x00" + provi
 func cloneIdentityProvider(p *domain.IdentityProvider) *domain.IdentityProvider {
 	x := *p
 	x.AllowedDomains = slices.Clone(p.AllowedDomains)
+	// Never nil: an empty list reads back as one, as from the databases.
+	x.Scopes = append([]string{}, p.Scopes...)
 	return &x
 }
 

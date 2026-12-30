@@ -22,12 +22,22 @@ type IdentityProviderServiceClient interface {
 	// provider. Fields that are not set keep their value; creating needs
 	// client_id and client_secret. The secret is write-only: it is stored
 	// sealed and never returned.
+	//
+	// Creating a generic provider also needs issuer, and reads the provider's
+	// discovery document. If that cannot be read or is not accepted, it fails
+	// with INVALID_ARGUMENT, reason "provider_discovery_failed", with a fixed
+	// word under "reason" in the ErrorInfo metadata, and stores nothing. A
+	// generic provider is created only while the tenant has fewer than 20
+	// providers. An instance reads at most 2 discovery documents for new
+	// providers of one tenant at the same time, and 16 for all tenants: one
+	// more create fails at once with RESOURCE_EXHAUSTED, reason "rate_limited",
+	// and stores nothing.
 	SetIdentityProvider(ctx context.Context, in *SetIdentityProviderRequest, opts ...grpc.CallOption) (*SetIdentityProviderResponse, error)
 	// ListIdentityProviders lists the tenant's configured providers.
 	ListIdentityProviders(ctx context.Context, in *ListIdentityProvidersRequest, opts ...grpc.CallOption) (*ListIdentityProvidersResponse, error)
 	// DeleteIdentityProvider removes a provider's configuration. Accounts
 	// linked to it stay on record but cannot sign in until it is configured
-	// again.
+	// again, for a generic provider with the same issuer.
 	DeleteIdentityProvider(ctx context.Context, in *DeleteIdentityProviderRequest, opts ...grpc.CallOption) (*DeleteIdentityProviderResponse, error)
 }
 
@@ -74,12 +84,22 @@ type IdentityProviderServiceServer interface {
 	// provider. Fields that are not set keep their value; creating needs
 	// client_id and client_secret. The secret is write-only: it is stored
 	// sealed and never returned.
+	//
+	// Creating a generic provider also needs issuer, and reads the provider's
+	// discovery document. If that cannot be read or is not accepted, it fails
+	// with INVALID_ARGUMENT, reason "provider_discovery_failed", with a fixed
+	// word under "reason" in the ErrorInfo metadata, and stores nothing. A
+	// generic provider is created only while the tenant has fewer than 20
+	// providers. An instance reads at most 2 discovery documents for new
+	// providers of one tenant at the same time, and 16 for all tenants: one
+	// more create fails at once with RESOURCE_EXHAUSTED, reason "rate_limited",
+	// and stores nothing.
 	SetIdentityProvider(context.Context, *SetIdentityProviderRequest) (*SetIdentityProviderResponse, error)
 	// ListIdentityProviders lists the tenant's configured providers.
 	ListIdentityProviders(context.Context, *ListIdentityProvidersRequest) (*ListIdentityProvidersResponse, error)
 	// DeleteIdentityProvider removes a provider's configuration. Accounts
 	// linked to it stay on record but cannot sign in until it is configured
-	// again.
+	// again, for a generic provider with the same issuer.
 	DeleteIdentityProvider(context.Context, *DeleteIdentityProviderRequest) (*DeleteIdentityProviderResponse, error)
 }
 

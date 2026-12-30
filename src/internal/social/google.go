@@ -107,7 +107,7 @@ func (c *Client) checkIDToken(ctx context.Context, s Settings, idToken, nonce st
 			return nil, fail("domain_not_allowed")
 		}
 	}
-	return &Identity{Subject: claims.Subject, Email: extra.Email, Name: extra.Name}, nil
+	return &Identity{Subject: claims.Subject, Email: extra.Email, Name: extra.Name, EmailVerified: true}, nil
 }
 
 // verify runs jwt.Verify against the cached JWKS. An unknown key ID may mean

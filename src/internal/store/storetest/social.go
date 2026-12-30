@@ -2,7 +2,10 @@ package storetest
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +24,9 @@ func (f fixture) idp(tenantID, provider string) *domain.IdentityProvider {
 func sameIdP(a, b *domain.IdentityProvider) bool {
 	return a.TenantID == b.TenantID && a.Provider == b.Provider && a.ClientID == b.ClientID &&
 		a.ClientSecret == b.ClientSecret && a.Enabled == b.Enabled && a.AllowSignUp == b.AllowSignUp &&
-		reflect.DeepEqual(a.AllowedDomains, b.AllowedDomains) && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
+		reflect.DeepEqual(a.AllowedDomains, b.AllowedDomains) && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt) &&
+		a.Issuer == b.Issuer && slices.Equal(a.Scopes, b.Scopes) && a.ClaimMapping == b.ClaimMapping &&
+		a.TrustEmailVerified == b.TrustEmailVerified && a.DisplayName == b.DisplayName
 }
 
 func testIdentityProviders(t *testing.T, f fixture) {
@@ -107,7 +112,7 @@ func (f fixture) extID(u *domain.User, provider, subject string, at time.Duratio
 
 func sameExt(a, b *domain.ExternalIdentity) bool {
 	return a.ID == b.ID && a.TenantID == b.TenantID && a.UserID == b.UserID && a.Provider == b.Provider &&
-		a.Subject == b.Subject && a.Email == b.Email && a.CreatedAt.Equal(b.CreatedAt) &&
+		a.Subject == b.Subject && a.Issuer == b.Issuer && a.Email == b.Email && a.CreatedAt.Equal(b.CreatedAt) &&
 		((a.LastUsedAt == nil && b.LastUsedAt == nil) || (a.LastUsedAt != nil && b.LastUsedAt != nil && a.LastUsedAt.Equal(*b.LastUsedAt)))
 }
 
@@ -440,4 +445,158 @@ func testUsersWithoutPassword(t *testing.T, f fixture) {
 	if got.PasswordHash != "" || got.Name != "Renamed" {
 		t.Fatalf("after update = %+v", got)
 	}
+}
+
+// genericIdP is a provider that uses every field of a generic one.
+func (f fixture) genericIdP(tenantID, provider string) *domain.IdentityProvider {
+	p := f.idp(tenantID, provider)
+	p.AllowedDomains = []string{}
+	p.Issuer = "https://login.example.com/t/1"
+	p.Scopes = []string{"openid", "email", "groups"}
+	p.ClaimMapping = domain.ClaimMapping{Email: "upn", EmailVerified: "email_verified", Name: "display"}
+	p.TrustEmailVerified = true
+	p.DisplayName = "Acme SSO"
+	return p
+}
+
+// longest returns n bytes that start with prefix, the rest being the
+// characters a JSON encoder may write as six bytes or two, so that a column
+// sized for the value but not for its encoding is found out.
+func longest(prefix string, n int) string {
+	return (prefix + strings.Repeat(`<&>"\`, n))[:n]
+}
+
+func testIdentityProviderOIDCFields(t *testing.T, f fixture) {
+	tn, other := f.tenant("acme"), f.tenant("beta")
+	const name = "acme-sso"
+	// check reads the provider both ways and compares every field.
+	check := func(what string, want *domain.IdentityProvider) {
+		t.Helper()
+		got, err := f.st.GetIdentityProvider(ctx, want.TenantID, want.Provider)
+		must(t, err)
+		if !sameIdP(got, want) || got.Scopes == nil {
+			t.Fatalf("%s: Get = %+v, want %+v", what, got, want)
+		}
+		list, err := f.st.ListIdentityProviders(ctx, want.TenantID)
+		must(t, err)
+		for _, x := range list {
+			if x.Provider == want.Provider {
+				if !sameIdP(x, want) || x.Scopes == nil {
+					t.Fatalf("%s: List = %+v, want %+v", what, x, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: %s is not listed", what, want.Provider)
+	}
+	// change returns a copy of p with each of the five new fields changed.
+	change := func(p *domain.IdentityProvider, n int) *domain.IdentityProvider {
+		c := *p
+		c.Issuer = fmt.Sprintf("https://login%d.example.com", n)
+		c.Scopes = []string{"openid", fmt.Sprintf("scope%d", n)}
+		c.ClaimMapping = domain.ClaimMapping{Email: fmt.Sprintf("e%d", n), EmailVerified: fmt.Sprintf("v%d", n), Name: fmt.Sprintf("n%d", n)}
+		c.TrustEmailVerified = !p.TrustEmailVerified
+		c.DisplayName = fmt.Sprintf("Name %d", n)
+		c.UpdatedAt = p.UpdatedAt.Add(time.Second)
+		return &c
+	}
+
+	first := f.genericIdP(tn.ID, name)
+	must(t, f.st.PutIdentityProvider(ctx, first, store.PutCondition{}))
+	check("put", first)
+
+	// The store keeps its own copy of the scopes: a caller that changes its
+	// slice, given to Put or returned by Get, does not change the record.
+	given := f.genericIdP(tn.ID, "own-copy")
+	must(t, f.st.PutIdentityProvider(ctx, given, store.PutCondition{}))
+	given.Scopes[0] = "changed"
+	check("changed after Put", f.genericIdP(tn.ID, "own-copy"))
+	read, err := f.st.GetIdentityProvider(ctx, tn.ID, "own-copy")
+	must(t, err)
+	read.Scopes[0] = "changed"
+	check("changed after Get", f.genericIdP(tn.ID, "own-copy"))
+
+	// Every kind of update writes the new fields.
+	conditional := change(first, 1)
+	must(t, f.st.PutIdentityProvider(ctx, conditional, store.PutCondition{Expect: first.UpdatedAt}))
+	check("conditional update", conditional)
+	unconditional := change(conditional, 2)
+	must(t, f.st.PutIdentityProvider(ctx, unconditional, store.PutCondition{}))
+	check("unconditional replace", unconditional)
+
+	// So does the insert that must create.
+	created := f.genericIdP(tn.ID, "created-sso")
+	must(t, f.st.PutIdentityProvider(ctx, created, store.PutCondition{MustNotExist: true}))
+	check("insert that must create", created)
+
+	noScopes := f.genericIdP(tn.ID, "no-scopes")
+	noScopes.Scopes = nil
+	must(t, f.st.PutIdentityProvider(ctx, noScopes, store.PutCondition{}))
+	check("nil scopes", noScopes)
+
+	google := f.idp(tn.ID, domain.ProviderGoogle)
+	must(t, f.st.PutIdentityProvider(ctx, google, store.PutCondition{}))
+	got, err := f.st.GetIdentityProvider(ctx, tn.ID, domain.ProviderGoogle)
+	must(t, err)
+	if got.Issuer != "" || got.Scopes == nil || len(got.Scopes) != 0 || got.ClaimMapping != (domain.ClaimMapping{}) ||
+		got.TrustEmailVerified || got.DisplayName != "" {
+		t.Fatalf("a built-in provider reads back %+v, want the new fields empty", got)
+	}
+
+	// The longest values the service accepts are stored whole.
+	long := f.genericIdP(tn.ID, strings.Repeat("a", 32))
+	long.Issuer = "https://login.example.com/" + strings.Repeat("i", 255-len("https://login.example.com/"))
+	long.Scopes = nil
+	for i := range 20 {
+		long.Scopes = append(long.Scopes, fmt.Sprintf("%02d", i)+strings.Repeat("<&>", 21)[:62])
+	}
+	long.ClaimMapping = domain.ClaimMapping{Email: longest("e", 64), EmailVerified: longest("v", 64), Name: longest("n", 64)}
+	long.DisplayName = strings.Repeat("\U0001F511", 64)
+	must(t, f.st.PutIdentityProvider(ctx, long, store.PutCondition{}))
+	check("longest values", long)
+
+	list, err := f.st.ListIdentityProviders(ctx, other.ID)
+	must(t, err)
+	if len(list) != 0 {
+		t.Fatalf("other tenant lists %d providers", len(list))
+	}
+	_, err = f.st.GetIdentityProvider(ctx, other.ID, name)
+	wantErr(t, err, domain.ErrNotFound)
+}
+
+func testExternalIdentityIssuer(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	u := f.user(tn.ID, "ada@example.com")
+	linked := f.extID(u, "acme-sso", strings.Repeat("s", 255), time.Minute)
+	linked.Issuer = "https://login.example.com/" + strings.Repeat("i", 255-len("https://login.example.com/"))
+	plain := f.extID(u, domain.ProviderGoogle, "sub-1", 2*time.Minute)
+	must(t, f.st.CreateExternalIdentity(ctx, linked))
+	must(t, f.st.CreateExternalIdentity(ctx, plain))
+
+	check := func(what string, want *domain.ExternalIdentity) {
+		t.Helper()
+		got, err := f.st.GetExternalIdentity(ctx, tn.ID, want.Provider, want.Subject)
+		must(t, err)
+		if !sameExt(got, want) {
+			t.Fatalf("%s: Get = %+v, want %+v", what, got, want)
+		}
+		list, err := f.st.ListExternalIdentities(ctx, tn.ID, u.ID)
+		must(t, err)
+		for _, x := range list {
+			if x.ID == want.ID {
+				if !sameExt(x, want) {
+					t.Fatalf("%s: List = %+v, want %+v", what, x, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: the identity is not listed", what)
+	}
+	check("with an issuer", linked)
+	check("without one", plain)
+
+	at := ts(time.Hour)
+	must(t, f.st.UseExternalIdentity(ctx, tn.ID, linked.ID, "new@example.com", at))
+	linked.Email, linked.LastUsedAt = "new@example.com", &at
+	check("after use", linked)
 }

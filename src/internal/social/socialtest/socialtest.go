@@ -1,6 +1,7 @@
-// Package socialtest provides fake Google and GitHub servers for tests. The
-// Google fake signs real RS256 ID tokens and publishes the key in a JWKS, so
-// the code under test runs its real verification.
+// Package socialtest provides fake Google, GitHub and generic OpenID Connect
+// servers for tests. The Google and OpenID Connect fakes sign real RS256 ID
+// tokens and publish the key in a JWKS, so the code under test runs its real
+// verification.
 package socialtest
 
 import (
@@ -107,18 +108,21 @@ var (
 	firstKeyValue *rsa.PrivateKey
 )
 
-// New starts the fake; it is closed when the test ends.
-func New(t testing.TB) *Fake {
-	t.Helper()
+func sharedKey() *rsa.PrivateKey {
 	firstKey.Do(func() {
 		var err error
 		if firstKeyValue, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
 			panic(err)
 		}
 	})
-	key := firstKeyValue
+	return firstKeyValue
+}
+
+// New starts the fake; it is closed when the test ends.
+func New(t testing.TB) *Fake {
+	t.Helper()
 	f := &Fake{
-		Now: time.Now, Fail: map[string]int{}, ClientSecret: DefaultClientSecret, key: key, kid: "k1",
+		Now: time.Now, Fail: map[string]int{}, ClientSecret: DefaultClientSecret, key: sharedKey(), kid: "k1",
 		codes: map[string]*grant{}, tokens: map[string]*GitHubUser{},
 	}
 	mux := http.NewServeMux()
@@ -144,6 +148,12 @@ func (f *Fake) Close() { f.srv.Close() }
 // Client returns a social.Client that talks to the fake.
 func (f *Fake) Client(timeout time.Duration) *social.Client {
 	return social.New(f.Endpoints, timeout)
+}
+
+// ClientWith returns a social.Client that talks to this fake and to the OpenID
+// Connect fake o.
+func (f *Fake) ClientWith(o *OIDCFake, timeout time.Duration) *social.Client {
+	return social.NewWithEgress(f.Endpoints, timeout, o.Egress())
 }
 
 // ConsentGoogle plays the user approving the request in authorizationURL and
@@ -328,6 +338,11 @@ func (f *Fake) signIDToken(g *grant) string {
 		claims["hd"] = u.HD
 	}
 	header := map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid}
+	return signJWT(key, header, claims, tamper)
+}
+
+// signJWT applies tamper and signs as the header it leaves says.
+func signJWT(key *rsa.PrivateKey, header, claims map[string]any, tamper func(header, claims map[string]any)) string {
 	if tamper != nil {
 		tamper(header, claims)
 	}
@@ -345,6 +360,9 @@ func (f *Fake) signIDToken(g *grant) string {
 		if badSig {
 			sig[0] ^= 0xff
 		}
+	case "RS384":
+		sum := sha512.Sum384([]byte(input))
+		sig, _ = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA384, sum[:])
 	case "RS512":
 		sum := sha512.Sum512([]byte(input))
 		sig, _ = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA512, sum[:])
