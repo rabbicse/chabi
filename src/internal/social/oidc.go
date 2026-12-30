@@ -329,10 +329,10 @@ func (c *Client) verifyIssuerToken(ctx context.Context, e *issuerEntry, token st
 	if f != nil {
 		return nil, f
 	}
-	payload, err := verifySignature(token, keys)
+	payload, err := jwt.VerifySignature(token, keys)
 	if errors.Is(err, jwt.ErrUnknownKey) {
 		if keys = c.refetchIssuerKeys(ctx, e, now, gen); keys != nil {
-			payload, err = verifySignature(token, keys)
+			payload, err = jwt.VerifySignature(token, keys)
 		}
 	}
 	if err != nil {

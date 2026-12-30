@@ -10,6 +10,8 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- `jwt.VerifySignature` checks a token's signature and returns the payload, without
+  checking any claim. It and `jwt.Verify` now refuse a header with a `crit` member.
 - **Roles and permissions for machine clients.** A tenant administrator can give a
   confidential application the tenant's roles, and its client-credentials tokens then carry
   their permissions. See [machine clients](docs/authorization.md#machine-clients).

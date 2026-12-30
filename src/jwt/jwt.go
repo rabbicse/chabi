@@ -209,8 +209,10 @@ func (v Validation) allows(alg Algorithm) bool {
 	return false
 }
 
-// Verify checks the signature first and only then trusts and validates the claims.
-func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
+// VerifySignature checks only the signature and returns the payload. It checks
+// no claim: not expiry, issuer or audience. No algs accepts every supported
+// algorithm; listing an unsupported one does not enable it.
+func VerifySignature(token string, keys KeyFunc, algs ...Algorithm) ([]byte, error) {
 	// Go's base64 decoder skips CR and LF, even in strict mode: refuse them,
 	// so that a signed token has only one accepted text.
 	if len(token) > MaxTokenBytes || strings.ContainsAny(token, "\r\n") {
@@ -224,13 +226,18 @@ func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
 	if err != nil {
 		return nil, ErrMalformed
 	}
-	var h header
-	if err := json.Unmarshal(hb, &h); err != nil {
+	var h struct {
+		header
+		// No extension is understood, so a token that names critical ones is
+		// refused (RFC 7515 section 4.1.11).
+		Crit json.RawMessage `json:"crit"`
+	}
+	if err := json.Unmarshal(hb, &h); err != nil || h.Crit != nil {
 		return nil, ErrMalformed
 	}
 	alg := Algorithm(h.Alg)
 	hash, ok := alg.hash()
-	if !ok || !v.allows(alg) {
+	if !ok || !(Validation{Algorithms: algs}).allows(alg) {
 		return nil, ErrAlgorithm
 	}
 	pub, ok := keys(h.Kid, alg)
@@ -247,6 +254,15 @@ func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
 	pb, err := b64.Strict().DecodeString(parts[1])
 	if err != nil {
 		return nil, ErrMalformed
+	}
+	return pb, nil
+}
+
+// Verify checks the signature first and only then trusts and validates the claims.
+func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
+	pb, err := VerifySignature(token, keys, v.Algorithms...)
+	if err != nil {
+		return nil, err
 	}
 	var c Claims
 	if err := json.Unmarshal(pb, &c); err != nil {

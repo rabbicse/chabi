@@ -2,20 +2,15 @@
 //
 // jwt.Verify decodes the payload into the claims of Chabi's own tokens, and
 // refuses a provider's token when a member of the same name has another type:
-// email_verified as a string, or a single role. So the signature is checked
-// here, by the rules of jwt.Verify and with the keys and algorithms of src/jwt,
-// and the claims are read from the payload by their exact names.
+// email_verified as a string, or a single role. So only the signature is
+// checked by src/jwt, and the claims are read from the payload by their exact
+// names.
 
 package social
 
 import (
 	"cmp"
-	"crypto"
-	"crypto/rsa"
-	_ "crypto/sha256" // RS256
-	_ "crypto/sha512" // RS384 and RS512
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"time"
@@ -27,60 +22,6 @@ const (
 	maxSubjectLen = 255
 	maxTokenAge   = 5 * time.Minute
 )
-
-// verifySignature returns the payload of a compact JWS signed by one of keys
-// with a supported algorithm. It checks no claim. Its errors are jwt's.
-func verifySignature(token string, keys jwt.KeyFunc) ([]byte, error) {
-	// The base64 decoder skips CR and LF, even in strict mode.
-	if len(token) > jwt.MaxTokenBytes || strings.ContainsAny(token, "\r\n") {
-		return nil, jwt.ErrMalformed
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return nil, jwt.ErrMalformed
-	}
-	b64 := base64.RawURLEncoding.Strict()
-	hb, err := b64.DecodeString(parts[0])
-	if err != nil {
-		return nil, jwt.ErrMalformed
-	}
-	var header struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
-	}
-	if json.Unmarshal(hb, &header) != nil {
-		return nil, jwt.ErrMalformed
-	}
-	var hash crypto.Hash
-	switch jwt.Algorithm(header.Alg) {
-	case jwt.RS256:
-		hash = crypto.SHA256
-	case jwt.RS384:
-		hash = crypto.SHA384
-	case jwt.RS512:
-		hash = crypto.SHA512
-	default:
-		return nil, jwt.ErrAlgorithm
-	}
-	pub, ok := keys(header.Kid, jwt.Algorithm(header.Alg))
-	if !ok || pub == nil {
-		return nil, jwt.ErrUnknownKey
-	}
-	sig, err := b64.DecodeString(parts[2])
-	if err != nil {
-		return nil, jwt.ErrMalformed
-	}
-	digest := hash.New()
-	digest.Write([]byte(parts[0] + "." + parts[1]))
-	if rsa.VerifyPKCS1v15(pub, hash, digest.Sum(nil), sig) != nil {
-		return nil, jwt.ErrSignature
-	}
-	payload, err := b64.DecodeString(parts[1])
-	if err != nil {
-		return nil, jwt.ErrMalformed
-	}
-	return payload, nil
-}
 
 // oidcIdentity checks the claims of a payload whose signature holds. Members
 // are looked up in a map, so a name that differs in case is another member.
