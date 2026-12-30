@@ -211,7 +211,7 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 		return nil, err
 	}
 	s.registered(ctx, app, u, n, m)
-	return userViewFrom(u, n.fields.declared), nil
+	return userViewFrom(u, n.fields.declared)
 }
 
 // registered audits a sign-up and sends the verification email.
@@ -246,7 +246,7 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, n 
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
 	now := s.now()
 	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: n.email, Name: n.name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared), nil
+		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared)
 }
 
 // newUser is what a new user is made of, already checked.

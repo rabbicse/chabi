@@ -1,10 +1,12 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -167,7 +169,7 @@ func TestUserViewTagIsStable(t *testing.T) {
 	w := newWorld(t, nil)
 	values := map[string]json.RawMessage{}
 	for i := range 10 {
-		values[w.declare(fmt.Sprintf("field_%d", i), true).ID] = json.RawMessage(fmt.Sprint(i))
+		values[w.declare(fmt.Sprintf("field_%d", i), true).ID] = json.RawMessage(fmt.Sprintf(`"%d"`, i))
 	}
 	u := &domain.User{ID: "u", TenantID: w.tenant.ID, Fields: values}
 	tags := map[string]bool{}
@@ -385,18 +387,146 @@ func TestFailedReadStopsAnApplicationUpdate(t *testing.T) {
 	}
 }
 
-// TestDamagedValueHasNoTag: a value that is not JSON has no tag, rather than a
-// wrong one.
-func TestDamagedValueHasNoTag(t *testing.T) {
-	w := newWorld(t, nil)
-	f := w.declare("team", true)
-	v, err := service.UserViewOf(w.Svc, ctx, &domain.User{ID: "u", TenantID: w.tenant.ID,
-		Fields: map[string]json.RawMessage{f.ID: json.RawMessage(`"cut`)}})
-	must(t, err)
+// TestTagPanicHasNoValue: a value that is not JSON has no tag, and the panic,
+// which the transports log, repeats no part of it.
+func TestTagPanicHasNoValue(t *testing.T) {
 	defer func() {
-		if recover() == nil {
-			t.Fatal("a damaged value got a tag")
+		if got := recover(); got != "service: cannot compute the entity tag: a value is not JSON" {
+			t.Fatalf("the panic is %v", got)
 		}
 	}()
-	t.Fatalf("a damaged value got the tag %s", service.ETag(v))
+	t.Fatalf("a damaged value got the tag %s", service.ETag(raws{"team": json.RawMessage(`Zebra`)}))
+}
+
+// damage is what only a corrupted store holds, by the type of its field.
+var damage = map[string][]string{
+	domain.UserFieldString: {`Zebra`, `"Zebra`, ``, `null`, `7654321`, `true`, `{"a":"Zebra"}`, `["Zebra"]`,
+		"\"Zebra\xff\"", `"Zebra\ud83d"`},
+	domain.UserFieldInteger: {`Zebra`, ``, `null`, `7654321.5`, `7e6`, `9007199254740992`, `"7654321"`, `true`, `{"a":7654321}`, `[7654321]`},
+	domain.UserFieldBoolean: {`Zebra`, ``, `null`, `True`, `1`, `"true"`, `{"a":true}`, `[true]`},
+}
+
+// wantDamaged wants an internal error that names the user and the field and
+// does not repeat the value.
+func wantDamaged(t *testing.T, what string, err error, userID, fieldID, raw string) {
+	t.Helper()
+	var de *domain.Error
+	if err == nil || errors.As(err, &de) {
+		t.Fatalf("%s: got %v, want an internal error", what, err)
+	}
+	s := err.Error()
+	if !strings.Contains(s, userID) || !strings.Contains(s, fieldID) || (len(raw) > 4 && strings.Contains(s, raw)) || strings.Contains(s, "Zebra") {
+		t.Fatalf("%s: the error for %q is %q", what, raw, s)
+	}
+}
+
+// TestDamagedValueStopsAtTheService: no value of a wrong kind leaves, and what
+// is refused for one changes nothing.
+func TestDamagedValueStopsAtTheService(t *testing.T) {
+	var opt service.Options
+	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { opt = *o })
+	opt.Clock = env.Clock.Now
+	logs := &bytes.Buffer{}
+	w := &world{Env: env, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	ada, bob := w.register("ada@example.com"), w.register("bob@example.com")
+	g := w.group(w.tenant.ID, "staff")
+	must(t, w.Svc.AddGroupMember(ctx, w.tenant.ID, g.ID, ada.ID, meta))
+	good := w.field("good", domain.UserFieldString, visible)
+	w.setFields(bob.ID, raws{good.ID: json.RawMessage(`"bob"`)})
+	svc, err := service.New(w.Store, testutil.KeyRing(t), env.Mail, opt, slog.New(slog.NewTextHandler(logs, nil)))
+	must(t, err)
+	w.Svc = svc
+
+	for typ, values := range damage {
+		f := w.field("of_"+typ, typ, visible)
+		for _, raw := range values {
+			w.setFields(ada.ID, raws{good.ID: json.RawMessage(`"ada"`), f.ID: json.RawMessage(raw)})
+			sessions, events := w.sessionsOf(ada.ID), len(w.trail(w.tenant.ID))
+			for what, call := range map[string]func() error{
+				"Login":      func() error { _, _, err := w.Svc.Login(ctx, w.app, ada.Email, password, meta); return err },
+				"GetProfile": func() error { _, err := w.Svc.GetProfile(ctx, w.self(ada)); return err },
+				"GetUser":    func() error { _, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID); return err },
+				"UnlockUser": func() error { _, err := w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta); return err },
+				"UpdateUser": func() error { return w.adminSets(ada, sent("good", `"new"`)) },
+				"UpdateProfile": func() error {
+					_, err := w.Svc.UpdateProfile(ctx, w.self(ada), service.ProfileInput{Name: ptr("New")}, meta)
+					return err
+				},
+			} {
+				wantDamaged(t, what, call(), ada.ID, f.ID, raw)
+			}
+			u, err := w.Store.GetUser(ctx, w.tenant.ID, ada.ID)
+			must(t, err)
+			if w.sessionsOf(ada.ID) != sessions || len(w.trail(w.tenant.ID)) != events || u.Name != "Ada" || string(u.Fields[good.ID]) != `"ada"` {
+				t.Fatalf("%q: a refused call changed something", raw)
+			}
+
+			// A page is shown without the value, and the log says where it is.
+			logs.Reset()
+			page, _, err := w.Svc.ListUsers(ctx, w.tenant.ID, store.UserFilter{}, service.PageRequest{Limit: 5})
+			must(t, err)
+			members, _, err := w.Svc.ListGroupMembers(ctx, w.tenant.ID, g.ID, service.PageRequest{Limit: 5})
+			must(t, err)
+			for _, v := range append(page, members...) {
+				want := map[string]string{ada.ID: `"ada"`, bob.ID: `"bob"`}[v.ID]
+				wantValues(t, "a list", v.Fields, map[string]string{"good": want})
+			}
+			line := logs.String()
+			if len(page) != 2 || len(members) != 1 || strings.Count(line, "\n") != 2 || !strings.Contains(line, "user_id="+ada.ID) ||
+				!strings.Contains(line, "field_id="+f.ID) || strings.Contains(line, "Zebra") || strings.Contains(line, "7654321") {
+				t.Fatalf("%q: %d users, %d members, and the log %s", raw, len(page), len(members), line)
+			}
+		}
+		// Setting the field repairs the user.
+		must(t, w.adminSets(ada, sent("of_"+typ, "null")))
+		_, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
+		must(t, err)
+	}
+
+	// A hidden one does not concern the user; an administrator is told.
+	secret := w.field("secret", domain.UserFieldInteger, nil)
+	w.setFields(ada.ID, raws{secret.ID: json.RawMessage(`Zebra`)})
+	w.login(ada.Email)
+	_, err = w.Svc.GetProfile(ctx, w.self(ada))
+	must(t, err)
+	_, err = w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
+	wantDamaged(t, "GetUser", err, ada.ID, secret.ID, `Zebra`)
+}
+
+// TestDamagedValueSpendsNoSignIn: a second step is not used up, and no way to
+// sign in leaves a session.
+func TestDamagedValueSpendsNoSignIn(t *testing.T) {
+	// refused runs step for a user with a damaged value and wants no session.
+	refused := func(t *testing.T, w *world, userID string, step func() error) {
+		t.Helper()
+		f := w.field("badge", domain.UserFieldInteger, visible)
+		w.setFields(userID, raws{f.ID: json.RawMessage(`7654321.5`)})
+		sessions := w.sessionsOf(userID)
+		wantDamaged(t, "the sign-in", step(), userID, f.ID, `7654321.5`)
+		if n := w.sessionsOf(userID); n != sessions {
+			t.Fatalf("the refused sign-in left %d sessions", n-sessions)
+		}
+		w.setFields(userID, nil)
+	}
+	t.Run("code", func(t *testing.T) {
+		w := newMFAWorldOn(t, memory.New())
+		token, code := w.challenge(), w.code()
+		step := func() error { _, _, err := w.Svc.LoginMFA(ctx, w.app, token, code, meta); return err }
+		refused(t, w.world, w.user.ID, step)
+		must(t, step())
+	})
+	t.Run("OPAQUE", func(t *testing.T) {
+		w := newOPAQUEWorld(t)
+		u, rec := w.registered("ada@example.com")
+		refused(t, w.world, u.ID, func() error { _, _, err := w.finish(w.start(u.Email), proof(rec.Record, ke1)); return err })
+		w.signIn(u.Email, rec)
+	})
+	t.Run("provider", func(t *testing.T) {
+		w := newSocialSignInWorld(t)
+		w.configure(w.tenant.ID, "google", true)
+		_, u, err := w.signInWith(w.app, googleAda)
+		must(t, err)
+		refused(t, w.world, u.ID, func() error { _, _, err := w.signInWith(w.app, googleAda); return err })
+	})
 }

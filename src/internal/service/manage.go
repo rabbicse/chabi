@@ -503,7 +503,7 @@ func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserI
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "user.created", m, u.ID, auditFields(nil, n.fields.names(n.values)))
-	return adminUserViewFrom(u, n.fields.declared), nil
+	return adminUserViewFrom(u, n.fields.declared)
 }
 
 func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*AdminUserView, error) {
@@ -533,7 +533,7 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // disabled, so that saving again finishes an end that failed.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*AdminUserView, error) {
 	return updateUser(ctx, s, tenantID, id, in, editorAdmin, m, func(u *domain.User, fields *fieldSet) (*AdminUserView, error) {
-		return adminUserViewFrom(u, fields.declared), nil
+		return adminUserViewFrom(u, fields.declared)
 	})
 }
 
@@ -633,6 +633,10 @@ func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) e
 
 // UnlockUser clears the lockouts for wrong passwords and wrong MFA codes.
 func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*AdminUserView, error) {
+	// First, so that a user who cannot be shown is refused before the write.
+	if _, err := s.GetUser(ctx, tenantID, id); err != nil {
+		return nil, err
+	}
 	if err := s.store.ClearLoginFailures(ctx, tenantID, id, nil); err != nil {
 		return nil, err
 	}
@@ -1082,7 +1086,11 @@ func (s *Service) profileOf(ctx context.Context, u *domain.User, fields *fieldSe
 	if perms == nil {
 		perms = []string{}
 	}
-	return &Profile{UserView: userViewFrom(u, fields.declared), Roles: roles, Permissions: perms}, nil
+	view, err := userViewFrom(u, fields.declared)
+	if err != nil {
+		return nil, err
+	}
+	return &Profile{UserView: view, Roles: roles, Permissions: perms}, nil
 }
 
 // GetProfile is the profile of the principal's user.

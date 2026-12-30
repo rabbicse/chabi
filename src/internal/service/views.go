@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
@@ -52,14 +53,18 @@ func (s *Service) userView(ctx context.Context, u *domain.User) (*UserView, erro
 	if err != nil {
 		return nil, err
 	}
-	return userViewFrom(u, declared), nil
+	return userViewFrom(u, declared)
 }
 
 // userViewFrom is userView with declarations that are already read. A write
-// reads them first, so that nothing can fail once it has stored the user.
-func userViewFrom(u *domain.User, declared []*domain.UserField) *UserView {
-	return &UserView{User: withoutFields(u),
-		Fields: namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}
+// reads them first, so that no failed read follows it. Only a damaged value is
+// an error.
+func userViewFrom(u *domain.User, declared []*domain.UserField) (*UserView, error) {
+	fields, err := namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser }, refuseDamaged)
+	if err != nil {
+		return nil, err
+	}
+	return &UserView{User: withoutFields(u), Fields: fields}, nil
 }
 
 // signedIn takes over what recording the sign-in changed in u after v was made.
@@ -78,15 +83,25 @@ func (s *Service) prepareView(ctx context.Context, u *domain.User, m *Meta) (err
 
 // adminUserView is u as an administrator of the tenant sees it.
 func (s *Service) adminUserView(ctx context.Context, u *domain.User) (*AdminUserView, error) {
-	vs, err := s.adminUserViews(ctx, u.TenantID, []*domain.User{u})
+	declared, err := s.declarations(ctx, u.TenantID, len(u.Fields) > 0)
 	if err != nil {
 		return nil, err
 	}
-	return vs[0], nil
+	return adminUserViewFrom(u, declared)
 }
 
-// adminUserViews is adminUserView for users of one tenant, with one read of the
-// declarations.
+// adminUserViewFrom is adminUserView as userViewFrom is userView.
+func adminUserViewFrom(u *domain.User, declared []*domain.UserField) (*AdminUserView, error) {
+	fields, err := namedValues(u, declared, everyField, refuseDamaged)
+	if err != nil {
+		return nil, err
+	}
+	return &AdminUserView{User: withoutFields(u), Fields: fields}, nil
+}
+
+// adminUserViews are the views for a list of users of one tenant, with one read
+// of the declarations. A damaged value is left out and logged, unlike in
+// adminUserView: one of them must not hide a whole page of other users.
 func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*domain.User) ([]*AdminUserView, error) {
 	filled := false
 	for _, u := range us {
@@ -98,15 +113,24 @@ func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*dom
 	}
 	out := make([]*AdminUserView, len(us))
 	for i, u := range us {
-		out[i] = adminUserViewFrom(u, declared)
+		fields, err := namedValues(u, declared, everyField, func(u *domain.User, f *domain.UserField) error {
+			s.log.Error("a damaged field value is left out of a list", "user_id", u.ID, "field_id", f.ID)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		out[i] = &AdminUserView{User: withoutFields(u), Fields: fields}
 	}
 	return out, nil
 }
 
-// adminUserViewFrom is adminUserView as userViewFrom is userView.
-func adminUserViewFrom(u *domain.User, declared []*domain.UserField) *AdminUserView {
-	return &AdminUserView{User: withoutFields(u),
-		Fields: namedValues(u, declared, func(*domain.UserField) bool { return true })}
+func everyField(*domain.UserField) bool { return true }
+
+// refuseDamaged is the internal error for a damaged value. It names the user
+// and the field, never the value.
+func refuseDamaged(u *domain.User, f *domain.UserField) error {
+	return fmt.Errorf("service: user %s has a damaged value for field %s", u.ID, f.ID)
 }
 
 func withoutFields(u *domain.User) *domain.User {
@@ -116,15 +140,25 @@ func withoutFields(u *domain.User) *domain.User {
 }
 
 // namedValues are u's values by name. A value without a declaration, or whose
-// declaration show refuses, is left out.
-func namedValues(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool) map[string]json.RawMessage {
+// declaration show refuses, is left out. So is a damaged one, unless onDamaged
+// returns an error: only values that validValue accepts leave the service.
+func namedValues(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool,
+	onDamaged func(*domain.User, *domain.UserField) error) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
 	for _, f := range declared {
-		if value, ok := u.Fields[f.ID]; ok && show(f) {
-			out[f.Name] = value
+		value, ok := u.Fields[f.ID]
+		if !ok || !show(f) {
+			continue
 		}
+		if !validValue(f, value) {
+			if err := onDamaged(u, f); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		out[f.Name] = value
 	}
-	return out
+	return out, nil
 }
 
 func (s *Service) applicationView(ctx context.Context, a *domain.Application) (*ApplicationView, error) {
