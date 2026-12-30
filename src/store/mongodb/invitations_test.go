@@ -1,8 +1,10 @@
 package mongostore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -643,6 +645,107 @@ func TestMongoInvitationGoneKeepsUser(t *testing.T) {
 	wantErr(t, "the acceptance", resume(), errInvitationGone)
 	if _, err := st.GetUser(ctx, inv.TenantID, a.User.ID); err != nil {
 		t.Fatalf("the user: %v", err)
+	}
+}
+
+// TestMongoInvitationSettledIsLogged: whoever settles an acceptance that nobody
+// has reported logs it once, by the IDs of the tenant and the invitation only. An
+// acceptance that recovers logs nothing, as the service audits it, and neither
+// does a claim without a user.
+func TestMongoInvitationSettledIsLogged(t *testing.T) {
+	st, s := stoppable(t)
+	var log bytes.Buffer
+	st.SetLogger(slog.New(slog.NewJSONHandler(&log, nil)))
+	ctx := t.Context()
+	later := now.Add(time.Minute)
+	for name, c := range map[string]struct {
+		do     func(inv *domain.Invitation) error
+		want   error // if the user exists
+		logged bool
+	}{
+		"revoke": {func(inv *domain.Invitation) error {
+			return st.RevokeInvitation(ctx, inv.TenantID, inv.ID, later)
+		}, domain.ErrNotFound, true},
+		"resend": {func(inv *domain.Invitation) error {
+			again := *inv
+			again.TokenHash, again.UpdatedAt = security.NewID(), later
+			return st.ResendInvitation(ctx, &again, inv.TokenHash)
+		}, domain.ErrNotFound, true},
+		"replace": {func(inv *domain.Invitation) error {
+			next := newInvitation(inv.TenantID)
+			next.CreatedAt = later
+			_, err := st.CreateInvitation(ctx, next)
+			return err
+		}, nil, true},
+		"purge": {func(*domain.Invitation) error {
+			_, err := st.PurgeInvitations(ctx, later)
+			return err
+		}, nil, true},
+		"accept": {func(inv *domain.Invitation) error {
+			return accept(t, st, acceptance(inv, later))()
+		}, domain.ErrConflict, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := invite(t, st)
+			a := acceptance(inv, now)
+			a.User.Name = "Ada Lovelace"
+			resume := s.run(t, afterUser, accept(t, st, a))
+			log.Reset()
+			wantErr(t, name, c.do(inv), c.want)
+			wantAccepted(t, st, inv, a)
+			must(t, resume())
+			if !c.logged {
+				if log.Len() != 0 {
+					t.Fatalf("logged %s", log.String())
+				}
+				return
+			}
+			var line map[string]any
+			if err := json.Unmarshal(log.Bytes(), &line); err != nil { // also if there are two
+				t.Fatalf("want one line, got %q: %v", log.String(), err)
+			}
+			msg, _ := line["msg"].(string)
+			if line["level"] != "WARN" || !strings.Contains(msg, "its audit events may be missing") ||
+				line["tenant_id"] != inv.TenantID || line["invitation_id"] != inv.ID {
+				t.Fatalf("logged %s", log.String())
+			}
+			// Nothing else: no address, name, token hash or user ID.
+			wantNames(t, "members of the line", slices.Sorted(maps.Keys(line)), "invitation_id", "level", "msg", "tenant_id", "time")
+			for _, private := range []string{inv.Email, a.User.Name, a.User.ID, inv.TokenHash} {
+				if strings.Contains(msg, private) {
+					t.Fatalf("the message has %q", private)
+				}
+			}
+		})
+		t.Run(name+" without a user", func(t *testing.T) {
+			inv := invite(t, st)
+			resume := s.run(t, beforeUser, accept(t, st, acceptance(inv, now)))
+			log.Reset()
+			must(t, c.do(inv))
+			_ = resume() // refused or withdrawn, see TestMongoInvitationLostClaim
+			if log.Len() != 0 {
+				t.Fatalf("logged %s", log.String())
+			}
+		})
+	}
+}
+
+// TestStoreLogger needs no database: without SetLogger, or with nil, the store
+// logs to slog.Default(). The server only finds SetLogger if it has this form.
+func TestStoreLogger(t *testing.T) {
+	var _ interface{ SetLogger(*slog.Logger) } = (*Store)(nil)
+	st := &Store{}
+	if st.logger() != slog.Default() {
+		t.Error("a new store does not use slog.Default()")
+	}
+	own := slog.New(slog.DiscardHandler)
+	st.SetLogger(own)
+	if st.logger() != own {
+		t.Error("the store does not use the logger it was given")
+	}
+	st.SetLogger(nil)
+	if st.logger() != slog.Default() {
+		t.Error("a store that was given nil does not use slog.Default()")
 	}
 }
 
