@@ -307,3 +307,35 @@ func TestEffectivePermissionsNameTheirSource(t *testing.T) {
 		}
 	}
 }
+
+// An ID token names no group, also when the application asks for every scope
+// Chabi knows and for one called "groups", which other servers use for this.
+func TestIDTokenWithEveryScopeNamesNoGroup(t *testing.T) {
+	const marker = "marker-group"
+	w := newWorld(t, nil)
+	w.allowRedirects(w.app)
+	u := w.register("ada@example.com")
+	g := w.groupWith(marker, w.role(w.tenant.ID, "reader", "notes:read"))
+	w.join(u, g)
+
+	req, verifier := authRequest(w.app)
+	req.Scope = "openid email profile groups"
+	res, err := w.Svc.AuthorizeWithPassword(ctx, req, u.Email, password, "", meta)
+	must(t, err)
+	tok, _, err := w.Svc.ExchangeCode(ctx, w.app, res.Code, oauthCallback, verifier, meta)
+	must(t, err)
+	w.wantTokenGrants("access token", tok, []string{"reader"}, []string{"notes:read"}) // the group counts
+
+	claims := wirePayload(t, tok.IDToken)
+	if claims["sub"] != u.ID || claims["email"] != u.Email || claims["name"] != u.Name || u.Name == "" {
+		t.Fatalf("the scopes had no effect: %v", claims)
+	}
+	raw, err := json.Marshal(claims)
+	must(t, err)
+	if strings.Contains(string(raw), marker) || strings.Contains(string(raw), g.ID) {
+		t.Errorf("the ID token names the group: %s", raw)
+	}
+	if _, ok := claims["groups"]; ok {
+		t.Errorf("the ID token has a groups claim: %s", raw)
+	}
+}

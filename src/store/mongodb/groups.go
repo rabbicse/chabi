@@ -349,6 +349,14 @@ func (s *Store) ListUserGroups(ctx context.Context, tenantID, userID string) ([]
 
 // ListEffectiveUserRoles runs at every sign-in. It reads the user, their groups
 // if they are in any, all the roles at once, and the permissions of those.
+//
+// These are up to four separate reads, not one snapshot. If an administrator
+// changes something in between, the answer can mix the state before and after:
+// a user who is taken out of a group just before the group gets another role
+// can still be given that role, although they never had it. An access token
+// made from such an answer keeps it until it expires. Every later call reads
+// again, so the next refresh, introspection or call to Chabi's API is right. A
+// record deleted in between is left out.
 func (s *Store) ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error) {
 	user, err := names(ctx, s.users, tenantID, userID)
 	if err != nil {

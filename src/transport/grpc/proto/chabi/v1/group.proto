@@ -97,7 +97,7 @@ message CreateGroupRequest {
   string tenant_id = 1;
   // 1 to 100 letters, digits, ':', '_', '.' or '-'; unique within the tenant.
   string name = 2;
-  // Optional; at most 500 characters.
+  // Optional; at most 500 bytes in UTF-8.
   string description = 3;
 }
 

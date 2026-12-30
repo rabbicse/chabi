@@ -990,7 +990,8 @@ func (x *Permission) GetCreatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-// Role is a named set of permissions that is assigned to users.
+// Role is a named set of permissions. It is assigned to users, groups and
+// confidential applications.
 type Role struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
