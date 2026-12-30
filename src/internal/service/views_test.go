@@ -492,6 +492,81 @@ func TestDamagedValueStopsAtTheService(t *testing.T) {
 	must(t, err)
 	_, err = w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
 	wantDamaged(t, "GetUser", err, ada.ID, secret.ID, `Zebra`)
+
+	t.Run("tokens", damagedValueSpendsNoGrant)
+}
+
+// damagedValueSpendsNoGrant is TestDamagedValueStopsAtTheService for the
+// application that lists the field: no token has the value, and what a refused
+// call was given works once the value is repaired.
+func damagedValueSpendsNoGrant(t *testing.T) {
+	var opt service.Options
+	w := newSSOWorldWith(t, func(o *service.Options) { opt = *o })
+	opt.Clock = w.Clock.Now
+	logs := &bytes.Buffer{}
+	svc, err := service.New(w.Store, testutil.KeyRing(t), w.Mail, opt, slog.New(slog.NewTextHandler(logs, nil)))
+	must(t, err)
+	w.Svc = svc
+	ada := w.user
+	repaired := map[string]string{domain.UserFieldString: `"fine"`, domain.UserFieldInteger: `5`, domain.UserFieldBoolean: `true`}
+
+	for typ, values := range damage {
+		f := w.field("of_"+typ, typ, visible)
+		w.list(w.target, f.Name)
+		good := raws{f.ID: json.RawMessage(repaired[typ])}
+		want := map[string]string{f.Name: repaired[typ]}
+		for _, raw := range values {
+			w.setFields(ada.ID, good)
+			tok, _, err := w.Svc.Login(ctx, w.target, ada.Email, password, meta)
+			must(t, err)
+			p := w.principal(tok)
+			code := w.linkedCode(nil, "openid")
+			shared := w.start(ada).SSOToken
+			w.Clock.Advance(time.Second) // a use would move last_used_at
+			sessions, events, used := w.sessionsOf(ada.ID), len(w.trail(w.tenant.ID)), w.shared(shared).LastUsedAt
+			refresh := func() (*service.Tokens, error) { return w.Svc.Refresh(ctx, w.target, tok.RefreshToken, meta) }
+
+			w.setFields(ada.ID, raws{f.ID: json.RawMessage(raw)})
+			for what, call := range map[string]func() error{
+				"Login": func() error { _, _, err := w.Svc.Login(ctx, w.target, ada.Email, password, meta); return err },
+				"AuthorizeWithPassword": func() error {
+					_, err := w.Svc.AuthorizeWithPassword(ctx, ssoRequest(w.target, "openid"), ada.Email, password, "", meta)
+					return err
+				},
+				"Refresh":                 func() error { _, err := refresh(); return err },
+				"ExchangeCode":            func() error { _, err := w.exchange(code); return err },
+				"shared sign-in":          func() error { _, err := w.sso(w.req(), creds(ada)); return err },
+				"use of a shared sign-in": func() error { _, err := w.use(shared); return err },
+				"UserInfo":                func() error { _, err := w.Svc.UserInfo(ctx, p); return err },
+			} {
+				wantDamaged(t, what, call(), ada.ID, f.ID, raw)
+			}
+			if w.sessionsOf(ada.ID) != sessions || len(w.trail(w.tenant.ID)) != events || !w.shared(shared).LastUsedAt.Equal(used) {
+				t.Fatalf("%q: a refused call changed something", raw)
+			}
+			if line := logs.String(); strings.Contains(line, "Zebra") || strings.Contains(line, "7654321") {
+				t.Fatalf("%q: the log holds a value: %s", raw, line)
+			}
+
+			w.setFields(ada.ID, good)
+			next, err := refresh()
+			must(t, err)
+			wantTokenFields(t, "Refresh", next.AccessToken, want)
+			wantTokenFields(t, "ExchangeCode", w.redeem(code).AccessToken, want)
+			a, err := w.use(shared)
+			must(t, err)
+			wantTokenFields(t, "use of a shared sign-in", w.redeem(a.Code).AccessToken, want)
+			wantUserInfo(t, "repaired", w.userInfo(next), want)
+		}
+	}
+
+	// The tokens of an application that lists nothing do not meet the value.
+	f := w.field("badge", domain.UserFieldInteger, visible)
+	w.setFields(ada.ID, raws{f.ID: json.RawMessage(`Zebra`)})
+	w.list(w.target)
+	tok := w.redeem(w.linkedCode(nil, "openid"))
+	wantTokenFields(t, "an application without a list", tok.AccessToken, nil)
+	wantUserInfo(t, "an application without a list", w.userInfo(tok), nil)
 }
 
 // TestDamagedValueSpendsNoSignIn: a second step is not used up, and no way to
