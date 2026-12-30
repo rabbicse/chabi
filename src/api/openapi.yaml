@@ -1781,8 +1781,8 @@ paths:
         "200":
           description: |
             Profile. Its `ETag` covers the roles and permissions as well as the user, so
-            assigning a role, changing a role's permissions, or joining or leaving a group that
-            has roles can change it.
+            assigning or removing a role, changing a role's permissions, joining or leaving a
+            group, or giving a role to or taking one from a group the user is in can change it.
           headers:
             ETag: { $ref: "#/components/headers/ETag" }
           content:
@@ -3789,7 +3789,8 @@ paths:
       summary: Create a group
       description: |
         At most 500 groups per tenant (`409 group_limit_reached`). A name is unique in the
-        tenant. Takes no `Idempotency-Key`: repeating a create answers `409 name_taken`.
+        tenant (`409 name_taken`). Takes no `Idempotency-Key`: repeating a create that
+        succeeded answers one of these two codes.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3803,7 +3804,10 @@ paths:
               required: [name]
               properties:
                 name: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$", example: support }
-                description: { type: string, maxLength: 500 }
+                description:
+                  type: string
+                  maxLength: 500
+                  description: At most 500 bytes in UTF-8, so fewer than 500 characters outside ASCII.
       responses:
         "201": { $ref: "#/components/responses/Group" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3858,6 +3862,9 @@ paths:
       tags: [Groups]
       operationId: updateGroup
       summary: Rename or describe a group
+      description: |
+        A member that is left out or null keeps its value. An empty `description` clears it; an
+        empty `name` is refused. The group's roles and members stay.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3870,8 +3877,12 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                name: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$" }
-                description: { type: string, maxLength: 500 }
+                name: { type: string, nullable: true, pattern: "^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$" }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+                  description: At most 500 bytes in UTF-8, so fewer than 500 characters outside ASCII.
       responses:
         "200": { $ref: "#/components/responses/Group" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3953,6 +3964,7 @@ paths:
       description: |
         A member keeps the role if it is also assigned to them directly or through another
         group. Access tokens already issued keep their claims until they expire.
+        Repeating it answers `404 not_found`.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -4003,8 +4015,9 @@ paths:
       summary: Add a user to a group
       description: |
         Idempotent. The user has every role of the group from now on: at once in Chabi's own
-        API and in introspection, and in access tokens at the next sign-in or refresh. A user
-        is in at most 50 groups (`409 user_group_limit_reached`).
+        API and in introspection, and in access tokens at the next sign-in or refresh. If a role
+        of the group holds `chabi:admin`, this makes the user an administrator of the tenant.
+        A user is in at most 50 groups (`409 user_group_limit_reached`).
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -4021,6 +4034,7 @@ paths:
       description: |
         The user loses the roles they had only through this group. Access tokens already
         issued keep their claims until they expire.
+        Repeating it answers `404 not_found`.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -4908,7 +4922,8 @@ components:
     TokenTooLarge:
       description: |
         The access token would be over 16 KiB, which Chabi's own verification refuses, so
-        none is issued (`token_too_large`). Reduce the roles or permissions of the user.
+        none is issued (`token_too_large`). Reduce the roles or permissions of the user, those
+        that come from the user's groups included.
         A sign-in is refused before it opens a session, and a refresh before it spends the
         refresh token.
       content:

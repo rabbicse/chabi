@@ -2,9 +2,11 @@ package httpapi_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,5 +227,92 @@ func TestEffectivePermissionsNameTheGroups(t *testing.T) {
 	want = `[{"permission":"ledger:read","reserved":false,"roles":[` + role + `]},{"permission":"ledger:write","reserved":false,"roles":[` + role + `]}]`
 	if got := string(h.expect(h.do("GET", m.app+"/effective-permissions", adminKey, nil), 200, "").Body.Data); got != want {
 		t.Errorf("of the application:\ngot  %s\nwant %s", got, want)
+	}
+}
+
+// TestGroupAuditNamesTheCaller: the event of every group write names the tenant
+// administrator who made it and their address, a grant of chabi:admin through a
+// group among them.
+func TestGroupAuditNamesTheCaller(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	base := "/api/v1/tenants/" + tid
+	admin, access, _ := h.user(client, "admin@example.com")
+	h.makeAdmin(tid, admin)
+	ada, _, _ := h.user(client, "ada@example.com")
+	adminRole := data[[]named](t, h.expect(h.do("GET", base+"/roles", access, nil), 200, ""))[0].ID
+
+	group := h.expect(h.do("POST", base+"/groups", access, M{"name": "crew"}), 201, "").get(t, "id")
+	g := base + "/groups/" + group
+	h.expect(h.do("PATCH", g, access, M{"name": "admins"}), 200, "")
+	h.expect(h.do("PUT", g+"/roles/"+adminRole, access, nil), 204, "")
+	h.expect(h.do("PUT", g+"/members/"+ada, access, nil), 204, "")
+	h.expect(h.do("DELETE", g+"/members/"+ada, access, nil), 204, "")
+	h.expect(h.do("DELETE", g+"/roles/"+adminRole, access, nil), 204, "")
+	h.expect(h.do("DELETE", g, access, nil), 204, "")
+
+	for typ, md := range map[string]map[string]string{
+		"group.created":         {"name": "crew"},
+		"group.updated":         {"name": "admins"},
+		"group.deleted":         {"name": "admins"},
+		"group.role.assigned":   {"role_id": adminRole, "member_count": "0", "grants_admin": "true"},
+		"group.role.unassigned": {"role_id": adminRole},
+		"group.member.added":    {"user_id": ada, "grants_admin": "true"},
+		"group.member.removed":  {"user_id": ada},
+	} {
+		r := h.expect(h.do("GET", base+"/audit-events?type="+typ, access, nil), 200, "")
+		events := data[[]domain.AuditEvent](t, r)
+		if len(events) != 1 {
+			t.Errorf("%s: want one event: %s", typ, r.Raw)
+			continue
+		}
+		e := events[0]
+		if e.ActorType != "user" || e.ActorID != admin || e.IP != "127.0.0.1" || e.TargetID != group || !maps.Equal(e.Metadata, md) {
+			t.Errorf("%s: actor %s %q, ip %q, target %q, metadata %v; want user %q, 127.0.0.1, %q, %v",
+				typ, e.ActorType, e.ActorID, e.IP, e.TargetID, e.Metadata, admin, group, md)
+		}
+	}
+}
+
+// TestGroupPatchAsForRoles: a member that is null or left out keeps its value,
+// an empty description clears it, and bad input changes nothing. Roles answer
+// the same.
+func TestGroupPatchAsForRoles(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	for _, kind := range []string{"roles", "groups"} {
+		list := "/api/v1/tenants/" + tid + "/" + kind
+		for i, c := range []struct {
+			body, code, name, description string
+		}{
+			{body: `{}`, name: "same", description: "text"},
+			{body: `{"name":null,"description":null}`, name: "same", description: "text"},
+			{body: `{"name":null,"description":"new"}`, name: "same", description: "new"},
+			{body: `{"name":"other","description":null}`, name: "other", description: "text"},
+			{body: `{"description":""}`, name: "same"},
+			{body: `{"description":" \n "}`, name: "same"},
+			{body: `{"name":""}`, code: "validation_failed"},
+			{body: `{"name":"","description":"new"}`, code: "validation_failed"},
+			{body: `{"description":"new","roles":[]}`, code: "invalid_json"},
+			{body: `{"description":"new","tenant_id":"x"}`, code: "invalid_json"},
+			// The limit is 500 bytes: this letter is three.
+			{body: `{"description":"` + strings.Repeat("ক", 166) + `"}`, name: "same", description: strings.Repeat("ক", 166)},
+			{body: `{"description":"` + strings.Repeat("ক", 167) + `"}`, code: "validation_failed"},
+		} {
+			made := h.expect(h.do("POST", list, adminKey, M{"name": "same", "description": "text"}), 201, "")
+			path := list + "/" + made.get(t, "id")
+			h.env.Clock.Advance(time.Second)
+			r := h.do("PATCH", path, adminKey, c.body)
+			got := h.expect(h.do("GET", path, adminKey, nil), 200, "")
+			if c.code != "" {
+				if r.Status != 400 || r.code() != c.code || etag(t, got) != etag(t, made) {
+					t.Errorf("%s, case %d: got %d %q, want 400 %q and no change: %s", kind, i, r.Status, r.code(), c.code, got.Raw)
+				}
+			} else if r.Status != 200 || got.get(t, "name") != c.name || got.get(t, "description") != c.description ||
+				etag(t, r) != etag(t, got) || etag(t, got) == etag(t, made) {
+				t.Errorf("%s, case %d: got %d %q, want 200, name %q and description %q: %s", kind, i, r.Status, r.code(), c.name, c.description, got.Raw)
+			}
+			h.expect(h.do("DELETE", path, adminKey, nil), 204, "")
+		}
 	}
 }
