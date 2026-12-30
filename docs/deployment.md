@@ -335,10 +335,38 @@ example with one member and no TLS.
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
   upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
-  DPoP one, groups four, user fields one), run `chabi migrate` first.
+  DPoP one, groups four, user fields one, invitations five), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
+
+### Invitations on MongoDB
+
+[Invitations](authentication.md#invitations) are new and not independently reviewed. On a SQL database,
+accepting one is a single transaction. On MongoDB it is several writes: Chabi reserves the invitation
+for a minute, creates the user, then closes the invitation.
+
+- **If Chabi stops in between,** the invitation can answer `409 invitation_in_progress` for up to a
+  minute. The next call for that invitation, or the hourly clean-up, then finds out whether the user was
+  created. If so, it closes the invitation as accepted. A person who tries again gets `409 email_taken`:
+  the account exists, so they sign in or reset the password.
+- **Such an acceptance can lack its audit events.** If the person tries again, the events are written
+  then, with `recovered` = `true`. Their `grants_admin` says what the roles and groups give at that
+  moment, not what they gave when the user was created, and skipped roles and groups are not listed. If a
+  resend, a revocation, a new invitation or the clean-up closes the invitation, there is no
+  `invitation.accepted` and no `user.registered`. Chabi's log then has a warning, `closed an invitation
+  whose acceptance had stopped halfway`, with `tenant_id` and `invitation_id`. The invitation has the
+  `user_id`.
+- **After deleting a user, revoke a pending invitation for that address too.** If Chabi stopped before it
+  closed the invitation, and you delete the user before it is closed, the link works again.
+- **Keep the clocks of all servers synchronised.** If they differ by more than about 40 seconds, an
+  account can remain although its invitation was revoked. A server whose clock is ahead can also block an
+  invitation (`invitation_in_progress`) for as long as it is ahead.
+- **A create that answers `409 conflict` can have revoked the earlier invitation.** Its ID is then in no
+  audit event.
+- **An invitation that is closed late can be deleted at once.** The 30 days count from when the user was
+  created. The clean-up keeps an invitation that it cannot close, logs an error, and tries again an hour
+  later.
 
 ### Fixing an index
 
@@ -611,6 +639,12 @@ close it. If you go back to an older version, sign-up is open again.
 neither shows nor asks for the values of [user fields](user-fields.md), and its tokens have none. Update
 **every** instance before you declare fields. If you go back to an older version, the declarations, the
 values and `token_fields` stay in the database, and count again after the next upgrade.
+
+**Versions without invitations ignore them** (new, not independently reviewed). An older version has no
+operation for [invitations](authentication.md#invitations): a page that calls it over REST gets
+`404`. The migration adds one table, which an older version does not notice. Update **every** instance
+before you invite people. If you go back to an older version, the invitations and their field values stay
+in the database, and those that have not expired work again after the next upgrade.
 
 **With Redis, a rolling upgrade from 0.3.0 delays some changes.** The cached records of applications and
 tenants have a new version, and an instance clears only copies of its own. A change to an application or a

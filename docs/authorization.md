@@ -265,6 +265,9 @@ the group's roles, holds `chabi:admin`:
   members just before the role was given.
 - `user.role.assigned`
 - `role.created` and `role.permissions_set`
+- `invitation.created`, `invitation.resent` and `invitation.accepted`, for an
+  [invitation](authentication.md#invitations) (new, not independently reviewed) whose roles or groups give
+  `chabi:admin`.
 - `application.role.assigned`. This makes nobody an administrator: an application never gets
   `chabi:admin` in a token.
 
@@ -522,6 +525,7 @@ field with `edit: user`; if they can no longer sign in, they need an administrat
 | Task | Call |
 |---|---|
 | Create a user directly | `POST $T/users` |
+| Invite a person by email, with roles, groups and values (new, not independently reviewed) | `POST $T/invitations` (see [invitations](authentication.md#invitations)) |
 | Find users | `GET $T/users?email=ada&status=active` |
 | Disable a user (revokes their sessions) | `PATCH $T/users/{id}` `{"status": "disabled"}` |
 | Clear a lockout, for wrong passwords and wrong MFA codes | `POST $T/users/{id}/unlock` |
@@ -545,5 +549,7 @@ changes. Groups have `group.created`, `group.updated`, `group.deleted`, `group.r
 target. A [webhook](integration.md#receiving-webhooks) with the filter `role.*` or `user.*` does not
 get these: add `group.*`. [User fields](user-fields.md#audit-events-and-webhooks) have
 `user_field.created`, `user_field.updated` and `user_field.deleted`, which need the filter
-`user_field.*`. Each event records the actor, target, IP address, user agent and
-request ID.
+`user_field.*`. [Invitations](authentication.md#audit-events-of-invitations) have
+`invitation.created`, `invitation.resent`, `invitation.revoked`, `invitation.accepted` and
+`invitation.refused`, which need the filter `invitation.*`. Each event records the actor, target, IP
+address, user agent and request ID.

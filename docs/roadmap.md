@@ -50,6 +50,9 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
 - **More for user fields.** [User fields](user-fields.md) are in place (new, not independently
   reviewed). Still missing: types other than string, integer and boolean, asking for required
   fields at a sign-up through a provider, finding users by a value, and an independent review.
+- **More for invitations.** [Invitations](authentication.md#invitations) are in place (new, not
+  independently reviewed). Still missing: accepting one with a provider account such as Google instead of
+  a password, and an independent review.
 
 ## After that
 

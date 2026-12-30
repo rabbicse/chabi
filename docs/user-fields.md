@@ -92,6 +92,9 @@ not count. **It does not apply** to these:
 - users that an administrator creates;
 - users who exist when you declare the field.
 
+It does apply when a person accepts an [invitation](authentication.md#invitations). There, a value that
+the administrator put into the invitation counts too.
+
 A user can also clear the value later. The app sees the gap: the name is missing in `fields` of
 `GET /api/v1/users/me`, and the app can ask for the value then.
 
@@ -102,6 +105,8 @@ A user can also clear the value later. The app sees the gap: the name is missing
 | The user, at sign-up | `POST /auth/register`, `POST /auth/opaque/register/start` | `edit: user` |
 | The user, later | `PATCH /users/me`, with `fields`, `name` or both | `edit: user` |
 | An administrator | `POST` and `PATCH /tenants/{tenant_id}/users…` | All |
+| An administrator, in an [invitation](authentication.md#invitations) | `POST /tenants/{tenant_id}/invitations` | All |
+| The invited person | `POST /auth/invitations/accept`, `POST /auth/opaque/invitation/start` | `edit: user`; the other values of the invitation stay |
 
 ```sh
 curl -X PATCH http://localhost:8080/api/v1/users/me \
@@ -206,6 +211,7 @@ have the values, and access tokens keep them until they expire.
 | `user_field.created`, `user_field.deleted` | `name` |
 | `user_field.updated` | `name`; `changed`, the properties that changed, with spaces between them; `edit` = `admin->user` when users may now edit the field; `visible_to_user` = `false->true` when they now see it |
 | `user.registered`, `user.created`, `user.updated` | `fields`: the names of the fields whose value changed, with spaces between them |
+| `invitation.created`, `invitation.resent` | `fields`: the names of the fields that have a value in the [invitation](authentication.md#audit-events-of-invitations) |
 | `application.created`, `application.updated` | `token_fields`: the names, if the list changed |
 
 The events have the names of fields, never a value, a label or an option. An app that needs the new
@@ -235,6 +241,9 @@ it is damaged, a stored value can have another type. Then:
   the refresh token.
 - **Some answers leave the value out, without saying so:** the lists of users and of a group's
   members, unlocking a user, and an administrator's update of the user without `If-Match`.
+- **In an [invitation](authentication.md#invitations)** the administrators' answers leave the value out, and
+  the log has `invitation_id` instead of `user_id`. Accepting it is `internal_error`, unless the person sends
+  a new value for the field. Invite the address again.
 - **The log names the field, never the value.** Each answer that leaves a value out logs an error,
   `a damaged field value is left out of an answer`, with `user_id` and `field_id`.
 

@@ -301,6 +301,8 @@ independently reviewed).
   to all of their members
 - New, not independently reviewed: [user fields](docs/user-fields.md), which a tenant declares for
   its users, with values in access tokens if an administrator lists them for the application
+- New, not independently reviewed: [invitations](docs/authentication.md#invitations) by email, with
+  roles, groups and field values, also while a tenant has closed sign-up
 - Isolated tenants, many applications per tenant
 - Confidential (server) and public (browser, mobile) applications
 
@@ -678,6 +680,7 @@ A running server also provides its OpenAPI description at `/api/v1/openapi.yaml`
 | **New, not independently reviewed** | [Sender-constrained tokens (DPoP)](docs/authentication.md#sender-constrained-tokens-dpop), over REST, GraphQL and gRPC: a client that sends a proof (ES256 only) gets an access token bound to its key, and an application can require it (off by default). No server nonce, and no claim of conformance to RFC 9449 |
 | **New, not independently reviewed** | [Groups](docs/authorization.md#groups), managed over REST, GraphQL and gRPC: a group gives its roles to all of its members. Groups do not nest, and their names are in no token |
 | **New, not independently reviewed** | [User fields](docs/user-fields.md), over REST, GraphQL and gRPC: a tenant declares typed fields for its users, who can fill them in at sign-up or later, or only administrators can. Values are not encrypted, and what a user enters is not checked to be true |
+| **New, not independently reviewed** | [Invitations](docs/authentication.md#invitations), over REST, GraphQL and gRPC: an administrator invites a person by email with roles, groups and field values, and the person creates the account, also while the tenant has closed sign-up. Chabi mails the token or hands it to the administrator |
 | **New, not independently reviewed** | [Webhooks](docs/integration.md#receiving-webhooks), managed over REST, GraphQL and gRPC, off unless `CHABI_WEBHOOK_KEY` is set: Chabi posts signed audit events to public HTTPS addresses, retries failures, and can deliver an event more than once |
 | **New, not independently reviewed** | [Go SDK](sdk/go/README.md), **not published yet**: it verifies access tokens in an API, and signs users in from a server or from a program on the user's computer. Install it from a checkout |
 | **New, not independently reviewed** | [TypeScript SDK](sdk/typescript/sdk/README.md), **not published**: it verifies access tokens in an API, and signs users in from a server or from an app without one. Install it from a checkout |

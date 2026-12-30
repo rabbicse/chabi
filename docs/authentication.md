@@ -750,6 +750,8 @@ Each way to sign up then answers `403 sign_up_closed`, over REST, GraphQL and gR
 What stays the same:
 
 - **Administrators can still create users** (`POST /api/v1/tenants/{tenant_id}/users`).
+- **Administrators can still [invite people](#invitations)** (new, not independently reviewed), and
+  the person can accept.
 - **Everyone who has an account still signs in,** also with a provider account that is already
   linked. A signed-in user can still link one.
 - **The answer does not say who has an account.** It is the same for a new address and for one
@@ -908,6 +910,181 @@ them.
 `auth_time` is when the user signed in, in seconds since the Unix epoch (after the second
 step, when there was one). A session opened from a shared sign-in has the shared sign-in's
 time.
+
+## Invitations
+
+**New, not independently reviewed.** An administrator invites a person by email address. The
+person opens the invitation, chooses a password, and gets an account with the roles, the
+[groups](authorization.md#groups) and the values of [user fields](user-fields.md) that the
+administrator chose. It works over REST, GraphQL and gRPC, also while the tenant has
+[closed sign-up](#closing-sign-up).
+
+1. The administrator creates the invitation, and Chabi mails its **token** to the person, as a
+   link to your app.
+2. Your app sends the token to Chabi and shows the person what the invitation is for.
+3. The person chooses a password, and your app accepts the invitation. That creates the account.
+4. The person signs in. Accepting does not do that, so [MFA rules](#tenant-policy) apply as at
+   every sign-in.
+
+### Inviting a person
+
+Only an administrator of the tenant or the root admin key can do this:
+
+```sh
+curl -s -X POST $CHABI/api/v1/tenants/$TENANT_ID/invitations -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"grace@example.com","name":"Grace Hopper","role_ids":["'$ROLE_ID'"],
+       "group_ids":["'$GROUP_ID'"],"fields":{"department":"Research"}}'
+# {"data":{"invitation":{"id":"…","email":"grace@example.com","status":"pending","mailed":true,
+#          "expires_at":"…", …}}, …}
+```
+
+| Member | Meaning |
+|---|---|
+| `email` | The address of the person. `409 email_taken` if it has an account in the tenant |
+| `name` | Optional. The person can choose another one |
+| `role_ids`, `group_ids` | Optional: the IDs of roles and groups of the tenant, at most 50 different ones of each |
+| `fields` | Optional: values by the name of the field, also of fields that only administrators edit. At most 2048 bytes of JSON for the fields with `edit: user`, and 2048 bytes for those with `edit: admin` |
+| `expires_in_seconds` | How long the invitation works: 3600 (an hour) to 2592000 (30 days). 604800 (7 days) if you leave it out |
+| `send_email` | `true` if you leave it out. With `false`, [you send the token yourself](#sending-the-token-yourself) |
+
+- **An address has one open invitation in a tenant.** Inviting it again revokes the earlier one, and
+  the earlier token stops working. So if an answer is lost, invite again. There is no
+  `Idempotency-Key`.
+- **`mailed` does not say that the email arrived.** Chabi sends it in the background, once. If the
+  mail server refuses it, only the log says so.
+- **`CHABI_MAILER=log` writes the token to the log** and still counts as mailed. It is for
+  development only.
+- **If two administrators invite one address at the same moment,** one of them can get `409 conflict`.
+  Nothing is mailed for that call.
+
+### Sending the token yourself
+
+With `"send_email": false`, Chabi mails nothing. The answer has the token, this one time:
+
+```sh
+curl -s -X POST $CHABI/api/v1/tenants/$TENANT_ID/invitations -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"email":"grace@example.com","send_email":false}'
+# {"data":{"invitation":{"id":"…","mailed":false, …},"token":"chi_…"}, …}
+```
+
+**The address is then not verified,** because Chabi cannot know that the person can read its mail.
+After the person accepts, Chabi sends the usual [verification email](#email-verification). With
+`CHABI_REQUIRE_EMAIL_VERIFICATION=true`, they cannot sign in before they have confirmed the address.
+
+If Chabi mailed the token, the address counts as verified. This is about the current token: a resend
+decides it anew.
+
+### The page that the link opens
+
+Set [`CHABI_INVITATION_URL`](configuration.md#email) to a page of your app, such as
+`https://app.example.com/invite?token={token}`. Without it, the email has the bare token. The page
+asks what the invitation is for:
+
+```sh
+curl -s -X POST $CHABI/api/v1/auth/invitations/inspect -H 'Content-Type: application/json' \
+  -d '{"client_id":"'$CLIENT_ID'","token":"'$INVITATION_TOKEN'"}'
+# {"data":{"tenant_name":"Acme","email":"grace@example.com","name":"Grace Hopper","expires_at":"…"}, …}
+```
+
+Then it accepts the invitation:
+
+```sh
+curl -s -X POST $CHABI/api/v1/auth/invitations/accept -H 'Content-Type: application/json' \
+  -d '{"client_id":"'$CLIENT_ID'","token":"'$INVITATION_TOKEN'","password":"correct horse battery",
+       "fields":{"nickname":"Amazing Grace"}}'
+# 201 with the user, as registration answers it
+```
+
+- **The token is a secret in a link.** Whoever has it can create the account, with everything that the
+  invitation gives. The page should load no third-party content, and should remove the token from the
+  address bar. Send the token to Chabi in the request body only, and do not log it.
+- **The application must be of the invitation's tenant.** It identifies itself as for registration: a
+  confidential one also sends its secret.
+- **`name`** replaces the name in the invitation, `""` with none. Leave it out to keep the name.
+- **`fields`** takes only fields with `edit: user`. A value that is left out stays as the administrator
+  set it, and `null` clears it.
+- **A field with `required_at_sign_up` needs a value,** from the invitation or from the person.
+  [`sign-up-fields`](user-fields.md#the-sign-up-form) lists the fields for the form. Inspecting does
+  not say which values the administrator has filled in.
+- **The tenant's password rules** are the ones at the moment of accepting.
+- **A password, name or value that is refused does not use the token up.** The person can try again.
+
+| Answer | Meaning |
+|---|---|
+| `400 invalid_verification_token` | The token does not work. It is unknown, used, expired, revoked, replaced, of another tenant, or [for an administrator whose sender is none any more](#what-the-person-gets). The answer is always the same, and comes before anything about the password |
+| `400 validation_failed` | The password, the name or a value is refused |
+| `409 email_taken` | The address has got an account since. That account is not changed, and the invitation stays open. The person signs in or [resets the password](#password-reset). The administrator gives the roles by hand and revokes the invitation |
+| `409 invitation_in_progress` | Only with MongoDB: another request is accepting the invitation. Try again in a minute |
+
+Inspecting does not check whether the address has an account. Accepting does. So whoever has a token
+that works can learn it.
+
+### Accepting with OPAQUE (experimental)
+
+**Experimental, off by default, not independently reviewed.** With [OPAQUE](#opaque-sign-in-experimental)
+on, the person can accept without sending the password. Send the `token` in both requests:
+
+1. `POST /api/v1/auth/opaque/invitation/start` with `registration_request`, and `name` and `fields` as
+   above. It answers `registration_id`, `registration_response` and `expires_in` (5 minutes). An
+   address that has an account answers `409 email_taken` here already.
+2. `POST /api/v1/auth/opaque/invitation/finish` with `registration_id` and `record`. It answers as
+   `accept` does.
+
+- **Chabi cannot check the password,** so your app must refuse weak and breached passwords itself.
+- **The start does not use the token up.** The finish checks the token again. A `registration_id`
+  finishes only with the token that started it, and that token works once. If somebody resends or replaces
+  the invitation in between, start again with the new token.
+- **Values are checked at the start.** The finish drops one whose field was deleted or taken from users
+  in between. It does not check a value again against `options` or a `max_length` that got narrower.
+
+### What the person gets
+
+- **Roles and groups that were deleted since the invitation was sent are left out.** The rest is given.
+- **An invitation that gives `chabi:admin`,** by a role or through a group, works only while the one who
+  sent it last is still an active administrator of the tenant. An administrator who lost that right
+  cannot come back through an invitation of their own. The root admin key always counts. Chabi judges
+  this each time the token is used, by what the roles and groups give then.
+
+### Managing invitations
+
+| Operation | Endpoint |
+|---|---|
+| List, newest first | `GET /api/v1/tenants/{tenant_id}/invitations`, with `status` as `pending`, `accepted`, `revoked` or `expired` if you want only those |
+| Read | `GET /api/v1/tenants/{tenant_id}/invitations/{id}` |
+| Send again | `POST /api/v1/tenants/{tenant_id}/invitations/{id}/resend` |
+| Revoke | `DELETE /api/v1/tenants/{tenant_id}/invitations/{id}` |
+
+- **Sending again** makes a new token, and the old one stops working. It takes `expires_in_seconds` and
+  `send_email`, with the defaults of a new invitation and not the earlier choice. The caller becomes the
+  sender. It works for a pending and for an expired invitation.
+- **Roles, groups, values and the name cannot be changed.** Invite the address again instead.
+- **An accepted or revoked invitation is closed.** Sending it again or revoking it answers
+  `409 invitation_closed`.
+- **Field values are cleared** when the invitation is accepted, revoked or replaced. Once it has expired,
+  no answer shows them, and the next hourly clean-up deletes them. **Sending an expired invitation again
+  does not bring them back:** if it had values, invite the address again.
+- **The invitation is deleted about 30 days** after it was accepted, revoked or replaced, or after it
+  expired. Until then it has the address and the name, also if you delete the user. The audit events stay.
+- **If two calls change one invitation at the same moment,** one can get `409 conflict`. A resend that
+  loses mails nothing, so the token of the other one works.
+- **On MongoDB** there is [more to know](deployment.md#invitations-on-mongodb) about clocks, crashes and
+  deleted users.
+
+### Audit events of invitations
+
+| Event | Metadata |
+|---|---|
+| `invitation.created`, `invitation.resent` | `mailed`; `grants_admin` = `true` if it gives `chabi:admin`; `roles` and `groups`, the IDs with spaces between them; `fields`, the names of the fields; and `replaced`, the ID of the invitation that a new one replaced |
+| `invitation.revoked` | None. The `created` event of the same invitation has the roles and groups |
+| `invitation.accepted` | `user_id`, `email_verified`, `grants_admin`, and the IDs in `skipped_roles` and `skipped_groups` that did not exist any more |
+| `invitation.refused` | `reason` = `sender_not_admin`: somebody used the token of an invitation that gives `chabi:admin`, and its sender is no administrator any more |
+| `user.registered` | `client_id`, `flow` = `invitation`, and `fields` |
+
+The target is the invitation, and the new user for `user.registered`. **No event has the address, the
+name, a value or the token,** and so no [webhook](integration.md#receiving-webhooks) has them. A
+webhook needs the filter `invitation.*`: `user.*` matches only the last event of the table. Read the
+invitation or the user to get the address.
 
 ## Security keys (WebAuthn)
 
@@ -1948,6 +2125,7 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 | What | Requests |
 |---|---|
 | Sign up | `POST /api/v1/auth/opaque/register/start`, then `/register/finish` |
+| [Accept an invitation](#accepting-with-opaque-experimental) (new) | The token of the invitation, then `POST /api/v1/auth/opaque/invitation/start` and `/invitation/finish` |
 | Sign in | `POST /api/v1/auth/opaque/login/start` (`ke1`), then `/login/finish` (`ke3`), which answers as `/api/v1/auth/login` does, `mfa_required` included. Or send the `login_id` and `ke3` to `POST /api/v1/oauth/authorize` as `opaque_login_id` and `ke3`, in place of `email` and `password`. |
 | Reset a forgotten password | The reset token from `POST /api/v1/auth/password/forgot`, then `POST /api/v1/auth/opaque/reset/start` and `/reset/finish` |
 | Switch a signed-in user to OPAQUE, or to a new password | `POST /api/v1/users/me/opaque/start`, then `/finish`, within 5 minutes of signing in |
