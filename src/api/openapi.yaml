@@ -5233,7 +5233,7 @@ components:
         id: { type: string, format: uuid }
         type: { type: string, example: user.login.succeeded }
         created_at: { type: string, format: date-time, description: UTC with milliseconds., example: "2030-01-01T12:00:00.000Z" }
-        tenant_id: { type: string, format: uuid }
+        tenant_id: { type: string, description: "A UUID. Empty only in a test event of a server-wide webhook endpoint." }
         actor_type: { type: string, enum: [user, application, root, anonymous, system] }
         actor_id: { type: string, description: Empty when there is none. }
         target_id: { type: string, description: Empty when there is none. }
