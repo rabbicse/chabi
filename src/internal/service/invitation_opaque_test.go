@@ -121,6 +121,19 @@ func TestOPAQUEInvitation(t *testing.T) {
 	}
 }
 
+// The trail marks an acceptance with OPAQUE that gives administrator rights, as it
+// does one with a password.
+func TestOPAQUEInvitationAdminAudited(t *testing.T) {
+	w := newOPAQUEWorld(t)
+	boss, editor := w.role(w.tenant.ID, "boss", domain.PermissionAdmin), w.role(w.tenant.ID, "editor")
+	for email, role := range map[string]*domain.Role{"a@example.com": boss, "b@example.com": editor} {
+		v, token := w.inviteToken(service.InvitationInput{Email: email, RoleIDs: []string{role.ID}}, rootMeta)
+		u, err := w.inviteFinish(w.app, token, w.inviteStarted(service.OPAQUEInvitationInput{Token: token}))
+		must(t, err)
+		w.wantEvent("invitation.accepted", v.ID, marked(map[string]string{"user_id": u.ID, "email_verified": "false"}, role == boss))
+	}
+}
+
 // What the person sends is checked at the start, and a refusal, or a bad OPAQUE
 // message in either step, does not use the token up.
 func TestOPAQUEInvitationChecks(t *testing.T) {
@@ -223,8 +236,10 @@ func TestOPAQUEInvitationRevokedBetween(t *testing.T) {
 	}
 }
 
-// A registration_id is finished only with the token that began it, and only by
-// the method of its kind, even if the owners it is sealed for are the same.
+// A registration_id is finished only with the token that began it: the seal refuses
+// that of another invitation, a reset or a switch, in both directions. For a
+// sign-up the owners are made the same here, so that case proves that the kind
+// decides too; it is compared in one place for all kinds.
 func TestOPAQUEInvitationOwner(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	v, token := w.inviteToken(service.InvitationInput{}, rootMeta)
