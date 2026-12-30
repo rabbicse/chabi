@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,11 +9,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 )
@@ -508,4 +511,50 @@ func TestSignUpFieldsShowsOnlyUserFields(t *testing.T) {
 	_, err = w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{SignUp: ptr(domain.SignUpInvited)}, meta)
 	must(t, err)
 	check()
+}
+
+// listBarrier holds the first two reads of the declarations until both have
+// read, so that neither create sees the other's field.
+type listBarrier struct {
+	store.Store
+	armed atomic.Bool
+	left  atomic.Int64
+	both  sync.WaitGroup
+}
+
+func (b *listBarrier) ListUserFields(c context.Context, tenantID string) ([]*domain.UserField, error) {
+	l, err := b.Store.ListUserFields(c, tenantID)
+	if b.armed.Load() && b.left.Add(-1) >= 0 {
+		b.both.Done()
+		b.both.Wait()
+	}
+	return l, err
+}
+
+// TestSimultaneousFieldsOfOneName: two creates that have both found the name
+// free give one field.
+func TestSimultaneousFieldsOfOneName(t *testing.T) {
+	b := &listBarrier{Store: memory.New()}
+	w := newWorldOn(t, b, nil)
+	b.left.Store(2)
+	b.both.Add(2)
+	b.armed.Store(true)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := w.Svc.CreateUserField(ctx, w.tenant.ID, fieldInput("team", domain.UserFieldString, nil), meta)
+			errs <- err
+		}()
+	}
+	first, second := <-errs, <-errs
+	if first != nil {
+		first, second = second, first
+	}
+	must(t, first)
+	wantCode(t, second, domain.KindConflict, "name_taken")
+	list, err := w.Svc.ListUserFields(ctx, w.tenant.ID)
+	must(t, err)
+	if len(list) != 1 || w.events("user_field.created") != 1 {
+		t.Fatalf("%d fields and %d events, want 1 and 1", len(list), w.events("user_field.created"))
+	}
 }
