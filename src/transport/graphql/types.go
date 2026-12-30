@@ -123,29 +123,31 @@ type user struct {
 	Email, Name, Status      string
 	EmailVerified            bool
 	LockedUntil, LastLoginAt *graphql.Time
+	Fields                   fieldValues
 	CreatedAt, UpdatedAt     graphql.Time
 	Etag                     string
 }
 
-func newUser(u *service.UserView) *user { return userOf(u.User, service.ETag(u)) }
+func newUser(u *service.UserView) *user { return userOf(u.User, u.Fields, service.ETag(u)) }
 
 // newAdminUser is the user as an administrator sees them.
-func newAdminUser(u *service.AdminUserView) *user { return userOf(u.User, service.ETag(u)) }
+func newAdminUser(u *service.AdminUserView) *user { return userOf(u.User, u.Fields, service.ETag(u)) }
 
-func userOf(u *domain.User, etag string) *user {
+func userOf(u *domain.User, fields fieldValues, etag string) *user {
 	return &user{ID: graphql.ID(u.ID), TenantID: graphql.ID(u.TenantID), Email: u.Email, Name: u.Name, Status: u.Status,
-		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt),
+		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt), Fields: fields,
 		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: etag}
 }
 
 type profile struct {
 	User               *user
 	Roles, Permissions []string
+	Fields             fieldValues
 	Etag               string
 }
 
 func newProfile(p *service.Profile) *profile {
-	return &profile{User: newUser(p.UserView), Roles: p.Roles, Permissions: p.Permissions, Etag: service.ProfileETag(p)}
+	return &profile{User: newUser(p.UserView), Roles: p.Roles, Permissions: p.Permissions, Fields: p.Fields, Etag: service.ProfileETag(p)}
 }
 
 type permission struct {
