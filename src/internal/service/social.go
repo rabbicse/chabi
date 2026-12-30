@@ -86,6 +86,10 @@ func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Applicati
 	if !s.SocialEnabled() {
 		return nil, nil, domain.ErrNotFound
 	}
+	// Before anything of this step is spent.
+	if err := s.checkIssuance(app, m); err != nil {
+		return nil, nil, err
+	}
 	id, p, m, err := s.finishExternal(ctx, app, provider, state, code, "", nil, m)
 	if err != nil {
 		return nil, nil, err

@@ -63,6 +63,36 @@ The rules are in [authorization.md](authorization.md#machine-clients).
 - IDs are UUIDs, except `client_id` (`app_…`).
 - Timestamps are RFC 3339 in UTC.
 
+### DPoP proofs
+
+New, not independently reviewed. A request that returns tokens, or that carries an access token
+bound to a key, takes a proof in the `DPoP` header. Send a bound token as
+`Authorization: DPoP <token>`. How to make a proof, when one is needed and what each `reason`
+means is in [sender-constrained tokens](authentication.md#sender-constrained-tokens-dpop).
+
+A refused proof is `401 invalid_dpop_proof` in the usual envelope, with the reason:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: DPoP realm="chabi", error="invalid_dpop_proof", algs="ES256"
+
+{"error":{"code":"invalid_dpop_proof",
+          "message":"the DPoP proof is missing, invalid or was already used",
+          "details":{"reason":"time"}},
+ "meta":{"request_id":"…"}}
+```
+
+`POST /api/v1/oauth/token` uses the OAuth 2.0 form instead, with status `400` and no
+`WWW-Authenticate`:
+
+```json
+{"error":"invalid_dpop_proof",
+ "error_description":"the DPoP proof is missing, invalid or was already used (reason: time)"}
+```
+
+`/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` list the
+accepted algorithm: `"dpop_signing_alg_values_supported": ["ES256"]`.
+
 ## Responses
 
 Success:
@@ -159,7 +189,8 @@ they do, and how they differ from the RFCs, is in
 | `account_selection_required` | 400 | [Single sign-on](authentication.md#single-sign-on-not-ready) (not ready to use): `prompt=select_account` with only an `sso_token`. Has `redirect_to` too. |
 | `consent_required` | 400 | `prompt=consent`: Chabi cannot ask for consent. Has `redirect_to` in single sign-on only. |
 | `payload_too_large` | 413 | Body over 1 MiB |
-| `unauthenticated` | 401 | No bearer token |
+| `unauthenticated` | 401 | No access token or admin key |
+| `invalid_dpop_proof` | 401 | The DPoP proof is missing, invalid or was already used. `details.reason` says which. `POST /api/v1/oauth/token` reports it as `error` with status 400. See [DPoP proofs](#dpop-proofs). |
 | `invalid_token` | 401 | Access token invalid, expired, or its session was revoked or no longer meets the tenant's [MFA rule](authentication.md#what-turning-a-rule-on-does) |
 | `invalid_client` | 401 | Application credentials missing or wrong, or application/tenant disabled |
 | `invalid_credentials` | 401 | Wrong email or password |
@@ -399,6 +430,8 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same
   token — see [reuse detection](authentication.md#refresh).
+- A retry of a request with a DPoP proof
+  [needs a new proof](authentication.md#every-retry-needs-a-new-proof), whatever the operation.
 
 ### Idempotency keys
 

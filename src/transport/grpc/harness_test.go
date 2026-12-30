@@ -88,6 +88,12 @@ func deps(t *testing.T, mod func(*setup)) (server.Deps, *testutil.Env, *logBuffe
 func newHarness(t *testing.T, mod func(*setup)) *harness {
 	t.Helper()
 	d, env, logs := deps(t, mod)
+	return serve(t, d, env, logs)
+}
+
+// serve is newHarness for a service that is already wired.
+func serve(t *testing.T, d server.Deps, env *testutil.Env, logs *logBuffer) *harness {
+	t.Helper()
 	srv := grpcapi.NewServer(d)
 	lis := bufconn.Listen(1 << 20)
 	go srv.Serve(lis)

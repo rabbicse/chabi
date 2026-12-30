@@ -94,7 +94,11 @@ func (a *API) respondError(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusRequestEntityTooLarge
 	}
 	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="chabi"`)
+		challenge := `Bearer realm="chabi"`
+		if de.Code == domain.ErrInvalidDPoPProof.Code {
+			challenge = `DPoP realm="chabi", error="invalid_dpop_proof", algs="ES256"`
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
 	}
 	if secs := de.Details["retry_after_seconds"]; secs != "" {
 		w.Header().Set("Retry-After", secs)

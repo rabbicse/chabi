@@ -274,6 +274,27 @@ test("an ID token is not an access token", LIMIT, async () => {
   });
 });
 
+test("a token bound to a key is refused", LIMIT, async () => {
+  await withVerifier(async ({ chabi, v, seconds }) => {
+    assert.ok(await v.verify(await chabi.signAccessToken()));
+    const bound = { jkt: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" };
+    // What names no key is no bearer token either: Chabi signs none like these.
+    const odd = [null, {}, { jkt: "" }, { jkt: null }, { jkt: 7 }, { "x5t#S256": "x" }, "x", "", 7, 0, false, []];
+    for (const cnf of [bound, ...odd]) {
+      const error = await refused(v.verify(await chabi.signAccessToken({ cnf })));
+      assert.equal(error.reason, "cnf", JSON.stringify(cnf));
+    }
+    // A refresh would give another token that is refused here.
+    await refused(v.verify(await chabi.signAccessToken({ cnf: bound, exp: seconds() - 60 })), "invalid_token", "cnf");
+    await refused(v.verify(await chabi.signAccessToken({ cnf: bound, nbf: seconds() + 60 })), "invalid_token", "cnf");
+    await refused(v.verify(await chabi.signIdToken({ cnf: bound })), "invalid_token", "token_use");
+
+    const token = await chabi.signAccessToken({ cnf: bound });
+    await refused(v.authenticate(`Bearer ${token}`), "invalid_token", "cnf");
+    await refused(v.authenticate(`DPoP ${token}`), "missing_token");
+  });
+});
+
 test("expiry and not-before are enforced", LIMIT, async () => {
   await withVerifier(async ({ chabi, verifier, v, seconds }) => {
     const t = seconds();

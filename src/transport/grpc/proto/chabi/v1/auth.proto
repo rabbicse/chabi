@@ -21,6 +21,29 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // calling through a proxy), that origin must be one of the application's
 // allowed_origins.
 //
+// DPoP proofs (RFC 9449), ES256 only; new, not independently reviewed. In
+// every service, a call may carry one proof in the "dpop" metadata entry. It
+// is optional, unless the application has require_dpop or the access token is
+// bound to a key.
+//
+//   - An RPC that returns tokens binds the access token to the proof's key
+//     (token_type "DPoP"), and so the refresh token of a public application,
+//     which then needs a proof by the same key. While the entry is present
+//     such an RPC never returns a bearer token: a bad proof refuses it.
+//   - Send a bound access token as "authorization: DPoP <access_token>", with
+//     a proof by the same key whose "ath" is the token's SHA-256 in base64url.
+//     This holds wherever these files say "authorization: Bearer". With a
+//     bearer token under Bearer the "dpop" entry is ignored.
+//   - The proof names the method "POST" ("htm") and, as its URL ("htu"), the
+//     server's issuer followed by the full method name, for example
+//     "https://id.example.com/chabi.v1.AuthService/Login", whatever address
+//     the call went to. No standard covers DPoP over gRPC; this is Chabi's own
+//     convention. "iat" may be at most 60 seconds old and 10 seconds ahead.
+//   - A proof works for one call: a retry needs a new one.
+//
+// A refusal is UNAUTHENTICATED with the reason "invalid_dpop_proof"; "reason"
+// in the error metadata says why.
+//
 // Every RPC of this service counts against the per-address limit on
 // credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with
 // the reason "rate_limited".
@@ -647,11 +670,16 @@ message IntrospectResponse {
   google.protobuf.Timestamp not_before = 15;
   // The "jti" claim.
   string token_id = 16;
-  // "Bearer".
+  // "Bearer", or "DPoP" for a token bound to a key.
   string token_type = 17;
   // The permissions of a client_credentials token, separated by spaces. Empty
   // for a user token and for a client_credentials token with no permissions.
   string scope = 18;
+  // The SHA-256 thumbprint of the key the token is bound to, its "cnf.jkt"
+  // claim. Empty for a bearer token. When it is set, a resource server must
+  // refuse the token without a DPoP proof by that key. New, not independently
+  // reviewed.
+  string confirmation_jkt = 19;
 }
 
 message RequestEmailVerificationRequest {

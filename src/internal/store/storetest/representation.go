@@ -47,7 +47,8 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 	full := &domain.Application{ID: security.NewID(), TenantID: tn.ID, Name: "full", Type: domain.AppConfidential,
 		ClientID: "app_" + security.NewID(), ClientSecretHash: "x", RedirectURIs: []string{"https://a.test/cb"},
 		AllowedOrigins: []string{"https://a.test"}, AccessTokenTTL: 900, RefreshTokenTTL: 3600, Status: domain.StatusActive,
-		CreatedAt: at, UpdatedAt: at, WebAuthnRPID: "a.test", WebAuthnOrigins: []string{"https://a.test"}, TrackDevices: true}
+		CreatedAt: at, UpdatedAt: at, WebAuthnRPID: "a.test", WebAuthnOrigins: []string{"https://a.test"}, TrackDevices: true,
+		RequireDPoP: true}
 	must(t, f.st.CreateApplication(ctx, full))
 	checkApp := func(what string, a *domain.Application) {
 		t.Helper()

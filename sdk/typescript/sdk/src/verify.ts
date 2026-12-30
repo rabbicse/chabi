@@ -1,7 +1,13 @@
 /**
  * @chabi/sdk/verify: checks Chabi access tokens in the service that receives them,
  * without a call to Chabi per request. The rules are those of Chabi's own guard
- * (`src/guard`), and one more: the token must say it is an access token.
+ * (`src/guard`), but for two: the token must say it is an access token, and a token that
+ * is bound to a client's key is refused.
+ *
+ * Such a token (DPoP) is any with a `cnf` claim. The guard checks the proof that must come
+ * with it; this verifier does not, and refuses it with the reason `cnf`. A service that
+ * wants such tokens can ask Chabi (introspection), which reports the key in `cnf`; it still
+ * has to check the proof itself.
  *
  * `jose` checks the signature and the registered claims. Which algorithms are accepted,
  * which key may verify which algorithm, and when the key set is fetched are decided
@@ -215,6 +221,9 @@ function flaw(payload: Record<string, unknown>): string | undefined {
   if (typeof payload.sub !== "string" || payload.sub === "") return "sub";
   // An ID token has the same issuer, audience, key and algorithm. Only this tells them apart.
   if (payload.token_use !== "access") return "token_use";
+  // Bound to a client's key, and the proof that must come with it is not checked here.
+  // A cnf that names no key, null too, is no bearer token's either.
+  if (payload.cnf !== undefined) return "cnf";
   return undefined;
 }
 

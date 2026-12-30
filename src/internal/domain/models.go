@@ -96,6 +96,10 @@ type Application struct {
 	// tokens, the new-device email and remembering a device for MFA. Off by
 	// default, so that apps written before known devices are unchanged.
 	TrackDevices bool `json:"track_devices"`
+	// RequireDPoP refuses every token request of this application that
+	// carries no DPoP proof. Off by default, so that bearer clients are
+	// unchanged.
+	RequireDPoP bool `json:"require_dpop"`
 }
 
 type User struct {
@@ -228,6 +232,9 @@ type RefreshToken struct {
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	UsedAt    *time.Time
+	// DPoPJKT is the thumbprint of the key the token is bound to, or "" for a
+	// token that any holder can use.
+	DPoPJKT string
 }
 
 // VerificationToken backs email verification and password reset links.

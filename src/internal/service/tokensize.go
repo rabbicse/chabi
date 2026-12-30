@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"time"
 
@@ -26,20 +28,29 @@ func (s *Service) grantsOf(ctx context.Context, u *domain.User) (*grants, error)
 	return &grants{roles: roles, perms: perms}, nil
 }
 
-// accessClaims are the claims of a user's access token for sess.
-func (s *Service) accessClaims(app *domain.Application, u *domain.User, sess *domain.Session, g *grants, now time.Time) jwt.Claims {
+// accessClaims are the claims of a user's access token for sess. cnf is nil
+// for a bearer token.
+func (s *Service) accessClaims(app *domain.Application, u *domain.User, sess *domain.Session, g *grants, cnf *jwt.Confirmation, now time.Time) jwt.Claims {
 	return jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TenantID: u.TenantID, ClientID: app.ClientID,
 		Email: u.Email, Roles: g.roles, Permissions: g.perms, TokenUse: jwt.UseAccess,
-		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods),
+		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods), Confirmation: cnf,
 	}
 }
 
+// sizedBinding is a cnf claim as long as that of every bound token: a
+// thumbprint is a SHA-256 hash in base64url.
+var sizedBinding = &jwt.Confirmation{JKT: base64.RawURLEncoding.EncodeToString(make([]byte, sha256.Size))}
+
 // checkTokenFits refuses with domain.ErrTokenTooLarge, and audits it, if the
 // access token of a session of u opened now, with these authentication
-// methods, would be too long. It changes nothing else. g may be nil; the
+// methods, would be too long. The cnf claim counts if the request sent a DPoP
+// proof or the application requires one: its token is then bound or not issued.
+// The proof itself is not read. An authorization code may still be exchanged
+// with a proof that its request did not have, so exchangeCode can refuse too.
+// It changes nothing else. g may be nil; the
 // grants it read are returned, so that the token can be made from exactly
 // what was checked. A sign-in that goes on to use something up keeps them, so
 // that roles added meanwhile cannot refuse it half way.
@@ -53,7 +64,11 @@ func (s *Service) checkTokenFits(ctx context.Context, app *domain.Application, u
 	now := s.now()
 	// Every ID has the same length, so a new one stands in for the session's.
 	sess := &domain.Session{ID: security.NewID(), AuthTime: now, AuthMethods: methods}
-	err := tokenError(s.keys.Signer(s.opt.AccessTokenAlg).Check(s.accessClaims(app, u, sess, g, now)))
+	var cnf *jwt.Confirmation
+	if m.DPoP.Sent() || app.RequireDPoP {
+		cnf = sizedBinding
+	}
+	err := tokenError(s.keys.Signer(s.opt.AccessTokenAlg).Check(s.accessClaims(app, u, sess, g, cnf, now)))
 	s.auditRefusal(ctx, app, u, m, err)
 	return g, err
 }

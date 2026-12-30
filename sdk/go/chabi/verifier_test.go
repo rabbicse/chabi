@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -287,6 +288,37 @@ func TestAnIDTokenIsNotAnAccessToken(t *testing.T) {
 	}
 }
 
+func TestATokenBoundToAKeyIsRefused(t *testing.T) {
+	c := fakechabi.New(t)
+	v := verifierOf(t, c)
+	accepts(t, "a token without cnf", v, signed(t, c, RS512, nil, nil))
+	bound := map[string]any{"jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}
+	for name, cnf := range map[string]any{
+		"a key": bound, "null": json.RawMessage("null"), "no key": map[string]any{}, "an empty key": map[string]any{"jkt": ""},
+		"a null key": map[string]any{"jkt": nil}, "a binding of another kind": map[string]any{"x5t#S256": "x"},
+	} {
+		refuses(t, name, v, signed(t, c, RS512, nil, map[string]any{"cnf": cnf}), CodeInvalidToken, "cnf")
+	}
+	for _, cnf := range []any{"x", 7, false, []any{}, map[string]any{"jkt": 7}} {
+		refuses(t, "a cnf of the wrong type", v, signed(t, c, RS512, nil, map[string]any{"cnf": cnf}), CodeInvalidToken, "malformed")
+	}
+	// A refresh would give another token that is refused here.
+	refuses(t, "an expired one", v, signed(t, c, RS512, nil, map[string]any{"cnf": bound, "exp": time.Now().Unix() - 60, "nbf": nil}), CodeInvalidToken, "cnf")
+	refuses(t, "an ID token", v, c.SignIDToken(map[string]any{"cnf": bound}), CodeInvalidToken, "token_use")
+
+	token := signed(t, c, RS512, nil, map[string]any{"cnf": bound})
+	h := v.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the handler ran") }))
+	for authorization, code := range map[string]string{"Bearer " + token: CodeInvalidToken, "DPoP " + token: CodeMissingToken} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", authorization)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 || !strings.Contains(w.Body.String(), `"`+code+`"`) {
+			t.Errorf("%.6s: got %d %s, want 401 %s", authorization, w.Code, w.Body, code)
+		}
+	}
+}
+
 func TestExpiryAndNotBeforeAreEnforced(t *testing.T) {
 	c := fakechabi.New(t)
 	now := time.Now().Truncate(time.Second)
@@ -409,6 +441,7 @@ func TestTheCallerIsNotToldWhyATokenWasRefused(t *testing.T) {
 		"unknown key": signed(t, c, RS512, map[string]any{"kid": "other"}, nil), "signature": good[:strings.LastIndex(good, ".")+1] + strings.Repeat("A", 342),
 		"iss": change("iss", "other"), "aud": change("aud", "other"), "sub": change("sub", nil), "exp": change("exp", nil),
 		"nbf": change("nbf", time.Now().Unix()+600), "token_use": change("token_use", "id"),
+		"cnf": change("cnf", map[string]any{"jkt": "x"}),
 	} {
 		refuses(t, reason, v, token, CodeInvalidToken, reason)
 		_, err := v.Verify(t.Context(), token)

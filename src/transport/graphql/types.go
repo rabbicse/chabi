@@ -90,6 +90,7 @@ type application struct {
 	RefreshTokenTTLSeconds int32
 	Status                 string
 	TrackDevices           bool
+	RequireDpop            bool
 	SsoEnabled             bool
 	CreatedAt, UpdatedAt   graphql.Time
 	WebauthnRPID           string
@@ -101,7 +102,7 @@ func newApplication(a *domain.Application) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
-		Status: a.Status, TrackDevices: a.TrackDevices, SsoEnabled: a.SSOEnabled, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
+		Status: a.Status, TrackDevices: a.TrackDevices, RequireDpop: a.RequireDPoP, SsoEnabled: a.SSOEnabled, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
 		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), Etag: service.ETag(a)}
 }
 
@@ -374,6 +375,7 @@ type tokenIntrospection struct {
 	Audience            []string
 	NotBefore           *graphql.Time
 	TokenID, TokenType  *string
+	ConfirmationJkt     *string
 	Amr                 *[]string
 	AuthTime            *graphql.Time
 	Scope               *string
@@ -386,7 +388,8 @@ func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
 		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt),
 		Audience: orEmpty(in.Audience), NotBefore: unixTime(in.NotBefore),
 		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType),
-		Amr: optionalList(in.AMR), AuthTime: unixTime(in.AuthTime),
+		ConfirmationJkt: optional(deref(in.Confirmation).JKT),
+		Amr:             optionalList(in.AMR), AuthTime: unixTime(in.AuthTime),
 		Scope: optional(in.Scope)}
 }
 

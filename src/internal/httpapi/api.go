@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/access"
@@ -60,12 +59,13 @@ func (a *API) Mount(pattern string, h http.Handler) {
 }
 
 // RequestMeta describes the caller of a request that came through the API's
-// middleware: resolved client address, user agent and request ID. It never
-// carries the REST conditional or idempotency headers: other transports take
-// those as arguments.
+// middleware: resolved client address, user agent, request ID and DPoP proof. It
+// never carries the REST conditional or idempotency headers: other transports
+// take those as arguments.
 func RequestMeta(r *http.Request) service.Meta { return callerMeta(r) }
 
-// BearerToken extracts the bearer credential of a request, or "".
+// BearerToken extracts the credential of a request sent under the Bearer or DPoP
+// scheme, or "". Which scheme it was is in RequestMeta.
 func BearerToken(r *http.Request) string { return bearer(r) }
 
 // Routes lists every registered "METHOD /path" pattern.
@@ -279,11 +279,8 @@ func (a *API) openapi(w http.ResponseWriter, _ *http.Request) error {
 // ---- caller identification ----
 
 func bearer(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
-		return strings.TrimSpace(h[7:])
-	}
-	return ""
+	token, _ := access.Credential(r.Header.Get("Authorization"))
+	return token
 }
 
 // principal authenticates the caller of a self-service or management endpoint.

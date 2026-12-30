@@ -45,6 +45,49 @@ breaking changes; they are marked **Breaking**.
     own, but other entries below add indexes.
 - `jwt.VerifySignature` checks a token's signature and returns the payload, without
   checking any claim. It and `jwt.Verify` now refuse a header with a `crit` member.
+- **Sender-constrained tokens with DPoP. New, not independently reviewed.** A client that holds a
+  P-256 key can send a DPoP proof (RFC 9449, ES256 only) with a request that returns tokens, over
+  REST, GraphQL and gRPC. The access token is then bound to the key (`cnf.jkt`, `token_type`
+  `DPoP`), and Chabi's own API refuses it without a new proof by the same key. A client that sends
+  no proof, to an application that does not require one, sees no change. Chabi makes no claim of
+  conformance to RFC 9449. See
+  [sender-constrained tokens](docs/authentication.md#sender-constrained-tokens-dpop).
+  - **A resource server that ignores `cnf` accepts a bound token as a bearer token.** See
+    [accepting tokens bound to a key](docs/integration.md#accepting-tokens-bound-to-a-key).
+  - A public application's refresh token is bound to the key too, and stays bound. A confidential
+    application's is not.
+  - A proof goes in the `DPoP` header (gRPC: `dpop` metadata) and works for one request, so every
+    retry needs a new one. There is no server nonce: a client whose clock is more than 60 seconds
+    slow or 10 seconds fast cannot use DPoP.
+  - New application setting `require_dpop` (GraphQL `requireDpop`), off by default: the application
+    gets no access token without a proof.
+  - New error code `invalid_dpop_proof`, with a `reason` in the details. The REST token endpoint
+    reports it with status 400, other REST routes with 401 and a `DPoP` challenge.
+  - Introspection of a bound token has `cnf` (GraphQL `confirmationJkt`, gRPC `confirmation_jkt`)
+    and the token type `DPoP`. It checks no proof. The tutorial-compatibility introspection has
+    `cnf` and `token_type` for bound tokens only.
+  - Both `/.well-known` metadata documents have `dpop_signing_alg_values_supported`. CORS allows the
+    `DPoP` request header and lets pages read `WWW-Authenticate`.
+  - Go: `jwt` can make and verify proofs (`SignDPoP`, `VerifyDPoP`). `guard.VerifyRequest` is new,
+    and `guard.Middleware` and the Gin adapter use it to check a bound token's proof, with the new
+    `Config.DPoPURL` and `Config.DPoPReplay`. **`guard.Verify` now refuses a token bound to a key**
+    (`ErrProofRequired`).
+  - The Go, Python and TypeScript SDK verifiers (new, not independently reviewed, not published
+    yet) refuse bound tokens, because they check no proof.
+  - The audit events of issued tokens have the key's thumbprint in `dpop_jkt`.
+  - **Upgrading:** a migration adds the table `dpop_proofs` and the columns
+    `applications.require_dpop` and `refresh_tokens.dpop_jkt` (`0018_dpop` on PostgreSQL and
+    SQLite, `0015_dpop` on MySQL); MongoDB gets a new index. With `CHABI_AUTO_MIGRATE=false`, run
+    `chabi migrate` before starting this version, on MongoDB too. The cached application record has
+    a new version, so copies cached by the previous version are not used. An older version
+    enforces none of this: **turn `require_dpop` on, and send proofs, only after every instance
+    runs this version.**
+- **An optional memory cache.** `CHABI_MEMORY_CACHE_TTL` (from `1s` to `1m`, off by
+  default) keeps applications and tenants, and nothing else, in each instance's memory,
+  without Redis. Instances do not tell each other about changes: disabling an application
+  or tenant, or rotating a client secret, can take up to the TTL to reach the other
+  instances. It cannot be used together with a Redis cache or with the `memory` database.
+  See [the memory cache](docs/deployment.md#memory-cache).
 - **Roles and permissions for machine clients.** A tenant administrator can give a
   confidential application the tenant's roles, and its client-credentials tokens then carry
   their permissions. See [machine clients](docs/authorization.md#machine-clients).

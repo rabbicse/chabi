@@ -96,6 +96,9 @@ type Meta struct {
 	// DeviceToken is the device_token a sign-in sent, or "". It must never be
 	// logged or audited.
 	DeviceToken string
+	// DPoP is the request's proof of possession, nil when the transport built
+	// none. Every Meta of one request shares it. It must never be logged.
+	DPoP *DPoP
 	// RememberDevice asks the MFA step of a sign-in to remember the device.
 	RememberDevice bool
 	// IfMatch and IfNoneMatch are the raw If-Match and If-None-Match values
