@@ -49,6 +49,9 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if req.GetTrackDevices() {
 		in.TrackDevices = new(true)
 	}
+	if req.GetRequireDpop() {
+		in.RequireDPoP = new(true)
+	}
 	// Empty means not set, so that setting only one of the two is refused.
 	if rp := req.GetWebauthnRpId(); rp != "" {
 		in.WebAuthnRPID = &rp
@@ -101,7 +104,7 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
 		WebAuthnRPID: req.WebauthnRpId, WebAuthnOrigins: replacement(req.GetWebauthnOrigins()),
-		TrackDevices: req.TrackDevices,
+		TrackDevices: req.TrackDevices, RequireDPoP: req.RequireDpop,
 	}, m)
 	if err != nil {
 		return nil, err

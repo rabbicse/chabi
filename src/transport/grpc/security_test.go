@@ -391,6 +391,24 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	if r := must(h.apps.ListApplicationRoles(h.root(), &chabipb.ListApplicationRolesRequest{TenantId: tidB, ApplicationId: appB}))(t); len(r.GetRoles()) != 1 || r.GetRoles()[0].GetId() != clerkB {
 		t.Fatalf("B's application roles changed: %v", r)
 	}
+
+	// Nor can A's administrator decide whether B's application needs DPoP.
+	on := true
+	requireDPoP := func(tenantID, id string) error {
+		_, err := h.apps.UpdateApplication(admin, &chabipb.UpdateApplicationRequest{TenantId: tenantID, Id: id, RequireDpop: &on})
+		return err
+	}
+	expect(t, requireDPoP(tidB, appB), codes.PermissionDenied, "forbidden")
+	expect(t, requireDPoP(tidA, appB), codes.NotFound, "not_found")
+	_, err = h.apps.CreateApplication(admin, &chabipb.CreateApplicationRequest{TenantId: tidB, Name: "evil", RequireDpop: true})
+	expect(t, err, codes.PermissionDenied, "forbidden")
+	if r := must(h.apps.ListApplications(h.root(), &chabipb.ListApplicationsRequest{TenantId: tidB}))(t); r.GetTotal() != 1 || r.GetApplications()[0].GetRequireDpop() {
+		t.Fatalf("B's applications changed: %v", r)
+	}
+	// A's administrator decides it for A.
+	if err := requireDPoP(tidA, appA); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestNoStoredSecretInTheAPI checks the API definition itself: no message

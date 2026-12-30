@@ -91,6 +91,10 @@ message CreateApplicationRequest {
   // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
   // supplied but empty is validation_failed.
   optional string idempotency_key = 11;
+  // The application gets no access token without a valid DPoP proof (see
+  // AuthService), on any sign-in, refresh or grant. New, not independently
+  // reviewed.
+  bool require_dpop = 12;
 }
 
 message CreateApplicationResponse {
@@ -152,6 +156,10 @@ message UpdateApplicationRequest {
   // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
   // Unset means no condition; supplied but empty is validation_failed.
   optional string if_match = 12;
+  // Whether the application needs a DPoP proof for every access token. Unset
+  // keeps the stored value. Turning it on ends nothing: bearer access tokens
+  // issued before work until they expire. New, not independently reviewed.
+  optional bool require_dpop = 13;
 }
 
 message UpdateApplicationResponse {

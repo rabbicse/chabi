@@ -15,12 +15,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
 // The interceptors run in this order for every unary call:
 //
-//	identifyCall  request ID and client address
+//	identifyCall  request ID, client address and DPoP proof
 //	accessLog     one log line per call
 //	recoverPanic  a panic becomes an internal error
 //	statusErrors  errors become gRPC statuses
@@ -34,6 +35,7 @@ var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 type call struct {
 	requestID string
 	ip        string
+	dpop      *service.DPoP // must never be logged
 }
 
 type callKey struct{}
@@ -52,16 +54,17 @@ func header(ctx context.Context, key string) string {
 }
 
 // identifyCall gives the call a request ID, taken from x-request-id when the
-// client sent a well-formed one, and resolves the client address. The ID is
-// returned in the response header metadata.
-func (a *api) identifyCall(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+// client sent a well-formed one, and resolves the client address and the DPoP
+// proof. The ID is returned in the response header metadata.
+func (a *api) identifyCall(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 	id := header(ctx, "x-request-id")
 	if !requestIDRe.MatchString(id) {
 		id = security.NewID()
 	}
 	// SetHeader only fails outside a call or after the header has been sent.
 	_ = grpc.SetHeader(ctx, metadata.Pairs("x-request-id", id))
-	return next(context.WithValue(ctx, callKey{}, call{requestID: id, ip: a.resolveIP(ctx)}), req)
+	c := call{requestID: id, ip: a.resolveIP(ctx), dpop: a.dpop(ctx, info.FullMethod, id)}
+	return next(context.WithValue(ctx, callKey{}, c), req)
 }
 
 // resolveIP returns the peer address, or the address appended by the reverse
