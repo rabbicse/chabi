@@ -65,6 +65,12 @@ type VerifierConfig struct {
 //
 // It cannot know that a session was ended or a user disabled before the token expires.
 // Ask Chabi (introspection) where that matters.
+//
+// It takes bearer tokens only. A token that is bound to a client's key (DPoP), which is any
+// token with a cnf claim, is refused with the code CodeInvalidToken, because the verifier does
+// not check the proof that must come with it. A service that wants such tokens can use Chabi's
+// package src/guard, which checks the proof, or ask Chabi: introspection reports the key in
+// cnf, but the service still has to check the proof.
 type Verifier struct {
 	rules   tokenRules
 	keys    *keyCache

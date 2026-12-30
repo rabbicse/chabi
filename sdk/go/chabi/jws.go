@@ -131,6 +131,8 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 		jwt.Claims
 		// ExpiresAt tells a token without an end, which was never good, from one that ended.
 		ExpiresAt *int64 `json:"exp"`
+		// Confirmation tells a cnf of null, which src/jwt takes for none, from none.
+		Confirmation json.RawMessage `json:"cnf"`
 	}
 	var noKeyID, badClaims, tooShort bool
 	var keyErr error
@@ -181,6 +183,10 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 	case claims.TokenUse != jwt.UseAccess:
 		// An ID token has the same issuer, audience and key. Only this tells them apart.
 		return invalid("token_use")
+	case claims.Confirmation != nil:
+		// It is bound to a client's key, and the proof that must come with it is not
+		// checked here. One that names no key is no bearer token either.
+		return invalid("cnf")
 	case claims.ExpiresAt == nil:
 		return invalid("exp")
 	case errors.Is(err, jwt.ErrNotYetValid), claims.NotBefore != 0 && rules.now().Add(rules.leeway).Before(time.Unix(claims.NotBefore, 0)):
