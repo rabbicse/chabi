@@ -1,4 +1,5 @@
-// Package cached adds an optional shared cache to any store.
+// Package cached adds an optional cache to any store: a shared one (Store), or
+// one in the memory of a single instance (Memory).
 //
 // Only two records are cached: an application found by its client ID, and a
 // tenant. They are read on almost every sign-in and rarely change. Users,
@@ -89,6 +90,14 @@ func (s *Store) Stats() (hits, misses int64) { return s.hits.Load(), s.misses.Lo
 // Lookup returns the cached lookups.
 func (s *Store) Lookup() store.Lookup { return lookup{s} }
 
+func (s *Store) loadApp(ctx context.Context, clientID string) ([]byte, error) {
+	return encodeApp(ctx, s.Store, clientID)
+}
+
+func (s *Store) loadTenant(ctx context.Context, id string) ([]byte, error) {
+	return encodeTenant(ctx, s.Store, id)
+}
+
 func (s *Store) tenantKey(id string) string    { return s.sealer.Key(TenantKind, id) }
 func (s *Store) appKey(clientID string) string { return s.sealer.Key(ApplicationKind, clientID) }
 
@@ -99,16 +108,23 @@ type appRecord struct {
 	ClientSecretHash string
 }
 
-func (s *Store) loadApp(ctx context.Context, clientID string) ([]byte, error) {
-	a, err := s.Store.GetApplicationByClientID(ctx, clientID)
+func (r *appRecord) application() *domain.Application {
+	r.Application.ClientSecretHash = r.ClientSecretHash
+	return &r.Application
+}
+
+// encodeApp and encodeTenant read a record from the main database, as the
+// bytes a cache holds.
+func encodeApp(ctx context.Context, st store.Store, clientID string) ([]byte, error) {
+	a, err := st.GetApplicationByClientID(ctx, clientID)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(appRecord{*a, a.ClientSecretHash})
 }
 
-func (s *Store) loadTenant(ctx context.Context, id string) ([]byte, error) {
-	t, err := s.Store.GetTenant(ctx, id)
+func encodeTenant(ctx context.Context, st store.Store, id string) ([]byte, error) {
+	t, err := st.GetTenant(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +140,7 @@ func (l lookup) GetApplicationByClientID(ctx context.Context, clientID string) (
 	if err != nil {
 		return nil, err
 	}
-	rec.Application.ClientSecretHash = rec.ClientSecretHash
-	return &rec.Application, nil
+	return rec.application(), nil
 }
 
 func (l lookup) GetTenant(ctx context.Context, id string) (*domain.Tenant, error) {

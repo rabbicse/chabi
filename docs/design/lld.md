@@ -1684,6 +1684,15 @@ above must stay atomic across instances**, records must not outlive their parent
 tenant checks must remain. A store that needs a third-party driver belongs in its own
 module, and joins the server as an `Extension` with a `Database`.
 
+### Memory cache
+
+`cached.Memory` (`CHABI_MEMORY_CACHE_TTL`, off by default) serves the same two lookups
+from the memory of one instance, as encoded bytes, so each caller decodes its own copy.
+A write through it removes the copy when it ends, whatever its result, and raises a
+counter. A load during which the counter changed is not kept, so it cannot bring back an
+old record. Instances do not tell each other about writes: a copy expires by itself. See
+[what this means](../deployment.md#memory-cache).
+
 ### Shared cache
 
 `cached.Store` adds an optional cache to any store. **Only the application found by its
@@ -1779,6 +1788,7 @@ Everything that Chabi keeps in memory:
 |---|---|---|---|---|
 | Rate limits | `ratelimit.Limiter`, and Redis if set up | Mutex, and one atomic script in Redis | Separate on each instance, unless Redis shares them. All three APIs on an instance share its limit | Local limits reset. Shared limits stay in Redis |
 | Redis status, and copies still to be removed | `cache.Guard`, `cached.Store` | Mutex | Separate on each instance | Lost. Copies expire by themselves |
+| Cached applications and tenants, if the memory cache is on | `cached.Memory` | Mutex. At most 10,000 records | Separate: another instance's change is seen when the copy expires | Read again |
 | Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
 | Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
 | HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
