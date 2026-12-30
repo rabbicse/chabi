@@ -29,7 +29,7 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
@@ -37,6 +37,7 @@ import jwt
 
 from .errors import ForbiddenError, TokenError
 from .jwks import ALGORITHMS, KeyCache, _not_json
+from .types import FieldValue, field_values
 
 __all__ = [
     "ALGORITHMS",
@@ -100,7 +101,7 @@ _STRING_CLAIMS = (
 _NUMBER_CLAIMS = ("exp", "nbf", "iat", "auth_time")
 _LIST_CLAIMS = ("roles", "permissions", "amr")
 _CLAIM_NAMES = frozenset(
-    _STRING_CLAIMS + _NUMBER_CLAIMS + _LIST_CLAIMS + ("aud", "email_verified", "cnf")
+    _STRING_CLAIMS + _NUMBER_CLAIMS + _LIST_CLAIMS + ("aud", "email_verified", "cnf", "fields")
 )
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class Claims:
     """The claims of a verified access token. ``raw`` is the whole payload.
 
     Only the top level of ``raw`` is read-only: the lists and objects inside it are not.
+    ``repr()`` shows neither ``raw`` nor the values of the user's custom fields, which are in both.
     """
 
     iss: str
@@ -123,9 +125,12 @@ class Claims:
     email: str | None
     roles: tuple[str, ...]
     permissions: tuple[str, ...]
-    raw: Mapping[str, Any]
+    raw: Mapping[str, Any] = field(repr=False)
     amr: tuple[str, ...] = ()
     """How the user signed in, such as ``("pwd", "otp", "mfa")``; empty when the token does not say."""
+    fields: Mapping[str, FieldValue] = field(default_factory=dict, repr=False)
+    """The values of the custom fields that the application has in its tokens, as they were when this
+    one was issued, by the name of the field; empty when it has none. Read-only."""
 
     def has_permission(self, permission: str) -> bool:
         """Whether the token carries exactly this permission; case counts."""
@@ -254,6 +259,8 @@ def _well_typed(claims: Mapping[str, Any]) -> bool:
             return False
     audience = claims.get("aud")
     if audience is not None and not isinstance(audience, str) and not _strings(audience):
+        return False
+    if field_values(claims.get("fields")) is None:
         return False
     verified = claims.get("email_verified")
     return verified is None or isinstance(verified, bool)
@@ -445,6 +452,7 @@ def _claims(
         permissions=tuple(payload.get("permissions") or ()),
         raw=MappingProxyType(payload),
         amr=tuple(payload.get("amr") or ()),
+        fields=MappingProxyType(field_values(payload.get("fields")) or {}),
     )
 
 
