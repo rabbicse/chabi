@@ -17,7 +17,8 @@ var ErrInvitationBusy = errors.New("invitation is being accepted")
 // InvitationFilter narrows a tenant's invitations. An empty Status matches all;
 // domain.InvitationPending leaves out the expired ones, which
 // domain.InvitationExpired selects. Now must be set, whatever the Status:
-// without it, expired invitations would be listed with their Fields.
+// without it, no invitation counts as expired, and all are listed without their
+// Fields.
 type InvitationFilter struct {
 	Status string
 	Now    time.Time
@@ -28,7 +29,7 @@ type InvitationFilter struct {
 // included, and with OPAQUE its PasswordHash must be OPAQUE.PasswordHash().
 type InvitationAcceptance struct {
 	InvitationID, TokenHash string
-	User                    *domain.User // in the tenant of the invitation
+	User                    *domain.User // in the tenant of the invitation, with its address
 	RoleIDs, GroupIDs       []string
 	OPAQUE                  *domain.OPAQUERecord // the user's; nil with a password
 	At                      time.Time
@@ -77,7 +78,8 @@ type InvitationOutcome struct {
 //
 // The store sets DeleteAt, and ignores it in what it is given. No read returns
 // the Fields of an invitation that has expired at the time given to the read,
-// also before PurgeInvitations has cleared them.
+// also before PurgeInvitations has cleared them. A read that is given a zero time
+// returns no Fields at all.
 //
 // An invitation outlives the roles, the groups and the users that it names, and
 // goes with its tenant.
@@ -116,13 +118,13 @@ type Invitations interface {
 	// and groups that are not in the tenant are skipped and reported.
 	//
 	// It returns domain.ErrNotFound unless the invitation is in a.User.TenantID,
-	// pending, has a.TokenHash and expires after a.At. It returns
+	// for a.User.Email, pending, has a.TokenHash and expires after a.At. It returns
 	// domain.ErrConflict if the address or the user ID is taken, and
 	// domain.ErrUserGroupLimitReached as Rights does; the existing user and the
 	// invitation are then unchanged (but see RecoveredUserID).
 	AcceptInvitation(ctx context.Context, a InvitationAcceptance) (InvitationOutcome, error)
 	// PurgeInvitations clears the Fields of the invitations that have expired at
 	// now, deletes those whose DeleteAt has come, and returns how many it
-	// deleted.
+	// deleted, also together with an error. If clearing fails, it still deletes.
 	PurgeInvitations(ctx context.Context, now time.Time) (int, error)
 }

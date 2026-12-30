@@ -45,7 +45,7 @@ const (
 const invitationRetries = 3
 
 // readInvitation returns what a read at a moment shows: no fields if the
-// invitation has expired.
+// invitation has expired, or if the reader gave no time to tell.
 func readInvitation(now time.Time) func(*invitationDoc) *domain.Invitation {
 	return func(d *invitationDoc) *domain.Invitation {
 		if d == nil {
@@ -57,7 +57,7 @@ func readInvitation(now time.Time) func(*invitationDoc) *domain.Invitation {
 			}
 		}
 		inv := (*domain.Invitation)(d)
-		if inv.StatusAt(now) == domain.InvitationExpired {
+		if now.IsZero() || inv.StatusAt(now) == domain.InvitationExpired {
 			inv.Fields = nil
 		}
 		return inv
@@ -322,7 +322,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, a store.InvitationAcceptan
 // claimInvitation claims the invitation for a.User and returns it as it was
 // before.
 func (s *Store) claimInvitation(ctx context.Context, a store.InvitationAcceptance, token string) (*claimedInvitationDoc, error) {
-	valid := append(pendingInvitation(a.User.TenantID, a.InvitationID), eq("token_hash", a.TokenHash),
+	valid := append(pendingInvitation(a.User.TenantID, a.InvitationID), eq("email", a.User.Email), eq("token_hash", a.TokenHash),
 		eq("expires_at", bson.D{eq("$gt", a.At)}))
 	free := append(slices.Clone(valid), eq("$or", bson.A{
 		bson.D{eq("claim_until", nil)}, bson.D{eq("claim_until", bson.D{eq("$lte", a.At)})}}))
@@ -431,7 +431,8 @@ func (s *Store) withdrawUser(ctx context.Context, a store.InvitationAcceptance) 
 
 // PurgeInvitations settles the claims that have run out first, so that an
 // invitation whose user exists is closed as accepted. It leaves alone what is
-// being accepted; the next purge takes care of that.
+// being accepted; the next purge takes care of that. It deletes before it clears
+// the fields, and a claim or an update that fails does not stop the deletion.
 func (s *Store) PurgeInvitations(ctx context.Context, now time.Time) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
 	defer cancel()
@@ -441,18 +442,15 @@ func (s *Store) PurgeInvitations(ctx context.Context, now time.Time) (int, error
 	if err != nil {
 		return 0, err
 	}
+	var failed error
 	for i := range stopped {
-		if err := s.settleClaim(ctx, &stopped[i]); err != nil {
-			return 0, err
-		}
-	}
-	if _, err := s.invitations.UpdateMany(ctx, bson.D{eq("status", domain.InvitationPending), eq("expires_at", due),
-		eq("claim_token", nil), eq("fields", bson.D{eq("$ne", nil)})}, set(eq("fields", nil))); err != nil {
-		return 0, mapErr(err)
+		failed = errors.Join(failed, s.settleClaim(ctx, &stopped[i]))
 	}
 	res, err := s.invitations.DeleteMany(ctx, bson.D{eq("delete_at", due), eq("claim_token", nil)})
 	if err != nil {
-		return 0, mapErr(err)
+		return 0, errors.Join(failed, mapErr(err))
 	}
-	return int(res.DeletedCount), nil
+	_, err = s.invitations.UpdateMany(ctx, bson.D{eq("status", domain.InvitationPending), eq("expires_at", due),
+		eq("claim_token", nil), eq("fields", bson.D{eq("$ne", nil)})}, set(eq("fields", nil)))
+	return int(res.DeletedCount), errors.Join(failed, mapErr(err))
 }
