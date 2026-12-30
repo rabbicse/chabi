@@ -124,7 +124,7 @@ func accept(t *testing.T, st *Store, a store.InvitationAcceptance) func() error 
 func wantErr(t *testing.T, what string, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
-		t.Fatalf("%s: got %v, want %v", what, err, want)
+		t.Fatalf("%s: got %v (%T), want %v (%T)", what, err, err, want, want)
 	}
 }
 
@@ -199,7 +199,8 @@ func TestMongoInvitationHalfFinished(t *testing.T) {
 
 			second := acceptance(inv, now.Add(time.Minute))
 			out, err := st.AcceptInvitation(t.Context(), second)
-			winner, wantResumed := second, domain.ErrConflict
+			winner := second
+			var wantResumed error = domain.ErrConflict
 			if c.userExists {
 				wantErr(t, "an acceptance after the minute", err, domain.ErrConflict)
 				if out.RecoveredUserID != first.User.ID {
