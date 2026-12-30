@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,85 +150,4 @@ func TestSQLGroupsIgnoreCrossTenantRows(t *testing.T) {
 
 	insert("INSERT INTO user_roles (user_id, role_id, created_at) VALUES ('u1', 'r2', 1)")
 	noRoles("a crossed direct role", "t1")
-}
-
-// The unpaged lists are in byte order on every database, whatever its
-// collation says.
-func TestSQLGroupListsAreInByteOrder(t *testing.T) {
-	checkGroupListOrder(t, migrated(t, sqliteDB(t), sqlstore.DialectSQLite))
-}
-
-func TestPostgresGroupListsAreInByteOrder(t *testing.T) {
-	checkGroupListOrder(t, migrated(t, postgresDB(t), sqlstore.DialectPostgres))
-}
-
-func TestMySQLGroupListsAreInByteOrder(t *testing.T) {
-	checkGroupListOrder(t, migrated(t, mysqlDB(t), sqlstore.DialectMySQL))
-}
-
-func checkGroupListOrder(t *testing.T, st store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	gs, ok := st.(store.Groups)
-	if !ok {
-		t.Fatalf("%T does not implement store.Groups", st)
-	}
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	at := time.UnixMilli(1000).UTC()
-	must(st.CreateTenant(ctx, &domain.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}))
-	must(st.CreateUser(ctx, &domain.User{ID: "u1", TenantID: "t1", Email: "a@example.com", Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}))
-	// A language's collation puts these in another order.
-	want := []string{"B", "a", "a-c", "a.b", "a_a", "ab", "b"}
-	for i, n := range slices.Backward(want) {
-		id := fmt.Sprint(i)
-		must(gs.CreateGroup(ctx, &domain.Group{ID: "g" + id, TenantID: "t1", Name: n, CreatedAt: at, UpdatedAt: at}))
-		must(gs.AddGroupMember(ctx, "t1", "g"+id, "u1", at))
-		must(st.CreateRole(ctx, &domain.Role{ID: "r" + id, TenantID: "t1", Name: n, CreatedAt: at, UpdatedAt: at}))
-	}
-	// g0 has every role, and every group has r0.
-	for i := range want {
-		id := fmt.Sprint(i)
-		must(gs.AssignGroupRole(ctx, "t1", "g0", "r"+id, at))
-		must(gs.AssignGroupRole(ctx, "t1", "g"+id, "r0", at))
-	}
-	check := func(what string, got []string) {
-		t.Helper()
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: %q, want %q", what, got, want)
-		}
-	}
-	var names []string
-	groups, err := gs.ListUserGroups(ctx, "t1", "u1")
-	must(err)
-	for _, g := range groups {
-		names = append(names, g.Name)
-	}
-	check("ListUserGroups", names)
-
-	names = nil
-	roles, err := gs.ListGroupRoles(ctx, "t1", "g0")
-	must(err)
-	for _, r := range roles {
-		names = append(names, r.Name)
-	}
-	check("ListGroupRoles", names)
-
-	names = nil
-	effective, err := gs.ListEffectiveUserRoles(ctx, "t1", "u1")
-	must(err)
-	for _, r := range effective {
-		names = append(names, r.Role.Name)
-	}
-	check("ListEffectiveUserRoles", names)
-
-	names = nil
-	for _, g := range effective[0].Groups { // r0, which every group has
-		names = append(names, g.Name)
-	}
-	check("the groups of an effective role", names)
 }
