@@ -71,6 +71,7 @@ type harness struct {
 	hooks    chabipb.WebhookServiceClient
 	groups   chabipb.GroupServiceClient
 	fields   chabipb.UserFieldServiceClient
+	invites  chabipb.InvitationServiceClient
 }
 
 // deps wires a service on the in-memory store the way server.Run does.
@@ -129,7 +130,7 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 		roles: chabipb.NewRoleServiceClient(conn), sessions: chabipb.NewSessionServiceClient(conn),
 		audit: chabipb.NewAuditServiceClient(conn), idp: chabipb.NewIdentityProviderServiceClient(conn),
 		sso: chabipb.NewSSOServiceClient(conn), hooks: chabipb.NewWebhookServiceClient(conn), groups: chabipb.NewGroupServiceClient(conn),
-		fields: chabipb.NewUserFieldServiceClient(conn),
+		fields: chabipb.NewUserFieldServiceClient(conn), invites: chabipb.NewInvitationServiceClient(conn),
 	}
 }
 
