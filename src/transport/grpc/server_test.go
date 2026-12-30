@@ -2,8 +2,10 @@ package grpcapi_test
 
 import (
 	"context"
+	"errors"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -43,9 +45,11 @@ func listServices(h *harness) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// io.EOF from Send means that the server has already ended the stream; the
+	// status it ended with comes from Recv.
 	if err := stream.Send(&reflectionpb.ServerReflectionRequest{
 		MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
-	}); err != nil {
+	}); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	res, err := stream.Recv()
@@ -76,8 +80,8 @@ func TestReflection(t *testing.T) {
 			}
 		}
 	}
-	if want != 13 || !strings.Contains(served, "grpc.health.v1.Health") {
-		t.Fatalf("%d services defined, want 13; served: %s", want, served)
+	if want != 14 || !strings.Contains(served, "grpc.health.v1.Health") {
+		t.Fatalf("%d services defined, want 14; served: %s", want, served)
 	}
 
 	off := newHarness(t, nil)

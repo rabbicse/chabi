@@ -53,11 +53,13 @@ service UserService {
   // reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
   rpc RemoveUserPasskey(RemoveUserPasskeyRequest) returns (RemoveUserPasskeyResponse);
 
-  // ListUserRoles lists the roles assigned to a user.
+  // ListUserRoles lists the roles assigned directly to a user, not those the
+  // user has only through a group; see ListEffectivePermissions and
+  // GroupService.ListGroupRoles for those.
   rpc ListUserRoles(ListUserRolesRequest) returns (ListUserRolesResponse);
 
   // ListEffectivePermissions lists the permissions a user holds through their
-  // roles, each with the roles that grant it.
+  // roles, direct or through a group, each with the roles that grant it.
   rpc ListEffectivePermissions(ListEffectivePermissionsRequest) returns (ListEffectivePermissionsResponse);
 
   // AssignUserRole gives a user a role of the same tenant. Assigning a role
@@ -65,7 +67,8 @@ service UserService {
   // to Chabi and in the next access token issued to them.
   rpc AssignUserRole(AssignUserRoleRequest) returns (AssignUserRoleResponse);
 
-  // UnassignUserRole takes a role away from a user.
+  // UnassignUserRole takes a directly assigned role away from a user. The
+  // user keeps the role if a group of theirs has it too.
   rpc UnassignUserRole(UnassignUserRoleRequest) returns (UnassignUserRoleResponse);
 
   // EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
@@ -201,9 +204,23 @@ message ListEffectivePermissionsRequest {
   string user_id = 2;
 }
 
+// GroupRef names a group.
+message GroupRef {
+  string id = 1;
+  string name = 2;
+}
+
+// RoleRef names a role, and says where its holder has it from. A role can be
+// both direct and through groups.
 message RoleRef {
   string id = 1;
   string name = 2;
+  // Whether the role is assigned to the holder directly. Always true for an
+  // application.
+  bool direct = 3;
+  // The user's groups that have the role, sorted by name. Always empty for an
+  // application.
+  repeated GroupRef groups = 4;
 }
 
 message EffectivePermission {

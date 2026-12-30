@@ -45,16 +45,19 @@ type UserServiceClient interface {
 	// lost the device. Check who is asking first. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	RemoveUserPasskey(ctx context.Context, in *RemoveUserPasskeyRequest, opts ...grpc.CallOption) (*RemoveUserPasskeyResponse, error)
-	// ListUserRoles lists the roles assigned to a user.
+	// ListUserRoles lists the roles assigned directly to a user, not those the
+	// user has only through a group; see ListEffectivePermissions and
+	// GroupService.ListGroupRoles for those.
 	ListUserRoles(ctx context.Context, in *ListUserRolesRequest, opts ...grpc.CallOption) (*ListUserRolesResponse, error)
 	// ListEffectivePermissions lists the permissions a user holds through their
-	// roles, each with the roles that grant it.
+	// roles, direct or through a group, each with the roles that grant it.
 	ListEffectivePermissions(ctx context.Context, in *ListEffectivePermissionsRequest, opts ...grpc.CallOption) (*ListEffectivePermissionsResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
 	// the user already has succeeds. It takes effect on the user's next call
 	// to Chabi and in the next access token issued to them.
 	AssignUserRole(ctx context.Context, in *AssignUserRoleRequest, opts ...grpc.CallOption) (*AssignUserRoleResponse, error)
-	// UnassignUserRole takes a role away from a user.
+	// UnassignUserRole takes a directly assigned role away from a user. The
+	// user keeps the role if a group of theirs has it too.
 	UnassignUserRole(ctx context.Context, in *UnassignUserRoleRequest, opts ...grpc.CallOption) (*UnassignUserRoleResponse, error)
 	// EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
 	// use): the sessions opened through it are revoked and the shared sign-in
@@ -227,16 +230,19 @@ type UserServiceServer interface {
 	// lost the device. Check who is asking first. New, not independently
 	// reviewed; NOT_FOUND unless CHABI_PASSKEYS is set.
 	RemoveUserPasskey(context.Context, *RemoveUserPasskeyRequest) (*RemoveUserPasskeyResponse, error)
-	// ListUserRoles lists the roles assigned to a user.
+	// ListUserRoles lists the roles assigned directly to a user, not those the
+	// user has only through a group; see ListEffectivePermissions and
+	// GroupService.ListGroupRoles for those.
 	ListUserRoles(context.Context, *ListUserRolesRequest) (*ListUserRolesResponse, error)
 	// ListEffectivePermissions lists the permissions a user holds through their
-	// roles, each with the roles that grant it.
+	// roles, direct or through a group, each with the roles that grant it.
 	ListEffectivePermissions(context.Context, *ListEffectivePermissionsRequest) (*ListEffectivePermissionsResponse, error)
 	// AssignUserRole gives a user a role of the same tenant. Assigning a role
 	// the user already has succeeds. It takes effect on the user's next call
 	// to Chabi and in the next access token issued to them.
 	AssignUserRole(context.Context, *AssignUserRoleRequest) (*AssignUserRoleResponse, error)
-	// UnassignUserRole takes a role away from a user.
+	// UnassignUserRole takes a directly assigned role away from a user. The
+	// user keeps the role if a group of theirs has it too.
 	UnassignUserRole(context.Context, *UnassignUserRoleRequest) (*UnassignUserRoleResponse, error)
 	// EndUserSSO ends the user's shared sign-ins (single sign-on, not ready to
 	// use): the sessions opened through it are revoked and the shared sign-in
