@@ -15,7 +15,10 @@ import {
   TokenError,
   VERSION,
 } from "@chabi/sdk";
-import type { Group, GroupUpdate, MfaEnrollment, Profile, ProfileUpdate, Role, SignUpField, Tokens, User, UserFields, UserFieldsInput } from "@chabi/sdk";
+import type {
+  Group, GroupUpdate, Invitation, InvitationInfo, InvitationInput, MfaEnrollment, Profile, ProfileUpdate, Role, SentInvitation, SignUpField, Tokens, User, UserFields,
+  UserFieldsInput,
+} from "@chabi/sdk";
 import { PublicClient, Session, createPkce, memoryStore } from "@chabi/sdk/client";
 import type { SecondStep } from "@chabi/sdk/client";
 import { ConfidentialClient, RefreshGate } from "@chabi/sdk/server";
@@ -119,3 +122,26 @@ export async function userFields(accessToken: string): Promise<UserFields> {
 client.register({ email: "x", password: "x", fields: { team: ["x"] } });
 // @ts-expect-error: the fields of a token are read only
 claims.fields["team"] = "x";
+
+export async function invitations(admin: string, tenantId: string): Promise<User> {
+  const given: InvitationInput = { email: "x", roleIds: ["x"], groupIds: [], fields: { team: null }, expiresInSeconds: 3600, sendEmail: false };
+  const sent: SentInvitation = await confidential.createInvitation(admin, tenantId, given, { forwarded: { ip: "203.0.113.7" } });
+  const again = await confidential.resendInvitation(admin, tenantId, sent.invitation.id);
+  await confidential.resendInvitation(admin, tenantId, sent.invitation.id, { sendEmail: true });
+  const open: Invitation[] = await confidential.listInvitations(admin, tenantId, { status: "pending", limit: 100 });
+  await confidential.revokeInvitation(admin, tenantId, open[0]?.id ?? (await confidential.getInvitation(admin, tenantId, "x")).id);
+  // The token is optional: Chabi mailed it otherwise.
+  const token: string | undefined = again.token;
+  if (token === undefined) throw new Error("mailed");
+  const info: InvitationInfo = await client.inspectInvitation(token);
+  await confidential.inspectInvitation(token, { forwarded: { ip: "203.0.113.7" } });
+  await confidential.acceptInvitation({ token, password: "x" }, { forwarded: { ip: "203.0.113.7" } });
+  return client.acceptInvitation({ token, password: "x", name: info.name, fields: { team: null } });
+}
+
+// @ts-expect-error: the public client has no administrator's method for invitations
+client.createInvitation("x", "x", { email: "x" });
+// @ts-expect-error: an invitation needs an address
+confidential.createInvitation("x", "x", { name: "x" });
+// @ts-expect-error: an invitation is accepted with a password
+client.acceptInvitation({ token: "x" });

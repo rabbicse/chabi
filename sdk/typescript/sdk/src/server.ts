@@ -10,16 +10,19 @@
  * New, not independently reviewed, not published yet.
  */
 import {
-  ADD_GROUP_MEMBER, ASSIGN_GROUP_ROLE, AuthApi, CREATE_GROUP, DELETE_GROUP, GET_GROUP, LIST_GROUPS, LIST_GROUP_MEMBERS, LIST_GROUP_ROLES,
-  LIST_USER_GROUPS, REMOVE_GROUP_MEMBER, UNASSIGN_GROUP_ROLE, UPDATE_GROUP, connect, namesClientSecret, toUser,
+  ADD_GROUP_MEMBER, ASSIGN_GROUP_ROLE, AuthApi, CREATE_GROUP, CREATE_INVITATION, DELETE_GROUP, GET_GROUP, GET_INVITATION, LIST_GROUPS,
+  LIST_GROUP_MEMBERS, LIST_GROUP_ROLES, LIST_INVITATIONS, LIST_USER_GROUPS, REMOVE_GROUP_MEMBER, RESEND_INVITATION,
+  REVOKE_INVITATION, UNASSIGN_GROUP_ROLE, UPDATE_GROUP, connect, namesClientSecret, toUser,
 } from "./api.js";
 import type { CallExtra, Credentials, DeviceOptions, Method, SecondStep } from "./api.js";
 import type { ClientOptions } from "./client.js";
 import { changedGroup, manage, newGroup, toGroup, toList, toRole } from "./groups.js";
 import { assertHeader } from "./http.js";
+import { newInvitation, sending, toInvitation, toSentInvitation } from "./invitations.js";
 import type { Pkce } from "./pkce.js";
 import type {
-  Authorization, Group, GroupInput, GroupUpdate, Introspection, MfaEnrollment, Page, Profile, ProfileUpdate, Role, SignUpField, Tokens, User,
+  Authorization, Group, GroupInput, GroupUpdate, Introspection, Invitation, InvitationAcceptance, InvitationInfo, InvitationInput, InvitationPage,
+  InvitationSending, MfaEnrollment, Page, Profile, ProfileUpdate, Role, SentInvitation, SignUpField, Tokens, User,
   UserFieldsInput,
 } from "./types.js";
 import { VERSION } from "./version.js";
@@ -106,12 +109,14 @@ function extraOf(call: Call | undefined): CallExtra {
 
 /**
  * One for the whole server: it keeps nothing about a user. The client ID and the secret go
- * as HTTP Basic with every call but `profile`, `updateProfile`, `authorize`, those for groups, and `request`
- * with `bearer` or with `identify: false`, and the secret goes nowhere else.
+ * as HTTP Basic with every call but `profile`, `updateProfile`, `authorize`, the methods of an
+ * administrator, and `request` with `bearer` or with `identify: false`, and the secret goes
+ * nowhere else.
  *
- * The methods for groups are an administrator's. `bearer` is the access token of one, or
- * Chabi's root key: whoever has either controls the tenant, or all of Chabi, so it must not
- * leave the server either. They give the `data` of an answer only, without its `ETag`.
+ * The methods for groups, and those that create, list, get, resend and revoke invitations, are
+ * an administrator's. `bearer` is the access token of one, or Chabi's root key: whoever has
+ * either controls the tenant, or all of Chabi, so it must not leave the server either. They
+ * give the `data` of an answer only, without its `ETag`.
  *
  * The last argument of a call takes `forwarded`, the address and the agent of the user it
  * is made for. Without it Chabi sees this server's address and the SDK's name.
@@ -169,6 +174,26 @@ export class ConfidentialClient {
    */
   async register(input: { email: string; password: string; name?: string; fields?: UserFieldsInput }, call?: Call): Promise<User> {
     return this.#api.register(input, extraOf(call));
+  }
+
+  /**
+   * What an invitation is for, so that a page can greet the person. It does not use the token
+   * up. Every token that is no good is `invalid_verification_token`, whatever is wrong with it.
+   *
+   * The token is a secret: whoever has it can create the account. Take it out of the address
+   * bar, and load nothing from others on the page that gets it.
+   */
+  async inspectInvitation(token: string, call?: Call): Promise<InvitationInfo> {
+    return this.#api.inspectInvitation(token, extraOf(call));
+  }
+
+  /**
+   * Makes the account of an invitation, with the address, the roles, the groups and the field
+   * values that are in it, also while the tenant has closed sign-up. It does not sign the user
+   * in. A refused password, name or value (`validation_failed`) does not use the token up.
+   */
+  async acceptInvitation(input: InvitationAcceptance, call?: Call): Promise<User> {
+    return this.#api.acceptInvitation(input, extraOf(call));
   }
 
   /**
@@ -371,6 +396,56 @@ export class ConfidentialClient {
   /** All groups a user is in, sorted by name. There are at most 50. */
   async listUserGroups(bearer: string, tenantId: string, userId: string, call?: Call): Promise<Group[]> {
     return toList(await manage(this.#api, LIST_USER_GROUPS, bearer, { tenantId, userId }, {}, extraOf(call)), toGroup);
+  }
+
+  // ---- invitations, for an administrator of the tenant ----
+
+  /**
+   * Invites a person by email. Chabi mails the token to the address; with `sendEmail: false` it
+   * mails nothing, and the answer has the `token`, a secret for you to hand over.
+   *
+   * An open invitation of the same address is replaced, and its token stops working. So after a
+   * lost answer, call it again: the token of the last call is the good one. An address with an
+   * account in the tenant is `email_taken`. When the open one is being accepted it is
+   * `invitation_in_progress`, and when others invite the same address at the same time `conflict`.
+   *
+   * With a role or a group that has the permission `chabi:admin`, the person becomes an
+   * administrator of the tenant.
+   */
+  async createInvitation(bearer: string, tenantId: string, input: InvitationInput, call?: Call): Promise<SentInvitation> {
+    return toSentInvitation(await manage(this.#api, CREATE_INVITATION, bearer, { tenantId }, { body: newInvitation(input) }, extraOf(call)));
+  }
+
+  /** One page of the tenant's invitations, the newest first; with `status`, only of those. None has its token. */
+  async listInvitations(bearer: string, tenantId: string, page?: InvitationPage, call?: Call): Promise<Invitation[]> {
+    return toList(await manage(this.#api, LIST_INVITATIONS, bearer, { tenantId }, { page, filters: ["status"] }, extraOf(call)), toInvitation);
+  }
+
+  /** An invitation, without its token. */
+  async getInvitation(bearer: string, tenantId: string, invitationId: string, call?: Call): Promise<Invitation> {
+    return toInvitation(await manage(this.#api, GET_INVITATION, bearer, { tenantId, invitationId }, {}, extraOf(call)));
+  }
+
+  /**
+   * Makes the token of an open or expired invitation stop working. One that was accepted or
+   * revoked before is `invitation_closed`, one that is being accepted `invitation_in_progress`,
+   * and one that somebody resends at the same time `conflict`.
+   */
+  async revokeInvitation(bearer: string, tenantId: string, invitationId: string, call?: Call): Promise<void> {
+    await manage(this.#api, REVOKE_INVITATION, bearer, { tenantId, invitationId }, {}, extraOf(call));
+  }
+
+  /**
+   * Gives an open or expired invitation a new token and a new lifetime, and makes the caller its
+   * sender. The old token stops working. The token is mailed or answered as by
+   * `createInvitation`. The field values of an expired invitation are gone, and stay so.
+   *
+   * One that was accepted or revoked is `invitation_closed`, one whose address has an account by
+   * now `email_taken`, one that is being accepted `invitation_in_progress`, and one that somebody
+   * else resends at the same time `conflict`: then their token is the one that works.
+   */
+  async resendInvitation(bearer: string, tenantId: string, invitationId: string, input?: InvitationSending, call?: Call): Promise<SentInvitation> {
+    return toSentInvitation(await manage(this.#api, RESEND_INVITATION, bearer, { tenantId, invitationId }, { body: sending(input) }, extraOf(call)));
   }
 
   /** What a logged client shows. */

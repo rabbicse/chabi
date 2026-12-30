@@ -76,3 +76,18 @@ test("the shared paths in an error", async (t) => {
     });
   }
 });
+
+test("the shared requests: what an error shows of their answer", async (t) => {
+  assert.ok(cases.requests.length > 0);
+  for (const one of cases.requests) {
+    await t.test(one.name, async () => {
+      const text = JSON.stringify({ error: { code: "invalid_input", message: one.message }, meta: { request_id: one.request_id } });
+      const http = createHttp({ baseUrl: "https://id.example.com", fetch: async () => new Response(text, { status: 400 }) });
+      const error = await rejection(http.call(one.method, one.path, { body: one.body }));
+      assert.deepEqual(
+        [error.code, error.message, error.requestId],
+        ["invalid_input", one.message_shown ? one.message : HIDDEN, one.request_id_shown ? one.request_id : undefined],
+      );
+    });
+  }
+});

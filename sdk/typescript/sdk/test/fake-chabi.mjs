@@ -21,6 +21,8 @@ const CLIENT = ["client_id", "client_secret"];
 const DEVICE = ["device_token", "remember_device"];
 const KNOWN_MEMBERS = {
   "/api/v1/auth/register": [...CLIENT, "email", "password", "name", "fields"],
+  "/api/v1/auth/invitations/inspect": [...CLIENT, "token"],
+  "/api/v1/auth/invitations/accept": [...CLIENT, "token", "password", "name", "fields"],
   "/api/v1/users/me": ["name", "fields"],
   "/api/v1/auth/login": [...CLIENT, "email", "password", "device_token"],
   "/api/v1/auth/login/mfa/enroll": [...CLIENT, "enrollment_token"],
@@ -259,6 +261,11 @@ export async function startFakeChabi(options = {}) {
     return u;
   }
 
+  /** The fake has one invitation, and its token is never used up. */
+  function invited(token) {
+    if (token !== INVITATION_TOKEN) throw new Fail(400, "invalid_verification_token", "the token is invalid or expired");
+  }
+
   /** route -> handler(req, body) -> { status, data } (an envelope), { status, plain } (sent as it is) or { status } (no body). */
   const routes = {
     "POST /api/v1/auth/register": (req, body) => {
@@ -270,6 +277,17 @@ export async function startFakeChabi(options = {}) {
       const u = { id: randomUUID(), email: body.email, password: body.password, name: body.name ?? "", roles: [], permissions: [], fields: withValues({}, body.fields) };
       users.set(u.email, u);
       return { status: 201, data: { ...publicUser(u), email_verified: false } };
+    },
+    "POST /api/v1/auth/invitations/inspect": (req, body) => {
+      client(req, body);
+      invited(body.token);
+      return { status: 200, data: { tenant_name: "Example", email: INVITATION.email, name: INVITATION.name, expires_at: INVITATION.expires_at } };
+    },
+    "POST /api/v1/auth/invitations/accept": (req, body) => {
+      client(req, body);
+      invited(body.token);
+      const u = { id: randomUUID(), email: INVITATION.email, name: body.name ?? INVITATION.name, fields: withValues(INVITATION.fields, body.fields) };
+      return { status: 201, data: publicUser(u) };
     },
     "POST /api/v1/auth/login": async (req, body) => {
       client(req, body);
@@ -582,7 +600,7 @@ export async function startFakeChabi(options = {}) {
   };
 }
 
-/** The only bearer token that the routes of groups take. */
+/** The only bearer token that the routes of groups and of an administrator's invitations take. */
 export const ADMIN_TOKEN = "ADMIN-TOKEN-MARKER";
 
 // "color" is a member that the SDK does not know.
@@ -595,6 +613,13 @@ export const ROLE = Object.freeze({
   created_at: "2026-12-30T10:00:00Z", updated_at: "2026-12-30T11:00:00Z",
 });
 export const MEMBER = Object.freeze({ id: "user-1", tenant_id: "tenant-1", email: "ada@example.com", name: "Ada", email_verified: true, status: "active" });
+
+export const INVITATION_TOKEN = "chi_INVITE-TOKEN-MARKER-0123456789";
+export const INVITATION = Object.freeze({
+  id: "inv-1", tenant_id: "tenant-1", email: "grace@example.com", name: "Grace", status: "pending", role_ids: ["role-1"], group_ids: ["group-1"],
+  fields: { team: "Research", badge: 7 }, invited_by_type: "user", invited_by: "user-1", mailed: true, color: "green",
+  expires_at: "2027-01-06T10:00:00Z", created_at: "2026-12-30T10:00:00.5Z", updated_at: "2026-12-30T10:00:00.5Z",
+});
 
 /** What each route of groups answers. The fake keeps no groups; undefined is an answer without a body. */
 const GROUP_ROUTES = new Map([
@@ -612,12 +637,38 @@ const GROUP_ROUTES = new Map([
   ["GET tenants/*/users/*/groups", [GROUP]],
 ]);
 
+/** The members that the two routes of invitations with a body read. */
+const SENDING = ["expires_in_seconds", "send_email"];
+const INVITATION_BODIES = new Map([
+  ["POST tenants/*/invitations", ["email", "name", "role_ids", "group_ids", "fields", ...SENDING]],
+  ["POST tenants/*/invitations/*/resend", SENDING],
+]);
+/** What the others answer. */
+const INVITATION_ROUTES = new Map([
+  ["GET tenants/*/invitations", [INVITATION]],
+  ["GET tenants/*/invitations/*", INVITATION],
+  ["DELETE tenants/*/invitations/*", undefined],
+]);
+
+/** As groupAnswer, for the administrator's routes of invitations. The token is in an answer only if nothing was mailed. */
+function invitationAnswer(route, headers, text, body) {
+  const members = INVITATION_BODIES.get(route);
+  if (members === undefined && !INVITATION_ROUTES.has(route)) return undefined;
+  if (headers.authorization !== `Bearer ${ADMIN_TOKEN}`) return { status: 401, code: "unauthenticated" };
+  if ("idempotency-key" in headers) return { status: 400, code: "validation_failed" };
+  if (members === undefined) return text === "" ? { status: 200, data: INVITATION_ROUTES.get(route) } : { status: 400, code: "invalid_json" };
+  if (Object.keys(body).some((name) => !members.includes(name))) return { status: 400, code: "invalid_json" };
+  const mailed = body.send_email !== false;
+  const data = { invitation: { ...INVITATION, mailed }, ...(mailed ? {} : { token: INVITATION_TOKEN }) };
+  return { status: route.endsWith("/resend") ? 200 : 201, data };
+}
+
 /** The answer of a route of groups, `{ status, data }` or `{ status, code }`, and undefined for any other route. An encoded slash is a part of an ID. */
 function groupAnswer(method, path, headers, text, body) {
   if (!path.startsWith("/api/v1/tenants/")) return undefined;
   const segments = path.slice("/api/v1/".length).split("/");
   const route = `${method} ${segments.map((segment, i) => (i % 2 === 1 ? "*" : segment)).join("/")}`;
-  if (!GROUP_ROUTES.has(route)) return undefined;
+  if (!GROUP_ROUTES.has(route)) return invitationAnswer(route, headers, text, body);
   if (headers.authorization !== `Bearer ${ADMIN_TOKEN}`) return { status: 401, code: "unauthenticated" };
   const takesBody = method === "POST" || method === "PATCH";
   if (takesBody !== (text !== "") || Object.keys(body).some((name) => name !== "name" && name !== "description")) return { status: 400, code: "invalid_json" };

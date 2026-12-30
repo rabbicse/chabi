@@ -438,3 +438,61 @@ test("live: user fields", async () => {
     await refused(client.updateProfile(tokens.accessToken, {}), 400, "validation_failed");
   }
 });
+
+test("live: an invitation while sign-up is closed", async () => {
+  const bearer = env.CHABI_ADMIN_KEY;
+  const admin = (method, path, body) => app.request(method, `/api/v1/tenants${path}`, { bearer, body });
+  const { id: tenant } = await admin("POST", "", { slug: `sdk-ts-invite-${randomBytes(8).toString("hex")}`, name: "Invitations" });
+  const { id: writer } = await admin("POST", `/${tenant}/roles`, { name: "writer" });
+  await admin("POST", `/${tenant}/user-fields`, { name: "team", label: "Team", type: "string", edit: "user" });
+  const web = await admin("POST", `/${tenant}/applications`, { name: "web", type: "confidential" });
+  const native = await admin("POST", `/${tenant}/applications`, { name: "native", type: "public" });
+  await admin("PATCH", `/${tenant}/policy`, { sign_up: "invited" });
+  const server = new ConfidentialClient({ ...connection, clientId: web.client_id, clientSecret: web.client_secret });
+  const program = new PublicClient({ ...connection, clientId: native.client_id });
+  const crew = await server.createGroup(bearer, tenant, { name: "crew" });
+
+  // The person goes through each of the two clients once.
+  for (const [client, clientId, accepted, name, team] of [
+    [server, web.client_id, {}, "Grace", "Sales"],
+    [program, native.client_id, { name: "", fields: { team: null } }, "", undefined],
+  ]) {
+    const given = newUser();
+    await refused(client.register(given), 403, "sign_up_closed");
+    const sent = await server.createInvitation(bearer, tenant, {
+      email: given.email, name: "Grace", roleIds: [writer], groupIds: [crew.id], fields: { team: "Sales" }, expiresInSeconds: 3600, sendEmail: false,
+    });
+    const { id, status, roleIds, groupIds, fields, mailed, invitedByType, expiresAt, createdAt } = sent.invitation;
+    assert.deepEqual([status, roleIds, groupIds, fields.team, mailed, invitedByType], ["pending", [writer], [crew.id], "Sales", false, "root"]);
+    assert.equal(Math.round((Date.parse(expiresAt) - Date.parse(createdAt)) / 1000), 3600);
+    assert.ok(sent.token);
+
+    // With nothing given Chabi mails it, and keeps the token to itself.
+    const again = await server.resendInvitation(bearer, tenant, id);
+    assert.deepEqual([again.invitation.id, again.invitation.mailed, again.token === undefined], [id, true, true]);
+    await refused(client.inspectInvitation(sent.token), 400, "invalid_verification_token");
+    const { token } = await server.resendInvitation(bearer, tenant, id, { sendEmail: false });
+    const info = await client.inspectInvitation(token);
+    assert.deepEqual([info.tenantName, info.email, info.name], ["Invitations", given.email, "Grace"]);
+
+    await refused(client.acceptInvitation({ token, password: "short" }), 400, "validation_failed");
+    const user = await client.acceptInvitation({ token, password: given.password, ...accepted });
+    assert.deepEqual([user.email, user.name, user.fields.team, user.emailVerified], [given.email, name, team, false]);
+    await refused(client.acceptInvitation({ token, password: given.password }), 400, "invalid_verification_token");
+    const tokens = await client.login(given);
+    const claims = await verifierFor(clientId).verify(tokens.accessToken);
+    assert.deepEqual([claims.sub, claims.roles], [user.id, ["writer"]]);
+
+    const closed = await server.getInvitation(bearer, tenant, id);
+    assert.deepEqual([closed.status, closed.userId, { ...closed.fields }], ["accepted", user.id, {}]);
+    assert.ok(closed.closedAt);
+    await refused(server.revokeInvitation(bearer, tenant, id), 409, "invitation_closed");
+    await refused(server.createInvitation(bearer, tenant, { email: given.email }), 409, "email_taken");
+  }
+
+  const { invitation } = await server.createInvitation(bearer, tenant, { email: newUser().email });
+  await server.revokeInvitation(bearer, tenant, invitation.id);
+  assert.deepEqual((await server.listInvitations(bearer, tenant, { status: "revoked" })).map(({ id }) => id), [invitation.id]);
+  assert.equal((await server.listInvitations(bearer, tenant)).length, 3);
+  assert.equal((await server.listInvitations(bearer, tenant, { limit: 1, offset: 1, status: "accepted" })).length, 1);
+});

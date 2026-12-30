@@ -15,7 +15,7 @@
  */
 const PUBLIC: ReadonlySet<string> = new Set([
   "client_id", "email", "name", "redirect_uri", "scope", "grant_type", "response_type", "code_challenge", "code_challenge_method",
-  "description", "limit", "offset",
+  "description", "limit", "offset", "expires_in_seconds", "status",
 ]);
 
 /** The names Chabi reads a client secret by (the second on the single sign-on routes), and each in camelCase. */

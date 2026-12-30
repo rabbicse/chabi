@@ -92,11 +92,9 @@ async function register(
   return t(ops.finish, { ...finishExtra, registration_id: registrationId, record }, accessToken);
 }
 
-export async function signUp(
-  t: Transport,
-  input: { email: string; password: string; name?: string; fields?: UserFieldsInput },
-): Promise<Record<string, unknown>> {
-  const start: Record<string, TransportBody[string]> = { email: input.email };
+/** The body of a start with the name and the fields, when they were given. */
+function withProfile(body: Record<string, string>, input: { name?: string; fields?: UserFieldsInput }): TransportBody {
+  const start: Record<string, TransportBody[string]> = { ...body };
   if (input.name !== undefined) {
     start.name = input.name;
   }
@@ -104,7 +102,28 @@ export async function signUp(
   if (fields !== undefined) {
     start.fields = fields;
   }
+  return start;
+}
+
+export async function signUp(
+  t: Transport,
+  input: { email: string; password: string; name?: string; fields?: UserFieldsInput },
+): Promise<Record<string, unknown>> {
+  const start = withProfile({ email: input.email }, input);
   return register(t, { start: "register/start", finish: "register/finish" }, input.password, start, {});
+}
+
+/**
+ * Makes the account of an invitation, with the address that is in it. `token` is a secret: whoever
+ * has it can create the account. What is left out of `name` and `fields` keeps the value in the
+ * invitation, and a field with `null` is cleared.
+ */
+export async function acceptInvitation(
+  t: Transport,
+  input: { token: string; password: string; name?: string; fields?: UserFieldsInput },
+): Promise<Record<string, unknown>> {
+  const start = withProfile({ token: input.token }, input);
+  return register(t, { start: "invitation/start", finish: "invitation/finish" }, input.password, start, { token: input.token });
 }
 
 export async function resetPassword(t: Transport, input: { token: string; password: string }): Promise<void> {

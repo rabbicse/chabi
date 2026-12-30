@@ -12,7 +12,9 @@ import { createPkce } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
-import type { Authorization, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput } from "./types.js";
+import type {
+  Authorization, InvitationAcceptance, InvitationInfo, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput,
+} from "./types.js";
 
 export { createPkce } from "./pkce.js";
 export type { Pkce } from "./pkce.js";
@@ -73,6 +75,26 @@ export class PublicClient {
    */
   register(input: { email: string; password: string; name?: string; fields?: UserFieldsInput }): Promise<User> {
     return this.#api.register(input);
+  }
+
+  /**
+   * What an invitation is for, so that a page can greet the person. It does not use the token
+   * up. Every token that is no good is `invalid_verification_token`, whatever is wrong with it.
+   *
+   * The token is a secret: whoever has it can create the account. Take it out of the address
+   * bar, and load nothing from others on the page that gets it.
+   */
+  inspectInvitation(token: string): Promise<InvitationInfo> {
+    return this.#api.inspectInvitation(token);
+  }
+
+  /**
+   * Makes the account of an invitation, with the address, the roles, the groups and the field
+   * values that are in it, also while the tenant has closed sign-up. It does not sign the user
+   * in. A refused password, name or value (`validation_failed`) does not use the token up.
+   */
+  acceptInvitation(input: InvitationAcceptance): Promise<User> {
+    return this.#api.acceptInvitation(input);
   }
 
   /**
