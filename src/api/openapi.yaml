@@ -340,6 +340,7 @@ paths:
                     password: { type: string, format: password }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -433,6 +434,7 @@ paths:
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
                     remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -491,6 +493,7 @@ paths:
                   properties:
                     enrollment_token: { type: string, description: From `401 mfa_enrollment_required`. }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: The new secret, waiting for its first code
           content:
@@ -540,6 +543,7 @@ paths:
                   properties:
                     mfa_token: { type: string }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: A challenge for the user's keys
           content:
@@ -643,6 +647,7 @@ paths:
                     credential: { $ref: "#/components/schemas/WebAuthnCredential" }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -689,6 +694,7 @@ paths:
                   properties:
                     refresh_token: { type: string }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: New tokens
           content:
@@ -939,6 +945,7 @@ paths:
                     ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -1199,6 +1206,7 @@ paths:
                     code: { type: string, description: The provider's authorization code. }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -1345,6 +1353,7 @@ paths:
                 device_token: { $ref: "#/components/schemas/DeviceToken" }
                 remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Authorization code
           content:
@@ -1455,6 +1464,7 @@ paths:
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
                 enrollment_token: { type: string, description: From `401 mfa_enrollment_required`; see above. }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Authorization code
           content:
@@ -1534,7 +1544,8 @@ paths:
 
         An authorization code works once and for 60 seconds. Presenting a code a second
         time revokes the session it opened. Every unusable code or refresh token answers
-        `400 invalid_grant` without saying why.
+        `400 invalid_grant` without saying why. A good request whose access token would be
+        over 16 KiB answers `400 token_too_large`.
       security: [{ clientBasic: [] }, {}]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -1570,7 +1581,21 @@ paths:
                   session_id: { type: string }
                   scope: { type: string, description: "For `authorization_code`, the scope of the authorization. For `client_credentials`, the granted permission names; absent when there are none." }
                   id_token: { type: string, description: "Present when the `openid` scope was requested." }
-        "400": { $ref: "#/components/responses/OAuthError" }
+        "400":
+          description: |
+            The OAuth error object. `token_too_large` means the access token would be over
+            16 KiB: reduce the roles or permissions of the user or the application, or ask
+            for a narrower `scope`. A refresh token is not spent; an authorization code is,
+            and its session ends. For `invalid_dpop_proof`, `error_description` ends with the
+            reason, for example `(reason: time)`. The reasons are those of the `401` answers
+            of the routes outside OAuth.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, token_too_large, invalid_dpop_proof] }
+                  error_description: { type: string }
         "401": { $ref: "#/components/responses/OAuthError" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/revoke:
@@ -4047,6 +4072,15 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    TokenTooLarge:
+      description: |
+        The access token would be over 16 KiB, which Chabi's own verification refuses, so
+        none is issued (`token_too_large`). Reduce the roles or permissions of the user.
+        A sign-in is refused before it opens a session, and a refresh before it spends the
+        refresh token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     IdempotencyKeyReused:
       description: The `Idempotency-Key` was used with a different request (`idempotency_key_reused`).
       content:
@@ -4245,16 +4279,13 @@ components:
     OAuthError:
       description: |
         The error object of the OAuth endpoints (RFC 6749 section 5.2), not the Chabi
-        envelope. `unsupported_token_type` comes from the revocation endpoint only,
-        `invalid_dpop_proof` from the token endpoint only, with status 400; its
-        `error_description` ends with the reason, for example `(reason: time)`. The reasons
-        are those of the `401` answers of the other routes.
+        envelope. `unsupported_token_type` comes from the revocation endpoint only.
       content:
         application/json:
           schema:
             type: object
             properties:
-              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, unsupported_token_type, invalid_dpop_proof] }
+              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, unsupported_token_type] }
               error_description: { type: string }
     User:
       description: User

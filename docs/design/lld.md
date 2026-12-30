@@ -177,7 +177,8 @@ client only sees `internal_error`.
 - **gRPC** returns the code as the `ErrorInfo` reason.
 - **The OAuth token endpoint** uses OAuth's error format. Every unusable code or refresh
   token returns `invalid_grant`, without saying which check failed. A refused DPoP proof is
-  about the request, not the grant: it stays `invalid_dpop_proof`, with status 400.
+  about the request, not the grant: it stays `invalid_dpop_proof`, with status 400. A good
+  request whose access token would be over 16 KiB returns `token_too_large` with 400.
 
 ## 5. Core flows
 
@@ -382,7 +383,10 @@ it. While the rule covers a user, `DisableMFA` answers `mfa_required_by_policy`.
 
 ```mermaid
 flowchart TB
-    A["Mark the token as used (atomic)"]:::part --> B{"Token and session found?"}:::ask
+    P["Read only: for a token that could be used,<br/>check the MFA rule, then read the user's roles"]:::part --> Q{"Refused by the rule,<br/>or token over 16 KiB?"}:::ask
+    Q -->|yes| W["invalid_refresh_token or token_too_large<br/>The token is not spent"]:::secret
+    Q -->|no| A["Mark the token as used (atomic)"]:::part
+    A --> B{"Token and session found?"}:::ask
     B -->|no| X["invalid_refresh_token"]:::secret
     B -->|yes| C{"Session opened by this app?"}:::ask
     C -->|no| X
@@ -396,7 +400,7 @@ flowchart TB
     F -->|yes| G{"User active?"}:::ask
     G -->|no| H["Revoke the session<br/>(best effort)"]:::secret --> Z["account_disabled"]:::secret
     G -->|yes| I["Extend the session by the<br/>app's refresh-token lifetime"]:::part
-    I --> J["Read current roles,<br/>issue new tokens"]:::data
+    I --> J["Issue new tokens with<br/>the roles read above"]:::data
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
     classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
@@ -404,12 +408,15 @@ flowchart TB
     classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
-The OAuth token endpoint returns all of these errors as `invalid_grant`. When changing
+The OAuth token endpoint returns these errors as `invalid_grant`, except
+`token_too_large` and `invalid_dpop_proof`, which it names. When changing
 this code, remember:
 
 - **A token that is still good has its [DPoP](#tokens-bound-to-a-key-dpop) binding checked before
   it is marked as used,** so a missing, bad or wrong-key proof leaves it unused. A token that was
-  used before skips that check and reaches reuse detection, whatever the proof.
+  used before skips that check and reaches reuse detection, whatever the proof. The order is:
+  the MFA rule, the proof and its key, the size of the new access token with its `cnf`, and only
+  then the record of the proof. So a refusal for size uses up neither the token nor the proof.
 - **These steps are not one database transaction.** If a later step fails, the old token
   has been used, but the client may not have a new one. Retrying it then revokes the
   session.
@@ -897,6 +904,7 @@ accepted, after everything it can be compared with:
 | Function | What it does |
 |---|---|
 | `checkIssuance` | Before a sign-in step or a code is spent: refuses a missing required proof and one that does not verify. Writes nothing |
+| `checkIssuanceKey` | The same, and for a bound refresh token compares the key. A refresh calls it before it looks at the size of the new token |
 | `issuanceKey` | Decides the key for new tokens. With a bound refresh token it compares the key first, then records the proof. Every token is issued through it |
 | `checkBinding` | For a bound access token: compares the key, then `ath`, then records the proof |
 
@@ -1928,7 +1936,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Passkeys | `user.passkey.added`, `user.passkey.removed`, `user.passkey.login_failed` (with a fixed `reason`), **`user.passkey.clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
-| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
+| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `token.refused` (a token would have been over 16 KiB; `reason` and `client_id` only), `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
 | Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |

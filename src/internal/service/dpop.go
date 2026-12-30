@@ -202,22 +202,29 @@ const (
 // request that carries a proof never gets a bearer token. The proof is
 // recorded here, once its key fits, so that another key writes nothing.
 func (s *Service) issuanceKey(ctx context.Context, app *domain.Application, m Meta, boundTo string) (string, error) {
-	if !m.DPoP.Sent() {
-		if app.RequireDPoP || boundTo != "" {
-			return "", s.refuseProof(m.DPoP, "missing")
-		}
-		return "", nil
+	if err := s.checkIssuanceKey(app, m, boundTo); err != nil {
+		return "", err
 	}
-	if boundTo != "" {
-		if err := s.checkKey(m.DPoP, boundTo); err != nil {
-			return "", err
-		}
+	if !m.DPoP.Sent() {
+		return "", nil
 	}
 	p, err := s.proof(ctx, m.DPoP)
 	if err != nil {
 		return "", err
 	}
 	return p.Thumbprint, nil
+}
+
+// checkIssuanceKey is every row of issuanceKey's table but "replayed". It
+// writes nothing and allows nothing by itself.
+func (s *Service) checkIssuanceKey(app *domain.Application, m Meta, boundTo string) error {
+	if boundTo == "" {
+		return s.checkIssuance(app, m)
+	}
+	if !m.DPoP.Sent() {
+		return s.refuseProof(m.DPoP, "missing")
+	}
+	return s.checkKey(m.DPoP, boundTo)
 }
 
 // checkIssuance is what can be refused before anything is looked up or spent:

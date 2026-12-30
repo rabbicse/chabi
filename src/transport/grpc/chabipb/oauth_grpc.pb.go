@@ -40,7 +40,7 @@ type OAuthServiceClient interface {
 	//     redirect_uri and code_verifier. A code works once; presenting it a
 	//     second time revokes the session it opened.
 	//   - "refresh_token": rotates refresh_token, as AuthService.Refresh does,
-	//     but reports every failure as "invalid_grant".
+	//     but reports an unusable token as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
 	//     no refresh token. The token carries the permissions of the roles
@@ -56,7 +56,9 @@ type OAuthServiceClient interface {
 	// UNAUTHENTICATED with reason "invalid_client" when the application cannot
 	// be authenticated, INVALID_ARGUMENT with reason "invalid_grant" when the
 	// code or refresh token is unusable, with no hint about why, and
-	// INVALID_ARGUMENT with reason "unsupported_grant_type".
+	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
+	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
+	// "token_too_large": reduce the roles or permissions.
 	Token(ctx context.Context, in *TokenRequest, opts ...grpc.CallOption) (*TokenResponse, error)
 	// Revoke ends the session behind a refresh token or an access token of the
 	// calling application: the session's refresh tokens stop working and its
@@ -155,7 +157,7 @@ type OAuthServiceServer interface {
 	//     redirect_uri and code_verifier. A code works once; presenting it a
 	//     second time revokes the session it opened.
 	//   - "refresh_token": rotates refresh_token, as AuthService.Refresh does,
-	//     but reports every failure as "invalid_grant".
+	//     but reports an unusable token as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
 	//     no refresh token. The token carries the permissions of the roles
@@ -171,7 +173,9 @@ type OAuthServiceServer interface {
 	// UNAUTHENTICATED with reason "invalid_client" when the application cannot
 	// be authenticated, INVALID_ARGUMENT with reason "invalid_grant" when the
 	// code or refresh token is unusable, with no hint about why, and
-	// INVALID_ARGUMENT with reason "unsupported_grant_type".
+	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
+	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
+	// "token_too_large": reduce the roles or permissions.
 	Token(context.Context, *TokenRequest) (*TokenResponse, error)
 	// Revoke ends the session behind a refresh token or an access token of the
 	// calling application: the session's refresh tokens stop working and its

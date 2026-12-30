@@ -378,6 +378,10 @@ func (s *Service) ssoUse(ctx context.Context, signIn, target *domain.Application
 	if err != nil {
 		return nil, err
 	}
+	// Before the shared sign-in is marked used.
+	if m.grants, err = s.checkTokenFits(ctx, target, u, x.AuthMethods, nil, m); err != nil {
+		return nil, err
+	}
 	err = s.store.TouchSSOSession(ctx, x.TenantID, x.ID, x.TokenHash, now)
 	if errors.Is(err, domain.ErrConflict) {
 		return nil, domain.ErrLoginRequired // ended or renewed meanwhile
@@ -597,6 +601,11 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 			return err
 		}
 		return s.ssoUndelivered(ctx, x, err, m)
+	}
+	// No code for a session whose tokens could not be issued. After a sign-in
+	// or a use, m holds the grants already checked.
+	if _, err := s.checkTokenFits(ctx, target, u, sess.AuthMethods, m.grants, m); err != nil {
+		return nil, undelivered(err)
 	}
 	if err := s.store.CreateSession(ctx, sess); err != nil {
 		return nil, undelivered(err)

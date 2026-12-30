@@ -119,7 +119,7 @@ func meetsMFARule(method string) bool {
 // with an empty method list, from before sessions recorded them, does not
 // satisfy it. Every check of a session calls it next to checkSSOLink: code
 // exchange, refresh, Authenticate and Introspect. Refresh also calls it
-// before the refresh token is spent (refreshPolicyUnmet). Nothing is
+// before the refresh token is spent. Nothing is
 // revoked and a refused refresh token is not spent, so turning the rule off
 // brings the session back with the same tokens; a refused authorization
 // code is spent, as any code is once presented. Any other error is

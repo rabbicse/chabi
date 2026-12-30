@@ -238,6 +238,10 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 		if errors.As(err, &de) && de.Code == domain.ErrInvalidDPoPProof.Code {
 			return fail(http.StatusBadRequest, de.Code, de.Message+" (reason: "+de.Details["reason"]+")")
 		}
+		if errors.Is(err, domain.ErrTokenTooLarge) {
+			// RFC 6749 section 5.2: errors of the token endpoint answer 400.
+			return fail(http.StatusBadRequest, domain.ErrTokenTooLarge.Code, domain.ErrTokenTooLarge.Message)
+		}
 		if errors.Is(service.GrantError(err), domain.ErrInvalidGrant) {
 			// RFC 6749 section 5.2: one code for every unusable grant.
 			return fail(http.StatusBadRequest, "invalid_grant", "the authorization code or refresh token is invalid, expired or already used")
