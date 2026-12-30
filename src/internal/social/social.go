@@ -91,7 +91,7 @@ type Client struct {
 	lastAttempt time.Time // last fetch, successful or not
 	lastFail    string    // reason of the last attempt, "" if it succeeded
 
-	issuersMu sync.Mutex // guards the map and each entry's used; see oidc.go
+	issuersMu sync.Mutex // guards the map and part of each entry; see oidc.go
 	issuers   map[string]*issuerEntry
 }
 

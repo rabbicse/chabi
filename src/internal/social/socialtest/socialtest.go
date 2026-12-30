@@ -360,6 +360,9 @@ func signJWT(key *rsa.PrivateKey, header, claims map[string]any, tamper func(hea
 		if badSig {
 			sig[0] ^= 0xff
 		}
+	case "RS384":
+		sum := sha512.Sum384([]byte(input))
+		sig, _ = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA384, sum[:])
 	case "RS512":
 		sum := sha512.Sum512([]byte(input))
 		sig, _ = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA512, sum[:])

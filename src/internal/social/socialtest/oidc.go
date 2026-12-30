@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,8 +51,14 @@ type OIDCFake struct {
 	TamperIDToken func(header, claims map[string]any)
 	// TamperDiscovery edits the discovery document before it is served.
 	TamperDiscovery func(doc map[string]any)
-	// DiscoveryBody, when set, is served instead of the discovery document.
-	DiscoveryBody string
+	// DiscoveryBody and TokenBody, when set, are served instead of the
+	// endpoint's answer, with the status in Fail or else 200.
+	DiscoveryBody, TokenBody string
+	// TamperJWKS edits the key set before it is served.
+	TamperJWKS func(set map[string]any)
+	// Alg signs ID tokens and is the key's alg: RS256 (the default when empty),
+	// RS384 or RS512.
+	Alg string
 	// Fail maps an endpoint name (discovery, jwks, token) to the HTTP status it
 	// answers with.
 	Fail map[string]int
@@ -127,13 +135,20 @@ func (f *OIDCFake) StrictClient(timeout time.Duration) *social.Client {
 }
 
 // Consent plays the user approving the request in authorizationURL and returns
-// the code and state the provider would redirect back with.
+// the code and state the provider would redirect back with. Both are empty when
+// the request is refused: another endpoint, a response_type other than code, a
+// scope without openid, or no client_id, redirect_uri or code_challenge.
 func (f *OIDCFake) Consent(authorizationURL string, u OIDCUser) (code, state string) {
 	parsed, err := url.Parse(authorizationURL)
 	if err != nil {
 		panic(err)
 	}
 	q := parsed.Query()
+	if parsed.Scheme+"://"+parsed.Host+parsed.Path != f.Issuer+"/auth" || q.Get("response_type") != "code" ||
+		!slices.Contains(strings.Fields(q.Get("scope")), "openid") ||
+		q.Get("client_id") == "" || q.Get("redirect_uri") == "" || q.Get("code_challenge") == "" {
+		return "", ""
+	}
 	code = randHex(16)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -179,12 +194,13 @@ func (f *OIDCFake) RotateKey() string {
 	return f.kid
 }
 
-// gate counts the request and applies Delay, Fail and Redirect. It reports
-// whether the request is done.
+// gate counts the request and applies Delay, Redirect, the replaced body and
+// Fail. It reports whether the request is done.
 func (f *OIDCFake) gate(w http.ResponseWriter, r *http.Request, name string) bool {
 	f.mu.Lock()
 	f.hits[name]++
 	delay, status, redirect := f.Delay, f.Fail[name], f.Redirect
+	body := map[string]string{"discovery": f.DiscoveryBody, "token": f.TokenBody}[name]
 	f.mu.Unlock()
 	if delay > 0 {
 		select {
@@ -193,12 +209,21 @@ func (f *OIDCFake) gate(w http.ResponseWriter, r *http.Request, name string) boo
 			return true
 		}
 	}
-	if status != 0 {
-		writeJSON(w, status, map[string]any{"error": "failed"}, 0)
-		return true
-	}
 	if redirect {
 		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		return true
+	}
+	if body != "" {
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+		return true
+	}
+	if status != 0 {
+		writeJSON(w, status, map[string]any{"error": "failed"}, 0)
 		return true
 	}
 	return false
@@ -219,13 +244,8 @@ func (f *OIDCFake) discovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	body, tamper, methods := f.DiscoveryBody, f.TamperDiscovery, f.AuthMethods
+	tamper, methods, alg := f.TamperDiscovery, f.AuthMethods, f.alg()
 	f.mu.Unlock()
-	if body != "" {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-		return
-	}
 	doc := map[string]any{
 		"issuer":                                f.Issuer,
 		"authorization_endpoint":                f.Issuer + "/auth",
@@ -233,7 +253,7 @@ func (f *OIDCFake) discovery(w http.ResponseWriter, r *http.Request) {
 		"jwks_uri":                              f.Issuer + "/jwks",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"id_token_signing_alg_values_supported": []string{alg},
 	}
 	if methods != nil {
 		doc["token_endpoint_auth_methods_supported"] = methods
@@ -250,9 +270,26 @@ func (f *OIDCFake) jwks(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	jwk := jwt.PublicJWK(f.kid, &f.key.PublicKey)
+	jwk.Alg = f.alg()
+	tamper := f.TamperJWKS
 	f.mu.Unlock()
-	jwk.Alg = string(jwt.RS256)
-	writeJSON(w, http.StatusOK, jwt.JWKS{Keys: []jwt.JWK{jwk}}, f.big())
+	var set any = jwt.JWKS{Keys: []jwt.JWK{jwk}}
+	if tamper != nil {
+		var doc map[string]any
+		b, _ := json.Marshal(set)
+		_ = json.Unmarshal(b, &doc)
+		tamper(doc)
+		set = doc
+	}
+	writeJSON(w, http.StatusOK, set, f.big())
+}
+
+// alg is Alg with its default. Callers hold f.mu.
+func (f *OIDCFake) alg() string {
+	if f.Alg == "" {
+		return string(jwt.RS256)
+	}
+	return f.Alg
 }
 
 // redeem records the token request and checks it. It returns the grant, or the
@@ -271,6 +308,10 @@ func (f *OIDCFake) redeem(r *http.Request) (*oidcGrant, int, string) {
 			return nil, http.StatusUnauthorized, "invalid_client"
 		}
 		req.Basic = true
+		// One way of authenticating (RFC 6749 section 2.3).
+		if r.PostForm.Has("client_secret") {
+			return nil, http.StatusBadRequest, "invalid_request"
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -296,8 +337,10 @@ func (f *OIDCFake) redeem(r *http.Request) (*oidcGrant, int, string) {
 		return nil, http.StatusUnauthorized, "invalid_client"
 	}
 	// PKCE is mandatory: S256 only, and the verifier must match.
-	sum := sha256.Sum256([]byte(form.Get("code_verifier")))
-	if form.Get("redirect_uri") != g.redirectURI || g.method != "S256" ||
+	verifier := form.Get("code_verifier")
+	sum := sha256.Sum256([]byte(verifier))
+	// The length is RFC 7636 section 4.1.
+	if len(verifier) < 43 || len(verifier) > 128 || form.Get("redirect_uri") != g.redirectURI || g.method != "S256" ||
 		base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
 		return nil, http.StatusBadRequest, "invalid_grant"
 	}
@@ -322,12 +365,15 @@ func (f *OIDCFake) token(w http.ResponseWriter, r *http.Request) {
 
 func (f *OIDCFake) signIDToken(g *oidcGrant) string {
 	f.mu.Lock()
-	key, kid, now, tamper := f.key, f.kid, f.Now(), f.TamperIDToken
+	key, kid, now, tamper, alg := f.key, f.kid, f.Now(), f.TamperIDToken, f.alg()
 	f.mu.Unlock()
 	u := g.user
 	claims := map[string]any{
 		"iss": f.Issuer, "aud": g.clientID, "sub": u.Sub,
-		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": g.nonce,
+		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+	}
+	if g.nonce != "" {
+		claims["nonce"] = g.nonce
 	}
 	if u.Email != "" {
 		claims["email"] = u.Email
@@ -339,5 +385,5 @@ func (f *OIDCFake) signIDToken(g *oidcGrant) string {
 		claims["name"] = u.Name
 	}
 	maps.Copy(claims, u.Extra)
-	return signJWT(key, map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid}, claims, tamper)
+	return signJWT(key, map[string]any{"alg": alg, "typ": "JWT", "kid": kid}, claims, tamper)
 }

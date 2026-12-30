@@ -15,5 +15,19 @@ func (c *Client) CachedIssuers() int {
 	return len(c.issuers)
 }
 
+// CachedAuthMethods is what is kept of the cached document's authentication
+// methods.
+func (c *Client) CachedAuthMethods(issuer string) []string {
+	c.issuersMu.Lock()
+	e := c.issuers[issuer]
+	c.issuersMu.Unlock()
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.doc.AuthMethods
+}
+
 // CheckURL is checkURL.
 func (c *Client) CheckURL(raw string, max int) bool { return c.checkURL(raw, max) }

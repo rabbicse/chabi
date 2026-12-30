@@ -2,6 +2,7 @@ package social_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -247,5 +248,184 @@ func TestDefaultClientIsStrictForDiscovery(t *testing.T) {
 	wantDiscoveryFailure(t, err, "issuer_invalid")
 	if got := f.Hits("discovery"); got != 0 {
 		t.Fatalf("a strict client asked the fake %d times", got)
+	}
+}
+
+func TestDiscoveryKeepsOnlyKnownAuthMethods(t *testing.T) {
+	const basic, post = "client_secret_basic", "client_secret_post"
+	huge := []string{post, "private_key_jwt"}
+	for range 20000 {
+		huge = append(huge, basic, "x", post)
+	}
+	cases := map[string]struct {
+		sent []string
+		kept []string // nil: nothing was listed
+	}{
+		"absent":  {nil, nil},
+		"empty":   {[]string{}, nil},
+		"basic":   {[]string{basic}, []string{basic}},
+		"post":    {[]string{"none", post}, []string{post}},
+		"neither": {[]string{"private_key_jwt"}, []string{}},
+		"huge":    {huge, []string{basic, post}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, c, now := newOIDC(t)
+			f.AuthMethods = tc.sent
+			if err := c.Discover(context.Background(), f.Issuer, *now); err != nil {
+				t.Fatal(err)
+			}
+			got := c.CachedAuthMethods(f.Issuer)
+			if (got == nil) != (tc.kept == nil) || !slices.Equal(got, tc.kept) || cap(got) > 2 {
+				t.Fatalf("kept %d methods (nil %v), want %v", len(got), got == nil, tc.kept)
+			}
+		})
+	}
+}
+
+func TestDiscoveryOfAnIssuerEndingInASlash(t *testing.T) {
+	f, c, now := newOIDC(t)
+	issuer := f.Issuer + "/"
+	// The document must still name the issuer as configured.
+	wantDiscoveryFailure(t, c.Discover(context.Background(), issuer, *now), "issuer_mismatch")
+	f.TamperDiscovery = func(doc map[string]any) { doc["issuer"] = issuer }
+	*now = t0.Add(time.Hour)
+	if err := c.Discover(context.Background(), issuer, *now); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Hits("discovery"); got != 2 {
+		t.Fatalf("fetches = %d, want 2", got)
+	}
+}
+
+func TestExpiredDocumentIsNotUsed(t *testing.T) {
+	f, c, now := newOIDC(t)
+	if err := c.Discover(context.Background(), f.Issuer, *now); err != nil {
+		t.Fatal(err)
+	}
+	f.Fail["discovery"] = 500
+	for _, after := range []time.Duration{time.Hour, time.Hour + 30*time.Second} {
+		*now = t0.Add(after)
+		wantDiscoveryFailure(t, c.Discover(context.Background(), f.Issuer, *now), "provider_status")
+	}
+	if got := f.Hits("discovery"); got != 2 {
+		t.Fatalf("fetches = %d, want 2", got)
+	}
+}
+
+func failingOIDC(t *testing.T) *socialtest.OIDCFake {
+	t.Helper()
+	f := socialtest.NewOIDC(t)
+	f.Fail["discovery"] = 503
+	return f
+}
+
+func TestFailingIssuersDoNotEvictWorkingOnes(t *testing.T) {
+	// With a place to spare and with none.
+	for name, working := range map[string]int{"two working": 2, "full of working": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(social.SetMaxCachedIssuers(3))
+			first, c, now := newOIDC(t)
+			good := []*socialtest.OIDCFake{first}
+			for len(good) < working {
+				good = append(good, socialtest.NewOIDC(t))
+			}
+			ask := func(f *socialtest.OIDCFake) error {
+				*now = now.Add(time.Second)
+				return c.Discover(context.Background(), f.Issuer, *now)
+			}
+			for _, f := range good {
+				if err := ask(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var bad *socialtest.OIDCFake
+			for range 5 {
+				bad = failingOIDC(t)
+				wantDiscoveryFailure(t, ask(bad), "provider_status")
+				if n := c.CachedIssuers(); n > working+1 || n > 4 {
+					t.Fatalf("%d issuers cached", n)
+				}
+			}
+			wantDiscoveryFailure(t, ask(bad), "provider_status")
+			if got := bad.Hits("discovery"); got != 1 {
+				t.Errorf("failing issuer asked %d times within a minute", got)
+			}
+			for i, f := range good {
+				if err := ask(f); err != nil {
+					t.Fatal(err)
+				}
+				if got := f.Hits("discovery"); got != 1 {
+					t.Errorf("working issuer %d was evicted: fetches = %d", i, got)
+				}
+			}
+		})
+	}
+}
+
+func TestIssuerBeingFetchedIsNotEvicted(t *testing.T) {
+	t.Cleanup(social.SetMaxCachedIssuers(3))
+	slow, c, _ := newOIDC(t)
+	slow.Delay = time.Second
+	done := make(chan error, 2)
+	discover := func() { done <- c.Discover(context.Background(), slow.Issuer, t0) }
+	go discover()
+	for slow.Hits("discovery") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// Newer than the slow one, working and failing, more than fit.
+	for i := range 8 {
+		f := socialtest.NewOIDC(t)
+		if i%2 == 0 {
+			f.Fail["discovery"] = 503
+		}
+		_ = c.Discover(context.Background(), f.Issuer, t0.Add(time.Duration(i+1)*time.Second))
+	}
+	go discover() // joins the fetch under way
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := slow.Hits("discovery"); got != 1 {
+		t.Fatalf("fetches = %d, want 1", got)
+	}
+	if n := c.CachedIssuers(); n > 4 {
+		t.Fatalf("%d issuers cached", n)
+	}
+}
+
+// A failed entry that stayed past the bound goes before a working one.
+func TestFailedEntryIsDroppedBeforeAWorkingOne(t *testing.T) {
+	t.Cleanup(social.SetMaxCachedIssuers(3))
+	first, c, _ := newOIDC(t)
+	good := []*socialtest.OIDCFake{first, socialtest.NewOIDC(t)}
+	for _, f := range good {
+		if err := c.Discover(context.Background(), f.Issuer, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slow := socialtest.NewOIDC(t)
+	slow.Delay = time.Second
+	done := make(chan error, 1)
+	go func() { done <- c.Discover(context.Background(), slow.Issuer, t0.Add(time.Second)) }()
+	for slow.Hits("discovery") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// Three places are taken or held, so this one is one too many.
+	wantDiscoveryFailure(t, c.Discover(context.Background(), failingOIDC(t).Issuer, t0.Add(2*time.Second)), "provider_status")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := c.CachedIssuers(); n != 3 {
+		t.Errorf("%d issuers cached, want 3", n)
+	}
+	for i, f := range good {
+		if err := c.Discover(context.Background(), f.Issuer, t0.Add(3*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Hits("discovery"); got != 1 {
+			t.Errorf("working issuer %d was evicted: fetches = %d", i, got)
+		}
 	}
 }
