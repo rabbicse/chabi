@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -120,12 +121,22 @@ func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Applic
 	}
 	joined := strings.Join(granted, " ")
 	now := s.now()
-	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
+	jkt, err := s.issuanceKey(ctx, app, m, "")
+	if err != nil {
+		return nil, "", err
+	}
+	cnf, tokenType := binding(jkt)
+	access, err := s.signToken(s.keys.Signer(s.opt.AccessTokenAlg), jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: app.ClientID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,
-		Roles: roles, Permissions: granted, Scope: joined,
+		Roles: roles, Permissions: granted, Scope: joined, Confirmation: cnf,
 	})
+	if errors.Is(err, domain.ErrTokenTooLarge) {
+		who := m
+		who.ActorType, who.ActorID = "application", app.ClientID
+		s.auditTooLarge(ctx, app, app.ID, who)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -137,8 +148,9 @@ func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Applic
 		md = map[string]string{"scope": list, "scope_count": itoa(count)}
 	}
 	m.ActorType, m.ActorID = "application", app.ClientID
-	s.audit(ctx, app.TenantID, "token.client_credentials", m, app.ID, md)
-	return &Tokens{AccessToken: access, TokenType: "Bearer", ExpiresIn: app.AccessTokenTTL}, joined, nil
+	tokens := &Tokens{AccessToken: access, TokenType: tokenType, ExpiresIn: app.AccessTokenTTL}
+	s.audit(ctx, app.TenantID, "token.client_credentials", m, app.ID, s.bindingMetadata(ctx, md, m, tokens))
+	return tokens, joined, nil
 }
 
 // AssignApplicationRole gives a confidential application one of its tenant's

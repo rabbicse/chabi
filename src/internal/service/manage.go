@@ -152,6 +152,10 @@ type ApplicationInput struct {
 	WebAuthnOrigins *[]string
 	// TrackDevices turns known devices on or off for the application.
 	TrackDevices *bool
+	// RequireDPoP makes every access token of the application need a DPoP
+	// proof. It is left out of a create's fingerprint when not sent, so that
+	// one made before the field existed still matches.
+	RequireDPoP *bool `json:",omitempty"`
 }
 
 func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err error) {
@@ -196,6 +200,9 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 	}
 	if in.TrackDevices != nil {
 		a.TrackDevices = *in.TrackDevices
+	}
+	if in.RequireDPoP != nil {
+		a.RequireDPoP = *in.RequireDPoP
 	}
 	if in.Status != nil {
 		if *in.Status != domain.StatusActive && *in.Status != domain.StatusDisabled {

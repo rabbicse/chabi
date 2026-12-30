@@ -370,7 +370,8 @@ func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, ex
 		eq("name", a.Name), eq("type", a.Type), eq("client_secret_hash", a.ClientSecretHash),
 		eq("redirect_uris", a.RedirectURIs), eq("allowed_origins", a.AllowedOrigins),
 		eq("access_token_ttl", a.AccessTokenTTL), eq("refresh_token_ttl", a.RefreshTokenTTL),
-		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("updated_at", a.UpdatedAt),
+		eq("status", a.Status), eq("track_devices", a.TrackDevices), eq("require_dpop", a.RequireDPoP),
+		eq("updated_at", a.UpdatedAt),
 		eq("webauthn_rp_id", a.WebAuthnRPID), eq("webauthn_origins", a.WebAuthnOrigins)), expect)
 }
 
@@ -983,6 +984,11 @@ func (s *Store) CreateAuthorizationCode(ctx context.Context, c *domain.Authoriza
 		eq("user_id", c.UserID), eq("application_id", c.ApplicationID))})
 }
 
+func (s *Store) GetAuthorizationCode(ctx context.Context, hash string) (*domain.AuthorizationCode, error) {
+	d, err := findOne[codeDoc](ctx, s.codes, bson.D{eq("code_hash", hash)})
+	return (*domain.AuthorizationCode)(d), err
+}
+
 func (s *Store) ConsumeAuthorizationCode(ctx context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	d, reused, err := consumeOnce[codeDoc](ctx, s.codes, bson.D{eq("code_hash", hash)}, at)
 	return (*domain.AuthorizationCode)(d), reused, err
@@ -1065,7 +1071,7 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	defer cancel()
 	expired := bson.D{eq("expires_at", bson.D{eq("$lt", before)})}
 	total := 0
-	for _, c := range []*mongo.Collection{s.refreshTokens, s.verificationTokens, s.codes} {
+	for _, c := range []*mongo.Collection{s.refreshTokens, s.verificationTokens, s.codes, s.dpopProofs} {
 		res, err := c.DeleteMany(ctx, expired)
 		if err != nil {
 			return total, err

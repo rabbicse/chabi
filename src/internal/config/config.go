@@ -33,6 +33,9 @@ type Config struct {
 	// CacheMode is off, cache-aside or write-through.
 	CacheMode string
 	CacheTTL  time.Duration
+	// MemoryCacheTTL turns on the cache in this instance's memory and limits
+	// how long a copy is used. Zero means off.
+	MemoryCacheTTL time.Duration
 	// RateLimitShared applies the rate limit across all instances.
 	RateLimitShared bool
 
@@ -159,6 +162,7 @@ func load(get func(string) string) (*Config, error) {
 		RedisURL:          l.str("CHABI_REDIS_URL", ""),
 		RedisSecret:       l.str("CHABI_REDIS_SECRET", ""),
 		CacheTTL:          l.dur("CHABI_CACHE_TTL", 30*time.Second),
+		MemoryCacheTTL:    l.dur("CHABI_MEMORY_CACHE_TTL", 0),
 		KeysDir:           l.str("CHABI_KEYS_DIR", "./data/keys"),
 		KeysEncryptionKey: l.str("CHABI_KEYS_ENCRYPTION_KEY", ""),
 		MFAKey:            l.str("CHABI_MFA_KEY", ""),
@@ -280,6 +284,17 @@ func (c *Config) validate() []error {
 	}
 	if c.CacheTTL < time.Second || c.CacheTTL > 5*time.Minute {
 		bad("CHABI_CACHE_TTL must be between 1s and 5m")
+	}
+	if c.MemoryCacheTTL != 0 {
+		if c.MemoryCacheTTL < time.Second || c.MemoryCacheTTL > time.Minute {
+			bad("CHABI_MEMORY_CACHE_TTL must be 0 (off) or between 1s and 1m")
+		}
+		if c.CacheMode != "off" {
+			bad("CHABI_MEMORY_CACHE_TTL needs CHABI_CACHE_MODE=off: use one cache at a time")
+		}
+		if c.DBDriver == "memory" {
+			bad("CHABI_MEMORY_CACHE_TTL must be off when CHABI_DB_DRIVER=memory")
+		}
 	}
 	if c.AdminKey != "" && len(c.AdminKey) < 32 {
 		bad("CHABI_ADMIN_KEY must be at least 32 characters")

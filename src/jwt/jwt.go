@@ -3,12 +3,14 @@
 //
 // It supports exactly what Chabi issues: compact JWS with RSASSA-PKCS1-v1_5
 // and SHA-256, SHA-384 or SHA-512 (RS256, RS384 and RS512, the default).
-// "none", HMAC and every other algorithm are rejected outright, which removes
-// the algorithm-confusion class of attacks by construction. A key published
-// for one algorithm never verifies another.
+// DPoP proofs, and only those, are verified with ES256 by VerifyDPoP. For
+// tokens, "none", HMAC and every other algorithm are rejected outright, which
+// removes the algorithm-confusion class of attacks by construction. A key
+// published for one algorithm never verifies another.
 package jwt
 
 import (
+	"crypto"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -17,7 +19,8 @@ import (
 	"time"
 )
 
-// MaxTokenBytes bounds the size of a token Verify will look at.
+// MaxTokenBytes bounds the size of a token: Sign makes no longer one and
+// Verify looks at none.
 const MaxTokenBytes = 16 * 1024
 
 var (
@@ -29,6 +32,7 @@ var (
 	ErrNotYetValid = errors.New("jwt: token not yet valid")
 	ErrIssuer      = errors.New("jwt: unexpected issuer")
 	ErrAudience    = errors.New("jwt: unexpected audience")
+	ErrTooLarge    = errors.New("jwt: token would be larger than MaxTokenBytes")
 )
 
 // Audience is the "aud" claim, which RFC 7519 allows to be a string or an array.
@@ -84,6 +88,10 @@ type Claims struct {
 	// Scope is set on a client-credentials token that carries permissions:
 	// the names in Permissions, joined with spaces.
 	Scope string `json:"scope,omitempty"`
+	// Confirmation binds a sender-constrained token to a client's key. Verify
+	// does not check it: whoever accepts the token must ask for a DPoP proof
+	// made with that key.
+	Confirmation *Confirmation `json:"cnf,omitempty"`
 
 	// TokenUse is "access" for access tokens and "id" for OpenID Connect ID
 	// tokens. Both are signed by the same keys for the same audience, so an
@@ -150,10 +158,32 @@ type Signer struct {
 
 var b64 = base64.RawURLEncoding
 
-// Sign returns the compact serialization of the claims.
+// Sign returns the compact serialization of the claims. It returns
+// ErrTooLarge for claims whose token Verify would refuse as too long.
 func (s Signer) Sign(c Claims) (string, error) {
+	input, hash, err := s.signingInput(c)
+	if err != nil {
+		return "", err
+	}
+	sig, err := rsa.SignPKCS1v15(nil, s.Key, hash, digest(hash, input))
+	if err != nil {
+		return "", err
+	}
+	return input + "." + b64.EncodeToString(sig), nil
+}
+
+// Check returns the error Sign would give for the claims, without signing
+// them. A caller can use it to refuse claims before it changes anything.
+func (s Signer) Check(c Claims) error {
+	_, _, err := s.signingInput(c)
+	return err
+}
+
+// signingInput returns the header and payload of the token, joined, and the
+// hash to sign them with, once the whole token is known to fit.
+func (s Signer) signingInput(c Claims) (string, crypto.Hash, error) {
 	if s.Key == nil || s.KeyID == "" {
-		return "", errors.New("jwt: signer needs a key and key id")
+		return "", 0, errors.New("jwt: signer needs a key and key id")
 	}
 	alg := s.Algorithm
 	if alg == "" {
@@ -161,22 +191,22 @@ func (s Signer) Sign(c Claims) (string, error) {
 	}
 	hash, ok := alg.hash()
 	if !ok {
-		return "", ErrAlgorithm
+		return "", 0, ErrAlgorithm
 	}
 	h, err := json.Marshal(header{Alg: string(alg), Typ: "JWT", Kid: s.KeyID})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	p, err := json.Marshal(c)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	input := b64.EncodeToString(h) + "." + b64.EncodeToString(p)
-	sig, err := rsa.SignPKCS1v15(nil, s.Key, hash, digest(hash, input))
-	if err != nil {
-		return "", err
+	// An RSA signature is exactly as long as the key's modulus.
+	if len(input)+1+b64.EncodedLen(s.Key.Size()) > MaxTokenBytes {
+		return "", 0, ErrTooLarge
 	}
-	return input + "." + b64.EncodeToString(sig), nil
+	return input, hash, nil
 }
 
 // KeyFunc resolves a key ID to the public key that may verify alg. It must

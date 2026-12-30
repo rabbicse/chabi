@@ -464,6 +464,9 @@ func TestOAuthMetadata(t *testing.T) {
 			if methods, _ := json.Marshal(m["revocation_endpoint_auth_methods_supported"]); string(methods) != `["client_secret_basic","client_secret_post","none"]` {
 				t.Fatalf("revocation_endpoint_auth_methods_supported = %s", methods)
 			}
+			if algs, _ := json.Marshal(m["dpop_signing_alg_values_supported"]); string(algs) != `["ES256"]` {
+				t.Fatalf("dpop_signing_alg_values_supported = %s", algs)
+			}
 			// Introspection needs a confidential application, so "none" must
 			// never be offered for it.
 			if methods, _ := json.Marshal(m["introspection_endpoint_auth_methods_supported"]); string(methods) != `["client_secret_basic","client_secret_post"]` {

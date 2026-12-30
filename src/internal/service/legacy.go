@@ -250,6 +250,9 @@ func (s *Service) LegacyAuthorize(ctx context.Context, loginToken string, req Au
 	}
 	// LegacyVerify checked a proof made from the password, and nothing else.
 	m.authMethods = []string{domain.AuthPassword}
+	if _, err := s.checkTokenFits(ctx, app, u, m.authMethods, nil, m); err != nil {
+		return "", err
+	}
 	sess, err := s.openSession(ctx, app, u, m)
 	if err != nil {
 		return "", err

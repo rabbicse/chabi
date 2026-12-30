@@ -38,6 +38,15 @@ the DSN has other values. For MongoDB, it always uses the
 [settings that protect data](deployment.md#mongodb), whatever the DSN says. `memory` keeps
 everything in process memory and is for experiments and tests only.
 
+## Memory cache
+
+Optional, off by default, and needs no other server. See
+[the memory cache](deployment.md#memory-cache) before turning it on.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHABI_MEMORY_CACHE_TTL` | `0` (off) | Keeps applications and tenants in each instance's memory for this long, from `1s` to `1m`. Must be `0` with a Redis `CHABI_CACHE_MODE` other than `off`, or with `CHABI_DB_DRIVER=memory`. |
+
 ## Redis
 
 Optional, and works with any database. See [Redis](deployment.md#redis) before turning

@@ -50,6 +50,9 @@ type applicationDoc struct {
 	WebAuthnRPID     string    `bson:"webauthn_rp_id"`
 	WebAuthnOrigins  []string  `bson:"webauthn_origins"`
 	TrackDevices     bool      `bson:"track_devices"`
+	// RequireDPoP is missing from documents written before DPoP, which
+	// reads as false.
+	RequireDPoP bool `bson:"require_dpop"`
 }
 
 // userDoc leaves out two fields that user updates never touch:
@@ -134,6 +137,9 @@ type refreshTokenDoc struct {
 	CreatedAt time.Time  `bson:"created_at"`
 	ExpiresAt time.Time  `bson:"expires_at"`
 	UsedAt    *time.Time `bson:"used_at"`
+	// DPoPJKT is missing from documents written before DPoP, which reads as
+	// "": not bound to a key.
+	DPoPJKT string `bson:"dpop_jkt"`
 }
 
 type verificationTokenDoc struct {

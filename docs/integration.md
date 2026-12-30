@@ -150,7 +150,9 @@ the `Authorization` header.
 
 Then:
 
-- Give the **access token** to the client to send as `Authorization: Bearer …`.
+- Give the **access token** to the client to send as `Authorization: Bearer …`. (If you sign in
+  with a [DPoP proof](authentication.md#sender-constrained-tokens-dpop), whoever sends the token
+  needs the same key.)
 - Keep the **refresh token** somewhere safer than the access token — for a web app,
   an `HttpOnly`, `Secure`, `SameSite` cookie set by *your* backend is a good choice;
   for mobile, the platform keystore.
@@ -169,7 +171,9 @@ On every request to a protected endpoint:
    - signature against the JWKS key with the token's `kid`,
    - `exp` in the future,
    - `iss` equals your issuer,
-   - **`aud` equals your client ID**.
+   - **`aud` equals your client ID**,
+   - there is no `cnf` claim. A token with one is not a bearer token: refuse it, or check it as
+     in [accepting tokens bound to a key](#accepting-tokens-bound-to-a-key).
 
    Any failure → `401`.
 
@@ -204,6 +208,72 @@ to. Ones used in the examples:
 > `/api/v1/oauth/introspect`), which use the request and answer formats of RFC 7009 and
 > RFC 7662. See [revoking a token](authentication.md#revoking-a-token) for what they do
 > and where they differ.
+
+### Accepting tokens bound to a key
+
+New, not independently reviewed. A client can bind its tokens to a key with
+[DPoP](authentication.md#sender-constrained-tokens-dpop). Such a token has the claim
+`cnf.jkt`, and it must come with a proof made with that key. **Your service has to check the
+proof. If it ignores `cnf`, a stolen bound token works there as a bearer token.**
+
+JWT libraries generally verify the signature and the standard claims and leave `cnf` to you.
+The example services that do not use `guard` ignore it too.
+
+In any language, for a request with `Authorization: DPoP <token>` and one `DPoP` header:
+
+1. Verify the access token as above.
+2. If it has no `cnf`, it is a bearer token: accept it only under the `Bearer` scheme.
+3. If it has one, refuse it under `Bearer`, and refuse a request that does not have exactly one
+   `DPoP` header. Then verify the proof: `typ` is `dpop+jwt`, `alg` is `ES256`, `jwk` is a public
+   P-256 key and the signature verifies with it, `htm` is the request's method, `htu` is the
+   request's URL without its query, and `iat` is recent (`guard` takes 60 seconds back and 10
+   seconds ahead).
+4. The RFC 7638 SHA-256 thumbprint of the proof's key equals `cnf.jkt`.
+5. The proof's `ath` equals the SHA-256 of the access token, in base64url without padding.
+6. Remember `jti` together with the thumbprint until the proof is too old, and refuse a second
+   use. Without this step, whoever copies a request can repeat it until then.
+
+Answer a failure with `401` and `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"`.
+
+**With introspection** you still do steps 2 to 6. Chabi answers `active: true` for a bound token
+and checks no proof. Compare the proof's key with `cnf.jkt` from the answer.
+
+**In Go,** `guard.Middleware` and the Gin adapter do steps 1 to 5, and step 6 if you set
+`DPoPReplay`:
+
+```go
+g, err := guard.New(guard.Config{
+	Issuer:   "https://id.example.com",
+	Audience: os.Getenv("CHABI_CLIENT_ID"),
+	// The address that clients use for this service.
+	DPoPURL: func(r *http.Request) string {
+		return "https://api.example.com" + r.URL.EscapedPath()
+	},
+	// func(ctx context.Context, id string, expires time.Time) bool
+	DPoPReplay: seen.FirstUse,
+})
+```
+
+- **`DPoPURL`** is the URL a proof must name. A fixed public address, as above, is the safe
+  choice. Set it when a proxy in front ends TLS, or when `guard` runs inside `http.StripPrefix`
+  (then add the prefix back): otherwise good proofs are refused. **Never join `r.Host` to the
+  path unchecked.** Over HTTP/2 it can hold a `/`, `?` or `#`, and a proof for one path then
+  passes on another.
+- **The default** is `https` for a TLS connection and `http` otherwise, then the `Host` header
+  and the path. It takes only a plain host with an optional port, and refuses every proof for
+  anything else, such as an empty port, an IPv6 zone or a host that is not ASCII.
+- **`DPoPReplay`** has to record `id` and return `true`, or return `false` if it was recorded
+  before, in one atomic step. It should return `false` when it cannot tell. `id` can be forgotten
+  after `expires`. Several instances of a service need one shared record. **Without
+  `DPoPReplay`, a proof can be used again until it is too old.**
+- **`guard.Verify` refuses a bound token** with `ErrProofRequired`, because it does not see the
+  request. If you call it yourself, call `VerifyRequest(r)` instead.
+- A bearer token under the `DPoP` scheme is `invalid_dpop_proof` here; Chabi's own API answers
+  `invalid_token`.
+
+**The Go, Python and TypeScript [SDK](#sdks-not-published-yet) verifiers refuse every token
+with `cnf`** (`invalid_token`), because they check no proof. Do not bind tokens that are meant
+for a service that uses them.
 
 ## Browser-only and mobile applications
 
@@ -616,6 +686,7 @@ Every error has this shape; branch on `error.code`, never on `message`:
 | `423 account_locked` | Tell the user to wait; `Retry-After` has the seconds. Offer password reset. |
 | `401` from your own token check, token expired | Refresh once, then retry the request. |
 | `401 invalid_refresh_token` / `refresh_token_reused` | The session is gone. Send the user to sign in. |
+| `401 invalid_dpop_proof` | Only with [DPoP](authentication.md#when-a-proof-is-refused). Read `reason`, fix the cause and send a new proof; never the same one. |
 | `403 forbidden` | The user lacks the permission. Do not retry. |
 | `409 email_taken` | On registration: the account exists. Not returned when Chabi requires email verification; show "check your email" for every successful sign-up instead. |
 | `429 rate_limited` | Back off for `Retry-After` seconds. |

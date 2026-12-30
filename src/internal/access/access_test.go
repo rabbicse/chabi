@@ -2,6 +2,9 @@ package access_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"strconv"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 const unitAdminKey = "unit-admin-key-0123456789abcdef0123"
@@ -306,4 +310,80 @@ func TestOAuthClientGivesOneAnswer(t *testing.T) {
 			t.Fatalf("got %v, want the store's own error", err)
 		}
 	})
+}
+
+func TestCredential(t *testing.T) {
+	for in, want := range map[string]struct {
+		token string
+		dpop  bool
+	}{
+		"Bearer x": {"x", false}, "bearer  x ": {"x", false},
+		"DPoP x": {"x", true}, "dpop x": {"x", true}, "DPOP  x ": {"x", true},
+		"Basic x": {}, "DPoP": {}, "DPoP ": {}, "DPoPx": {}, "Bearer": {}, "Bearer ": {}, "Bearerx y": {}, "": {},
+	} {
+		if token, dpop := access.Credential(in); token != want.token || dpop != want.dpop {
+			t.Errorf("Credential(%q) = %q, %v, want %q, %v", in, token, dpop, want.token, want.dpop)
+		}
+	}
+}
+
+// Every way through the Gate checks the binding of a token, and the root key
+// has none.
+func TestPrincipalChecksTheBinding(t *testing.T) {
+	env := testutil.NewEnv(t, memory.New(), nil)
+	svc := env.Svc
+	g := access.New(svc, unitAdminKey, nil)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tn, err := svc.CreateTenant(ctx, service.TenantInput{Slug: ptr("acme"), Name: ptr("acme")}, service.Meta{})
+	must(err)
+	app, _, err := svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, service.Meta{})
+	must(err)
+	const password = "correct horse battery"
+	u, err := svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password, Name: "Ada"}, service.Meta{})
+	must(err)
+	roles, _, err := env.Store.ListRoles(ctx, tn.ID, store.Page{Limit: 10})
+	must(err)
+	must(svc.AssignRole(ctx, tn.ID, u.ID, roles[0].ID, service.Meta{}))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	const url = "https://id.test/x"
+	withProof := func(token string) service.Meta {
+		t.Helper()
+		c := jwt.DPoPClaims{ID: rand.Text(), Method: "POST", URL: url, IssuedAt: env.Clock.Now().Unix()}
+		if token != "" {
+			c.AccessTokenHash = jwt.AccessTokenHash(token)
+		}
+		p, err := jwt.SignDPoP(key, c)
+		must(err)
+		return service.Meta{DPoP: service.NewDPoP([]string{p}, "POST", url, token != "")}
+	}
+	tok, _, err := svc.Login(ctx, app, "ada@example.com", password, withProof(""))
+	must(err)
+
+	calls := map[string]func(token string, m service.Meta) error{
+		"Principal":   func(token string, m service.Meta) error { _, _, err := g.Principal(ctx, token, m); return err },
+		"User":        func(token string, m service.Meta) error { _, _, err := g.User(ctx, token, m); return err },
+		"TenantAdmin": func(token string, m service.Meta) error { _, err := g.TenantAdmin(ctx, token, tn.ID, m); return err },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			if err := call(tok.AccessToken, withProof(tok.AccessToken)); err != nil {
+				t.Fatalf("with its proof: %v", err)
+			}
+			if err := call(tok.AccessToken, service.Meta{}); !errors.Is(err, domain.ErrInvalidDPoPProof) {
+				t.Fatalf("without a proof: got %v, want invalid_dpop_proof", err)
+			}
+		})
+	}
+	for _, m := range []service.Meta{{}, withProof(""), withProof(unitAdminKey), {DPoP: service.NewDPoP([]string{"garbage"}, "POST", url, true)}} {
+		if _, err := g.Root(ctx, unitAdminKey, m); err != nil {
+			t.Fatalf("root key: %v", err)
+		}
+	}
 }

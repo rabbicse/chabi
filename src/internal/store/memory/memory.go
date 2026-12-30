@@ -44,6 +44,7 @@ type Store struct {
 	webhookEndpoints   map[string]*domain.WebhookEndpoint    // by ID
 	webhookOutbox      map[string]*domain.WebhookEvent       // by ID
 	webhookDeliveries  map[string]*domain.WebhookDelivery    // by ID
+	dpopProofs         map[string]time.Time                  // expiry by ID
 	audit              []*domain.AuditEvent
 	auditIDs           map[string]bool // the IDs in audit
 }
@@ -81,6 +82,7 @@ func New() *Store {
 		webhookOutbox:      map[string]*domain.WebhookEvent{},
 		webhookDeliveries:  map[string]*domain.WebhookDelivery{},
 		auditIDs:           map[string]bool{},
+		dpopProofs:         map[string]time.Time{},
 	}
 }
 
@@ -988,6 +990,18 @@ func (s *Store) CreateAuthorizationCode(_ context.Context, c *domain.Authorizati
 	return nil
 }
 
+func (s *Store) GetAuthorizationCode(_ context.Context, hash string) (*domain.AuthorizationCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	cp := *c
+	cp.UsedAt = timePtr(c.UsedAt)
+	return &cp, nil
+}
+
 func (s *Store) ConsumeAuthorizationCode(_ context.Context, hash string, at time.Time) (*domain.AuthorizationCode, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1193,5 +1207,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredExternalLoginsLocked(before)
 	n += s.deleteExpiredIdempotencyLocked(before)
 	n += s.deleteExpiredWebhooksLocked(before)
+	n += s.deleteExpiredDPoPProofsLocked(before)
 	return n, nil
 }

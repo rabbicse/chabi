@@ -90,6 +90,13 @@ Chabi speaks plain HTTP and expects a proxy to terminate TLS. Examples:
    proxy merely appends to a client-supplied header behind another hop, rate limiting
    and audit IPs can be wrong.
 4. Block `/metrics` from the internet.
+5. If clients use [DPoP](authentication.md#sender-constrained-tokens-dpop) (new, not
+   independently reviewed), **forward the path unchanged.** A proof names the address the client
+   called, and Chabi compares it with `CHABI_ISSUER` followed by the path it receives. If the
+   proxy rewrites or re-encodes the path, or `CHABI_ISSUER` is not the public address, every
+   proof fails with `invalid_dpop_proof`, reason `url`. A path prefix works if it is part of
+   `CHABI_ISSUER` and the proxy removes it. The query is not compared. Forward the `DPoP` header
+   (`dpop` metadata for gRPC) too.
 
 The GraphQL API is on the same listener (`POST /graphql`), so the proxy rules above
 cover it. The gRPC API has a listener of its own (`CHABI_GRPC_ADDR`), also plaintext:
@@ -119,6 +126,51 @@ With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must
 Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
 database. With MongoDB, creating the same index more than once is safe.
 Each instance has its own rate limit, unless [Redis](#redis) shares it.
+
+## Memory cache
+
+`CHABI_MEMORY_CACHE_TTL` keeps applications and tenants, which Chabi looks up on almost
+every sign-in, in each instance's own memory. It is off by default, works with every
+database except `memory`, and needs no other server.
+
+```sh
+CHABI_MEMORY_CACHE_TTL=10s   # from 1s to 1m; 0 or unset is off
+```
+
+**Instances do not tell each other about changes.** A change made through one instance
+applies to that instance's next lookup. Every other instance can use its old copy for
+up to `CHABI_MEMORY_CACHE_TTL`. Until then it can still, for example:
+
+- accept a disabled application, or an application of a suspended tenant;
+- accept a client secret that has been rotated, and refuse the new one;
+- use a redirect URI that has been removed, or refuse one that has been added;
+- apply any other old setting of the application;
+- accept an application that has been deleted.
+
+A token issued in that window lives its full lifetime. Services that check tokens
+locally accept it until it expires. Introspection and Chabi's own API read the database:
+they refuse a user's token once the tenant is suspended or the application is deleted,
+and introspection reports a client-credentials token as inactive once its application is
+disabled or deleted or its tenant is suspended. Disabling an application does not by
+itself end its users' sessions, so their access tokens stay active.
+
+A change made directly in the database can go unnoticed for as long, by every instance.
+So can a change whose request ended in an error and that the database applied later. If
+you cannot accept this, leave the memory cache off, or use [Redis](#redis), which all
+instances share.
+
+- **The scope is the same as the Redis cache's.** Users, sessions, roles, tokens, codes
+  and failed sign-in counts are never cached. Managing records, checking users' tokens
+  and checking the token sent for introspection always use the database. "Not found"
+  and errors are not cached.
+- **Each instance keeps at most 10,000 records, in at most 64 MiB** (fixed). The 64 MiB
+  counts the encoded records and their keys, not the memory of the whole process. A
+  record over 64 KiB, such as an application with very long redirect URIs, is not kept
+  and is read from the database each time. Expired copies are freed first. When the cache is
+  still full, the copy that expires soonest makes room.
+- **Use one cache at a time.** With Redis, set `CHABI_CACHE_MODE=off` to use the memory
+  cache. Redis can still share the rate limit.
+- **After restoring a database backup,** restart every instance.
 
 ## Redis
 
@@ -280,8 +332,8 @@ example with one member and no TLS.
 - **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
-  upgrading to a version that adds indexes (passkeys add two, roles for machine clients one),
-  run `chabi migrate` first.
+  upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
+  DPoP one), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
@@ -518,6 +570,13 @@ an older version.
 upgrade, an event that an instance on the older version writes is in the audit trail but gives
 no webhook, so register endpoints once every instance runs the new version.
 
+**Versions without DPoP ignore it** (new, not independently reviewed). An older version accepts
+a bound access token as a bearer token, issues bearer tokens to an application with
+`require_dpop`, and replaces a bound refresh token with an unbound one. Update **every**
+instance before clients send proofs or you turn `require_dpop` on. If you go back to an older
+version, bound tokens lose their protection. The upgrade itself adds a table, two columns and an
+index. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first, on MongoDB too.
+
 ## Backup and restore
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
@@ -638,7 +697,12 @@ Worth alerting on: 5xx rate, `/readyz` failing, `chabi_redis_available` at 0, a 
 `/api/v1/auth/login` (credential stuffing), and the audit events
 `token.reuse_detected` and `user.locked`.
 
-Expired tokens and sessions are purged hourly by the server itself.
+A refused [DPoP proof](authentication.md#when-a-proof-is-refused) (new, not independently
+reviewed) is logged once per request as `dpop proof refused`, with its `reason` and
+`request_id`. Many with the reason `url` point to the proxy or `CHABI_ISSUER`.
+
+Expired tokens and sessions are purged hourly by the server itself. So are the records of used
+DPoP proofs, about a day after they expire; each accepted proof adds one.
 
 ## Sizing note
 

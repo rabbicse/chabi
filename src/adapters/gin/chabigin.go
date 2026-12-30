@@ -23,26 +23,27 @@ func deny(c *gin.Context, status int, code, message string) {
 }
 
 // Authenticate rejects requests without a valid Chabi access token (401)
-// and stores the verified claims for later handlers.
+// and stores the verified claims for later handlers. A token bound to a key
+// is valid only with its DPoP proof; see guard.VerifyRequest.
 func Authenticate(g *guard.Guard) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		token, ok := guard.BearerToken(c.GetHeader("Authorization"))
-		if !ok {
+		claims, err := g.VerifyRequest(c.Request)
+		switch {
+		case err == nil:
+			c.Set(claimsKey, claims)
+			c.Request = c.Request.WithContext(guard.WithClaims(c.Request.Context(), claims))
+			c.Next()
+		case errors.Is(err, guard.ErrMissingToken):
 			deny(c, http.StatusUnauthorized, "missing_token", "a bearer access token is required")
-			return
+		case errors.Is(err, guard.ErrProofRequired), errors.Is(err, guard.ErrProof):
+			c.Header("WWW-Authenticate", `DPoP error="invalid_dpop_proof", algs="ES256"`)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"code": "invalid_dpop_proof",
+				"message": "the DPoP proof is missing, invalid or was already used"}})
+		case errors.Is(err, jwt.ErrExpired):
+			deny(c, http.StatusUnauthorized, "token_expired", "the access token is invalid or expired")
+		default:
+			deny(c, http.StatusUnauthorized, "invalid_token", "the access token is invalid or expired")
 		}
-		claims, err := g.Verify(c.Request.Context(), token)
-		if err != nil {
-			code := "invalid_token"
-			if errors.Is(err, jwt.ErrExpired) {
-				code = "token_expired"
-			}
-			deny(c, http.StatusUnauthorized, code, "the access token is invalid or expired")
-			return
-		}
-		c.Set(claimsKey, claims)
-		c.Request = c.Request.WithContext(guard.WithClaims(c.Request.Context(), claims))
-		c.Next()
 	}
 }
 

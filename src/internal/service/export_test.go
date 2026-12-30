@@ -7,6 +7,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 // ProviderSettings exposes providerSettings to the external tests.
@@ -71,3 +72,11 @@ var (
 
 // AuditWebhook exposes auditWebhook.
 var AuditWebhook = (*Service).auditWebhook
+
+// ProofForTest exposes proof to the tests in package service_test.
+func (s *Service) ProofForTest(ctx context.Context, d *DPoP) (*jwt.DPoPProof, error) {
+	return s.proof(ctx, d)
+}
+
+// CheckProofForTest exposes checkProof, which verifies without recording.
+func (s *Service) CheckProofForTest(d *DPoP) error { return s.checkProof(d) }

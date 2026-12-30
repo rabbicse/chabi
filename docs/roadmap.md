@@ -43,8 +43,10 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   reviewed). Still missing: passkeys in Android, iOS and Flutter apps (a later stage),
   passkey sign-up and accounts with no password, passkeys at single sign-on, tenants that
   require keys, a minimum RSA key size and a way to ask for or check attestation.
-- **Sender-constrained tokens** (DPoP, RFC 9449), so a copied access token is useless
-  without the client's key.
+- **More for sender-constrained tokens.** [DPoP proofs](authentication.md#sender-constrained-tokens-dpop)
+  with ES256 are in place (new, not independently reviewed). Still missing: nonces from the
+  server, binding an authorization code to the key (`dpop_jkt`), other algorithms, support in
+  the SDKs and the examples, and an independent review.
 
 ## After that
 

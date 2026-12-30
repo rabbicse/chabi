@@ -164,10 +164,13 @@ Per-application settings:
 | `redirect_uris` | Where the authorization code flow may send users back. Matched exactly. Required to use that flow. |
 | `access_token_ttl_seconds` | 60 – 86400. Shorter means faster revocation, more refreshes. |
 | `refresh_token_ttl_seconds` | How long an unused session survives. |
-| `status` | `disabled` rejects the application's credentials at once. |
+| `require_dpop` | The application gets no access token without a [DPoP proof](authentication.md#requiring-proofs) (new, not independently reviewed). Off by default. With the [memory cache](deployment.md#memory-cache), other instances take up to `CHABI_MEMORY_CACHE_TTL` to notice a change. |
+| `status` | `disabled` rejects the application's credentials at once, except with the [memory cache](deployment.md#memory-cache), where other instances take up to `CHABI_MEMORY_CACHE_TTL`. |
 
 Rotate a leaked secret with `POST $T/applications/{id}/rotate-secret`. The old secret
-stops working immediately, so deploy the new one right away. Only confidential
+stops working immediately, so deploy the new one right away (with the
+[memory cache](deployment.md#memory-cache), other instances accept the old one, and refuse
+the new one, for up to `CHABI_MEMORY_CACHE_TTL`). Only confidential
 applications can call introspection or use the client-credentials grant.
 
 Deleting an application deletes its sessions.
@@ -282,10 +285,32 @@ own `Audience` application, which can carry permissions.
 - **A machine token cannot call Chabi's own API,** and the reserved `chabi:` and `keyora:`
   permissions are never put into one, also when a role holds them.
 - **A granted scope can be longer than the 4096 bytes a request may name.**
-- **A very large token is refused.** Chabi does not cap the size of the token it issues,
-  but its own verification, and the `guard`, refuse a token over 16 KiB. A machine token
+- **A very large token is not issued.** See [token size](#token-size). A machine token
   holds each permission name twice (`permissions` and `scope`). An application with very
   many or long permission names should ask for the scopes it needs.
+
+## Token size
+
+Chabi's verification, and the `guard`, refuse a token over 16 KiB, so Chabi issues none. A
+request that would need one fails with `token_too_large` (REST `422`, `400` at the OAuth
+token endpoint; gRPC `INVALID_ARGUMENT`). Each refusal is a `token.refused` audit event.
+Role and permission changes are not refused: the next sign-in, refresh or token request is.
+
+**One change to a shared role can stop everyone who holds it from signing in,** and that
+includes the built-in admin role: a permission added to it counts for every administrator.
+The way back is the root admin key (`CHABI_ADMIN_KEY`).
+
+- A sign-in opens no session, and a code from an authenticator app or a recovery code is not
+  used up.
+- A refresh token is not spent. It works again once the user's roles are reduced.
+- An authorization code issued before the roles grew is spent, and its session ends.
+- A token [bound to a key](authentication.md#sender-constrained-tokens-dpop) is a little longer,
+  for its `cnf` claim. So a request with a DPoP proof can be refused where the same request
+  without one is not. If that happens to a code exchange, the code is spent as above.
+
+To get a user back in, take roles away from them, or permissions from their roles. An
+administrator whose own token is too large cannot sign in to do it: use the root admin key,
+or another administrator whose token still fits.
 
 ## Users, sessions and the audit trail
 
@@ -304,7 +329,7 @@ own `Audience` application, which can carry permissions.
 
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
-`token.reuse_detected`, `user.password.changed`, `user.password.reset`,
+`token.reuse_detected`, `token.refused`, `user.password.changed`, `user.password.reset`,
 `user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
 `session.sso_detached` (single sign-on, not ready to use), and
 `application.*` (with `application.role.*`), `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative

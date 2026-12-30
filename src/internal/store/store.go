@@ -379,6 +379,13 @@ type Store interface {
 	// it had already been used, which signals token theft to the caller.
 	ConsumeRefreshToken(ctx context.Context, hash string, at time.Time) (t *domain.RefreshToken, reused bool, err error)
 
+	// UseDPoPProof records that a DPoP proof was seen. id is a hash; the proof
+	// itself is never stored. It returns domain.ErrConflict if a record with id
+	// exists, whether or not it has expired: of several calls with one id
+	// exactly one succeeds. DeleteExpired removes records whose expiresAt has
+	// passed.
+	UseDPoPProof(ctx context.Context, id string, expiresAt time.Time) error
+
 	CreateVerificationToken(ctx context.Context, t *domain.VerificationToken) error
 	// ConsumeVerificationToken atomically marks an unused, unexpired token used.
 	ConsumeVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error)
@@ -387,6 +394,9 @@ type Store interface {
 	GetVerificationToken(ctx context.Context, hash, purpose string, at time.Time) (*domain.VerificationToken, error)
 
 	CreateAuthorizationCode(ctx context.Context, c *domain.AuthorizationCode) error
+	// GetAuthorizationCode returns the code, used or expired ones included,
+	// and changes nothing.
+	GetAuthorizationCode(ctx context.Context, hash string) (*domain.AuthorizationCode, error)
 	// ConsumeAuthorizationCode atomically marks the code used. reused is true
 	// when it had already been redeemed, which the caller treats as an attack.
 	ConsumeAuthorizationCode(ctx context.Context, hash string, at time.Time) (c *domain.AuthorizationCode, reused bool, err error)
@@ -529,8 +539,9 @@ type Store interface {
 	ExportAuditEvents(ctx context.Context, tenantID string, f AuditFilter, after *Cursor, limit int) ([]*domain.AuditEvent, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
-	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
-	// records, outbox rows and webhook deliveries. DeleteUser removes the user's
+	// OPAQUE logins, WebAuthn challenges, external logins, idempotency
+	// records, records of DPoP proofs, webhook outbox rows and webhook
+	// deliveries. DeleteUser removes the user's
 	// external identities and passkeys.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }

@@ -46,7 +46,7 @@ chabi/
 │   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library only; webhooktest/ holds a receiver for tests
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
-│   │   │   ├── cached/           optional shared cache for any adapter (applications and tenants only)
+│   │   │   ├── cached/           optional Redis or in-memory cache for any adapter (applications and tenants only)
 │   │   │   ├── memory/           in-memory adapter
 │   │   │   ├── sqlstore/         PostgreSQL (direct or via PgBouncer), MySQL and SQLite adapter + migrations
 │   │   │   └── storetest/        conformance suite every implementation must pass
@@ -248,13 +248,15 @@ There is a single `store.Store` interface, with these properties:
   MongoDB store returns the same errors.
 - **One conformance suite** (`storetest`) runs against the memory store, SQLite, MySQL,
   MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. It also runs
-  with the cache in both modes. A new backend must pass it.
+  with the Redis cache in both modes, and with the memory cache. A new backend must pass it.
 
-**Cached reads are kept apart.** `cached.Store` can add a cache to any store, but its own
-methods always read the database. Only its `Lookup` uses the cache, and the service uses
-that only to identify the calling application and its tenant. This stops management code
-from changing an old copy and saving it. See the
-[low-level design](design/lld.md#shared-cache).
+**Cached reads are kept apart.** `cached.Store` (Redis) and `cached.Memory` (the
+instance's own memory) can add a cache to any store, one at a time, but their own methods
+always read the database. Only `Lookup` uses the cache, and the service uses that only to
+identify the calling application and its tenant. This stops management code from changing
+an old copy and saving it. See the low-level design of the
+[shared cache](design/lld.md#shared-cache) and the
+[memory cache](design/lld.md#memory-cache).
 
 ## Extension points
 

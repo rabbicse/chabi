@@ -26,6 +26,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **Asymmetric signing; services hold only public keys.** | A compromised API cannot mint tokens; there is no shared HMAC secret to leak. |
 | **Audience and `token_use` enforced**, and `guard` refuses to start without an audience. | Using a token issued to one app against another, and using an ID token as an access token. |
 | **Refresh tokens rotate and reuse revokes the session.** | A stolen refresh token works at most once, and its use is detected and audited. |
+| **A public application's refresh token can be bound to a key** the client holds, with [DPoP](#sender-constrained-tokens-dpop) (optional; new, not independently reviewed). | Redeeming a stolen refresh token without that key. |
 | **Secrets stored as hashes only**; client secrets and tokens are 256-bit random. | A database dump yields no password, live token or client secret. |
 | **Signing keys can be encrypted at rest** (`CHABI_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
@@ -48,9 +49,10 @@ What Chabi does **not** give you yet, so you can plan around it:
   which counts as MFA. A passkey is never the only way in. A tenant cannot require security
   keys, and authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
-- **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
-  a stolen access token works until it expires. Keep lifetimes short and keep tokens
-  out of browsers (see below).
+- **Bearer tokens, unless the client uses DPoP.** By default a stolen access token works
+  until it expires. Keep lifetimes short and keep tokens out of browsers (see below). A client
+  can bind its tokens to a key with [DPoP](#sender-constrained-tokens-dpop) (new, not
+  independently reviewed), which has limits of its own. There is no mTLS binding.
 - **Offline verification means delayed revocation.** A session ends by sign-out
   (`/api/v1/auth/logout`) or by revoking its refresh token or an unexpired access token
   (`/api/v1/oauth/revoke`).
@@ -258,7 +260,9 @@ Protections:
   `track_devices` is cached with the rest of the application, so in the
   [rare cases](deployment.md#if-redis-fails) where an instance uses an old copy, it can
   keep honouring trust after `track_devices` is turned off for up to `CHABI_CACHE_TTL`
-  (30 seconds by default), plus any clock difference. Setting the tenant's
+  (30 seconds by default), plus any clock difference. With the
+  [memory cache](deployment.md#memory-cache), another instance can do so for up to
+  `CHABI_MEMORY_CACHE_TTL`. Setting the tenant's
   `mfa_remember_days` to 0 is read from the main database and stops every skip at once.
 - **A skip counts only on the remembered device.** The session of a sign-in that skipped
   the MFA step is opened on that device or not at all: if the device is removed at any
@@ -280,7 +284,8 @@ Protections:
   device as it was. Refresh reads the application through the same cache, so in the
   [rare cases](deployment.md#if-redis-fails) described for `track_devices` above, an
   instance with an old copy can still record the refresh on the
-  device for up to `CHABI_CACHE_TTL`.
+  device for up to `CHABI_CACHE_TTL`, or, with the memory cache,
+  `CHABI_MEMORY_CACHE_TTL`.
 
 Limits:
 
@@ -667,6 +672,58 @@ Known differences and limits:
 - A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
   object.
 
+### Sender-constrained tokens (DPoP)
+
+**New, not independently reviewed.** DPoP proofs (RFC 9449) are implemented and tested: ES256
+proofs, `cnf.jkt` in access tokens, bound refresh tokens for public applications, single use of
+a proof at Chabi, the check on Chabi's own API, and the application setting `require_dpop`. How
+to use them is in [authentication.md](authentication.md#sender-constrained-tokens-dpop). Chabi makes
+no claim of conformance to RFC 9449.
+
+What Chabi does:
+
+- **A bad proof never gets a bearer token.** The request is refused instead.
+- **A proof works once,** on all instances together. Chabi stores a hash of the key's thumbprint
+  and the proof's `jti` in the database, never the proof.
+- **A bound token needs its proof** on every call to Chabi's own API: the right key, method,
+  address and token.
+- **The address comes from `CHABI_ISSUER`,** never from the `Host` header.
+- **A used refresh token still ends its session,** and a used authorization code too, whatever
+  the proof.
+- **Proofs are never logged or audited.** The key's thumbprint can be: it is the hash of a
+  public key.
+
+Limits:
+
+- **A service that ignores `cnf` accepts a bound token as a bearer token.** Binding protects a
+  token only where it is checked. Every verifier written before this feature ignores it. See
+  [accepting tokens bound to a key](integration.md#accepting-tokens-bound-to-a-key).
+- **Introspection checks no proof.** `active: true` does not say that the sender has the key.
+- **It protects a copied token, not a taken-over client.** Whoever has the key too, or runs code
+  in the client, such as an injected script in a web page, can make proofs.
+- **A proof covers the method, the address and the access token,** not the query, the body or
+  other headers.
+- **A proof that never reached Chabi can still be used.** Whoever captures a request, token and
+  proof together, before Chabi accepts it can send the proof once, for about 70 seconds, with the
+  same method and address. The same goes for a request that the rate limit refused.
+- **No nonce from the server.** A `nonce` in a proof is ignored. So a client whose clock is more
+  than 60 seconds slow or 10 seconds fast cannot use DPoP, and whoever can sign with the key for
+  a moment can prepare proofs for later.
+- **ES256 only.**
+- **Authorization codes are not bound to a key:** the authorization request takes no `dpop_jkt`.
+  PKCE protects the code.
+- **Refresh tokens of confidential applications are not bound to a key.** They need the client
+  secret.
+- **An unbound refresh token can be bound by whoever holds it,** a thief included. That thief
+  could already redeem it.
+- **In GraphQL, one proof covers every field of a request.**
+- **Over gRPC, the address in a proof is Chabi's own convention:** the issuer and the full method
+  name. No standard covers it.
+- **`require_dpop` does not end bearer tokens already issued,** and an instance on an older version
+  [enforces none of this](deployment.md#upgrades-and-migrations).
+- **Ending a session needs no proof** when it is done with the refresh token or by token
+  revocation.
+
 ## OAuth 2.0 authorization code flow
 
 Built to the current best practice (RFC 9700, the OAuth 2.0 Security BCP) rather than
@@ -681,7 +738,7 @@ the 2012 baseline:
 | Short lifetime | 60 seconds. |
 | Hashed at rest | Only the SHA-256 of a code is stored. |
 | Bound to the client | A code is redeemable only by the application it was issued to, with the same `redirect_uri`. |
-| One failure, no retries | A wrong verifier or redirect URI spends the code. Every failure answers `invalid_grant` without saying which check failed. |
+| One failure, no retries | A wrong verifier or redirect URI spends the code. Every failure of a check on the code answers `invalid_grant` without saying which one failed. A good code whose access token would be over 16 KiB answers `token_too_large`. |
 | No implicit flow | `response_type=token` is rejected; tokens never appear in a URL. |
 | Issuer in the response | The redirect carries `iss` (RFC 9207) so clients can detect mix-up attacks. |
 | No page, no cookie, no redirect | Chabi serves no pages and never redirects a browser. The code is requested with a JSON call that reads and sets no cookie, so there is no ambient credential for another site to ride on, and an HTML form on another site cannot produce the request (`Content-Type` must be `application/json`). |
@@ -736,8 +793,8 @@ accepted by Chabi's own API. Its limits:
   then accepts those of that tenant only. Every route of such a service needs a permission
   check: a route behind only `Middleware` is open to every confidential application of the
   tenant.
-- **A token over 16 KiB is refused** by Chabi's own verification and by the `guard`. Chabi
-  does not cap the size of what it issues, and a machine token holds each permission name
+- **A token over 16 KiB is refused** by Chabi's own verification and by the `guard`, so
+  Chabi does not issue one (`token_too_large`). A machine token holds each permission name
   twice (`permissions` and `scope`).
 
 ## Tenant isolation
@@ -879,7 +936,11 @@ These are decisions, with their cost stated.
 - **Cached application and tenant records can be out of date in rare cases.** If Redis
   fails during a change, an instance may still accept a disabled application or old
   client secret for up to `CHABI_CACHE_TTL`, plus any clock difference. See
-  [when this can happen](deployment.md#if-redis-fails). Caching is off without Redis.
+  [when this can happen](deployment.md#if-redis-fails).
+- **With the memory cache, other instances are behind by design.** It is off unless
+  `CHABI_MEMORY_CACHE_TTL` is set. Disabling an application, suspending a tenant or
+  rotating a client secret can take up to that long (at most 1 minute) to reach the
+  other instances. See [the memory cache](deployment.md#memory-cache).
 - **`/metrics` is unauthenticated.** Restrict it at the proxy or disable it.
 - **The development mailer logs tokens.** `CHABI_MAILER=log` writes verification and
   reset tokens to the log so the flows can be exercised without SMTP. Chabi warns at
@@ -902,8 +963,9 @@ These are decisions, with their cost stated.
   [Sign in with Google or GitHub](#sign-in-with-google-or-github).
 - **Webhooks are new and have limits** of their own, and a root client that leaves out the tenant
   registers an endpoint for every tenant's events. See [Webhooks](#webhooks).
-- **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
-  access token is usable by whoever holds it until it expires.
+- **Tokens are bearer tokens unless the client uses DPoP.** Whoever holds a copied bearer
+  token can use it until it expires. [DPoP](#sender-constrained-tokens-dpop) is new, not
+  independently reviewed, and helps only where the binding is checked.
 - **The password blocklist is a fixed list** of about 46,000 entries compiled into the
   binary, not a live breach database. It stops the most common passwords, not every
   breached one.

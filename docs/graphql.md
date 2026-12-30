@@ -73,6 +73,27 @@ HTTP Basic credentials. To combine application fields and self-service fields in
 document, send the bearer token in the header and the application's credentials as
 arguments.
 
+### DPoP proofs
+
+New, not independently reviewed. A proof goes in the `DPoP` header of `POST /graphql`, as for
+REST. It names the method `POST` (`htm`) and the issuer followed by `/graphql` (`htu`), for
+example `https://id.example.com/graphql`. Send a bound access token as
+`Authorization: DPoP <access token>`, wherever the table above says `Bearer <access token>`.
+The rest is in [sender-constrained tokens](authentication.md#sender-constrained-tokens-dpop).
+
+- **One proof covers the whole document,** every field in it. If the document has a field that
+  needs a bound access token, the proof needs `ath`, also when another field signs in.
+- **The next request needs a new proof,** a retry included.
+- `tokenType` is `"DPoP"` for bound tokens.
+- A refused proof is `invalid_dpop_proof`, with the reason in `extensions.details.reason`. Like
+  every field error it is `200`, without a `WWW-Authenticate` header.
+- `Application.requireDpop`, and `requireDpop` in `ApplicationInput`, is the setting that
+  [requires proofs](authentication.md#requiring-proofs). An update that leaves it out, or sends
+  `null`, keeps its value.
+- `TokenIntrospection.confirmationJkt` is the thumbprint of the key that an active token is bound
+  to, and `null` for a bearer token. Introspection
+  [checks no proof](integration.md#accepting-tokens-bound-to-a-key).
+
 ## Conventions
 
 - **Fields are nullable at the root.** A field that fails resolves to `null` and adds an
@@ -858,7 +879,8 @@ The operations and their rules are the same. The wire format differs in these wa
 - **Token errors.** REST's `/api/v1/oauth/token` uses the OAuth 2.0 error format. The
   `token` field uses GraphQL errors, with the same codes: `invalid_client` when the
   application cannot be authenticated, and `invalid_grant` for every unusable code or
-  refresh token, without saying why.
+  refresh token, without saying why. A good request whose access token would be over
+  16 KiB is `token_too_large`.
 - **Token revocation.** REST's `/api/v1/oauth/revoke` takes a form and answers `200` with
   an empty body or the OAuth 2.0 error format. `revokeToken` takes arguments, resolves to
   `true`, and uses GraphQL errors with the same codes: `invalid_request` without a token,
@@ -884,8 +906,8 @@ The operations and their rules are the same. The wire format differs in these wa
   `iss`, `exp`, `iat`, `aud`, `nbf`, `jti`, `token_type` and `auth_time` (times as Unix
   seconds). `amr` has the same name and the same values in both. When the token is not
   active, `audience` is an empty list, and `notBefore`, `tokenId`, `tokenType`, `amr` and
-  `authTime` are null. `scope` is set only for a client-credentials token that still has
-  permissions. REST serves this check on two routes,
+  `authTime` are null. `confirmationJkt` is REST's `cnf.jkt`. `scope` is set only for a
+  client-credentials token that still has permissions. REST serves this check on two routes,
   `POST /api/v1/auth/introspect` and `POST /api/v1/oauth/introspect` (a form in, no
   envelope); `introspectToken` is the one field for both.
 - **Pagination.** `limit`, `offset` and `total` are fields of the list result; REST puts

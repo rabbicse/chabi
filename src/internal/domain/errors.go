@@ -54,6 +54,7 @@ var (
 	ErrInvalidCredentials          = E(KindUnauthenticated, "invalid_credentials", "invalid email or password")
 	ErrInvalidClient               = E(KindUnauthenticated, "invalid_client", "client authentication failed")
 	ErrInvalidToken                = E(KindUnauthenticated, "invalid_token", "token is invalid or expired")
+	ErrInvalidDPoPProof            = E(KindUnauthenticated, "invalid_dpop_proof", "the DPoP proof is missing, invalid or was already used")
 	ErrInvalidRefreshToken         = E(KindUnauthenticated, "invalid_refresh_token", "refresh token is invalid or expired")
 	ErrRefreshTokenReused          = E(KindUnauthenticated, "refresh_token_reused", "refresh token was already used; the session has been revoked")
 	ErrUnauthenticated             = E(KindUnauthenticated, "unauthenticated", "authentication required")
@@ -102,6 +103,7 @@ var (
 	ErrInvalidScope                = E(KindInvalid, "invalid_scope", "the application does not hold every requested scope")
 	ErrUnsupportedTokenType        = E(KindInvalid, "unsupported_token_type", "a client-credentials token cannot be revoked; it expires on its own")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
+	ErrTokenTooLarge               = E(KindUnprocessable, "token_too_large", "the token would be too large to be accepted; reduce the roles or permissions")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
 
 	// The OpenID Connect prompt answers (Core section 3.1.2.6), with the same
