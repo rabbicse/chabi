@@ -43,6 +43,23 @@ func TestGraphQLETags(t *testing.T) {
 	}
 	root(`query($t: ID!) { applications(tenantId: $t) { items { etag } } }`, nil)
 
+	// A group's tag is the same in every answer, changes with the group, and
+	// does not change with its roles or members.
+	made := root(createGroup, M{"n": "support"})
+	gid, gt := made.str("createGroup.id"), tag(made, "createGroup.etag")
+	root(addGroupMember, M{"g": gid, "u": uid})
+	root(assignGroupRole, M{"g": gid, "r": rid})
+	for path, r := range map[string]result{"group.etag": root(getGroup, M{"g": gid}), "groups.items.0.etag": root(listGroups, nil), "userGroups.0.etag": root(userGroups, M{"u": uid})} {
+		if tag(r, path) != gt {
+			t.Fatalf("%s is not the tag of the create: %s", path, r.Raw)
+		}
+	}
+	changed := tag(root(updateGroup, M{"g": gid, "d": "x"}), "updateGroup.etag")
+	if changed == gt || tag(root(getGroup, M{"g": gid}), "group.etag") != changed {
+		t.Fatal("the group's tag did not change with the group")
+	}
+	root(deleteGroup, M{"g": gid}) // it gave ada the role that makeAdmin gives below
+
 	// A change changes the tag; the same tag again means no change.
 	upd := root(`mutation($t: ID!) { updateTenant(id: $t, name: "Acme 2") { etag } }`, nil)
 	if tag(upd, "updateTenant.etag") == tt {
@@ -105,6 +122,18 @@ func TestGraphQLIfMatch(t *testing.T) {
 	aid := a.str("createApplication.application.id")
 	h.fails(root(`mutation($t: ID!, $a: ID!, $m: String) { updateApplication(tenantId: $t, id: $a, input: {name: "x2"}, ifMatch: $m) { id } }`, M{"a": aid, "m": stale}), "precondition_failed")
 	h.ok(root(`mutation($t: ID!, $a: ID!, $m: String) { updateApplication(tenantId: $t, id: $a, input: {name: "x2"}, ifMatch: $m) { id } }`, M{"a": aid, "m": a.str("createApplication.application.etag")}))
+
+	// group
+	g := h.ok(root(createGroup, M{"n": "support"}))
+	gid, gt := g.str("createGroup.id"), g.str("createGroup.etag")
+	h.fails(root(updateGroup, M{"g": gid, "d": "x", "m": stale}), "precondition_failed")
+	next := h.ok(root(updateGroup, M{"g": gid, "d": "x", "m": gt})).str("updateGroup.etag")
+	h.fails(root(updateGroup, M{"g": gid, "d": "y", "m": gt}), "precondition_failed")
+	h.fails(root(updateGroup, M{"g": gid, "d": "y", "m": "garbage"}), "validation_failed")
+	if r := h.ok(root(getGroup, M{"g": gid})); r.str("group.description") != "x" || r.str("group.etag") != next {
+		t.Fatalf("a refused update changed the group: %s", r.Raw)
+	}
+	h.ok(root(updateGroup, M{"g": gid, "d": "y", "m": "*"}))
 
 	// updateMe compares against the profile tag.
 	pt := h.ok(h.gql(access, `{ me { etag } }`, nil)).str("me.etag")
@@ -190,6 +219,7 @@ func TestGraphQLEmptyPreconditionArguments(t *testing.T) {
 		{`mutation($t: ID!) { updateTenant(id: $t, name: "x", ifMatch: "  ") { id } }`, "if_match"},
 		{`mutation($t: ID!) { setIdentityProvider(tenantId: $t, provider: "github", input: {}, ifNoneMatch: "") { etag } }`, "if_none_match"},
 		{`mutation($t: ID!) { createRole(tenantId: $t, name: "r", idempotencyKey: "") { id } }`, "idempotency_key"},
+		{`mutation($t: ID!) { updateGroup(tenantId: $t, id: "any", name: "g", ifMatch: "") { id } }`, "if_match"},
 	}
 	for _, c := range cases {
 		r := h.fails(h.gql(adminKey, c.q, M{"t": tid}), "validation_failed")

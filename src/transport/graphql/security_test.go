@@ -19,9 +19,9 @@ import (
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
 )
 
-// managementFields is one use of every management field, with $t the tenant
-// and $id any other ID. rootOnly marks the fields a tenant administrator may
-// not use even for their own tenant.
+// managementFields is one use of every management field, with $t the tenant,
+// $group a group and $id any other ID. rootOnly marks the fields a tenant
+// administrator may not use even for their own tenant.
 var managementFields = []struct {
 	query    string
 	rootOnly bool
@@ -80,16 +80,31 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { setApplicationSSO(tenantId: $t, id: $id, enabled: true) }`},
 	{query: `mutation($t: ID!, $id: ID!) { endUserSSO(tenantId: $t, userId: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { setTenantSSOApplication(tenantId: $t, applicationId: $id) }`, rootOnly: true},
+	{query: `query($t: ID!) { groups(tenantId: $t) { total } }`},
+	{query: `query($t: ID!, $group: ID!) { group(tenantId: $t, id: $group) { id } }`},
+	{query: `query($t: ID!, $group: ID!) { groupRoles(tenantId: $t, groupId: $group) { id } }`},
+	{query: `query($t: ID!, $group: ID!) { groupMembers(tenantId: $t, groupId: $group) { total } }`},
+	{query: `query($t: ID!, $id: ID!) { userGroups(tenantId: $t, userId: $id) { id } }`},
+	{query: `mutation($t: ID!) { createGroup(tenantId: $t, name: "evil") { id } }`},
+	{query: `mutation($t: ID!, $group: ID!) { updateGroup(tenantId: $t, id: $group, description: "x") { id } }`},
+	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { assignGroupRole(tenantId: $t, groupId: $group, roleId: $id) }`},
+	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { unassignGroupRole(tenantId: $t, groupId: $group, roleId: $id) }`},
+	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { addGroupMember(tenantId: $t, groupId: $group, userId: $id) }`},
+	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { removeGroupMember(tenantId: $t, groupId: $group, userId: $id) }`},
+	{query: `mutation($t: ID!, $group: ID!) { deleteGroup(tenantId: $t, id: $group) }`},
 	{query: `{ tenants { total } }`, rootOnly: true},
 	{query: `mutation { createTenant(slug: "mine", name: "Mine") { id } }`, rootOnly: true},
 	{query: `mutation($t: ID!) { updateTenant(id: $t, status: "suspended") { id } }`, rootOnly: true},
 }
 
 // vars gives a document only the variables it declares.
-func vars(query, tenantID, id string) M {
+func vars(query, tenantID, group, id string) M {
 	v := M{}
 	if strings.Contains(query, "$t:") {
 		v["t"] = tenantID
+	}
+	if strings.Contains(query, "$group:") {
+		v["group"] = group
 	}
 	if strings.Contains(query, "$id:") {
 		v["id"] = id
@@ -141,6 +156,13 @@ func TestPrivilegeEscalation(t *testing.T) {
 	tid, client := h.tenant("acme")
 	uid, access, _ := h.user(client, "mallory@example.com")
 	adminRole := h.adminRole(tid)
+	// Mallory is in staff, which has no role, and not in admins, which has the
+	// administrator role. So every group field below names records that exist,
+	// and a field without its check would do what it says: give the role to
+	// Mallory's group, or put Mallory in the group that has it.
+	staff, admins := h.group(tid, "staff"), h.group(tid, "admins")
+	h.ok(h.gql(adminKey, addGroupMember, M{"t": tid, "g": staff, "u": uid}))
+	h.ok(h.gql(adminKey, assignGroupRole, M{"t": tid, "g": admins, "r": adminRole}))
 
 	// An ordinary user is refused by every management field of their own
 	// tenant; so is a caller without a valid credential.
@@ -155,7 +177,11 @@ func TestPrivilegeEscalation(t *testing.T) {
 			if strings.Contains(f.query, "roleId: $id") || strings.Contains(f.query, "Role(") {
 				id = adminRole // self-promotion, or tampering with the admin role
 			}
-			r := h.gql(c.token, f.query, vars(f.query, tid, id))
+			group := staff
+			if strings.Contains(f.query, "addGroupMember") || strings.Contains(f.query, "unassignGroupRole") {
+				group = admins
+			}
+			r := h.gql(c.token, f.query, vars(f.query, tid, group, id))
 			if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != c.want || strings.Contains(r.Raw, "chs_") {
 				t.Errorf("%s as %s: got %s, want %s", f.query, who, r.Raw, c.want)
 			}
@@ -183,7 +209,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 		`mutation($t: ID!, $id: ID!) { updateUser(tenantId: $t, id: $id, email: "other@example.com") { id } }`,
 		`mutation($t: ID!) { updateTenant(id: $t, slug: "other") { id } }`,
 	} {
-		if r := h.gql(adminKey, q, vars(q, tid, uid)); len(r.Errors) == 0 || r.Errors[0].Extensions.Code != "invalid_query" || r.Data != nil {
+		if r := h.gql(adminKey, q, vars(q, tid, staff, uid)); len(r.Errors) == 0 || r.Errors[0].Extensions.Code != "invalid_query" || r.Data != nil {
 			t.Errorf("%s: got %s, want invalid_query", q, r.Raw)
 		}
 	}
@@ -200,7 +226,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 		if !f.rootOnly {
 			continue
 		}
-		h.fails(h.gql(access, f.query, vars(f.query, tid, uid)), "forbidden")
+		h.fails(h.gql(access, f.query, vars(f.query, tid, staff, uid)), "forbidden")
 	}
 	h.ok(h.gql(access, `query($t: ID!) { users(tenantId: $t) { total } tenant(id: $t) { slug } }`, M{"t": tid}))
 	h.ok(h.gql(adminKey, `mutation($t: ID!, $u: ID!, $r: ID!) { unassignRole(tenantId: $t, userId: $u, roleId: $r) }`, M{"t": tid, "u": uid, "r": adminRole}))
@@ -227,6 +253,9 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		roles(tenantId: $t) { items { id } }
 	}`, M{"t": tidB}))
 	appB, sessionB, roleB := b.str("applications.items.0.id"), b.str("sessions.items.0.id"), b.str("roles.items.0.id")
+	// B's group, with the victim in it.
+	groupB := h.group(tidB, "staff")
+	h.ok(h.gql(adminKey, addGroupMember, M{"t": tidB, "g": groupB, "u": victim}))
 	// The ID each field is aimed at in tenant B.
 	target := func(query string) string {
 		switch {
@@ -248,7 +277,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		if f.rootOnly {
 			continue
 		}
-		r := h.gql(accessA, f.query, vars(f.query, tidB, target(f.query)))
+		r := h.gql(accessA, f.query, vars(f.query, tidB, groupB, target(f.query)))
 		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "forbidden" || strings.Contains(r.Raw, "chs_") {
 			t.Errorf("%s against tenant B: got %s, want forbidden", f.query, r.Raw)
 		}
@@ -261,7 +290,7 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 			continue
 		}
 		serverWide++
-		sent, omitted := vars(f.query, tidA, victim), vars(f.query, tidA, victim)
+		sent, omitted := vars(f.query, tidA, groupB, victim), vars(f.query, tidA, groupB, victim)
 		sent["t"] = nil
 		delete(omitted, "t")
 		for _, v := range []M{sent, omitted} {
@@ -292,9 +321,15 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		`mutation($t: ID!, $id: ID!) { rotateApplicationSecret(tenantId: $t, id: $id) { clientSecret } }`,
 		`mutation($t: ID!, $id: ID!) { revokeSession(tenantId: $t, id: $id) }`,
 		`query($t: ID!, $id: ID!) { role(tenantId: $t, id: $id) { id } }`,
+		`query($t: ID!, $group: ID!) { group(tenantId: $t, id: $group) { id } }`,
+		`query($t: ID!, $group: ID!) { groupRoles(tenantId: $t, groupId: $group) { id } }`,
+		`query($t: ID!, $group: ID!) { groupMembers(tenantId: $t, groupId: $group) { total } }`,
+		`query($t: ID!, $id: ID!) { userGroups(tenantId: $t, userId: $id) { id } }`,
+		`mutation($t: ID!, $group: ID!) { updateGroup(tenantId: $t, id: $group, description: "x") { id } }`,
+		`mutation($t: ID!, $group: ID!) { deleteGroup(tenantId: $t, id: $group) }`,
 		`mutation($id: ID!) { revokeMySession(sessionId: $id) }`,
 	} {
-		r := h.gql(accessA, q, vars(q, tidA, target(q)))
+		r := h.gql(accessA, q, vars(q, tidA, groupB, target(q)))
 		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "not_found" || strings.Contains(r.Raw, "chs_") {
 			t.Errorf("%s with tenant B's ID: got %s, want not_found", q, r.Raw)
 		}
@@ -414,6 +449,40 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	if r := h.ok(h.gql(adminKey, appRoles, M{"t": tidB, "a": appB})); len(r.at("applicationRoles").([]any)) != 1 || r.str("applicationRoles.0.id") != clerkB {
 		t.Fatalf("B's application roles changed: %s", r.Raw)
+	}
+
+	// Groups stay in their tenant: A's administrator can put neither B's role
+	// nor B's user in a group of A, nor A's in B's group, nor take B's out.
+	groupA := h.group(tidA, "staff")
+	h.ok(h.gql(adminKey, assignGroupRole, M{"t": tidB, "g": groupB, "r": clerkB}))
+	for _, c := range []struct{ query, group, role, user string }{
+		{assignGroupRole, groupA, clerkB, ""}, {assignGroupRole, groupB, clerkA, ""}, {assignGroupRole, groupB, clerkB, ""},
+		{unassignGroupRole, groupB, clerkB, ""},
+		{addGroupMember, groupA, "", victim}, {addGroupMember, groupB, "", adminA}, {addGroupMember, groupB, "", victim},
+		{removeGroupMember, groupB, "", victim},
+	} {
+		v := M{"t": tidA, "g": c.group}
+		if c.role != "" {
+			v["r"] = c.role
+		} else {
+			v["u"] = c.user
+		}
+		h.fails(h.gql(accessA, c.query, v), "not_found")
+		v["t"] = tidB
+		h.fails(h.gql(accessA, c.query, v), "forbidden")
+	}
+	for _, c := range []struct{ who, tenant, group, role, member string }{{"A", tidA, groupA, "", ""}, {"B", tidB, groupB, clerkB, victim}} {
+		roles := h.ok(h.gql(adminKey, groupRoles, M{"t": c.tenant, "g": c.group}))
+		members := h.ok(h.gql(adminKey, groupMembers, M{"t": c.tenant, "g": c.group}))
+		if c.role == "" {
+			if roles.size("groupRoles") != 0 || members.num("groupMembers.total") != 0 {
+				t.Fatalf("%s's group got something: %s %s", c.who, roles.Raw, members.Raw)
+			}
+			continue
+		}
+		if roles.size("groupRoles") != 1 || roles.str("groupRoles.0.id") != c.role || members.num("groupMembers.total") != 1 || members.str("groupMembers.items.0.id") != c.member {
+			t.Fatalf("%s's group changed: %s %s", c.who, roles.Raw, members.Raw)
+		}
 	}
 
 	// Nor can A's administrator decide whether B's application needs DPoP.

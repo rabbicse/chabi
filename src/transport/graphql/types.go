@@ -159,9 +159,28 @@ type role struct {
 	Etag                 string
 }
 
-type roleRef struct {
+type group struct {
+	ID, TenantID         graphql.ID
+	Name, Description    string
+	CreatedAt, UpdatedAt graphql.Time
+	Etag                 string
+}
+
+func newGroup(g *domain.Group) *group {
+	return &group{ID: graphql.ID(g.ID), TenantID: graphql.ID(g.TenantID), Name: g.Name, Description: g.Description,
+		CreatedAt: ts(g.CreatedAt), UpdatedAt: ts(g.UpdatedAt), Etag: service.ETag(g)}
+}
+
+type groupRef struct {
 	ID   graphql.ID
 	Name string
+}
+
+type roleRef struct {
+	ID     graphql.ID
+	Name   string
+	Direct bool
+	Groups []*groupRef
 }
 
 type effectivePermission struct {
@@ -173,7 +192,11 @@ type effectivePermission struct {
 func newEffectivePermission(p domain.EffectivePermission) *effectivePermission {
 	roles := make([]*roleRef, len(p.Roles))
 	for i, r := range p.Roles {
-		roles[i] = &roleRef{ID: graphql.ID(r.ID), Name: r.Name}
+		groups := make([]*groupRef, len(r.Groups))
+		for j, g := range r.Groups {
+			groups[j] = &groupRef{ID: graphql.ID(g.ID), Name: g.Name}
+		}
+		roles[i] = &roleRef{ID: graphql.ID(r.ID), Name: r.Name, Direct: r.Direct, Groups: groups}
 	}
 	return &effectivePermission{Permission: p.Permission, Reserved: p.Reserved, Roles: roles}
 }
