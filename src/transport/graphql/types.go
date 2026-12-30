@@ -99,6 +99,7 @@ type application struct {
 	CreatedAt, UpdatedAt   graphql.Time
 	WebauthnRPID           string
 	WebauthnOrigins        []string
+	TokenFields            []string
 	Etag                   string
 }
 
@@ -107,7 +108,7 @@ func newApplication(a *service.ApplicationView) *application {
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
 		Status: a.Status, TrackDevices: a.TrackDevices, RequireDpop: a.RequireDPoP, SsoEnabled: a.SSOEnabled, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
-		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), Etag: service.ETag(a)}
+		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), TokenFields: orEmpty(a.TokenFields), Etag: service.ETag(a)}
 }
 
 // applicationWithSecret is returned only by createApplication and
@@ -432,6 +433,7 @@ type userInfo struct {
 	Email         *string
 	EmailVerified *bool
 	Name          *string
+	Fields        *fieldValues
 }
 
 type authorization struct {
