@@ -51,7 +51,7 @@ type Store struct {
 	tenants, applications, users, permissions, roles      *mongo.Collection
 	sessions, refreshTokens, verificationTokens, codes    *mongo.Collection
 	legacyCredentials, auditEvents, ssoSessions           *mongo.Collection
-	opaqueLogins, devices, idempotencyKeys                *mongo.Collection
+	opaqueLogins, devices, idempotencyKeys, dpopProofs    *mongo.Collection
 	webauthnCredentials, webauthnChallenges, passkeys     *mongo.Collection
 	identityProviders, externalIdentities, externalLogins *mongo.Collection
 }
@@ -104,6 +104,7 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 		externalLogins:      db.Collection("external_logins"),
 		devices:             db.Collection("devices"),
 		idempotencyKeys:     db.Collection("idempotency_keys"),
+		dpopProofs:          db.Collection("dpop_proofs"),
 	}, nil
 }
 
