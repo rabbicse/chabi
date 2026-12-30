@@ -211,13 +211,16 @@ func TestOPAQUE(t *testing.T) {
 		c.want(ctx, step, S, "GET", "/api/v1/users/me", access, nil, want, nil)
 	}
 
-	// Step 1: sign up, then sign in. The password route has nothing to check.
+	// Step 1: sign up, once, then sign in. The password route has nothing to check.
 	var user struct{ ID string }
+	registration := creds(nil)
 	o.register(ctx, "step 1: sign up", S, S, "/api/v1/auth/opaque/register", "",
-		creds(map[string]string{"email": email}), creds(nil), pw[0], http.StatusCreated, &user)
+		creds(map[string]string{"email": email}), registration, pw[0], http.StatusCreated, &user)
 	if user.ID == "" {
 		t.Fatal("step 1: the sign-up returned no user")
 	}
+	c.want(ctx, "step 1: the same registration again", S, "POST", "/api/v1/auth/opaque/register/finish", "",
+		registration, http.StatusBadRequest, nil)
 	var first tokenPair
 	l := o.start(ctx, "step 1: sign in", S, creds(map[string]string{"email": email}), pw[0])
 	finish("step 1: sign in", l, http.StatusOK, &first)
@@ -352,9 +355,15 @@ func checkInstancesShareOPAQUE(t *testing.T, pa, pb *process, adminKey string) {
 	creds, _ := opaqueSetup(ctx, t, c, A, adminKey)
 	email, password := "u-"+randomHex(t, 6)+"@e2e.test", randomHex(t, 16)
 
-	// The registration starts on A and finishes on B.
-	o.register(ctx, "OPAQUE: sign up", A, B, "/api/v1/auth/opaque/register", "",
-		creds(map[string]string{"email": email}), creds(nil), password, http.StatusCreated, nil)
+	// The registration starts on A and finishes on B, once, for a new address
+	// and for one that now has an account.
+	for _, want := range []int{http.StatusCreated, http.StatusConflict} {
+		body := creds(nil)
+		o.register(ctx, "OPAQUE: sign up", A, B, "/api/v1/auth/opaque/register", "",
+			creds(map[string]string{"email": email}), body, password, want, nil)
+		c.want(ctx, "OPAQUE: the same registration again", A, "POST", "/api/v1/auth/opaque/register/finish", "",
+			body, http.StatusBadRequest, nil)
+	}
 
 	// The sign-in starts on A and finishes on B, once.
 	l := o.start(ctx, "OPAQUE: sign in", A, creds(map[string]string{"email": email}), password)

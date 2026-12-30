@@ -12,10 +12,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/pake"
@@ -1000,5 +1005,83 @@ func TestOPAQUEGRPCThrottled(t *testing.T) {
 				expect(t, opaqueRPCs()[0].call(h, h.basic(c), client{}), codes.NotFound, "not_found")
 			}
 		})
+	}
+}
+
+// With email verification required, the whole answer to the finish of a sign-up
+// is the same for a new address and for one that has an account, and so is the
+// answer to finishing again: only the random ID and the times differ, with the
+// etag, which is a hash of the rest, and updated_at is always created_at.
+func TestOPAQUEGRPCSignUpAnswersAlike(t *testing.T) {
+	h := newHarness(t, func(s *setup) {
+		s.service = func(o *service.Options) {
+			o.RequireEmailVerification = true
+			// Every reading of the clock is later than the one before, as with a real one.
+			base, reads := o.Clock, new(atomic.Int64)
+			o.Clock = func() time.Time { return base().Add(time.Duration(reads.Add(1)) * 7 * time.Millisecond) }
+		}
+		withOPAQUE(true)(s)
+	})
+	tid, c := h.tenant("acme")
+	const email = "ada@example.com"
+	// finish returns the answer, and everything around it: headers, trailers
+	// and the status with its details.
+	finish := func(id string, record []byte) (*chabipb.User, string) {
+		t.Helper()
+		var header, trailer metadata.MD
+		ctx := metadata.AppendToOutgoingContext(h.basic(c), "x-request-id", "same-request")
+		r, err := h.auth.FinishOPAQUERegister(ctx, &chabipb.FinishOPAQUERegisterRequest{RegistrationId: id, Record: record},
+			grpc.Header(&header), grpc.Trailer(&trailer))
+		st, merr := proto.MarshalOptions{Deterministic: true}.Marshal(status.Convert(err).Proto())
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		// As plain maps: an MD hides the values of most keys when it is printed.
+		return r.GetUser(), fmt.Sprintf("%q %q %q", map[string][]string(header), map[string][]string(trailer), st)
+	}
+	var want, wantAround, wantAgain, owner string
+	for _, state := range []string{"new", "taken, not verified", "taken, verified"} {
+		if state == "taken, verified" {
+			msg, _ := h.env.Mail.Last(email)
+			must(h.auth.ConfirmEmail(h.ctx(), &chabipb.ConfirmEmailRequest{
+				Token: strings.Fields(msg.Body[strings.Index(msg.Body, "chv_"):])[0]}))(t)
+		}
+		id, record := h.opaqueRegistration(c, email)
+		u, around := finish(id, record)
+		if u == nil {
+			t.Fatalf("%s: the finish answered %s", state, around)
+		}
+		at := u.GetCreatedAt()
+		if at == nil || !proto.Equal(at, u.GetUpdatedAt()) {
+			t.Errorf("%s: updated_at %v is not created_at %v", state, u.GetUpdatedAt(), at)
+		}
+		if u.GetId() == "" || u.GetId() == owner {
+			t.Errorf("%s: the answer has no ID, or the account's: %v", state, u)
+		}
+		if tag := service.ETag(&domain.User{ID: u.GetId(), TenantID: tid, Email: email, Name: "Ada",
+			Status: domain.StatusActive, CreatedAt: at.AsTime(), UpdatedAt: at.AsTime()}); u.GetEtag() != tag {
+			t.Errorf("%s: the etag %s is not that of the user in the answer (%s)", state, u.GetEtag(), tag)
+		}
+		shown := proto.Clone(u).(*chabipb.User)
+		shown.Id, shown.Etag, shown.CreatedAt, shown.UpdatedAt = "", "", nil, nil
+		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(shown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := fmt.Sprintf("%q", raw)
+
+		none, again := finish(id, record)
+		if none != nil || !strings.Contains(again, "invalid_input") {
+			t.Errorf("%s: finishing again answered %v %s, want invalid_input", state, none, again)
+		}
+		if owner == "" {
+			owner, want, wantAround, wantAgain = u.GetId(), got, around, again
+		}
+		if got != want || around != wantAround {
+			t.Errorf("%s: the finish answered\n%s %s\nwant, as for a new address,\n%s %s", state, got, around, want, wantAround)
+		}
+		if again != wantAgain {
+			t.Errorf("%s: finishing again answered\n%s\nwant, as for a new address,\n%s", state, again, wantAgain)
+		}
 	}
 }
