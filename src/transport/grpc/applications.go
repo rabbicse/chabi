@@ -25,9 +25,6 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseMember("token_fields", len(req.GetTokenFields()) > 0); err != nil {
-		return nil, err
-	}
 	rep, err := idempotent(req.IdempotencyKey).apply(&m)
 	if err != nil {
 		return nil, err
@@ -61,6 +58,9 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	}
 	if o := req.GetWebauthnOrigins(); len(o) > 0 {
 		in.WebAuthnOrigins = &o
+	}
+	if fields := req.GetTokenFields(); len(fields) > 0 {
+		in.TokenFields = &fields
 	}
 	app, secret, err := a.svc.CreateApplication(ctx, req.GetTenantId(), in, m)
 	if err != nil {
@@ -100,9 +100,6 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseMember("token_fields", req.GetTokenFields() != nil); err != nil {
-		return nil, err
-	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
@@ -110,7 +107,7 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
 		WebAuthnRPID: req.WebauthnRpId, WebAuthnOrigins: replacement(req.GetWebauthnOrigins()),
-		TrackDevices: req.TrackDevices, RequireDPoP: req.RequireDpop,
+		TrackDevices: req.TrackDevices, RequireDPoP: req.RequireDpop, TokenFields: replacement(req.GetTokenFields()),
 	}, m)
 	if err != nil {
 		return nil, err

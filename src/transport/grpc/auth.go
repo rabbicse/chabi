@@ -15,10 +15,7 @@ func (a *api) Register(ctx context.Context, req *chabipb.RegisterRequest) (*chab
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
-		return nil, err
-	}
-	in := service.RegisterInput{Email: req.GetEmail(), Password: req.GetPassword(), Name: req.GetName()}
+	in := service.RegisterInput{Email: req.GetEmail(), Password: req.GetPassword(), Name: req.GetName(), Fields: fieldsInput(req.GetFields())}
 	u, err := a.svc.Register(ctx, app, in, meta(ctx))
 	if err != nil {
 		return nil, err

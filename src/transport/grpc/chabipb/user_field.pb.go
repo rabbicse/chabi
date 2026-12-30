@@ -44,7 +44,9 @@ type UserField struct {
 	Edit string `protobuf:"bytes,8,opt,name=edit,proto3" json:"edit,omitempty"`
 	// Whether users can see their own value. Always true while edit is "user".
 	VisibleToUser bool `protobuf:"varint,9,opt,name=visible_to_user,json=visibleToUser,proto3" json:"visible_to_user,omitempty"`
-	// Whether a sign-up without a value is refused.
+	// Whether registration with a password or with OPAQUE needs a value. A
+	// sign-in with a provider such as Google, which can also create an account,
+	// does not ask for one.
 	RequiredAtSignUp bool                   `protobuf:"varint,10,opt,name=required_at_sign_up,json=requiredAtSignUp,proto3" json:"required_at_sign_up,omitempty"`
 	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
@@ -198,7 +200,7 @@ type CreateUserFieldRequest struct {
 	// Unset means false, or true when edit is "user"; false cannot be sent with
 	// edit "user".
 	VisibleToUser *bool `protobuf:"varint,8,opt,name=visible_to_user,json=visibleToUser,proto3,oneof" json:"visible_to_user,omitempty"`
-	// Unset means false; true needs edit "user".
+	// As in UserField. Unset means false; true needs edit "user".
 	RequiredAtSignUp *bool `protobuf:"varint,9,opt,name=required_at_sign_up,json=requiredAtSignUp,proto3,oneof" json:"required_at_sign_up,omitempty"`
 	// Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
 	// supplied but empty is validation_failed.

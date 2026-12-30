@@ -212,8 +212,9 @@ class AccountServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def UpdateMe(self, request, context):
-        """UpdateMe changes the caller's display name. Nothing else about an
-        account can be changed by its owner through this RPC.
+        """UpdateMe changes the caller's display name and the values of the user
+        fields that users can set (edit "user", see UserFieldService). Nothing else
+        about an account can be changed by its owner through this RPC.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

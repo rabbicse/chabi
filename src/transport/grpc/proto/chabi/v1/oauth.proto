@@ -59,7 +59,8 @@ service OAuthService {
   // code or refresh token is unusable, with no hint about why, and
   // INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
   // whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
-  // "token_too_large": reduce the roles or permissions.
+  // "token_too_large": reduce the roles or permissions, or the application's
+  // token_fields.
   rpc Token(TokenRequest) returns (TokenResponse);
 
   // Revoke ends the session behind a refresh token or an access token of the

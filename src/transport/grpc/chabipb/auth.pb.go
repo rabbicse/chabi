@@ -34,7 +34,8 @@ type RegisterRequest struct {
 	// Display name; optional.
 	Name string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
 	// Values of the tenant's user fields, by name; only the fields whose edit is
-	// "user" can be set. See FieldValue.
+	// "user" can be set. One with required_at_sign_up needs a value (see
+	// ListSignUpFields). See FieldValue.
 	Fields map[string]*FieldValue `protobuf:"bytes,6,rep,name=fields,proto3" json:"fields,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
 }
 
@@ -278,7 +279,9 @@ type SignUpField struct {
 	Options []string `protobuf:"bytes,4,rep,name=options,proto3" json:"options,omitempty"`
 	// The most characters a string can have; 0 for the other types.
 	MaxLength int32 `protobuf:"varint,5,opt,name=max_length,json=maxLength,proto3" json:"max_length,omitempty"`
-	// Whether a sign-up without a value is refused.
+	// Whether Register and StartOPAQUERegister need a value. A sign-in with a
+	// provider such as Google, which can also create an account, does not ask for
+	// one.
 	RequiredAtSignUp bool `protobuf:"varint,6,opt,name=required_at_sign_up,json=requiredAtSignUp,proto3" json:"required_at_sign_up,omitempty"`
 }
 
