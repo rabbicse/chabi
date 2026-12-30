@@ -90,6 +90,9 @@ type Client struct {
 	attempted   bool
 	lastAttempt time.Time // last fetch, successful or not
 	lastFail    string    // reason of the last attempt, "" if it succeeded
+
+	issuersMu sync.Mutex // guards the map and each entry's used; see oidc.go
+	issuers   map[string]*issuerEntry
 }
 
 // New returns a client with its own http.Client: the given timeout and no
