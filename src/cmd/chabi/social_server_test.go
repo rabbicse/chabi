@@ -5,6 +5,8 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -185,5 +187,181 @@ func TestServerSocial(t *testing.T) {
 		if in.logged(s) {
 			t.Errorf("the log contains a secret value")
 		}
+	}
+}
+
+var resetToken = regexp.MustCompile(`chp_[A-Za-z0-9_-]+`)
+
+// TestServerGenericOIDC signs up and in at a generic OpenID Connect provider
+// through the real server (SQLite, migrations, the HTTP API) wired as main
+// wires it, with a fake provider on the loopback address. The provider and the
+// link survive a restart, a password reset removes the link, and a server
+// without CHABI_SOCIAL_OIDC does not use the stored provider.
+func TestServerGenericOIDC(t *testing.T) {
+	oidc := socialtest.NewOIDC(t)
+	exts := server.Extension{Name: "fake-social", Social: socialtest.New(t).ClientWith(oidc, 10*time.Second)}
+	smtp := startSMTP(t, "127.0.0.1:0")
+	dir, env := t.TempDir(), smtpEnv(smtp.ln.Addr().String())
+	env["CHABI_SOCIAL_KEY"] = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	env["CHABI_SOCIAL_OIDC"] = "true"
+	in := start(t, dir, env, exts)
+
+	const (
+		callback   = "https://app.example.com/social"
+		external   = "/api/v1/auth/external/acme-sso"
+		identities = "/api/v1/users/me/external-identities"
+		password   = "correct horse battery"
+	)
+	secrets := []string{socialtest.DefaultClientSecret} // must not be in the audit trail or a log
+	noSecretsLogged := func() {
+		t.Helper()
+		for _, s := range append(oidc.Issued(), secrets...) {
+			if in.logged(s) {
+				t.Error("the log contains a secret value")
+			}
+		}
+	}
+	refused := func(step string, status int, code, path, auth string, body any) {
+		t.Helper()
+		if got, _, gotCode := in.send("POST", path, auth, body); got != status || gotCode != code {
+			t.Fatalf("%s: got %d %s, want %d %s", step, got, gotCode, status, code)
+		}
+	}
+
+	var tenant, app struct {
+		ID           string `json:"id"`
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	type tokens struct {
+		Access string `json:"access_token"`
+		User   struct{ ID, Email string }
+	}
+	in.want("tenant", 201, &tenant, "POST", "/api/v1/tenants", testAdminKey, map[string]any{"slug": "acme", "name": "Acme"})
+	base := "/api/v1/tenants/" + tenant.ID
+	in.want("application", 201, &app, "POST", base+"/applications", testAdminKey, map[string]any{"name": "web",
+		"redirect_uris": []string{callback}})
+	client := fmt.Sprint(app.ClientID, ":", app.ClientSecret)
+
+	// A user who administers this tenant, and nothing else, names the provider.
+	var boss tokens
+	var user struct{ ID string }
+	var roles []struct{ ID, Name string }
+	creds := map[string]any{"email": "boss@example.com", "password": password}
+	in.want("administrator", 201, &user, "POST", "/api/v1/auth/register", client, creds)
+	in.want("roles", 200, &roles, "GET", base+"/roles", testAdminKey, nil)
+	if len(roles) != 1 {
+		t.Fatalf("a new tenant has %d roles", len(roles))
+	}
+	in.want("administrator's role", 204, nil, "PUT", base+"/users/"+user.ID+"/roles/"+roles[0].ID, testAdminKey, nil)
+	in.want("administrator's sign-in", 200, &boss, "POST", "/api/v1/auth/login", client, creds)
+	var view struct {
+		Issuer          string `json:"issuer"`
+		ClientSecretSet bool   `json:"client_secret_set"`
+	}
+	in.want("configure acme-sso", 200, &view, "PUT", base+"/identity-providers/acme-sso", boss.Access, map[string]any{
+		"issuer": oidc.Issuer, "client_id": "cid-oidc", "client_secret": socialtest.DefaultClientSecret,
+		"enabled": true, "allow_sign_up": true, "trust_email_verified": true})
+	if view.Issuer != oidc.Issuer || !view.ClientSecretSet {
+		t.Fatalf("configured %+v", view)
+	}
+
+	// atProvider starts at Chabi, consents at the provider and returns the
+	// body of the finish.
+	grace := socialtest.OIDCUser{Sub: "s-grace", Email: "grace@example.com", Name: "Grace", EmailVerified: true}
+	atProvider := func(step string) map[string]any {
+		t.Helper()
+		var st struct {
+			AuthorizationURL string `json:"authorization_url"`
+			State            string `json:"state"`
+		}
+		in.want(step+": start", 200, &st, "POST", external+"/start", client, map[string]any{"redirect_uri": callback})
+		code, state := oidc.Consent(st.AuthorizationURL, grace)
+		if code == "" || state != st.State {
+			t.Fatalf("%s: the provider refused the authorization URL", step)
+		}
+		secrets = append(secrets, code, state)
+		return map[string]any{"state": state, "code": code}
+	}
+	type link struct{ ID, Provider, Email string }
+
+	// Sign up: the new user is signed in and has the link.
+	var first tokens
+	in.want("sign up", 200, &first, "POST", external+"/finish", client, atProvider("sign up"))
+	if first.User.Email != grace.Email {
+		t.Fatalf("signed up as %q", first.User.Email)
+	}
+	in.want("the new session", 200, &user, "GET", "/api/v1/users/me", first.Access, nil)
+	if user.ID == "" || user.ID != first.User.ID {
+		t.Fatalf("the access token is for %q, not for %q", user.ID, first.User.ID)
+	}
+	var links []link
+	in.want("list", 200, &links, "GET", identities, first.Access, nil)
+	if len(links) != 1 || links[0].Provider != "acme-sso" || links[0].Email != grace.Email {
+		t.Fatalf("links after the sign-up: %+v", links)
+	}
+
+	// After a restart the sealed secret still opens and the link still counts.
+	noSecretsLogged()
+	in.stop()
+	in = start(t, dir, env, exts)
+	var second tokens
+	in.want("sign in after a restart", 200, &second, "POST", external+"/finish", client, atProvider("sign in after a restart"))
+	if second.User.ID != first.User.ID {
+		t.Fatalf("signed in as %q, not as %q", second.User.ID, first.User.ID)
+	}
+
+	// Grace has no password, but her mailbox can set one. The reset removes the
+	// link: the provider account no longer signs her in, the password does.
+	in.want("forgot password", 202, nil, "POST", "/api/v1/auth/password/forgot", client, map[string]any{"email": grace.Email})
+	token := ""
+	for token == "" { // the sign-up has sent her an email too
+		token = resetToken.FindString(smtp.waitFor(t, grace.Email, 10*time.Second).data)
+	}
+	secrets = append(secrets, token)
+	in.want("reset", 204, nil, "POST", "/api/v1/auth/password/reset", "", map[string]any{"token": token, "new_password": password})
+	refused("sign in at the provider after the reset", 403, "external_account_not_linked", external+"/finish", client,
+		atProvider("sign in at the provider after the reset"))
+	var third tokens
+	in.want("sign in with the password", 200, &third, "POST", "/api/v1/auth/login", client,
+		map[string]any{"email": grace.Email, "password": password})
+	if third.User.ID != first.User.ID {
+		t.Fatalf("the password signs in %q, not %q", third.User.ID, first.User.ID)
+	}
+	in.want("list after the reset", 200, &links, "GET", identities, third.Access, nil)
+	if len(links) != 0 {
+		t.Fatalf("links after the reset: %+v", links)
+	}
+
+	// The tenant's audit trail has every step and no secret.
+	status, trail, _ := in.send("GET", base+"/audit-events?limit=100", boss.Access, nil)
+	if status != 200 {
+		t.Fatalf("audit events: %d", status)
+	}
+	for _, typ := range []string{"identity_provider.updated", "user.external.signed_up", "user.external.unlinked", "user.password.reset"} {
+		if !strings.Contains(string(trail), `"type":"`+typ+`"`) {
+			t.Errorf("no %s event", typ)
+		}
+	}
+	for _, s := range append(oidc.Issued(), secrets...) {
+		if strings.Contains(string(trail), s) {
+			t.Error("the audit trail contains a secret value")
+		}
+	}
+
+	// Without the switch the stored provider is as good as not there. start put
+	// the variable in the environment and restores it when the test ends.
+	noSecretsLogged()
+	in.stop()
+	delete(env, "CHABI_SOCIAL_OIDC")
+	if err := os.Unsetenv("CHABI_SOCIAL_OIDC"); err != nil {
+		t.Fatal(err)
+	}
+	in = start(t, dir, env, exts)
+	defer in.stop()
+	requests := oidc.Hits("discovery")
+	refused("start without CHABI_SOCIAL_OIDC", 409, "provider_not_configured", external+"/start", client, map[string]any{"redirect_uri": callback})
+	if oidc.Hits("discovery") != requests {
+		t.Error("the provider was called although CHABI_SOCIAL_OIDC is unset")
 	}
 }
