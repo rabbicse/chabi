@@ -178,7 +178,7 @@ profile = client.update_profile(access_token, fields={"newsletter": True, "team"
   with a Chabi that is older than the fields.
 - **`Claims.fields` has only the fields that the application lists in its `token_fields`,** with the
   values from when the token was issued. An ID token has none.
-- `repr()` of a `User`, a `Profile` or `Claims` shows neither the values nor `raw`, which has them too.
+- `repr()` of a `User`, a `Profile`, an `Invitation` or `Claims` shows neither the values nor `raw`, which has them too.
   `fields` and `raw` themselves print what is in them: do not log them.
 - Declaring fields and setting them for other users is for administrators, through `request`.
 
@@ -216,6 +216,51 @@ The others are `list_groups`, `get_group`, `delete_group`, `list_group_roles`,
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
   meantime. `request` does not give or take these headers either: where you need them, call the
   route with an HTTP library.
+
+### Invite people
+
+An administrator can invite a person by email with roles, groups and field values, also while the
+tenant has closed sign-up (`sign_up` is `invited`; `register` then answers `sign_up_closed`).
+Invitations are new in Chabi too, and not independently reviewed. `ConfidentialClient` and
+`AsyncConfidentialClient` manage them:
+
+```python
+sent = client.create_invitation(admin_token, tenant_id, "grace@example.com",
+                                role_ids=[role_id], group_ids=[group_id], fields={"team": "Research"})
+sent.token  # None: Chabi mailed it
+
+waiting = client.list_invitations(admin_token, tenant_id, limit=100, status="pending")
+client.resend_invitation(admin_token, tenant_id, sent.invitation.id, expires_in_seconds=86400)
+client.revoke_invitation(admin_token, tenant_id, sent.invitation.id)
+```
+
+The page behind the link uses the application's own client. All four clients have these two:
+
+```python
+info = client.inspect_invitation(token)  # tenant_name, email, name, expires_at
+user = client.accept_invitation(token, password, name, fields={"team": None})  # then sign in
+```
+
+- **The token is a secret: whoever has it can create the account.** The SDK sends it in the body only,
+  and hides it in its errors and in `repr()` of `SentInvitation`. `token` and `raw` themselves
+  hold it. Keep it out of logs, load no third-party content on the page of the link, and take it out of the
+  address bar.
+- **`send_email=False`** makes Chabi mail nothing: the token is in `sent.token`, this once, for you to hand
+  over. The address then counts as not verified.
+- **The first argument** is an administrator's token or the root key, with the rules of
+  [groups](#manage-groups): these calls send no client secret, and a DPoP token cannot be used.
+- An argument that is not given is not sent. Without `name` in `accept_invitation` the person has the name
+  of the invitation, and an empty one clears it. `None` for a value of `fields` removes the one from the
+  invitation.
+- The application must be of the invitation's tenant. A bad token is `invalid_verification_token`,
+  whatever is wrong with it.
+- **A new invitation for the same address replaces the open one,** whose token stops working. There is no
+  `Idempotency-Key`: when an answer is lost, make the invitation again.
+- The values of an invitation are gone once it is closed or expired. One that is sent again after it expired
+  has lost them.
+- `accept_invitation` does not sign the user in. When its answer is lost, the account may have been made: try
+  a sign-in with the password.
+- Accepting an invitation with OPAQUE has no method here.
 
 ## Command-line and desktop programs
 

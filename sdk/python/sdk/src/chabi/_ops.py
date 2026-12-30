@@ -18,7 +18,7 @@ import re
 import unicodedata
 import urllib.parse
 from dataclasses import replace
-from typing import Any, Callable, Mapping, TypeVar
+from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from ._secrets import CLIENT_SECRET, SIGN_IN_CLIENT_SECRET
 from ._version import __version__
@@ -32,8 +32,11 @@ from .types import (
     Forwarded,
     Group,
     Introspection,
+    Invitation,
+    InvitationInfo,
     Profile,
     Role,
+    SentInvitation,
     SignUpField,
     Tokens,
     TotpSetup,
@@ -48,6 +51,8 @@ Identify = Callable[[dict[str, Any]], tuple[dict[str, Any], str | None]]
 and the ``Authorization`` value, if it has one."""
 
 _REGISTER = ("POST", "/api/v1/auth/register")
+_INSPECT_INVITATION = ("POST", "/api/v1/auth/invitations/inspect")
+_ACCEPT_INVITATION = ("POST", "/api/v1/auth/invitations/accept")
 _LOGIN = ("POST", "/api/v1/auth/login")
 _LOGIN_MFA = ("POST", "/api/v1/auth/login/mfa")
 _ENROLL = ("POST", "/api/v1/auth/login/mfa/enroll")
@@ -74,8 +79,17 @@ ADD_GROUP_MEMBER = ("PUT", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{use
 REMOVE_GROUP_MEMBER = ("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}")
 LIST_USER_GROUPS = ("GET", "/api/v1/tenants/{tenant_id}/users/{id}/groups")
 
+# The operations on invitations. Chabi takes no Idempotency-Key for them.
+CREATE_INVITATION = ("POST", "/api/v1/tenants/{tenant_id}/invitations")
+LIST_INVITATIONS = ("GET", "/api/v1/tenants/{tenant_id}/invitations")
+GET_INVITATION = ("GET", "/api/v1/tenants/{tenant_id}/invitations/{id}")
+RESEND_INVITATION = ("POST", "/api/v1/tenants/{tenant_id}/invitations/{id}/resend")
+REVOKE_INVITATION = ("DELETE", "/api/v1/tenants/{tenant_id}/invitations/{id}")
+
 ROUTES: tuple[tuple[str, str], ...] = (
     _REGISTER,
+    _INSPECT_INVITATION,
+    _ACCEPT_INVITATION,
     _LOGIN,
     _LOGIN_MFA,
     _ENROLL,
@@ -99,6 +113,11 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ADD_GROUP_MEMBER,
     REMOVE_GROUP_MEMBER,
     LIST_USER_GROUPS,
+    CREATE_INVITATION,
+    LIST_INVITATIONS,
+    GET_INVITATION,
+    REVOKE_INVITATION,
+    RESEND_INVITATION,
 )
 """Every route the builders use."""
 
@@ -148,6 +167,27 @@ def _put_flag(body: dict[str, Any], name: str, value: object) -> None:
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be True or False")
     body[name] = value
+
+
+def _put_number(body: dict[str, Any], name: str, value: object) -> None:
+    if value is None:
+        return
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{name} must be a whole number")
+    body[name] = value
+
+
+def _put_texts(body: dict[str, Any], name: str, value: object) -> None:
+    """A list of strings. A string alone is refused: to Python it is a sequence of strings too."""
+    if value is None:
+        return
+    if (
+        isinstance(value, (str, bytes, bytearray))
+        or not isinstance(value, Sequence)
+        or not all(isinstance(one, str) for one in value)
+    ):
+        raise TypeError(f"{name} must be a list of strings")
+    body[name] = list(value)
 
 
 def _put_fields(body: dict[str, Any], fields: object) -> None:
@@ -290,6 +330,23 @@ def build_register(
     _put_text(body, "name", name)
     _put_fields(body, fields)
     return _post(identify, _REGISTER, body)
+
+
+def build_inspect_invitation(identify: Identify, token: str) -> Request:
+    return _post(identify, _INSPECT_INVITATION, {"token": need(token, "token")})
+
+
+def build_accept_invitation(
+    identify: Identify,
+    token: str,
+    password: str,
+    name: str | None = None,
+    fields: Mapping[str, FieldValue | None] | None = None,
+) -> Request:
+    body: dict[str, Any] = {"token": need(token, "token"), "password": need(password, "password")}
+    _put_text(body, "name", name)
+    _put_fields(body, fields)
+    return _post(identify, _ACCEPT_INVITATION, body)
 
 
 def build_login(
@@ -509,17 +566,25 @@ def _segment(value: object, name: str) -> str:
     return urllib.parse.quote(text, safe="")
 
 
-def path_for(path: str, ids: Mapping[str, object], page: Mapping[str, object] | None = None) -> str:
-    """The path of a route with the IDs in place of each ``{name}``, in order, and a page as its query."""
+def path_for(
+    path: str,
+    ids: Mapping[str, object],
+    page: Mapping[str, object] | None = None,
+    filters: Mapping[str, object] | None = None,
+) -> str:
+    """The path of a route with the IDs in place of each ``{name}``, in order, and as its query a page,
+    whose values are numbers, and filters, whose values are texts."""
     filled = iter([_segment(value, name) for name, value in ids.items()])
     path = re.sub(r"\{\w+\}", lambda _: next(filled), path)
-    query: dict[str, int] = {}
+    query: dict[str, int | str] = {}
     for name, number in (page or {}).items():
         if number is None:
             continue
         if not isinstance(number, int) or isinstance(number, bool):
             raise TypeError(f"{name} must be a whole number")
         query[name] = number
+    for name, text in (filters or {}).items():
+        _put_text(query, name, text)
     return f"{path}?{urllib.parse.urlencode(query)}" if query else path
 
 
@@ -530,6 +595,33 @@ def group_body(name: str | None, description: str | None) -> dict[str, Any]:
         body["name"] = need(name, "name")
     _put_text(body, "description", description)
     return body
+
+
+def invitation_sending(expires_in_seconds: int | None, send_email: bool | None) -> dict[str, Any]:
+    """The members of a resend that are given; a create has them too."""
+    body: dict[str, Any] = {}
+    _put_number(body, "expires_in_seconds", expires_in_seconds)
+    _put_flag(body, "send_email", send_email)
+    return body
+
+
+def invitation_body(
+    email: str,
+    *,
+    name: str | None,
+    role_ids: Sequence[str] | None,
+    group_ids: Sequence[str] | None,
+    fields: Mapping[str, FieldValue | None] | None,
+    expires_in_seconds: int | None,
+    send_email: bool | None,
+) -> dict[str, Any]:
+    """The members of a new invitation that are given."""
+    body: dict[str, Any] = {"email": need(email, "email")}
+    _put_text(body, "name", name)
+    _put_texts(body, "role_ids", role_ids)
+    _put_texts(body, "group_ids", group_ids)
+    _put_fields(body, fields)
+    return {**body, **invitation_sending(expires_in_seconds, send_email)}
 
 
 # -- answers --------------------------------------------------------------
@@ -656,6 +748,36 @@ def read_members(response: Response) -> list[User]:
     return _list(read(response), "the list of members", to_user)
 
 
+def read_inspect_invitation(response: Response) -> InvitationInfo:
+    raw = _object(read(response), "the invitation")
+    return InvitationInfo(
+        tenant_name=_text(raw, "tenant_name"),
+        email=_text(raw, "email"),
+        name=_optional_text(raw, "name") or "",
+        expires_at=_text(raw, "expires_at"),
+        raw=raw,
+    )
+
+
+def read_accept_invitation(response: Response) -> User:
+    return to_user(read(response))
+
+
+def read_invitation(response: Response) -> Invitation:
+    return to_invitation(read(response))
+
+
+def read_invitations(response: Response) -> list[Invitation]:
+    return _list(read(response), "the list of invitations", to_invitation)
+
+
+def read_sent_invitation(response: Response) -> SentInvitation:
+    raw = _object(read(response), "the sent invitation")
+    return SentInvitation(
+        invitation=to_invitation(raw.get("invitation")), token=_optional_text(raw, "token"), raw=raw
+    )
+
+
 # -- from an answer to a result -------------------------------------------
 
 
@@ -779,6 +901,29 @@ def to_role(answer: Any) -> Role:
         permissions=_texts(raw, "permissions"),
         created_at=_text(raw, "created_at"),
         updated_at=_text(raw, "updated_at"),
+        raw=raw,
+    )
+
+
+def to_invitation(answer: Any) -> Invitation:
+    raw = _object(answer, "the invitation")
+    return Invitation(
+        id=_text(raw, "id"),
+        tenant_id=_text(raw, "tenant_id"),
+        email=_text(raw, "email"),
+        name=_optional_text(raw, "name") or "",
+        status=_text(raw, "status"),
+        role_ids=_texts(raw, "role_ids"),
+        group_ids=_texts(raw, "group_ids"),
+        invited_by_type=_text(raw, "invited_by_type"),
+        invited_by=_optional_text(raw, "invited_by") or "",
+        mailed=_flag(raw, "mailed"),
+        user_id=_optional_text(raw, "user_id"),
+        expires_at=_text(raw, "expires_at"),
+        created_at=_text(raw, "created_at"),
+        updated_at=_text(raw, "updated_at"),
+        closed_at=_optional_text(raw, "closed_at"),
+        fields=_fields(raw),
         raw=raw,
     )
 

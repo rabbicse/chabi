@@ -40,6 +40,8 @@ _DEVICE = ("device_token", "remember_device")
 _MEMBERS = {
     "/api/v1/auth/register": (*_CLIENT, "email", "password", "name", "fields"),
     "/api/v1/users/me": ("name", "fields"),
+    "/api/v1/auth/invitations/inspect": (*_CLIENT, "token"),
+    "/api/v1/auth/invitations/accept": (*_CLIENT, "token", "password", "name", "fields"),
     "/api/v1/auth/login": (*_CLIENT, "email", "password", "device_token"),
     "/api/v1/auth/login/mfa": (*_CLIENT, "mfa_token", "mfa_code", "enrollment_token", *_DEVICE),
     "/api/v1/auth/login/mfa/enroll": (*_CLIENT, "enrollment_token"),
@@ -522,7 +524,7 @@ class FakeChabi:
             return _Answer(status, headers={"Location": f"{self.url}/api/v1/auth/login"})
         if path == "/garbage":
             return _Answer(200, raw=self.garbage)
-        answer = _groups(method, path, headers, body)
+        answer = _managed(method, path, headers, body)
         if answer is not None:
             return answer
         with self._lock:
@@ -541,6 +543,10 @@ class FakeChabi:
             payload = _json(path, headers, body)
             if path == "/api/v1/auth/register":
                 return self._register(headers, payload)
+            if path == "/api/v1/auth/invitations/inspect":
+                return self._inspect_invitation(headers, payload)
+            if path == "/api/v1/auth/invitations/accept":
+                return self._accept_invitation(headers, payload)
             if path == "/api/v1/auth/login":
                 return self._login(headers, payload)
             if path == "/api/v1/auth/login/mfa":
@@ -616,6 +622,20 @@ class FakeChabi:
         self.add_user(email, password, name=str(body.get("name") or ""), email_verified=False)
         self._users[email]["fields"] = values
         return _Answer(201, {"data": _public(self._users[email])})
+
+    def _inspect_invitation(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
+        self._client(headers, body)
+        if body.get("token") != INVITATION_TOKEN:
+            raise _error(400, "invalid_verification_token", "verification token is invalid or expired")
+        return _Answer(200, {"data": INVITATION_INFO})
+
+    def _accept_invitation(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
+        """The invitation can be accepted again: a test uses the same fake for several clients."""
+        self._client(headers, body)
+        if body.get("token") != INVITATION_TOKEN or not body.get("password"):
+            raise _error(400, "invalid_verification_token", "verification token is invalid or expired")
+        user = {**INVITATION_INFO, "id": "user-9", "email_verified": True, "fields": _fields({"seats": 3}, body)}
+        return _Answer(201, {"data": _public({**user, "name": body.get("name", user["name"])})})
 
     def _confirm_email(self, body: dict[str, Any]) -> _Answer:
         """One of the two routes that take no ``client_id`` at all."""
@@ -976,7 +996,7 @@ def _public(user: dict[str, Any]) -> dict[str, Any]:
 # -- groups ---------------------------------------------------------------
 
 ADMIN_TOKEN = "ADMIN-TOKEN-MARKER"
-"""The only bearer token that the routes of groups take."""
+"""The only bearer token that the routes of groups and invitations take."""
 
 GROUP: dict[str, Any] = {
     "id": "group-1",
@@ -1023,24 +1043,75 @@ _GROUP_ROUTES: dict[tuple[str, str], Any] = {
 }
 
 
-def _groups(method: str, path: str, headers: dict[str, str], body: bytes) -> _Answer | None:
-    """The answer of a route of groups, or ``None`` for any other. ``path`` is as it was sent."""
+# -- invitations ----------------------------------------------------------
+
+INVITATION_TOKEN = "chi_INVITE-TOKEN-MARKER"
+"""The token of the one invitation that the fake knows."""
+
+INVITATION: dict[str, Any] = {
+    "id": "invitation-1",
+    "tenant_id": "tenant-1",
+    "email": "grace@example.com",
+    "name": "Grace",
+    "status": "pending",
+    "role_ids": ["role-1"],
+    "group_ids": ["group-1", "group-2"],
+    "fields": {"team": "TEAM-MARKER", "seats": 3, "vip": True},
+    "invited_by_type": "root",
+    "invited_by": "admin-key",
+    "mailed": False,
+    "expires_at": "2027-01-06T10:00:00.5Z",
+    "created_at": "2026-12-30T10:00:00Z",
+    "updated_at": "2026-12-30T11:00:00Z",
+    "color": "blue",  # which the SDK does not know
+}
+CLOSED_INVITATION: dict[str, Any] = {
+    **INVITATION,
+    "status": "accepted",
+    "fields": {},
+    "user_id": "user-9",
+    "closed_at": "2026-12-30T12:00:00Z",
+}
+INVITATION_INFO: dict[str, Any] = {
+    "tenant_name": "Example",
+    "email": "grace@example.com",
+    "name": "Grace",
+    "expires_at": "2027-01-06T10:00:00.5Z",
+}
+
+_SENDING = ("expires_in_seconds", "send_email")
+_SENT = {"invitation": INVITATION, "token": INVITATION_TOKEN}
+# What each route answers, and the members it knows.
+_INVITATION_ROUTES: dict[tuple[str, str], tuple[Any, tuple[str, ...]]] = {
+    ("POST", "tenants/*/invitations"): (_SENT, ("email", "name", "role_ids", "group_ids", "fields", *_SENDING)),
+    ("GET", "tenants/*/invitations"): ([INVITATION, CLOSED_INVITATION], ()),
+    ("GET", "tenants/*/invitations/*"): (INVITATION, ()),
+    ("POST", "tenants/*/invitations/*/resend"): (_SENT, _SENDING),
+    ("DELETE", "tenants/*/invitations/*"): (None, ()),
+}
+
+
+def _managed(method: str, path: str, headers: dict[str, str], body: bytes) -> _Answer | None:
+    """The answer of a route of groups or invitations, or ``None`` for any other. ``path`` is as it was sent."""
     if not path.startswith("/api/v1/tenants/"):
         return None
     segments = path.removeprefix("/api/v1/").split("/")
     segments[1::2] = ["*"] * len(segments[1::2])
     route = (method, "/".join(segments))
-    if route not in _GROUP_ROUTES:
+    if route not in _GROUP_ROUTES and route not in _INVITATION_ROUTES:
         return None
     if headers.get("authorization") != f"Bearer {ADMIN_TOKEN}":
         raise _error(401, "unauthenticated", "authentication is required")
     given: dict[str, Any] = {}
     if method in ("POST", "PATCH"):
         given = _json("", headers, body)
-        if set(given) - {"name", "description"}:
+        if set(given) - set(_INVITATION_ROUTES.get(route, (None, ("name", "description")))[1]):
             raise _error(400, "invalid_json", "request body must be a valid JSON object: unknown field")
     elif body:
         raise _error(400, "invalid_json", "this route takes no body")
+    if route in _INVITATION_ROUTES:
+        data = _INVITATION_ROUTES[route][0]
+        return _Answer(204) if data is None else _Answer(200, {"data": data})
     data = _GROUP_ROUTES[route]
     if data is None:
         return _Answer(204)

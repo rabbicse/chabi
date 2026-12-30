@@ -25,8 +25,11 @@ from .types import (
     Forwarded,
     Group,
     Introspection,
+    Invitation,
+    InvitationInfo,
     Profile,
     Role,
+    SentInvitation,
     SignUpField,
     Tokens,
     TotpSetup,
@@ -121,10 +124,12 @@ class ConfidentialRules(ClientRules):
         ids: Mapping[str, object],
         body: Any = None,
         page: Mapping[str, object] | None = None,
+        filters: Mapping[str, object] | None = None,
     ) -> Request:
         """A call of an administrator. Without a ``bearer`` it is refused, and not sent with the client secret."""
         method, path = route
-        return self._other(method, _ops.path_for(path, ids, page), body, _ops.need(bearer, "bearer"), False)
+        target = _ops.path_for(path, ids, page, filters)
+        return self._other(method, target, body, _ops.need(bearer, "bearer"), False)
 
     def _made_for(self, request: Request, forwarded: Forwarded | None) -> Request:
         return add_headers(request, _ops.forwarded_headers(forwarded))
@@ -183,6 +188,38 @@ class PublicClient(PublicRules):
         ``details``).
         """
         return _ops.read_register(self._send(_ops.build_register(self._identify, email, password, name, fields)))
+
+    def inspect_invitation(self, token: str) -> InvitationInfo:
+        """What an invitation is for, to greet the person with. It does not use the ``token`` up.
+
+        The token is a secret from a link: keep it out of logs, and take it out of the address bar.
+        A bad one is ``invalid_verification_token``, whatever is wrong with it: unknown, used,
+        expired, revoked, replaced, or of another tenant than this application.
+        """
+        request = _ops.build_inspect_invitation(self._identify, token)
+        return _ops.read_inspect_invitation(self._send(request))
+
+    def accept_invitation(
+        self,
+        token: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> User:
+        """Makes the account of the person who is invited, also while the tenant has closed sign-up.
+
+        It does not sign the user in: go on with a sign-in. ``name`` and ``fields`` are as in
+        ``register``; without a ``name`` that of the invitation stays, an empty one clears it, and
+        ``None`` for a value of ``fields`` removes the one the invitation gives.
+
+        A bad token is ``invalid_verification_token``. ``email_taken``: the address has an account by
+        now. ``invitation_in_progress``: another request is accepting this invitation.
+        ``validation_failed`` does not use the token up. When the answer is lost, the account may
+        have been made: try a sign-in with the password.
+        """
+        request = _ops.build_accept_invitation(self._identify, token, password, name, fields)
+        return _ops.read_accept_invitation(self._send(request))
 
     def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
         """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
@@ -421,12 +458,13 @@ class ConfidentialClient(ConfidentialRules):
     configuration, never from code. The program that has it must not leave the server.
 
     The client ID and the secret go as HTTP Basic with every call but ``profile``, ``update_profile``,
-    ``authorize`` and those for groups. With ``request`` they go only with a POST, not with
+    ``authorize`` and an administrator's. With ``request`` they go only with a POST, not with
     ``bearer`` or ``identify=False``, and never to ``/api/v1/oauth/authorize``.
     The secret goes nowhere else, and ``repr()`` does not show it; ``vars()`` does, as of
     any Python object.
 
-    The methods for groups are an administrator's. ``bearer`` is the access token of one, or
+    The methods for groups are an administrator's, and so are those that make, read, resend and
+    revoke invitations. ``bearer`` is the access token of one, or
     Chabi's root key: whoever has either controls the tenant, or all of Chabi, so it stays on
     the server too. They give the ``data`` of an answer only, without its ``ETag``.
 
@@ -481,6 +519,39 @@ class ConfidentialClient(ConfidentialRules):
         """
         request = _ops.build_register(self._identify, email, password, name, fields)
         return _ops.read_register(self._send(request, forwarded))
+
+    def inspect_invitation(self, token: str, *, forwarded: Forwarded | None = None) -> InvitationInfo:
+        """What an invitation is for, to greet the person with. It does not use the ``token`` up.
+
+        The token is a secret from a link: keep it out of logs, and take it out of the address bar.
+        A bad one is ``invalid_verification_token``, whatever is wrong with it: unknown, used,
+        expired, revoked, replaced, or of another tenant than this application.
+        """
+        request = _ops.build_inspect_invitation(self._identify, token)
+        return _ops.read_inspect_invitation(self._send(request, forwarded))
+
+    def accept_invitation(
+        self,
+        token: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> User:
+        """Makes the account of the person who is invited, also while the tenant has closed sign-up.
+
+        It does not sign the user in: go on with a sign-in. ``name`` and ``fields`` are as in
+        ``register``; without a ``name`` that of the invitation stays, an empty one clears it, and
+        ``None`` for a value of ``fields`` removes the one the invitation gives.
+
+        A bad token is ``invalid_verification_token``. ``email_taken``: the address has an account by
+        now. ``invitation_in_progress``: another request is accepting this invitation.
+        ``validation_failed`` does not use the token up. When the answer is lost, the account may
+        have been made: try a sign-in with the password.
+        """
+        request = _ops.build_accept_invitation(self._identify, token, password, name, fields)
+        return _ops.read_accept_invitation(self._send(request, forwarded))
 
     def login(
         self,
@@ -857,3 +928,105 @@ class ConfidentialClient(ConfidentialRules):
         """All groups a user is in, sorted by name. There are at most 50."""
         request = self._manage(_ops.LIST_USER_GROUPS, bearer, {"tenant_id": tenant_id, "user_id": user_id})
         return _ops.read_groups(self._send(request, forwarded))
+
+    # -- invitations, for an administrator of the tenant --
+
+    def create_invitation(
+        self,
+        bearer: str,
+        tenant_id: str,
+        email: str,
+        *,
+        name: str | None = None,
+        role_ids: Sequence[str] | None = None,
+        group_ids: Sequence[str] | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        expires_in_seconds: int | None = None,
+        send_email: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> SentInvitation:
+        """Invites a person: new, not independently reviewed.
+
+        Chabi mails the token to the address, unless ``send_email`` is ``False``: then the result has
+        the ``token``, a secret to hand over yourself. The token works for ``expires_in_seconds``:
+        from 3600 to 2592000, and 604800 (a week) unless given.
+
+        The person gets the roles, the groups and the values of ``fields``, also of fields that only
+        administrators see. A role with the permission ``chabi:admin`` makes them an administrator
+        of the tenant.
+
+        An open invitation for the same address is replaced, and its token stops working. So when an
+        answer is lost, making the invitation again is safe, and mails again. ``email_taken``: the
+        address has an account. ``invitation_in_progress``: the open invitation is being accepted.
+        ``conflict``: others invited the same address at the same time.
+        """
+        body = _ops.invitation_body(
+            email,
+            name=name,
+            role_ids=role_ids,
+            group_ids=group_ids,
+            fields=fields,
+            expires_in_seconds=expires_in_seconds,
+            send_email=send_email,
+        )
+        request = self._manage(_ops.CREATE_INVITATION, bearer, {"tenant_id": tenant_id}, body)
+        return _ops.read_sent_invitation(self._send(request, forwarded))
+
+    def list_invitations(
+        self,
+        bearer: str,
+        tenant_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        status: str | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> list[Invitation]:
+        """One page of the invitations of the tenant, the newest first; as ``list_groups``.
+
+        ``status`` is ``pending``, ``accepted``, ``revoked`` or ``expired``, and leaves the others out.
+        """
+        page, filters = {"limit": limit, "offset": offset}, {"status": status}
+        request = self._manage(
+            _ops.LIST_INVITATIONS, bearer, {"tenant_id": tenant_id}, page=page, filters=filters
+        )
+        return _ops.read_invitations(self._send(request, forwarded))
+
+    def get_invitation(
+        self, bearer: str, tenant_id: str, invitation_id: str, *, forwarded: Forwarded | None = None
+    ) -> Invitation:
+        """An invitation, without its token."""
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        return _ops.read_invitation(self._send(self._manage(_ops.GET_INVITATION, bearer, ids), forwarded))
+
+    def resend_invitation(
+        self,
+        bearer: str,
+        tenant_id: str,
+        invitation_id: str,
+        *,
+        expires_in_seconds: int | None = None,
+        send_email: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> SentInvitation:
+        """Gives a pending or expired invitation a new token and a new lifetime; the old token stops working.
+
+        ``expires_in_seconds``, ``send_email`` and the result are as in ``create_invitation``: what
+        was given there does not count here. The values of the fields of an expired invitation are
+        gone. ``invitation_closed``: it was accepted or revoked.
+        """
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        body = _ops.invitation_sending(expires_in_seconds, send_email)
+        request = self._manage(_ops.RESEND_INVITATION, bearer, ids, body)
+        return _ops.read_sent_invitation(self._send(request, forwarded))
+
+    def revoke_invitation(
+        self, bearer: str, tenant_id: str, invitation_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """Ends an invitation, also an expired one: its token stops working.
+
+        ``invitation_closed``: it was accepted or revoked before. ``invitation_in_progress``: it is
+        being accepted at this moment.
+        """
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        _ops.read_nothing(self._send(self._manage(_ops.REVOKE_INVITATION, bearer, ids), forwarded))

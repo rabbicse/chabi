@@ -30,6 +30,7 @@ REQUIRED = (
     "test_live_a_server_sets_up_the_second_factor_a_tenant_requires",
     "test_live_pkce_sets_up_the_second_factor_and_a_session_takes_the_tokens",
     "test_live_custom_fields_from_the_form_to_the_token",
+    "test_live_an_invitation_while_sign_up_is_closed",
 )
 
 

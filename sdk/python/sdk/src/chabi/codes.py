@@ -35,6 +35,8 @@ class Codes:
     ACCOUNT_DISABLED = "account_disabled"
     EMAIL_NOT_VERIFIED = "email_not_verified"
     SIGN_UP_CLOSED = "sign_up_closed"
+    INVITATION_CLOSED = "invitation_closed"
+    INVITATION_IN_PROGRESS = "invitation_in_progress"
     NOT_FOUND = "not_found"
     EMAIL_TAKEN = "email_taken"
     NAME_TAKEN = "name_taken"
