@@ -189,12 +189,13 @@ type RegisterInput struct {
 // closed sign-up.
 //
 // When email verification is required, registering an address that already
-// has an account answers exactly like a new registration, so the endpoint
-// cannot be used to find out who has an account. The owner of the address is
-// told by email instead, and the returned user is a placeholder that is never
-// stored. Without required verification the caller learns of the conflict
-// (ErrEmailTaken): an unverified address proves nothing about its owner, so
-// there is no inbox to move the answer to.
+// has an account answers exactly like a new registration, so its answer does
+// not say who has an account (a sign-in with the same password afterwards
+// still does). The owner of the address is told by email instead, and the
+// returned user is a placeholder that is never stored. Without required
+// verification the caller learns of the conflict (ErrEmailTaken): an
+// unverified address proves nothing about its owner, so there is no inbox to
+// move the answer to.
 func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*UserView, error) {
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
@@ -203,9 +204,11 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.createUser(ctx, security.NewID(), app.TenantID, n)
+	// One reading of the clock for both answers, before the email is looked up.
+	u := s.newUser(security.NewID(), app.TenantID, n)
+	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, n, m)
+		return s.registerTaken(ctx, app, u, n, m)
 	}
 	if err != nil {
 		return nil, err
@@ -225,10 +228,13 @@ func (s *Service) registered(ctx context.Context, app *domain.Application, u *do
 // registerTaken handles a registration for an address that has an account.
 // The input was fully validated (and the password hashed, or the OPAQUE
 // upload checked) before the conflict was found, so the work done matches a
-// real sign-up. The answer has the values that were sent, as a new user's has;
-// the values of the account's owner are neither read nor changed.
-func (s *Service) registerTaken(ctx context.Context, app *domain.Application, n *newUser, m Meta) (*UserView, error) {
-	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, n.email)
+// real sign-up. u is the user that could not be stored, made from n. The answer
+// is made from it, with the values that were sent and the times it already had:
+// a time read here, after the lookup and the audit event, would lie later in the
+// request than that of a new user. The values of the account's owner are neither
+// read nor changed.
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, u *domain.User, n *newUser, m Meta) (*UserView, error) {
+	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, u.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -244,9 +250,8 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, n 
 		s.deliver(ctx, mailer.Message{To: existing.Email, Subject: "You already have an account", Body: body})
 	}
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
-	now := s.now()
-	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: n.email, Name: n.name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared)
+	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, Name: u.Name,
+		Status: u.Status, CreatedAt: u.CreatedAt, UpdatedAt: u.CreatedAt, Fields: u.Fields}, n.fields.declared)
 }
 
 // newUser is what a new user is made of, already checked.
@@ -296,19 +301,32 @@ func checkEmailAndName(rawEmail, rawName string) (email, name string, err error)
 	return email, name, nil
 }
 
-// createUser stores a new user with the given ID. Any conflict, of the email or
-// the ID, is ErrEmailTaken.
-func (s *Service) createUser(ctx context.Context, id, tenantID string, n *newUser) (*domain.User, error) {
+// newUser is n as a new user with the given ID, created now. It stores nothing.
+// Sign-up calls it before the address is looked up, for a new address and a
+// taken one alike.
+func (s *Service) newUser(id, tenantID string, n *newUser) *domain.User {
 	now := s.now()
-	u := &domain.User{ID: id, TenantID: tenantID, Email: n.email, Name: n.name, PasswordHash: n.hash,
+	return &domain.User{ID: id, TenantID: tenantID, Email: n.email, Name: n.name, PasswordHash: n.hash,
 		Status: domain.StatusActive, EmailVerified: n.verified, CreatedAt: now, UpdatedAt: now, Fields: n.values}
-	if err := s.store.CreateUser(ctx, u); err != nil {
-		if errors.Is(err, domain.ErrConflict) {
-			return nil, domain.ErrEmailTaken
-		}
+}
+
+// createUser stores n as a new user with the given ID.
+func (s *Service) createUser(ctx context.Context, id, tenantID string, n *newUser) (*domain.User, error) {
+	u := s.newUser(id, tenantID, n)
+	if err := s.insertUser(ctx, u); err != nil {
 		return nil, err
 	}
 	return u, nil
+}
+
+// insertUser stores a new user. Any conflict, of the email or the ID, is
+// ErrEmailTaken.
+func (s *Service) insertUser(ctx context.Context, u *domain.User) error {
+	err := s.store.CreateUser(ctx, u)
+	if errors.Is(err, domain.ErrConflict) {
+		return domain.ErrEmailTaken
+	}
+	return err
 }
 
 // Login verifies credentials and opens a session. For a user with MFA, it

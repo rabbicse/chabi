@@ -589,16 +589,19 @@ sequenceDiagram
   only one, with `invalid_input`.
 
 **Registering** also takes two requests. The start picks a new record ID and answers the
-client's registration request for `tenant_id:user_id`. Nothing is stored: the
+client's registration request for `tenant_id:user_id`. The start stores nothing: the
 `registration_id` is sealed (AES-256-GCM), lasts 5 minutes, and names its kind, its owner
 and its user, so it can be finished only by the same kind of request from the same owner,
 and it stores a record for that one user only.
 
 - **Sign-up** (owner: the application). The start checks the email and name and picks the
-  new user's ID. The finish creates the user with that ID and stores the record; a replay
-  hits the same ID and is refused. A replay within the 5 minutes after that user was
-  deleted, though, creates the user again with the same ID (the same `sub`). A taken email
-  is answered as `/auth/register` answers it.
+  new user's ID. The finish checks the request, reads the tenant's [user fields](../user-fields.md)
+  if values were sent, and drops those that the user may not set any more. Then it uses up the
+  `registration_id` (`UseDPoPProof`, below), and only then creates the user with that ID and stores the record. A
+  replay is refused with `invalid_input`, whether the email was new or taken, and also after the
+  user was deleted. If the finish fails after that, the app starts again. A taken email is
+  answered as `/auth/register` answers it. Storing the record moves the user's `updated_at` on;
+  the answer has `created_at` in both fields, as the placeholder for a taken email has.
 - **Switch** (owner: the signed-in user), for a password user or one with a record. Both
   requests need a session signed in within 5 minutes. The start checks the lock, counts an
   attempt and seals a MAC of the user's password hash; the finish requires it unchanged,
@@ -1109,7 +1112,7 @@ at a time with an atomic rename.
 | Recovery code | 80 random bits, as `XXXX-XXXX-XXXX-XXXX` | HMAC-SHA256, tied to its user and MFA record |
 | `mfa_token` | AES-256-GCM ciphertext | Not stored |
 | OPAQUE `login_id` | `chl_` + 256 random bits | SHA-256; the expected MAC is stored with it, AES-256-GCM |
-| OPAQUE `registration_id` | AES-256-GCM ciphertext | Not stored |
+| OPAQUE `registration_id` | AES-256-GCM ciphertext | Not stored. For a sign-up that was finished, a SHA-256 of its record ID |
 | OPAQUE record | Uploaded by the client | As uploaded; not the password |
 | Social sign-in `state` | `chx_` + 256 random bits | SHA-256 |
 | Social PKCE verifier, nonce and authorization request | 32 random bytes in base64url; `chn_` + 256 random bits; JSON | AES-256-GCM, tied to the state's row |
@@ -1875,12 +1878,13 @@ stores have one such gap, between their two queries, and MongoDB has up to three
 **Tokens bound to a key** (new, not independently reviewed) add two columns with defaults,
 `applications.require_dpop` (false) and `refresh_tokens.dpop_jkt` (empty: not bound), and the
 table `dpop_proofs` (migration `0018_dpop` on PostgreSQL and SQLite, `0015_dpop` on MySQL). It
-holds the proofs that were used:
+holds the proofs that were used, and the OPAQUE sign-ups (experimental, off by default) that were
+finished:
 
 | Column | Content |
 |---|---|
-| `id` (primary key) | SHA-256 of the key's thumbprint and the proof's `jti`. The thumbprint is part of it, so one client cannot use up another's `jti` |
-| `expires_at` | 70 seconds after the proof was recorded: its longest age plus the clock tolerance |
+| `id` (primary key) | SHA-256 of the key's thumbprint and the proof's `jti`. The thumbprint is part of it, so one client cannot use up another's `jti`. For an OPAQUE sign-up, SHA-256 of a fixed word and the record ID, which can never be the ID of a proof |
+| `expires_at` | 70 seconds after the proof was recorded: its longest age plus the clock tolerance. For an OPAQUE sign-up, when its `registration_id` expires |
 
 It has no foreign keys. Cleanup keeps a record for a day after it expires. On MongoDB,
 `dpop_proofs` is a collection with an index on `expires_at`, and the two fields read as false and

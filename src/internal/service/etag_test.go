@@ -496,8 +496,9 @@ func TestUpdatedAtMovesForwardOnOtherWrites(t *testing.T) {
 		plusOne(t, before.UpdatedAt, w.user(u.ID).UpdatedAt)
 
 		v, rec := w.signUp("bob@example.com")
-		if got := w.user(v.ID); !got.UpdatedAt.Equal(got.CreatedAt.Add(time.Millisecond)) || !got.UpdatedAt.Equal(v.UpdatedAt) || rec == nil {
-			t.Fatalf("sign-up: stored updated_at %v, created %v, returned %v; want created+1ms", got.UpdatedAt, got.CreatedAt, v.UpdatedAt)
+		// The answer has the time of the first write: TestOPAQUESignUpAnswersAlike.
+		if got := w.user(v.ID); !got.UpdatedAt.Equal(got.CreatedAt.Add(time.Millisecond)) || !got.CreatedAt.Equal(v.UpdatedAt) || rec == nil {
+			t.Fatalf("sign-up: stored updated_at %v, created %v, returned %v; want created+1ms stored and created returned", got.UpdatedAt, got.CreatedAt, v.UpdatedAt)
 		}
 	})
 }
@@ -1101,10 +1102,12 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 			t.Fatal("a failed sign-up was audited")
 		}
 		s.reset(nil, false)
-		u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
+		again, err := w.signUpFinish(r)
+		wantUsed(t, "after a failed finish", again, err)
+		u, err := w.signUpFinish(w.signUpStart("bob@example.com"))
 		must(t, err)
 		if got := w.user(u.ID); got.PasswordHash != w.record(u.ID).PasswordHash() {
-			t.Fatalf("finished again, %+v; want the record's hash", got)
+			t.Fatalf("started again, %+v; want the record's hash", got)
 		}
 	})
 	t.Run("sign-up keeps a user whose password another request set", func(t *testing.T) {

@@ -551,9 +551,7 @@ func TestTakenAddressAnswersWithTheSameFields(t *testing.T) {
 				}
 				answers[email] = strings.NewReplacer(v.ID, "<id>", email, "<email>").Replace(string(b))
 			}
-			// Only updated_at can differ, by the millisecond that storing the
-			// record adds, as it did before.
-			if how == "password" && answers["new@example.com"] != answers["ada@example.com"] {
+			if answers["new@example.com"] != answers["ada@example.com"] {
 				t.Fatalf("the answers differ: %v", answers)
 			}
 			for _, bad := range []raws{nil, sent("team", "5"), sent("team", `"x"`, "rating", `"x"`), sent("team", `"x"`, "size", "1.0")} {

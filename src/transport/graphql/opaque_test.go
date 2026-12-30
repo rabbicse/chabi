@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1025,6 +1026,75 @@ func TestOPAQUEGraphQLThrottled(t *testing.T) {
 					t.Errorf("on=%v, %s, as %s: got %s, want rate_limited", on, f.name, who, r.Raw)
 				}
 			}
+		}
+	}
+}
+
+// With email verification required, the whole answer to the finish of a sign-up
+// is the same for a new address and for one that has an account, and so is the
+// answer to finishing again: only the random ID and the times differ, with the
+// etag, which is a hash of the rest, and updatedAt is always createdAt.
+func TestOPAQUEGraphQLSignUpAnswersAlike(t *testing.T) {
+	e := newOpaqueEnv(t, true, func(s *setup) {
+		opaque := s.Service
+		s.Service = func(o *service.Options) {
+			opaque(o)
+			o.RequireEmailVerification = true
+			// Every reading of the clock is later than the one before, as with a real one.
+			base, reads := o.Clock, new(atomic.Int64)
+			o.Clock = func() time.Time { return base().Add(time.Duration(reads.Add(1)) * 7 * time.Millisecond) }
+		}
+	})
+	const email, field = "ada@example.com", "finishOpaqueRegister"
+	finish := func(id, record string) result {
+		return e.gql(e.client, finishOpaqueRegisterMutation, M{"registrationId": id, "record": record}, "X-Request-ID", "same-request")
+	}
+	// whole is everything in an answer but the date and the length.
+	whole := func(r result, body string) string {
+		header := r.Header.Clone()
+		header.Del("Date")
+		header.Del("Content-Length")
+		return fmt.Sprint(r.Status, header, body)
+	}
+	var want, wantAgain, owner string
+	for _, state := range []string{"new", "taken, not verified", "taken, verified"} {
+		if state == "taken, verified" {
+			msg, _ := e.env.Mail.Last(email)
+			e.ok(e.gql("", `mutation($token: String!) { confirmEmail(token: $token) }`,
+				M{"token": strings.Fields(msg.Body[strings.Index(msg.Body, "chv_"):])[0]}))
+		}
+		id, record := e.registration(email)
+		r := e.ok(finish(id, record))
+		userID, created, etag := r.str(field+".id"), r.str(field+".createdAt"), r.str(field+".etag")
+		if created == "" || r.str(field+".updatedAt") != created {
+			t.Errorf("%s: updatedAt is not createdAt: %s", state, r.Raw)
+		}
+		if userID == "" || userID == owner {
+			t.Errorf("%s: the answer has no ID, or the account's: %s", state, r.Raw)
+		}
+		at, err := time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag := service.ETag(&service.UserView{Fields: map[string]json.RawMessage{}, User: &domain.User{ID: userID, TenantID: e.tenant, Email: email, Name: "Ada",
+			Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}}); etag != tag {
+			t.Errorf("%s: the etag %s is not that of the user in the answer (%s)", state, etag, tag)
+		}
+		got := whole(r, strings.NewReplacer(userID, "ID", created, "TIME", r.str(field+".updatedAt"), "TIME",
+			strings.Trim(etag, `"`), "ETAG").Replace(r.Raw))
+		again := finish(id, record)
+		if again.codeAt(field) != "invalid_input" || again.at(field) != nil {
+			t.Errorf("%s: finishing again: got %s, want invalid_input", state, again.Raw)
+		}
+		gotAgain := whole(again, again.Raw)
+		if owner == "" {
+			owner, want, wantAgain = userID, got, gotAgain
+		}
+		if got != want {
+			t.Errorf("%s: the finish answered\n%s\nwant, as for a new address,\n%s", state, got, want)
+		}
+		if gotAgain != wantAgain {
+			t.Errorf("%s: finishing again answered\n%s\nwant, as for a new address,\n%s", state, gotAgain, wantAgain)
 		}
 	}
 }

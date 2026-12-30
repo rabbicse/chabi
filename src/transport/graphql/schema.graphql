@@ -391,7 +391,10 @@ type Mutation {
   Finishes a sign-up with OPAQUE: creates the user and answers as register
   does. record is what the client made from registrationResponse, as base64url
   without padding. Use the credentials of the application that started the
-  sign-up.
+  sign-up. A registrationId works once, whether the email was new or taken; after
+  that it is invalid_input. updatedAt is always createdAt in the answer, and etag
+  is that of the answer, not of the stored user: read the user before a
+  conditional update.
   Experimental, off by default, not independently
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
   """

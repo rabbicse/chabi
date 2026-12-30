@@ -416,6 +416,10 @@ class AuthServiceServicer:
         """FinishOPAQUERegister creates the user with the record the client made,
         and sends the verification email, as Register does. It does not sign the
         user in. Use the credentials of the application that started the sign-up.
+        A registration_id works once, whether the email was new or taken; after
+        that it is INVALID_ARGUMENT "invalid_input". updated_at is always
+        created_at in the answer, and etag is that of the answer, not of the
+        stored user: read the user before a conditional update.
         PERMISSION_DENIED "sign_up_closed" when the tenant has closed sign-up, even
         if the start came before that.
         Experimental, off by default, not independently reviewed; NOT_FOUND

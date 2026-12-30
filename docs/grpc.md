@@ -389,7 +389,8 @@ if the user has MFA) returns a `registration_id` and `public_key_json`;
 has `CHABI_OPAQUE_KEY`: the eight RPCs above, and the OPAQUE fields of `Authorize`, answer
 `NOT_FOUND` while it is unset.
 
-- **Sign up:** `StartOPAQUERegister`, then `FinishOPAQUERegister`.
+- **Sign up:** `StartOPAQUERegister`, then `FinishOPAQUERegister`. A `registration_id` works once,
+  whether the address was new or taken; after that it is `INVALID_ARGUMENT`, reason `invalid_input`.
 - **Sign in:** `StartOPAQUELogin` (`email`, `ke1`) returns `login_id`, `ke2` and
   `expires_in`. `FinishOPAQUELogin` (`login_id`, `ke3`, `device_token`) answers as `Login`
   does. Or send `opaque_login_id` (field 24) and `ke3` (field 25) in `AuthorizeRequest`, in
@@ -690,7 +691,8 @@ New. They work as in the [REST API](api.md#conditional-requests), with fields in
 headers.
 
 - **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `UserField`, `Webhook` and
-  `IdentityProvider`, a quoted string.
+  `IdentityProvider`, a quoted string. In the answer of `FinishOPAQUERegister` (experimental) it is
+  that of the answer, not of the stored user: read the user before a conditional update.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
   `UpdateRole`, `UpdateGroup`, `UpdateUserField`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
   `SetIdentityProvider`. Send an `etag` you read, a comma-separated list, or `"*"`. A stale tag
