@@ -1198,7 +1198,14 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	if err != nil {
 		return int(total), err
 	}
-	// And idempotency records, done or not.
-	n, err = s.exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", ms(before))
-	return int(total + n), err
+	// And idempotency records, done or not, webhook outbox rows and webhook
+	// deliveries.
+	for _, table := range []string{"idempotency_keys", "webhook_outbox", "webhook_deliveries"} {
+		n, err = s.exec(ctx, "DELETE FROM "+table+" WHERE expires_at < ?", ms(before))
+		total += n
+		if err != nil {
+			return int(total), err
+		}
+	}
+	return int(total), nil
 }
