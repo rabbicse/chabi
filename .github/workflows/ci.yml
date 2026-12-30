@@ -710,6 +710,31 @@ jobs:
           check Ruby ruby quickstart.rb
           node --version; go version; "$JAVA_HOME_17_X64/bin/java" -version 2>&1 | head -n 1
           dotnet --version; python3 --version; ruby --version
+      - name: The one-command start
+        # start.sh twice: the first run creates everything, the second one finds
+        # it. The image is built from this commit, on ports beside the Chabi above.
+        env:
+          CHABI_NAME: chabi-start
+          CHABI_PORT: "18080"
+          CHABI_GRPC_PORT: "19090"
+          CHABI_IMAGE: chabi:start
+          CHABI_ENV_FILE: ${{ runner.temp }}/chabi.env
+        run: |
+          set -euo pipefail
+          shellcheck start.sh
+          docker build -q -t chabi:start src
+          for run in 1 2; do
+            env -u CHABI_ADMIN_KEY sh < start.sh > "$RUNNER_TEMP/start.txt" 2>&1 || { cat "$RUNNER_TEMP/start.txt"; exit 1; }
+            grep -qE '^  ada-[0-9a-f]+@example\.com \(active\)$' "$RUNNER_TEMP/start.txt" \
+              || { echo "::error::start.sh did not sign a user in (run $run)"; exit 1; }
+          done
+          [ "$(stat -c %a "$CHABI_ENV_FILE")" = 600 ] || { echo "::error::chabi.env can be read by other users"; exit 1; }
+          for key in CHABI_ADMIN_KEY CHABI_CLIENT_SECRET; do
+            value="$(sed -n "s/^$key=//p" "$CHABI_ENV_FILE")"
+            [ -n "$value" ] || { echo "::error::chabi.env has no $key"; exit 1; }
+            if grep -qF -- "$value" "$RUNNER_TEMP/start.txt"; then echo "::error::start.sh printed $key"; exit 1; fi
+          done
+          if docker port chabi-start | grep -v ' 127\.0\.0\.1:'; then echo "::error::other computers can reach this Chabi"; exit 1; fi
       - name: Each program fails with a clear message
         working-directory: examples/quickstart
         run: |

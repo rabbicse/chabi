@@ -88,6 +88,9 @@ breaking changes; they are marked **Breaking**.
   or tenant, or rotating a client secret, can take up to the TTL to reach the other
   instances. It cannot be used together with a Redis cache or with the `memory` database.
   See [the memory cache](docs/deployment.md#memory-cache).
+- **One command to try Chabi.** [`start.sh`](start.sh) starts Chabi in Docker, creates an
+  application, signs a test user up and in, and writes the settings to `chabi.env`. See the
+  [quick start](README.md#quick-start).
 - **Roles and permissions for machine clients.** A tenant administrator can give a
   confidential application the tenant's roles, and its client-credentials tokens then carry
   their permissions. See [machine clients](docs/authorization.md#machine-clients).
