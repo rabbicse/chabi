@@ -392,9 +392,10 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 // OPAQUESignUpFinish creates the user, started for the same application,
 // with the uploaded record as their password. A taken email gets the answer
 // Register gives. The registration_id works once, whatever the email: every
-// finish after the first is refused with invalid_input, also after the user
-// changed their email or was deleted. If the first one fails for an internal
-// reason, the caller starts again.
+// finish after the first is refused with invalid_input (or, once the tenant
+// has closed sign-up, ErrSignUpClosed), also after the user changed their
+// email or was deleted. If the first one fails for an internal reason, the
+// caller starts again.
 //
 // When email verification is required, a new email and a taken one get the
 // same answer (see Register), so nothing in it, and nothing in what a second
@@ -418,9 +419,11 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	if err := s.spendRegistration(ctx, reg); err != nil {
 		return nil, err
 	}
-	u, err := s.createUserWithHash(ctx, reg.UserID, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	// One reading of the clock for both answers, before the email is looked up.
+	u := s.newUser(reg.UserID, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, RegisterInput{Email: reg.Email, Name: reg.Name}, m)
+		return s.registerTaken(ctx, app, u, m)
 	}
 	if err != nil {
 		return nil, err

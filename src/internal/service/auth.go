@@ -186,19 +186,24 @@ type RegisterInput struct {
 // closed sign-up.
 //
 // When email verification is required, registering an address that already
-// has an account answers exactly like a new registration, so the endpoint
-// cannot be used to find out who has an account. The owner of the address is
-// told by email instead, and the returned user is a placeholder that is never
-// stored. Without required verification the caller learns of the conflict
-// (ErrEmailTaken): an unverified address proves nothing about its owner, so
-// there is no inbox to move the answer to.
+// has an account answers exactly like a new registration, so its answer does
+// not say who has an account (a sign-in with the same password afterwards
+// still does). The owner of the address is told by email instead, and the
+// returned user is a placeholder that is never stored. Without required
+// verification the caller learns of the conflict (ErrEmailTaken): an
+// unverified address proves nothing about its owner, so there is no inbox to
+// move the answer to.
 func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
-	u, err := s.createUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
+	u, err := s.newPasswordUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
+	if err != nil {
+		return nil, err
+	}
+	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, in, m)
+		return s.registerTaken(ctx, app, u, m)
 	}
 	if err != nil {
 		return nil, err
@@ -212,11 +217,11 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 // registerTaken handles a registration for an address that has an account.
 // The input was fully validated (and the password hashed, or the OPAQUE
 // upload checked) before the conflict was found, so the work done matches a
-// real sign-up.
-func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
-	email, _ := normalizeEmail(in.Email)
-	name, _ := validateDisplayName("name", in.Name, false)
-	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, email)
+// real sign-up. u is the user that could not be stored. The answer is made
+// from it, with the times it already had: a time read here, after the lookup
+// and the audit event, would lie later in the request than that of a new user.
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.User, error) {
+	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, u.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -232,12 +237,23 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in
 		s.deliver(ctx, mailer.Message{To: existing.Email, Subject: "You already have an account", Body: body})
 	}
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
-	now := s.now()
-	return &domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: email, Name: name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}, nil
+	return &domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, Name: u.Name,
+		Status: u.Status, CreatedAt: u.CreatedAt, UpdatedAt: u.CreatedAt}, nil
 }
 
 func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
+	u, err := s.newPasswordUser(ctx, tenantID, rawEmail, password, rawName, verified)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.insertUser(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// newPasswordUser checks the input and hashes the password. It stores nothing.
+func (s *Service) newPasswordUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
 	email, err := normalizeEmail(rawEmail)
 	if err != nil {
 		return nil, err
@@ -257,7 +273,7 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err != nil {
 		return nil, err
 	}
-	return s.createUserWithHash(ctx, security.NewID(), tenantID, email, name, hash, verified)
+	return s.newUser(security.NewID(), tenantID, email, name, hash, verified), nil
 }
 
 // newUserFields checks the email and name of a new user, as every way of
@@ -272,20 +288,23 @@ func newUserFields(rawEmail, rawName string) (email, name string, err error) {
 	return email, name, nil
 }
 
-// createUserWithHash stores a new user with the given ID and a password hash
-// that is already made. The email and name must have passed newUserFields.
-// Any conflict, of the email or the ID, is ErrEmailTaken.
-func (s *Service) createUserWithHash(ctx context.Context, id, tenantID, email, name, hash string, verified bool) (*domain.User, error) {
+// newUser is a new user with the given ID and a password hash that is already
+// made, created now. It stores nothing. The email and name must have passed
+// newUserFields.
+func (s *Service) newUser(id, tenantID, email, name, hash string, verified bool) *domain.User {
 	now := s.now()
-	u := &domain.User{ID: id, TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
+	return &domain.User{ID: id, TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
 		Status: domain.StatusActive, EmailVerified: verified, CreatedAt: now, UpdatedAt: now}
-	if err := s.store.CreateUser(ctx, u); err != nil {
-		if errors.Is(err, domain.ErrConflict) {
-			return nil, domain.ErrEmailTaken
-		}
-		return nil, err
+}
+
+// insertUser stores a new user. Any conflict, of the email or the ID, is
+// ErrEmailTaken.
+func (s *Service) insertUser(ctx context.Context, u *domain.User) error {
+	err := s.store.CreateUser(ctx, u)
+	if errors.Is(err, domain.ErrConflict) {
+		return domain.ErrEmailTaken
 	}
-	return u, nil
+	return err
 }
 
 // Login verifies credentials and opens a session. For a user with MFA, it

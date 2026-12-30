@@ -264,3 +264,62 @@ func TestOPAQUERegistrationUseIsNotAProof(t *testing.T) {
 		t.Fatalf("the use of %s's registration has ID %s, want %s", u.ID, w.st.uses[0].id, want)
 	}
 }
+
+// created_at in the answer to a sign-up is read as far into the request for a
+// taken address as for a new one, with a password and with OPAQUE: after the
+// same number of readings of a clock that moves at each of them. What is stored
+// later has later times.
+func TestSignUpReadsCreatedAtAtTheSamePoint(t *testing.T) {
+	const email, step = "ada@example.com", 7 * time.Millisecond
+	for _, way := range []string{"password", "OPAQUE"} {
+		t.Run(way, func(t *testing.T) {
+			var reads atomic.Int64
+			w := newOPAQUEWorld(t, func(o *service.Options) {
+				o.RequireEmailVerification = true
+				base := o.Clock
+				o.Clock = func() time.Time { return base().Add(time.Duration(reads.Add(1)) * step) }
+			})
+			// signUp also returns how many readings into the last request created_at was read.
+			signUp := func() (*domain.User, int64) {
+				t.Helper()
+				finish := func() (*domain.User, error) {
+					return w.Svc.Register(ctx, w.app, service.RegisterInput{Email: email, Password: password, Name: "Ada"}, meta)
+				}
+				if way == "OPAQUE" {
+					r := w.signUpStart(email)
+					finish = func() (*domain.User, error) { return w.signUpFinish(r) }
+				}
+				before := reads.Load()
+				u, err := finish()
+				must(t, err)
+				if !u.UpdatedAt.Equal(u.CreatedAt) {
+					t.Errorf("updated_at %v is not created_at %v", u.UpdatedAt, u.CreatedAt)
+				}
+				return u, int64(u.CreatedAt.Sub(w.Clock.Now())/step) - before
+			}
+			// later requires that the last audit event and email token are newer than u.
+			later := func(what string, u *domain.User) {
+				t.Helper()
+				events, _, err := w.Store.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{}, store.Page{Limit: 1})
+				must(t, err)
+				tok, err := w.Store.GetVerificationToken(ctx, security.HashToken(w.lastToken("chv_")), domain.PurposeEmailVerification, u.CreatedAt)
+				must(t, err)
+				if len(events) != 1 || !events[0].CreatedAt.After(u.CreatedAt) || !tok.CreatedAt.After(u.CreatedAt) {
+					t.Errorf("%s: the audit event (%+v) or the token (%v) is not later than created_at %v", what, events, tok.CreatedAt, u.CreatedAt)
+				}
+			}
+
+			owner, want := signUp()
+			later("a new address", owner)
+			u, got := signUp()
+			later("a taken address, not verified", u)
+			if got != want {
+				t.Errorf("a taken address, not verified: created_at is reading %d of the request, want %d as for a new address", got, want)
+			}
+			must(t, w.Svc.ConfirmEmail(ctx, w.lastToken("chv_"), meta))
+			if _, got := signUp(); got != want {
+				t.Errorf("a taken address, verified: created_at is reading %d of the request, want %d as for a new address", got, want)
+			}
+		})
+	}
+}
