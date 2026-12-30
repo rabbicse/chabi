@@ -1,6 +1,7 @@
 package graphqlapi
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"time"
@@ -554,4 +555,67 @@ func newIdentityProvider(v *service.IdentityProviderView) *identityProvider {
 	}
 	return &identityProvider{Provider: v.Provider, ClientID: v.ClientID, ClientSecretSet: v.ClientSecretSet, Enabled: v.Enabled,
 		AllowSignUp: v.AllowSignUp, AllowedDomains: d, CreatedAt: ts(v.CreatedAt), UpdatedAt: ts(v.UpdatedAt), Etag: service.ETag(v)}
+}
+
+// ---- webhooks ----
+
+// webhookEndpoint is the schema's Webhook. It has no secret, sealed or not.
+type webhookEndpoint struct {
+	ID                                 graphql.ID
+	TenantID                           *graphql.ID
+	URL, Description                   string
+	EventTypes                         []string
+	Status                             string
+	DisabledReason                     *string
+	ConsecutiveFailures                int32
+	FailingSince, LastSuccessAt        *graphql.Time
+	LastFailureAt, PreviousSecretUntil *graphql.Time
+	CreatedAt, UpdatedAt               graphql.Time
+	Etag                               string
+}
+
+func newWebhookEndpoint(e *domain.WebhookEndpoint) *webhookEndpoint {
+	return &webhookEndpoint{ID: graphql.ID(e.ID), TenantID: optional(graphql.ID(e.TenantID)), URL: e.URL, Description: e.Description,
+		EventTypes: orEmpty(e.EventTypes), Status: e.Status, DisabledReason: optional(e.DisabledReason),
+		ConsecutiveFailures: i32(int64(e.ConsecutiveFailures)), FailingSince: optionalTime(e.FailingSince),
+		LastSuccessAt: optionalTime(e.LastSuccessAt), LastFailureAt: optionalTime(e.LastFailureAt),
+		PreviousSecretUntil: optionalTime(e.PreviousSecretUntil), CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
+		Etag: service.WebhookETag(e)}
+}
+
+// webhookWithSecret answers a create and a rotation, the only two places that
+// show the signing secret.
+type webhookWithSecret struct {
+	Webhook *webhookEndpoint
+	Secret  string
+}
+
+// webhookDelivery is a delivery without its lease.
+type webhookDelivery struct {
+	ID, EndpointID, EventID graphql.ID
+	EventType               string
+	Event                   *auditEvent
+	State                   string
+	Attempts                int32
+	NextAttemptAt           *graphql.Time
+	LastStatus              *int32
+	LastError               *string
+	CreatedAt               graphql.Time
+	FinishedAt              *graphql.Time
+}
+
+func newWebhookDelivery(d *domain.WebhookDelivery) (*webhookDelivery, error) {
+	// The payload is an audit line, whose keys are those of the event.
+	var event domain.AuditEvent
+	if err := json.Unmarshal([]byte(d.Payload), &event); err != nil {
+		return nil, err
+	}
+	v := &webhookDelivery{ID: graphql.ID(d.ID), EndpointID: graphql.ID(d.EndpointID), EventID: graphql.ID(d.EventID),
+		EventType: d.EventType, Event: newAuditEvent(&event), State: d.State, Attempts: i32(int64(d.Attempts)),
+		LastStatus: optional(i32(int64(d.LastStatus))), LastError: optional(d.LastError),
+		CreatedAt: ts(d.CreatedAt), FinishedAt: optionalTime(d.FinishedAt)}
+	if d.State == domain.DeliveryPending {
+		v.NextAttemptAt = optionalTime(&d.NextAttemptAt)
+	}
+	return v, nil
 }

@@ -43,6 +43,15 @@ var managementFields = []struct {
 	{query: `query($t: ID!) { sessions(tenantId: $t) { total } }`},
 	{query: `query($t: ID!) { auditEvents(tenantId: $t) { total } }`},
 	{query: `query($t: ID!) { auditExport(tenantId: $t) { nextCursor } }`},
+	{query: `query($t: ID) { webhooks(tenantId: $t) { total } }`},
+	{query: `query($t: ID, $id: ID!) { webhook(tenantId: $t, id: $id) { id } }`},
+	{query: `query($t: ID, $id: ID!) { webhookDeliveries(tenantId: $t, webhookId: $id) { total } }`},
+	{query: `mutation($t: ID) { createWebhook(tenantId: $t, input: {url: "https://siem.example.com/", eventTypes: ["*"]}) { secret } }`},
+	{query: `mutation($t: ID, $id: ID!) { updateWebhook(tenantId: $t, id: $id, input: {enabled: false}) { id } }`},
+	{query: `mutation($t: ID, $id: ID!) { deleteWebhook(tenantId: $t, id: $id) }`},
+	{query: `mutation($t: ID, $id: ID!) { rotateWebhookSecret(tenantId: $t, id: $id) { secret } }`},
+	{query: `mutation($t: ID, $id: ID!) { testWebhook(tenantId: $t, id: $id) { id } }`},
+	{query: `mutation($t: ID, $id: ID!) { redeliverWebhook(tenantId: $t, webhookId: $id, deliveryId: $id) { id } }`},
 	{query: `mutation($t: ID!) { createApplication(tenantId: $t, input: {name: "evil"}) { clientSecret } }`},
 	{query: `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {name: "y"}) { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteApplication(tenantId: $t, id: $id) }`},
@@ -204,7 +213,7 @@ func TestRootAccessDisabledWithoutAdminKey(t *testing.T) {
 }
 
 func TestCrossTenantAccessIsDenied(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, withWebhooks(&hookSender{}))
 	tidA, clientA := h.tenant("acme")
 	tidB, clientB := h.tenant("beta")
 	adminA, accessA, refreshA := h.user(clientA, "admin@example.com")
@@ -242,6 +251,26 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 		if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "forbidden" || strings.Contains(r.Raw, "chs_") {
 			t.Errorf("%s against tenant B: got %s, want forbidden", f.query, r.Raw)
 		}
+	}
+	// No tenant named means the server-wide webhooks, which are the root
+	// administrator's, not those of the caller's own tenant.
+	serverWide := 0
+	for _, f := range managementFields {
+		if !strings.Contains(f.query, "$t: ID)") && !strings.Contains(f.query, "$t: ID,") {
+			continue
+		}
+		serverWide++
+		sent, omitted := vars(f.query, tidA, victim), vars(f.query, tidA, victim)
+		sent["t"] = nil
+		delete(omitted, "t")
+		for _, v := range []M{sent, omitted} {
+			if r := h.gql(accessA, f.query, v); len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "forbidden" {
+				t.Errorf("%s without a tenant: got %s, want forbidden", f.query, r.Raw)
+			}
+		}
+	}
+	if serverWide != 9 {
+		t.Fatalf("%d fields take no tenant, want the nine of webhooks", serverWide)
 	}
 	// One document cannot mix an allowed tenant with a foreign one.
 	mixed := h.gql(accessA, `query($a: ID!, $b: ID!) { mine: users(tenantId: $a) { total } theirs: users(tenantId: $b) { total items { email } } }`, M{"a": tidA, "b": tidB})
@@ -432,7 +461,8 @@ func TestAliasedLoginsAreThrottledPerField(t *testing.T) {
 
 // Every field that REST serves under /api/v1/auth/, /api/v1/oauth/,
 // /api/v1/users/me/mfa/ or /api/v1/users/me/opaque/ is rate limited, and so is
-// changePassword. The limit is checked before anything else: before the
+// changePassword. testWebhook and redeliverWebhook make the server send a request
+// and share the limit. It is checked before anything else: before the
 // application or the user is identified, and before arguments are looked at.
 func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 	fields := []string{
@@ -479,6 +509,9 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { token(input: {grantType: CLIENT_CREDENTIALS}) { accessToken } }`,
 		`mutation { revokeToken(token: "x", clientId: "x") }`,
 		`{ userinfo { sub } }`,
+		`mutation { testWebhook(id: "x") { id } }`,
+		`mutation { testWebhook(tenantId: "", id: "x") { id } }`,
+		`mutation { redeliverWebhook(webhookId: "x", deliveryId: "y") { id } }`,
 	}
 	h := newHarness(t, func(s *setup) { s.API.Limiter = fixedLimiter(1) })
 	_, client := h.tenant("acme")
@@ -505,7 +538,8 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin",
 		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity",
 		"startOpaqueLogin", "finishOpaqueLogin", "startOpaqueRegister", "finishOpaqueRegister",
-		"startOpaqueReset", "finishOpaqueReset", "startOpaqueSwitch", "finishOpaqueSwitch"}
+		"startOpaqueReset", "finishOpaqueReset", "startOpaqueSwitch", "finishOpaqueSwitch",
+		"testWebhook", "redeliverWebhook"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
 			t.Errorf("%s is not exercised", name)
@@ -524,10 +558,13 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 	// fields a caller sends, and the two result fields that carry a freshly
 	// generated secret: a client secret, or the secret for an authenticator app.
 	// IdentityProvider.clientSecretSet is a Boolean: whether a secret is stored.
+	// WebhookWithSecret.secret is a freshly generated signing secret, and
+	// Webhook.previousSecretUntil is the time the one before it ends.
 	// passwordMinLength is a tenant's policy: a length, or its range.
 	allowedOutput := map[string]bool{"ApplicationWithSecret.clientSecret": true, "TotpSetup.secret": true, "IdentityProvider.clientSecretSet": true,
 		"Tenant.passwordMinLength": true, "TenantPolicy.passwordMinLength": true, "TenantPolicyValues.passwordMinLength": true,
-		"TenantPolicyLimits.passwordMinLength": true}
+		"TenantPolicyLimits.passwordMinLength": true,
+		"WebhookWithSecret.secret":             true, "Webhook.previousSecretUntil": true}
 	sensitive := func(name string) bool {
 		n := strings.ToLower(name)
 		return strings.Contains(n, "secret") || strings.Contains(n, "password") || strings.Contains(n, "verifier")
@@ -537,6 +574,9 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 		names++
 		if strings.Contains(strings.ToLower(name), "hash") {
 			t.Errorf("%s: name contains \"hash\"", where)
+		}
+		if strings.Contains(strings.ToLower(name), "lease") {
+			t.Errorf("%s: a delivery's lease is the workers' own", where)
 		}
 		if output && sensitive(name) && !allowedOutput[where] {
 			t.Errorf("%s: a secret in a result type", where)
@@ -580,13 +620,16 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 			if strings.TrimSuffix(f.Type.String(), "!") == "TotpSetup" && f.Name != "beginTotp" && f.Name != "beginMfaEnrollment" {
 				t.Errorf("%s.%s returns an authenticator secret", typeName, f.Name)
 			}
+			if strings.Trim(f.Type.String(), "[]!") == "WebhookWithSecret" && f.Name != "createWebhook" && f.Name != "rotateWebhookSecret" {
+				t.Errorf("%s.%s returns a webhook signing secret", typeName, f.Name)
+			}
 		}
 	}
 }
 
 // Whatever the schema says, the stored hashes must not be in any response.
 func TestStoredSecretsNeverLeaveTheServer(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, withWebhooks(&hookSender{}))
 	tid, client := h.tenant("acme")
 	uid, access, _ := h.user(client, "ada@example.com")
 	clientID, secret, _ := strings.Cut(client, ":")
@@ -602,6 +645,12 @@ func TestStoredSecretsNeverLeaveTheServer(t *testing.T) {
 	}
 	if u.PasswordHash == "" || app.ClientSecretHash == "" {
 		t.Fatal("the store holds no hashes; nothing to look for")
+	}
+	hook := h.ok(h.gql(adminKey, createHook, M{"t": tid, "in": hookInput("*")})).str("createWebhook.webhook.id")
+	h.ok(h.gql(adminKey, testHook, M{"t": tid, "id": hook}))
+	endpoint, err := h.env.Store.GetWebhookEndpoint(ctx, tid, hook)
+	if err != nil || endpoint.Secret == "" {
+		t.Fatalf("no sealed webhook secret to look for: %v", err)
 	}
 	// Everything introspection lists for the types that describe a user or an application.
 	fieldsOf := func(typeName string) string {
@@ -620,6 +669,7 @@ func TestStoredSecretsNeverLeaveTheServer(t *testing.T) {
 		return strings.Join(names, " ")
 	}
 	userFields, appFields := fieldsOf("User"), fieldsOf("Application")
+	hookFields, deliveryFields := fieldsOf("Webhook"), fieldsOf("WebhookDelivery")
 	for _, r := range []result{
 		h.gql(access, `{ me { user { `+userFields+` } roles permissions } }`, nil),
 		h.gql(adminKey, `query($t: ID!, $id: ID!) { user(tenantId: $t, id: $id) { `+userFields+` } users(tenantId: $t) { items { `+userFields+` } } }`, M{"t": tid, "id": uid}),
@@ -627,9 +677,12 @@ func TestStoredSecretsNeverLeaveTheServer(t *testing.T) {
 		h.gql(adminKey, `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {name: "renamed"}) { `+appFields+` } }`, M{"t": tid, "id": app.ID}),
 		h.gql(adminKey, `query($t: ID!) { auditEvents(tenantId: $t, limit: 100) { items { type metadata targetId } } }`, M{"t": tid}),
 		h.gql(client, loginMutation, M{"email": "ada@example.com", "password": password}),
+		h.gql(adminKey, `query($t: ID, $id: ID!) { webhook(tenantId: $t, id: $id) { `+hookFields+` } webhooks(tenantId: $t) { items { `+hookFields+` } } webhookDeliveries(tenantId: $t, webhookId: $id) { items { `+deliveryFields+` event { type metadata } } } }`, M{"t": tid, "id": hook}),
+		h.gql(adminKey, `mutation($t: ID, $id: ID!) { updateWebhook(tenantId: $t, id: $id, input: {description: "x"}) { `+hookFields+` } rotateWebhookSecret(tenantId: $t, id: $id) { secret webhook { `+hookFields+` } } }`, M{"t": tid, "id": hook}),
 	} {
 		h.ok(r)
-		for what, v := range map[string]string{"password hash": u.PasswordHash, "client secret hash": app.ClientSecretHash, "client secret": secret, "password": password} {
+		for what, v := range map[string]string{"password hash": u.PasswordHash, "client secret hash": app.ClientSecretHash, "client secret": secret, "password": password,
+			"sealed webhook secret": endpoint.Secret} {
 			if strings.Contains(r.Raw, v) {
 				t.Errorf("%s in a response: %s", what, r.Raw)
 			}
