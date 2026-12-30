@@ -3,6 +3,7 @@ package graphqlapi
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
@@ -16,6 +17,9 @@ import (
 const codeInvalidQuery = "invalid_query"
 
 var errInternal = domain.E(domain.KindInternal, "internal_error", "an internal error occurred")
+
+// invitationToken finds the token of an invitation in a message.
+var invitationToken = regexp.MustCompile(`chi_[A-Za-z0-9_-]+`)
 
 // present rewrites one error of the engine into Chabi's error shape:
 // extensions.code, extensions.request_id and, when there are any,
@@ -44,6 +48,7 @@ func (h *Handler) present(e *gqlerrors.QueryError, requestID string) {
 			// "Did you mean ...?" would name parts of the schema nobody asked about.
 			msg, _, _ = strings.Cut(msg, " Did you mean")
 		}
+		msg = invitationToken.ReplaceAllString(msg, "chi_...") // it repeats what it does not understand
 		de = domain.E(domain.KindInvalid, codeInvalidQuery, msg)
 	}
 	e.Message = de.Message

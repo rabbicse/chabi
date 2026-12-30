@@ -131,6 +131,13 @@ func (e *exitEnv) opaqueSignUp(selection string) result {
 	return e.gql(e.client, `mutation($id: String!, $r: String!) { finishOpaqueRegister(registrationId: $id, record: $r)`+selection+` }`, M{"id": id, "r": record})
 }
 
+// invited invites new@example.com with both values and returns the token.
+func (e *exitEnv) invited() string {
+	e.t.Helper()
+	_, token := e.invite(e.tenantID, "new@example.com", M{"f": allValues})
+	return token
+}
+
 func (e *exitEnv) token(selection string, input M) result {
 	return e.gql(e.client, `mutation($in: TokenInput!) { token(input: $in)`+selection+` }`, M{"in": input})
 }
@@ -206,6 +213,19 @@ var userExits = []userExit{
 		e.fill(e.ok(e.social(s)).str("finishExternalLogin.user.id"))
 		return e.social(s)
 	}},
+	{field: "acceptInvitation", call: func(e *exitEnv, s string) result {
+		token := e.invited()
+		e.fails(e.gql(e.client, `mutation($t: String!, $f: UserFields) { acceptInvitation(token: $t, password: "`+password+`", fields: $f)`+s+` }`,
+			M{"t": token, "f": M{visibleName: 5}}), "validation_failed")
+		e.ok(e.gql(e.client, inspectInvitation, M{"token": token}))
+		return e.gql(e.client, `mutation($t: String!) { acceptInvitation(token: $t, password: "`+password+`")`+s+` }`, M{"t": token})
+	}},
+	{field: "finishOpaqueInvitation", call: func(e *exitEnv, s string) result {
+		token, o := e.invited(), e.opaque()
+		id, record := o.registered("startOpaqueInvitation", o.startInvitation(e.client, token, nil))
+		return e.gql(e.client, `mutation($t: String!, $id: String!, $r: String!) { finishOpaqueInvitation(token: $t, registrationId: $id, record: $r)`+s+` }`,
+			M{"t": token, "id": id, "r": record})
+	}},
 	{field: "me", call: func(e *exitEnv, s string) result { return e.gql(e.access, `{ me`+s+` }`, nil) }},
 	{field: "updateMe", call: func(e *exitEnv, s string) result {
 		e.fails(e.gql(e.access, `mutation($f: UserFields) { updateMe(fields: $f)`+s+` }`, M{"f": M{visibleName: 5}}), "validation_failed")
@@ -258,6 +278,21 @@ var userExits = []userExit{
 		g := e.group(e.tenantID, "staff")
 		e.ok(e.admin(addGroupMember, M{"g": g, "u": e.userID}))
 		return e.admin(`query($t: ID!, $g: ID!) { groupMembers(tenantId: $t, groupId: $g)`+s+` }`, M{"g": g})
+	}},
+	{field: "createInvitation", call: func(e *exitEnv, s string) result {
+		return e.admin(`mutation($t: ID!, $f: UserFields) { createInvitation(tenantId: $t, email: "new@example.com", fields: $f)`+s+` }`, M{"f": allValues})
+	}},
+	{field: "resendInvitation", call: func(e *exitEnv, s string) result {
+		id, _ := e.invite(e.tenantID, "new@example.com", M{"f": allValues})
+		return e.admin(`mutation($t: ID!, $i: ID!) { resendInvitation(tenantId: $t, id: $i)`+s+` }`, M{"i": id})
+	}},
+	{field: "invitation", call: func(e *exitEnv, s string) result {
+		id, _ := e.invite(e.tenantID, "new@example.com", M{"f": allValues})
+		return e.admin(`query($t: ID!, $i: ID!) { invitation(tenantId: $t, id: $i)`+s+` }`, M{"i": id})
+	}},
+	{field: "invitations", call: func(e *exitEnv, s string) result {
+		e.invited()
+		return e.admin(`query($t: ID!) { invitations(tenantId: $t)`+s+` }`, M{})
 	}},
 	{field: "updateUser", call: func(e *exitEnv, s string) result {
 		return e.admin(`mutation($t: ID!, $u: ID!) { updateUser(tenantId: $t, id: $u, name: "Fay")`+s+` }`, M{"u": e.userID})
