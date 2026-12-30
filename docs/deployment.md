@@ -613,8 +613,8 @@ no webhook, so register endpoints once every instance runs the new version.
 
 **On MySQL, versions after 0.3.0 need the new webhook index before they send webhooks.** The query
 names the index that migration `0020_webhook_claims` adds. Without it, looking for work fails, with an
-error in the log, when a tenant with a long backlog has all the sends it may have at once, and the
-deliveries of the other tenants wait. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first. The
+error in the log, while a tenant with a long backlog has a delivery on its way, and sending slows down
+for every tenant. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first. The
 other databases need the migration too: PostgreSQL and SQLite are only slower without it, and with
 MongoDB, Chabi does not start.
 
