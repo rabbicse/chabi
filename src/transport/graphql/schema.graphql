@@ -653,7 +653,9 @@ type Mutation {
 
   """
   Replaces the client secret of a confidential application. The previous
-  secret stops working at once; the new one is not shown again.
+  secret stops working at once; the new one is not shown again. With the memory
+  cache (CHABI_MEMORY_CACHE_TTL, off by default), other instances may accept the
+  previous secret until their copy expires.
   """
   rotateApplicationSecret(tenantId: ID!, id: ID!): ApplicationWithSecret
 

@@ -355,3 +355,41 @@ func TestConfigPasskeysDefaultsOff(t *testing.T) {
 		t.Fatalf("true: %v, %v", c.Passkeys, err)
 	}
 }
+
+func TestMemoryCacheTTL(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil || c.MemoryCacheTTL != 0 {
+		t.Fatalf("unset: %v, %v", c, err)
+	}
+	for value, want := range map[string]time.Duration{"0": 0, "0s": 0, "1s": time.Second, "1m": time.Minute} {
+		c, err = load(env(map[string]string{"CHABI_MEMORY_CACHE_TTL": value}))
+		if err != nil || c.MemoryCacheTTL != want {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	redis := func(extra map[string]string) map[string]string {
+		vars := map[string]string{"CHABI_REDIS_URL": "redis://redis:6379/0", "CHABI_REDIS_SECRET": strings.Repeat("s", 32), "CHABI_MEMORY_CACHE_TTL": "10s"}
+		for k, v := range extra {
+			vars[k] = v
+		}
+		return vars
+	}
+	// Redis that only shares the rate limit may run beside the memory cache.
+	if c, err = load(env(redis(map[string]string{"CHABI_CACHE_MODE": "off"}))); err != nil || c.MemoryCacheTTL != 10*time.Second || !c.RateLimitShared {
+		t.Errorf("with Redis and no Redis cache: %v", err)
+	}
+	for name, vars := range map[string]map[string]string{
+		"too short":           {"CHABI_MEMORY_CACHE_TTL": "999ms"},
+		"too long":            {"CHABI_MEMORY_CACHE_TTL": "61s"},
+		"negative":            {"CHABI_MEMORY_CACHE_TTL": "-1s"},
+		"not a duration":      {"CHABI_MEMORY_CACHE_TTL": "30"},
+		"memory store":        {"CHABI_MEMORY_CACHE_TTL": "10s", "CHABI_DB_DRIVER": "memory"},
+		"Redis default mode":  redis(nil),
+		"Redis write-through": redis(map[string]string{"CHABI_CACHE_MODE": "write-through"}),
+		"Redis cache-aside":   redis(map[string]string{"CHABI_CACHE_MODE": "cache-aside"}),
+	} {
+		if _, err := load(env(vars)); err == nil || !strings.Contains(err.Error(), "CHABI_MEMORY_CACHE_TTL") {
+			t.Errorf("%s: got %v, want an error about CHABI_MEMORY_CACHE_TTL", name, err)
+		}
+	}
+}

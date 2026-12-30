@@ -40,8 +40,10 @@ service ApplicationService {
 
   // RotateApplicationSecret replaces the client secret of a confidential
   // application and returns the new one. The old secret stops working at
-  // once. A public application has no secret: INVALID_ARGUMENT with the
-  // reason "not_confidential".
+  // once. With the memory cache (CHABI_MEMORY_CACHE_TTL, off by default), other
+  // instances may accept the old secret until their copy expires. A public
+  // application has no secret: INVALID_ARGUMENT with the reason
+  // "not_confidential".
   rpc RotateApplicationSecret(RotateApplicationSecretRequest) returns (RotateApplicationSecretResponse);
 
   // SetApplicationSSO turns single sign-on (not ready to use; not

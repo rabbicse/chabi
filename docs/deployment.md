@@ -125,6 +125,51 @@ Instances can start together. With PostgreSQL and MySQL, migrations take a lock 
 database. With MongoDB, creating the same index more than once is safe.
 Each instance has its own rate limit, unless [Redis](#redis) shares it.
 
+## Memory cache
+
+`CHABI_MEMORY_CACHE_TTL` keeps applications and tenants, which Chabi looks up on almost
+every sign-in, in each instance's own memory. It is off by default, works with every
+database except `memory`, and needs no other server.
+
+```sh
+CHABI_MEMORY_CACHE_TTL=10s   # from 1s to 1m; 0 or unset is off
+```
+
+**Instances do not tell each other about changes.** A change made through one instance
+applies to that instance's next lookup. Every other instance can use its old copy for
+up to `CHABI_MEMORY_CACHE_TTL`. Until then it can still, for example:
+
+- accept a disabled application, or an application of a suspended tenant;
+- accept a client secret that has been rotated, and refuse the new one;
+- use a redirect URI that has been removed, or refuse one that has been added;
+- apply any other old setting of the application;
+- accept an application that has been deleted.
+
+A token issued in that window lives its full lifetime. Services that check tokens
+locally accept it until it expires. Introspection and Chabi's own API read the database:
+they refuse a user's token once the tenant is suspended or the application is deleted,
+and introspection reports a client-credentials token as inactive once its application is
+disabled or deleted or its tenant is suspended. Disabling an application does not by
+itself end its users' sessions, so their access tokens stay active.
+
+A change made directly in the database can go unnoticed for as long, by every instance.
+So can a change whose request ended in an error and that the database applied later. If
+you cannot accept this, leave the memory cache off, or use [Redis](#redis), which all
+instances share.
+
+- **The scope is the same as the Redis cache's.** Users, sessions, roles, tokens, codes
+  and failed sign-in counts are never cached. Managing records, checking users' tokens
+  and checking the token sent for introspection always use the database. "Not found"
+  and errors are not cached.
+- **Each instance keeps at most 10,000 records, in at most 64 MiB** (fixed). The 64 MiB
+  counts the encoded records and their keys, not the memory of the whole process. A
+  record over 64 KiB, such as an application with very long redirect URIs, is not kept
+  and is read from the database each time. Expired copies are freed first. When the cache is
+  still full, the copy that expires soonest makes room.
+- **Use one cache at a time.** With Redis, set `CHABI_CACHE_MODE=off` to use the memory
+  cache. Redis can still share the rate limit.
+- **After restoring a database backup,** restart every instance.
+
 ## Redis
 
 Redis is optional and works with any database. It does two jobs, and you can turn off

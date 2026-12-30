@@ -257,7 +257,9 @@ Protections:
   `track_devices` is cached with the rest of the application, so in the
   [rare cases](deployment.md#if-redis-fails) where an instance uses an old copy, it can
   keep honouring trust after `track_devices` is turned off for up to `CHABI_CACHE_TTL`
-  (30 seconds by default), plus any clock difference. Setting the tenant's
+  (30 seconds by default), plus any clock difference. With the
+  [memory cache](deployment.md#memory-cache), another instance can do so for up to
+  `CHABI_MEMORY_CACHE_TTL`. Setting the tenant's
   `mfa_remember_days` to 0 is read from the main database and stops every skip at once.
 - **A skip counts only on the remembered device.** The session of a sign-in that skipped
   the MFA step is opened on that device or not at all: if the device is removed at any
@@ -279,7 +281,8 @@ Protections:
   device as it was. Refresh reads the application through the same cache, so in the
   [rare cases](deployment.md#if-redis-fails) described for `track_devices` above, an
   instance with an old copy can still record the refresh on the
-  device for up to `CHABI_CACHE_TTL`.
+  device for up to `CHABI_CACHE_TTL`, or, with the memory cache,
+  `CHABI_MEMORY_CACHE_TTL`.
 
 Limits:
 
@@ -859,7 +862,11 @@ These are decisions, with their cost stated.
 - **Cached application and tenant records can be out of date in rare cases.** If Redis
   fails during a change, an instance may still accept a disabled application or old
   client secret for up to `CHABI_CACHE_TTL`, plus any clock difference. See
-  [when this can happen](deployment.md#if-redis-fails). Caching is off without Redis.
+  [when this can happen](deployment.md#if-redis-fails).
+- **With the memory cache, other instances are behind by design.** It is off unless
+  `CHABI_MEMORY_CACHE_TTL` is set. Disabling an application, suspending a tenant or
+  rotating a client secret can take up to that long (at most 1 minute) to reach the
+  other instances. See [the memory cache](deployment.md#memory-cache).
 - **`/metrics` is unauthenticated.** Restrict it at the proxy or disable it.
 - **The development mailer logs tokens.** `CHABI_MAILER=log` writes verification and
   reset tokens to the log so the flows can be exercised without SMTP. Chabi warns at
