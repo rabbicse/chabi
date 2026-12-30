@@ -1,10 +1,13 @@
 package mongostore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,6 +118,15 @@ func acceptance(inv *domain.Invitation, at time.Time) store.InvitationAcceptance
 	u.PasswordHash = r.PasswordHash()
 	return store.InvitationAcceptance{InvitationID: inv.ID, TokenHash: inv.TokenHash, User: u,
 		RoleIDs: inv.RoleIDs, GroupIDs: inv.GroupIDs, OPAQUE: r, At: at}
+}
+
+// sameRegistration finishes the OPAQUE registration of a again: with the same
+// user ID and the same record ID.
+func sameRegistration(a store.InvitationAcceptance, at time.Time) store.InvitationAcceptance {
+	u, r := *a.User, *a.OPAQUE
+	u.CreatedAt, u.UpdatedAt, r.CreatedAt = at, at, at
+	a.User, a.OPAQUE, a.At = &u, &r, at
+	return a
 }
 
 func accept(t *testing.T, st *Store, a store.InvitationAcceptance) func() error {
@@ -391,25 +403,33 @@ func TestMongoInvitationFailedRecovery(t *testing.T) {
 		wantAccepted(t, st, inv, first)
 	}
 
-	t.Run("before the insert", func(t *testing.T) {
-		inv := invite(t, st)
-		first := acceptance(inv, now)
-		resume := s.run(t, afterUser, accept(t, st, first))
-		checkAndSettle(t, inv, first, accept(t, st, acceptance(inv, now.Add(time.Minute))))
-		must(t, resume())
-		wantAccepted(t, st, inv, first)
-	})
+	for suffix, next := range map[string]func(store.InvitationAcceptance, time.Time) store.InvitationAcceptance{
+		"": func(a store.InvitationAcceptance, at time.Time) store.InvitationAcceptance {
+			return acceptance(&domain.Invitation{ID: a.InvitationID, TenantID: a.User.TenantID, Email: a.User.Email,
+				TokenHash: a.TokenHash, RoleIDs: a.RoleIDs, GroupIDs: a.GroupIDs}, at)
+		},
+		" of the same registration": sameRegistration,
+	} {
+		t.Run("before the insert"+suffix, func(t *testing.T) {
+			inv := invite(t, st)
+			first := acceptance(inv, now)
+			resume := s.run(t, afterUser, accept(t, st, first))
+			checkAndSettle(t, inv, first, accept(t, st, next(first, now.Add(time.Minute))))
+			must(t, resume())
+			wantAccepted(t, st, inv, first)
+		})
 
-	t.Run("after a duplicate", func(t *testing.T) {
-		inv := invite(t, st)
-		first := acceptance(inv, now)
-		resumeFirst := s.run(t, beforeUser, accept(t, st, first))
-		resumeSecond := s.run(t, beforeUser, accept(t, st, acceptance(inv, now.Add(time.Minute))))
-		resumeFirst = s.run(t, beforeClose, resumeFirst)
-		checkAndSettle(t, inv, first, resumeSecond)
-		must(t, resumeFirst())
-		wantAccepted(t, st, inv, first)
-	})
+		t.Run("after a duplicate"+suffix, func(t *testing.T) {
+			inv := invite(t, st)
+			first := acceptance(inv, now)
+			resumeFirst := s.run(t, beforeUser, accept(t, st, first))
+			resumeSecond := s.run(t, beforeUser, accept(t, st, next(first, now.Add(time.Minute))))
+			resumeFirst = s.run(t, beforeClose, resumeFirst)
+			checkAndSettle(t, inv, first, resumeSecond)
+			must(t, resumeFirst())
+			wantAccepted(t, st, inv, first)
+		})
+	}
 }
 
 // TestMongoInvitationDuplicateIsRecovered: the user of the first acceptance is
@@ -433,6 +453,97 @@ func TestMongoInvitationDuplicateIsRecovered(t *testing.T) {
 	wantAccepted(t, st, inv, first)
 	must(t, resumeFirst())
 	wantAccepted(t, st, inv, first)
+}
+
+// TestMongoInvitationSameRegistration: two finishes of one OPAQUE registration
+// carry the same user ID, so one can meet the user that the other has made. There
+// is one user in the end, and neither finish removes the other's.
+func TestMongoInvitationSameRegistration(t *testing.T) {
+	st, s := stoppable(t)
+	later := now.Add(time.Minute)
+
+	t.Run("at once", func(t *testing.T) {
+		for range 10 {
+			inv := invite(t, st)
+			a := acceptance(inv, now)
+			won := 0
+			for _, err := range atOnce(8, func(int) error { return accept(t, st, sameRegistration(a, now))() }) {
+				if err == nil {
+					won++
+				} else if !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, store.ErrInvitationBusy) {
+					t.Fatalf("got %v, want nil, ErrNotFound or ErrInvitationBusy", err)
+				}
+			}
+			if won != 1 {
+				t.Fatalf("%d finishes succeeded, want 1", won)
+			}
+			wantAccepted(t, st, inv, a)
+		}
+	})
+
+	t.Run("one after the other", func(t *testing.T) {
+		inv := invite(t, st)
+		a := acceptance(inv, now)
+		must(t, accept(t, st, a)())
+		for _, at := range []time.Time{now, later} {
+			wantErr(t, "the second finish", accept(t, st, sameRegistration(a, at))(), domain.ErrNotFound)
+			wantAccepted(t, st, inv, a)
+		}
+	})
+
+	t.Run("after a crash between insert and close", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		resume := s.run(t, afterUser, accept(t, st, first))
+		wantErr(t, "a finish within the minute", accept(t, st, sameRegistration(first, now))(), store.ErrInvitationBusy)
+		out, err := st.AcceptInvitation(t.Context(), sameRegistration(first, later))
+		wantErr(t, "a finish after the minute", err, domain.ErrConflict)
+		if out.RecoveredUserID != first.User.ID {
+			t.Fatalf("recovered user %q, want %q", out.RecoveredUserID, first.User.ID)
+		}
+		wantAccepted(t, st, inv, first)
+		must(t, resume())
+		wantAccepted(t, st, inv, first)
+	})
+
+	// The first finish goes on while the second one has inserted the user but not
+	// closed the invitation. It must not take that user for its own.
+	t.Run("refused by the user of the other", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		second := sameRegistration(first, later)
+		resumeFirst := s.run(t, beforeUser, accept(t, st, first))
+		resumeSecond := s.run(t, afterUser, accept(t, st, second))
+		wantErr(t, "the first finish", resumeFirst(), domain.ErrConflict)
+		wantUsers(t, st, inv.TenantID, 1)
+		must(t, resumeSecond())
+		wantAccepted(t, st, inv, second)
+	})
+
+	t.Run("the slow one inserts first", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		resumeFirst := s.run(t, beforeUser, accept(t, st, first))
+		resumeSecond := s.run(t, beforeUser, accept(t, st, sameRegistration(first, later)))
+		resumeFirst = s.run(t, beforeClose, resumeFirst)
+		wantErr(t, "the second finish", resumeSecond(), domain.ErrConflict)
+		wantAccepted(t, st, inv, first)
+		must(t, resumeFirst())
+		wantAccepted(t, st, inv, first)
+	})
+
+	t.Run("withdrawn during the recovery", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		resumeFirst := s.run(t, afterUser, accept(t, st, first))
+		resumeSecond := s.run(t, beforeClose, accept(t, st, sameRegistration(first, later)))
+		wantErr(t, "the first finish", resumeFirst(), domain.ErrNotFound)
+		wantErr(t, "the second finish", resumeSecond(), store.ErrInvitationBusy)
+		wantUsers(t, st, inv.TenantID, 0)
+		third := sameRegistration(first, later)
+		must(t, accept(t, st, third)())
+		wantAccepted(t, st, inv, third)
+	})
 }
 
 // TestMongoInvitationLateUser: a resend drops the claim of an acceptance that
@@ -501,6 +612,8 @@ func TestMongoInvitationPurgeKeepsUnsettled(t *testing.T) {
 	created("not a time")
 	if err := purge(due, 1); err == nil {
 		t.Fatal("the purge did not say that it could not settle an invitation")
+	} else if !strings.Contains(err.Error(), inv.ID) {
+		t.Fatalf("the error does not name the invitation %s: %v", inv.ID, err)
 	}
 	_, err := st.GetInvitation(ctx, plain.TenantID, plain.ID, now)
 	wantErr(t, "the plain invitation", err, domain.ErrNotFound)
@@ -532,6 +645,107 @@ func TestMongoInvitationGoneKeepsUser(t *testing.T) {
 	wantErr(t, "the acceptance", resume(), errInvitationGone)
 	if _, err := st.GetUser(ctx, inv.TenantID, a.User.ID); err != nil {
 		t.Fatalf("the user: %v", err)
+	}
+}
+
+// TestMongoInvitationSettledIsLogged: whoever settles an acceptance that nobody
+// has reported logs it once, by the IDs of the tenant and the invitation only. An
+// acceptance that recovers logs nothing, as the service audits it, and neither
+// does a claim without a user.
+func TestMongoInvitationSettledIsLogged(t *testing.T) {
+	st, s := stoppable(t)
+	var log bytes.Buffer
+	st.SetLogger(slog.New(slog.NewJSONHandler(&log, nil)))
+	ctx := t.Context()
+	later := now.Add(time.Minute)
+	for name, c := range map[string]struct {
+		do     func(inv *domain.Invitation) error
+		want   error // if the user exists
+		logged bool
+	}{
+		"revoke": {func(inv *domain.Invitation) error {
+			return st.RevokeInvitation(ctx, inv.TenantID, inv.ID, later)
+		}, domain.ErrNotFound, true},
+		"resend": {func(inv *domain.Invitation) error {
+			again := *inv
+			again.TokenHash, again.UpdatedAt = security.NewID(), later
+			return st.ResendInvitation(ctx, &again, inv.TokenHash)
+		}, domain.ErrNotFound, true},
+		"replace": {func(inv *domain.Invitation) error {
+			next := newInvitation(inv.TenantID)
+			next.CreatedAt = later
+			_, err := st.CreateInvitation(ctx, next)
+			return err
+		}, nil, true},
+		"purge": {func(*domain.Invitation) error {
+			_, err := st.PurgeInvitations(ctx, later)
+			return err
+		}, nil, true},
+		"accept": {func(inv *domain.Invitation) error {
+			return accept(t, st, acceptance(inv, later))()
+		}, domain.ErrConflict, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := invite(t, st)
+			a := acceptance(inv, now)
+			a.User.Name = "Ada Lovelace"
+			resume := s.run(t, afterUser, accept(t, st, a))
+			log.Reset()
+			wantErr(t, name, c.do(inv), c.want)
+			wantAccepted(t, st, inv, a)
+			must(t, resume())
+			if !c.logged {
+				if log.Len() != 0 {
+					t.Fatalf("logged %s", log.String())
+				}
+				return
+			}
+			var line map[string]any
+			if err := json.Unmarshal(log.Bytes(), &line); err != nil { // also if there are two
+				t.Fatalf("want one line, got %q: %v", log.String(), err)
+			}
+			msg, _ := line["msg"].(string)
+			if line["level"] != "WARN" || !strings.Contains(msg, "its audit events may be missing") ||
+				line["tenant_id"] != inv.TenantID || line["invitation_id"] != inv.ID {
+				t.Fatalf("logged %s", log.String())
+			}
+			// Nothing else: no address, name, token hash or user ID.
+			wantNames(t, "members of the line", slices.Sorted(maps.Keys(line)), "invitation_id", "level", "msg", "tenant_id", "time")
+			for _, private := range []string{inv.Email, a.User.Name, a.User.ID, inv.TokenHash} {
+				if strings.Contains(msg, private) {
+					t.Fatalf("the message has %q", private)
+				}
+			}
+		})
+		t.Run(name+" without a user", func(t *testing.T) {
+			inv := invite(t, st)
+			resume := s.run(t, beforeUser, accept(t, st, acceptance(inv, now)))
+			log.Reset()
+			must(t, c.do(inv))
+			_ = resume() // refused or withdrawn, see TestMongoInvitationLostClaim
+			if log.Len() != 0 {
+				t.Fatalf("logged %s", log.String())
+			}
+		})
+	}
+}
+
+// TestStoreLogger needs no database: without SetLogger, or with nil, the store
+// logs to slog.Default(). The server only finds SetLogger if it has this form.
+func TestStoreLogger(t *testing.T) {
+	var _ interface{ SetLogger(*slog.Logger) } = (*Store)(nil)
+	st := &Store{}
+	if st.logger() != slog.Default() {
+		t.Error("a new store does not use slog.Default()")
+	}
+	own := slog.New(slog.DiscardHandler)
+	st.SetLogger(own)
+	if st.logger() != own {
+		t.Error("the store does not use the logger it was given")
+	}
+	st.SetLogger(nil)
+	if st.logger() != slog.Default() {
+		t.Error("a store that was given nil does not use slog.Default()")
 	}
 }
 

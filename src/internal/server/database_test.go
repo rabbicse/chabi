@@ -67,3 +67,39 @@ func TestDatabaseFromAnExtension(t *testing.T) {
 		t.Errorf("a binary without MongoDB support: got %v", err)
 	}
 }
+
+// loggingDatabase is a fakeDatabase that takes a logger.
+type loggingDatabase struct {
+	*fakeDatabase
+	log *slog.Logger
+}
+
+func (d *loggingDatabase) SetLogger(log *slog.Logger) {
+	d.calls = append(d.calls, "logger")
+	d.log = log
+}
+
+// TestDatabaseGetsTheLogger: a database that takes a logger gets the server's,
+// once and before anything else is called. One that does not still opens, which
+// TestDatabaseFromAnExtension also relies on.
+func TestDatabaseGetsTheLogger(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	with := &loggingDatabase{fakeDatabase: &fakeDatabase{Store: memory.New()}}
+	without := &fakeDatabase{Store: memory.New()}
+	for want, db := range map[string]Database{"logger,migrate": with, "migrate": without} {
+		ext := Extension{Name: "mongodb", Database: func(context.Context, *config.Config) (Database, error) { return db, nil }}
+		st, err := openStore(t.Context(), &config.Config{DBDriver: "mongodb", AutoMigrate: true}, log, false, []Extension{ext})
+		if err != nil {
+			t.Fatalf("want calls %s: %v", want, err)
+		}
+		if st != db {
+			t.Errorf("want calls %s: another store was opened", want)
+		}
+	}
+	if got := strings.Join(with.calls, ","); got != "logger,migrate" || with.log != log {
+		t.Errorf("calls %s, the server's logger: %v", got, with.log == log)
+	}
+	if got := strings.Join(without.calls, ","); got != "migrate" {
+		t.Errorf("a database without SetLogger: calls %s", got)
+	}
+}

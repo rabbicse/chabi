@@ -3,6 +3,7 @@ package mongostore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -218,23 +219,31 @@ func (s *Store) changePending(ctx context.Context, filter, change bson.D, at tim
 	return store.ErrInvitationBusy
 }
 
-// settle closes a pending invitation as accepted if a user of its claims exists.
-// Otherwise it drops the claim, which must have run out, if there is one, and
-// reports noUser. If somebody else changes the invitation at the same moment, it
-// may do nothing.
+// settle closes a pending invitation as accepted, and logs it, if a user of its
+// claims exists: the acceptance may have stopped before anybody reported it.
+// Otherwise settle drops the claim, which must have run out, if there is one, and
+// reports noUser. Its errors name the invitation, as a purge settles many. If
+// somebody else changes the invitation at the same moment, it may do nothing.
 func (s *Store) settle(ctx context.Context, d *claimedInvitationDoc) (noUser bool, err error) {
 	_, err = s.closeForEarlierUser(ctx, d, d.ClaimToken)
+	if err == nil {
+		// Not who or what else: the log is for finding the invitation, which names
+		// the user.
+		s.logger().WarnContext(ctx, "closed an invitation whose acceptance had stopped halfway; its audit events may be missing",
+			"tenant_id", d.Invitation.TenantID, "invitation_id", d.Invitation.ID)
+		return false, nil
+	}
 	if errors.Is(err, store.ErrInvitationBusy) {
 		return false, nil
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
-		return false, err
+		return false, fmt.Errorf("settle invitation %s: %w", d.Invitation.ID, err)
 	}
 	if d.ClaimToken != "" {
 		err = update(ctx, s.invitations, append(pendingInvitation(d.Invitation.TenantID, d.Invitation.ID),
 			eq("claim_token", d.ClaimToken)), bson.D{dropClaim()})
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return false, err
+			return false, fmt.Errorf("settle invitation %s: %w", d.Invitation.ID, err)
 		}
 	}
 	return true, nil

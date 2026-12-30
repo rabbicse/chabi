@@ -71,7 +71,9 @@ type Deps struct {
 	Version string
 }
 
-// Database is a store that an Extension provides.
+// Database is a store that an Extension provides. If it also has the method
+// SetLogger(*slog.Logger), it is given the server's logger once, right after it was
+// opened and before anything else is called.
 type Database interface {
 	store.Store
 	// Migrate prepares the database, or updates it, and returns the names of
@@ -335,6 +337,9 @@ func openExtensionStore(ctx context.Context, cfg *config.Config, log *slog.Logge
 	st, err := open(openCtx, cfg)
 	if err != nil {
 		return nil, err
+	}
+	if l, ok := st.(interface{ SetLogger(*slog.Logger) }); ok {
+		l.SetLogger(log)
 	}
 	if cfg.AutoMigrate || forceMigrate {
 		err = migrate(ctx, st, log)
