@@ -1,12 +1,23 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/internal/webhook"
@@ -74,6 +85,19 @@ func TestWebhooksNeedTheKey(t *testing.T) {
 	if err == nil || err.Error() != "service: Webhooks needs WebhookKey" {
 		t.Errorf("a sender without a key: %v", err)
 	}
+
+	w := newWorld(t, nil)
+	in := hookInput("https://hooks.example/")
+	for name, call := range webhookCalls(w, w.tenant.ID, "some-id", in) {
+		if err := call(); !errors.Is(err, domain.ErrWebhooksUnavailable) {
+			t.Errorf("%s without a key: %v", name, err)
+		}
+	}
+	for _, tenantID := range []string{w.tenant.ID, ""} {
+		if _, n, err := w.Store.ListWebhookEndpoints(ctx, tenantID, store.Page{Limit: 1}); err != nil || n != 0 {
+			t.Errorf("stored without a key: %d, %v", n, err)
+		}
+	}
 }
 
 // The default jitter only lengthens a wait, by at most a tenth.
@@ -93,4 +117,475 @@ func TestWebhookJitter(t *testing.T) {
 	if got := service.WebhookJitter(w.Svc, 0); got != 0 {
 		t.Errorf("jitter of 0 is %v", got)
 	}
+}
+
+const (
+	hookURL = "https://hooks.example/path/s3cr3t?token=abc"
+	// purposeWebhook is the vault purpose of a signing secret.
+	purposeWebhook = "webhook-secret"
+)
+
+func hookInput(url string) service.WebhookInput {
+	return service.WebhookInput{URL: &url, EventTypes: &[]string{"*"}}
+}
+
+// webhookCalls is each of the six management use cases, by name.
+func webhookCalls(w *world, tenantID, id string, in service.WebhookInput) map[string]func() error {
+	return map[string]func() error{
+		"create": func() error { _, _, err := w.Svc.CreateWebhook(ctx, tenantID, in, meta); return err },
+		"get":    func() error { _, err := w.Svc.GetWebhook(ctx, tenantID, id); return err },
+		"list": func() error {
+			_, _, err := w.Svc.ListWebhooks(ctx, tenantID, service.PageRequest{Limit: 10})
+			return err
+		},
+		"update": func() error { _, err := w.Svc.UpdateWebhook(ctx, tenantID, id, in, meta); return err },
+		"delete": func() error { return w.Svc.DeleteWebhook(ctx, tenantID, id, meta) },
+		"rotate": func() error { _, _, err := w.Svc.RotateWebhookSecret(ctx, tenantID, id, meta); return err },
+	}
+}
+
+func (w *world) hook(tenantID, url string) (*domain.WebhookEndpoint, string) {
+	w.t.Helper()
+	e, secret, err := w.Svc.CreateWebhook(ctx, tenantID, hookInput(url), meta)
+	must(w.t, err)
+	return e, secret
+}
+
+func (w *world) storedHook(tenantID, id string) *domain.WebhookEndpoint {
+	w.t.Helper()
+	e, err := w.Store.GetWebhookEndpoint(ctx, tenantID, id)
+	must(w.t, err)
+	return e
+}
+
+func TestWebhookLifecycle(t *testing.T) {
+	w, _ := newHookWorld(t)
+	for _, tenantID := range []string{w.tenant.ID, ""} {
+		created, secret, err := w.Svc.CreateWebhook(ctx, tenantID, service.WebhookInput{
+			URL: ptr("https://hooks.example/a"), Description: ptr("  siem  "),
+			EventTypes: &[]string{"user.*", "session.revoked", "user.*"}}, meta)
+		must(t, err)
+		if !strings.HasPrefix(secret, "whsec_") || len(secret) < 49 {
+			t.Fatalf("secret %q", secret)
+		}
+		if created.ID == "" || created.TenantID != tenantID || created.Status != domain.WebhookActive ||
+			created.DisabledReason != "" || created.Description != "siem" ||
+			!reflect.DeepEqual(created.EventTypes, []string{"user.*", "session.revoked"}) {
+			t.Fatalf("created %+v", created)
+		}
+		got, err := w.Svc.GetWebhook(ctx, tenantID, created.ID)
+		must(t, err)
+		if service.ETag(got) != service.ETag(created) {
+			t.Errorf("get %+v, created %+v", got, created)
+		}
+		list, info, err := w.Svc.ListWebhooks(ctx, tenantID, service.PageRequest{Limit: 10})
+		must(t, err)
+		if len(list) != 1 || info.Total != 1 || list[0].ID != created.ID || info.NextCursor != "" {
+			t.Fatalf("list %v %+v", list, info)
+		}
+
+		m := meta
+		m.IfMatch = service.ETag(got)
+		updated, err := w.Svc.UpdateWebhook(ctx, tenantID, created.ID, service.WebhookInput{
+			URL: ptr("https://other.example/b"), Description: ptr("new"),
+			EventTypes: &[]string{"*"}, Enabled: ptr(false)}, m)
+		must(t, err)
+		if updated.URL != "https://other.example/b" || updated.Description != "new" ||
+			!reflect.DeepEqual(updated.EventTypes, []string{"*"}) || updated.Status != domain.WebhookDisabled ||
+			updated.DisabledReason != domain.WebhookReasonAdmin || !updated.UpdatedAt.After(created.UpdatedAt) {
+			t.Fatalf("updated %+v", updated)
+		}
+		if stored := w.storedHook(tenantID, created.ID); service.ETag(stored) != service.ETag(updated) {
+			t.Errorf("stored %+v, updated %+v", stored, updated)
+		}
+		_, err = w.Svc.UpdateWebhook(ctx, tenantID, created.ID, service.WebhookInput{Description: ptr("stale")}, m)
+		wantErr(t, err, service.ErrPreconditionFailed)
+
+		rotated, second, err := w.Svc.RotateWebhookSecret(ctx, tenantID, created.ID, meta)
+		must(t, err)
+		until := w.Clock.Now().Add(24 * time.Hour)
+		if second == secret || !strings.HasPrefix(second, "whsec_") || rotated.PreviousSecretUntil == nil ||
+			!rotated.PreviousSecretUntil.Equal(until) || !rotated.UpdatedAt.After(updated.UpdatedAt) {
+			t.Fatalf("rotated %+v", rotated)
+		}
+
+		must(t, w.Svc.DeleteWebhook(ctx, tenantID, created.ID, meta))
+		_, err = w.Svc.GetWebhook(ctx, tenantID, created.ID)
+		wantErr(t, err, domain.ErrNotFound)
+	}
+
+	e, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{
+		URL: ptr("https://hooks.example/"), EventTypes: &[]string{"*"}, Enabled: ptr(false)}, meta)
+	must(t, err)
+	if e.Status != domain.WebhookDisabled || e.DisabledReason != domain.WebhookReasonAdmin {
+		t.Errorf("created disabled: %+v", e)
+	}
+}
+
+func TestWebhookListPages(t *testing.T) {
+	w, _ := newHookWorld(t)
+	for range 3 {
+		w.hook(w.tenant.ID, "https://hooks.example/")
+		w.Clock.Advance(time.Second)
+	}
+	first, info, err := w.Svc.ListWebhooks(ctx, w.tenant.ID, service.PageRequest{Limit: 2})
+	must(t, err)
+	if len(first) != 2 || info.Total != 3 || info.NextCursor == "" {
+		t.Fatalf("first page %d %+v", len(first), info)
+	}
+	rest, last, err := w.Svc.ListWebhooks(ctx, w.tenant.ID, service.PageRequest{Limit: 2, Cursor: info.NextCursor})
+	must(t, err)
+	if len(rest) != 1 || last.NextCursor != "" || rest[0].ID == first[0].ID || rest[0].ID == first[1].ID {
+		t.Fatalf("second page %d %+v", len(rest), last)
+	}
+	_, _, err = w.Svc.ListWebhooks(ctx, "", service.PageRequest{Limit: 2, Cursor: info.NextCursor})
+	wantErr(t, err, domain.Invalid("cursor", ""))
+}
+
+// A secret that was rotated out is dropped by the first update after the
+// overlap has ended, and kept by one before.
+func TestWebhookUpdateDropsAnExpiredSecret(t *testing.T) {
+	w, _ := newHookWorld(t)
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	_, _, err := w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, meta)
+	must(t, err)
+	update := func() *domain.WebhookEndpoint {
+		t.Helper()
+		_, err := w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Description: ptr("x")}, meta)
+		must(t, err)
+		return w.storedHook(w.tenant.ID, e.ID)
+	}
+	w.Clock.Advance(23 * time.Hour)
+	if got := update(); got.PreviousSecret == "" || got.PreviousSecretUntil == nil {
+		t.Fatal("dropped within the overlap")
+	}
+	w.Clock.Advance(time.Hour)
+	if got := update(); got.PreviousSecret != "" || got.PreviousSecretUntil != nil || got.Secret == "" {
+		t.Errorf("after the overlap: previous %q until %v", got.PreviousSecret, got.PreviousSecretUntil)
+	}
+}
+
+// afterUpdate runs a hook right after an endpoint is written, as a delivery
+// that finishes at that moment would.
+type afterUpdate struct {
+	store.Store
+	hook func(*domain.WebhookEndpoint)
+}
+
+func (a *afterUpdate) UpdateWebhookEndpoint(ctx context.Context, e *domain.WebhookEndpoint, expect time.Time) error {
+	if err := a.Store.UpdateWebhookEndpoint(ctx, e, expect); err != nil {
+		return err
+	}
+	if a.hook != nil {
+		a.hook(e)
+	}
+	return nil
+}
+
+// Enabling an endpoint that failures disabled clears them before it becomes
+// active, so that the old count cannot disable it again at once.
+func TestWebhookEnableClearsFailures(t *testing.T) {
+	st := &afterUpdate{Store: memory.New()}
+	env := testutil.NewEnv(t, st, hookOptions(&fakeSender{}))
+	w := &world{Env: env, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+
+	fail := func() bool {
+		t.Helper()
+		now := w.Clock.Now()
+		disabled, err := st.RecordWebhookResult(ctx, w.tenant.ID, e.ID,
+			store.WebhookResult{At: now, DisableIfFailingSince: now.Add(-24 * time.Hour), MinFailures: 5})
+		must(t, err)
+		return disabled
+	}
+	fail()
+	w.Clock.Advance(25 * time.Hour)
+	for range 4 {
+		fail()
+	}
+	if got := w.storedHook(w.tenant.ID, e.ID); got.Status != domain.WebhookDisabled || got.DisabledReason != domain.WebhookReasonFailures {
+		t.Fatalf("setup: %+v", got)
+	}
+	st.hook = func(*domain.WebhookEndpoint) {
+		if fail() {
+			t.Error("disabled again by the old count")
+		}
+	}
+	got, err := w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Enabled: ptr(true)}, meta)
+	must(t, err)
+	if got.Status != domain.WebhookActive || got.DisabledReason != "" || got.ConsecutiveFailures != 0 || got.FailingSince != nil {
+		t.Errorf("returned %+v", got)
+	}
+	if got := w.storedHook(w.tenant.ID, e.ID); got.Status != domain.WebhookActive || got.ConsecutiveFailures != 1 {
+		t.Errorf("stored %+v", got)
+	}
+
+	// Enabling an endpoint that is already active keeps its failures.
+	st.hook = nil
+	_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Enabled: ptr(true)}, meta)
+	must(t, err)
+	if got := w.storedHook(w.tenant.ID, e.ID); got.ConsecutiveFailures != 1 {
+		t.Errorf("an active endpoint lost its failures: %+v", got)
+	}
+}
+
+func TestWebhookSecretIsSealed(t *testing.T) {
+	w, _ := newHookWorld(t)
+	a, secretA := w.hook(w.tenant.ID, "https://a.example/")
+	b, _ := w.hook(w.tenant.ID, "https://b.example/")
+	check := func(sealed, plain, id string) {
+		t.Helper()
+		for _, form := range []string{plain, strings.TrimPrefix(plain, "whsec_")} {
+			for _, x := range []string{form, hex.EncodeToString([]byte(form)),
+				base64.StdEncoding.EncodeToString([]byte(form)), base64.RawURLEncoding.EncodeToString([]byte(form))} {
+				if sealed == "" || strings.Contains(sealed, x) {
+					t.Fatalf("the stored secret %q shows the secret", sealed)
+				}
+			}
+		}
+		got, err := service.OpenWebhookSecret(w.Svc, purposeWebhook, id, sealed)
+		if err != nil || string(got) != plain {
+			t.Fatalf("open: %v", err)
+		}
+	}
+	sealed := w.storedHook(w.tenant.ID, a.ID).Secret
+	check(sealed, secretA, a.ID)
+	// Copied into another endpoint's record, it cannot be opened.
+	if _, err := service.OpenWebhookSecret(w.Svc, purposeWebhook, b.ID, sealed); err == nil {
+		t.Error("another endpoint's secret opened")
+	}
+	_, next, err := w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, a.ID, meta)
+	must(t, err)
+	got := w.storedHook(w.tenant.ID, a.ID)
+	check(got.Secret, next, a.ID)
+	check(got.PreviousSecret, secretA, a.ID)
+}
+
+func TestWebhookAuditHoldsNoSecret(t *testing.T) {
+	logs, mu := &bytes.Buffer{}, &sync.Mutex{}
+	w, f := newHookWorld(t)
+	opt := service.Options{Issuer: "https://id.test", PBKDF2Iterations: 1000, SynchronousMail: true, Clock: w.Clock.Now}
+	hookOptions(f)(&opt)
+	svc, err := service.New(w.Store, testutil.KeyRing(t), w.Mail, opt,
+		slog.New(slog.NewTextHandler(&lockedWriter{w: logs, mu: mu}, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	must(t, err)
+	w.Svc = svc
+
+	var secrets []string
+	run := func(tenantID string) string {
+		t.Helper()
+		e, first := w.hook(tenantID, hookURL)
+		secrets = append(secrets, first, w.storedHook(tenantID, e.ID).Secret)
+		_, err := w.Svc.UpdateWebhook(ctx, tenantID, e.ID, service.WebhookInput{Description: ptr("x")}, meta)
+		must(t, err)
+		_, second, err := w.Svc.RotateWebhookSecret(ctx, tenantID, e.ID, meta)
+		must(t, err)
+		secrets = append(secrets, second, w.storedHook(tenantID, e.ID).Secret)
+		must(t, w.Svc.DeleteWebhook(ctx, tenantID, e.ID, meta))
+		return e.ID
+	}
+	clean := func(where, text string) {
+		t.Helper()
+		for _, s := range append([]string{"s3cr3t", "token=abc", "whsec_"}, secrets...) {
+			if strings.Contains(text, s) {
+				t.Errorf("%s holds %q: %s", where, s, text)
+			}
+		}
+	}
+	events := func(tenantID string) []*domain.AuditEvent {
+		t.Helper()
+		list, _, err := w.Store.ListAuditEvents(ctx, tenantID, store.AuditFilter{}, store.Page{Limit: 100})
+		must(t, err)
+		return list
+	}
+
+	id := run(w.tenant.ID)
+	types := map[string]int{}
+	for _, ev := range events(w.tenant.ID) {
+		raw, err := json.Marshal(ev)
+		must(t, err)
+		clean("an audit event", string(raw))
+		if !strings.HasPrefix(ev.Type, "webhook.") {
+			continue
+		}
+		types[ev.Type]++
+		if ev.TargetID != id || ev.Metadata["host"] != "hooks.example" {
+			t.Errorf("%s: target %q, metadata %v", ev.Type, ev.TargetID, ev.Metadata)
+		}
+		if ev.Type == "webhook.updated" && ev.Metadata["status"] != domain.WebhookActive {
+			t.Errorf("updated: metadata %v", ev.Metadata)
+		}
+	}
+	want := map[string]int{"webhook.created": 1, "webhook.updated": 1, "webhook.secret_rotated": 1, "webhook.deleted": 1}
+	if !reflect.DeepEqual(types, want) {
+		t.Errorf("events %v", types)
+	}
+
+	before := len(events(w.tenant.ID))
+	mu.Lock()
+	logs.Reset()
+	mu.Unlock()
+	global := run("")
+	if n := len(events(w.tenant.ID)); n != before {
+		t.Errorf("a server-wide change wrote %d tenant events", n-before)
+	}
+	if n := len(events("")); n != 0 {
+		t.Errorf("a server-wide change wrote %d events without a tenant", n)
+	}
+	mu.Lock()
+	text := logs.String()
+	mu.Unlock()
+	clean("the log", text)
+	if n := strings.Count(text, `msg="server-wide webhook changed"`); n != 4 {
+		t.Errorf("%d log lines: %s", n, text)
+	}
+	for _, x := range []string{"action=webhook.created", "action=webhook.updated", "action=webhook.secret_rotated",
+		"action=webhook.deleted", "webhook_id=" + global, "host=hooks.example"} {
+		if !strings.Contains(text, x) {
+			t.Errorf("the log lacks %q: %s", x, text)
+		}
+	}
+}
+
+func TestWebhookURLRules(t *testing.T) {
+	w, _ := newHookWorld(t)
+	kept, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	refused := []string{
+		"", "http://a.example/", "ftp://a.example/", "//a.example/x", "https:a.example", "https://",
+		"https://:443/", "https://%ff.example/", "https://\uff11\uff12\uff17.0.0.1/", "https://b\u00fccher.example/",
+		"https://user:pw@a.example/", "https://user@a.example/", "https://@a.example/",
+		"https://a.example/#x", "https://a.example/#", "https://127.0.0.1/", "https://[::1]/",
+		"https://[::ffff:127.0.0.1]/", "https://[fe80::1%25eth0]/", "https://10.1.2.3:8443/x",
+		"https://169.254.169.254/latest", "https://hooks.example/" + strings.Repeat("a", 2048),
+		"https://a.example:99999/", "https://a.example:0/", "https://a.example/\n", "https://a.exa\x00mple/",
+	}
+	for _, url := range refused {
+		_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, hookInput(url), meta)
+		wantInvalid(t, "create "+url, err, "url")
+		_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, kept.ID, service.WebhookInput{URL: &url}, meta)
+		wantInvalid(t, "update "+url, err, "url")
+	}
+	_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{EventTypes: &[]string{"*"}}, meta)
+	wantInvalid(t, "create without url", err, "url")
+	list, info, err := w.Svc.ListWebhooks(ctx, w.tenant.ID, service.PageRequest{Limit: 100})
+	must(t, err)
+	if info.Total != 1 || list[0].URL != "https://hooks.example/" {
+		t.Errorf("stored %d endpoints", info.Total)
+	}
+}
+
+func wantInvalid(t *testing.T, what string, err error, field string) {
+	t.Helper()
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != "validation_failed" || de.Details[field] == "" {
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+func TestWebhookFilters(t *testing.T) {
+	w, _ := newHookWorld(t)
+	kept, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	many := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("t%d", i)
+		}
+		return out
+	}
+	for _, f := range [][]string{{"*"}, {"user.*"}, {"user.login.failed", "token.reuse_detected"}, many(50),
+		{strings.Repeat("a", 100)}} {
+		if err := service.ValidWebhookFilters(f); err != nil {
+			t.Errorf("%q: %v", f, err)
+		}
+	}
+	for _, f := range [][]string{{}, nil, many(51), {"User.*"}, {"user.*.failed"}, {"*.failed"}, {"user."},
+		{""}, {"a b"}, {"user\n"}, {"**"}, {"*", "bad!"}, {strings.Repeat("a", 101)}} {
+		_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{URL: ptr("https://a.example/"), EventTypes: &f}, meta)
+		wantInvalid(t, fmt.Sprintf("create %q", f), err, "event_types")
+		_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, kept.ID, service.WebhookInput{EventTypes: &f}, meta)
+		wantInvalid(t, fmt.Sprintf("update %q", f), err, "event_types")
+	}
+	_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{URL: ptr("https://a.example/")}, meta)
+	wantInvalid(t, "create without event types", err, "event_types")
+	for _, d := range []string{strings.Repeat("a", 201), "a\x00b", "a\nb"} {
+		_, err := w.Svc.UpdateWebhook(ctx, w.tenant.ID, kept.ID, service.WebhookInput{Description: &d}, meta)
+		wantInvalid(t, fmt.Sprintf("description %q", d), err, "description")
+	}
+
+	for _, c := range []struct {
+		filter, typ string
+		want        bool
+	}{
+		{"user.*", "user.login.failed", true}, {"user.*", "user.created", true},
+		{"user.*", "user", false}, {"user.*", "users.created", false}, {"user.*", "user.", false},
+		{"*", "anything.at.all", true},
+		{"user.created", "user.created", true}, {"user.created", "user.created.again", false},
+		{"user", "user.created", false},
+	} {
+		if got := service.WebhookMatches([]string{"nothing", c.filter}, c.typ); got != c.want {
+			t.Errorf("%q matches %q: %v", c.filter, c.typ, got)
+		}
+	}
+}
+
+func TestWebhookLimit(t *testing.T) {
+	w, _ := newHookWorld(t)
+	other, _, _ := w.newTenant("globex")
+	var last *domain.WebhookEndpoint
+	for range 10 {
+		last, _ = w.hook(w.tenant.ID, "https://hooks.example/")
+	}
+	_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, hookInput("https://hooks.example/"), meta)
+	wantErr(t, err, domain.ErrWebhookLimitReached)
+	w.hook(other.ID, "https://hooks.example/")
+	for range 10 {
+		w.hook("", "https://hooks.example/")
+	}
+	_, _, err = w.Svc.CreateWebhook(ctx, "", hookInput("https://hooks.example/"), meta)
+	wantErr(t, err, domain.ErrWebhookLimitReached)
+	must(t, w.Svc.DeleteWebhook(ctx, w.tenant.ID, last.ID, meta))
+	w.hook(w.tenant.ID, "https://hooks.example/")
+}
+
+func TestWebhooksAreTenantScoped(t *testing.T) {
+	t.Run("endpoints", func(t *testing.T) {
+		w, _ := newHookWorld(t)
+		b, _, _ := w.newTenant("globex")
+		mine, _ := w.hook(w.tenant.ID, "https://a.example/")
+		global, _ := w.hook("", "https://s.example/")
+		in := hookInput("https://evil.example/")
+		refused := func(what, tenantID, id string, names ...string) {
+			t.Helper()
+			calls := webhookCalls(w, tenantID, id, in)
+			for _, name := range names {
+				wantNotFound := calls[name]()
+				if !errors.Is(wantNotFound, domain.ErrNotFound) {
+					t.Errorf("%s: %s: %v", what, name, wantNotFound)
+				}
+			}
+		}
+		byID := []string{"get", "update", "delete", "rotate"}
+		refused("another tenant", b.ID, mine.ID, byID...)
+		refused("server-wide scope", "", mine.ID, byID...)
+		refused("a server-wide endpoint under a tenant", w.tenant.ID, global.ID, byID...)
+		refused("unknown tenant", "no-such-tenant", mine.ID, append(byID, "list", "create")...)
+
+		for tenantID, want := range map[string][]string{b.ID: {}, w.tenant.ID: {mine.ID}, "": {global.ID}} {
+			list, info, err := w.Svc.ListWebhooks(ctx, tenantID, service.PageRequest{Limit: 10})
+			must(t, err)
+			ids := []string{}
+			for _, e := range list {
+				ids = append(ids, e.ID)
+			}
+			if !reflect.DeepEqual(ids, want) || info.Total != len(want) {
+				t.Errorf("list %q: %v, want %v", tenantID, ids, want)
+			}
+		}
+		for _, e := range []*domain.WebhookEndpoint{mine, global} {
+			if got := w.storedHook(e.TenantID, e.ID); service.ETag(got) != service.ETag(e) {
+				t.Errorf("changed: %+v", got)
+			}
+		}
+	})
 }
