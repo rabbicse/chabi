@@ -8,31 +8,22 @@
  */
 import { input, invalid, need, objectOf, optionalText, putText, text, texts } from "./api.js";
 import type { AuthApi, CallExtra, Route } from "./api.js";
+import { hasDots } from "./http.js";
 import type { Group, GroupInput, GroupUpdate, Page, Role } from "./types.js";
-
-/**
- * A "." or ".." between slashes or backslashes, also when something follows that some servers
- * drop, or blanks come before it.
- */
-const PART_OF_DOTS = /(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)/;
 
 /**
  * An ID as one segment of a path. Any text can be one but these, which a server on the way
  * could read as another path, or which no ID has:
  *
  * - an empty one, one with a control character, and one with half of a surrogate pair;
- * - one with a "." or ".." as a part (see PART_OF_DOTS), as it is or decoded up to three times.
+ * - one with a "." or ".." as a part (see hasDots), as it is or decoded up to three times.
  *
  * The rule is the same in the Go and the Python SDK. The errors name the ID and never show it.
  */
 function segment(value: unknown, name: string): string {
   const id = need(value, name);
   if (/[\p{Cc}\p{Cs}]/u.test(id)) throw new TypeError(`${name} holds a character that cannot be sent`);
-  let text = id;
-  for (let i = 0; i < 4; i++) {
-    if (PART_OF_DOTS.test(text)) throw new TypeError(`${name} must not have . or .. as a part of a path`);
-    text = text.replace(/%([0-7][0-9A-Fa-f])/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
-  }
+  if (hasDots(id, 3)) throw new TypeError(`${name} must not have . or .. as a part of a path`);
   return encodeURIComponent(id);
 }
 

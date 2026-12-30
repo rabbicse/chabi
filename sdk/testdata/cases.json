@@ -1,0 +1,64 @@
+{
+  "about": "Cases that the tests of the Go, Python and TypeScript SDKs all read, so that the three decide the same. A control character is written as an escape.",
+  "paths": {
+    "refused": [
+      "/../x", "/..", "/a/..", "/a/../b", "/a/../../x", "/./x", "/a/.", "/a/./b", "/..?x", "/a/..?b=c",
+      "/%2e%2e/x", "/%2E%2e/x", "/.%2e/x", "/%2E./x", "/%2e/x", "/%2e%2e", "/%2e%2e?x",
+      "/a%2f..%2fb", "/a%2F%2e%2E", "/..%2Fadmin", "/api/v1/tenants/T/groups/..%2Fusers%2FU", "/a%5c..%5cb", "/a/..%5Cb",
+      "/%252e%252e/x", "/a/%252e%252e/b", "/a/%2e%252E/b", "/a%252F..%252Fb", "/a/%25252e%25252e/b", "/a/%2525252e%2525252e/b",
+      "/a/..;x/b", "/a/..%3Bx", "/a/..%3Fx", "/a/..%23x", "/a/..%20/b", "/a/%20../b", "/a/..%00/b", "/a/%09..%2Fb", "/a/..%7F/b",
+      "\\x", "/\\x", "/a\\..\\b", "/a\\b", "/a?b=\\",
+      "/..#", "/%2e%2e#", "/..#?x", "/a#", "/a#b", "/#", "#", "/a?b#c", "/x#/../y",
+      "//evil.example", "//evil.example/x", "///x", "", "x", "?x", "@evil.example", ".evil.example", ":80/x", "https://evil.example/",
+      "/a b", " /a", "/a ", "/a\tb", "/.\t./a", "/a\nb", "/a\r\nX: y", "/a\u0000b", "/a\u001fb", "/a\u007fb", "/\u00e9", "/a\u00a0b", "/a\u2028b", "/a?b=c d", "/a?b=\n",
+      "/%zz", "/%", "/%2", "/a%", "/a?b=%zz", "/a?b=%"
+    ],
+    "sent": [
+      "/", "/a/", "/a//b", "/livez", "/.well-known/openid-configuration", "/.well-known/jwks.json", "/api/v1/openapi.yaml",
+      "/api/v1/tenants/0b5f7a52-6c0e-4d0a-9a53-0c1f3e0d5b11/groups?limit=50&offset=100",
+      "/a?b=..", "/a?next=/../x", "/a?b=%2e%2e", "/a?b=%252e%252e", "/a?b=c&d=%23",
+      "/a..b", "/..a", "/...", "/a.", "/a..b/...?next=/../c", "/a:b@c;d=e,f",
+      "/a%20b", "/a%2Fb", "/a%2F.b", "/a%5Cb", "/a%23b", "/a%3Fb", "/a%252Fb", "/100%25", "/%C3%A9",
+      "/a/%252525252e%252525252e/b"
+    ]
+  },
+  "ids": {
+    "refused": [
+      "", ".", "..", "../x", "a/..", "a/../b", "a/./b", "..\\x", "a\\..", "a\\.\\b",
+      "%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e", "a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00",
+      "a\nb", "a\u0000", "\u007f", "\u0085"
+    ]
+  },
+  "repeats": [
+    {"name": "Basic, with a slash as PHP writes it in JSON", "as": "basic", "secret": "YXBwOk1BUktFUj8/", "text": "{\"Authorization\":\"Basic YXBwOk1BUktFUj8\\/\"}"},
+    {"name": "Basic, percent-encoded", "as": "basic", "secret": "YXBwOk1BUktFUj8/", "text": "Basic%20YXBwOk1BUktFUj8%2F"},
+    {"name": "JSON with an escaped slash, in ASCII", "as": "password", "secret": "p/\"w\"\u00e9&<M", "text": "p\\/\\\"w\\\"\\u00e9&<M"},
+    {"name": "JSON with an escaped slash, not in ASCII", "as": "password", "secret": "p/\"w\"\u00e9&<M", "text": "p\\/\\\"w\\\"\u00e9&<M"},
+    {"name": "JSON with an escaped slash, and for HTML", "as": "password", "secret": "p/\"w\"\u00e9&<M", "text": "p\\/\\\"w\\\"\u00e9\\u0026\\u003CM"},
+    {"name": "JSON with an escaped slash, in ASCII and for HTML", "as": "password", "secret": "p/\"w\"\u00e9&<M", "text": "p\\/\\\"w\\\"\\u00e9\\u0026\\u003cM"},
+    {"name": "every mark percent-encoded", "as": "password", "secret": "pa!s's(w)*~ d", "text": "pa%21s%27s%28w%29%2A%7E%20d"},
+    {"name": "as JavaScript does it", "as": "password", "secret": "pa!s's(w)*~ d", "text": "pa!s's(w)*~%20d"},
+    {"name": "as a form of JavaScript", "as": "password", "secret": "pa!s's(w)*~ d", "text": "pa%21s%27s%28w%29*%7E+d"},
+    {"name": "as Python does it", "as": "password", "secret": "pa!s's(w)*~ d", "text": "pa%21s%27s%28w%29%2a~%20d"},
+    {"name": "one mark only, after a percent sign that is no escape", "as": "password", "secret": "pa!s's(w)*~ d", "text": "100% of pa%21s's(w)*~ d"},
+    {"name": "a plus in a form with a blank", "as": "password", "secret": "a+b \u00e9", "text": "a%2Bb+%C3%A9"},
+    {"name": "a plus in a path with a blank", "as": "password", "secret": "a+b \u00e9", "text": "a+b%20%c3%a9"},
+    {"name": "a secret that looks percent-encoded", "as": "password", "secret": "a%41b", "text": "a%41b"},
+    {"name": "half of a surrogate pair, replaced on the way", "as": "password", "secret": "a\ud800b", "text": "a%EF%BF%BDb"},
+    {"name": "a bearer that ends in a blank", "as": "bearer", "secret": "TOKEN-MARKER ", "text": "TOKEN-MARKER"},
+    {"name": "a bearer that ends in a tab", "as": "bearer", "secret": "TOKEN-MARKER\t", "text": "TOKEN-MARKER"},
+    {"name": "a bearer that starts with a blank and a tab", "as": "bearer", "secret": " \tTOKEN-MARKER", "text": "TOKEN-MARKER"}
+  ],
+  "no_repeats": [
+    {"name": "a part of a secret", "as": "password", "secret": "pa!ss word", "text": "pa%21ss%20wor"},
+    {"name": "a percent sign that is no escape", "as": "password", "secret": "pa!ss", "text": "100% of pa%2ss, 5%"},
+    {"name": "half of an escaped slash", "as": "password", "secret": "a/b", "text": "a\\b"}
+  ],
+  "error_paths": [
+    {"name": "a short token that is a whole segment", "bearer": "abc123", "path": "/a/abc123/b", "shown": false},
+    {"name": "a short token that is the last segment", "bearer": "abc123", "path": "/a/abc123?limit=1", "shown": false},
+    {"name": "a short token, percent-encoded", "bearer": "ab/c 1", "path": "/a/ab%2Fc%201/b", "shown": false},
+    {"name": "a short token that is a part of a segment", "bearer": "abc123", "path": "/a/xabc123/b", "shown": true},
+    {"name": "a long token that is a part of a segment", "bearer": "0123456789abcdef", "path": "/a/x0123456789abcdef/b", "shown": false}
+  ]
+}

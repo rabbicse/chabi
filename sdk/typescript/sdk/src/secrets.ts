@@ -64,13 +64,11 @@ export function secretsOf(sent: Sent): RequestSecrets {
   };
 }
 
-/** Percent-decoded, or as it is when it cannot be. */
+/** Percent-decoded. What is no escape stays as it is, and what is not UTF-8 becomes U+FFFD. */
 function decoded(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
-  }
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) =>
+    new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(escapes.slice(1).split("%"), (code) => parseInt(code, 16))),
+  );
 }
 
 function inAuthorization(header: string): string[] {
@@ -124,24 +122,21 @@ function inJson(text: string): string[] {
 }
 
 function quotes(text: string, secrets: readonly string[]): boolean {
-  const lower = text.toLowerCase();
-  return secrets.some((secret) => spellings(secret).some((one) => text.includes(one) || lower.includes(one.toLowerCase())));
+  // Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
+  // a form, and not the secret encoded.
+  const said = [text, decoded(text), decoded(text.replaceAll("+", " "))];
+  const texts = [...new Set([...said, ...said.map((one) => one.toLowerCase())])];
+  return secrets.some((secret) => spellings(secret).some((one) => texts.some((t) => t.includes(one) || t.includes(one.toLowerCase()))));
 }
 
+/**
+ * A secret as it is, and as programs write it inside a JSON string: in ASCII only or not, with
+ * "<", ">" and "&" escaped or not, and with "/" as "\/" or not.
+ */
 function spellings(secret: string): string[] {
-  const plain = JSON.stringify(secret).slice(1, -1);
   const unicode = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  // encodeURIComponent refuses half of a surrogate pair.
-  const path = encodeURIComponent(secret.replace(/\p{Cs}/gu, "\ufffd"));
-  return [
-    secret,
-    plain,
-    // As Go writes it inside a JSON string, and in ASCII only.
-    plain.replace(/[<>&]/g, unicode),
-    plain.replace(/[^\x00-\x7f]/g, unicode),
-    // As in a form, and in a path: all escaped, and as Go does it.
-    new URLSearchParams([["", secret]]).toString().slice(1),
-    path,
-    path.replace(/%(?:24|26|2B|3D|3A|40)/g, decodeURIComponent),
-  ];
+  const plain = JSON.stringify(secret).slice(1, -1);
+  const json = [plain, plain.replace(/[^\x00-\x7f]/g, unicode)].flatMap((one) => [one, one.replace(/[<>&]/g, unicode)]);
+  // Half of a surrogate pair cannot be encoded, and is replaced on the way.
+  return [...new Set([secret, secret.replace(/\p{Cs}/gu, "\ufffd"), ...json, ...json.map((one) => one.replaceAll("/", "\\/"))])];
 }

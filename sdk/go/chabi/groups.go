@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -181,19 +180,11 @@ func (c *ConfidentialClient) manage(ctx context.Context, to route, bearer Secret
 	return c.Request(ctx, to.method, path+query, options)
 }
 
-// partOfDots finds a "." or ".." between slashes or backslashes, also when something follows
-// that some servers drop, or blanks come before it. escapeOfASCII is what decodes to one
-// ASCII character.
-var (
-	partOfDots    = regexp.MustCompile(`(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)`)
-	escapeOfASCII = regexp.MustCompile(`%[0-7][0-9A-Fa-f]`)
-)
-
 // segment is an ID as one segment of a path. Any text can be one but these, which a server on
 // the way could read as another path, or which no ID has:
 //
 //   - an empty one, one with a control character, and one that is not UTF-8;
-//   - one with a "." or ".." as a part (see partOfDots), as it is or decoded up to three times.
+//   - one with a "." or ".." as a part (see hasDots), as it is or decoded up to three times.
 //
 // The rule is the same in the Python and the TypeScript SDK. The errors do not show the ID.
 func (a argument) segment() (string, error) {
@@ -203,15 +194,8 @@ func (a argument) segment() (string, error) {
 	if !utf8.ValidString(a.value) || strings.ContainsFunc(a.value, unicode.IsControl) {
 		return "", errors.New("chabi: " + a.name + " holds a character that cannot be sent")
 	}
-	text := a.value
-	for range 4 {
-		if partOfDots.MatchString(text) {
-			return "", errors.New("chabi: " + a.name + ` must not have "." or ".." as a part of a path`)
-		}
-		text = escapeOfASCII.ReplaceAllStringFunc(text, func(escape string) string {
-			c, _ := strconv.ParseUint(escape[1:], 16, 8)
-			return string(rune(c))
-		})
+	if hasDots(a.value, 3) {
+		return "", errors.New("chabi: " + a.name + ` must not have "." or ".." as a part of a path`)
 	}
 	return url.PathEscape(a.value), nil
 }

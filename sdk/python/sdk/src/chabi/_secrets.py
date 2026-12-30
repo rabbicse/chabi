@@ -35,6 +35,8 @@ _PUBLIC = frozenset(
 # From this many bytes on a secret is looked for inside a code or a path too.
 _LONG = 16
 
+_HALF_OF_A_PAIR = re.compile("[\ud800-\udfff]")
+
 _CODE = re.compile(r"[0-9A-Za-z_.-]{1,64}\Z")
 
 
@@ -94,7 +96,7 @@ def _credentials(authorization: str) -> list[str]:
     scheme, blank, credentials = authorization.partition(" ")
     if not blank:
         return [scheme]
-    credentials = credentials.strip(" ")
+    credentials = credentials.strip(" \t")
     found = [credentials]
     if scheme.lower() == "basic":
         try:
@@ -137,24 +139,24 @@ def _in_json(text: str) -> list[str]:
 
 
 def _quotes(text: str, secrets: tuple[str, ...]) -> bool:
-    lower = text.lower()
+    # Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
+    # a form, and not the secret encoded.
+    texts = {text, urllib.parse.unquote(text), urllib.parse.unquote_plus(text)}
+    texts |= {one.lower() for one in texts}
     return any(
-        spelling in text or spelling.lower() in lower
+        spelling in one or spelling.lower() in one
         for secret in secrets
         for spelling in _spellings(secret)
+        for one in texts
     )
 
 
-def _spellings(secret: str) -> tuple[str, ...]:
-    plain = json.dumps(secret, ensure_ascii=False)[1:-1]
-    return (
-        secret,
-        plain,
-        # As Go writes it inside a JSON string, and in ASCII only.
-        plain.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026"),
-        json.dumps(secret)[1:-1],
-        # As in a form, and in a path: all escaped, and as Go does it.
-        urllib.parse.quote_plus(secret, errors="replace"),
-        urllib.parse.quote(secret, safe="", errors="replace"),
-        urllib.parse.quote(secret, safe="$&+=:@", errors="replace"),
-    )
+def _spellings(secret: str) -> set[str]:
+    """A secret as it is, and as programs write it inside a JSON string: in ASCII only or not, with
+    ``<``, ``>`` and ``&`` escaped or not, and with ``/`` as ``\\/`` or not.
+    """
+    found = {json.dumps(secret, ensure_ascii=False)[1:-1], json.dumps(secret)[1:-1]}
+    found |= {one.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026") for one in found}
+    found |= {one.replace("/", r"\/") for one in found}
+    # Half of a surrogate pair cannot be encoded, and is replaced on the way.
+    return found | {secret, _HALF_OF_A_PAIR.sub("\ufffd", secret)}

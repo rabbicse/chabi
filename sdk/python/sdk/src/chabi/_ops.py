@@ -21,7 +21,7 @@ from dataclasses import replace
 from typing import Any, Callable, Mapping, TypeVar
 
 from ._version import __version__
-from ._wire import Request, Response, build, check_headers, decodings, read, to_json
+from ._wire import Request, Response, build, check_headers, decodings, has_dots, read, to_json
 from .errors import ChabiApiError, ChabiUnavailableError, SpentRefreshError
 from .pkce import Pkce, same_string
 from .types import (
@@ -435,19 +435,12 @@ def build_request(
     return build(verb, path, json_text=text, bearer=bearer, authorization=authorization)
 
 
-# A "." or ".." between slashes or backslashes, also when something follows that some servers
-# drop, or blanks come before it; and what decodes to one ASCII character.
-_PART_OF_DOTS = re.compile(r"(?:\A|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|\Z)")
-_ESCAPE_OF_ASCII = re.compile(r"%([0-7][0-9A-Fa-f])")
-
-
 def _segment(value: object, name: str) -> str:
     """An ID as one segment of a path. Any text can be one but these, which a server on the way
     could read as another path, or which no ID has:
 
     - an empty one, one with a control character, and one with half of a surrogate pair;
-    - one with a ``.`` or ``..`` as a part (see ``_PART_OF_DOTS``), as it is or decoded up to
-      three times.
+    - one with a ``.`` or ``..`` as a part (see ``has_dots``), as it is or decoded up to three times.
 
     The rule is the same in the Go and the TypeScript SDK. The errors name the ID and do not
     show it.
@@ -455,11 +448,8 @@ def _segment(value: object, name: str) -> str:
     text = need(value, name)
     if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in text):
         raise ValueError(f"{name} holds a character that cannot be sent")
-    decoded = text
-    for _ in range(4):
-        if _PART_OF_DOTS.search(decoded):
-            raise ValueError(f"{name} must not have . or .. as a part of a path")
-        decoded = _ESCAPE_OF_ASCII.sub(lambda escape: chr(int(escape[1], 16)), decoded)
+    if has_dots(text, 3):
+        raise ValueError(f"{name} must not have . or .. as a part of a path")
     return urllib.parse.quote(text, safe="")
 
 

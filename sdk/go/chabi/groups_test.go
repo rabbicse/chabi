@@ -150,13 +150,6 @@ func TestGroupCallsAreTheAdministrators(t *testing.T) {
 // longID is sent as it is: Chabi says what is too long.
 var longID = strings.Repeat("x", 4000)
 
-// refusedIDs are the same in the tests of the Python and the TypeScript SDK.
-var refusedIDs = []string{
-	"", ".", "..", "../x", "a/..", "a/../b", "a/./b", `..\x`, `a\..`, `a\.\b`,
-	"%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e", "a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00",
-	"a\nb", "a\x00", "\x7f", "\u0085", "\xed\xa0\x80",
-}
-
 func TestAnIDIsOnePathSegment(t *testing.T) {
 	c, client := confidentialApp(t, fakechabi.Options{})
 	for _, g := range groupCalls() {
@@ -177,7 +170,7 @@ func TestAnIDIsOnePathSegment(t *testing.T) {
 					t.Errorf("%s was sent to %s, want %s", g.name, got, want)
 				}
 			}
-			for _, id := range refusedIDs {
+			for _, id := range append(sharedCases(t).IDs.Refused, "\xed\xa0\x80") {
 				ids[i] = id
 				before := len(c.Requests())
 				_, err := g.call(t.Context(), client, admin, ids)

@@ -424,7 +424,7 @@ store or lock reaches you as it is.
 | Class | When | `code` | Also has |
 |---|---|---|---|
 | `ChabiError` | The base class | | `toJSON()` |
-| `ChabiApiError` | Chabi answered with an error | Chabi's code, unchanged | `status`, `details`, `requestId`, `retryAfter` (seconds) |
+| `ChabiApiError` | Chabi answered with an error | Chabi's code, or `unexpected` ([when](#what-an-error-hides)) | `status`, `details`, `requestId`, `retryAfter` (seconds) |
 | `MfaRequiredError` | The password was right and a second step is needed. A `ChabiApiError` | `mfa_required` | `mfaToken`, `expiresIn` |
 | `MfaEnrollmentRequiredError` | The password was right and the user has to set up MFA. A `ChabiApiError` | `mfa_enrollment_required` | `enrollmentToken`, `expiresIn` |
 | `ChabiUnavailableError` | No usable answer | `unavailable` (network, time limit, redirect) or `invalid_response` | |
@@ -467,9 +467,31 @@ yourself, it rejects with `invalid_response` or resolves without a `refreshToken
 the old token again. An answer that is not Chabi's, such as a proxy's page or JSON without a
 `data` object, keeps the session.
 
-No message and no JSON form of an error holds a token, a password or a secret: when an answer repeats
-one that the request sent, the message says that and nothing else, and `requestId` is absent. `details`,
-`mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with the error.
+`details`, `mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with
+the error.
+
+### What an error hides
+
+**An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
+server that repeats the request. When its message or its request ID has one of the values below in it,
+the message is replaced by one that says so, and `requestId` is left out. The path of the call is left out of
+an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
+
+- **Which values count:** the credentials in `Authorization` (the token, or the application's
+  credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
+  is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+- **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
+  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  with a "3".
+- **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
+  16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
+  then has the code `unexpected`, as one without a code has, and an answer with a 2xx status is read
+  as if it had no error: mostly that is `invalid_response`.
+- **What is found:** a whole value, in any letter case, as it is, percent-encoded, or with the usual escapes
+  of JSON.
+  A part of one is not noticed: a proxy that cuts a token short still shows that part.
+  `details` are not checked.
 
 ## Things to know
 
@@ -497,7 +519,10 @@ one that the request sent, the message says that and nothing else, and `requestI
   ```
 
   Without `bearer` the call carries your application's identification. Pass `identify: false`
-  for a route that takes none. A body with a client secret in it is refused. Two limits:
+  for a route that takes none. A body with a client secret in it is refused. The path is
+  checked before anything is sent: it starts with one `/`, is ASCII without white space, `\` or `#`,
+  has no `%` that starts no escape, and before the query no `.` or `..` as a segment, also
+  percent-encoded up to four times (`..%2F`, `%252e%252e`). Percent-encode an ID that you put into it. Two limits:
   - **It returns `data` only.** The paging facts in `meta` (`total`, `next_cursor`) are lost, so
     a list that is longer than its page is cut without a sign. A page has 20 entries unless you
     say otherwise. Pass `limit` (at most 100) and `offset`, and go on until a page has fewer

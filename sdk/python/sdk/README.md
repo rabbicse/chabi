@@ -251,7 +251,7 @@ Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on
 
 | Class | When |
 |---|---|
-| `ChabiApiError` | Chabi answered with an error: `status`, `code` (Chabi's, unchanged), `message`, `details`, `request_id`, `retry_after` |
+| `ChabiApiError` | Chabi answered with an error: `status`, `code` (Chabi's, or `unexpected`: [when](#what-an-error-hides)), `message`, `details`, `request_id`, `retry_after` |
 | `MfaRequiredError` | A `ChabiApiError` with `code` `mfa_required`: `mfa_token`, `expires_in` |
 | `MfaEnrollmentRequiredError` | A `ChabiApiError` with `code` `mfa_enrollment_required`: `enrollment_token`, `expires_in` |
 | `ChabiUnavailableError` | No usable answer: `unavailable` (network, time-out, redirect) or `invalid_response` |
@@ -261,9 +261,31 @@ Every error is a `ChabiError` with a stable `code`. **Branch on `code`**, not on
 | `KeysUnavailableError` | 503: `identity_unavailable` |
 
 `chabi.Codes` holds the known codes. `/api/v1` may add some, so treat another string as an
-error you do not know. No error's message holds a token, a password or a secret: when an answer repeats
-one that the request sent, the message says that and nothing else, and `request_id` is `None`. `details`,
-`mfa_token` and `enrollment_token` can, so do not log them. A wrong argument is a `ValueError` or `TypeError`.
+error you do not know. A wrong argument is a `ValueError` or `TypeError`. `details`, `mfa_token` and
+`enrollment_token` can hold secrets and are not printed with the error: do not log them.
+
+### What an error hides
+
+**An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
+server that repeats the request. When its message or its request ID has one of the values below in it,
+the message is replaced by one that says so, and `request_id` is `None`. The path of the call is left out of
+an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
+
+- **Which values count:** the credentials in `Authorization` (the token, or the application's
+  credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
+  is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+- **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
+  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  with a "3".
+- **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
+  16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
+  then has the code `unexpected`, as one without an error has, and an answer with a 2xx status is a
+  `ChabiUnavailableError` with `invalid_response`.
+- **What is found:** a whole value, in any letter case, as it is, percent-encoded, or with the usual escapes
+  of JSON.
+  A part of one is not noticed: a proxy that cuts a token short still shows that part.
+  `details` are not checked.
 
 ## Things to know
 
@@ -274,7 +296,10 @@ one that the request sent, the message says that and nothing else, and `request_
 - Plain `http` is refused except for a loopback host, or with `allow_insecure_http`.
 - Token times are checked against the system clock: keep it right.
 - The `id_token` of a sign-in is returned unchecked, and `Verifier` does not accept it.
-- A route without a method here goes through `request(method, path, body=..., bearer=...)`.
+- A route without a method here goes through `request(method, path, body=..., bearer=...)`. The path is
+  checked before anything is sent: it starts with one `/`, is ASCII without white space, `\` or `#`,
+  has no `%` that starts no escape, and before the query no `.` or `..` as a segment, also
+  percent-encoded up to four times (`..%2F`, `%252e%252e`). Percent-encode an ID that you put into it.
 - A transport of your own takes a `chabi.Request` and returns a `chabi.Response`; its type is
   `chabi.Transport`.
 

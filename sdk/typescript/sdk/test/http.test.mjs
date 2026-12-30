@@ -107,15 +107,15 @@ test("a path cannot leave the base URL's own path", async () => {
     for (const [path, url] of [
       ["/api/v1/users/me", "http://localhost/chabi/api/v1/users/me"],
       ["/", "http://localhost/chabi/"],
-      ["/a/../b?next=/../x", "http://localhost/chabi/b?next=/../x"],
+      ["/b?next=/../x", "http://localhost/chabi/b?next=/../x"],
       ["/a..b/...", "http://localhost/chabi/a..b/..."],
     ]) {
       await http.call("GET", path);
       assert.equal(seen.pop(), url);
     }
   }
-  await createHttp({ baseUrl: "http://localhost", fetch }).call("GET", "/a/../b");
-  assert.equal(seen.pop(), "http://localhost/b", "a base URL with no path of its own has nothing to leave");
+  assert.ok((await rejection(createHttp({ baseUrl: "http://localhost", fetch }).call("GET", "/a/../b"))) instanceof TypeError);
+  assert.deepEqual(seen, [], "the rule does not depend on the base URL");
 });
 
 test("an envelope error becomes ChabiApiError", () =>

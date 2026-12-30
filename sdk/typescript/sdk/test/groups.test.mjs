@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { inspect } from "node:util";
 import { ChabiApiError, ChabiError, ChabiUnavailableError, Codes } from "../dist/index.js";
@@ -10,12 +11,8 @@ import { ADMIN_TOKEN, GROUP, MEMBER, ROLE, startFakeChabi } from "./fake-chabi.m
 
 const SECRET = "SECRET-MARKER";
 const GROUPS = "/api/v1/tenants/{}/groups";
-/** The same in the tests of the Go and the Python SDK. */
-const REFUSED = [
-  "", ".", "..", "../x", "a/..", "a/../b", "a/./b", "..\\x", "a\\..", "a\\.\\b",
-  "%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e", "a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00",
-  "a\nb", "a\x00", "\x7f", "\u0085", "\ud800",
-];
+/** The same in the tests of the Go and the Python SDK, but for the last. */
+const REFUSED = [...JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).ids.refused, "\ud800"];
 const ONE = `${GROUPS}/{}`;
 
 const camel = (raw) => ({ id: raw.id, tenantId: raw.tenant_id, name: raw.name, description: raw.description, createdAt: raw.created_at, updatedAt: raw.updated_at, raw });

@@ -23,9 +23,12 @@ _TOKEN_CHARS = frozenset(
     "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
-# What some servers drop around the name of a path segment, or drop with all that follows.
-_BLANK = "".join(map(chr, range(0x21))) + "\x7f"
-_DROPPED = re.compile(r"[;?#\x00-\x20\x7f]")
+# A "." or ".." between slashes or backslashes, also when something follows that some servers
+# drop, or blanks come before it; and what decodes to one ASCII character.
+_PART_OF_DOTS = re.compile(r"(?:\A|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|\Z)")
+_ESCAPE_OF_ASCII = re.compile(r"%([0-7][0-9A-Fa-f])")
+
+_NO_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 _DECODINGS = 4
 
@@ -140,17 +143,29 @@ def decodings(text: str, decode: Callable[[str], str] = urllib.parse.unquote) ->
         text = decoded
 
 
+def has_dots(text: str, times: int) -> bool:
+    """Whether a text has a ``.`` or ``..`` as a part of a path (see ``_PART_OF_DOTS``), as it is or
+    percent-decoded up to so many times.
+    """
+    for _ in range(times):
+        if _PART_OF_DOTS.search(text):
+            return True
+        text = _ESCAPE_OF_ASCII.sub(lambda escape: chr(int(escape[1], 16)), text)
+    return _PART_OF_DOTS.search(text) is not None
+
+
 def check_path(path: str) -> None:
     """Raise ``ValueError`` for a path that could lead anywhere but below the base URL.
 
     The path is joined to the base URL and sent as it is, so a segment ``..`` would be
     resolved by whatever answers there: a base URL with a path of its own shares its
     host with something else, which must not get this request. A segment ``.`` or
-    ``..`` is refused wherever it is, also when it is percent-encoded, more than once too, and
-    when something follows that some servers drop: a ``;``, a space or a control character, an
-    encoded ``?`` or ``#``. So is a backslash, which some servers read as a slash, and a
-    ``#``, which starts a fragment.
-    The path is not quoted in the error.
+    ``..`` is refused wherever it is before the query, also when it is percent-encoded, up to four
+    times (one more than in an ID, which is encoded once in its path), and when something follows
+    that some servers drop: a ``;``, a space or a control character, an encoded ``?`` or ``#``. So
+    is a backslash, which some servers read as a slash, a ``#``, which starts a fragment, and a
+    ``%`` that starts no escape. The rule is the same in the Go and the TypeScript SDK
+    (``testdata/cases.json``). The path is not quoted in the error.
     Transports call this again before sending, for a request not made by ``build``.
     """
     if not path.startswith("/"):
@@ -162,13 +177,12 @@ def check_path(path: str) -> None:
         raise ValueError("path must not contain a fragment")
     if path.startswith("//"):
         raise ValueError("path must start with one /, not with a host")
-    before_query = path.split("?", 1)[0]
-    if "\\" in before_query:
+    if "\\" in path:
         raise ValueError("path must not contain a backslash")
-    for text in decodings(before_query):
-        for segment in text.replace("\\", "/").split("/"):
-            if _DROPPED.split(segment.lstrip(_BLANK), maxsplit=1)[0] in (".", ".."):
-                raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
+    if _NO_ESCAPE.search(path):
+        raise ValueError("path must not contain a percent sign that is not part of an escape")
+    if has_dots(path.split("?", 1)[0], 4):
+        raise ValueError("path must stay under the base URL: it has a segment that is . or ..")
 
 
 def check_headers(headers: Mapping[str, str]) -> None:

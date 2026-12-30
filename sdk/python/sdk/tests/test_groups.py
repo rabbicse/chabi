@@ -19,16 +19,11 @@ from chabi._wire import Request, Response
 from chabi.aio import AsyncConfidentialClient
 from chabi.client import ConfidentialClient
 from tests.fake_chabi import ADMIN_TOKEN, GROUP, MEMBER, ROLE, FakeChabi
+from tests.test_cases import CASES
 from tests.test_client import body_of, shown
 from tests.test_confidential import SECRET, basic, server_side
 
-# The same in the tests of the Go and the TypeScript SDK.
-REFUSED = (
-    *("", ".", "..", "../x", "a/..", "a/../b", "a/./b", "..\\x", "a\\..", "a\\.\\b"),
-    *("%2e%2e", "%2E%2E%2Fx", "a%2f..", "a%5c..", "%252e%252e", "%25252e%25252e"),
-    *("a/..;x", "a/.. ", "a/ ..", "..?x", "..#x", "a/..%00"),
-    *("a\nb", "a\x00", "\x7f", "\u0085", "\ud800"),
-)
+REFUSED = (*CASES["ids"]["refused"], "\ud800")
 
 GROUPS = "/api/v1/tenants/{}/groups"
 ONE = GROUPS + "/{}"

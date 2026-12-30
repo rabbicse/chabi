@@ -66,6 +66,40 @@ export function assertHeader(name: string, value: unknown): void {
   }
 }
 
+/**
+ * A "." or ".." between slashes or backslashes, also when something follows that some servers
+ * drop, or blanks come before it.
+ */
+const PART_OF_DOTS = /(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)/;
+
+/** Whether a text has a "." or ".." as a part of a path (see PART_OF_DOTS), as it is or percent-decoded up to so many times. */
+export function hasDots(text: string, decodings: number): boolean {
+  for (let i = 0; i < decodings; i++) {
+    if (PART_OF_DOTS.test(text)) return true;
+    text = text.replace(/%([0-7][0-9A-Fa-f])/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+  }
+  return PART_OF_DOTS.test(text);
+}
+
+/**
+ * Refuses a path that could lead out from under the base URL, or that would not be sent as it
+ * is. A base URL with a path of its own shares its host with something else, which must not get
+ * the call, and a server on the way may decode a path before it resolves `..`. So a "." or ".."
+ * as a part of the path is refused as it is, and decoded up to four times: one more than in an
+ * ID, which is encoded once in its path. A query is allowed, and may have dots.
+ *
+ * It looks at the text, before `new URL` resolves or drops anything. The rule is the same in the
+ * Go and the Python SDK (testdata/cases.json). The errors never quote the path.
+ */
+export function assertPath(path: string): void {
+  if (!path.startsWith("/") || path.startsWith("//")) throw new TypeError("the path must start with one /");
+  if (!/^[\x21-\x7e]*$/.test(path) || /[#\\]/.test(path)) {
+    throw new TypeError('the path must not hold "#", a backslash, white space, a control character or one outside ASCII: percent-encode it');
+  }
+  if (/%(?![0-9A-Fa-f]{2})/.test(path)) throw new TypeError("the path must not hold a percent sign that is not part of an escape");
+  if (hasDots(path.replace(/\?.*$/, ""), 4)) throw new TypeError('the path must stay under the base URL: it has "." or ".." as a segment');
+}
+
 /** Refuses an option that is there and is not a function. */
 export function assertFunction(value: unknown, name: string): void {
   if (value !== undefined && typeof value !== "function") throw new TypeError(`${name} must be a function`);
@@ -199,15 +233,14 @@ export function createHttp(options: HttpOptions): Http {
 
   async function call<T>(method: string, path: string, callOptions: CallOptions = {}): Promise<T> {
     const { body, json, form, bearer, authorization } = callOptions;
-    if (!path.startsWith("/")) throw new TypeError("the path must start with /");
+    assertPath(path);
     if ([body, json, form].filter((one) => one !== undefined).length > 1) throw new TypeError("a call takes one of body, json and form");
     if (bearer !== undefined && authorization !== undefined) throw new TypeError("a call takes a bearer token or an Authorization header, not both");
     const hasBody = body !== undefined || json !== undefined || form !== undefined;
     if (hasBody && (method === "GET" || method === "HEAD")) throw new TypeError(`a ${method} call takes no body`);
 
     const url = new URL(prefix + path);
-    // `..` (also as %2e%2e, or behind a backslash) is resolved by now: a base URL with a
-    // path of its own shares its host with something else, which must not get this call.
+    // assertPath has refused what could lead elsewhere. This holds whatever `new URL` makes of the rest.
     if (url.origin !== origin || !url.pathname.startsWith(`${basePath}/`)) throw new TypeError("the path must stay under the base URL");
 
     const headers: Record<string, string> = { ...callOptions.headers };
