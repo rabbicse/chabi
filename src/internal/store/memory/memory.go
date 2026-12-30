@@ -47,6 +47,8 @@ type Store struct {
 	webhookEndpoints   map[string]*domain.WebhookEndpoint    // by ID
 	webhookOutbox      map[string]*domain.WebhookEvent       // by ID
 	webhookDeliveries  map[string]*domain.WebhookDelivery    // by ID
+	webhookQueues      map[string][]*domain.WebhookDelivery  // the pending ones by endpoint ID, in the order of byDueTime
+	webhookClaimReads  int                                   // deliveries that the last claim looked at, for a test
 	dpopProofs         map[string]time.Time                  // expiry by ID
 	audit              []*domain.AuditEvent
 	auditIDs           map[string]bool // the IDs in audit
@@ -87,6 +89,7 @@ func New() *Store {
 		webhookEndpoints:   map[string]*domain.WebhookEndpoint{},
 		webhookOutbox:      map[string]*domain.WebhookEvent{},
 		webhookDeliveries:  map[string]*domain.WebhookDelivery{},
+		webhookQueues:      map[string][]*domain.WebhookDelivery{},
 		auditIDs:           map[string]bool{},
 		dpopProofs:         map[string]time.Time{},
 	}

@@ -207,7 +207,7 @@ type Query {
   """
   New, not independently reviewed. An endpoint's deliveries, newest first,
   optionally only those in one state (pending, delivered or failed). Delivered
-  ones are kept for 7 days and failed ones for 30.
+  ones are kept for about 7 days and failed ones for about 30.
   """
   webhookDeliveries(tenantId: ID, webhookId: ID!, state: String, limit: Int, offset: Int, cursor: String): WebhookDeliveryConnection
 }

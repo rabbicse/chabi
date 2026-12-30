@@ -1049,8 +1049,9 @@ leaked one then no longer signs anything, and the receiver needs the newest.
     slots, 5 for each tenant.
   - A tenant that has more events than its 5 slots can send falls behind. What waits longer than
     about 7 days is dropped without a failed delivery. Chabi logs the number, at `warn`.
-  - To find the others' deliveries, the database passes over those of the tenants that have
-    enough slots, so a very long backlog of one tenant makes these reads slower.
+  - The length of one tenant's backlog does not slow the search for the others' deliveries. If
+    the tenants that have enough slots hold all of the oldest ones, the search looks at each
+    webhook endpoint of the others, so it takes longer the more endpoints the server has.
 - **The events hold personal data.** What a receiver keeps is outside Chabi's control.
 
 ## Known trade-offs
