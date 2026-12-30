@@ -20,7 +20,8 @@ export function publishedKid(kid, alg) {
 const CLIENT = ["client_id", "client_secret"];
 const DEVICE = ["device_token", "remember_device"];
 const KNOWN_MEMBERS = {
-  "/api/v1/auth/register": [...CLIENT, "email", "password", "name"],
+  "/api/v1/auth/register": [...CLIENT, "email", "password", "name", "fields"],
+  "/api/v1/users/me": ["name", "fields"],
   "/api/v1/auth/login": [...CLIENT, "email", "password", "device_token"],
   "/api/v1/auth/login/mfa/enroll": [...CLIENT, "enrollment_token"],
   "/api/v1/auth/login/mfa": [...CLIENT, "enrollment_token", "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential", ...DEVICE],
@@ -124,7 +125,7 @@ export async function startFakeChabi(options = {}) {
     );
   }
 
-  const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, email_verified: true, status: "active" });
+  const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, email_verified: true, status: "active", fields: u.fields ?? {} });
 
   /** The `device` of a sign-in: a known `device_token` names its device; otherwise a new device, whose token is shown this once. */
   function deviceGrant(deviceToken) {
@@ -248,6 +249,16 @@ export async function startFakeChabi(options = {}) {
     }
   }
 
+  /** The user of a bearer token, as the routes under /users/me find them. */
+  async function caller(req) {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
+    if (!bearer) throw new Fail(401, "unauthenticated", "authentication is required");
+    const c = await claimsOf(bearer[1]);
+    const u = c && [...users.values()].find((x) => x.id === c.sub);
+    if (!u) throw new Fail(401, "invalid_token", "invalid or expired token");
+    return u;
+  }
+
   /** route -> handler(req, body) -> { status, data } (an envelope), { status, plain } (sent as it is) or { status } (no body). */
   const routes = {
     "POST /api/v1/auth/register": (req, body) => {
@@ -256,7 +267,7 @@ export async function startFakeChabi(options = {}) {
         throw new Fail(422, "validation_failed", "request validation failed", { password: "must be at least 8 characters" });
       }
       if (users.has(body.email)) throw new Fail(409, "email_taken", "email is already registered");
-      const u = { id: randomUUID(), email: body.email, password: body.password, name: body.name ?? "", roles: [], permissions: [] };
+      const u = { id: randomUUID(), email: body.email, password: body.password, name: body.name ?? "", roles: [], permissions: [], fields: withValues({}, body.fields) };
       users.set(u.email, u);
       return { status: 201, data: { ...publicUser(u), email_verified: false } };
     },
@@ -297,12 +308,21 @@ export async function startFakeChabi(options = {}) {
       };
     },
     "GET /api/v1/users/me": async (req) => {
-      const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
-      if (!bearer) throw new Fail(401, "unauthenticated", "authentication is required");
-      const c = await claimsOf(bearer[1]);
-      const u = c && [...users.values()].find((x) => x.id === c.sub);
-      if (!u) throw new Fail(401, "invalid_token", "invalid or expired token");
+      const u = await caller(req);
       return { status: 200, data: { ...publicUser(u), roles: u.roles, permissions: u.permissions } };
+    },
+    "PATCH /api/v1/users/me": async (req, body) => {
+      const u = await caller(req);
+      if (body.name === undefined && Object.keys(body.fields ?? {}).length === 0) throw new Fail(400, "validation_failed", "request validation failed", { name: "send a name or fields" });
+      if (body.name !== undefined) u.name = body.name;
+      u.fields = withValues(u.fields, body.fields);
+      return { status: 200, data: { ...publicUser(u), roles: u.roles, permissions: u.permissions } };
+    },
+    "GET /api/v1/auth/sign-up-fields": (req) => {
+      const query = new URL(req.url, "http://fake").searchParams;
+      // A secret in the query is not read, so an application that has one is refused without Basic.
+      client(req, { client_id: query.get("client_id") ?? undefined });
+      return { status: 200, data: SIGN_UP_FIELDS };
     },
     "POST /api/v1/oauth/authorize": (req, body) => {
       // The client ID in the body is all this route reads about the application (handlers_oauth.go, authorize).
@@ -604,3 +624,19 @@ function groupAnswer(method, path, headers, text, body) {
   const data = GROUP_ROUTES.get(route);
   return { status: method === "POST" ? 201 : 200, data: takesBody ? { ...data, ...body } : data };
 }
+
+/** The values of a user after a request: null takes one away, and what is left out stays. The names are what the test chose, so there is no prototype. */
+function withValues(have, given) {
+  const values = Object.assign(Object.create(null), have);
+  for (const [name, value] of Object.entries(given ?? {})) {
+    if (value === null) delete values[name];
+    else values[name] = value;
+  }
+  return values;
+}
+
+// "color" is a member that the SDK does not know.
+export const SIGN_UP_FIELDS = Object.freeze([
+  { name: "team", label: "Team", type: "string", options: ["Research", "Sales"], max_length: 40, required_at_sign_up: true, color: "blue" },
+  { name: "badge", label: "Badge", type: "integer", options: [], max_length: 0, required_at_sign_up: false },
+]);

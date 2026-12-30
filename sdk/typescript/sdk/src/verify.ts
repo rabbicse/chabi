@@ -17,9 +17,11 @@
  */
 import { decodeProtectedHeader, errors, importJWK, jwtVerify } from "jose";
 import { ForbiddenError, TokenError } from "./errors.js";
+import { readFields } from "./fields.js";
 import { positive } from "./http.js";
 import { ALGORITHMS, KeyCache } from "./jwks.js";
 import type { Algorithm } from "./jwks.js";
+import type { UserFields } from "./types.js";
 
 export type { Algorithm } from "./jwks.js";
 
@@ -58,6 +60,9 @@ const LIST_CLAIMS = ["roles", "permissions"];
  * Whether every claim that Chabi's guard reads has a type the guard can read it as.
  * The guard (`src/jwt`) decodes the payload into a struct and refuses the token when a
  * member does not fit. `null` is read as absent, and as "" in a list.
+ *
+ * `fields` is read more strictly than the guard does, which leaves its values as JSON: each
+ * must be a string, a boolean or a safe integer, so that none is given on as another one.
  */
 function wellTyped(payload: Record<string, unknown>): boolean {
   const absent = (value: unknown): boolean => value === undefined || value === null;
@@ -68,7 +73,8 @@ function wellTyped(payload: Record<string, unknown>): boolean {
     NUMBER_CLAIMS.every((name) => absent(payload[name]) || Number.isSafeInteger(payload[name])) &&
     LIST_CLAIMS.every((name) => list(payload[name])) &&
     (typeof payload.aud === "string" || list(payload.aud)) &&
-    (absent(payload.email_verified) || typeof payload.email_verified === "boolean")
+    (absent(payload.email_verified) || typeof payload.email_verified === "boolean") &&
+    readFields(payload.fields) !== undefined
   );
 }
 
@@ -119,7 +125,7 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * What a verified access token says. A member the token does not have, or has as null,
- * is undefined (`roles` and `permissions`: empty); a token with a member of another
+ * is undefined (`roles`, `permissions` and `fields`: empty); a token with a member of another
  * type than the one here does not verify. `raw` is the whole payload as it was signed.
  * The lists and `raw` are frozen.
  */
@@ -140,6 +146,8 @@ export class Claims {
   readonly email?: string;
   readonly roles: string[];
   readonly permissions: string[];
+  /** The values of the user fields that the application lists, as they were when the token was issued; empty when there are none. */
+  readonly fields: Readonly<UserFields>;
   readonly raw: Readonly<Record<string, unknown>>;
 
   /** `payload` is a payload that has been verified: `iss`, `sub` and `exp` are there and of the right type. */
@@ -160,6 +168,7 @@ export class Claims {
     this.email = text("email");
     this.roles = Object.freeze(strings(payload.roles)) as string[];
     this.permissions = Object.freeze(strings(payload.permissions)) as string[];
+    this.fields = Object.freeze(readFields(payload.fields) ?? (Object.create(null) as UserFields));
     this.raw = deepFreeze(payload);
   }
 

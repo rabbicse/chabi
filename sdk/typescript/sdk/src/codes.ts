@@ -31,6 +31,8 @@ export const Codes = Object.freeze({
   groupLimitReached: "group_limit_reached",
   groupRoleLimitReached: "group_role_limit_reached",
   userGroupLimitReached: "user_group_limit_reached",
+  userFieldLimitReached: "user_field_limit_reached",
+  userFieldInToken: "user_field_in_token",
   accountLocked: "account_locked",
   rateLimited: "rate_limited",
   invalidGrant: "invalid_grant",
