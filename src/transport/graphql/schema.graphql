@@ -45,6 +45,13 @@ scalar Time
 "A JSON object whose keys and values are strings."
 scalar StringMap
 
+"""
+Values of user fields: a JSON object whose keys are the names of the fields and
+whose values are strings, whole numbers or booleans. A number has all its digits,
+up to 9007199254740991, so read it with a type that keeps them.
+"""
+scalar UserFields
+
 type Query {
   # ---- authentication ----
 
@@ -61,6 +68,14 @@ type Query {
   Rate limited.
   """
   userinfo: UserInfo
+
+  """
+  New, not independently reviewed. The user fields that users of the
+  application's tenant fill in themselves (edit user), oldest first, for a
+  sign-up form. Authenticates the application as login does. A field that only
+  administrators set is not there. Rate limited.
+  """
+  signUpFields(clientId: String, clientSecret: String): [SignUpField!]
 
   # ---- self-service (bearer access token) ----
 
@@ -101,7 +116,7 @@ type Query {
   # ifMatch (updates) and ifNoneMatch (setIdentityProvider: "*" only) are
   # entity tags as the etag fields show them; "*" for ifMatch means any
   # existing record. A tag that no longer matches fails with
-  # precondition_failed. idempotencyKey (the five creates) makes a retry
+  # precondition_failed. idempotencyKey (the six creates) makes a retry
   # return what the first request created. An argument sent as an empty string
   # fails with validation_failed; null or omitted means not sent.
 
@@ -166,6 +181,16 @@ type Query {
   groupMembers(tenantId: ID!, groupId: ID!, limit: Int, offset: Int, cursor: String): UserConnection
   "New, not independently reviewed. The groups the user is in, sorted by name. At most 50."
   userGroups(tenantId: ID!, userId: ID!): [Group!]
+
+  # ---- user fields (new, not independently reviewed) ----
+  #
+  # A tenant declares typed fields, and its users can have a value for each.
+  # Every field needs an administrator of the tenant or the root admin key.
+
+  "New, not independently reviewed. The tenant's user fields, oldest first."
+  userFields(tenantId: ID!): [UserField!]
+  "New, not independently reviewed."
+  userField(tenantId: ID!, id: ID!): UserField
 
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int, cursor: String): SessionConnection
@@ -882,6 +907,31 @@ type Mutation {
   """
   removeGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
 
+  # ---- user fields (new, not independently reviewed) ----
+
+  """
+  New, not independently reviewed. Declares a user field. name is 1 to 40
+  lowercase letters, digits and underscores, starting with a letter, and unique
+  in the tenant (name_taken). type is string, integer or boolean. Neither can be
+  changed later. For the others see UserField. A tenant has about 30 fields at
+  most (user_field_limit_reached).
+  """
+  createUserField(tenantId: ID!, name: String!, label: String!, type: String!, options: [String!], maxLength: Int, edit: String, visibleToUser: Boolean, requiredAtSignUp: Boolean, idempotencyKey: String): UserField
+
+  """
+  New, not independently reviewed. Arguments that are omitted or null keep
+  their value; an empty options list allows any text. The values that users
+  already have stay as they are. visibleToUser: true, or edit: "user", shows
+  users the values that administrators wrote before.
+  """
+  updateUserField(tenantId: ID!, id: ID!, label: String, options: [String!], maxLength: Int, edit: String, visibleToUser: Boolean, requiredAtSignUp: Boolean, ifMatch: String): UserField
+
+  """
+  New, not independently reviewed. No answer shows the field's values from then
+  on, also not under a new field of the same name. Returns true.
+  """
+  deleteUserField(tenantId: ID!, id: ID!): Boolean
+
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
 
@@ -1296,6 +1346,12 @@ type User {
   "Set while the account is locked after too many failed sign-in attempts."
   lockedUntil: Time
   lastLoginAt: Time
+  """
+  New, not independently reviewed. The values of the tenant's user fields, by
+  name; {} when there are none. An administrator gets every value, the user only
+  those with visibleToUser.
+  """
+  fields: UserFields!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -1312,11 +1368,56 @@ type Profile {
   roles: [String!]!
   "Names of the permissions those roles grant, read live (not from the access token)."
   permissions: [String!]!
+  "New, not independently reviewed. The same values as user.fields."
+  fields: UserFields!
   """
   The entity tag of the profile, which covers the roles and permissions as
   well as the user. It is what the ifMatch of updateMe compares.
   """
   etag: String!
+}
+
+"A field that the users of a tenant can have a value for. New, not independently reviewed."
+type UserField {
+  id: ID!
+  tenantId: ID!
+  "The key of the value in User.fields."
+  name: String!
+  "What a form calls the field: 1 to 80 characters."
+  label: String!
+  "string, integer or boolean."
+  type: String!
+  "For a string: the only values allowed, at most 50. Empty means any text."
+  options: [String!]!
+  "For a string: the most characters, 1 to 500 (200 by default). 0 for the other types."
+  maxLength: Int!
+  "Who sets the value: user (the user and administrators) or admin (administrators only, the default)."
+  edit: String!
+  "Whether the user sees the value. Off by default, and always on with edit user."
+  visibleToUser: Boolean!
+  "Whether a sign-up needs a value. Only with edit user. Off by default."
+  requiredAtSignUp: Boolean!
+  createdAt: Time!
+  updatedAt: Time!
+  """
+  The entity tag of the declaration, a quoted string. Pass it as ifMatch to
+  updateUserField to make it fail with precondition_failed if the declaration
+  has changed since.
+  """
+  etag: String!
+}
+
+"What a sign-up form needs to know about a user field. New, not independently reviewed."
+type SignUpField {
+  name: String!
+  label: String!
+  "string, integer or boolean."
+  type: String!
+  "The only values allowed; empty means any text."
+  options: [String!]!
+  "The most characters of a string; 0 for the other types."
+  maxLength: Int!
+  requiredAtSignUp: Boolean!
 }
 
 type Permission {
