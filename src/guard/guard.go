@@ -9,16 +9,30 @@
 //		Audience: os.Getenv("CHABI_CLIENT_ID"),
 //	})
 //	mux.Handle("GET /orders", g.Middleware(guard.RequirePermission("orders:read")(ordersHandler)))
+//
+// A token that is bound to a client's key (a cnf claim) is accepted only as
+// "Authorization: DPoP <token>" with one DPoP header: a proof made with that
+// key for this token, method and URL within about a minute. Verify sees no
+// request, so it refuses such a token; VerifyRequest and Middleware check it.
+// Whether a proof works only once is the caller's choice, through
+// Config.DPoPReplay. The URL a proof must name is built from the Host header
+// unless Config.DPoPURL is set, which a service behind a proxy should do.
+// This check is new and not independently reviewed.
 package guard
 
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -62,7 +76,37 @@ type Config struct {
 	// CHABI_ACCESS_TOKEN_ALG can change without changing this service. To pin
 	// one, list it: []jwt.Algorithm{jwt.RS512}.
 	Algorithms []jwt.Algorithm
+	// DPoPURL gives the URL that the DPoP proof of a request must name; its
+	// query is ignored. The default is https if the request came over TLS and
+	// http otherwise, the Host header, and the path as r.URL has it. It trusts
+	// the Host header for the name of the host only: with anything but a host
+	// and a port in it, every proof is refused. Set DPoPURL when clients use
+	// another address than the one this service sees, as behind a proxy that
+	// ends TLS or a handler that strips a prefix, or when the Host header is
+	// not to be trusted. A fixed public base is the safe choice:
+	//
+	//	DPoPURL: func(r *http.Request) string { return "https://api.example.com" + r.URL.EscapedPath() }
+	//
+	// Do not join r.Host unchecked: over HTTP/2 it can hold a "/", "?" or "#",
+	// and a proof for one path would then pass on another. Use EscapedPath, not
+	// Path, in which an escaped "?" would end the path. With "", every proof is
+	// refused.
+	DPoPURL func(r *http.Request) string
+	// DPoPReplay, when set, is asked about each proof that is good in every
+	// other way. It must record id and report true, or report false if id was
+	// recorded before, in one atomic step; id may be forgotten after expires.
+	// It should report false when it cannot tell. Without it, whoever copies a
+	// request can repeat it until its proof is too old. Several instances of a
+	// service need a record they share.
+	DPoPReplay func(ctx context.Context, id string, expires time.Time) bool
 }
+
+const (
+	// How old a DPoP proof may be, and how far in the future. Config.Leeway is
+	// added to the second.
+	proofMaxAge = 60 * time.Second
+	proofLeeway = 10 * time.Second
+)
 
 const (
 	// minRefetch is the shortest time between JWKS fetches once there are
@@ -114,6 +158,9 @@ func New(cfg Config) (*Guard, error) {
 	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = 5 * time.Minute
+	}
+	if cfg.DPoPURL == nil {
+		cfg.DPoPURL = requestURL
 	}
 	return &Guard{cfg: cfg, now: time.Now}, nil
 }
@@ -220,7 +267,110 @@ func (g *Guard) startRefresh(ctx context.Context) *refresh {
 // Verify checks the signature, expiry, issuer and audience of an access token.
 // The audience must be Config.Audience, unless Config.MachineTenantID admits
 // the token.
+//
+// A token bound to a key is refused with ErrProofRequired, because Verify does
+// not see the request that must prove the key: use VerifyRequest for it.
 func (g *Guard) Verify(ctx context.Context, token string) (*jwt.Claims, error) {
+	c, err := g.verify(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if bound(c, token) {
+		return nil, ErrProofRequired
+	}
+	return c, nil
+}
+
+// VerifyRequest is Verify for the credential of a request: a bearer token, or
+// a token bound to a key together with its DPoP proof. A token is accepted
+// only under its own scheme. The error is ErrMissingToken when the request has
+// no token, ErrProofRequired when a bound token came without exactly one proof
+// or under the Bearer scheme, and wraps ErrProof when the proof does not hold.
+func (g *Guard) VerifyRequest(r *http.Request) (*jwt.Claims, error) {
+	token, dpop := credential(r.Header.Get("Authorization"))
+	if token == "" {
+		return nil, ErrMissingToken
+	}
+	c, err := g.verify(r.Context(), token)
+	if err != nil {
+		return nil, err
+	}
+	if !bound(c, token) {
+		if dpop {
+			return nil, fmt.Errorf("%w: the access token is not bound to a key", ErrProof)
+		}
+		return c, nil
+	}
+	proofs := r.Header.Values("DPoP")
+	if !dpop || len(proofs) != 1 {
+		return nil, ErrProofRequired
+	}
+	if err := g.checkProof(r, c, token, proofs[0]); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// checkProof checks that the proof was made for this request and this token,
+// with the key the token is bound to.
+func (g *Guard) checkProof(r *http.Request, c *jwt.Claims, token, proof string) error {
+	leeway := proofLeeway + g.cfg.Leeway
+	p, err := jwt.VerifyDPoP(proof, jwt.DPoPValidation{Method: r.Method, URL: g.cfg.DPoPURL(r),
+		Now: g.now, MaxAge: proofMaxAge, Leeway: leeway})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrProof, err)
+	}
+	// A binding without a thumbprint is met by no proof.
+	if c.Confirmation == nil || subtle.ConstantTimeCompare([]byte(p.Thumbprint), []byte(c.Confirmation.JKT)) != 1 {
+		return fmt.Errorf("%w: made with another key", ErrProof)
+	}
+	if !p.Matches(token) {
+		return fmt.Errorf("%w: made for another access token", ErrProof)
+	}
+	if g.cfg.DPoPReplay != nil {
+		id := sha256.Sum256([]byte(p.Thumbprint + "\n" + p.ID))
+		if !g.cfg.DPoPReplay(r.Context(), hex.EncodeToString(id[:]), p.IssuedAt.Add(proofMaxAge+leeway)) {
+			return fmt.Errorf("%w: already used", ErrProof)
+		}
+	}
+	return nil
+}
+
+// bound reports whether a verified token has a cnf claim. One that names no
+// key counts too: Chabi signs no such token, and it is no bearer token.
+// jwt.Claims cannot tell a cnf of null from none, so the payload is read again.
+func bound(c *jwt.Claims, token string) bool {
+	if c.Confirmation != nil {
+		return true
+	}
+	var claims struct {
+		Confirmation json.RawMessage `json:"cnf"`
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+	return err != nil || json.Unmarshal(payload, &claims) != nil || claims.Confirmation != nil
+}
+
+// plainHost matches a host name, an IPv4 address or an IPv6 address in
+// brackets, with an optional port, and nothing else.
+var plainHost = regexp.MustCompile(`\A(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\z`)
+
+// requestURL is the default of Config.DPoPURL. It is "", which no proof can
+// name, when the Host is anything but a host: Go's HTTP/2 server lets a "/", "?"
+// or "#" in it through, which would replace the path of the request.
+func requestURL(r *http.Request) string {
+	path := r.URL.EscapedPath()
+	if !plainHost.MatchString(r.Host) || !strings.HasPrefix(path, "/") {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + path
+}
+
+// verify checks everything about an access token but its binding to a key.
+func (g *Guard) verify(ctx context.Context, token string) (*jwt.Claims, error) {
 	c, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) { return g.key(ctx, kid, alg) },
 		// The audience is checked below: a machine token's is its own client ID.
 		jwt.Validation{Issuer: g.cfg.Issuer, Now: g.now, Leeway: g.cfg.Leeway,
@@ -249,6 +399,17 @@ func (g *Guard) audienceAccepted(c *jwt.Claims) bool {
 // an access token is required.
 var ErrIDToken = errors.New("guard: ID tokens are not accepted as access tokens")
 
+// ErrMissingToken is returned by VerifyRequest for a request without an
+// access token.
+var ErrMissingToken = errors.New("guard: the request has no access token")
+
+// ErrProofRequired is returned for an access token that is bound to a key and
+// came without a DPoP proof.
+var ErrProofRequired = errors.New("guard: the access token needs a DPoP proof")
+
+// ErrProof is wrapped by every error about a DPoP proof that does not hold.
+var ErrProof = errors.New("guard: invalid DPoP proof")
+
 type ctxKey struct{}
 
 // WithClaims stores claims in a context; adapters for other routers use it.
@@ -272,35 +433,49 @@ func BearerToken(header string) (string, bool) {
 	return "", false
 }
 
+// credential is BearerToken for the schemes Bearer and DPoP. The token is ""
+// when the header has neither.
+func credential(header string) (token string, dpop bool) {
+	if len(header) > 5 && strings.EqualFold(header[:5], "DPoP ") {
+		return strings.TrimSpace(header[5:]), true
+	}
+	token, _ = BearerToken(header)
+	return token, false
+}
+
 // Deny writes the JSON error body used by the middleware in this package.
 func Deny(w http.ResponseWriter, status int, code, message string) {
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer error="`+code+`"`)
 	}
+	writeError(w, status, code, message)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
 // Middleware rejects requests without a valid access token (401) and makes
-// the claims of valid ones available through ClaimsFromContext.
+// the claims of valid ones available through ClaimsFromContext. A token bound
+// to a key is valid only with its DPoP proof; see VerifyRequest.
 func (g *Guard) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := BearerToken(r.Header.Get("Authorization"))
-		if !ok {
+		claims, err := g.VerifyRequest(r)
+		switch {
+		case err == nil:
+			next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
+		case errors.Is(err, ErrMissingToken):
 			Deny(w, http.StatusUnauthorized, "missing_token", "a bearer access token is required")
-			return
+		case errors.Is(err, ErrProofRequired), errors.Is(err, ErrProof):
+			w.Header().Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof", algs="ES256"`)
+			writeError(w, http.StatusUnauthorized, "invalid_dpop_proof", "the DPoP proof is missing, invalid or was already used")
+		case errors.Is(err, jwt.ErrExpired): // the client should refresh and retry
+			Deny(w, http.StatusUnauthorized, "token_expired", "the access token is invalid or expired")
+		default:
+			Deny(w, http.StatusUnauthorized, "invalid_token", "the access token is invalid or expired")
 		}
-		claims, err := g.Verify(r.Context(), token)
-		if err != nil {
-			code := "invalid_token"
-			if errors.Is(err, jwt.ErrExpired) {
-				code = "token_expired" // the client should refresh and retry
-			}
-			Deny(w, http.StatusUnauthorized, code, "the access token is invalid or expired")
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
 	})
 }
 
