@@ -130,19 +130,18 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 	}
 
 	t.Run("group", func(t *testing.T) {
-		gs := groupsOf(t, f.st)
 		for _, description := range []string{"", "who runs it"} {
 			g := &domain.Group{ID: security.NewID(), TenantID: tn.ID, Name: "g" + security.NewID(), Description: description, CreatedAt: at, UpdatedAt: at}
-			must(t, gs.CreateGroup(ctx, g))
-			must(t, gs.AddGroupMember(ctx, tn.ID, g.ID, u.ID, at))
+			must(t, f.st.CreateGroup(ctx, g))
+			must(t, f.st.AddGroupMember(ctx, tn.ID, g.ID, u.ID, at))
 			checkGroup := func(what string) {
 				t.Helper()
-				x, err := gs.GetGroup(ctx, tn.ID, g.ID)
+				x, err := f.st.GetGroup(ctx, tn.ID, g.ID)
 				must(t, err)
 				sameJSON(t, what+" (GetGroup)", g, x)
-				list, _, err := gs.ListGroups(ctx, tn.ID, store.Page{Limit: 10})
+				list, _, err := f.st.ListGroups(ctx, tn.ID, store.Page{Limit: 10})
 				must(t, err)
-				held, err := gs.ListUserGroups(ctx, tn.ID, u.ID)
+				held, err := f.st.ListUserGroups(ctx, tn.ID, u.ID)
 				must(t, err)
 				seen := 0
 				for _, x := range append(list, held...) {
@@ -157,7 +156,7 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 			}
 			checkGroup("a group")
 			g.Description, g.UpdatedAt = "changed", at.Add(time.Millisecond)
-			must(t, gs.UpdateGroup(ctx, g, at))
+			must(t, f.st.UpdateGroup(ctx, g, at))
 			checkGroup("an updated group")
 		}
 	})

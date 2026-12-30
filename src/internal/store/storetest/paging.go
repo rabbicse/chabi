@@ -156,31 +156,27 @@ func testCursorOnEachList(t *testing.T, f fixture) {
 			},
 		},
 	}
-	if gs, ok := f.st.(store.Groups); ok {
-		g := f.group(tn.ID, "members")
-		lists["groups"] = pagedList{
-			func(i int) {
-				must(t, gs.CreateGroup(ctx, newGroup(tn.ID, fmt.Sprintf("g%d", i), ts(time.Duration(i+1)*time.Second))))
-			},
-			func(p store.Page) ([]pos, error) {
-				l, _, err := gs.ListGroups(ctx, tn.ID, p)
-				return positions(l, func(x *domain.Group) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
-			},
-		}
-		lists["group members"] = pagedList{
-			func(i int) {
-				m := &domain.User{ID: security.NewID(), TenantID: tn.ID, Email: fmt.Sprintf("member%d@example.com", i), Name: "N",
-					PasswordHash: "h", Status: domain.StatusActive, CreatedAt: ts(time.Duration(i) * time.Second), UpdatedAt: ts(0)}
-				must(t, f.st.CreateUser(ctx, m))
-				must(t, gs.AddGroupMember(ctx, tn.ID, g.ID, m.ID, ts(0)))
-			},
-			func(p store.Page) ([]pos, error) {
-				l, _, err := gs.ListGroupMembers(ctx, tn.ID, g.ID, p)
-				return positions(l, func(x *domain.User) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
-			},
-		}
-	} else {
-		t.Run("groups", func(t *testing.T) { groupsOf(t, f.st) }) // reports the skip
+	g := f.group(tn.ID, "members")
+	lists["groups"] = pagedList{
+		func(i int) {
+			must(t, f.st.CreateGroup(ctx, newGroup(tn.ID, fmt.Sprintf("g%d", i), ts(time.Duration(i+1)*time.Second))))
+		},
+		func(p store.Page) ([]pos, error) {
+			l, _, err := f.st.ListGroups(ctx, tn.ID, p)
+			return positions(l, func(x *domain.Group) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+		},
+	}
+	lists["group members"] = pagedList{
+		func(i int) {
+			m := &domain.User{ID: security.NewID(), TenantID: tn.ID, Email: fmt.Sprintf("member%d@example.com", i), Name: "N",
+				PasswordHash: "h", Status: domain.StatusActive, CreatedAt: ts(time.Duration(i) * time.Second), UpdatedAt: ts(0)}
+			must(t, f.st.CreateUser(ctx, m))
+			must(t, f.st.AddGroupMember(ctx, tn.ID, g.ID, m.ID, ts(0)))
+		},
+		func(p store.Page) ([]pos, error) {
+			l, _, err := f.st.ListGroupMembers(ctx, tn.ID, g.ID, p)
+			return positions(l, func(x *domain.User) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+		},
 	}
 	for name, l := range lists {
 		for i := 0; i < 3; i++ {

@@ -82,10 +82,6 @@ func TestSQLGroupsIgnoreCrossTenantRows(t *testing.T) {
 	ctx := context.Background()
 	db := sqliteDB(t)
 	st := migrated(t, db, sqlstore.DialectSQLite)
-	gs, ok := st.(store.Groups)
-	if !ok {
-		t.Fatalf("%T does not implement store.Groups", st)
-	}
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -99,7 +95,7 @@ func TestSQLGroupsIgnoreCrossTenantRows(t *testing.T) {
 		must(st.CreateUser(ctx, &domain.User{ID: "u" + n, TenantID: tenant, Email: "a@example.com", Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}))
 		must(st.CreateRole(ctx, &domain.Role{ID: "r" + n, TenantID: tenant, Name: "role" + n, CreatedAt: at, UpdatedAt: at}))
 		for _, id := range []string{"g", "h"} {
-			must(gs.CreateGroup(ctx, &domain.Group{ID: id + n, TenantID: tenant, Name: id + n, CreatedAt: at, UpdatedAt: at}))
+			must(st.CreateGroup(ctx, &domain.Group{ID: id + n, TenantID: tenant, Name: id + n, CreatedAt: at, UpdatedAt: at}))
 		}
 	}
 	insert := func(stmt string) {
@@ -114,7 +110,7 @@ func TestSQLGroupsIgnoreCrossTenantRows(t *testing.T) {
 
 	noRoles := func(what, tenant string) {
 		t.Helper()
-		roles, err := gs.ListEffectiveUserRoles(ctx, tenant, "u1")
+		roles, err := st.ListEffectiveUserRoles(ctx, tenant, "u1")
 		must(err)
 		for _, r := range roles {
 			t.Errorf("%s: in %s u1 has the role %s: direct %v, groups %v", what, tenant, r.Role.ID, r.Direct, r.Groups)
@@ -123,28 +119,28 @@ func TestSQLGroupsIgnoreCrossTenantRows(t *testing.T) {
 	for _, tenant := range []string{"t1", "t2"} {
 		noRoles("crossed groups", tenant)
 		for _, g := range []string{"g1", "h2"} {
-			roles, err := gs.ListGroupRoles(ctx, tenant, g)
+			roles, err := st.ListGroupRoles(ctx, tenant, g)
 			must(err)
 			if len(roles) != 0 {
 				t.Errorf("%s: the group %s lists the role %s", tenant, g, roles[0].ID)
 			}
 		}
-		users, total, err := gs.ListGroupMembers(ctx, tenant, "h2", store.Page{Limit: 10})
+		users, total, err := st.ListGroupMembers(ctx, tenant, "h2", store.Page{Limit: 10})
 		must(err)
 		if total != 0 || len(users) != 0 {
 			t.Errorf("%s: the group h2 has %d members, want none", tenant, total)
 		}
 	}
-	groups, err := gs.ListUserGroups(ctx, "t1", "u1")
+	groups, err := st.ListUserGroups(ctx, "t1", "u1")
 	must(err)
 	if len(groups) != 1 || groups[0].ID != "g1" {
 		t.Errorf("t1: %d groups of u1, want g1 only", len(groups))
 	}
 	// Nor can one tenant remove the other's rows.
-	if err := gs.UnassignGroupRole(ctx, "t1", "h2", "r1"); !errors.Is(err, domain.ErrNotFound) {
+	if err := st.UnassignGroupRole(ctx, "t1", "h2", "r1"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("UnassignGroupRole: %v, want ErrNotFound", err)
 	}
-	if err := gs.RemoveGroupMember(ctx, "t1", "h2", "u1"); !errors.Is(err, domain.ErrNotFound) {
+	if err := st.RemoveGroupMember(ctx, "t1", "h2", "u1"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("RemoveGroupMember: %v, want ErrNotFound", err)
 	}
 

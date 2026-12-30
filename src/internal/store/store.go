@@ -196,8 +196,7 @@ type Webhooks interface {
 	RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID, id string, at, expires time.Time) error
 }
 
-// Groups is the persistence of groups. It is not part of Store yet: a backend
-// that has it is asserted to it.
+// Groups is the persistence of groups, a part of Store.
 //
 // The three limits (domain.MaxGroupsPerTenant, MaxRolesPerGroup and
 // MaxGroupsPerUser) are held here, in one atomic step with the write, so that
@@ -281,6 +280,7 @@ type Lookup interface {
 // returns ErrStale if not. A missing record is still domain.ErrNotFound.
 type Store interface {
 	Webhooks
+	Groups
 
 	Ping(ctx context.Context) error
 	Close() error

@@ -166,8 +166,7 @@ func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
 	}
 }
 
-// noClose keeps the shared pool open across subtests. It embeds the concrete
-// type, so that an interface which is not part of store.Store is not hidden.
+// noClose keeps the shared pool open across subtests.
 type noClose struct{ *sqlstore.Store }
 
 func (noClose) Close() error { return nil }

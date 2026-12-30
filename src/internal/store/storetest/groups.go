@@ -12,20 +12,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-// groupsOf returns the group part of the store under test. store.Groups is
-// not part of store.Store until the service uses it, so a backend that does
-// not have it yet skips the test, by name.
-func groupsOf(t *testing.T, st store.Store) store.Groups {
-	t.Helper()
-	g, ok := st.(store.Groups)
-	if !ok {
-		t.Skipf("%T does not implement store.Groups yet: SQL gets it in Task 2, MongoDB in Task 3 and the cache wrapper in Task 4 of the groups plan", st)
-	}
-	return g
-}
-
-func (f fixture) groups() store.Groups { f.t.Helper(); return groupsOf(f.t, f.st) }
-
 func newGroup(tenantID, name string, at time.Time) *domain.Group {
 	return &domain.Group{ID: security.NewID(), TenantID: tenantID, Name: name, Description: "about " + name, CreatedAt: at, UpdatedAt: at}
 }
@@ -33,7 +19,7 @@ func newGroup(tenantID, name string, at time.Time) *domain.Group {
 func (f fixture) group(tenantID, name string) *domain.Group {
 	f.t.Helper()
 	g := newGroup(tenantID, name, ts(0))
-	must(f.t, f.groups().CreateGroup(ctx, g))
+	must(f.t, f.st.CreateGroup(ctx, g))
 	return g
 }
 
@@ -70,7 +56,7 @@ func wantText(t *testing.T, what string, got []string, want ...string) {
 // groupRoles lists a group's roles as "name[permissions]".
 func (f fixture) groupRoles(tenantID, groupID string) []string {
 	f.t.Helper()
-	roles, err := f.groups().ListGroupRoles(ctx, tenantID, groupID)
+	roles, err := f.st.ListGroupRoles(ctx, tenantID, groupID)
 	must(f.t, err)
 	if roles == nil {
 		f.t.Fatal("the list of a group's roles is nil, want an empty slice")
@@ -85,7 +71,7 @@ func (f fixture) groupRoles(tenantID, groupID string) []string {
 // members lists the emails of a group's members and checks the total.
 func (f fixture) members(tenantID, groupID string) []string {
 	f.t.Helper()
-	users, total, err := f.groups().ListGroupMembers(ctx, tenantID, groupID, store.Page{Limit: 100})
+	users, total, err := f.st.ListGroupMembers(ctx, tenantID, groupID, store.Page{Limit: 100})
 	must(f.t, err)
 	if total != len(users) {
 		f.t.Fatalf("total of members = %d, but %d are listed", total, len(users))
@@ -99,7 +85,7 @@ func (f fixture) members(tenantID, groupID string) []string {
 
 func (f fixture) userGroups(tenantID, userID string) []string {
 	f.t.Helper()
-	groups, err := f.groups().ListUserGroups(ctx, tenantID, userID)
+	groups, err := f.st.ListUserGroups(ctx, tenantID, userID)
 	must(f.t, err)
 	if groups == nil {
 		f.t.Fatal("the list of a user's groups is nil, want an empty slice")
@@ -115,7 +101,7 @@ func (f fixture) userGroups(tenantID, userID string) []string {
 // where the sources are "direct" and the names of groups.
 func (f fixture) effective(tenantID, userID string) []string {
 	f.t.Helper()
-	roles, err := f.groups().ListEffectiveUserRoles(ctx, tenantID, userID)
+	roles, err := f.st.ListEffectiveUserRoles(ctx, tenantID, userID)
 	must(f.t, err)
 	var out []string
 	for _, r := range roles {
@@ -138,7 +124,7 @@ func (f fixture) effective(tenantID, userID string) []string {
 }
 
 func testGroups(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn, other := f.tenant("acme"), f.tenant("beta")
 	a := newGroup(tn.ID, "a-team", ts(0))
 	must(t, gs.CreateGroup(ctx, a))
@@ -223,7 +209,7 @@ func testGroups(t *testing.T, f fixture) {
 }
 
 func testGroupRoles(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	g := f.group(tn.ID, "staff")
 	writer := f.role(tn.ID, "writer", "doc:read", "doc:write")
@@ -261,7 +247,7 @@ func testGroupRoles(t *testing.T, f fixture) {
 }
 
 func testGroupMembers(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	b, a := f.group(tn.ID, "b-team"), f.group(tn.ID, "a-team")
 	// Older users join later: the list goes by the user's created_at.
@@ -338,7 +324,7 @@ func testGroupMembers(t *testing.T, f fixture) {
 }
 
 func testEffectiveUserRoles(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	u, colleague := f.user(tn.ID, "ada@example.com"), f.user(tn.ID, "bob@example.com")
 	direct := f.role(tn.ID, "direct", "x:read")
@@ -422,7 +408,7 @@ func testEffectiveUserRoles(t *testing.T, f fixture) {
 // testGroupsStayInTheirTenant: no call made for one tenant reads, changes or
 // uses a group, a role or a user of another.
 func testGroupsStayInTheirTenant(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	type side struct {
 		tenant *domain.Tenant
 		group  *domain.Group
@@ -502,7 +488,7 @@ func testGroupsStayInTheirTenant(t *testing.T, f fixture) {
 }
 
 func testGroupDeletes(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	u, colleague := f.user(tn.ID, "ada@example.com"), f.user(tn.ID, "bob@example.com")
 	editor, viewer := f.role(tn.ID, "editor", "doc:write"), f.role(tn.ID, "viewer", "doc:read")
@@ -565,13 +551,13 @@ func (f fixture) fillGroups(tenantID, prefix string, n int) []*domain.Group {
 
 func (f fixture) countGroups(tenantID string) int {
 	f.t.Helper()
-	_, total, err := f.groups().ListGroups(ctx, tenantID, store.Page{Limit: 1})
+	_, total, err := f.st.ListGroups(ctx, tenantID, store.Page{Limit: 1})
 	must(f.t, err)
 	return total
 }
 
 func testGroupLimits(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	if domain.MaxGroupsPerTenant != 500 || domain.MaxRolesPerGroup != 50 || domain.MaxGroupsPerUser != 50 {
 		t.Fatal("the limits are not 500 groups per tenant, 50 roles per group and 50 groups per user")
 	}
@@ -664,7 +650,7 @@ func testGroupLimits(t *testing.T, f fixture) {
 // four find a store that gives up while there is still room. Several rounds,
 // because one can miss either.
 func testGroupLimitRace(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	const callers, rounds = 8, 3
 	at := func(add func(i int) error) []error {
