@@ -87,6 +87,18 @@ func TestGinChecksTheBinding(t *testing.T) {
 			t.Errorf("%s: %q %s", name, rec.Header().Get("WWW-Authenticate"), rec.Body)
 		}
 	}
+
+	// The proof is for /me. This Host would cut the path off the URL it is compared with.
+	r.GET("/admin", Authenticate(g), func(c *gin.Context) { c.Status(204) })
+	req := httptest.NewRequest("GET", "http://api.test/admin", nil)
+	req.Host = "api.test/me?"
+	req.Header.Set("Authorization", "DPoP "+bound)
+	req.Header.Set("DPoP", proof(bound))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 401 || !strings.Contains(rec.Body.String(), `"code":"invalid_dpop_proof"`) {
+		t.Errorf("a forged Host: got %d %s, want 401 invalid_dpop_proof", rec.Code, rec.Body)
+	}
 }
 
 func TestGinAdapter(t *testing.T) {

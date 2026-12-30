@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -318,6 +319,159 @@ func TestGuardDefaultURLKeepsTheEscapedPath(t *testing.T) {
 	if rec := send(protected, "http://api.test/x%3Fy", "DPoP "+bound, client.proof(t, "http://api.test/x%3Fy", bound, nil)); rec.Code != 200 {
 		t.Errorf("a proof for the escaped path: %d %s", rec.Code, rec.Body)
 	}
+}
+
+func TestGuardChecksTheMethodOfTheProof(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newHolder(t)
+	bound := f.token(t, signer, client.bind())
+	const url = "http://api.test/orders"
+	for method, want := range map[string]error{"GET": ErrProof, "POST": nil} {
+		req := httptest.NewRequest("POST", url, nil)
+		req.Header.Set("Authorization", "DPoP "+bound)
+		req.Header.Set("DPoP", client.proof(t, url, bound, func(c *jwt.DPoPClaims) { c.Method = method }))
+		if _, err := g.VerifyRequest(req); !errors.Is(err, want) {
+			t.Errorf("a POST with a proof for %s: %v, want %v", method, err, want)
+		}
+	}
+}
+
+// A Host that holds more than a host would move into the path or cut it off,
+// and a proof for one path would pass on another.
+func TestGuardDefaultURLRefusesAForgedHost(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newHolder(t)
+	bound := f.token(t, signer, client.bind())
+	verify := func(host, path, proofURL string) error {
+		req := httptest.NewRequest("GET", "http://api.test/admin", nil)
+		req.Host, req.URL.Path = host, path
+		req.Header.Set("Authorization", "DPoP "+bound)
+		req.Header.Set("DPoP", client.proof(t, proofURL, bound, nil))
+		_, err := g.VerifyRequest(req)
+		return err
+	}
+	for _, tc := range []struct{ host, path, proofURL string }{
+		{"api.test/a?", "/admin", "http://api.test/a"},
+		{"api.test/a#", "/admin", "http://api.test/a"},
+		{"api.test/a", "/admin", "http://api.test/a/admin"},
+		{"api.test?", "/admin", "http://api.test/"},
+		{"user@api.test", "/admin", "http://api.test/admin"},
+		{`api.test\a`, "/admin", "http://api.test/admin"},
+		{"api.test%2Fa", "/admin", "http://api.test/admin"},
+		{"api.test:", "/admin", "http://api.test/admin"},
+		{"api.test:x", "/admin", "http://api.test/admin"},
+		{"[::1", "/admin", "http://[::1]/admin"},
+		{"[::1]/a?", "/admin", "http://[::1]/a"},
+		{"api.test\n", "/admin", "http://api.test/admin"},
+		{"", "/admin", "http://api.test/admin"},
+		{"api.test", "", "http://api.test/"},
+		{"api.test", "*", "http://api.test/*"},
+		{"api", ".test/admin", "http://api.test/admin"},
+	} {
+		if err := verify(tc.host, tc.path, tc.proofURL); !errors.Is(err, ErrProof) {
+			t.Errorf("host %q, path %q, a proof for %s: %v, want ErrProof", tc.host, tc.path, tc.proofURL, err)
+		}
+	}
+	for _, host := range []string{"api.test", "API.test", "api.test:8443", "my_api-1.test", "127.0.0.1:8080", "[::1]", "[::1]:8443", "[::ffff:127.0.0.1]:80"} {
+		if err := verify(host, "/admin", "http://"+host+"/admin"); err != nil {
+			t.Errorf("host %q: %v", host, err)
+		}
+	}
+}
+
+// Go's HTTP/2 server lets such an :authority through, and Go's client does not
+// send one, so the request is written by hand.
+func TestGuardRefusesAForgedAuthorityOverHTTP2(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newHolder(t)
+	bound := f.token(t, signer, client.bind())
+
+	type seen struct {
+		proto, host, path string
+		err               error
+	}
+	got := make(chan seen, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, err := g.VerifyRequest(r)
+		got <- seen{r.Proto, r.Host, r.URL.Path, err}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate()) // it is for example.com
+
+	for _, tc := range []struct {
+		authority string
+		want      error
+	}{{"api.test", nil}, {"api.test/admin?", ErrProof}, {"api.test/admin#", ErrProof}} {
+		// The honest request is for the path its proof names, the others are not.
+		path := "/admin"
+		if tc.want != nil {
+			path = "/other"
+		}
+		conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{RootCAs: roots, ServerName: "example.com", NextProtos: []string{"h2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var block []byte
+		for _, h := range [][2]string{
+			{":method", "GET"}, {":scheme", "https"}, {":authority", tc.authority}, {":path", path},
+			{"authorization", "DPoP " + bound}, {"dpop", client.proof(t, "https://api.test/admin", bound, nil)},
+		} {
+			// HPACK: a literal field that is not indexed, both strings plain.
+			block = appendHPACKString(append(block, 0), h[0])
+			block = appendHPACKString(block, h[1])
+		}
+		// The preface, an empty SETTINGS, and HEADERS with END_STREAM and END_HEADERS.
+		msg := []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+		msg = append(msg, 0, 0, 0, 4, 0, 0, 0, 0, 0)
+		msg = append(msg, byte(len(block)>>16), byte(len(block)>>8), byte(len(block)), 1, 0x5, 0, 0, 0, 1)
+		if _, err := conn.Write(append(msg, block...)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case s := <-got:
+			if s.proto != "HTTP/2.0" || s.host != tc.authority || s.path != path {
+				t.Errorf("the server saw %+v, want :authority %q and path %s over HTTP/2", s, tc.authority, path)
+			}
+			if !errors.Is(s.err, tc.want) {
+				t.Errorf(":authority %q: %v, want %v", tc.authority, s.err, tc.want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf(":authority %q did not reach the handler", tc.authority)
+		}
+		conn.Close()
+	}
+}
+
+// appendHPACKString appends a string that is not Huffman coded: its length as
+// an integer with a 7-bit prefix, then its bytes.
+func appendHPACKString(b []byte, s string) []byte {
+	n := len(s)
+	if n < 127 {
+		return append(append(b, byte(n)), s...)
+	}
+	b = append(b, 127)
+	for n -= 127; n >= 128; n >>= 7 {
+		b = append(b, byte(n)|128)
+	}
+	return append(append(b, byte(n)), s...)
 }
 
 func TestGuardBearerIsUnchanged(t *testing.T) {

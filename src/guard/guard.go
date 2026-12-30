@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -77,14 +78,19 @@ type Config struct {
 	Algorithms []jwt.Algorithm
 	// DPoPURL gives the URL that the DPoP proof of a request must name; its
 	// query is ignored. The default is https if the request came over TLS and
-	// http otherwise, the Host header, and the path as r.URL has it. Set it when
-	// clients use another address than the one this service sees, as behind a
-	// proxy that ends TLS or a handler that strips a prefix, or when the Host
-	// header is not to be trusted:
+	// http otherwise, the Host header, and the path as r.URL has it. It trusts
+	// the Host header for the name of the host only: with anything but a host
+	// and a port in it, every proof is refused. Set DPoPURL when clients use
+	// another address than the one this service sees, as behind a proxy that
+	// ends TLS or a handler that strips a prefix, or when the Host header is
+	// not to be trusted. A fixed public base is the safe choice:
 	//
 	//	DPoPURL: func(r *http.Request) string { return "https://api.example.com" + r.URL.EscapedPath() }
 	//
-	// Use EscapedPath, not Path, in which an escaped "?" would end the path.
+	// Do not join r.Host unchecked: over HTTP/2 it can hold a "/", "?" or "#",
+	// and a proof for one path would then pass on another. Use EscapedPath, not
+	// Path, in which an escaped "?" would end the path. With "", every proof is
+	// refused.
 	DPoPURL func(r *http.Request) string
 	// DPoPReplay, when set, is asked about each proof that is good in every
 	// other way. It must record id and report true, or report false if id was
@@ -344,13 +350,23 @@ func bound(c *jwt.Claims, token string) bool {
 	return err != nil || json.Unmarshal(payload, &claims) != nil || claims.Confirmation != nil
 }
 
-// requestURL is the default of Config.DPoPURL.
+// plainHost matches a host name, an IPv4 address or an IPv6 address in
+// brackets, with an optional port, and nothing else.
+var plainHost = regexp.MustCompile(`\A(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\z`)
+
+// requestURL is the default of Config.DPoPURL. It is "", which no proof can
+// name, when the Host is anything but a host: Go's HTTP/2 server lets a "/", "?"
+// or "#" in it through, which would replace the path of the request.
 func requestURL(r *http.Request) string {
+	path := r.URL.EscapedPath()
+	if !plainHost.MatchString(r.Host) || !strings.HasPrefix(path, "/") {
+		return ""
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host + r.URL.EscapedPath()
+	return scheme + "://" + r.Host + path
 }
 
 // verify checks everything about an access token but its binding to a key.
