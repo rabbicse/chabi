@@ -49,9 +49,9 @@ func insert(ctx context.Context, c *mongo.Collection, doc any) error {
 	return mapErr(err)
 }
 
-func findOne[D any](ctx context.Context, c *mongo.Collection, filter bson.D) (*D, error) {
+func findOne[D any](ctx context.Context, c *mongo.Collection, filter bson.D, opts ...options.Lister[options.FindOneOptions]) (*D, error) {
 	var d D
-	if err := c.FindOne(ctx, filter).Decode(&d); err != nil {
+	if err := c.FindOne(ctx, filter, opts...).Decode(&d); err != nil {
 		return nil, mapErr(err)
 	}
 	return &d, nil
@@ -657,6 +657,8 @@ func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	_, _ = s.users.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
 		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
 	_, _ = s.applications.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
+		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
+	_, _ = s.groups.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
 		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
 	return nil
 }
