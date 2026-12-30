@@ -8,6 +8,30 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+### Added
+
+- **A tenant can close sign-up. New, not independently reviewed.** The tenant policy has a new
+  setting, `sign_up`: `open` (the default, as before) or `invited`. With `invited`, nobody can
+  create an account by themselves: registration, OPAQUE sign-up (experimental), a sign-in with a
+  provider account that is not linked, and registration in the tutorial-compatibility API are
+  refused with `403`. Administrators can still create users, and linked provider accounts still
+  sign in. See [closing sign-up](docs/authentication.md#closing-sign-up).
+  - **For apps:** a new error code, `sign_up_closed`, over REST, GraphQL and gRPC, which is also
+    in the code lists of the Go, Python and TypeScript SDKs (new, not published). `sign_up` is
+    in the tenant and in its policy: `signUp` in GraphQL, and in gRPC field 14 of `Tenant`,
+    8 of `TenantPolicy`, 5 of `TenantPolicyValues` and 7 of `UpdateTenantPolicyRequest`. A
+    refused provider sign-in is audited as `user.external.failed` with the reason
+    `sign_up_closed`.
+  - **Upgrading:** a new migration adds the column `tenants.sign_up`, with the default `open`
+    (`0022_sign_up` on PostgreSQL and SQLite, `0019_sign_up` on MySQL). With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. MongoDB needs
+    no step. **Close sign-up only once every instance runs this version:** an instance on the
+    previous version does not know the setting, and people can still sign up there.
+    The entity tag of every tenant changes once, because the answers have a new field: an
+    `If-Match` with a tag read before the upgrade answers `412`, so read the tenant again.
+    During a rolling upgrade, instances on the old and the new version give different tags for
+    the same tenant, so `If-Match` can answer `412` until the upgrade ends.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

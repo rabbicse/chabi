@@ -282,6 +282,9 @@ paths:
         instead, so the endpoint does not reveal which addresses are registered. Otherwise
         the conflict is reported as `409 email_taken`.
 
+        When the tenant has closed sign-up (`sign_up` is `invited`, see `TenantPolicy`),
+        every request answers `403 sign_up_closed`, whatever the address or password.
+
         Passwords on the built-in list of common and breached passwords are refused with
         `400 validation_failed` on the `password` field.
       security: [{ clientBasic: [] }, {}]
@@ -1003,7 +1006,7 @@ paths:
         reaches the server. The email and name are checked as at
         `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
         The password never reaches the server, so the application applies its own
-        password rules.
+        password rules. `403 sign_up_closed` when the tenant has closed sign-up.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1036,6 +1039,8 @@ paths:
         credentials, and the client's `record`. The answer is that of
         `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
         invalid, expired or already used answers `400 invalid_input`.
+        `403 sign_up_closed` when the tenant has closed sign-up, even if the start came
+        before that.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1219,6 +1224,10 @@ paths:
         also trusts the provider's `email_verified` (`trust_email_verified`) and the provider
         says `true`; a linked account signs in without either.
 
+        When the tenant has closed sign-up (`sign_up` is `invited`), every provider account
+        that is not linked answers `403 sign_up_closed`, whether or not its address has an
+        account. A linked account still signs in.
+
         `device_token` works as at `POST /api/v1/auth/login`: if the application tracks
         devices, the session is on a device, returned as `device`, and a device the user
         chose to remember at the MFA step signs in without it, as after the password. The
@@ -1325,7 +1334,8 @@ paths:
         authorization request with `external_state` and `external_code` in place of every
         other credential field. Sending only one of them, or either with another credential
         field, answers `400 invalid_request`. The answer is that of a password sign-in,
-        including `401 mfa_required`. While social sign-in is off, a request with either field
+        including `401 mfa_required`, and `403 sign_up_closed` for a provider account that is not
+        linked when the tenant has closed sign-up. While social sign-in is off, a request with either field
         answers `404 not_found`.
 
         `device_token` and `remember_device` work as at `POST /api/v1/auth/login` and
@@ -2821,7 +2831,9 @@ paths:
         `chabi:admin` at the time of each check. A longer `password_min_length` applies to
         passwords set from now on. A lower `max_failed_logins` or a longer
         `lockout_seconds` applies from the next wrong attempt and never shortens a lock
-        that is running.
+        that is running. With `sign_up` `invited`, nobody creates an account by themselves
+        from the next request on. An instance on a version without the setting does not
+        follow it, so close sign-up only once every instance runs this version.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -2837,6 +2849,7 @@ paths:
                 password_min_length: { type: integer, description: "0, or inside `limits.password_min_length`." }
                 max_failed_logins: { type: integer, description: "0, or inside `limits.max_failed_logins`." }
                 lockout_seconds: { type: integer, description: "0, or inside `limits.lockout_seconds`." }
+                sign_up: { $ref: "#/components/schemas/SignUp" }
       responses:
         "200":
           description: The policy as changed
@@ -4693,7 +4706,8 @@ components:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
-        `social_login_unavailable`, `webhooks_unavailable`, `external_account_not_linked`, `sso_not_allowed`
+        `social_login_unavailable`, `webhooks_unavailable`, `external_account_not_linked`,
+        `sign_up_closed` (the tenant's policy has closed self-service sign-up), `sso_not_allowed`
         (single sign-on, not ready to use), `mfa_required_by_policy` (the tenant's policy
         keeps MFA on).
       content:
@@ -5366,6 +5380,7 @@ components:
         password_min_length: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         max_failed_logins: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         lockout_seconds: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        sign_up: { $ref: "#/components/schemas/SignUp" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     MFARequired:
@@ -5375,14 +5390,24 @@ components:
         Who must sign in with a second factor: nobody besides the users who turned MFA on
         (`off`, the default), the users who hold `chabi:admin` (`admins`), or everyone
         (`all`). A passkey and a device remembered at the MFA step meet the rule.
+    SignUp:
+      type: string
+      enum: [open, invited]
+      description: |
+        New, not independently reviewed. Who can create an account by themselves: anyone
+        (`open`, the default) or nobody (`invited`). With `invited`, registering, the OPAQUE
+        sign-up pair and a sign-in with a provider account that is not linked answer
+        `403 sign_up_closed`. Administrators can still create users, and linked provider
+        accounts still sign in.
     TenantPolicyValues:
       type: object
-      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds]
+      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds, sign_up]
       properties:
         mfa_required: { $ref: "#/components/schemas/MFARequired" }
         password_min_length: { type: integer, description: The shortest password the tenant's users can set. }
         max_failed_logins: { type: integer, description: Wrong passwords (or codes) in a row before a lock. }
         lockout_seconds: { type: integer, description: How long a lock lasts. }
+        sign_up: { $ref: "#/components/schemas/SignUp" }
     TenantPolicyRange:
       type: object
       required: [min, max]

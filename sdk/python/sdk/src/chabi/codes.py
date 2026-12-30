@@ -34,6 +34,7 @@ class Codes:
     ORIGIN_NOT_ALLOWED = "origin_not_allowed"
     ACCOUNT_DISABLED = "account_disabled"
     EMAIL_NOT_VERIFIED = "email_not_verified"
+    SIGN_UP_CLOSED = "sign_up_closed"
     NOT_FOUND = "not_found"
     EMAIL_TAKEN = "email_taken"
     ACCOUNT_LOCKED = "account_locked"

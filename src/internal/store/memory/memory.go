@@ -133,10 +133,13 @@ func cloneSession(x *domain.Session) *domain.Session {
 	return &c
 }
 
-// storedTenant is the copy of t that the store keeps: an empty mfa_required
-// is written as off.
+// storedTenant is the copy of t that the store keeps: an empty sign_up is
+// written as open and an empty mfa_required as off.
 func storedTenant(t *domain.Tenant) *domain.Tenant {
 	c := *t
+	if c.SignUp == "" {
+		c.SignUp = domain.SignUpOpen
+	}
 	if c.MFARequired == "" {
 		c.MFARequired = domain.MFARequiredOff
 	}

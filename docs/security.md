@@ -138,6 +138,30 @@ Argon2id gives more protection per unit of login latency. This is a deliberate
 trade-off of the zero-dependency rule, not an oversight. The hash format is versioned
 so a memory-hard KDF can be added later without a forced password reset.
 
+## Closing sign-up
+
+**New, not independently reviewed.** A tenant can
+[close sign-up](authentication.md#closing-sign-up) (`sign_up` set to `invited`), so that nobody
+creates an account in it by themselves. The main protections are:
+
+- **Every way to sign up is refused:** registration, OPAQUE sign-up, a sign-in with a provider
+  account that is not linked, and registration in the tutorial-compatibility API. Each has a
+  test that fails when its check is removed.
+- **It fails closed.** The setting is read from the main database, never the cache. If that
+  fails, or the stored value is one that Chabi does not know, nobody can sign up.
+- **It does not say who has an account.** The check comes before the address is looked up.
+
+It also has limits:
+
+- **A sign-up in progress may finish.** One that has passed the check when the setting changes
+  still creates its account. An OPAQUE sign-up is checked again at its finish.
+- **A tenant administrator can open sign-up again,** so a stolen administrator token can too.
+  The change is audited as `tenant.policy.updated`.
+- **It does not touch accounts that already exist.** Look through the tenant's users after you
+  close it.
+- **An instance on the previous version does not know the setting.** Close sign-up only once
+  every instance runs this version.
+
 ## Multi-factor authentication
 
 Users can add a [second step](authentication.md#multi-factor-authentication) to sign-in:
@@ -477,7 +501,8 @@ What it protects against, and how:
   the owner signs in and links it, after the password. A test creates the account first and
   checks that the provider sign-in is refused.
 - **Signing up is off by default** for each provider and tenant. A provider account that is
-  not linked and may not sign up is refused.
+  not linked and may not sign up is refused. A tenant that has
+  [closed sign-up](#closing-sign-up) refuses it whatever the provider's setting.
 - **The state is single use, bound and short.** It is random, lasts 10 minutes, and is used
   up by the finish whatever the result. It is bound to the application, the provider, the
   flow (sign-in or link), the user who started a link, and, in the authorization code flow,
@@ -502,6 +527,8 @@ What it protects against, and how:
   is how a user takes an account back, so no link that someone else made may outlive it. If
   the links cannot be removed, the reset fails and the password stays as it was. The reset
   email says that links are removed, and each removal is audited. A password change keeps them.
+  Until the user links the account again, a sign-in with it is refused: with `sign_up_closed` if
+  the tenant has [closed sign-up](#closing-sign-up), and `external_account_not_linked` otherwise.
 - **Secrets stay secret.** Provider client secrets are stored sealed with `CHABI_SOCIAL_KEY`
   and never returned, audited or logged. Codes, states, verifiers, nonces, ID tokens,
   provider tokens and provider response bodies are not logged or audited either. Only a
@@ -521,7 +548,8 @@ Limits:
 - **A compromised provider account signs in,** unless the user has MFA. With MFA, the
   provider account alone is not enough, but any MFA weakness still applies.
 - **No automatic linking.** A user who has a password account and later uses their Google
-  account gets `external_account_not_linked` until they link it. This is on purpose.
+  account gets `external_account_not_linked` (or `sign_up_closed`, if the tenant has
+  [closed sign-up](#closing-sign-up)) until they link it. This is on purpose.
 - **GitHub tokens are discarded, not revoked.** Chabi uses GitHub's access token for two
   reads and forgets it. The token stays valid at GitHub until it expires or the user revokes
   the app there. Chabi stores no provider token for Google either.
@@ -1222,6 +1250,8 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
       (`GET /api/v1/webhooks`) from time to time: each one receives every tenant's events.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
+- [ ] For a tenant whose administrators create every user, [close sign-up](#closing-sign-up)
+      (new, not independently reviewed), after every instance runs a version that has it.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.

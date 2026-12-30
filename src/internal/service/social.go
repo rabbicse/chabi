@@ -320,8 +320,18 @@ func (s *Service) externalSignIn(ctx context.Context, app *domain.Application, p
 		return nil, m, err
 	}
 
-	// Not linked. An address that has an account is never signed in, nor
-	// linked, by a provider account: its owner must sign in and link it.
+	// Not linked, so what follows can only refuse or sign up. This check comes
+	// before the address is looked up, so that its answer is the same whether
+	// or not the address has an account.
+	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
+		if errors.Is(err, domain.ErrSignUpClosed) {
+			s.externalFailed(ctx, app, m, "", "sign_up_closed")
+		}
+		return nil, m, err
+	}
+
+	// An address that has an account is never signed in, nor linked, by a
+	// provider account: its owner must sign in and link it.
 	_, err = s.store.GetUserByEmail(ctx, app.TenantID, id.Email)
 	if err == nil {
 		s.externalFailed(ctx, app, m, "", "email_in_use")

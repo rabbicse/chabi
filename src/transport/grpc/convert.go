@@ -50,13 +50,13 @@ func tenantMsg(t *domain.Tenant) *chabipb.Tenant {
 		CreatedAt:        timestamp(t.CreatedAt), UpdatedAt: timestamp(t.UpdatedAt), Etag: service.ETag(t),
 		// The policy as stored, as REST and GraphQL serve it.
 		MfaRequired: t.MFARequired, PasswordMinLength: int32(t.PasswordMinLength),
-		MaxFailedLogins: int32(t.MaxFailedLogins), LockoutSeconds: int32(t.LockoutSeconds),
+		MaxFailedLogins: int32(t.MaxFailedLogins), LockoutSeconds: int32(t.LockoutSeconds), SignUp: t.SignUp,
 	}
 }
 
 func tenantPolicyValuesMsg(v service.PolicyValues) *chabipb.TenantPolicyValues {
 	return &chabipb.TenantPolicyValues{MfaRequired: v.MFARequired, PasswordMinLength: int32(v.PasswordMinLength),
-		MaxFailedLogins: int32(v.MaxFailedLogins), LockoutSeconds: int32(v.LockoutSeconds)}
+		MaxFailedLogins: int32(v.MaxFailedLogins), LockoutSeconds: int32(v.LockoutSeconds), SignUp: v.SignUp}
 }
 
 func policyRangeMsg(r service.PolicyRange) *chabipb.PolicyRange {
@@ -66,7 +66,7 @@ func policyRangeMsg(r service.PolicyRange) *chabipb.PolicyRange {
 func tenantPolicyMsg(p *service.TenantPolicy) *chabipb.TenantPolicy {
 	return &chabipb.TenantPolicy{
 		MfaRequired: p.MFARequired, PasswordMinLength: int32(p.PasswordMinLength),
-		MaxFailedLogins: int32(p.MaxFailedLogins), LockoutSeconds: int32(p.LockoutSeconds),
+		MaxFailedLogins: int32(p.MaxFailedLogins), LockoutSeconds: int32(p.LockoutSeconds), SignUp: p.SignUp,
 		Effective: tenantPolicyValuesMsg(p.Effective),
 		Limits: &chabipb.TenantPolicyLimits{PasswordMinLength: policyRangeMsg(p.Limits.PasswordMinLength),
 			MaxFailedLogins: policyRangeMsg(p.Limits.MaxFailedLogins), LockoutSeconds: policyRangeMsg(p.Limits.LockoutSeconds)},
