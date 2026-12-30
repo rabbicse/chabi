@@ -24,15 +24,17 @@ import (
 type route struct{ method, path string }
 
 var (
-	routeRegister   = route{http.MethodPost, "/api/v1/auth/register"}
-	routeLogin      = route{http.MethodPost, "/api/v1/auth/login"}
-	routeLoginMFA   = route{http.MethodPost, "/api/v1/auth/login/mfa"}
-	routeRefresh    = route{http.MethodPost, "/api/v1/auth/refresh"}
-	routeLogout     = route{http.MethodPost, "/api/v1/auth/logout"}
-	routeProfile    = route{http.MethodGet, "/api/v1/users/me"}
-	routeIntrospect = route{http.MethodPost, "/api/v1/auth/introspect"}
-	routeAuthorize  = route{http.MethodPost, "/api/v1/oauth/authorize"}
-	routeToken      = route{http.MethodPost, "/api/v1/oauth/token"}
+	routeRegister      = route{http.MethodPost, "/api/v1/auth/register"}
+	routeLogin         = route{http.MethodPost, "/api/v1/auth/login"}
+	routeLoginMFA      = route{http.MethodPost, "/api/v1/auth/login/mfa"}
+	routeRefresh       = route{http.MethodPost, "/api/v1/auth/refresh"}
+	routeLogout        = route{http.MethodPost, "/api/v1/auth/logout"}
+	routeProfile       = route{http.MethodGet, "/api/v1/users/me"}
+	routeUpdateProfile = route{http.MethodPatch, "/api/v1/users/me"}
+	routeSignUpFields  = route{http.MethodGet, "/api/v1/auth/sign-up-fields"}
+	routeIntrospect    = route{http.MethodPost, "/api/v1/auth/introspect"}
+	routeAuthorize     = route{http.MethodPost, "/api/v1/oauth/authorize"}
+	routeToken         = route{http.MethodPost, "/api/v1/oauth/token"}
 
 	// The routes of groups. manage puts the IDs in.
 	routeCreateGroup       = route{http.MethodPost, "/api/v1/tenants/{tenant_id}/groups"}
@@ -51,7 +53,8 @@ var (
 
 // routes is every route that an operation calls. Request takes its own.
 var routes = []route{
-	routeRegister, routeLogin, routeLoginMFA, routeRefresh, routeLogout, routeProfile, routeIntrospect, routeAuthorize, routeToken,
+	routeRegister, routeLogin, routeLoginMFA, routeRefresh, routeLogout, routeProfile, routeUpdateProfile, routeSignUpFields, routeIntrospect,
+	routeAuthorize, routeToken,
 	routeCreateGroup, routeListGroups, routeGetGroup, routeUpdateGroup, routeDeleteGroup, routeListGroupRoles, routeAssignGroupRole,
 	routeUnassignGroupRole, routeListGroupMembers, routeAddGroupMember, routeRemoveGroupMember, routeListUserGroups,
 }
@@ -92,18 +95,27 @@ type ClientConfig struct {
 // holds for them too.
 
 // Registration is a new user. Name may be empty.
+//
+// Neither fmt nor log/slog shows a value of Fields when it prints a Registration, with the limits
+// that [User] states.
 type Registration struct {
 	Email    string
 	Password Secret
 	Name     string
+	// Fields are values of the tenant's user fields by the name of the field (new, not
+	// independently reviewed): SignUpFields lists them. A value is a string, a bool, an integer
+	// type or a json.Number that is a whole number. nil is the same as no value. A float64 is
+	// refused, because a large number in it has been rounded: encoding/json makes one of every
+	// number, unless Decoder.UseNumber is set.
+	Fields map[string]any
 }
 
 func (r Registration) shown() []shown { return []shown{{"Email", r.Email}, {"Name", r.Name}} }
 
-// Format implements fmt.Formatter without the password.
+// Format implements fmt.Formatter without the password and the values of the fields.
 func (r Registration) Format(s fmt.State, verb rune) { formatShown(s, verb, "Registration", r.shown()) }
 
-// LogValue implements slog.LogValuer without the password.
+// LogValue implements slog.LogValuer without the password and the values of the fields.
 func (r Registration) LogValue() slog.Value { return logShown(r.shown()) }
 
 // Credentials are the first step of a sign-in.
@@ -275,7 +287,7 @@ func (m MFAStep) check() error {
 	return needed(argument{"MFAStep.Token", m.Token.Reveal()}, argument{"MFAStep.Code", m.Code.Reveal()})
 }
 
-// members are those of a JSON body. The values are strings, Secrets and true.
+// members are those of a JSON body. The values are strings, Secrets, true, and what fields makes.
 type members map[string]any
 
 func (m members) optional(name, value string) {
@@ -353,6 +365,9 @@ func (a *authAPI) Register(ctx context.Context, r Registration) (*User, error) {
 	}
 	body := members{"email": r.Email, "password": r.Password}
 	body.optional("name", r.Name)
+	if err := body.fields("Registration.Fields", r.Fields); err != nil {
+		return nil, err
+	}
 	answer, err := a.post(ctx, routeRegister, body)
 	if err != nil {
 		return nil, err
@@ -757,7 +772,8 @@ func userIn(raw json.RawMessage, what, inside string) (*User, error) {
 	from.inside = inside
 	user := &User{
 		ID: from.text("id"), Email: from.text("email"), Name: from.optional("name"),
-		EmailVerified: string(from.members["email_verified"]) == "true", Raw: raw, // only true is true
+		EmailVerified: string(from.members["email_verified"]) == "true", // only true is true
+		Fields:        from.fields(), Raw: raw,
 	}
 	if from.err != nil {
 		return nil, from.err

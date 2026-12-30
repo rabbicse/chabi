@@ -168,7 +168,7 @@ func finishSignIn(ctx context.Context, client *chabi.ConfidentialClient, mfaToke
 ```
 
 After a wrong code (`invalid_mfa_code`) the same MFA token can be tried again. The client also has
-`Register`, `Refresh`, `Logout`, `Profile`, `Authorize`, `ExchangeCode`, `Introspect` and
+`Register`, `SignUpFields`, `Refresh`, `Logout`, `Profile`, `UpdateProfile`, `Authorize`, `ExchangeCode`, `Introspect` and
 `ClientCredentials`. The last one gets a token for the application itself, with no user in it.
 
 **Say who the call is for.** Without that, Chabi sees your server for every user, and all of them
@@ -288,6 +288,64 @@ func signOut(ctx context.Context, client *chabi.ConfidentialClient, gate *chabi.
 - It keeps the new tokens in memory for requests that still come with the old one. After 30 seconds
   (`Remember`) it does not hand them out any more, but it removes them only at the next call of any
   kind. `Forget` removes those of one session at once.
+
+### User fields
+
+**New, not independently reviewed.** An administrator of a tenant declares fields that its users have,
+such as a team or a badge number. Both clients ask which fields a sign-up form needs, send values, and
+read them:
+
+```go
+// signUp takes the answers of a form by the name of the field.
+func signUp(ctx context.Context, client *chabi.ConfidentialClient, email string, password chabi.Secret, form map[string]string) (*chabi.User, error) {
+	declared, err := client.SignUpFields(ctx)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]any{}
+	for _, field := range declared {
+		text := form[field.Name]
+		switch {
+		case text == "":
+			// Chabi refuses the registration when RequiredAtSignUp is set.
+		case field.Type == chabi.FieldInteger:
+			values[field.Name] = json.Number(text)
+		case field.Type == chabi.FieldBoolean:
+			values[field.Name] = text == "yes"
+		default:
+			values[field.Name] = text
+		}
+	}
+	return client.Register(ctx, chabi.Registration{Email: email, Password: password, Fields: values})
+}
+
+func leaveTeam(ctx context.Context, client *chabi.ConfidentialClient, accessToken chabi.Secret) (*chabi.Profile, error) {
+	return client.UpdateProfile(ctx, accessToken, chabi.ProfileUpdate{Fields: map[string]any{"team": nil}}) // nil clears
+}
+```
+
+- **What you read** is in `User.Fields`, `Profile.Fields` and `Claims.Fields`: a `string`, an `int64` or a
+  `bool` each. The map is empty, and not nil, when there are no values, also with a server that has no user
+  fields. An answer with another kind of value, a decimal for example, is an `invalid_response`, and such a
+  token is refused.
+- **What you send** is a `string`, a `bool`, an integer type, a `json.Number` that is a whole number, or
+  `nil`. **A `float64` is refused before anything is sent**, because a large number in it has been rounded.
+  `encoding/json` makes one of every number in a `map[string]any`, so decode a browser's JSON with
+  `Decoder.UseNumber`. Chabi takes whole numbers from -9007199254740991 to 9007199254740991.
+- **`UpdateProfile`** sends what is given: a `Name` that is not nil, and the values in `Fields`. The others
+  stay. A user can set only the fields that `SignUpFields` lists. For a value or a field that Chabi does not
+  accept, the code is `validation_failed`, and `Details()` has the key `fields.<name>`. There is no
+  `If-Match`: an update overwrites what somebody else changed in the meantime.
+- **In a token** are only the fields that the application lists in its `token_fields`, with the values from
+  when the token was issued. `Introspect` does not give them. UserInfo gives the present ones; call it with
+  `net/http`, and decode it with `UseNumber`.
+- **Declaring fields and setting the ones of another user** is for administrators and goes through `Request`.
+  Its answer is JSON text, so it keeps every digit.
+- **Printing.** `fmt` and `log/slog` do not show the values when they print a `User`, `Profile`, `Claims`,
+  `Registration` or `ProfileUpdate`, or a pointer to one. The values are not of the type `Secret`, so there
+  are more limits than for a token: `fmt` can show them with `%w` and `%p`, and when the value is in an
+  unexported field of a struct of yours, and slog's JSON handler shows them for a struct, slice or map with
+  one inside. Log the ID of the user instead.
 
 ### Manage groups
 
@@ -482,6 +540,8 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
   `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  Inside `fields`, the values of user fields, all count, also `true` and `false`, and also those of a field
+  that has one of these names.
 - **So a harmless message can be hidden too, and a short value hides many.** After `Request` with the
   body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3".
