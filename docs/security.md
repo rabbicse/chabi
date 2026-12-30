@@ -904,7 +904,7 @@ users. The main protections are:
   [test over every answer about a user](testing.md#when-a-hidden-field-could-reach-a-user).
 - **The length of hidden values is not given away.** The values that administrators set, hidden or
   not, have a size limit of their own, so users cannot fill up a shared one and measure what is left.
-  Nor can they stop an administrator from setting a value by filling up their own.
+  Nor can they stop an administrator from setting a field with `edit: admin` by filling up their own.
 - **No value is in the audit trail, a webhook, an error or Chabi's log,** at any log level. The names
   of fields are.
 - **A field reaches an app only if an administrator lists it** for that application, and only while
@@ -920,8 +920,8 @@ It also has limits:
   trail records it in `user_field.updated`, as `visible_to_user` = `false->true` or `edit` =
   `admin->user`. A tenant administrator can do it, so a stolen administrator token can too.
 - **A user can notice that something hidden changed:** `updated_at` of their profile moves.
-- **A user who has any value, also a hidden one, costs one more database read** in answers about them. We
-  do not think that this can be measured over a network, but Chabi does not hide the difference in time.
+- **A user who has any value, also a hidden one, costs one or two more database reads** in answers
+  about them. We do not think that this can be measured over a network, but Chabi does not hide the difference in time.
 - **A token keeps a value until it expires,** also after the field is hidden or deleted.
 - **A deleted field's values stay in the database** until the user's next `PATCH /users/me` or an
   administrator's next update of the user, and in backups. A sign-in, a new password or a confirmed address

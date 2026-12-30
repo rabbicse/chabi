@@ -225,10 +225,12 @@ for the first three: `user.*` does not match them.
 
 **Why two halves:** with one limit for all values, users could make their own values longer until
 Chabi refuses them. They would learn how long the hidden ones are, and could stop an administrator
-from writing. So a user's own values never stop an administrator from setting a field with
-`edit: admin`, and the other way round. Changing `edit` moves the values of the field to the other
-half; showing or hiding a field does not. A user whose values are then over the limit keeps them, and
-they can still be changed to something no longer than before.
+from writing. So nothing that users write into their fields stops an administrator from setting a
+field with `edit: admin`, and the other way round. Changing `edit` moves the values of the field to
+the other half; showing or hiding a field does not. What a user wrote then counts among the values
+of the administrators. A user whose values are then over the limit keeps them, and they can still be
+changed to something no longer than before. To make room, clear or shorten one, also in the same
+request.
 
 ## Damaged stored values
 
