@@ -15,7 +15,7 @@ import {
   TokenError,
   VERSION,
 } from "@chabi/sdk";
-import type { MfaEnrollment, Tokens } from "@chabi/sdk";
+import type { Group, GroupUpdate, MfaEnrollment, Role, Tokens, User } from "@chabi/sdk";
 import { PublicClient, Session, createPkce, memoryStore } from "@chabi/sdk/client";
 import type { SecondStep } from "@chabi/sdk/client";
 import { ConfidentialClient, RefreshGate } from "@chabi/sdk/server";
@@ -82,3 +82,20 @@ export async function setUp(err: MfaEnrollmentRequiredError, mfaCode: string): P
 client.beginMfaEnrollment({ mfaToken: "x" });
 // @ts-expect-error: the second step takes a code
 client.loginMfa({ enrollmentToken: "x" });
+
+export async function groups(admin: string, tenantId: string, userId: string): Promise<[Role[], User[], Group[]]> {
+  const group: Group = await confidential.createGroup(admin, tenantId, { name: "support" }, { forwarded: { ip: "203.0.113.7" } });
+  const update: GroupUpdate = { description: "" };
+  await confidential.updateGroup(admin, tenantId, group.id, update);
+  await confidential.addGroupMember(admin, tenantId, group.id, userId);
+  return [
+    await confidential.listGroupRoles(admin, tenantId, group.id),
+    await confidential.listGroupMembers(admin, tenantId, group.id, { limit: 100, offset: 0 }),
+    await confidential.listGroups(admin, tenantId),
+  ];
+}
+
+// @ts-expect-error: the public client has no method for groups
+client.createGroup("x", "x", { name: "x" });
+// @ts-expect-error: a group needs a name
+confidential.createGroup("x", "x", { description: "x" });

@@ -14,16 +14,30 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
+import re
 import unicodedata
 import urllib.parse
 from dataclasses import replace
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, TypeVar
 
 from ._version import __version__
 from ._wire import Request, Response, build, check_headers, decodings, read, to_json
 from .errors import ChabiApiError, ChabiUnavailableError, SpentRefreshError
 from .pkce import Pkce, same_string
-from .types import Authorization, DeviceGrant, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
+from .types import (
+    Authorization,
+    DeviceGrant,
+    Forwarded,
+    Group,
+    Introspection,
+    Profile,
+    Role,
+    Tokens,
+    TotpSetup,
+    User,
+)
+
+_T = TypeVar("_T")
 
 Identify = Callable[[dict[str, Any]], tuple[dict[str, Any], str | None]]
 """How a client says which application it is: from the body of a call, the body to send
@@ -40,6 +54,20 @@ _PROFILE = ("GET", "/api/v1/users/me")
 _AUTHORIZE = ("POST", "/api/v1/oauth/authorize")
 _TOKEN = ("POST", "/api/v1/oauth/token")
 
+# The operations on groups. ``path_for`` puts the IDs in.
+CREATE_GROUP = ("POST", "/api/v1/tenants/{tenant_id}/groups")
+LIST_GROUPS = ("GET", "/api/v1/tenants/{tenant_id}/groups")
+GET_GROUP = ("GET", "/api/v1/tenants/{tenant_id}/groups/{id}")
+UPDATE_GROUP = ("PATCH", "/api/v1/tenants/{tenant_id}/groups/{id}")
+DELETE_GROUP = ("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}")
+LIST_GROUP_ROLES = ("GET", "/api/v1/tenants/{tenant_id}/groups/{id}/roles")
+ASSIGN_GROUP_ROLE = ("PUT", "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}")
+UNASSIGN_GROUP_ROLE = ("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}")
+LIST_GROUP_MEMBERS = ("GET", "/api/v1/tenants/{tenant_id}/groups/{id}/members")
+ADD_GROUP_MEMBER = ("PUT", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}")
+REMOVE_GROUP_MEMBER = ("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}")
+LIST_USER_GROUPS = ("GET", "/api/v1/tenants/{tenant_id}/users/{id}/groups")
+
 ROUTES: tuple[tuple[str, str], ...] = (
     _REGISTER,
     _LOGIN,
@@ -51,6 +79,18 @@ ROUTES: tuple[tuple[str, str], ...] = (
     _PROFILE,
     _AUTHORIZE,
     _TOKEN,
+    CREATE_GROUP,
+    LIST_GROUPS,
+    GET_GROUP,
+    UPDATE_GROUP,
+    DELETE_GROUP,
+    LIST_GROUP_ROLES,
+    ASSIGN_GROUP_ROLE,
+    UNASSIGN_GROUP_ROLE,
+    LIST_GROUP_MEMBERS,
+    ADD_GROUP_MEMBER,
+    REMOVE_GROUP_MEMBER,
+    LIST_USER_GROUPS,
 )
 """Every route the builders use."""
 
@@ -395,6 +435,39 @@ def build_request(
     return build(verb, path, json_text=text, bearer=bearer, authorization=authorization)
 
 
+def path_for(path: str, ids: Mapping[str, object], page: Mapping[str, object] | None = None) -> str:
+    """The path of a route with the IDs in place of each ``{name}``, in order, and a page as its query.
+
+    An ID stays one segment, whatever is in it. The errors name it and do not show it.
+    """
+    segments: list[str] = []
+    for name, value in ids.items():
+        text = need(value, name)
+        if text in (".", ".."):
+            raise ValueError(f"{name} must not be . or ..")
+        if any(unicodedata.category(ch) == "Cs" for ch in text):  # half of a pair: UTF-8 has none
+            raise ValueError(f"{name} holds a character that cannot be sent")
+        segments.append(urllib.parse.quote(text, safe=""))
+    filled = iter(segments)
+    path = re.sub(r"\{\w+\}", lambda _: next(filled), path)
+    query: dict[str, int] = {}
+    for name, number in (page or {}).items():
+        if number is None:
+            continue
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise TypeError(f"{name} must be a whole number")
+        query[name] = number
+    return f"{path}?{urllib.parse.urlencode(query)}" if query else path
+
+
+def group_body(name: str | None, description: str | None) -> dict[str, Any]:
+    """The members of a group that are given. An empty description is a given one."""
+    body: dict[str, Any] = {}
+    _put_text(body, "name", name)
+    _put_text(body, "description", description)
+    return body
+
+
 # -- answers --------------------------------------------------------------
 
 
@@ -495,6 +568,26 @@ def read_request(response: Response) -> Any:
     return read(response)
 
 
+def read_nothing(response: Response) -> None:
+    read(response)
+
+
+def read_group(response: Response) -> Group:
+    return to_group(read(response))
+
+
+def read_groups(response: Response) -> list[Group]:
+    return _list(read(response), "the list of groups", to_group)
+
+
+def read_roles(response: Response) -> list[Role]:
+    return _list(read(response), "the list of roles", to_role)
+
+
+def read_members(response: Response) -> list[User]:
+    return _list(read(response), "the list of members", to_user)
+
+
 # -- from an answer to a result -------------------------------------------
 
 
@@ -570,6 +663,39 @@ def to_user(answer: Any) -> User:
         email=_text(raw, "email"),
         name=_optional_text(raw, "name") or "",
         email_verified=raw.get("email_verified") is True,
+        raw=raw,
+    )
+
+
+def _list(answer: Any, what: str, one: Callable[[Any], _T]) -> list[_T]:
+    if not isinstance(answer, list):
+        raise _invalid(what)
+    return [one(entry) for entry in answer]
+
+
+def to_group(answer: Any) -> Group:
+    raw = _object(answer, "the group")
+    return Group(
+        id=_text(raw, "id"),
+        tenant_id=_text(raw, "tenant_id"),
+        name=_text(raw, "name"),
+        description=_optional_text(raw, "description") or "",
+        created_at=_text(raw, "created_at"),
+        updated_at=_text(raw, "updated_at"),
+        raw=raw,
+    )
+
+
+def to_role(answer: Any) -> Role:
+    raw = _object(answer, "the role")
+    return Role(
+        id=_text(raw, "id"),
+        tenant_id=_text(raw, "tenant_id"),
+        name=_text(raw, "name"),
+        description=_optional_text(raw, "description") or "",
+        permissions=_texts(raw, "permissions"),
+        created_at=_text(raw, "created_at"),
+        updated_at=_text(raw, "updated_at"),
         raw=raw,
     )
 

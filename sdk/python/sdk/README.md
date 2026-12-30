@@ -153,6 +153,33 @@ the same one (sticky sessions), or serialize them with a shared lock of your own
 second use of a token ends the session. At sign-out, call `client.logout` and then
 `gate.forget(session_id)`.
 
+### Manage groups
+
+A group gives its roles to every user in it. `ConfidentialClient` and `AsyncConfidentialClient`
+have a method for each operation on groups:
+
+```python
+group = client.create_group(admin_token, tenant_id, "support", "Answers mail")
+client.assign_group_role(admin_token, tenant_id, group.id, role_id)
+client.add_group_member(admin_token, tenant_id, group.id, user_id)
+
+client.update_group(admin_token, tenant_id, group.id, description="")  # keeps the name
+members = client.list_group_members(admin_token, tenant_id, group.id, limit=100, offset=0)
+```
+
+The others are `list_groups`, `get_group`, `delete_group`, `list_group_roles`,
+`unassign_group_role`, `remove_group_member` and `list_user_groups`.
+
+- **The first argument is an administrator's access token or Chabi's root key.** Whoever has it
+  controls the tenant, or all of Chabi. Keep it on your server, and out of logs and of code.
+  These calls do not carry the application's client secret.
+- A role with the permission `chabi:admin` makes every member of the group an administrator.
+- `list_groups` and `list_group_members` give one page: go on with a higher `offset` until a
+  page has fewer entries than its `limit` (20 unless given, at most 100).
+- **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
+  meantime. `request` does not give or take these headers either: where you need them, call the
+  route with an HTTP library.
+
 ## Command-line and desktop programs
 
 A program on a user's device cannot keep a secret: use `PublicClient`, which takes none.

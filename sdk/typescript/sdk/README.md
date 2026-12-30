@@ -260,6 +260,34 @@ export async function signOut(refreshToken: string, sessionId: string): Promise<
   the next call of any kind: in a quiet server they can stay in memory for as long as the
   process runs. `forget` removes those of one session at once.
 
+### Manage groups
+
+A group gives its roles to every user in it. `ConfidentialClient` has a method for each
+operation on groups:
+
+```ts
+/** Makes a group with one role, and puts a user into it. */
+export async function addToSupport(admin: string, tenantId: string, roleId: string, userId: string): Promise<void> {
+  const group = await chabi.createGroup(admin, tenantId, { name: "support", description: "Answers mail" });
+  await chabi.assignGroupRole(admin, tenantId, group.id, roleId);
+  await chabi.addGroupMember(admin, tenantId, group.id, userId);
+}
+```
+
+- **The first argument is an administrator's access token or Chabi's root key.** Whoever has it
+  controls the tenant, or all of Chabi. Keep it on your server, and out of logs, of code and of
+  every browser bundle. These calls do not carry the application's client secret.
+- A role with the permission `chabi:admin` makes every member of the group an administrator.
+- The others are `listGroups`, `getGroup`, `updateGroup`, `deleteGroup`, `listGroupRoles`,
+  `unassignGroupRole`, `listGroupMembers`, `removeGroupMember` and `listUserGroups`.
+  `updateGroup` sends only what is given: `{ description: "" }` clears the description and keeps
+  the name.
+- `listGroups` and `listGroupMembers` give one page, `{ limit, offset }`: go on with a higher
+  `offset` until a page has fewer entries than its `limit` (20 unless given, at most 100).
+- **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
+  meantime. `request` does not give or take these headers either: where you need them, call the
+  route with `fetch`.
+
 ## Sign users in without a server
 
 `PublicClient` is for an app that runs on the user's device. It takes no client secret, and

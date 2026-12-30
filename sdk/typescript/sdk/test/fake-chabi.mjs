@@ -54,7 +54,7 @@ const DEFAULT_CODES = {
  * options: { issuer, clientId, clientSecret, accessTtlSeconds, trackDevices }. With `trackDevices`
  * a sign-in and an authorization answer with `device`, as an application that tracks devices gets.
  * A route is a path, e.g. "/api/v1/auth/login". An entry of `requests` is
- * `{ method, path, headers, body, answer }`; `answer` is `{ status, code, delivered }` once it
+ * `{ method, path, url, headers, body, answer }`, with the query in `url` only; `answer` is `{ status, code, delivered }` once it
  * was answered, with `delivered: false` when the answer was dropped (dropNext). `overlaps` is
  * true when another request with the same refresh token had not been answered yet.
  */
@@ -421,7 +421,7 @@ export async function startFakeChabi(options = {}) {
     try {
       const text = await readBody(req);
       const body = parseBody(req, text);
-      entry = { method: req.method, path, headers: { ...req.headers }, body };
+      entry = { method: req.method, path, url: req.url, headers: { ...req.headers }, body };
       const token = body.refresh_token;
       if (token !== undefined) entry.overlaps = requests.some((r) => r.path === path && r.answer === undefined && r.body.refresh_token === token);
       requests.push(entry);
@@ -453,6 +453,12 @@ export async function startFakeChabi(options = {}) {
 
       if (path === "/redirect") return send(307, undefined, { Location: "/api/v1/auth/login" });
       if (path === "/garbage") return send(200, "not json");
+
+      const group = groupAnswer(req.method, path, req.headers, text, body);
+      if (group !== undefined) {
+        if (group.code !== undefined) return envelopeError(group.status, group.code, "refused by the fake");
+        return group.data === undefined ? send(204) : send(group.status, { data: group.data, meta: { request_id: requestId } });
+      }
 
       const handler = routes[`${req.method} ${path}`];
       if (handler === undefined) return envelopeError(404, "not_found", "no such route");
@@ -554,4 +560,47 @@ export async function startFakeChabi(options = {}) {
       await new Promise((resolve) => server.close(resolve));
     },
   };
+}
+
+/** The only bearer token that the routes of groups take. */
+export const ADMIN_TOKEN = "ADMIN-TOKEN-MARKER";
+
+// "color" is a member that the SDK does not know.
+export const GROUP = Object.freeze({
+  id: "group-1", tenant_id: "tenant-1", name: "support", description: "", color: "blue",
+  created_at: "2026-12-30T10:00:00.5Z", updated_at: "2026-12-30T11:00:00Z",
+});
+export const ROLE = Object.freeze({
+  id: "role-1", tenant_id: "tenant-1", name: "editor", description: "Edits", permissions: ["notes:write"], color: "red",
+  created_at: "2026-12-30T10:00:00Z", updated_at: "2026-12-30T11:00:00Z",
+});
+export const MEMBER = Object.freeze({ id: "user-1", tenant_id: "tenant-1", email: "ada@example.com", name: "Ada", email_verified: true, status: "active" });
+
+/** What each route of groups answers. The fake keeps no groups; undefined is an answer without a body. */
+const GROUP_ROUTES = new Map([
+  ["POST tenants/*/groups", GROUP],
+  ["GET tenants/*/groups", [GROUP]],
+  ["GET tenants/*/groups/*", GROUP],
+  ["PATCH tenants/*/groups/*", GROUP],
+  ["DELETE tenants/*/groups/*", undefined],
+  ["GET tenants/*/groups/*/roles", [ROLE]],
+  ["PUT tenants/*/groups/*/roles/*", undefined],
+  ["DELETE tenants/*/groups/*/roles/*", undefined],
+  ["GET tenants/*/groups/*/members", [MEMBER]],
+  ["PUT tenants/*/groups/*/members/*", undefined],
+  ["DELETE tenants/*/groups/*/members/*", undefined],
+  ["GET tenants/*/users/*/groups", [GROUP]],
+]);
+
+/** The answer of a route of groups, `{ status, data }` or `{ status, code }`, and undefined for any other route. An encoded slash is a part of an ID. */
+function groupAnswer(method, path, headers, text, body) {
+  if (!path.startsWith("/api/v1/tenants/")) return undefined;
+  const segments = path.slice("/api/v1/".length).split("/");
+  const route = `${method} ${segments.map((segment, i) => (i % 2 === 1 ? "*" : segment)).join("/")}`;
+  if (!GROUP_ROUTES.has(route)) return undefined;
+  if (headers.authorization !== `Bearer ${ADMIN_TOKEN}`) return { status: 401, code: "unauthenticated" };
+  const takesBody = method === "POST" || method === "PATCH";
+  if (takesBody !== (text !== "") || Object.keys(body).some((name) => name !== "name" && name !== "description")) return { status: 400, code: "invalid_json" };
+  const data = GROUP_ROUTES.get(route);
+  return { status: method === "POST" ? 201 : 200, data: takesBody ? { ...data, ...body } : data };
 }

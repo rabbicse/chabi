@@ -289,6 +289,38 @@ func signOut(ctx context.Context, client *chabi.ConfidentialClient, gate *chabi.
   (`Remember`) it does not hand them out any more, but it removes them only at the next call of any
   kind. `Forget` removes those of one session at once.
 
+### Manage groups
+
+A group gives its roles to every user in it. `ConfidentialClient` has a method for
+each operation on groups:
+
+```go
+// addToSupport makes a group with one role, and puts a user into it.
+func addToSupport(ctx context.Context, client *chabi.ConfidentialClient, admin chabi.Secret, tenantID, roleID, userID string) error {
+	group, err := client.CreateGroup(ctx, admin, tenantID, chabi.GroupInput{Name: "support", Description: "Answers mail"})
+	if err != nil {
+		return err // CodeNameTaken, CodeGroupLimitReached
+	}
+	if err := client.AssignGroupRole(ctx, admin, tenantID, group.ID, roleID); err != nil {
+		return err
+	}
+	return client.AddGroupMember(ctx, admin, tenantID, group.ID, userID)
+}
+```
+
+- **The bearer is an administrator's access token or Chabi's root key.** Whoever has it controls the
+  tenant, or all of Chabi. Keep it on your server, and out of logs and of code. These calls do not carry
+  the application's client secret.
+- A role with the permission `chabi:admin` makes every member of the group an administrator.
+- The others are `ListGroups`, `GetGroup`, `UpdateGroup`, `DeleteGroup`, `ListGroupRoles`,
+  `UnassignGroupRole`, `ListGroupMembers`, `RemoveGroupMember` and `ListUserGroups`. `UpdateGroup` sends
+  only the fields that are not nil: `chabi.GroupUpdate{Description: new("")}` clears the description.
+- `ListGroups` and `ListGroupMembers` give one page: go on with a higher offset until a page has fewer
+  entries than its limit (20 when it is 0, and at most 100).
+- **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the meantime.
+  `Request` does not give or take these headers either: where you need them, call the route with
+  `net/http`.
+
 ## Command-line and desktop programs
 
 `PublicClient` is for a program that runs on the user's computer. It has no place for a client

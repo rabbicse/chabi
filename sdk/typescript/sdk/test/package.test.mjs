@@ -41,7 +41,7 @@ test("the client entry has no dependencies", () => {
   const client = graph("client.js");
   assert.ok(client.files.has("api.js") && client.files.has("http.js"), "the walk follows the imports");
   assert.deepEqual(client.bare, [], "dist/client.js reaches a package");
-  for (const file of ["verify.js", "jwks.js", "server.js", "server.browser.js", "refresh-gate.js"]) {
+  for (const file of ["verify.js", "jwks.js", "server.js", "server.browser.js", "refresh-gate.js", "groups.js"]) {
     assert.equal(client.files.has(file), false, `dist/client.js reaches ${file}`);
   }
   assert.deepEqual(graph("index.js").bare, []);

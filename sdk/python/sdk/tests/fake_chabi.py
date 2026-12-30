@@ -499,6 +499,9 @@ class FakeChabi:
             return _Answer(status, headers={"Location": f"{self.url}/api/v1/auth/login"})
         if path == "/garbage":
             return _Answer(200, raw=self.garbage)
+        answer = _groups(method, path, headers, body)
+        if answer is not None:
+            return answer
         with self._lock:
             if path == "/api/v1/users/me" and method == "GET":
                 return self._me(headers)
@@ -920,3 +923,77 @@ def _public(user: dict[str, Any]) -> dict[str, Any]:
         "email_verified": user["email_verified"],
         "status": "active",
     }
+
+
+# -- groups ---------------------------------------------------------------
+
+ADMIN_TOKEN = "ADMIN-TOKEN-MARKER"
+"""The only bearer token that the routes of groups take."""
+
+GROUP: dict[str, Any] = {
+    "id": "group-1",
+    "tenant_id": "tenant-1",
+    "name": "support",
+    "description": "",
+    "created_at": "2026-12-30T10:00:00.5Z",
+    "updated_at": "2026-12-30T11:00:00Z",
+    "color": "blue",  # which the SDK does not know
+}
+ROLE: dict[str, Any] = {
+    "id": "role-1",
+    "tenant_id": "tenant-1",
+    "name": "editor",
+    "description": "Edits",
+    "permissions": ["notes:write"],
+    "created_at": "2026-12-30T10:00:00Z",
+    "updated_at": "2026-12-30T11:00:00Z",
+    "color": "red",
+}
+MEMBER: dict[str, Any] = {
+    "id": "user-1",
+    "tenant_id": "tenant-1",
+    "email": "ada@example.com",
+    "name": "Ada",
+    "email_verified": True,
+    "status": "active",
+}
+
+# What each route answers. The fake keeps no groups; None is an answer without a body.
+_GROUP_ROUTES: dict[tuple[str, str], Any] = {
+    ("POST", "tenants/*/groups"): GROUP,
+    ("GET", "tenants/*/groups"): [GROUP],
+    ("GET", "tenants/*/groups/*"): GROUP,
+    ("PATCH", "tenants/*/groups/*"): GROUP,
+    ("DELETE", "tenants/*/groups/*"): None,
+    ("GET", "tenants/*/groups/*/roles"): [ROLE],
+    ("PUT", "tenants/*/groups/*/roles/*"): None,
+    ("DELETE", "tenants/*/groups/*/roles/*"): None,
+    ("GET", "tenants/*/groups/*/members"): [MEMBER],
+    ("PUT", "tenants/*/groups/*/members/*"): None,
+    ("DELETE", "tenants/*/groups/*/members/*"): None,
+    ("GET", "tenants/*/users/*/groups"): [GROUP],
+}
+
+
+def _groups(method: str, path: str, headers: dict[str, str], body: bytes) -> _Answer | None:
+    """The answer of a route of groups, or ``None`` for any other. ``path`` is as it was sent."""
+    if not path.startswith("/api/v1/tenants/"):
+        return None
+    segments = path.removeprefix("/api/v1/").split("/")
+    segments[1::2] = ["*"] * len(segments[1::2])
+    route = (method, "/".join(segments))
+    if route not in _GROUP_ROUTES:
+        return None
+    if headers.get("authorization") != f"Bearer {ADMIN_TOKEN}":
+        raise _error(401, "unauthenticated", "authentication is required")
+    given: dict[str, Any] = {}
+    if method in ("POST", "PATCH"):
+        given = _json("", headers, body)
+        if set(given) - {"name", "description"}:
+            raise _error(400, "invalid_json", "request body must be a valid JSON object: unknown field")
+    elif body:
+        raise _error(400, "invalid_json", "this route takes no body")
+    data = _GROUP_ROUTES[route]
+    if data is None:
+        return _Answer(204)
+    return _Answer(201 if method == "POST" else 200, {"data": {**data, **given} if given else data})

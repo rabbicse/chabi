@@ -119,8 +119,12 @@ func TestTheSDKMatchesTheOpenAPIDocument(t *testing.T) {
 			return true
 		})
 	}
-	if len(written) != len(routes)+1 {
-		t.Errorf("the source has %d paths of Chabi; routes and the one of the keys are %d", len(written), len(routes)+1)
+	paths := map[string]bool{}
+	for _, r := range routes {
+		paths[r.path] = true
+	}
+	if len(written) != len(paths)+1 {
+		t.Errorf("the source has %d paths of Chabi; routes and the one of the keys are %d", len(written), len(paths)+1)
 	}
 
 	// internal_error is not named in the document, and the others are not Chabi's.
