@@ -21,6 +21,7 @@ const (
 	CodeOriginNotAllowed     = "origin_not_allowed"
 	CodeAccountDisabled      = "account_disabled"
 	CodeEmailNotVerified     = "email_not_verified"
+	CodeSignUpClosed         = "sign_up_closed"
 	CodeNotFound             = "not_found"
 	CodeEmailTaken           = "email_taken"
 	CodeAccountLocked        = "account_locked"
