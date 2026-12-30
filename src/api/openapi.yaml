@@ -4182,6 +4182,7 @@ paths:
         `options: []` allows any text again. Sending `name` or `type` is `400 validation_failed`.
         Values that users already have stay as they are, also if they no longer fit. Setting
         `edit` to `user` makes the field visible to users, with the values it has.
+        Access tokens issued before a field is hidden keep the value they carry until they expire.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -4204,7 +4205,8 @@ paths:
       operationId: deleteUserField
       summary: Delete a user field (new)
       description: |
-        **New, not independently reviewed.** The values of users are no longer shown to anyone. A
+        **New, not independently reviewed.** No answer shows the values of users from then on.
+        Access tokens issued before the deletion keep the value they carry until they expire. A
         new field with the same name does not bring them back.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
@@ -6110,7 +6112,7 @@ components:
         max_length: { type: integer, description: "The most characters a `string` can have; 0 for the other types." }
         edit: { type: string, enum: [user, admin], description: "Who can set the value: `user` (the user, and administrators) or `admin` (administrators only)." }
         visible_to_user: { type: boolean, description: Whether users see their own value. Always true when `edit` is `user`. }
-        required_at_sign_up: { type: boolean, description: Whether self-service sign-up needs a value. }
+        required_at_sign_up: { type: boolean, description: "Whether registration with a password or with OPAQUE needs a value. A sign-in with a provider such as Google, which can also create an account, does not ask for one." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     UserFieldInput:
@@ -6134,7 +6136,7 @@ components:
           default: admin
           description: "Who can set the value: `user` (the user, and administrators) or `admin` (administrators only)."
         visible_to_user: { type: boolean, nullable: true, default: false, description: "Whether users see their own value. With `edit: user` it is always true, and `false` is refused." }
-        required_at_sign_up: { type: boolean, nullable: true, default: false, description: "Whether self-service sign-up needs a value. `true` needs `edit: user`." }
+        required_at_sign_up: { type: boolean, nullable: true, default: false, description: "Whether registration with a password or with OPAQUE needs a value. A sign-in with a provider such as Google, which can also create an account, does not ask for one. `true` needs `edit: user`." }
     SignUpField:
       type: object
       description: What a sign-up form needs to know about a user field.
@@ -6145,7 +6147,7 @@ components:
         type: { type: string, enum: [string, integer, boolean] }
         options: { type: array, items: { type: string }, description: The only values a `string` can have; empty when any text is allowed and for the other types. }
         max_length: { type: integer, description: "The most characters a `string` can have; 0 for the other types." }
-        required_at_sign_up: { type: boolean }
+        required_at_sign_up: { type: boolean, description: "Whether registration with a password or with OPAQUE needs a value. A sign-in with a provider such as Google, which can also create an account, does not ask for one." }
     Session:
       type: object
       properties:
