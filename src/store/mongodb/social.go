@@ -20,7 +20,9 @@ func idpID(tenantID, provider string) string { return tenantID + "/" + provider 
 func toIdentityProvider(d *identityProviderDoc) *domain.IdentityProvider {
 	return &domain.IdentityProvider{TenantID: d.TenantID, Provider: d.Provider, ClientID: d.ClientID,
 		ClientSecret: d.ClientSecret, Enabled: d.Enabled, AllowSignUp: d.AllowSignUp,
-		AllowedDomains: d.AllowedDomains, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
+		AllowedDomains: d.AllowedDomains, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		Issuer: d.Issuer, Scopes: append([]string{}, d.Scopes...), ClaimMapping: domain.ClaimMapping(d.ClaimMapping),
+		TrustEmailVerified: d.TrustEmailVerified, DisplayName: d.DisplayName}
 }
 
 // PutIdentityProvider creates or replaces a configuration; CreatedAt of an
@@ -40,11 +42,14 @@ func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvi
 	if domains == nil {
 		domains = []string{}
 	}
+	scopes := append([]string{}, p.Scopes...)
+	mapping := claimMappingDoc(p.ClaimMapping)
 	id := idpID(p.TenantID, p.Provider)
 	if cond.MustNotExist {
 		err := insert(ctx, s.identityProviders, &identityProviderDoc{ID: id, TenantID: p.TenantID, Provider: p.Provider,
 			ClientID: p.ClientID, ClientSecret: p.ClientSecret, Enabled: p.Enabled, AllowSignUp: p.AllowSignUp,
-			AllowedDomains: domains, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt})
+			AllowedDomains: domains, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Issuer: p.Issuer, Scopes: scopes,
+			ClaimMapping: mapping, TrustEmailVerified: p.TrustEmailVerified, DisplayName: p.DisplayName})
 		if errors.Is(err, domain.ErrConflict) {
 			return store.ErrStale
 		}
@@ -53,12 +58,15 @@ func (s *Store) PutIdentityProvider(ctx context.Context, p *domain.IdentityProvi
 	if !cond.Expect.IsZero() {
 		return updateCAS(ctx, s.identityProviders, bson.D{eq("_id", id)}, set(
 			eq("client_id", p.ClientID), eq("client_secret", p.ClientSecret), eq("enabled", p.Enabled),
-			eq("allow_sign_up", p.AllowSignUp), eq("allowed_domains", domains), eq("updated_at", p.UpdatedAt)), cond.Expect)
+			eq("allow_sign_up", p.AllowSignUp), eq("allowed_domains", domains), eq("updated_at", p.UpdatedAt),
+			eq("issuer", p.Issuer), eq("scopes", scopes), eq("claim_mapping", mapping),
+			eq("trust_email_verified", p.TrustEmailVerified), eq("display_name", p.DisplayName)), cond.Expect)
 	}
 	change, err := encode(bson.D{
 		eq("$set", bson.D{eq("tenant_id", p.TenantID), eq("provider", p.Provider), eq("client_id", p.ClientID),
 			eq("client_secret", p.ClientSecret), eq("enabled", p.Enabled), eq("allow_sign_up", p.AllowSignUp),
-			eq("allowed_domains", domains), eq("updated_at", p.UpdatedAt)}),
+			eq("allowed_domains", domains), eq("updated_at", p.UpdatedAt), eq("issuer", p.Issuer), eq("scopes", scopes),
+			eq("claim_mapping", mapping), eq("trust_email_verified", p.TrustEmailVerified), eq("display_name", p.DisplayName)}),
 		eq("$setOnInsert", bson.D{eq("created_at", p.CreatedAt)}),
 	})
 	if err != nil {
@@ -99,7 +107,7 @@ func (s *Store) DeleteIdentityProvider(ctx context.Context, tenantID, provider s
 
 func toExternalIdentity(d *externalIdentityDoc) *domain.ExternalIdentity {
 	return &domain.ExternalIdentity{ID: d.ID, TenantID: d.TenantID, UserID: d.UserID, Provider: d.Provider,
-		Subject: d.Subject, Email: d.Email, CreatedAt: d.CreatedAt, LastUsedAt: d.LastUsedAt}
+		Subject: d.Subject, Email: d.Email, CreatedAt: d.CreatedAt, LastUsedAt: d.LastUsedAt, Issuer: d.Issuer}
 }
 
 // CreateExternalIdentity adds an identity as a child of its user, so that one
@@ -108,7 +116,7 @@ func toExternalIdentity(d *externalIdentityDoc) *domain.ExternalIdentity {
 // a user; either is ErrConflict, and the refused insert leaves nothing behind.
 func (s *Store) CreateExternalIdentity(ctx context.Context, e *domain.ExternalIdentity) error {
 	doc := &externalIdentityDoc{ID: e.ID, TenantID: e.TenantID, UserID: e.UserID, Provider: e.Provider,
-		Subject: e.Subject, Email: e.Email, CreatedAt: e.CreatedAt, LastUsedAt: e.LastUsedAt}
+		Subject: e.Subject, Email: e.Email, CreatedAt: e.CreatedAt, LastUsedAt: e.LastUsedAt, Issuer: e.Issuer}
 	return insertChild(ctx, s.externalIdentities, e.ID, doc, parent{s.users, owned(e.TenantID, e.UserID)})
 }
 

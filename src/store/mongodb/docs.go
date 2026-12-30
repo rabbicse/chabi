@@ -311,8 +311,16 @@ type webAuthnChallengeDoc struct {
 	UsedAt        *time.Time `bson:"used_at"`
 }
 
-// identityProviderDoc is keyed by tenant and provider. AllowedDomains is always
-// an array, never null.
+// claimMappingDoc is embedded in identityProviderDoc.
+type claimMappingDoc struct {
+	Email         string `bson:"email"`
+	EmailVerified string `bson:"email_verified"`
+	Name          string `bson:"name"`
+}
+
+// identityProviderDoc is keyed by tenant and provider. AllowedDomains and
+// Scopes are always arrays, never null. Documents written before generic
+// providers have none of the keys from Issuer on.
 type identityProviderDoc struct {
 	ID             string    `bson:"_id"`
 	TenantID       string    `bson:"tenant_id"`
@@ -324,6 +332,12 @@ type identityProviderDoc struct {
 	AllowedDomains []string  `bson:"allowed_domains"`
 	CreatedAt      time.Time `bson:"created_at"`
 	UpdatedAt      time.Time `bson:"updated_at"`
+
+	Issuer             string          `bson:"issuer"`
+	Scopes             []string        `bson:"scopes"`
+	ClaimMapping       claimMappingDoc `bson:"claim_mapping"`
+	TrustEmailVerified bool            `bson:"trust_email_verified"`
+	DisplayName        string          `bson:"display_name"`
 }
 
 type externalIdentityDoc struct {
@@ -335,6 +349,7 @@ type externalIdentityDoc struct {
 	Email      string     `bson:"email"`
 	CreatedAt  time.Time  `bson:"created_at"`
 	LastUsedAt *time.Time `bson:"last_used_at"`
+	Issuer     string     `bson:"issuer"`
 }
 
 type externalLoginDoc struct {

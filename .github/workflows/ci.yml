@@ -247,7 +247,8 @@ jobs:
             TestRedisWithEachDatabase/mongodb/write-through/SSO TestRedisWithEachDatabase/mongodb/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mongodb/write-through/SSORedisOutage \
             TestRateLimitIsSharedThroughRedis TestStartsWhileRedisIsDown \
             TestPostgresConformance/IdentityProviderOIDCFields TestPostgresConformance/ExternalIdentityIssuer TestPgBouncerConformance/IdentityProviderOIDCFields TestPgBouncerConformance/ExternalIdentityIssuer TestMySQLConformance/IdentityProviderOIDCFields TestMySQLConformance/ExternalIdentityIssuer \
-            TestMySQLOIDCProvidersMigrationResumes TestMySQLOIDCProvidersMigrationResumes/after_0_statements TestMySQLOIDCProvidersMigrationResumes/after_1_statements TestMySQLOIDCProvidersMigrationResumes/after_2_statements TestMySQLOIDCProvidersMigrationResumes/after_3_statements TestMySQLOIDCProvidersMigrationResumes/after_4_statements TestMySQLOIDCProvidersMigrationResumes/after_5_statements TestMySQLOIDCProvidersMigrationResumes/after_6_statements
+            TestMySQLOIDCProvidersMigrationResumes TestMySQLOIDCProvidersMigrationResumes/after_0_statements TestMySQLOIDCProvidersMigrationResumes/after_1_statements TestMySQLOIDCProvidersMigrationResumes/after_2_statements TestMySQLOIDCProvidersMigrationResumes/after_3_statements TestMySQLOIDCProvidersMigrationResumes/after_4_statements TestMySQLOIDCProvidersMigrationResumes/after_5_statements TestMySQLOIDCProvidersMigrationResumes/after_6_statements \
+            TestMongoConformance/IdentityProviderOIDCFields TestMongoConformance/ExternalIdentityIssuer TestMongoOldProviderHasNoIssuer
       - name: Remove PgBouncer and MongoDB
         if: always()
         run: docker rm -f pgbouncer mongodb-27017 mongodb-27018 mongodb-27019
