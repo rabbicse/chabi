@@ -10,6 +10,39 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Invitations. New, not independently reviewed.** A tenant administrator invites a person by email
+  address, with roles, groups and values of user fields. The person opens the invitation, chooses a
+  password and gets the account, also while the tenant has closed sign-up. It works over REST, GraphQL
+  and gRPC. See [invitations](docs/authentication.md#invitations).
+  - **For administrators:** create, list, get, resend and revoke an invitation (REST `…/invitations`, gRPC
+    `InvitationService`). Only the root key and administrators of the tenant can call them. An address has
+    one open invitation in a tenant, and a new one replaces it.
+  - **For the page that the link opens:** `POST /api/v1/auth/invitations/inspect` and `/accept`
+    (`inspectInvitation`, `acceptInvitation`), and with OPAQUE (experimental, off by default)
+    `POST /api/v1/auth/opaque/invitation/start` and `/finish`. Accepting does not sign the person in. The
+    application must be of the invitation's tenant.
+  - **The token is a secret.** Chabi mails it, as a link if the new setting `CHABI_INVITATION_URL` is set.
+    With `send_email: false` it is in the answer instead, once, and the address is then not verified.
+    `CHABI_MAILER=log` writes it to the log: for development only.
+  - **An invitation works once,** for 7 days unless you choose between an hour and 30 days. One that gives
+    `chabi:admin` works only while its sender is an administrator. An invitation never changes an account
+    that exists. Its field values are cleared when it is closed or has expired, so an expired one that is
+    sent again has none. The record is deleted about 30 days later.
+  - New error codes, both `409`: `invitation_closed` and `invitation_in_progress` (MongoDB only).
+    `invalid_verification_token` is also the answer for every invitation token that does not work.
+  - New audit events: `invitation.created`, `invitation.resent`, `invitation.revoked`,
+    `invitation.accepted` and `invitation.refused`; `user.registered` has `flow` = `invitation`. None has
+    the address, the name, a value or the token. A webhook needs the filter `invitation.*`.
+  - **For operators:** a migration adds one table (`0021_invitations` on PostgreSQL and SQLite,
+    `0018_invitations` on MySQL), and MongoDB gets five new indexes. With `CHABI_AUTO_MIGRATE=false`,
+    **run `chabi migrate` before starting this version, also if you do not use invitations:** without them,
+    the hourly clean-up logs an error on a SQL database, and on MongoDB Chabi does not start. **Invite people
+    only once every instance runs this version.** On MongoDB, keep the clocks of all servers synchronised:
+    see [invitations on MongoDB](docs/deployment.md#invitations-on-mongodb).
+  - **SDKs** (new, not independently reviewed, not published yet): the Go, Python and TypeScript clients
+    inspect and accept invitations, and the server-side ones also manage them. The OPAQUE package for
+    TypeScript has `acceptInvitation`.
+
 - **User fields. New, not independently reviewed.** A tenant declares typed fields of its own for its
   users, such as a department or a badge number, and each user can have a value for each. Users fill
   them in at sign-up and later, or only administrators can. It works over REST, GraphQL and gRPC. See

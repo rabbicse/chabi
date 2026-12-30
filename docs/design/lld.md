@@ -340,8 +340,9 @@ error reading the tenant or the roles is returned, never taken as "not covered".
 `invited`, and an error reading the tenant is returned, never taken as open. `Register`, both
 steps of the OPAQUE sign-up, `LegacyRegister` and a provider sign-in with no link call it
 before the address is looked up, so `sign_up_closed` says nothing about who has an account.
-`AdminCreateUser` does not call it. The check and the new user are not one transaction, so a
-sign-up that is past the check when the setting changes may still finish.
+`AdminCreateUser` does not call it, nor does [`AcceptInvitation`](#511-invitations). The check and the
+new user are not one transaction, so a sign-up that is past the check when the setting changes may
+still finish.
 
 **At sign-in,** in this order:
 
@@ -969,6 +970,37 @@ A result is then counted for the endpoint, in a separate write: a success clears
 and a failure adds to it and disables the endpoint once there are 5 or more and the first is 24
 hours old. A secret that cannot be opened (`secret_unreadable`) counts for the delivery only.
 
+### 5.11 Invitations
+
+New, not independently reviewed. [The guide](../authentication.md#invitations) says how to use them. An
+invitation is one record. Its token is stored only as a hash.
+
+**The order of the checks at acceptance** is part of the design, because a stranger may hold a token:
+
+1. The rate limit, then the application.
+2. The token: known, pending and not expired, and of the application's tenant.
+3. If the roles or groups give `chabi:admin` now, the sender: the root key, or an active user of the tenant
+   who holds `chabi:admin` now (`senderIsAdmin`, with `rolesOf`, so groups count).
+4. The password policy, the name, the values. Then the hash.
+5. The store call.
+
+Steps 2 and 3 are one function, `openInvitation`, with one answer for every refusal
+(`invalid_verification_token`). `InspectInvitation` ends after it, and both OPAQUE steps begin with it.
+Nothing is written before step 5, except the audit event `invitation.refused`. Losing the right between
+steps 3 and 5 is accepted.
+
+- **`AcceptInvitation` does not call `checkSignUpOpen`.** An invitation is the way in while sign-up is
+  closed.
+- **Values.** `fields.check` applies the rules of a user to what the person sent. `merge` puts it over the
+  values of the invitation, and `requireSignUp` looks at the result. So a required field that the
+  administrator filled in passes, and one that the person clears does not. Values that are already in the
+  invitation are not checked against options that got narrower.
+- **Verified addresses.** `mailed` belongs to the current token: create and resend set it. `handOver` mails
+  the token or returns it, never both. The new user's `email_verified` is `mailed`.
+- **OPAQUE** (experimental). Every start makes a new user ID, and seals it with what the person sent in the
+  `registration_id`, which is bound to the hash of the token. The rest is read from the invitation at the
+  finish.
+
 ## 6. Tokens and keys
 
 ### Claims
@@ -1148,6 +1180,7 @@ erDiagram
     tenants ||--o{ permissions : ""
     tenants ||--o{ user_groups : ""
     tenants ||--o{ user_fields : ""
+    tenants ||--o{ invitations : ""
     tenants ||--o{ audit_events : ""
     tenants ||--o{ legacy_credentials : ""
     tenants ||--o{ user_mfa : ""
@@ -1245,6 +1278,27 @@ erDiagram
         boolean required_at_sign_up
         bigint created_at
         bigint updated_at
+    }
+    invitations {
+        text id PK
+        text tenant_id FK
+        text email
+        text name
+        text token_hash UK
+        text open_key "the email while pending, then the ID; unique in the tenant"
+        text role_ids "JSON"
+        text group_ids "JSON"
+        text fields "JSON: values by the ID of the field"
+        text status "pending, accepted or revoked"
+        text invited_by_type "root or user"
+        text invited_by
+        boolean mailed
+        text user_id "empty until accepted"
+        bigint expires_at
+        bigint created_at
+        bigint updated_at
+        bigint closed_at "nullable"
+        bigint delete_at
     }
     user_groups {
         text id PK
@@ -1809,6 +1863,7 @@ erDiagram
 | `idx_user_roles_role` | `user_roles (role_id)` |
 | `idx_application_roles_role` | `application_roles (role_id)` |
 | `idx_user_group_roles_role`, `idx_user_group_members_user` | `user_group_roles (role_id)`, `user_group_members (user_id)` |
+| `idx_invitations_list`, `idx_invitations_delete`, `idx_invitations_expiry` | `invitations (tenant_id, created_at, id)`, `(delete_at)`, `(status, expires_at)` |
 | `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
 | `idx_sessions_sso` | `sessions (sso_session_id)` |
 | `idx_sso_sessions_user`, `idx_sso_sessions_application`, `idx_sso_sessions_expires` | `sso_sessions (tenant_id, user_id)`, `(application_id)`, `(expires_at)` |
@@ -1910,6 +1965,20 @@ and SQLite, `0017_user_fields` on MySQL, where `users.fields` can be `NULL`, whi
 
 An instance on the previous version does not see the columns and does not change them.
 
+**Invitations** (new, not independently reviewed) add the table `invitations` (migration
+`0021_invitations` on PostgreSQL and SQLite, `0018_invitations` on MySQL). An instance on the previous
+version does not notice it.
+
+- **One open invitation for each address.** `open_key` is the address while the invitation is pending, and
+  its own ID once it is closed. An ID has no `@`, so `UNIQUE (tenant_id, open_key)` is enough, without a
+  partial index.
+- **`expired` is not stored.** It is worked out from `expires_at`. An expired invitation keeps its
+  `open_key` until it is replaced, revoked or deleted.
+- **`user_id` and `invited_by` are no foreign keys,** and the roles and groups are lists of IDs, because the
+  record outlives all of them. It goes with its tenant.
+- **Clean-up.** `PurgeInvitations` runs with the hourly clean-up. It deletes what is past `delete_at`, 30
+  days after closing or expiry, and clears `fields` of what has expired. Reads leave these out before that.
+
 ### Atomic operations
 
 The database decides these in a single update, so two instances can never both win. This
@@ -1933,6 +2002,9 @@ is how the SQL stores do it:
 | `ConsumeOPAQUELogin` | `UPDATE … SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`. A used or expired sign-in is not found |
 | `SetOPAQUERecord` | One transaction: set the user's `password_hash` to the marker, then replace their record |
 | `CreateGroup`, `AssignGroupRole`, `AddGroupMember` | One transaction: lock the row that the limit belongs to (the tenant, the group, the user), count, then insert. The lock is `UPDATE … SET updated_at = updated_at`, which changes nothing and which all three databases have. It is the first statement, because on MySQL a read before it would fix an older snapshot for the count. An entry that is there already is a success, also at the limit |
+| `CreateInvitation` | One transaction: close the pending invitation for the address as revoked, then insert. On a conflict it starts again, at most 3 times, then returns `ErrConflict` |
+| `ResendInvitation`, `RevokeInvitation` | One `UPDATE … WHERE … AND status = 'pending'`. A resend also needs the old token hash, so of two at once only one matches |
+| `AcceptInvitation` | One transaction. First `UPDATE … SET status = 'accepted' … WHERE id = ? AND tenant_id = ? AND email = ? AND token_hash = ? AND status = 'pending' AND expires_at > ?`, whose row lock makes others wait. Then the user, their roles and groups, and the OPAQUE record. Deleted roles and groups are skipped; if one is deleted meanwhile, it starts again |
 | `ClaimWebhookEvents`, `ClaimWebhookDeliveries` | Read the candidates, then `UPDATE … SET lease_token = ?, lease_until = ? WHERE id = ? AND lease_until < ?` for each, and for a delivery also that it is pending and due. A row that another worker took no longer matches |
 | `FanOutWebhookEvent` | One transaction: delete the outbox row that holds the token, then insert the deliveries, skipping an ID that is there |
 | `FinishWebhookAttempt` | Needs the token and `state = 'pending'`, and clears the lease |
@@ -2070,6 +2142,27 @@ on `roles.role_id`, and on `(tenant_id, groups.group_id, created_at, _id)` of `u
 **User fields** (new) are in a `user_fields` collection, unique on `(tenant_id, name)`, which is its
 only new index. The values are a `fields` object in the user document and the list is a `token_fields`
 array in the application document; a document without them reads as none.
+
+**Invitations** (new) are in an `invitations` collection with five new indexes: unique on `token_hash` and
+on `(tenant_id, open_key)`, and on `(tenant_id, created_at, _id)`, `delete_at` and `(status, expires_at)`.
+Accepting one writes two documents without a transaction, so a **claim** in the invitation holds them
+together:
+
+1. Claim the invitation for one minute, with a claim token and the ID of the new user. While the claim is
+   live, every other change returns `ErrInvitationBusy` (`invitation_in_progress`).
+2. Insert the user as one document, with the roles, groups, values and OPAQUE record.
+3. Close the invitation, only if it still has this claim.
+
+- **An acceptance stops work after 20 seconds,** long before its claim runs out. So a claim can be lost only
+  if servers' clocks differ by more than about 40 seconds, or a process was suspended.
+- **Recovery finishes, it does not delete.** Whoever changes the invitation after a claim ran out settles
+  it first. If a user of any earlier claim exists (`claimed_user_ids`), the acceptance did happen, and the
+  invitation is closed as accepted with that user. Otherwise the claim is dropped. A second acceptance that
+  finds such a user returns their ID in `RecoveredUserID`, so that the service can write the audit events. A
+  revoke, a resend, a new invitation or the clean-up only logs a warning.
+- **An acceptance that lost its claim removes its own user,** unless somebody has closed the invitation with
+  that user or the invitation is gone. It first takes the ID out of `claimed_user_ids`, which closing needs,
+  so only one of the two can happen. If it stops before the removal, the account stays.
 
 **Webhooks** (new) use three collections: `webhook_endpoints`, `webhook_outbox` and
 `webhook_deliveries`, with indexes for the same reads as SQL. As there are new indexes, run
@@ -2305,6 +2398,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Groups (new, not independently reviewed) | 500 for each tenant, 50 roles for each group, 50 groups for each user (fixed). The store holds these, also when requests race |
 | User fields (new, not independently reviewed) | About 30 for each tenant: creates at the same moment can exceed it by a few. 50 options, a label of 80 and a string of 500 characters, 10 fields in the tokens of an application, and 2048 bytes of JSON each for the values of one user that the user sets (`edit: user`) and for those that administrators set (fixed) |
+| Invitations (new, not independently reviewed) | 7 days unless the administrator says otherwise, from 1 hour to 30 days. 50 roles and 50 groups for each, and 2048 bytes of JSON each for the values of fields that users edit and of the others. Deleted 30 days after closing or expiry (fixed) |
+| Invitations on MongoDB: claim, and work after claiming | 1 min and 20 s (fixed) |
 | Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
 | Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
 | Webhooks: body, connect time, attempt, lease | 256 KiB, 5 s, 10 s, 1 min (fixed) |
@@ -2342,6 +2437,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Groups (new) | `group.created`, `group.updated`, `group.deleted` (all with the `name`), `group.role.assigned` (`role_id`, `member_count`, `grants_admin`), `group.role.unassigned` (`role_id`), `group.member.added` (`user_id`, `grants_admin`), `group.member.removed` (`user_id`). The target is the group |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 | User fields (new) | `user_field.created`, `user_field.updated`, `user_field.deleted` (all with the `name`; an update also has `changed`, and `edit` or `visible_to_user` when users may now edit or see the field). The target is the field. `user.registered`, `user.created` and `user.updated` have the names of the changed fields in `fields`, and `application.created` and `application.updated` those of a changed list in `token_fields`. Never a value, a label or an option |
+| Invitations (new) | `invitation.created` and `invitation.resent` (`mailed`, `grants_admin`, the IDs in `roles` and `groups`, the names of `fields`; a create also `replaced`), `invitation.revoked`, `invitation.accepted` (`user_id`, `email_verified`, `grants_admin`, `skipped_roles`, `skipped_groups`, `recovered`), **`invitation.refused`** (`reason` = `sender_not_admin`). The target is the invitation. `user.registered` has `flow` = `invitation`. Never an address, a name, a value or a token |
 | Webhooks | `webhook.created`, `webhook.updated`, `webhook.deleted`, `webhook.secret_rotated`, `webhook.disabled` (by Chabi, after failures only). They hold the host of the URL. Changes to a server-wide endpoint are in the log at `info` instead. `webhook.test` is only sent to an endpoint, and is not in the trail |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
@@ -2415,6 +2511,7 @@ does not count matches.
 | Social sign-in (`internal/social`) | Google's ID token rules and GitHub's email rule, each refused when broken; the verifier; the timeout, redirect and size limits; the production endpoints. For generic providers: the URL and address rules, discovery, the cache, and the ID token rules. Fake providers (`socialtest`) sign real tokens; the real providers are never called |
 | Webhooks (`internal/webhook`, `internal/service`, `internal/server`) | The rules for URLs and addresses, the signature, redirects, time and size limits, against a local receiver (`webhooktest`); the claims, retries, disabling and rotation with a test clock; the slots of each tenant while an endpoint hangs; the loops and their shutdown. `cmd/chabi` runs the whole server, and two instances that share a database |
 | User fields (`internal/service`, `internal/httpapi`, the two transports) | The rules for declarations and values, the size of tokens, damaged values, and that [no answer shows a user a hidden value](../testing.md#when-a-hidden-field-could-reach-a-user). `cmd/chabi` checks that no value is in a webhook, the audit trail or the log |
+| Invitations (`storetest`, `internal/service`, the three transports) | One open invitation for each address, one account from several acceptances at once, one answer for every bad token, the sender rule, verified addresses, no change of an existing account, no token or value in the audit trail or the log. On MongoDB also acceptances that stop halfway |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

@@ -82,6 +82,8 @@ What Chabi does **not** give you yet, so you can plan around it:
 | User passwords | PBKDF2-HMAC-SHA256, 600,000 iterations, 16-byte random salt | Self-describing format; hashes are upgraded on the next login when the work factor is raised. |
 | Refresh tokens | SHA-256 | 256 bits of randomness, so a fast hash is sufficient and lookups stay cheap. |
 | Email-verification and reset tokens | SHA-256 | Single use, expiring. |
+| Invitation tokens | SHA-256 | 256 random bits. Work once and expire after 30 days at most. Mailed, or shown once to the administrator. |
+| Names, addresses and field values in [invitations](#invitations) | Not encrypted, like those of users | The values are cleared when the invitation is closed, or by the hourly clean-up after it expires. The rest is deleted about 30 days later. |
 | Client secrets | SHA-256 | 256 random bits, shown once at creation or rotation. |
 | Authenticator app secrets | AES-256-GCM, with a key derived from `CHABI_MFA_KEY` | Each is tied to its user, tenant and MFA record, so it cannot be copied to another user. |
 | Recovery codes | HMAC-SHA256, with a key derived from `CHABI_MFA_KEY` | 80 random bits each, shown once and used once. |
@@ -110,7 +112,7 @@ useless without the secret, which lives in your secrets manager instead of on di
 
 A copy of the database therefore yields no usable credential: no password, no live
 token, no client secret, and no MFA code without `CHABI_MFA_KEY`. It does yield personal data (emails, names, IP addresses in
-sessions and audit events, and the values of user fields), so it still needs protecting.
+sessions and audit events, the values of user fields, and what is in invitations), so it still needs protecting.
 
 ### Password policy
 
@@ -939,6 +941,44 @@ It also has limits:
 - **Anyone who has the ID of a public application can read its tenant's sign-up fields,** with their
   labels and options.
 
+## Invitations
+
+**New, not independently reviewed.** An administrator can [invite a person](authentication.md#invitations)
+by email address, with roles, groups and field values. The main protections are:
+
+- **The token is stored only as a hash, and works once,** also when several requests use it at the same
+  moment. It is in no audit event and no webhook. It is in Chabi's log only with `CHABI_MAILER=log`,
+  which is for development.
+- **Every token that does not work gets the same answer,** whatever the reason, and before anything is
+  said about the password.
+- **An invitation never changes an account that exists.** Somebody else can have registered the address
+  without owning it. The answer is then `409 email_taken`, and that account gets no rights. Before an
+  administrator gives it any by hand, the person should [reset the
+  password](authentication.md#password-reset), which needs their mailbox.
+- **A former administrator cannot come back through an invitation of their own.** One that gives
+  `chabi:admin` works only while its sender is an administrator. A use after that is audited as
+  `invitation.refused`.
+- **An address counts as verified only if Chabi mailed the token.** A token that Chabi mails is never in
+  an answer.
+- **The person cannot set or see what only administrators may.** An answer to them has no hidden value,
+  and the size limit does not tell how long the hidden ones are.
+- **Inspecting and accepting count against the rate limit** for credentials.
+
+It also has limits:
+
+- **Whoever has the link can create the account,** with everything the invitation gives: also somebody
+  who reads the person's mail, or a script on the page that the link opens. Load no third-party content
+  there, remove the token from the address bar, and keep the lifetime short for invitations that give
+  administrator rights.
+- **A token that you send yourself proves nothing about the address.** It is then not verified.
+- **A holder of a token that works can learn that the address has an account:** accepting answers
+  `email_taken`. This does not depend on `CHABI_REQUIRE_EMAIL_VERIFICATION`.
+- **The rule for former administrators is for `chabi:admin` only.** An invitation that gives other rights
+  still works after its sender has left. Look through the pending ones, and revoke what should not work.
+- **Chabi does not limit how many invitations an administrator sends,** so a stolen administrator token can
+  send mail from your server to any address.
+- **On MongoDB,** wrong clocks and crashes have [effects of their own](deployment.md#invitations-on-mongodb).
+
 ## Request handling
 
 | Defence | Detail |
@@ -1143,7 +1183,7 @@ These are decisions, with their cost stated.
   rotating a client secret can take up to that long (at most 1 minute) to reach the
   other instances. See [the memory cache](deployment.md#memory-cache).
 - **`/metrics` is unauthenticated.** Restrict it at the proxy or disable it.
-- **The development mailer logs tokens.** `CHABI_MAILER=log` writes verification and
+- **The development mailer logs tokens.** `CHABI_MAILER=log` writes invitation, verification and
   reset tokens to the log so the flows can be exercised without SMTP. Chabi warns at
   startup; never use it in production.
 - **The root admin key is a single shared secret** with no expiry and no per-person
@@ -1314,11 +1354,14 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and the answer to a registration no longer says whether the address has an account ([a
       sign-in after it still can](#known-trade-offs)).
-- [ ] For a tenant whose administrators create every user, [close sign-up](#closing-sign-up)
+- [ ] For a tenant whose administrators create or [invite](#invitations) every user, [close sign-up](#closing-sign-up)
       (new, not independently reviewed), after every instance runs a version that has it.
 - [ ] If you declare [user fields](#user-fields) (new, not independently reviewed): keep secrets out of
       them, check that no app gives rights by a field with `edit: user`, and look for
       `user_field.updated` with `visible_to_user` or `edit` in the audit trail.
+- [ ] If you invite people (new, not independently reviewed): set `CHABI_INVITATION_URL` to an `https` page
+      that loads no third-party content, and look for `invitation.created` and `invitation.accepted` with
+      `grants_admin`, and for `invitation.refused`, in the audit trail.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.

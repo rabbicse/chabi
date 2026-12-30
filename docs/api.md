@@ -37,6 +37,7 @@ and do not use the envelope.
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 | [Groups](#groups) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/groups*`, `/api/v1/tenants/{tenant_id}/users/{id}/groups` | Root admin key or tenant administrator |
 | [User fields](#user-fields) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/user-fields*`, and `/api/v1/auth/sign-up-fields` for a sign-up form | Root admin key or tenant administrator; application credentials for the form |
+| [Invitations](#invitations) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/invitations*`; for the invited person `/api/v1/auth/invitations/*` and `/api/v1/auth/opaque/invitation/*` | Root admin key or tenant administrator; application credentials for the person. The OPAQUE pair (experimental) is `404` while `CHABI_OPAQUE_KEY` is unset. |
 | [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 | [Webhooks](#webhooks) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/webhooks*`, and `/api/v1/webhooks*` for the whole server | Root admin key or tenant administrator; the root admin key for the whole server. `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset. |
 
@@ -90,6 +91,7 @@ The values are an object, `fields`, with the names as keys:
 - **Every answer that shows a user has it**, `{}` when there are no values. The administration operations show every
   value; users see only those of fields with `visible_to_user`.
 - **Requests that take it:** `POST /api/v1/auth/register`, `POST /api/v1/auth/opaque/register/start`,
+  those that create or accept an [invitation](#invitations),
   `PATCH /api/v1/users/me`, and `POST` and `PATCH` on a tenant's users. A name that is left out keeps
   its value, and `null` clears it. Users can set only fields with `edit: user`.
 - **`PATCH /api/v1/users/me`** needs a `name` or a value in `fields`, no longer always a `name`.
@@ -99,6 +101,44 @@ The values are an object, `fields`, with the names as keys:
 An application's `token_fields` lists the names whose values its users' access tokens and userinfo
 [carry](user-fields.md#values-in-tokens-and-userinfo), in a claim `fields`. In a `PATCH`, `[]` empties
 the list.
+
+### Invitations
+
+New, not independently reviewed. An administrator invites a person by email address, and the person
+creates the account; how to use it is in [authentication.md](authentication.md#invitations). These need
+the root admin key or an administrator of the tenant:
+
+| Route (under `/api/v1/tenants/{tenant_id}`) | Answer |
+|---|---|
+| `POST /invitations` | `201` with `invitation`, and `token` only with `send_email: false`. Takes `email`, and optionally `name`, `role_ids`, `group_ids`, `fields`, `expires_in_seconds` and `send_email`. Replaces an open invitation for the same address. |
+| `GET /invitations` | The invitations, newest first, in [pages](#pagination-and-filtering). `status` is `pending`, `accepted`, `revoked` or `expired`. |
+| `GET /invitations/{id}` | One invitation |
+| `POST /invitations/{id}/resend` | `200` with `invitation` and `token` as above. Takes `expires_in_seconds` and `send_email`; the body can be left out. |
+| `DELETE /invitations/{id}` | `204`. The invitation is revoked and stays in the list. |
+
+The invited person's application calls these, with its credentials as for registration. They are rate limited:
+
+| Route | Answer |
+|---|---|
+| `POST /api/v1/auth/invitations/inspect` | `tenant_name`, `email`, `name` and `expires_at`. Takes `token`, and does not use it up. |
+| `POST /api/v1/auth/invitations/accept` | `201` with the user, as `POST /api/v1/auth/register`. Takes `token` and `password`, and optionally `name` and `fields`. |
+| `POST /api/v1/auth/opaque/invitation/start`, `/finish` | [Accepting with OPAQUE](authentication.md#accepting-with-opaque-experimental) (experimental): the start as `/register/start`, the finish `201` with the user. Both take `token`. |
+
+An invitation is `id`, `tenant_id`, `email`, `name`, `status`, `role_ids`, `group_ids`, `fields`,
+`invited_by_type` (`root` or `user`), `invited_by`, `mailed`, `expires_at`, `created_at` and
+`updated_at`. `user_id` is there once it is accepted, and `closed_at` once it is accepted or revoked.
+`fields` is `{}` unless the status is `pending`.
+
+- **The token is a secret.** It is in the answer of a create or a resend with `send_email: false`, once,
+  and in no other answer. Send it in the request body only: Chabi does not read it from the URL.
+- **There is no `Idempotency-Key`** (`400 validation_failed`) and no `ETag`. If an answer is lost, create
+  again: that replaces the invitation and makes a new token.
+- **Roles and groups are given by ID, values by the name of the field.** An ID that is not in the tenant is
+  `validation_failed` on `role_ids` or `group_ids`.
+- **The errors** include `email_taken`, `invitation_closed`, `invitation_in_progress` and `conflict`, all
+  `409`, and `400 invalid_verification_token` for every token that does not work.
+  After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the
+  account any roles: somebody else can have registered the address.
 
 ### Machine clients
 
@@ -238,7 +278,7 @@ they do, and how they differ from the RFCs, is in
 | `unsupported_media_type` | 400 | `Content-Type` is not `application/json` |
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
 | `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token`, or an OPAQUE `registration_id` is invalid, expired or already used |
-| `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
+| `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired. Also every [invitation](#invitations) token that does not work, whatever the reason |
 | `not_confidential` | 400 | Secret rotation or role assignment on a public application |
 | `invalid_scope` | 400 | The client-credentials `scope` names a permission the application does not hold, or is malformed or over 4096 bytes. The token endpoint reports it as `error`, not `error.code`. |
 | `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
@@ -282,7 +322,7 @@ they do, and how they differ from the RFCs, is in
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
-| `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
+| `email_taken` | 409 | A user with this email exists in the tenant. Inviting that address, sending its [invitation](#invitations) again and accepting it answer this too. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
 | `name_taken` | 409 | An application, role, permission, group or user field with this name exists in the tenant |
 | `mfa_already_enabled` | 409 | The user already has MFA |
@@ -303,9 +343,11 @@ they do, and how they differ from the RFCs, is in
 | `user_group_limit_reached` | 409 | The user is already in 50 groups |
 | `user_field_limit_reached` | 409 | The tenant already has 30 [user fields](#user-fields). This comes before `name_taken`. |
 | `user_field_in_token` | 409 | The user field cannot be hidden while an application lists it in `token_fields` |
+| `invitation_closed` | 409 | Sending again or revoking an [invitation](#invitations) that was accepted or revoked |
+| `invitation_in_progress` | 409 | With MongoDB only: another request is accepting the [invitation](#invitations), or was stopped while it did. Try again in a minute. |
 | `webhook_limit_reached` | 409 | The tenant, or the server, already has 10 webhook endpoints |
 | `webhook_disabled` | 409 | A test event, or sending a delivery again, for a disabled webhook endpoint. Enable it first. |
-| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, or an update kept colliding with other writes (see below) |
+| `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, two calls changed an [invitation](#invitations) or invited one address at the same moment, or an update kept colliding with other writes (see below) |
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `provider_discovery_failed` | 422 | The discovery document of a new [generic provider](authentication.md#a-generic-openid-connect-provider) could not be read or was not accepted. `details.reason` says why. Nothing was stored. |
@@ -361,6 +403,7 @@ Filters are query parameters and are specific to each list:
 | List | Filters |
 |---|---|
 | Users | `email` (case-insensitive substring), `status` |
+| Invitations | `status` |
 | Sessions | `user_id`, `active=true` |
 | Audit events | `type` (exact), `actor_id` |
 
@@ -573,7 +616,8 @@ New. The six creates (tenant, application, user, permission, role, [user field](
 `Idempotency-Key` header, so a retry after a lost response does not depend on a natural
 key. The status codes follow the IETF `Idempotency-Key` header draft; Chabi makes no
 claim of conformance with it. The creation of a group takes no key and answers
-`400 validation_failed` to one: a retry of a create that worked gets `409`.
+`400 validation_failed` to one: a retry of a create that worked gets `409`. Creating an
+[invitation](#invitations) or sending it again takes none either: a retry makes a new token.
 
 - The key is 1 to 255 visible ASCII characters (`0x21` to `0x7E`, no spaces).
 - It is scoped to the caller, the tenant and the operation, so the same string from

@@ -95,6 +95,16 @@ server settings, so never point them at a server that anything else uses.
   (`domain.MaxGroupsPerTenant` and its siblings) are held in each store, not in the service. In
   MongoDB a user's groups and a group's roles are arrays in their documents: change them only with
   `$push` and `$pull`. Group names go in no token.
+- **Invitations and closed sign-up** (new, not independently reviewed). `checkSignUpOpen`
+  (`internal/service/signup.go`) is the one check of a tenant's `sign_up`: **every new self-service way to
+  create a user must call it, before the address is looked up.** `AcceptInvitation` and
+  `AdminCreateUser` do not. `openInvitation` judges a token, with one answer for every bad one, before
+  anything else is said. The store's `AcceptInvitation` creates the user with everything the invitation
+  gives and closes the invitation: one transaction on SQL. MongoDB claims the invitation for a minute,
+  inserts the user as one document, then closes the invitation if it still has the claim. After a claim ran
+  out, whoever changes the invitation settles it first (`changePending`, `settle`): **a new operation that
+  changes a pending invitation must go through `changePending`.** Take `At` right before the store call.
+  Never log or audit the token, the address, the name or a value.
 - **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
   audit events to registered endpoints. With them on, an audit event is stored together with a row
   in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two loops

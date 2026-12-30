@@ -117,6 +117,18 @@ except (TokenError, ForbiddenError, KeysUnavailableError) as error:
     status, code = error.status, error.code  # 401, 403 or 503
 ```
 
+[Invitations](authentication.md#invitations) (new, not independently reviewed) have these methods:
+
+| | Go | TypeScript | Python |
+|---|---|---|---|
+| For the person's page, on every client | `InspectInvitation`, `AcceptInvitation` | `inspectInvitation`, `acceptInvitation` | `inspect_invitation`, `accept_invitation` |
+| For administrators, on `ConfidentialClient` only (in Python also on `AsyncConfidentialClient`) | `CreateInvitation`, `GetInvitation`, `ListInvitations`, `ResendInvitation`, `RevokeInvitation` | `createInvitation`, `getInvitation`, `listInvitations`, `resendInvitation`, `revokeInvitation` | `create_invitation`, `get_invitation`, `list_invitations`, `resend_invitation`, `revoke_invitation` |
+
+The methods for administrators take an administrator's access token or the root key, and do not send the
+client secret. `acceptInvitation` of the experimental
+[OPAQUE package](../sdk/typescript/opaque/README.md) accepts without sending the password. The READMEs of
+the SDKs have the details.
+
 ## Step 5: sign-in
 
 Your backend exposes its own `/login` and forwards to Chabi with its credentials:
@@ -467,7 +479,8 @@ data: user IDs, IP addresses and user agents. The types are listed in
 [the design](design/lld.md#11-audit-events), and new ones can be added, so ignore a type that you
 do not know. An `event_types` filter is a type, a prefix such as `user.*`, or `*` for all. Events
 about [groups](authorization.md#groups) start with `group.` and those about the declarations of
-[user fields](user-fields.md#audit-events-and-webhooks) with `user_field.`, so neither `user.*` nor
+[user fields](user-fields.md#audit-events-and-webhooks) with `user_field.`, and those about
+[invitations](authentication.md#audit-events-of-invitations) with `invitation.`, so neither `user.*` nor
 `role.*` matches them. When the values of a user change, `user.updated` names the fields but has no
 value: read the user to get it.
 
@@ -693,6 +706,8 @@ Every error has this shape; branch on `error.code`, never on `message`:
 | `401 invalid_dpop_proof` | Only with [DPoP](authentication.md#when-a-proof-is-refused). Read `reason`, fix the cause and send a new proof; never the same one. |
 | `403 forbidden` | The user lacks the permission. Do not retry. |
 | `409 email_taken` | On registration: the account exists. Not returned when Chabi requires email verification; show "check your email" for every successful sign-up instead. |
+| `400 invalid_verification_token` on an [invitation](authentication.md#invitations) | The link does not work, whatever the reason. Tell the person to ask for a new one. The SDKs name the code: `CodeInvalidVerificationToken` in Go, `Codes.invalidVerificationToken` in TypeScript, `Codes.INVALID_VERIFICATION_TOKEN` in Python. |
+| `409 email_taken` on an invitation | The address has an account: send the person to sign in or to reset the password. Somebody else can have registered the address, so the person should reset the password [before an administrator gives the account any roles](authentication.md#the-page-that-the-link-opens). |
 | `429 rate_limited` | Back off for `Retry-After` seconds. |
 | `5xx` or no response | Chabi is unavailable. Local token verification keeps working with cached keys; sign-in does not. |
 
