@@ -377,6 +377,14 @@ func TestInvitationVerifiesOnlyMailedToken(t *testing.T) {
 func TestInvitationPasswordRulesAtAcceptance(t *testing.T) {
 	w := newWorld(t, nil)
 	v, token := w.inviteToken(service.InvitationInput{}, rootMeta)
+	// The invited address is no password, however long it is.
+	w.setPolicy(w.tenant.ID, service.TenantPolicyInput{PasswordMinLength: ptr(8)})
+	for _, bad := range []string{invitee, strings.ToUpper(invitee)} {
+		_, err := w.accept(w.app, service.AcceptInput{Token: token, Password: bad})
+		if want := domain.Invalid("password", "must not be the same as the email address"); !reflect.DeepEqual(err, error(want)) {
+			t.Errorf("%s as the password: got %v", bad, err)
+		}
+	}
 	w.setPolicy(w.tenant.ID, service.TenantPolicyInput{PasswordMinLength: ptr(len(nextPassword))}) // raised after sending
 	for _, bad := range []string{"x", password, invitee, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
 		_, err := w.accept(w.app, service.AcceptInput{Token: token, Password: bad})
@@ -547,6 +555,9 @@ func TestInvitationSkippedRolesAudited(t *testing.T) {
 type acceptStore struct {
 	*invitationStore
 	accept func(store.InvitationAcceptance) (store.InvitationOutcome, error)
+	// judged runs once, when the fields are read: the token has been judged by then,
+	// and the password is not hashed yet.
+	judged func()
 }
 
 func (s *acceptStore) AcceptInvitation(c context.Context, a store.InvitationAcceptance) (store.InvitationOutcome, error) {
@@ -557,6 +568,10 @@ func (s *acceptStore) AcceptInvitation(c context.Context, a store.InvitationAcce
 }
 
 func (s *acceptStore) ListUserFields(c context.Context, tenantID string) ([]*domain.UserField, error) {
+	if f := s.judged; f != nil {
+		s.judged = nil
+		f()
+	}
 	if err := s.check("ListUserFields"); err != nil {
 		return nil, err
 	}
@@ -568,6 +583,13 @@ func (s *acceptStore) GetTenant(c context.Context, id string) (*domain.Tenant, e
 		return nil, err
 	}
 	return s.Store.GetTenant(c, id)
+}
+
+func (s *acceptStore) GetUser(c context.Context, tenantID, id string) (*domain.User, error) {
+	if err := s.check("GetUser"); err != nil {
+		return nil, err
+	}
+	return s.Store.GetUser(c, tenantID, id)
 }
 
 func newAcceptWorld(t *testing.T) (*world, *acceptStore) {
@@ -601,6 +623,81 @@ func TestInvitationRecoveredIsAudited(t *testing.T) {
 	if len(w.Mail.Messages) != mails {
 		t.Error("a mail went out")
 	}
+}
+
+// The user of an earlier attempt cannot be read: the acceptance is audited all the
+// same, without what only the user tells.
+func TestInvitationRecoveredUserNotRead(t *testing.T) {
+	w, st := newAcceptWorld(t)
+	w.field("badge", domain.UserFieldInteger, visible)
+	v, token := w.inviteToken(service.InvitationInput{Fields: sent("badge", "42")}, rootMeta)
+	id := security.NewID()
+	st.accept = func(store.InvitationAcceptance) (store.InvitationOutcome, error) {
+		st.fail = "GetUser"
+		return store.InvitationOutcome{RecoveredUserID: id}, domain.ErrConflict
+	}
+	_, err := w.accept(w.app, service.AcceptInput{Token: token})
+	wantErr(t, err, domain.ErrEmailTaken)
+	w.wantEvent("invitation.accepted", v.ID, map[string]string{"user_id": id, "recovered": "true"})
+	w.wantEvent("user.registered", id, map[string]string{"client_id": w.app.ClientID, "flow": "invitation", "recovered": "true"})
+}
+
+// changedMeanwhile runs finish, which accepts with token, while an administrator
+// resends or revokes the invitation after the token was judged, before the hash or
+// at the last moment: only the token that was judged can be used up, so there is no
+// user, and a new token works.
+func changedMeanwhile(t *testing.T, w *world, st *acceptStore, prepare func(token string) (finish func() error)) {
+	t.Helper()
+	for _, c := range []struct{ resend, late bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
+		what := fmt.Sprintf("%+v", c)
+		// The old token was mailed and would verify the address; the new one is not.
+		v, _ := w.invite(service.InvitationInput{}, rootMeta)
+		finish, renewed, ran := prepare(w.lastToken("chi_")), "", false
+		change := func() {
+			ran = true
+			var err error
+			if c.resend {
+				_, renewed, err = w.Svc.ResendInvitation(ctx, w.tenant.ID, v.ID, service.ResendInput{SendEmail: ptr(false)}, rootMeta)
+			} else {
+				err = w.Svc.RevokeInvitation(ctx, w.tenant.ID, v.ID, rootMeta)
+			}
+			must(t, err)
+		}
+		if c.late {
+			st.accept = func(a store.InvitationAcceptance) (store.InvitationOutcome, error) {
+				st.accept = nil
+				change()
+				return st.Store.AcceptInvitation(ctx, a)
+			}
+		} else {
+			st.judged = change
+		}
+		wantUsedToken(t, what, finish())
+		if n := w.userCount(); n != 0 || !ran {
+			t.Fatalf("%s: %d users, changed %v", what, n, ran)
+		}
+		if !c.resend {
+			w.wantInvitationStatus(what, v.ID, domain.InvitationRevoked)
+			continue
+		}
+		w.wantToken(what, renewed, v.ID)
+		u, err := w.accept(w.app, service.AcceptInput{Token: renewed})
+		must(t, err)
+		if u.EmailVerified {
+			t.Errorf("%s: the new token was not mailed and verifies the address", what)
+		}
+		must(t, w.Svc.DeleteUser(ctx, w.tenant.ID, u.ID, meta))
+	}
+}
+
+func TestInvitationChangedDuringTheHash(t *testing.T) {
+	w, st := newAcceptWorld(t)
+	changedMeanwhile(t, w, st, func(token string) func() error {
+		return func() error {
+			_, err := w.accept(w.app, service.AcceptInput{Token: token})
+			return err
+		}
+	})
 }
 
 func TestInvitationAcceptStoreErrors(t *testing.T) {

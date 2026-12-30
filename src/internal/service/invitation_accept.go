@@ -184,7 +184,7 @@ func (s *Service) createInvited(ctx context.Context, app *domain.Application, in
 	case err != nil:
 		return nil, invitationBusy(err)
 	}
-	s.auditAccepted(ctx, app, inv, u, admin, fields, out, m)
+	s.auditAccepted(ctx, app, inv, u.ID, u, admin, fields, out, m)
 	if !u.EmailVerified {
 		s.sendVerification(ctx, u)
 	}
@@ -282,10 +282,17 @@ func (s *Service) OPAQUEInvitationFinish(ctx context.Context, app *domain.Applic
 	return s.createInvited(ctx, app, inv, admin, u, reg.InvitedName, fields, rec, m)
 }
 
-// auditAccepted records that u accepted the invitation, and is a new user by it.
-func (s *Service) auditAccepted(ctx context.Context, app *domain.Application, inv *domain.Invitation, u *domain.User, admin bool,
+// auditAccepted records that the user accepted the invitation, and is a new user
+// by it. u is nil if the user could not be read: the events then lack whether the
+// address is verified, and the fields.
+func (s *Service) auditAccepted(ctx context.Context, app *domain.Application, inv *domain.Invitation, userID string, u *domain.User, admin bool,
 	fields *fieldSet, out store.InvitationOutcome, m Meta) {
-	accepted := map[string]string{"user_id": u.ID, "email_verified": strconv.FormatBool(u.EmailVerified)}
+	accepted := map[string]string{"user_id": userID}
+	registered := map[string]string{"client_id": app.ClientID, "flow": "invitation"}
+	if u != nil {
+		accepted["email_verified"] = strconv.FormatBool(u.EmailVerified)
+		registered = auditFields(registered, fields.names(u.Fields))
+	}
 	if admin {
 		accepted["grants_admin"] = "true"
 	}
@@ -295,25 +302,26 @@ func (s *Service) auditAccepted(ctx context.Context, app *domain.Application, in
 			accepted[key], _ = auditNames(ids)
 		}
 	}
-	registered := auditFields(map[string]string{"client_id": app.ClientID, "flow": "invitation"}, fields.names(u.Fields))
 	if out.RecoveredUserID != "" {
 		accepted["recovered"], registered["recovered"] = "true", "true"
 	}
-	m.ActorType, m.ActorID = "user", u.ID
+	m.ActorType, m.ActorID = "user", userID
 	s.audit(ctx, inv.TenantID, "invitation.accepted", m, inv.ID, accepted)
-	s.audit(ctx, inv.TenantID, "user.registered", m, u.ID, registered)
+	s.audit(ctx, inv.TenantID, "user.registered", m, userID, registered)
 }
 
 // auditRecovered is auditAccepted for an earlier attempt that made the user and
 // stopped before it closed the invitation. The user is read, as that attempt may
-// have sent other values than this one.
+// have sent other values than this one, and may have had an earlier token, mailed
+// or not. The rights are judged now, at the recovery: grants_admin says what the
+// roles and groups give today, not what they gave when the user was made, and the
+// roles and groups that the attempt skipped are not known any more.
 func (s *Service) auditRecovered(ctx context.Context, app *domain.Application, inv *domain.Invitation, admin bool,
 	fields *fieldSet, out store.InvitationOutcome, m Meta) {
 	u, err := s.store.GetUser(ctx, inv.TenantID, out.RecoveredUserID)
 	if err != nil {
-		s.log.Error("user of a recovered invitation not read; its audit events lack the fields", "user_id", out.RecoveredUserID, "error", err)
-		// The attempt had this token, so mailed is what it wrote.
-		u = &domain.User{ID: out.RecoveredUserID, TenantID: inv.TenantID, EmailVerified: inv.Mailed}
+		s.log.Error("user of a recovered invitation not read; its audit events lack email_verified and the fields", "user_id", out.RecoveredUserID, "error", err)
+		u = nil
 	}
-	s.auditAccepted(ctx, app, inv, u, admin, fields, out, m)
+	s.auditAccepted(ctx, app, inv, out.RecoveredUserID, u, admin, fields, out, m)
 }

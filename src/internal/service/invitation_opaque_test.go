@@ -493,3 +493,15 @@ func TestOPAQUEInvitationLogHasNoSecrets(t *testing.T) {
 	wantUsedToken(t, "again", err)
 	wantNoSecrets(t, "a replay", logs, secrets...)
 }
+
+func TestOPAQUEInvitationChangedDuringTheFinish(t *testing.T) {
+	st := &acceptStore{invitationStore: &invitationStore{failReadStore: failReadStore{Store: memory.New()}}}
+	w := newOPAQUEWorldOn(t, st)
+	changedMeanwhile(t, w.world, st, func(token string) func() error {
+		r := w.inviteStarted(service.OPAQUEInvitationInput{Token: token})
+		return func() error {
+			_, err := w.inviteFinish(w.app, token, r)
+			return err
+		}
+	})
+}
