@@ -35,6 +35,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 )
 
 // sqlDrivers maps CHABI_DB_DRIVER to the database/sql driver name the
@@ -114,6 +115,10 @@ type Extension struct {
 	// point it at a fake provider. Nil means this extension does not provide
 	// it; no configuration changes a provider endpoint.
 	Social *social.Client
+	// Webhooks replaces the sender of webhook deliveries, so a test can reach
+	// a local receiver. Nil means this extension does not provide it; no
+	// configuration changes an address rule.
+	Webhooks webhook.Sender
 }
 
 // Main is the entry point shared by every Chabi binary. It returns the
@@ -364,6 +369,13 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	if err != nil {
 		return err
 	}
+	sender, err := webhookSender(exts)
+	if err != nil {
+		return err
+	}
+	if len(cfg.WebhookKey) == 0 {
+		sender = nil // webhooks are off
+	}
 	st, err := openStore(ctx, cfg, log, false, exts)
 	if err != nil {
 		return err
@@ -416,10 +428,13 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
 		WebAuthn: webauthn, Passkeys: cfg.Passkeys, SocialKey: cfg.SocialKey, Social: socialC,
 		SSOTTL: cfg.SSOTTL, SSOIdleTTL: cfg.SSOIdleTTL,
+		WebhookKey: cfg.WebhookKey, Webhooks: sender,
 	}, log)
 	if err != nil {
 		return err
 	}
+	deliver := svc.WebhooksEnabled() && cfg.WebhookWorker
+	log.Info("webhooks", "enabled", svc.WebhooksEnabled(), "delivered_by_this_instance", deliver)
 	if cfg.AdminKey == "" {
 		log.Warn("CHABI_ADMIN_KEY is not set: tenants cannot be created through the API")
 	}
@@ -473,6 +488,22 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 
 	go purgeLoop(ctx, svc, log)
 
+	webhooksDone := make(chan struct{})
+	go func() {
+		defer close(webhooksDone)
+		if deliver {
+			webhookLoop(ctx, svc, log, webhookInterval)
+		}
+	}()
+	// However Run ends, the store is not closed under a running pass: its
+	// results would be lost, and the events sent again. A pass ends soon after
+	// ctx does. The sends are cut short, and only the results that are already
+	// there are still written, for at most the service's own time limit.
+	defer func() {
+		cancel()
+		<-webhooksDone
+	}()
+
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	log.Info("chabi is listening", "addr", ln.Addr().String(), "issuer", cfg.Issuer, "db", cfg.DBDriver, "version", version)
@@ -511,6 +542,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		return err
 	}
 	extWG.Wait()
+	<-webhooksDone
 	log.Info("stopped")
 	return failure
 }
@@ -530,6 +562,52 @@ func purgeLoop(ctx context.Context, svc *service.Service, log *slog.Logger) {
 			}
 		}
 	}
+}
+
+// webhookInterval is how often an instance looks for webhook work.
+const webhookInterval = time.Second
+
+// webhookLoop fans out webhook events and sends what is due, until ctx ends. It
+// returns when the running pass has ended.
+func webhookLoop(ctx context.Context, svc *service.Service, log *slog.Logger, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			for webhookPass(ctx, svc, log) {
+			}
+		}
+	}
+}
+
+// webhookPass makes one pass and reports whether to make another at once: it
+// found work and nothing failed. After an error the loop waits for its next
+// tick, even if some of the work was done, so that a pass that keeps failing
+// does not keep the server and the database busy.
+func webhookPass(ctx context.Context, svc *service.Service, log *slog.Logger) bool {
+	worked, failed := false, false
+	for _, step := range []struct {
+		name string
+		run  func(context.Context) (int, error)
+	}{{"dispatch", svc.DispatchWebhooks}, {"deliver", svc.DeliverWebhooks}} {
+		if ctx.Err() != nil {
+			return false // shutting down: start nothing new
+		}
+		n, err := step.run(ctx)
+		if err != nil {
+			failed = true
+			level := slog.LevelError
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				level = slog.LevelInfo // cut short by the shutdown
+			}
+			log.Log(ctx, level, "webhook pass failed", "step", step.name, "error", err)
+		}
+		worked = worked || n > 0
+	}
+	return worked && !failed
 }
 
 func healthcheck(args []string, stderr io.Writer) int {
@@ -612,6 +690,26 @@ func socialClient(exts []Extension) (*social.Client, error) {
 		return nil, nil
 	}
 	return provider.Social, nil
+}
+
+// webhookSender returns the webhook sender of the one extension that provides
+// it, or nil when none does: then the service uses its own, which calls public
+// addresses only.
+func webhookSender(exts []Extension) (webhook.Sender, error) {
+	var provider *Extension
+	for i := range exts {
+		if exts[i].Webhooks == nil {
+			continue
+		}
+		if provider != nil {
+			return nil, fmt.Errorf("both the %q and %q extensions provide the webhook sender", provider.Name, exts[i].Name)
+		}
+		provider = &exts[i]
+	}
+	if provider == nil {
+		return nil, nil
+	}
+	return provider.Webhooks, nil
 }
 
 // passkeysCheck refuses CHABI_PASSKEYS without a WebAuthn verifier, which
