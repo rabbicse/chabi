@@ -165,6 +165,7 @@ Per-application settings:
 | `access_token_ttl_seconds` | 60 – 86400. Shorter means faster revocation, more refreshes. |
 | `refresh_token_ttl_seconds` | How long an unused session survives. |
 | `status` | `disabled` rejects the application's credentials at once. |
+| `require_dpop` | The application gets no access token without a [DPoP proof](authentication.md#requiring-proofs) (new, not independently reviewed). Off by default. |
 
 Rotate a leaked secret with `POST $T/applications/{id}/rotate-secret`. The old secret
 stops working immediately, so deploy the new one right away. Only confidential

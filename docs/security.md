@@ -26,6 +26,7 @@ misuse. Chabi's main defence is that many of those mistakes cannot be made with 
 | **Asymmetric signing; services hold only public keys.** | A compromised API cannot mint tokens; there is no shared HMAC secret to leak. |
 | **Audience and `token_use` enforced**, and `guard` refuses to start without an audience. | Using a token issued to one app against another, and using an ID token as an access token. |
 | **Refresh tokens rotate and reuse revokes the session.** | A stolen refresh token works at most once, and its use is detected and audited. |
+| **A public application's refresh token can be bound to a key** the client holds, with [DPoP](#sender-constrained-tokens-dpop) (optional; new, not independently reviewed). | Redeeming a stolen refresh token without that key. |
 | **Secrets stored as hashes only**; client secrets and tokens are 256-bit random. | A database dump yields no password, live token or client secret. |
 | **Signing keys can be encrypted at rest** (`CHABI_KEYS_ENCRYPTION_KEY`). | A leaked backup or volume snapshot cannot be used to forge tokens. |
 | **PKCE `S256` mandatory for every client; exact redirect URI match; no implicit flow.** | Authorization-code interception and injection; tokens in URLs and browser history. |
@@ -48,9 +49,10 @@ What Chabi does **not** give you yet, so you can plan around it:
   which counts as MFA. A passkey is never the only way in. A tenant cannot require security
   keys, and authenticator app codes can be phished. See
   [multi-factor authentication](#multi-factor-authentication).
-- **Bearer tokens.** Tokens are not bound to a client key (no DPoP or mTLS binding), so
-  a stolen access token works until it expires. Keep lifetimes short and keep tokens
-  out of browsers (see below).
+- **Bearer tokens, unless the client uses DPoP.** By default a stolen access token works
+  until it expires. Keep lifetimes short and keep tokens out of browsers (see below). A client
+  can bind its tokens to a key with [DPoP](#sender-constrained-tokens-dpop) (new, not
+  independently reviewed), which has limits of its own. There is no mTLS binding.
 - **Offline verification means delayed revocation.** A session ends by sign-out
   (`/api/v1/auth/logout`) or by revoking its refresh token or an unexpired access token
   (`/api/v1/oauth/revoke`).
@@ -664,6 +666,54 @@ Known differences and limits:
 - A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
   object.
 
+### Sender-constrained tokens (DPoP)
+
+**New, not independently reviewed.** DPoP proofs (RFC 9449) are implemented and tested: ES256
+proofs, `cnf.jkt` in access tokens, bound refresh tokens for public applications, single use of
+a proof at Chabi, the check on Chabi's own API, and the application setting `require_dpop`. How
+to use them is in [authentication.md](authentication.md#sender-constrained-tokens-dpop).
+
+What Chabi does:
+
+- **A bad proof never gets a bearer token.** The request is refused instead.
+- **A proof works once,** on all instances together. Chabi stores a hash of the key's thumbprint
+  and the proof's `jti` in the database, never the proof.
+- **A bound token needs its proof** on every call to Chabi's own API: the right key, method,
+  address and token.
+- **The address comes from `CHABI_ISSUER`,** never from the `Host` header.
+- **A used refresh token still ends its session,** and a used authorization code too, whatever
+  the proof.
+- **Proofs are never logged or audited.** The key's thumbprint can be: it is the hash of a
+  public key.
+
+Limits:
+
+- **A service that ignores `cnf` accepts a bound token as a bearer token.** Binding protects a
+  token only where it is checked. Every verifier written before this feature ignores it. See
+  [accepting tokens bound to a key](integration.md#accepting-tokens-bound-to-a-key).
+- **Introspection checks no proof.** `active: true` does not say that the sender has the key.
+- **It protects a copied token, not a taken-over client.** Whoever has the key too, or runs code
+  in the client, such as an injected script in a web page, can make proofs.
+- **A proof covers the method, the address and the access token,** not the query, the body or
+  other headers.
+- **No nonce from the server.** A `nonce` in a proof is ignored. So a client whose clock is more
+  than 60 seconds slow or 10 seconds fast cannot use DPoP, and whoever can sign with the key for
+  a moment can prepare proofs for later.
+- **ES256 only.**
+- **Authorization codes are not bound to a key:** the authorization request takes no `dpop_jkt`.
+  PKCE protects the code.
+- **Refresh tokens of confidential applications are not bound to a key.** They need the client
+  secret.
+- **An unbound refresh token can be bound by whoever holds it,** a thief included. That thief
+  could already redeem it.
+- **In GraphQL, one proof covers every field of a request.**
+- **Over gRPC, the address in a proof is Chabi's own convention:** the issuer and the full method
+  name. No standard covers it.
+- **`require_dpop` does not end bearer tokens already issued,** and an instance on an older version
+  [enforces none of this](deployment.md#upgrades-and-migrations).
+- **Ending a session needs no proof** when it is done with the refresh token or by token
+  revocation.
+
 ## OAuth 2.0 authorization code flow
 
 Built to the current best practice (RFC 9700, the OAuth 2.0 Security BCP) rather than
@@ -826,8 +876,9 @@ These are decisions, with their cost stated.
   [OPAQUE sign-in](#opaque-sign-in-experimental).
 - **Sign in with Google or GitHub is new and has limits** of its own. See
   [Sign in with Google or GitHub](#sign-in-with-google-or-github).
-- **Tokens are bearer tokens.** No proof-of-possession (DPoP, RFC 9449) yet; a copied
-  access token is usable by whoever holds it until it expires.
+- **Tokens are bearer tokens unless the client uses DPoP.** Whoever holds a copied bearer
+  token can use it until it expires. [DPoP](#sender-constrained-tokens-dpop) is new, not
+  independently reviewed, and helps only where the binding is checked.
 - **The password blocklist is a fixed list** of about 46,000 entries compiled into the
   binary, not a live breach database. It stops the most common passwords, not every
   breached one.

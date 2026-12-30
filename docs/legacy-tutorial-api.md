@@ -59,7 +59,7 @@ credentials, so update the client configuration to the generated `client_id` and
 | `GET /authorize?response_type=code&client_id&redirect_uri&scope&state` with `Authorization: Bearer <login_token>` | `302` to `redirect_uri?code=…&state=…` |
 | `POST /token` (form) `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `client_secret` | `200 {access_token, refresh_token, token_type, expires_in, scope, id_token}` |
 | `POST /token` (form) `grant_type=refresh_token`, `refresh_token` | `200` with rotated tokens |
-| `POST /oauth/introspect` `{token}` with HTTP Basic client credentials | `200 {active, sub, client_id, exp}` |
+| `POST /oauth/introspect` `{token}` with HTTP Basic client credentials | `200 {active, sub, client_id, exp}`; for a token [bound to a key](authentication.md#sender-constrained-tokens-dpop) (new, not independently reviewed) also `cnf` (`{"jkt": "…"}`) and `token_type` (`DPoP`) |
 | `GET /.well-known/jwks.json`, `GET /.well-known/openid-configuration` | Always served, compatibility mode or not |
 
 Encodings are unchanged: `salt`, `verifier`, `challenge` and `proof` are base64url

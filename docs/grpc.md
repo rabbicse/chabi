@@ -99,7 +99,36 @@ Two more metadata keys are read:
 | Key | Meaning |
 |---|---|
 | `origin` | The origin of the browser page the call is made for, when a gateway forwards browser calls. If present, it must be one of the application's `allowed_origins` for a public application's `AuthService` and `OAuthService.Token` calls and for every `OAuthService.Authorize` call; otherwise the call fails with `PERMISSION_DENIED`, reason `origin_not_allowed`. |
-| `x-request-id` | See the next section. |
+| `x-request-id` | See [request IDs](#request-ids). |
+
+### DPoP proofs
+
+New, not independently reviewed. A call can carry one proof in the `dpop` metadata key. The
+rules are in [sender-constrained tokens](authentication.md#sender-constrained-tokens-dpop);
+this is what differs in gRPC.
+
+- **`htm` is `POST`, and `htu` is the issuer followed by the full method name,** for example
+  `https://id.example.com/chabi.v1.AuthService/Login`, whatever address the call goes to. No
+  standard covers DPoP over gRPC: this is Chabi's own convention.
+- Send a bound access token as `authorization: DPoP <access token>`, with a proof that has
+  `ath`. This applies to **every RPC whose comment in the proto files says
+  `authorization: Bearer`**, although most of those comments do not mention DPoP.
+- `token_type` is `DPoP` for bound tokens.
+- A refused proof is `UNAUTHENTICATED` with reason `invalid_dpop_proof`, from
+  `OAuthService.Token` too. The key `reason` in the `ErrorInfo` metadata says why.
+- gRPC has no `Date` header to correct a wrong clock with. Use the time of an HTTP answer.
+- Each call needs a new proof, a retry included. Turn off automatic retries in the client for
+  calls that carry one, or make the proof again for each attempt.
+
+```go
+proof, err := jwt.SignDPoP(key, jwt.DPoPClaims{
+	ID: rand.Text(), Method: "POST", IssuedAt: time.Now().Unix(),
+	URL:             "https://id.example.com/chabi.v1.AccountService/GetMe",
+	AccessTokenHash: jwt.AccessTokenHash(accessToken),
+})
+// ...
+ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "DPoP "+accessToken, "dpop", proof)
+```
 
 ## Request IDs
 
@@ -137,7 +166,7 @@ The status also carries one detail of type `google.rpc.ErrorInfo`:
 |---|---|
 | `reason` | The stable error code, for example `invalid_credentials`. These are the codes of the REST API (`error.code`); they are listed in [API conventions](api.md). |
 | `domain` | Always `chabi`. |
-| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`; `mfa_enrollment_required` has `enrollment_token` and `expires_in`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
+| `metadata` | `request_id`, plus the details of the error. A `validation_failed` error has one entry per rejected field, such as `password: must be at least 8 characters`. `account_locked` and `rate_limited` have `retry_after_seconds`. `mfa_required` has `mfa_token` and `expires_in`; `mfa_enrollment_required` has `enrollment_token` and `expires_in`. `invalid_dpop_proof` has `reason`. In `SSOService.Authorize` (not ready to use), `login_required`, `account_selection_required` and `consent_required` have [`redirect_to`](api.md#redirect_to-in-single-sign-on-errors-not-ready). |
 
 Branch on `reason`, not on the status message: messages may be reworded, reasons are
 part of the API.
@@ -212,7 +241,9 @@ an empty `refresh_token` and the user's access token as bearer credential.
 route is only another REST encoding of it (form in, no envelope), so there is no second
 RPC. An active answer also carries `audience`, `not_before`, `token_id` and `token_type`
 (`Bearer`), for a user's token `amr` and `auth_time` (below), and for a client-credentials token
-`scope`, the permissions it still has. When `active` is false,
+`scope`, the permissions it still has. For a token bound to a key, `token_type` is `DPoP` and
+`confirmation_jkt` is the key's thumbprint; Chabi
+[checks no proof here](integration.md#accepting-tokens-bound-to-a-key). When `active` is false,
 every other field is unset.
 
 **Enrolment at sign-in.** When the tenant's [policy](authentication.md#tenant-policy)
@@ -452,6 +483,10 @@ The client secret is returned only by `CreateApplication` and
 The last four give a confidential application roles of its tenant
 ([machine clients](authorization.md#machine-clients)). A public application fails with reason
 `not_confidential`, and assigning the built-in admin role with `reserved`.
+
+`require_dpop` in `CreateApplicationRequest` and `UpdateApplicationRequest` makes the
+application [need a DPoP proof](authentication.md#requiring-proofs) for every access token.
+Leaving it unset in an update keeps the stored value. `Application` reports it.
 
 ### UserService
 

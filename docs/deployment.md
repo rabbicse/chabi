@@ -90,6 +90,13 @@ Chabi speaks plain HTTP and expects a proxy to terminate TLS. Examples:
    proxy merely appends to a client-supplied header behind another hop, rate limiting
    and audit IPs can be wrong.
 4. Block `/metrics` from the internet.
+5. If clients use [DPoP](authentication.md#sender-constrained-tokens-dpop) (new, not
+   independently reviewed), **forward the path unchanged.** A proof names the address the client
+   called, and Chabi compares it with `CHABI_ISSUER` followed by the path it receives. If the
+   proxy rewrites or re-encodes the path, or `CHABI_ISSUER` is not the public address, every
+   proof fails with `invalid_dpop_proof`, reason `url`. A path prefix works if it is part of
+   `CHABI_ISSUER` and the proxy removes it. The query is not compared. Forward the `DPoP` header
+   (`dpop` metadata for gRPC) too.
 
 The GraphQL API is on the same listener (`POST /graphql`), so the proxy rules above
 cover it. The gRPC API has a listener of its own (`CHABI_GRPC_ADDR`), also plaintext:
@@ -278,8 +285,8 @@ example with one member and no TLS.
 - **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
-  upgrading to a version that adds indexes (passkeys add two, roles for machine clients one),
-  run `chabi migrate` first.
+  upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
+  DPoP one), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
@@ -479,6 +486,13 @@ only a password, and only the server's own password and lockout limits apply. Up
 **every** instance before you turn a rule on, and turn the rules off before you go back to
 an older version.
 
+**Versions without DPoP ignore it** (new, not independently reviewed). An older version accepts
+a bound access token as a bearer token, issues bearer tokens to an application with
+`require_dpop`, and replaces a bound refresh token with an unbound one. Update **every**
+instance before clients send proofs or you turn `require_dpop` on. If you go back to an older
+version, bound tokens lose their protection. The upgrade itself adds a table, two columns and an
+index. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first, on MongoDB too.
+
 ## Backup and restore
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
@@ -598,7 +612,12 @@ Worth alerting on: 5xx rate, `/readyz` failing, `chabi_redis_available` at 0, a 
 `/api/v1/auth/login` (credential stuffing), and the audit events
 `token.reuse_detected` and `user.locked`.
 
-Expired tokens and sessions are purged hourly by the server itself.
+A refused [DPoP proof](authentication.md#when-a-proof-is-refused) (new, not independently
+reviewed) is logged once per request as `dpop proof refused`, with its `reason` and
+`request_id`. Many with the reason `url` point to the proxy or `CHABI_ISSUER`.
+
+Expired tokens and sessions are purged hourly by the server itself. So are the records of used
+DPoP proofs, about a day after they expire; each accepted proof adds one.
 
 ## Sizing note
 
