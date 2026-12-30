@@ -331,3 +331,20 @@ func (s *Store) deleteExpiredWebhooksLocked(before time.Time) int {
 	}
 	return n
 }
+
+func (s *Store) CountUnsentWebhooks(_ context.Context, before time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, o := range s.webhookOutbox {
+		if o.ExpiresAt.UnixMilli() < before.UnixMilli() {
+			n++
+		}
+	}
+	for _, d := range s.webhookDeliveries {
+		if d.State == domain.DeliveryPending && d.ExpiresAt.UnixMilli() < before.UnixMilli() {
+			n++
+		}
+	}
+	return n, nil
+}
