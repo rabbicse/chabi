@@ -779,7 +779,7 @@ func testGroupLimitRace(t *testing.T, f fixture) {
 // finds something missing, so a deadlock that the database reports must not
 // reach the caller. Whoever comes first, nothing of the deleted record is left.
 func testGroupDeleteRace(t *testing.T, f fixture) {
-	gs := f.groups()
+	gs := f.st
 	tn := f.tenant("acme")
 	// The names of what is deleted start with "gone", and no others do.
 	const adders, callers, deleters, rounds = 6, 8, 2, 5
