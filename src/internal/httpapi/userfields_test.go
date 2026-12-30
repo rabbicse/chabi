@@ -612,7 +612,21 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 			if got := sessions(); got != before {
 				t.Errorf("%d sessions, want the %d from before the refused sign-in", got, before)
 			}
+			// Each answer that leaves the value out logs it itself: only what comes
+			// after the call counts, as the refusals name the field too.
+			if !strings.Contains(logs.String(), w.fieldIDs[c.field]) {
+				t.Error("the log does not say which field is damaged")
+			}
+			leftOut := `"user_id":"` + w.id + `","field_id":"` + w.fieldIDs[c.field] + `"`
+			loggedSince := func(what string, seen int) {
+				t.Helper()
+				if !strings.Contains(logs.String()[seen:], leftOut) {
+					t.Errorf("%s: the log does not name the user and the field", what)
+				}
+			}
+			seen := len(logs.String())
 			list := w.expect(w.do("GET", w.base+"/users", adminKey, nil), 200, "")
+			loggedSince("user list", seen)
 			users := data[[]struct {
 				ID     string
 				Fields map[string]json.RawMessage
@@ -634,7 +648,6 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 				return string(u.Fields[id])
 			}
 			update := func(body M, headers ...string) response { return w.do("PATCH", user, adminKey, body, headers...) }
-			leftOut := `"user_id":"` + w.id + `","field_id":"` + id + `"`
 			for what, send := range map[string]func() response{
 				"admin update": func() response { return update(M{"name": "Ada L", "fields": M{"badge": "silver"}}) },
 				"admin unlock": func() response { return w.do("POST", user+"/unlock", adminKey, nil) },
@@ -645,9 +658,7 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 				if strings.Contains(fieldsIn(t, r), c.field) || !strings.Contains(fieldsIn(t, r), `"badge"`) {
 					t.Errorf("%s: want the badge only: %s", what, r.Raw)
 				}
-				if !strings.Contains(logs.String()[seen:], leftOut) {
-					t.Errorf("%s: the log does not name the user and the field", what)
-				}
+				loggedSince(what, seen)
 				if stored() != c.stored {
 					t.Errorf("%s changes the stored value to %s", what, stored())
 				}
@@ -687,9 +698,6 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 				if strings.Contains(logs.String(), secret) {
 					t.Errorf("the log has %q", secret)
 				}
-			}
-			if !strings.Contains(logs.String(), w.fieldIDs[c.field]) {
-				t.Error("the log does not say which field is damaged")
 			}
 			if strings.Contains(logs.String(), "panic recovered") {
 				t.Error("a damaged value makes a handler panic")

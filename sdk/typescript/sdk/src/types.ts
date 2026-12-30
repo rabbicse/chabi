@@ -3,11 +3,44 @@
  * was received, so a member this version does not name is still reachable.
  */
 
+/**
+ * The values of user fields, by the name of the field. The object has no prototype, so a
+ * name that it does not have is undefined, "constructor" too.
+ */
+export type UserFields = Record<string, string | number | boolean>;
+
+/** Values to set. A whole number must be a safe integer (Number.isSafeInteger). What is left out, or undefined, is not sent. */
+export type UserFieldsInput = Record<string, string | number | boolean | undefined>;
+
+/** What is left out, or undefined, keeps its value. */
+export interface ProfileUpdate {
+  name?: string;
+  /** Values to set. `null` clears one. */
+  fields?: Record<string, string | number | boolean | null | undefined>;
+}
+
+/** A field that users fill in when they sign up. */
+export interface SignUpField {
+  /** The key of the value in `fields`. */
+  name: string;
+  /** What a form calls the field. */
+  label: string;
+  type: "string" | "integer" | "boolean" | (string & {});
+  /** The only values a string can have; empty when any text is allowed, and for the other types. */
+  options: string[];
+  /** The most characters a string can have; 0 for the other types. */
+  maxLength: number;
+  requiredAtSignUp: boolean;
+  raw: Record<string, unknown>;
+}
+
 export interface User {
   id: string;
   email: string;
   name: string;
   emailVerified: boolean;
+  /** The values that the user, or an administrator who asks, may see; empty when there are none. */
+  fields: UserFields;
   raw: Record<string, unknown>;
 }
 

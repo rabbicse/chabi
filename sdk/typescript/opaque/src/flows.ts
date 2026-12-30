@@ -1,7 +1,9 @@
 import { client, ready } from "@serenity-kit/opaque";
 import { ChabiOpaqueError } from "./errors.js";
+import { writeFields } from "./fields.js";
+import type { UserFieldsInput } from "./fields.js";
 import { KEY_STRETCHING, normalizePassword } from "./suite.js";
-import type { Operation, Transport } from "./transport.js";
+import type { Operation, Transport, TransportBody } from "./transport.js";
 
 export interface LoginProof {
   loginId: string;
@@ -66,7 +68,7 @@ async function register(
   t: Transport,
   ops: { start: Operation; finish: Operation },
   password: string,
-  startExtra: Record<string, string>,
+  startExtra: TransportBody,
   finishExtra: Record<string, string>,
   accessToken?: string,
 ): Promise<Record<string, unknown>> {
@@ -90,13 +92,16 @@ async function register(
   return t(ops.finish, { ...finishExtra, registration_id: registrationId, record }, accessToken);
 }
 
-export function signUp(
+export async function signUp(
   t: Transport,
-  input: { email: string; password: string; name?: string },
+  input: { email: string; password: string; name?: string; fields?: UserFieldsInput },
 ): Promise<Record<string, unknown>> {
-  const start: Record<string, string> = { email: input.email };
+  const start: Record<string, TransportBody[string]> = { email: input.email };
   if (input.name !== undefined) {
     start.name = input.name;
+  }
+  if (input.fields !== undefined) {
+    start.fields = writeFields(input.fields);
   }
   return register(t, { start: "register/start", finish: "register/finish" }, input.password, start, {});
 }

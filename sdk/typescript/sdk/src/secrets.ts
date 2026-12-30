@@ -101,21 +101,25 @@ function inQuery(query: string): string[] {
 }
 
 function inJson(text: string): string[] {
-  let left: unknown[];
+  // Each value with whether it is a part of `fields`: those are what the application stores
+  // about its users, and a field can have the name of a public member.
+  let left: [value: unknown, ofFields: boolean][];
   try {
-    left = [JSON.parse(text)];
+    left = [[JSON.parse(text), false]];
   } catch {
     return [text];
   }
   const found: string[] = [];
   // Not a function that calls itself: a body can be nested deeply.
-  while (left.length > 0) {
-    const value = left.pop();
+  for (let next = left.pop(); next !== undefined; next = left.pop()) {
+    const [value, ofFields] = next;
     if (typeof value === "string") found.push(value);
-    else if (typeof value === "number") found.push(String(value));
-    else if (Array.isArray(value)) for (const member of value) left.push(member);
+    else if (typeof value === "number" || (ofFields && typeof value === "boolean")) found.push(String(value));
+    else if (Array.isArray(value)) for (const member of value) left.push([member, ofFields]);
     else if (typeof value === "object" && value !== null) {
-      for (const [name, member] of Object.entries(value)) if (!PUBLIC.has(name)) left.push(member);
+      for (const [name, member] of Object.entries(value)) {
+        if (ofFields || !PUBLIC.has(name)) left.push([member, ofFields || name === "fields"]);
+      }
     }
   }
   return found;

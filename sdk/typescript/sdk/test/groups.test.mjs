@@ -19,7 +19,7 @@ const camel = (raw) => ({ id: raw.id, tenantId: raw.tenant_id, name: raw.name, d
 const group = camel(GROUP);
 const described = camel({ ...GROUP, description: "Answers mail" });
 const role = { ...camel(ROLE), permissions: ["notes:write"] };
-const member = { id: "user-1", email: "ada@example.com", name: "Ada", emailVerified: true, raw: MEMBER };
+const member = { id: "user-1", email: "ada@example.com", name: "Ada", emailVerified: true, fields: Object.create(null), raw: MEMBER };
 
 /** Every method: `path` has a place for each of `ids`, which come right after the bearer, and `args` come after them. */
 const CALLS = [

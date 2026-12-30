@@ -1,4 +1,6 @@
 import { ChabiOpaqueError } from "./errors.js";
+import { isCode, repeatsValue } from "./fields.js";
+import type { UserFieldValues } from "./fields.js";
 
 export type Operation =
   | "login/start"
@@ -10,9 +12,12 @@ export type Operation =
   | "me/start"
   | "me/finish";
 
+/** What a transport sends as JSON. Only `fields`, in `register/start`, is not a string. */
+export type TransportBody = Readonly<Record<string, string | UserFieldValues>>;
+
 export type Transport = (
   op: Operation,
-  body: Readonly<Record<string, string>>,
+  body: TransportBody,
   accessToken?: string,
 ) => Promise<Record<string, unknown>>;
 
@@ -63,7 +68,7 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
   const clientId = options.clientId;
 
   return async (op, body, accessToken) => {
-    const payload: Record<string, string> = { ...body };
+    const payload: Record<string, TransportBody[string]> = { ...body };
     if (WITH_CLIENT_ID.has(op) && clientId !== undefined) {
       payload.client_id = clientId;
     }
@@ -96,10 +101,13 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
       error?: { code?: string; message?: string; details?: Record<string, string> };
     };
     if (obj.error !== undefined && obj.error !== null) {
+      const code = obj.error.code ?? "unexpected";
+      const message = obj.error.message ?? "The Chabi server reported an error.";
+      // What answered may be a proxy that repeats the request: no error shows a value of a user field.
       throw new ChabiOpaqueError(
         res.status,
-        obj.error.code ?? "unexpected",
-        obj.error.message ?? "The Chabi server reported an error.",
+        isCode(String(code), body.fields) ? code : "unexpected",
+        repeatsValue(String(message), body.fields) ? "The message of this error repeats a value of the request and is not shown." : message,
         obj.error.details ?? {},
       );
     }

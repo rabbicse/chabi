@@ -18,4 +18,7 @@ export {
   ForbiddenError,
   KeysUnavailableError,
 } from "./errors.js";
-export type { User, Profile, Tokens, Authorization, Introspection, MfaEnrollment, Group, GroupInput, GroupUpdate, Page, Role } from "./types.js";
+export type {
+  User, Profile, Tokens, Authorization, Introspection, MfaEnrollment, Group, GroupInput, GroupUpdate, Page, Role,
+  UserFields, UserFieldsInput, ProfileUpdate, SignUpField,
+} from "./types.js";
