@@ -553,8 +553,15 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // sign-ins, revokes all their sessions and ends the trust of their remembered
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
+//
+// Without If-Match, a damaged value that in does not set or clear stays as it is
+// and is left out of the answer, so that an administrator can always disable or
+// repair the user. With If-Match it is refused: the tag covers every value.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*AdminUserView, error) {
 	return updateUser(ctx, s, tenantID, id, in, editorAdmin, m, func(u *domain.User, fields *fieldSet) (*AdminUserView, error) {
+		if m.IfMatch == "" {
+			return s.adminUserViewWithoutDamaged(u, fields.declared)
+		}
 		return adminUserViewFrom(u, fields.declared)
 	})
 }
@@ -654,9 +661,14 @@ func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) e
 }
 
 // UnlockUser clears the lockouts for wrong passwords and wrong MFA codes.
+// A damaged value does not stop it, and is left out of the answer.
 func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (*AdminUserView, error) {
-	// First, so that a user who cannot be shown is refused before the write.
-	if _, err := s.GetUser(ctx, tenantID, id); err != nil {
+	// First, so that an unknown user or a failed read is refused before the write.
+	u, err := s.store.GetUser(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.declarations(ctx, tenantID, len(u.Fields) > 0); err != nil {
 		return nil, err
 	}
 	if err := s.store.ClearLoginFailures(ctx, tenantID, id, nil); err != nil {
@@ -666,7 +678,14 @@ func (s *Service) UnlockUser(ctx context.Context, tenantID, id string, m Meta) (
 		return nil, err
 	}
 	s.audit(ctx, tenantID, "user.unlocked", m, id, nil)
-	return s.GetUser(ctx, tenantID, id)
+	if u, err = s.store.GetUser(ctx, tenantID, id); err != nil {
+		return nil, err
+	}
+	declared, err := s.declarations(ctx, tenantID, len(u.Fields) > 0)
+	if err != nil {
+		return nil, err
+	}
+	return s.adminUserViewWithoutDamaged(u, declared)
 }
 
 // ---- permissions & roles ----
