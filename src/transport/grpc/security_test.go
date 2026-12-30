@@ -32,6 +32,7 @@ var (
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 		chabipb.File_chabi_v1_identity_provider_proto,
 		chabipb.File_chabi_v1_device_proto, chabipb.File_chabi_v1_webhook_proto, chabipb.File_chabi_v1_group_proto,
+		chabipb.File_chabi_v1_user_field_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -80,8 +81,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 71 {
-		t.Fatalf("the management API has %d RPCs, want 71", len(management))
+	if len(management) != 76 {
+		t.Fatalf("the management API has %d RPCs, want 76", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -612,8 +613,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 28 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 28", len(credential))
+	if len(credential) != 29 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 29", len(credential))
 	}
 	services := len(credential)
 	if m := chabipb.File_chabi_v1_oauth_proto.Services().ByName("OAuthService").Methods().ByName("Revoke"); m == nil {

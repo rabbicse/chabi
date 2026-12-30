@@ -25,6 +25,9 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseMember("token_fields", len(req.GetTokenFields()) > 0); err != nil {
+		return nil, err
+	}
 	rep, err := idempotent(req.IdempotencyKey).apply(&m)
 	if err != nil {
 		return nil, err
@@ -95,6 +98,9 @@ func (a *api) GetApplication(ctx context.Context, req *chabipb.GetApplicationReq
 func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicationRequest) (*chabipb.UpdateApplicationResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseMember("token_fields", req.GetTokenFields() != nil); err != nil {
 		return nil, err
 	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {

@@ -26,6 +26,9 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
+		return nil, err
+	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}

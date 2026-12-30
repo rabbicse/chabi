@@ -253,4 +253,7 @@ message UserInfoResponse {
   string email = 2;
   bool email_verified = 3;
   string name = 4;
+  // Values of the user fields that the application lists in token_fields and
+  // that users can see now, by name.
+  map<string, FieldValue> fields = 5;
 }

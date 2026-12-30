@@ -88,6 +88,8 @@ message CreateUserRequest {
   // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
   // supplied but empty is validation_failed.
   optional string idempotency_key = 6;
+  // Values of the tenant's user fields, by name. See FieldValue.
+  map<string, FieldValue> fields = 7;
 }
 
 message CreateUserResponse {
@@ -141,6 +143,9 @@ message UpdateUserRequest {
   // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
   // Unset means no condition; supplied but empty is validation_failed.
   optional string if_match = 6;
+  // Values of the tenant's user fields, by name; the fields that are not named
+  // keep their value. See FieldValue.
+  map<string, FieldValue> fields = 7;
 }
 
 message UpdateUserResponse {
