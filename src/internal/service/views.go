@@ -10,7 +10,8 @@ import (
 // A user leaves the service only as a view for one reader: UserView for the
 // user, AdminUserView for an administrator. Both have the same JSON. They are two
 // types so that a method cannot give one reader the view of the other, and only
-// this file makes them.
+// this file makes them or sets their User (TestViewsAreMadeInOnePlace). That test
+// cannot see other code that sets the Fields of a view: none may.
 //
 // The User in a view is a copy without its Fields: whoever converts a view by
 // hand cannot reach a value that its reader may not see. The values in a view are
