@@ -210,6 +210,16 @@ func testGroups(t *testing.T, f fixture) {
 	got, err = gs.GetGroup(ctx, other.ID, foreign.ID)
 	must(t, err)
 	sameGroup(t, got, foreign)
+
+	// Four of five groups share a created_at, so a cursor falls among them.
+	paged := f.tenant("paged")
+	for i := range 5 {
+		must(t, gs.CreateGroup(ctx, newGroup(paged.ID, fmt.Sprintf("g%d", i), ts(time.Duration(i/4)*time.Minute))))
+	}
+	groupPages(t, "groups", 5, func(p store.Page) ([]store.Cursor, int, error) {
+		l, total, err := gs.ListGroups(ctx, paged.ID, p)
+		return positions(l, func(x *domain.Group) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} }), total, err
+	})
 }
 
 func testGroupRoles(t *testing.T, f fixture) {
@@ -312,6 +322,19 @@ func testGroupMembers(t *testing.T, f fixture) {
 	renamed.Name = "a-renamed"
 	must(t, gs.UpdateGroup(ctx, &renamed, time.Time{}))
 	wantText(t, "groups of u0 after the updates", f.userGroups(tn.ID, users[0].ID), "a-renamed")
+
+	// Every user shares a created_at, those outside the group too.
+	crowd := f.group(tn.ID, "crowd")
+	for i := range 8 {
+		x := f.user(tn.ID, fmt.Sprintf("crowd%d@example.com", i))
+		if i < 5 {
+			must(t, gs.AddGroupMember(ctx, tn.ID, crowd.ID, x.ID, ts(0)))
+		}
+	}
+	groupPages(t, "members", 5, func(p store.Page) ([]store.Cursor, int, error) {
+		l, total, err := gs.ListGroupMembers(ctx, tn.ID, crowd.ID, p)
+		return positions(l, func(x *domain.User) store.Cursor { return store.Cursor{CreatedAt: x.CreatedAt, ID: x.ID} }), total, err
+	})
 }
 
 func testEffectiveUserRoles(t *testing.T, f fixture) {
@@ -368,6 +391,32 @@ func testEffectiveUserRoles(t *testing.T, f fixture) {
 	wantText(t, "after the changes", f.effective(tn.ID, u.ID), "both[x:write] from a-team", "direct[x:read] from direct")
 	must(t, gs.RemoveGroupMember(ctx, tn.ID, a.ID, u.ID))
 	wantText(t, "after leaving", f.effective(tn.ID, u.ID), "direct[x:read] from direct")
+
+	// Lists by name are in byte order: upper case before lower case, and
+	// punctuation counts. A database's own collation can differ.
+	sorted := []string{"9x", "Beta", "Zeta", "a-c", "a_b", "alpha"}
+	tn2 := f.tenant("sorting")
+	v := f.user(tn2.ID, "ada@example.com")
+	var hub *domain.Group
+	groups := map[string]*domain.Group{}
+	for _, name := range []string{"alpha", "Zeta", "a_b", "9x", "a-c", "Beta"} {
+		groups[name] = f.group(tn2.ID, name)
+		must(t, gs.AddGroupMember(ctx, tn2.ID, groups[name].ID, v.ID, ts(0)))
+		if hub == nil {
+			hub = groups[name]
+		}
+		must(t, gs.AssignGroupRole(ctx, tn2.ID, hub.ID, f.role(tn2.ID, name).ID, ts(0)))
+	}
+	everywhere := f.role(tn2.ID, "Everywhere")
+	for _, g := range groups {
+		must(t, gs.AssignGroupRole(ctx, tn2.ID, g.ID, everywhere.ID, ts(0)))
+	}
+	wantText(t, "a user's groups", f.userGroups(tn2.ID, v.ID), sorted...)
+	wantText(t, "a group's roles", f.groupRoles(tn2.ID, hub.ID),
+		"9x[]", "Beta[]", "Everywhere[]", "Zeta[]", "a-c[]", "a_b[]", "alpha[]")
+	wantText(t, "effective roles", f.effective(tn2.ID, v.ID),
+		"9x[] from alpha", "Beta[] from alpha", "Everywhere[] from "+strings.Join(sorted, ","),
+		"Zeta[] from alpha", "a-c[] from alpha", "a_b[] from alpha", "alpha[] from alpha")
 }
 
 // testGroupsStayInTheirTenant: no call made for one tenant reads, changes or
@@ -378,12 +427,14 @@ func testGroupsStayInTheirTenant(t *testing.T, f fixture) {
 		tenant *domain.Tenant
 		group  *domain.Group
 		role   *domain.Role
+		direct *domain.Role
 		user   *domain.User
 	}
 	// Both sides use the same names, with a full set of relations each.
 	build := func(slug string) side {
 		tn := f.tenant(slug)
-		s := side{tn, f.group(tn.ID, "staff"), f.role(tn.ID, "editor", "doc:"+slug), f.user(tn.ID, slug+"@example.com")}
+		s := side{tn, f.group(tn.ID, "staff"), f.role(tn.ID, "editor", "doc:"+slug), f.role(tn.ID, "auditor", "log:"+slug), f.user(tn.ID, slug+"@example.com")}
+		must(t, f.st.AssignRole(ctx, tn.ID, s.user.ID, s.direct.ID, ts(0)))
 		must(t, gs.AssignGroupRole(ctx, tn.ID, s.group.ID, s.role.ID, ts(0)))
 		must(t, gs.AddGroupMember(ctx, tn.ID, s.group.ID, s.user.ID, ts(0)))
 		return s
@@ -406,7 +457,8 @@ func testGroupsStayInTheirTenant(t *testing.T, f fixture) {
 			wantText(t, what+": roles of the group of "+slug, f.groupRoles(s.tenant.ID, s.group.ID), "editor[doc:"+slug+"]")
 			wantText(t, what+": members of the group of "+slug, f.members(s.tenant.ID, s.group.ID), slug+"@example.com")
 			wantText(t, what+": groups of the user of "+slug, f.userGroups(s.tenant.ID, s.user.ID), "staff")
-			wantText(t, what+": effective roles of the user of "+slug, f.effective(s.tenant.ID, s.user.ID), "editor[doc:"+slug+"] from staff")
+			wantText(t, what+": effective roles of the user of "+slug, f.effective(s.tenant.ID, s.user.ID),
+				"auditor[log:"+slug+"] from direct", "editor[doc:"+slug+"] from staff")
 		}
 	}
 	unchanged("at the start")
@@ -425,6 +477,9 @@ func testGroupsStayInTheirTenant(t *testing.T, f fixture) {
 	up.TenantID, up.Name = id, "taken-over"
 	denied("UpdateGroup", gs.UpdateGroup(ctx, &up, time.Time{}))
 	denied("DeleteGroup", gs.DeleteGroup(ctx, id, theirs.group.ID))
+	denied("DeleteRole", f.st.DeleteRole(ctx, id, theirs.role.ID))
+	denied("DeleteRole of a direct role", f.st.DeleteRole(ctx, id, theirs.direct.ID))
+	denied("DeleteUser", f.st.DeleteUser(ctx, id, theirs.user.ID))
 
 	// Every mix with at least one foreign ID.
 	for _, g := range []side{mine, theirs} {
@@ -521,6 +576,7 @@ func testGroupLimits(t *testing.T, f fixture) {
 		t.Fatal("the limits are not 500 groups per tenant, 50 roles per group and 50 groups per user")
 	}
 	tn, other := f.tenant("acme"), f.tenant("beta")
+	foreignRole, foreignGroup := f.role(other.ID, "foreign"), f.group(other.ID, "foreign")
 	groups := f.fillGroups(tn.ID, "g", 500)
 
 	t.Run("groups per tenant", func(t *testing.T) {
@@ -557,8 +613,9 @@ func testGroupLimits(t *testing.T, f fixture) {
 		assign := func(r *domain.Role) error { return gs.AssignGroupRole(ctx, tn.ID, g.ID, r.ID, ts(0)) }
 		wantErr(t, assign(roles[50]), domain.ErrGroupRoleLimitReached)
 		must(t, assign(roles[7])) // already there: nothing is added
-		// A missing role is not found, also at the limit.
+		// A role that is missing or in another tenant is not found, also at the limit.
 		wantErr(t, gs.AssignGroupRole(ctx, tn.ID, g.ID, "missing", ts(0)), domain.ErrNotFound)
+		wantErr(t, assign(foreignRole), domain.ErrNotFound)
 		count(50)
 		must(t, gs.AssignGroupRole(ctx, tn.ID, second.ID, roles[50].ID, ts(0))) // each group has its own
 
@@ -586,8 +643,9 @@ func testGroupLimits(t *testing.T, f fixture) {
 		}
 		wantErr(t, join(groups[50]), domain.ErrUserGroupLimitReached)
 		must(t, join(groups[7])) // already in it: nothing is added
-		// A missing group is not found, also at the limit.
+		// A group that is missing or in another tenant is not found, also at the limit.
 		wantErr(t, gs.AddGroupMember(ctx, tn.ID, "missing", u.ID, ts(0)), domain.ErrNotFound)
+		wantErr(t, join(foreignGroup), domain.ErrNotFound)
 		count(50)
 		must(t, gs.AddGroupMember(ctx, tn.ID, groups[50].ID, colleague.ID, ts(0))) // each user has their own
 
@@ -601,52 +659,93 @@ func testGroupLimits(t *testing.T, f fixture) {
 	})
 }
 
-// testGroupLimitRace: with one place left, of 8 callers at once exactly one
-// gets it. Several rounds, because one can miss a gap between the count and
-// the write.
+// testGroupLimitRace: of 8 callers at once, exactly as many succeed as there
+// are free places. One free place finds a gap between the count and the write;
+// four find a store that gives up while there is still room. Several rounds,
+// because one can miss either.
 func testGroupLimitRace(t *testing.T, f fixture) {
 	gs := f.groups()
 	tn := f.tenant("acme")
-	const callers, rounds = 8, 5
-	race := func(t *testing.T, full error, limit int, count func() int, add, remove func(i int) error) {
+	const callers, rounds = 8, 3
+	at := func(add func(i int) error) []error {
+		fns := make([]func() error, callers)
+		for i := range fns {
+			fns[i] = func() error { return add(i) }
+		}
+		return together(fns...)
+	}
+	race := func(t *testing.T, free int, full error, limit int, count func() int, add, remove func(i int) error) {
 		t.Helper()
 		for round := range rounds {
-			fns := make([]func() error, callers)
-			for i := range fns {
-				fns[i] = func() error { return add(i) }
-			}
-			winner := -1
-			for i, err := range together(fns...) {
-				switch {
-				case err == nil && winner < 0:
-					winner = i
-				case err == nil:
-					t.Fatalf("round %d: callers %d and %d both got the last place", round, winner, i)
-				default:
-					wantErr(t, err, full)
+			var winners []int
+			for i, err := range at(add) {
+				if err == nil {
+					winners = append(winners, i)
+				} else if !errors.Is(err, full) {
+					t.Fatalf("%d free places, round %d, caller %d: got %v, want nil or %v", free, round, i, err, full)
 				}
 			}
-			if winner < 0 {
-				t.Fatalf("round %d: nobody got the last place", round)
+			if len(winners) != free {
+				t.Fatalf("%d free places, round %d: %d callers got one", free, round, len(winners))
 			}
 			if n := count(); n != limit {
-				t.Fatalf("round %d: %d are stored, want %d", round, n, limit)
+				t.Fatalf("%d free places, round %d: %d are stored, want %d", free, round, n, limit)
 			}
-			must(t, remove(winner))
+			for _, i := range winners {
+				must(t, remove(i))
+			}
+		}
+	}
+	// same: 8 callers add the same thing to the last place. It is there for
+	// all of them, whoever wrote it.
+	same := func(t *testing.T, limit int, count func() int, add, remove func(i int) error) {
+		t.Helper()
+		for round := range rounds {
+			for i, err := range at(func(int) error { return add(0) }) {
+				if err != nil {
+					t.Fatalf("the same thing at once, round %d, caller %d: %v", round, i, err)
+				}
+			}
+			if n := count(); n != limit {
+				t.Fatalf("the same thing at once, round %d: %d are stored, want %d", round, n, limit)
+			}
+			must(t, remove(0))
 		}
 	}
 
+	t.Run("creates with room", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		roomy := f.tenant("roomy")
+		for round := range rounds {
+			for i, err := range at(func(i int) error {
+				return gs.CreateGroup(ctx, newGroup(roomy.ID, fmt.Sprintf("g-%d-%d", round, i), ts(0)))
+			}) {
+				if err != nil {
+					t.Fatalf("round %d, caller %d: %v", round, i, err)
+				}
+			}
+			if n := f.countGroups(roomy.ID); n != (round+1)*callers {
+				t.Fatalf("round %d: %d groups are stored, want %d", round, n, (round+1)*callers)
+			}
+		}
+	})
+
+	// Each limit starts with one place left; 3 more are freed for the second race.
 	groups := f.fillGroups(tn.ID, "g", domain.MaxGroupsPerTenant-1)
 	t.Run("groups per tenant", func(t *testing.T) {
 		f := fixture{t: t, st: f.st}
 		var last [callers]*domain.Group
-		race(t, domain.ErrGroupLimitReached, domain.MaxGroupsPerTenant,
-			func() int { return f.countGroups(tn.ID) },
-			func(i int) error {
-				last[i] = newGroup(tn.ID, fmt.Sprintf("last-%d", i), ts(0))
-				return gs.CreateGroup(ctx, last[i])
-			},
-			func(i int) error { return gs.DeleteGroup(ctx, tn.ID, last[i].ID) })
+		count := func() int { return f.countGroups(tn.ID) }
+		add := func(i int) error {
+			last[i] = newGroup(tn.ID, fmt.Sprintf("last-%d", i), ts(0))
+			return gs.CreateGroup(ctx, last[i])
+		}
+		remove := func(i int) error { return gs.DeleteGroup(ctx, tn.ID, last[i].ID) }
+		race(t, 1, domain.ErrGroupLimitReached, domain.MaxGroupsPerTenant, count, add, remove)
+		for _, g := range groups[len(groups)-3:] {
+			must(t, gs.DeleteGroup(ctx, tn.ID, g.ID))
+		}
+		race(t, 4, domain.ErrGroupLimitReached, domain.MaxGroupsPerTenant, count, add, remove)
 	})
 
 	t.Run("roles per group", func(t *testing.T) {
@@ -656,24 +755,63 @@ func testGroupLimitRace(t *testing.T, f fixture) {
 		for i := range roles {
 			roles[i] = f.role(tn.ID, fmt.Sprintf("r-%d", i))
 		}
-		for _, r := range roles[callers:] {
-			must(t, gs.AssignGroupRole(ctx, tn.ID, g.ID, r.ID, ts(0)))
+		count := func() int { return len(f.groupRoles(tn.ID, g.ID)) }
+		add := func(i int) error { return gs.AssignGroupRole(ctx, tn.ID, g.ID, roles[i].ID, ts(0)) }
+		remove := func(i int) error { return gs.UnassignGroupRole(ctx, tn.ID, g.ID, roles[i].ID) }
+		for i := range roles[callers:] {
+			must(t, add(callers+i))
 		}
-		race(t, domain.ErrGroupRoleLimitReached, domain.MaxRolesPerGroup,
-			func() int { return len(f.groupRoles(tn.ID, g.ID)) },
-			func(i int) error { return gs.AssignGroupRole(ctx, tn.ID, g.ID, roles[i].ID, ts(0)) },
-			func(i int) error { return gs.UnassignGroupRole(ctx, tn.ID, g.ID, roles[i].ID) })
+		race(t, 1, domain.ErrGroupRoleLimitReached, domain.MaxRolesPerGroup, count, add, remove)
+		same(t, domain.MaxRolesPerGroup, count, add, remove)
+		for i := range 3 {
+			must(t, remove(callers+i))
+		}
+		race(t, 4, domain.ErrGroupRoleLimitReached, domain.MaxRolesPerGroup, count, add, remove)
 	})
 
 	t.Run("groups per user", func(t *testing.T) {
 		f := fixture{t: t, st: f.st}
 		u := f.user(tn.ID, "ada@example.com")
-		for _, g := range groups[callers : callers+domain.MaxGroupsPerUser-1] {
-			must(t, gs.AddGroupMember(ctx, tn.ID, g.ID, u.ID, ts(0)))
+		count := func() int { return len(f.userGroups(tn.ID, u.ID)) }
+		add := func(i int) error { return gs.AddGroupMember(ctx, tn.ID, groups[i].ID, u.ID, ts(0)) }
+		remove := func(i int) error { return gs.RemoveGroupMember(ctx, tn.ID, groups[i].ID, u.ID) }
+		for i := range domain.MaxGroupsPerUser - 1 {
+			must(t, add(callers+i))
 		}
-		race(t, domain.ErrUserGroupLimitReached, domain.MaxGroupsPerUser,
-			func() int { return len(f.userGroups(tn.ID, u.ID)) },
-			func(i int) error { return gs.AddGroupMember(ctx, tn.ID, groups[i].ID, u.ID, ts(0)) },
-			func(i int) error { return gs.RemoveGroupMember(ctx, tn.ID, groups[i].ID, u.ID) })
+		race(t, 1, domain.ErrUserGroupLimitReached, domain.MaxGroupsPerUser, count, add, remove)
+		same(t, domain.MaxGroupsPerUser, count, add, remove)
+		for i := range 3 {
+			must(t, remove(callers+i))
+		}
+		race(t, 4, domain.ErrUserGroupLimitReached, domain.MaxGroupsPerUser, count, add, remove)
 	})
+}
+
+// groupPages walks a list of n items two at a time by cursor. The items must
+// come newest first, ties by ID, each once, with the whole total on each page.
+func groupPages(t *testing.T, what string, n int, list func(p store.Page) ([]store.Cursor, int, error)) {
+	t.Helper()
+	var walked []store.Cursor
+	p := store.Page{Limit: 2}
+	for len(walked) <= n {
+		items, total, err := list(p)
+		must(t, err)
+		if total != n {
+			t.Fatalf("%s: total = %d after %d items, want %d", what, total, len(walked), n)
+		}
+		if len(items) == 0 {
+			break
+		}
+		walked = append(walked, items...)
+		p.After = &walked[len(walked)-1]
+	}
+	if len(walked) != n {
+		t.Fatalf("%s: walked %d items, want %d", what, len(walked), n)
+	}
+	for i := 1; i < n; i++ {
+		a, b := walked[i-1], walked[i]
+		if a.CreatedAt.Before(b.CreatedAt) || a.CreatedAt.Equal(b.CreatedAt) && a.ID >= b.ID {
+			t.Fatalf("%s: item %d %+v is not after %+v", what, i, b, a)
+		}
+	}
 }
