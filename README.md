@@ -10,12 +10,8 @@
 <h3 align="center">One Key. Every Identity.</h3>
 
 <p align="center">
-  A developer-first, Go-native identity and authentication platform<br>
-  for applications in every language and framework.
-</p>
-
-<p align="center">
-  Self-hosted · API only · REST, GraphQL and gRPC from one Go binary · OAuth 2.0, JWT and OpenID Connect
+  <b>The self-hosted sign-in server that lets your app keep its own sign-in page.</b><br>
+  Accounts, MFA, tokens, roles and tenants, over REST, GraphQL and gRPC, from one Go binary.
 </p>
 
 <p align="center">
@@ -28,65 +24,350 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a>
-  &nbsp;·&nbsp; <a href="#architecture">Architecture</a>
-  &nbsp;·&nbsp; <a href="docs/why-chabi.md">Why Chabi?</a>
-  &nbsp;·&nbsp; <a href="docs/getting-started.md">Getting started</a>
-  &nbsp;·&nbsp; <a href="docs/walkthrough.md">API walkthrough</a>
+  <a href="#quick-start"><b>Quick start</b></a>
+  &nbsp;·&nbsp; <a href="#why-chabi">Why Chabi</a>
+  &nbsp;·&nbsp; <a href="#features">Features</a>
   &nbsp;·&nbsp; <a href="#examples">Examples</a>
-  &nbsp;·&nbsp; <a href="docs/security.md">Security</a>
+  &nbsp;·&nbsp; <a href="#architecture">Architecture</a>
+  &nbsp;·&nbsp; <a href="#security">Security</a>
   &nbsp;·&nbsp; <a href="#documentation">Documentation</a>
 </p>
 
----
-
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@ca5951f7653ccab3a207e5985ceada0ffffe4966/assets/video/chabi-explainer.mp4"><img src="assets/video/chabi-explainer-preview.gif" alt="Animated preview: how CHABI works. Your app's own sign-in screen, the password check, MFA, tokens, permissions in the token, and what Chabi stores." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@7dbdae713df0544485ce489728dc12eca660d3c1/assets/video/chabi-promo.mp4"><img src="assets/video/chabi-promo-preview.webp" alt="Animated preview of the Chabi film: an app's sign-in page and the work behind it, a golden key and a blue door, an API checking a token itself, a refresh token used twice ending the session, REST, GraphQL and gRPC with the same rules, and SQLite, PostgreSQL, MySQL and MongoDB." width="800"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@ca5951f7653ccab3a207e5985ceada0ffffe4966/assets/video/chabi-explainer.mp4">▶ Watch the full video with narration</a></b> (92 seconds, MP4, 4 MB): sign-in, MFA, tokens, roles and permissions, and what is stored.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@7dbdae713df0544485ce489728dc12eca660d3c1/assets/video/chabi-promo.mp4">▶ Watch the film with sound</a></b> (88 seconds)</sub>
 </p>
 
-Chabi is a self-hosted identity server for your own applications. It handles accounts,
-sign-in, sessions, tokens, roles and tenants. **Your app keeps its own sign-in screens.**
-Chabi serves no pages, sets no cookies and never redirects a browser.
+Every app has a sign-in page. Behind it is the work nobody sees: password resets, lockouts,
+two-step codes, sessions, roles, an audit trail. **Chabi does that work in one server you
+run, and your app keeps its own screens.** No hosted login page, no redirects, no cookies.
 
-Apps use Chabi through **REST, GraphQL or gRPC**. Your services check its signed tokens
-**locally**, so they do not need to call Chabi for every request.
+| | |
+|---|---|
+| 🎨 **Your own sign-in page** | Design every screen yourself, on web, mobile, desktop or the command line. |
+| ⚡ **APIs that check tokens themselves** | Your services verify signed tokens locally. Signed-in users keep working while Chabi is down, until their token expires. |
+| 🔌 **REST, GraphQL and gRPC** | The same operations, rules and error codes. One token works with all three. |
+| 🔐 **Two-step sign-in built in** | Authenticator apps and recovery codes, with "remember this device" if you allow it. |
+| 🏢 **Tenants from the start** | Each customer gets its own users, roles, applications and audit events. |
+| 📦 **One binary, your database** | SQLite is built in. Or bring PostgreSQL, MySQL or MongoDB. |
 
 > **Status: pre-release.** Everything described here as a feature is implemented and
 > tested, but Chabi has not had an independent security audit, and its API may change
 > before 1.0. See [what is not built yet](#project-status).
 
-## Contents
+## Quick start
 
-- [Our goal: your password stays on your device](#our-goal-your-password-stays-on-your-device)
-- [Why Chabi](#why-chabi)
-- [Features](#features)
-- [Architecture](#architecture)
-- [Quick start](#quick-start)
-- [Protecting your API](#protecting-your-api)
-- [APIs](#apis)
-- [Examples](#examples)
-- [Security](#security)
-- [Deployment](#deployment)
-- [Configuration](#configuration)
-- [Documentation](#documentation)
-- [Project status](#project-status)
-- [Development](#development)
-- [Background](#background)
-- [Community and support](#community-and-support)
-- [License](#license)
+Start Chabi, then sign a user up and in from your language. It takes about five minutes.
+You need Docker and one of Node.js, Go, Java, .NET, Python or Ruby. There are no packages
+to install.
+
+### 1. Start Chabi
+
+The **admin key** is the password for Chabi's management API. The commands make a random
+one, start Chabi with it, and wait until Chabi is ready (up to a minute).
+
+macOS or Linux:
+
+```sh
+export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
+  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
+  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready" ||
+  echo "Chabi did not start: read the message above, or run: docker logs chabi"
+```
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+$key = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+$env:CHABI_ADMIN_KEY = -join ($key | ForEach-Object { $_.ToString("x2") })
+docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
+$ready = $false
+if ($LASTEXITCODE -eq 0) {
+  foreach ($i in 1..60) {
+    try { Invoke-RestMethod http://localhost:8080/readyz | Out-Null; $ready = $true; break } catch { Start-Sleep 1 }
+  }
+}
+if ($ready) { "Chabi is ready" } else { "Chabi did not start: read the message above, or run: docker logs chabi" }
+```
+
+</details>
+
+<details>
+<summary><b>Something went wrong?</b></summary>
+
+If `docker run` says *denied* or *unauthorized*, build the image from the source
+first (a minute or two), then run the commands above again:
+
+```sh
+docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+```
+
+If it says the name `chabi` is already in use, remove the old container with
+`docker rm -f -v chabi` and try again.
+
+</details>
+
+### 2. Run the example in your language
+
+Each example is one file in [`examples/quickstart`](examples/quickstart). In the same
+terminal (it needs `CHABI_ADMIN_KEY`), download it and run it. On Windows, type
+`curl.exe` instead of `curl`.
+
+**Node.js** (22 or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
+node quickstart.mjs
+```
+
+<details>
+<summary><b>Go, Java, C#, Python or Ruby</b></summary>
+
+**Go** (1.27 or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
+go run main.go
+```
+
+**Java** (17 JDK or newer)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
+java QuickStart.java
+```
+
+**C#** (.NET 10 SDK)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.cs
+dotnet run quickstart.cs
+```
+
+**Python** (3.11 or newer; on Windows, `python` or `py` instead of `python3`)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.py
+python3 quickstart.py
+```
+
+**Ruby** (a recent version)
+
+```sh
+curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.rb
+ruby quickstart.rb
+```
+
+</details>
+
+Every one does the same five steps and prints:
+
+```
+1. Created tenant "quickstart-9b960f" and application app_aa36338d19a242c4befa39114e654a58
+2. Signed up ada-9b960f@example.com
+3. Signed in and got an access token (eyJhbGci..., 1142 characters)
+4. The token belongs to ada-9b960f@example.com (status: active)
+5. Chabi works! Next:
+   ...
+```
+
+That is the whole idea of Chabi: your app sends the sign-up and sign-in requests, gets an
+access token back, and uses it. Open the file to see each request, explained step by
+step. If you see `Error: ...` instead, the [quick start README](examples/quickstart#output)
+says what to do.
+
+### The full way: the same thing with curl, over REST, GraphQL and gRPC
+
+<details>
+<summary><b>Show the raw requests</b>, and one token working over every API</summary>
+
+This shows the raw requests, and that one token works over every API. It needs `curl`
+and `jq`, and Chabi from step 1 still running:
+
+```sh
+K=http://localhost:8080; JSON="Content-Type: application/json"; ADMIN="Authorization: Bearer $CHABI_ADMIN_KEY"
+
+# 1. A tenant and an application
+TENANT=$(curl -s $K/api/v1/tenants -H "$ADMIN" -H "$JSON" -d '{"slug":"acme","name":"Acme"}' | jq -r .data.id)
+APP=$(curl -s $K/api/v1/tenants/$TENANT/applications -H "$ADMIN" -H "$JSON" -d '{"name":"web","type":"confidential"}')
+CLIENT="$(jq -r .data.client_id <<<"$APP"):$(jq -r .data.client_secret <<<"$APP")"
+
+# 2. Sign a user up and in: the requests your own forms would send
+CREDS='{"email":"ada@example.com","password":"correct horse battery"}'
+curl -s $K/api/v1/auth/register -u "$CLIENT" -H "$JSON" -d "$CREDS" >/dev/null
+TOKEN=$(curl -s $K/api/v1/auth/login -u "$CLIENT" -H "$JSON" -d "$CREDS" | jq -r .data.access_token)
+
+# 3. One token, every API
+curl -s $K/api/v1/users/me -H "Authorization: Bearer $TOKEN" | jq -c '.data | {email, status}'
+curl -s $K/graphql -H "Authorization: Bearer $TOKEN" -H "$JSON" -d '{"query":"{ me { user { email status } } }"}'
+```
+
+Output:
+
+```
+{"email":"ada@example.com","status":"active"}
+{"data":{"me":{"user":{"email":"ada@example.com","status":"active"}}}}
+```
+
+The same token works over gRPC too (here with [grpcurl](https://github.com/fullstorydev/grpcurl)):
+
+```sh
+grpcurl -plaintext -H "authorization: Bearer $TOKEN" localhost:9090 chabi.v1.AccountService/GetMe
+```
+```json
+{ "user": { "id": "dfb4f587-…", "tenantId": "000598dc-…", "email": "ada@example.com", "status": "active", … } }
+```
+
+The tenant's slug must be unique, so to run this a second time, change `acme`. The
+[API walkthrough](docs/walkthrough.md) explains every call, and adds roles, permissions,
+refresh and sign-out.
+
+</details>
+
+When you are finished, including the full way above, remove Chabi and its data with
+`docker rm -f -v chabi`.
+
+**Next:**
+
+- [Getting started](docs/getting-started.md): run a complete Next.js and Go app on Chabi,
+  then build your own.
+- [API walkthrough](docs/walkthrough.md): all the API calls, from setup to signing out.
+- [Mobile, desktop and single-page apps](docs/walkthrough.md#apps-without-a-secret-authorization-code-with-pkce):
+  sign in without a client secret, using PKCE.
+
+## Protecting your API
+
+In Go, the [`guard`](src/guard) package uses only the standard library:
+
+```go
+g, err := guard.New(guard.Config{
+    Issuer:   "https://id.example.com",      // Chabi's CHABI_ISSUER
+    Audience: os.Getenv("CHABI_CLIENT_ID"),  // accept only tokens issued to this application
+})
+if err != nil {
+    log.Fatal(err)
+}
+
+mux.Handle("GET /orders",
+    g.Middleware(guard.RequirePermission("orders:read")(http.HandlerFunc(listOrders))))
+```
+
+In other languages, use a standard JWT library and check **all** of these:
+
+1. **The algorithm and signature.** Accept only your `CHABI_ACCESS_TOKEN_ALG` (RS512 by
+   default), and check the signature with Chabi's public keys.
+2. **`exp`, and `nbf` if present.** The token has not expired and is already valid.
+3. **`iss`.** It matches `CHABI_ISSUER`.
+4. **`aud`.** It is your application's client ID.
+5. **`token_use`.** It is `access`, so ID tokens are rejected.
+
+Then check that the user has the permission the request needs. Every API example below
+shows how.
+
+## Why Chabi
+
+- **It fits the app you already have.** Chabi is an API, so there is no login page to theme
+  and no redirect to explain to users.
+- **It speaks every language.** Your apps send plain HTTP, GraphQL or gRPC requests. There are
+  [working examples](#examples) for Go, Node.js, Python, Java, .NET, PHP, Ruby and mobile apps.
+- **It is small enough to read.** The core uses only the Go standard library, and
+  `make check` fails if it gains a dependency.
+- **It says what it does not do.** Limits are written down next to the features, and every
+  database runs the same shared test suite.
+
+### How it compares
+
+|  | Typical identity server | Typical identity SaaS | **Chabi** |
+|---|---|---|---|
+| Sign-in screens | Its own hosted pages, themed | The vendor's pages or widgets | **Your app's own UI** |
+| Browser redirects | Usually required | Usually required | **None** |
+| Where user data lives | Your servers | The vendor's cloud | **Your servers** |
+| APIs for your apps | Mostly REST | REST and vendor SDKs | **REST, GraphQL and gRPC** |
+| What you run | A server with its own admin console | Nothing | **One ~23 MB binary or container** |
+| Cost | Free or licensed | Usually per active user | **Free and open source (GPL-3.0)** |
+
+### When to choose something else
+
+Chabi signs people in to **your own** applications. Choose something else if you need
+other companies' apps to offer "Sign in with *your company*", because that needs a hosted
+consent screen. **Single sign-on is built and tested, but [not ready to use](docs/roadmap.md) and
+not independently reviewed.**
+Security keys work as a second factor, users can sign in with a passkey (off unless
+`CHABI_PASSKEYS` is set) and users can sign in with Google or GitHub (all new, not
+independently reviewed).
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Identity**
+- Registration, login, profile, password change
+- Email verification and password reset
+- Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
+- "Remember this device" for two-step sign-in, if the tenant allows it (up to 30 days)
+  and the application tracks devices
+- Brute-force lockout, account disable, admin unlock
+- New, not independently reviewed, and each off until you turn it on: security keys, passkeys
+  for browser apps, sign-in with Google or GitHub
+
+**Tokens and sessions**
+- RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
+- Rotating refresh tokens with reuse detection
+- Known devices, for each application that turns them on (off by default): list, rename
+  and remove them (removing signs the device out), with an email on a sign-in from a new
+  device
+- Per-device sessions you can list and revoke
+- Live token introspection
+
+</td>
+<td width="50%" valign="top">
+
+**OAuth 2.0 and OpenID Connect**
+- Authorization code flow with mandatory PKCE, API only
+- Refresh-token and client-credentials grants
+- ID tokens, userinfo, discovery
+
+**Authorization and tenancy**
+- Roles and permissions carried in the token
+- Roles for machine clients too
+- Isolated tenants, many applications per tenant
+- Confidential (server) and public (browser, mobile) applications
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**APIs and storage**
+- REST with an OpenAPI description
+- GraphQL (`POST /graphql`) and gRPC with published `.proto` files
+- In-memory, SQLite, MySQL, MongoDB, or PostgreSQL (also through PgBouncer)
+- Optional Redis cache: cache-aside or write-through
+- Optional in-memory cache when you do not use Redis
+- Built-in migrations
+
+</td>
+<td valign="top">
+
+**Operations**
+- JSON logs, request IDs, Prometheus metrics, health probes
+- Rate limiting (shared across instances with Redis), CORS, security headers
+- Audit trail of every security event
+- Graceful shutdown, non-root container
+
+</td>
+</tr>
+</table>
 
 ## Our goal: your password stays on your device
 
-> **The first stage is built, and it is experimental, off by default and not independently
-> reviewed.** Chabi's main sign-in still sends the password over HTTPS and stores only a
-> salted hash. OPAQUE sign-in, which keeps the password on the device, is served over REST,
-> GraphQL and gRPC, when `CHABI_OPAQUE_KEY` is set. See
-> [how sign-in works today](#how-sign-in-works-today).
-
 Most sign-in systems ask you to trust the server with your password, even if only for a
-moment. **With OPAQUE sign-in turned on, Chabi removes that trust and still requires a second step:**
+moment. Chabi's goal is to remove that trust. With **OPAQUE sign-in** turned on:
 
 1. **Prove it, don't send it.** Your device uses the password to make a proof that works
    only once. The password is never sent to Chabi or stored by it, even at sign-up.
@@ -94,6 +375,14 @@ moment. **With OPAQUE sign-in turned on, Chabi removes that trust and still requ
    an MFA code are both right.
 
 [![Experimental, off by default and not independently reviewed: the password stays on the user's device. The app sends Chabi a one-time proof, and Chabi checks it with a protected record that is not the password. Chabi then checks an MFA code, and signs the user in only after both steps.](docs/design/diagrams/password-goal.drawio.svg)](docs/design/diagrams/password-goal.drawio.svg)
+
+> **The first stage is built, and it is experimental, off by default and not independently
+> reviewed.** Chabi's main sign-in still sends the password over HTTPS and stores only a
+> salted hash. OPAQUE sign-in is served over REST, GraphQL and gRPC when `CHABI_OPAQUE_KEY`
+> is set.
+
+<details>
+<summary><b>How it is built, and what it does not solve</b></summary>
 
 This is one part of security, not a complete security architecture. The idea grew out
 of the author's [articles on signing in without sending the password](#background).
@@ -111,6 +400,8 @@ reviewed). Clients for mobile apps are [not built yet](docs/roadmap.md#after-tha
 - If someone steals Chabi's data and secrets, they could still guess weak passwords.
 - It cannot protect a password typed into a fake sign-in page or on an infected device.
 - In a browser, users still have to trust the website that runs the sign-in code.
+
+</details>
 
 ### How sign-in works today
 
@@ -161,99 +452,6 @@ These are on the [roadmap](docs/roadmap.md), with no date promised.
 [![How sign-in works today. The main sign-in sends the password over HTTPS, and Chabi checks it against a salted hash, then checks an MFA code if the user turned MFA on. The challenge-based sign-in keeps the password on the device, but Chabi stores a verifier and refuses users with MFA.](docs/design/diagrams/password-today.drawio.svg)](docs/design/diagrams/password-today.drawio.svg)
 
 </details>
-
-## Why Chabi
-
-| | |
-|---|---|
-| **Your own sign-in screens** | Web, mobile, desktop and command-line apps use the same API. There is no hosted login page to customise. |
-| **Local token checks** | Services check signed tokens with cached public keys and read the user's roles and permissions from them. |
-| **One core, three APIs** | REST, GraphQL and gRPC share the same rules, credentials and error codes. |
-| **Built for multiple tenants** | Each tenant has its own users, roles, applications and audit events. |
-| **Simple to run** | One static binary or a small container, with SQLite built in. Use PostgreSQL, MySQL or MongoDB to run several instances, and add Redis if you need it. |
-| **Small, auditable core** | The core uses only the Go standard library, and `make check` fails if it gains a dependency. |
-
-### How it compares
-
-|  | Typical identity server | Typical identity SaaS | **Chabi** |
-|---|---|---|---|
-| Sign-in screens | Its own hosted pages, themed | The vendor's pages or widgets | **Your app's own UI** |
-| Browser redirects | Usually required | Usually required | **None** |
-| Where user data lives | Your servers | The vendor's cloud | **Your servers** |
-| APIs for your apps | Mostly REST | REST and vendor SDKs | **REST, GraphQL and gRPC** |
-| What you run | A server with its own admin console | Nothing | **One ~23 MB binary or container** |
-| Cost | Free or licensed | Usually per active user | **Free and open source (GPL-3.0)** |
-
-### When to choose something else
-
-Chabi signs people in to **your own** applications. Choose something else if you need
-other companies' apps to offer "Sign in with *your company*", because that needs a hosted
-consent screen. **Single sign-on is built and tested, but [not ready to use](docs/roadmap.md) and
-not independently reviewed.**
-Security keys work as a second factor, users can sign in with a passkey (off unless
-`CHABI_PASSKEYS` is set) and users can sign in with Google or GitHub (all new, not
-independently reviewed).
-
-## Features
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**Identity**
-- Registration, login, profile, password change
-- Email verification and password reset
-- Optional two-step sign-in with authenticator apps (TOTP) and recovery codes
-- "Remember this device" for two-step sign-in, if the tenant allows it (up to 30 days)
-  and the application tracks devices
-- Brute-force lockout, account disable, admin unlock
-
-**Tokens and sessions**
-- RS512 access tokens (RS256 or RS384 if you choose) with a JWKS endpoint
-- Rotating refresh tokens with reuse detection
-- Known devices, for each application that turns them on (off by default): list, rename
-  and remove them (removing signs the device out), with an email on a sign-in from a new
-  device
-- Per-device sessions you can list and revoke
-- Live token introspection
-
-</td>
-<td width="50%" valign="top">
-
-**OAuth 2.0 and OpenID Connect**
-- Authorization code flow with mandatory PKCE, API only
-- Refresh-token and client-credentials grants
-- ID tokens, userinfo, discovery
-
-**Authorization and tenancy**
-- Roles and permissions carried in the token
-- Isolated tenants, many applications per tenant
-- Confidential (server) and public (browser, mobile) applications
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**APIs and storage**
-- REST with an OpenAPI description
-- GraphQL (`POST /graphql`) and gRPC with published `.proto` files
-- In-memory, SQLite, MySQL, MongoDB, or PostgreSQL (also through PgBouncer)
-- Optional Redis cache: cache-aside or write-through
-- Built-in migrations
-
-</td>
-<td valign="top">
-
-**Operations**
-- JSON logs, request IDs, Prometheus metrics, health probes
-- Rate limiting (shared across instances with Redis), CORS, security headers
-- Audit trail of every security event
-- Graceful shutdown, non-root container
-
-</td>
-</tr>
-</table>
 
 ## Architecture
 
@@ -318,199 +516,6 @@ Inside, Chabi is a **modular monolith**: one process with a clear job for each l
 | [Low-level design (LLD)](docs/design/lld.md) | Algorithms, lifecycles, token formats, database schema and concurrency |
 
 See also the [repository layout and Go modules](docs/architecture.md).
-
-## Quick start
-
-Two steps, about five minutes: start Chabi with Docker, then run one small program in
-your language that signs a user up and in. You need Docker and one of Node.js, Go, Java,
-.NET, Python or Ruby. There are no packages to install.
-
-### 1. Start Chabi
-
-The **admin key** is the password for Chabi's management API. The commands below make a
-random one, start Chabi with it, and wait up to a minute until Chabi is ready.
-
-If `docker run` says *denied* or *unauthorized*, build the image from the source
-first (a minute or two), then run the commands below again:
-
-```sh
-docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
-```
-
-If it says the name `chabi` is already in use, remove the old container with
-`docker rm -f -v chabi` and try again.
-
-macOS or Linux:
-
-```sh
-export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
-  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
-  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready" ||
-  echo "Chabi did not start: read the message above, or run: docker logs chabi"
-```
-
-Windows (PowerShell):
-
-```powershell
-$key = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
-$env:CHABI_ADMIN_KEY = -join ($key | ForEach-Object { $_.ToString("x2") })
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-$ready = $false
-if ($LASTEXITCODE -eq 0) {
-  foreach ($i in 1..60) {
-    try { Invoke-RestMethod http://localhost:8080/readyz | Out-Null; $ready = $true; break } catch { Start-Sleep 1 }
-  }
-}
-if ($ready) { "Chabi is ready" } else { "Chabi did not start: read the message above, or run: docker logs chabi" }
-```
-
-### 2. Run the example in your language
-
-Each example is one file in [`examples/quickstart`](examples/quickstart). In the same
-terminal (it needs `CHABI_ADMIN_KEY`), download it and run it. On Windows, type
-`curl.exe` instead of `curl`.
-
-**Node.js** (22 or newer)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
-node quickstart.mjs
-```
-
-**Go** (1.27 or newer)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/main.go
-go run main.go
-```
-
-**Java** (17 JDK or newer)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/QuickStart.java
-java QuickStart.java
-```
-
-**C#** (.NET 10 SDK)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.cs
-dotnet run quickstart.cs
-```
-
-**Python** (3.11 or newer; on Windows, `python` or `py` instead of `python3`)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.py
-python3 quickstart.py
-```
-
-**Ruby** (a recent version)
-
-```sh
-curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.rb
-ruby quickstart.rb
-```
-
-Every one does the same five steps and prints:
-
-```
-1. Created tenant "quickstart-9b960f" and application app_aa36338d19a242c4befa39114e654a58
-2. Signed up ada-9b960f@example.com
-3. Signed in and got an access token (eyJhbGci..., 1142 characters)
-4. The token belongs to ada-9b960f@example.com (status: active)
-5. Chabi works! Next:
-   ...
-```
-
-That is the whole idea of Chabi: your app sends the sign-up and sign-in requests, gets an
-access token back, and uses it. Open the file to see each request, explained step by
-step. If you see `Error: ...` instead, the [quick start README](examples/quickstart#output)
-says what to do.
-
-### The full way: the same thing with curl, over REST, GraphQL and gRPC
-
-This shows the raw requests, and that one token works over every API. It needs `curl`
-and `jq`, and Chabi from step 1 still running:
-
-```sh
-K=http://localhost:8080; JSON="Content-Type: application/json"; ADMIN="Authorization: Bearer $CHABI_ADMIN_KEY"
-
-# 1. A tenant and an application
-TENANT=$(curl -s $K/api/v1/tenants -H "$ADMIN" -H "$JSON" -d '{"slug":"acme","name":"Acme"}' | jq -r .data.id)
-APP=$(curl -s $K/api/v1/tenants/$TENANT/applications -H "$ADMIN" -H "$JSON" -d '{"name":"web","type":"confidential"}')
-CLIENT="$(jq -r .data.client_id <<<"$APP"):$(jq -r .data.client_secret <<<"$APP")"
-
-# 2. Sign a user up and in: the requests your own forms would send
-CREDS='{"email":"ada@example.com","password":"correct horse battery"}'
-curl -s $K/api/v1/auth/register -u "$CLIENT" -H "$JSON" -d "$CREDS" >/dev/null
-TOKEN=$(curl -s $K/api/v1/auth/login -u "$CLIENT" -H "$JSON" -d "$CREDS" | jq -r .data.access_token)
-
-# 3. One token, every API
-curl -s $K/api/v1/users/me -H "Authorization: Bearer $TOKEN" | jq -c '.data | {email, status}'
-curl -s $K/graphql -H "Authorization: Bearer $TOKEN" -H "$JSON" -d '{"query":"{ me { user { email status } } }"}'
-```
-
-Output:
-
-```
-{"email":"ada@example.com","status":"active"}
-{"data":{"me":{"user":{"email":"ada@example.com","status":"active"}}}}
-```
-
-The same token works over gRPC too (here with [grpcurl](https://github.com/fullstorydev/grpcurl)):
-
-```sh
-grpcurl -plaintext -H "authorization: Bearer $TOKEN" localhost:9090 chabi.v1.AccountService/GetMe
-```
-```json
-{ "user": { "id": "dfb4f587-…", "tenantId": "000598dc-…", "email": "ada@example.com", "status": "active", … } }
-```
-
-The tenant's slug must be unique, so to run this a second time, change `acme`. The
-[API walkthrough](docs/walkthrough.md) explains every call, and adds roles, permissions,
-refresh and sign-out.
-
-When you are finished, including the full way above, remove Chabi and its data with
-`docker rm -f -v chabi`.
-
-**Next:**
-
-- [Getting started](docs/getting-started.md): run a complete Next.js and Go app on Chabi,
-  then build your own.
-- [API walkthrough](docs/walkthrough.md): all the API calls, from setup to signing out.
-- [Mobile, desktop and single-page apps](docs/walkthrough.md#apps-without-a-secret-authorization-code-with-pkce):
-  sign in without a client secret, using PKCE.
-
-## Protecting your API
-
-In Go, the [`guard`](src/guard) package uses only the standard library:
-
-```go
-g, err := guard.New(guard.Config{
-    Issuer:   "https://id.example.com",      // Chabi's CHABI_ISSUER
-    Audience: os.Getenv("CHABI_CLIENT_ID"),  // accept only tokens issued to this application
-})
-if err != nil {
-    log.Fatal(err)
-}
-
-mux.Handle("GET /orders",
-    g.Middleware(guard.RequirePermission("orders:read")(http.HandlerFunc(listOrders))))
-```
-
-In other languages, use a standard JWT library and check **all** of these:
-
-1. **The algorithm and signature.** Accept only your `CHABI_ACCESS_TOKEN_ALG` (RS512 by
-   default), and check the signature with Chabi's public keys.
-2. **`exp`, and `nbf` if present.** The token has not expired and is already valid.
-3. **`iss`.** It matches `CHABI_ISSUER`.
-4. **`aud`.** It is your application's client ID.
-5. **`token_use`.** It is `access`, so ID tokens are rejected.
-
-Then check that the user has the permission the request needs. Every API example below
-shows how.
 
 ## APIs
 
@@ -644,7 +649,11 @@ key changes and monitoring. The system design covers
 
 ## Configuration
 
-Chabi uses environment variables. These are the main ones:
+Chabi uses environment variables. The first to set are `CHABI_ADMIN_KEY`,
+`CHABI_ISSUER`, `CHABI_DB_DRIVER` and `CHABI_DB_DSN`.
+
+<details>
+<summary><b>The main settings</b></summary>
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -665,6 +674,8 @@ Chabi uses environment variables. These are the main ones:
 | `CHABI_MAILER` | `log` | `smtp` to send real email; `log` prints tokens to the log |
 | `CHABI_GRAPHQL_ENABLED` | `true` | Serve GraphQL at `POST /graphql` |
 | `CHABI_GRPC_ADDR` | *(empty)*; `:9090` in the image | gRPC listen address; empty disables it |
+
+</details>
 
 See [every setting](docs/configuration.md), or copy [`.env.example`](.env.example).
 
@@ -775,3 +786,5 @@ explains what was kept from it, what was replaced and why.
 Chabi is released under the [GNU General Public License v3.0](LICENSE).
 
 <p align="center"><sub><strong>CHABI (চাবি)</strong> — One Key. Every Identity.<br>Build secure identity infrastructure. Keep integration simple.</sub></p>
+
+<p align="center"><sub>Film music: 'Vanguard' by Scott Buckley, released under <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>. <a href="https://www.scottbuckley.com.au">www.scottbuckley.com.au</a>. Changes: shortened and lowered under the voice.</sub></p>
