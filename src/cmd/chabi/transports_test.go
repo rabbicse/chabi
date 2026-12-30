@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -36,7 +37,7 @@ func freeAddr(t *testing.T) string {
 // across REST, GraphQL and gRPC alike.
 func TestAllTransports(t *testing.T) {
 	grpcAddr := freeAddr(t)
-	in := start(t, t.TempDir(), map[string]string{"CHABI_GRPC_ADDR": grpcAddr},
+	in := start(t, t.TempDir(), map[string]string{"CHABI_GRPC_ADDR": grpcAddr, "CHABI_WEBHOOK_KEY": testWebhookKey},
 		graphqlapi.Extension(), grpcapi.Extension())
 	defer in.stop()
 
@@ -102,6 +103,46 @@ func TestAllTransports(t *testing.T) {
 		ClientId: id, ClientSecret: secret, Email: "ada@example.com", Password: "wrong"})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("gRPC wrong password: %v", err)
+	}
+
+	// A webhook made over REST is the same one over GraphQL and gRPC, and only
+	// the answer that made it has the secret.
+	var made struct {
+		Webhook struct{ ID string }
+		Secret  string
+	}
+	in.want("create a webhook", 201, &made, "POST", "/api/v1/tenants/"+tenantID+"/webhooks", testAdminKey,
+		map[string]any{"url": "https://siem.example.com/chabi", "event_types": []string{"user.*"}})
+	if made.Webhook.ID == "" || !strings.HasPrefix(made.Secret, "whsec_") {
+		t.Fatal("REST created a webhook without an ID or a secret")
+	}
+	req, _ = http.NewRequest("POST", in.base+"/graphql", strings.NewReader(
+		`{"query":"{ webhook(tenantId: \"`+tenantID+`\", id: \"`+made.Webhook.ID+`\") { id tenantId url eventTypes etag } }"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testAdminKey)
+	if res, err = http.DefaultClient.Do(req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var viaGraphQL struct {
+		Data struct {
+			Webhook struct{ ID, TenantID, URL, Etag string }
+		}
+	}
+	_ = json.Unmarshal(raw, &viaGraphQL)
+	g := viaGraphQL.Data.Webhook
+	if g.ID != made.Webhook.ID || g.TenantID != tenantID || g.URL != "https://siem.example.com/chabi" || strings.Contains(string(raw), made.Secret) {
+		t.Fatalf("GraphQL webhook: %d %+v", res.StatusCode, g)
+	}
+	admin := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+testAdminKey)
+	hook, err := chabipb.NewWebhookServiceClient(conn).GetWebhook(admin, &chabipb.GetWebhookRequest{TenantId: &tenantID, Id: made.Webhook.ID})
+	if w := hook.GetWebhook(); err != nil || w.GetId() != g.ID || w.GetTenantId() != tenantID || w.GetUrl() != g.URL || w.GetEtag() != g.Etag ||
+		strings.Contains(hook.String(), made.Secret) {
+		t.Fatalf("gRPC GetWebhook: %v, tag %q; GraphQL has %q", err, hook.GetWebhook().GetEtag(), g.Etag)
 	}
 }
 
