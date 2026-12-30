@@ -134,6 +134,26 @@ class AuthServiceStub:
                 request_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.FromString,
                 _registered_method=True)
+        self.InspectInvitation = channel.unary_unary(
+                '/chabi.v1.AuthService/InspectInvitation',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.InspectInvitationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.InspectInvitationResponse.FromString,
+                _registered_method=True)
+        self.AcceptInvitation = channel.unary_unary(
+                '/chabi.v1.AuthService/AcceptInvitation',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.AcceptInvitationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.AcceptInvitationResponse.FromString,
+                _registered_method=True)
+        self.StartOPAQUEInvitation = channel.unary_unary(
+                '/chabi.v1.AuthService/StartOPAQUEInvitation',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationResponse.FromString,
+                _registered_method=True)
+        self.FinishOPAQUEInvitation = channel.unary_unary(
+                '/chabi.v1.AuthService/FinishOPAQUEInvitation',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationResponse.FromString,
+                _registered_method=True)
         self.StartOPAQUEReset = channel.unary_unary(
                 '/chabi.v1.AuthService/StartOPAQUEReset',
                 request_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEResetRequest.SerializeToString,
@@ -425,6 +445,68 @@ class AuthServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def InspectInvitation(self, request, context):
+        """InspectInvitation says what an invitation token is for, before the person
+        accepts. It does not use the token up. Use the application's credentials as
+        for Register.
+
+        The token is a secret: send it only in the request, and never log it. Every
+        token that does not work, whether unknown, used, expired, revoked, replaced
+        or of another tenant, gets the same answer here and in the other RPCs for the
+        invited person. So does one that would give the permission "chabi:admin" when
+        the one who sent it is no administrator any more. The answer is
+        INVALID_ARGUMENT, reason "invalid_verification_token". New, not
+        independently reviewed.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def AcceptInvitation(self, request, context):
+        """AcceptInvitation creates the invited user, with the roles, the groups and
+        the field values of the invitation, and uses the token up. It works also
+        while the tenant has closed sign-up. It does not sign the user in. The
+        address counts as verified if Chabi mailed the token; otherwise the
+        verification email is sent, as by Register.
+
+        The token is judged before the password. A password, name or field that is
+        refused (INVALID_ARGUMENT, "validation_failed") does not use the token up.
+        If the address got an account meanwhile, it is ALREADY_EXISTS "email_taken"
+        and that account is left alone. While another call is accepting the same
+        invitation, it can be ALREADY_EXISTS "invitation_in_progress". New, not
+        independently reviewed.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartOPAQUEInvitation(self, request, context):
+        """StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
+        what AcceptInvitation does, except the password, which never reaches the
+        server: the application must apply its own password rules. An address that
+        got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+        Nothing is used
+        up. Finish with FinishOPAQUEInvitation within expires_in seconds.
+        Experimental, off by default, not independently reviewed; NOT_FOUND unless
+        CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FinishOPAQUEInvitation(self, request, context):
+        """FinishOPAQUEInvitation creates the user with the record the client made, and
+        answers as AcceptInvitation does. Send the token the start was made with; it
+        is checked again. A registration_id that is invalid, expired or was started
+        with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+        token up: start again.
+        Experimental, off by default, not independently reviewed; NOT_FOUND unless
+        CHABI_OPAQUE_KEY is set.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def StartOPAQUEReset(self, request, context):
         """StartOPAQUEReset starts a password reset with OPAQUE, with the token from
         the reset email (ForgotPassword). Use the application's credentials as
@@ -625,6 +707,26 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     servicer.FinishOPAQUERegister,
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.SerializeToString,
+            ),
+            'InspectInvitation': grpc.unary_unary_rpc_method_handler(
+                    servicer.InspectInvitation,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.InspectInvitationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.InspectInvitationResponse.SerializeToString,
+            ),
+            'AcceptInvitation': grpc.unary_unary_rpc_method_handler(
+                    servicer.AcceptInvitation,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.AcceptInvitationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.AcceptInvitationResponse.SerializeToString,
+            ),
+            'StartOPAQUEInvitation': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartOPAQUEInvitation,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationResponse.SerializeToString,
+            ),
+            'FinishOPAQUEInvitation': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishOPAQUEInvitation,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationResponse.SerializeToString,
             ),
             'StartOPAQUEReset': grpc.unary_unary_rpc_method_handler(
                     servicer.StartOPAQUEReset,
@@ -1046,6 +1148,114 @@ class AuthService:
             '/chabi.v1.AuthService/FinishOPAQUERegister',
             chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterRequest.SerializeToString,
             chabi_dot_v1_dot_auth__pb2.FinishOPAQUERegisterResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def InspectInvitation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/InspectInvitation',
+            chabi_dot_v1_dot_auth__pb2.InspectInvitationRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.InspectInvitationResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AcceptInvitation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/AcceptInvitation',
+            chabi_dot_v1_dot_auth__pb2.AcceptInvitationRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.AcceptInvitationResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartOPAQUEInvitation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/StartOPAQUEInvitation',
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.StartOPAQUEInvitationResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FinishOPAQUEInvitation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/FinishOPAQUEInvitation',
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.FinishOPAQUEInvitationResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -149,6 +149,48 @@ type AuthServiceClient interface {
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error)
+	// InspectInvitation says what an invitation token is for, before the person
+	// accepts. It does not use the token up. Use the application's credentials as
+	// for Register.
+	//
+	// The token is a secret: send it only in the request, and never log it. Every
+	// token that does not work, whether unknown, used, expired, revoked, replaced
+	// or of another tenant, gets the same answer here and in the other RPCs for the
+	// invited person. So does one that would give the permission "chabi:admin" when
+	// the one who sent it is no administrator any more. The answer is
+	// INVALID_ARGUMENT, reason "invalid_verification_token". New, not
+	// independently reviewed.
+	InspectInvitation(ctx context.Context, in *InspectInvitationRequest, opts ...grpc.CallOption) (*InspectInvitationResponse, error)
+	// AcceptInvitation creates the invited user, with the roles, the groups and
+	// the field values of the invitation, and uses the token up. It works also
+	// while the tenant has closed sign-up. It does not sign the user in. The
+	// address counts as verified if Chabi mailed the token; otherwise the
+	// verification email is sent, as by Register.
+	//
+	// The token is judged before the password. A password, name or field that is
+	// refused (INVALID_ARGUMENT, "validation_failed") does not use the token up.
+	// If the address got an account meanwhile, it is ALREADY_EXISTS "email_taken"
+	// and that account is left alone. While another call is accepting the same
+	// invitation, it can be ALREADY_EXISTS "invitation_in_progress". New, not
+	// independently reviewed.
+	AcceptInvitation(ctx context.Context, in *AcceptInvitationRequest, opts ...grpc.CallOption) (*AcceptInvitationResponse, error)
+	// StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
+	// what AcceptInvitation does, except the password, which never reaches the
+	// server: the application must apply its own password rules. An address that
+	// got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+	// Nothing is used
+	// up. Finish with FinishOPAQUEInvitation within expires_in seconds.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+	// CHABI_OPAQUE_KEY is set.
+	StartOPAQUEInvitation(ctx context.Context, in *StartOPAQUEInvitationRequest, opts ...grpc.CallOption) (*StartOPAQUEInvitationResponse, error)
+	// FinishOPAQUEInvitation creates the user with the record the client made, and
+	// answers as AcceptInvitation does. Send the token the start was made with; it
+	// is checked again. A registration_id that is invalid, expired or was started
+	// with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+	// token up: start again.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+	// CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEInvitation(ctx context.Context, in *FinishOPAQUEInvitationRequest, opts ...grpc.CallOption) (*FinishOPAQUEInvitationResponse, error)
 	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
 	// the reset email (ForgotPassword). Use the application's credentials as
 	// for ForgotPassword. The token is not used up until the finish:
@@ -344,6 +386,42 @@ func (c *authServiceClient) StartOPAQUERegister(ctx context.Context, in *StartOP
 func (c *authServiceClient) FinishOPAQUERegister(ctx context.Context, in *FinishOPAQUERegisterRequest, opts ...grpc.CallOption) (*FinishOPAQUERegisterResponse, error) {
 	out := new(FinishOPAQUERegisterResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUERegister", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) InspectInvitation(ctx context.Context, in *InspectInvitationRequest, opts ...grpc.CallOption) (*InspectInvitationResponse, error) {
+	out := new(InspectInvitationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/InspectInvitation", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) AcceptInvitation(ctx context.Context, in *AcceptInvitationRequest, opts ...grpc.CallOption) (*AcceptInvitationResponse, error) {
+	out := new(AcceptInvitationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/AcceptInvitation", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOPAQUEInvitation(ctx context.Context, in *StartOPAQUEInvitationRequest, opts ...grpc.CallOption) (*StartOPAQUEInvitationResponse, error) {
+	out := new(StartOPAQUEInvitationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/StartOPAQUEInvitation", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) FinishOPAQUEInvitation(ctx context.Context, in *FinishOPAQUEInvitationRequest, opts ...grpc.CallOption) (*FinishOPAQUEInvitationResponse, error) {
+	out := new(FinishOPAQUEInvitationResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/FinishOPAQUEInvitation", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -584,6 +662,48 @@ type AuthServiceServer interface {
 	// Experimental, off by default, not independently reviewed; NOT_FOUND
 	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error)
+	// InspectInvitation says what an invitation token is for, before the person
+	// accepts. It does not use the token up. Use the application's credentials as
+	// for Register.
+	//
+	// The token is a secret: send it only in the request, and never log it. Every
+	// token that does not work, whether unknown, used, expired, revoked, replaced
+	// or of another tenant, gets the same answer here and in the other RPCs for the
+	// invited person. So does one that would give the permission "chabi:admin" when
+	// the one who sent it is no administrator any more. The answer is
+	// INVALID_ARGUMENT, reason "invalid_verification_token". New, not
+	// independently reviewed.
+	InspectInvitation(context.Context, *InspectInvitationRequest) (*InspectInvitationResponse, error)
+	// AcceptInvitation creates the invited user, with the roles, the groups and
+	// the field values of the invitation, and uses the token up. It works also
+	// while the tenant has closed sign-up. It does not sign the user in. The
+	// address counts as verified if Chabi mailed the token; otherwise the
+	// verification email is sent, as by Register.
+	//
+	// The token is judged before the password. A password, name or field that is
+	// refused (INVALID_ARGUMENT, "validation_failed") does not use the token up.
+	// If the address got an account meanwhile, it is ALREADY_EXISTS "email_taken"
+	// and that account is left alone. While another call is accepting the same
+	// invitation, it can be ALREADY_EXISTS "invitation_in_progress". New, not
+	// independently reviewed.
+	AcceptInvitation(context.Context, *AcceptInvitationRequest) (*AcceptInvitationResponse, error)
+	// StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
+	// what AcceptInvitation does, except the password, which never reaches the
+	// server: the application must apply its own password rules. An address that
+	// got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+	// Nothing is used
+	// up. Finish with FinishOPAQUEInvitation within expires_in seconds.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+	// CHABI_OPAQUE_KEY is set.
+	StartOPAQUEInvitation(context.Context, *StartOPAQUEInvitationRequest) (*StartOPAQUEInvitationResponse, error)
+	// FinishOPAQUEInvitation creates the user with the record the client made, and
+	// answers as AcceptInvitation does. Send the token the start was made with; it
+	// is checked again. A registration_id that is invalid, expired or was started
+	// with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+	// token up: start again.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+	// CHABI_OPAQUE_KEY is set.
+	FinishOPAQUEInvitation(context.Context, *FinishOPAQUEInvitationRequest) (*FinishOPAQUEInvitationResponse, error)
 	// StartOPAQUEReset starts a password reset with OPAQUE, with the token from
 	// the reset email (ForgotPassword). Use the application's credentials as
 	// for ForgotPassword. The token is not used up until the finish:
@@ -708,6 +828,18 @@ func (UnimplementedAuthServiceServer) StartOPAQUERegister(context.Context, *Star
 }
 func (UnimplementedAuthServiceServer) FinishOPAQUERegister(context.Context, *FinishOPAQUERegisterRequest) (*FinishOPAQUERegisterResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUERegister not implemented")
+}
+func (UnimplementedAuthServiceServer) InspectInvitation(context.Context, *InspectInvitationRequest) (*InspectInvitationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method InspectInvitation not implemented")
+}
+func (UnimplementedAuthServiceServer) AcceptInvitation(context.Context, *AcceptInvitationRequest) (*AcceptInvitationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AcceptInvitation not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOPAQUEInvitation(context.Context, *StartOPAQUEInvitationRequest) (*StartOPAQUEInvitationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUEInvitation not implemented")
+}
+func (UnimplementedAuthServiceServer) FinishOPAQUEInvitation(context.Context, *FinishOPAQUEInvitationRequest) (*FinishOPAQUEInvitationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FinishOPAQUEInvitation not implemented")
 }
 func (UnimplementedAuthServiceServer) StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartOPAQUEReset not implemented")
@@ -970,6 +1102,78 @@ func _AuthService_FinishOPAQUERegister_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_InspectInvitation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectInvitationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).InspectInvitation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/InspectInvitation",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).InspectInvitation(ctx, req.(*InspectInvitationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_AcceptInvitation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AcceptInvitationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).AcceptInvitation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/AcceptInvitation",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).AcceptInvitation(ctx, req.(*AcceptInvitationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartOPAQUEInvitation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOPAQUEInvitationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOPAQUEInvitation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/StartOPAQUEInvitation",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOPAQUEInvitation(ctx, req.(*StartOPAQUEInvitationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_FinishOPAQUEInvitation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishOPAQUEInvitationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).FinishOPAQUEInvitation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/FinishOPAQUEInvitation",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).FinishOPAQUEInvitation(ctx, req.(*FinishOPAQUEInvitationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_StartOPAQUEReset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartOPAQUEResetRequest)
 	if err := dec(in); err != nil {
@@ -1222,6 +1426,22 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "FinishOPAQUERegister",
 			Handler:    _AuthService_FinishOPAQUERegister_Handler,
+		},
+		{
+			MethodName: "InspectInvitation",
+			Handler:    _AuthService_InspectInvitation_Handler,
+		},
+		{
+			MethodName: "AcceptInvitation",
+			Handler:    _AuthService_AcceptInvitation_Handler,
+		},
+		{
+			MethodName: "StartOPAQUEInvitation",
+			Handler:    _AuthService_StartOPAQUEInvitation_Handler,
+		},
+		{
+			MethodName: "FinishOPAQUEInvitation",
+			Handler:    _AuthService_FinishOPAQUEInvitation_Handler,
 		},
 		{
 			MethodName: "StartOPAQUEReset",

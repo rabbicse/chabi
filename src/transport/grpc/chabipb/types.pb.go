@@ -225,7 +225,8 @@ type TenantPolicy struct {
 	// Who can create an account by themselves: anyone ("open", the default) or
 	// nobody ("invited"). With "invited", Register, the OPAQUE sign-up pair and a
 	// sign-in with a provider account that is not linked fail with
-	// PERMISSION_DENIED, "sign_up_closed". Administrators can still create users.
+	// PERMISSION_DENIED, "sign_up_closed". Administrators can still create users
+	// and invite people.
 	// New, not independently reviewed.
 	SignUp string `protobuf:"bytes,8,opt,name=sign_up,json=signUp,proto3" json:"sign_up,omitempty"`
 }
