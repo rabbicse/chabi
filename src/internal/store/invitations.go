@@ -9,7 +9,9 @@ import (
 )
 
 // ErrInvitationBusy means that another call is accepting the invitation at this
-// moment. Only a store without transactions returns it.
+// moment, or was stopped while it did so less than a minute ago. Only a store
+// without transactions returns it, from AcceptInvitation, ResendInvitation,
+// RevokeInvitation and, about the invitation to be replaced, CreateInvitation.
 var ErrInvitationBusy = errors.New("invitation is being accepted")
 
 // InvitationFilter narrows a tenant's invitations. An empty Status matches all;
@@ -86,7 +88,9 @@ type Invitations interface {
 	// the store has them, and replacedID is its ID. It returns
 	// domain.ErrNotFound if there is no tenant inv.TenantID, and
 	// domain.ErrConflict if the ID or the token hash is used, in any tenant, or
-	// if others kept inviting the same address at the same moment.
+	// if others kept inviting the same address at the same moment. It returns
+	// ErrInvitationBusy, and does not store inv, while the pending one is being
+	// accepted.
 	CreateInvitation(ctx context.Context, inv *domain.Invitation) (replacedID string, err error)
 	GetInvitation(ctx context.Context, tenantID, id string, now time.Time) (*domain.Invitation, error)
 	// GetInvitationByTokenHash returns the pending invitation of any tenant that
@@ -98,14 +102,17 @@ type Invitations interface {
 	// InvitedBy and UpdatedAt, only if the invitation is pending, expired or
 	// not, and its token hash is still oldHash; otherwise domain.ErrNotFound. So
 	// of two resends at once only one succeeds. If it had expired at
-	// inv.UpdatedAt, its Fields are cleared and do not come back.
+	// inv.UpdatedAt, its Fields are cleared and do not come back. While it is
+	// being accepted, it returns ErrInvitationBusy.
 	ResendInvitation(ctx context.Context, inv *domain.Invitation, oldHash string) error
 	// RevokeInvitation closes a pending invitation, expired or not. Otherwise it
-	// returns domain.ErrNotFound.
+	// returns domain.ErrNotFound, or ErrInvitationBusy while it is being
+	// accepted.
 	RevokeInvitation(ctx context.Context, tenantID, id string, at time.Time) error
 	// AcceptInvitation creates a.User with the roles, the groups and the OPAQUE
 	// record, and closes the invitation as accepted with that user, all or
-	// nothing. Of several calls for one invitation exactly one succeeds. Roles
+	// nothing. Of several calls for one invitation exactly one succeeds; the
+	// others may get ErrInvitationBusy instead of domain.ErrNotFound. Roles
 	// and groups that are not in the tenant are skipped and reported.
 	//
 	// It returns domain.ErrNotFound unless the invitation is in a.User.TenantID,

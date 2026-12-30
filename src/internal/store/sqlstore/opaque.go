@@ -14,6 +14,13 @@ func (s *Store) SetOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, upd
 	return mapErr(retryDeadlock(ctx, func() error { return s.setOPAQUERecord(ctx, r, updatedAt, expect) }))
 }
 
+const insertOPAQUERecord = "INSERT INTO opaque_records (user_id, tenant_id, id, suite, record, created_at) VALUES (?,?,?,?,?,?)"
+
+// opaqueArgs are the arguments of insertOPAQUERecord.
+func opaqueArgs(r *domain.OPAQUERecord) []any {
+	return []any{r.UserID, r.TenantID, r.ID, r.Suite, base64.StdEncoding.EncodeToString(r.Record), ms(r.CreatedAt)}
+}
+
 // setOPAQUERecord makes one attempt, in one transaction. It returns driver
 // errors unchanged so that its caller can recognise a deadlock.
 func (s *Store) setOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, updatedAt, expect time.Time) error {
@@ -44,8 +51,7 @@ func (s *Store) setOPAQUERecord(ctx context.Context, r *domain.OPAQUERecord, upd
 	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM opaque_records WHERE user_id = ?"), r.UserID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO opaque_records (user_id, tenant_id, id, suite, record, created_at)
-		VALUES (?,?,?,?,?,?)`), r.UserID, r.TenantID, r.ID, r.Suite, base64.StdEncoding.EncodeToString(r.Record), ms(r.CreatedAt)); err != nil {
+	if _, err := tx.ExecContext(ctx, s.q(insertOPAQUERecord), opaqueArgs(r)...); err != nil {
 		return err
 	}
 	return tx.Commit()

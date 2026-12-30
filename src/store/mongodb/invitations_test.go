@@ -1,0 +1,443 @@
+package mongostore
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/store"
+)
+
+// stopper stops a call at one of its commands, as if Chabi had crashed there,
+// or was very slow: the call can go on later.
+type stopper struct {
+	mu   sync.Mutex
+	next *stop
+}
+
+type stop struct {
+	command, collection string
+	after               bool // stop at whatever command follows this one
+	reached, resume     chan struct{}
+}
+
+func (s *stopper) hook(command, collection string, _ bson.Raw) {
+	s.mu.Lock()
+	x := s.next
+	if x == nil || (x.command != "" && (x.command != command || x.collection != collection)) {
+		s.mu.Unlock()
+		return
+	}
+	if x.after {
+		x.after, x.command = false, ""
+		s.mu.Unlock()
+		return
+	}
+	s.next = nil
+	s.mu.Unlock()
+	close(x.reached)
+	<-x.resume
+}
+
+// run starts fn and returns once it has stopped. The function it returns lets
+// it go on and returns its error. No other call may run until then.
+func (s *stopper) run(t *testing.T, x stop, fn func() error) (resume func() error) {
+	t.Helper()
+	x.reached, x.resume = make(chan struct{}), make(chan struct{})
+	s.mu.Lock()
+	s.next = &x
+	s.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	release := sync.OnceFunc(func() { close(x.resume) })
+	t.Cleanup(release)
+	select {
+	case <-x.reached:
+	case err := <-done:
+		t.Fatalf("the call ended with %v before it reached the place to stop", err)
+	}
+	return func() error {
+		release()
+		return <-done
+	}
+}
+
+var (
+	beforeUser  = stop{command: "insert", collection: "users"}
+	afterUser   = stop{command: "insert", collection: "users", after: true}
+	beforeClose = stop{command: "update", collection: "invitations"}
+)
+
+func stoppable(t *testing.T) (*Store, *stopper) {
+	s := &stopper{}
+	return newStore(t, s.hook), s
+}
+
+func addTenant(t *testing.T, st *Store) string {
+	t.Helper()
+	tn := &domain.Tenant{ID: security.NewID(), Slug: security.NewID(), Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}
+	must(t, st.CreateTenant(t.Context(), tn))
+	return tn.ID
+}
+
+func newInvitation(tenantID string) *domain.Invitation {
+	return &domain.Invitation{ID: security.NewID(), TenantID: tenantID, Email: "ada@example.com", TokenHash: security.NewID(),
+		Fields: map[string]json.RawMessage{"f": json.RawMessage(`"secret"`)}, InvitedByType: "root",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}
+}
+
+// invite makes an invitation in a new tenant that gives the role "editor" and
+// the group "staff", which has the role "viewer".
+func invite(t *testing.T, st *Store) *domain.Invitation {
+	t.Helper()
+	inv := newInvitation(addTenant(t, st))
+	g := addGroup(t, st, inv.TenantID, "staff")
+	must(t, st.AssignGroupRole(t.Context(), inv.TenantID, g.ID, addRole(t, st, inv.TenantID, "viewer").ID, now))
+	inv.RoleIDs, inv.GroupIDs = []string{addRole(t, st, inv.TenantID, "editor").ID}, []string{g.ID}
+	_, err := st.CreateInvitation(t.Context(), inv)
+	must(t, err)
+	return inv
+}
+
+// acceptance accepts inv with a new user who has an OPAQUE record.
+func acceptance(inv *domain.Invitation, at time.Time) store.InvitationAcceptance {
+	u := &domain.User{ID: security.NewID(), TenantID: inv.TenantID, Email: inv.Email, Status: domain.StatusActive,
+		Fields: map[string]json.RawMessage{"f": json.RawMessage(`"secret"`)}, CreatedAt: at, UpdatedAt: at}
+	r := &domain.OPAQUERecord{ID: security.NewID(), TenantID: inv.TenantID, UserID: u.ID, Suite: 1, Record: []byte{1}, CreatedAt: at}
+	u.PasswordHash = r.PasswordHash()
+	return store.InvitationAcceptance{InvitationID: inv.ID, TokenHash: inv.TokenHash, User: u,
+		RoleIDs: inv.RoleIDs, GroupIDs: inv.GroupIDs, OPAQUE: r, At: at}
+}
+
+func accept(t *testing.T, st *Store, a store.InvitationAcceptance) func() error {
+	return func() error { _, err := st.AcceptInvitation(t.Context(), a); return err }
+}
+
+func wantErr(t *testing.T, what string, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: got %v (%T), want %v (%T)", what, err, err, want, want)
+	}
+}
+
+func wantUsers(t *testing.T, st *Store, tenantID string, want int64) {
+	t.Helper()
+	if n := count(t, st.users, bson.D{eq("tenant_id", tenantID)}); n != want {
+		t.Fatalf("the tenant has %d users, want %d", n, want)
+	}
+}
+
+func wantStatus(t *testing.T, st *Store, inv *domain.Invitation, status string) *domain.Invitation {
+	t.Helper()
+	got, err := st.GetInvitation(t.Context(), inv.TenantID, inv.ID, now)
+	must(t, err)
+	if got.Status != status {
+		t.Fatalf("the invitation is %s, want %s", got.Status, status)
+	}
+	return got
+}
+
+// wantAccepted checks that a's user is the only one of the tenant and is
+// complete, and that the invitation is accepted with them.
+func wantAccepted(t *testing.T, st *Store, inv *domain.Invitation, a store.InvitationAcceptance) {
+	t.Helper()
+	wantUsers(t, st, inv.TenantID, 1)
+	u, err := st.GetUser(t.Context(), inv.TenantID, a.User.ID)
+	must(t, err)
+	if string(u.Fields["f"]) != `"secret"` {
+		t.Fatalf("the user has the field values %q", u.Fields)
+	}
+	wantNames(t, "effective roles", effectiveRoles(t, st, inv.TenantID, u.ID), "editor from direct", "viewer from staff")
+	wantNames(t, "groups", groupsOfUser(t, st, inv.TenantID, u.ID), "staff")
+	r, err := st.GetOPAQUERecord(t.Context(), inv.TenantID, u.ID)
+	must(t, err)
+	if r.ID != a.OPAQUE.ID {
+		t.Fatalf("the user has the OPAQUE record %s, want %s", r.ID, a.OPAQUE.ID)
+	}
+	got := wantStatus(t, st, inv, domain.InvitationAccepted)
+	if got.UserID != u.ID || got.Fields != nil || got.ClosedAt == nil || !got.ClosedAt.Equal(a.At) || !got.DeleteAt.Equal(a.At.Add(domain.InvitationRetention)) {
+		t.Fatalf("the accepted invitation is %+v", got)
+	}
+}
+
+// TestMongoInvitationHalfFinished stops an acceptance after its claim and after
+// its user was inserted. For a minute nobody else can accept. Then there is one
+// complete user, and there still is when the first acceptance goes on.
+func TestMongoInvitationHalfFinished(t *testing.T) {
+	st, s := stoppable(t)
+	for _, c := range []struct {
+		name       string
+		at         stop
+		userExists bool
+		newAddress bool // the user changes their address before the next acceptance
+	}{
+		{"after the claim", beforeUser, false, false},
+		{"after the insert", afterUser, true, false},
+		{"after the insert, with a new address", afterUser, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inv := invite(t, st)
+			first := acceptance(inv, now)
+			resume := s.run(t, c.at, accept(t, st, first))
+			for _, at := range []time.Time{now, now.Add(time.Minute - time.Millisecond)} {
+				wantErr(t, "a second acceptance within the minute", accept(t, st, acceptance(inv, at))(), store.ErrInvitationBusy)
+			}
+			wantStatus(t, st, inv, domain.InvitationPending)
+			if c.newAddress {
+				u := *first.User
+				u.Email = "new@example.com"
+				must(t, st.UpdateUser(t.Context(), &u, time.Time{}))
+			}
+
+			second := acceptance(inv, now.Add(time.Minute))
+			out, err := st.AcceptInvitation(t.Context(), second)
+			winner := second
+			var wantResumed error = domain.ErrConflict
+			if c.userExists {
+				wantErr(t, "an acceptance after the minute", err, domain.ErrConflict)
+				if out.RecoveredUserID != first.User.ID {
+					t.Fatalf("recovered user %q, want %q", out.RecoveredUserID, first.User.ID)
+				}
+				winner, wantResumed = first, nil
+			} else {
+				must(t, err)
+			}
+			wantAccepted(t, st, inv, winner)
+			wantErr(t, "the first acceptance", resume(), wantResumed)
+			wantAccepted(t, st, inv, winner)
+			wantErr(t, "a third acceptance", accept(t, st, acceptance(inv, now.Add(2*time.Minute)))(), domain.ErrNotFound)
+		})
+	}
+}
+
+// TestMongoInvitationLostClaim: an acceptance goes on after its claim has run
+// out and another one took over.
+func TestMongoInvitationLostClaim(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+
+	t.Run("the address is taken", func(t *testing.T) {
+		inv := invite(t, st)
+		resume := s.run(t, beforeUser, accept(t, st, acceptance(inv, now)))
+		second := acceptance(inv, now.Add(time.Minute))
+		must(t, accept(t, st, second)())
+		wantErr(t, "the slow acceptance", resume(), domain.ErrConflict)
+		wantAccepted(t, st, inv, second)
+	})
+
+	t.Run("the address is free again", func(t *testing.T) {
+		inv := invite(t, st)
+		first, second := acceptance(inv, now), acceptance(inv, now.Add(time.Minute))
+		resume := s.run(t, beforeUser, accept(t, st, first))
+		must(t, accept(t, st, second)())
+		moved := *second.User
+		moved.Email = "new@example.com"
+		must(t, st.UpdateUser(ctx, &moved, time.Time{}))
+		wantErr(t, "the slow acceptance", resume(), domain.ErrNotFound)
+		_, err := st.GetUser(ctx, inv.TenantID, first.User.ID)
+		wantErr(t, "the user of the slow acceptance", err, domain.ErrNotFound)
+		wantAccepted(t, st, inv, second)
+	})
+
+	// The second acceptance has found the user of the first and is about to
+	// close the invitation with them when the first one removes them. The
+	// invitation must not end as accepted by nobody.
+	t.Run("the user is withdrawn during the recovery", func(t *testing.T) {
+		inv := invite(t, st)
+		resumeFirst := s.run(t, afterUser, accept(t, st, acceptance(inv, now)))
+		resumeSecond := s.run(t, beforeClose, accept(t, st, acceptance(inv, now.Add(time.Minute))))
+		wantErr(t, "the slow acceptance", resumeFirst(), domain.ErrNotFound)
+		wantErr(t, "the second acceptance", resumeSecond(), store.ErrInvitationBusy)
+		wantUsers(t, st, inv.TenantID, 0)
+		wantStatus(t, st, inv, domain.InvitationPending)
+		third := acceptance(inv, now.Add(time.Minute))
+		must(t, accept(t, st, third)())
+		wantAccepted(t, st, inv, third)
+	})
+}
+
+// TestMongoInvitationRevokeAfterCrash: a revoke, a resend and a new invitation
+// have to wait while a claim is live. After that they find an accepted
+// invitation if the user exists, and otherwise do their work, and the
+// acceptance fails when it goes on.
+func TestMongoInvitationRevokeAfterCrash(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	for name, c := range map[string]struct {
+		do     func(inv *domain.Invitation, at time.Time) error
+		status string // of the invitation, if there is no user
+	}{
+		"revoke": {func(inv *domain.Invitation, at time.Time) error {
+			return st.RevokeInvitation(ctx, inv.TenantID, inv.ID, at)
+		}, domain.InvitationRevoked},
+		"resend": {func(inv *domain.Invitation, at time.Time) error {
+			again := *inv
+			again.TokenHash, again.UpdatedAt = security.NewID(), at
+			return st.ResendInvitation(ctx, &again, inv.TokenHash)
+		}, domain.InvitationPending},
+		"replace": {func(inv *domain.Invitation, at time.Time) error {
+			next := newInvitation(inv.TenantID)
+			next.CreatedAt = at
+			replaced, err := st.CreateInvitation(ctx, next)
+			if err == nil && replaced == "" {
+				return domain.ErrNotFound // it found no pending invitation
+			}
+			return err
+		}, domain.InvitationRevoked},
+	} {
+		t.Run(name+" with the user", func(t *testing.T) {
+			inv := invite(t, st)
+			a := acceptance(inv, now)
+			resume := s.run(t, afterUser, accept(t, st, a))
+			wantErr(t, "within the minute", c.do(inv, now.Add(time.Minute-time.Millisecond)), store.ErrInvitationBusy)
+			wantErr(t, "after the minute", c.do(inv, now.Add(time.Minute)), domain.ErrNotFound)
+			wantAccepted(t, st, inv, a)
+			must(t, resume())
+			wantAccepted(t, st, inv, a)
+		})
+		t.Run(name+" without the user", func(t *testing.T) {
+			inv := invite(t, st)
+			resume := s.run(t, beforeUser, accept(t, st, acceptance(inv, now)))
+			wantErr(t, "within the minute", c.do(inv, now.Add(time.Minute-time.Millisecond)), store.ErrInvitationBusy)
+			must(t, c.do(inv, now.Add(time.Minute)))
+			wantErr(t, "the acceptance", resume(), domain.ErrNotFound)
+			wantStatus(t, st, inv, c.status)
+			wantUsers(t, st, inv.TenantID, 0)
+		})
+	}
+}
+
+// TestMongoInvitationPurgeAfterCrash: a purge leaves a live claim alone and
+// settles one that has run out, before it clears the fields.
+func TestMongoInvitationPurgeAfterCrash(t *testing.T) {
+	st, s := stoppable(t)
+	fields := func(inv *domain.Invitation) bool {
+		return count(t, st.invitations, bson.D{eq("_id", inv.ID), eq("fields", bson.D{eq("$ne", nil)})}) == 1
+	}
+	for _, userExists := range []bool{true, false} {
+		inv := newInvitation(addTenant(t, st))
+		inv.ExpiresAt = now.Add(time.Second)
+		_, err := st.CreateInvitation(t.Context(), inv)
+		must(t, err)
+		a, at := acceptance(inv, now), beforeUser
+		if userExists {
+			at = afterUser
+		}
+		resume := s.run(t, at, accept(t, st, a))
+		purge := func(at time.Time) {
+			t.Helper()
+			if n, err := st.PurgeInvitations(t.Context(), at); err != nil || n != 0 {
+				t.Fatalf("purge: %d deleted, %v", n, err)
+			}
+		}
+		purge(now.Add(time.Minute - time.Millisecond))
+		if !fields(inv) {
+			t.Fatal("the purge changed an invitation that is being accepted")
+		}
+		purge(now.Add(time.Minute))
+		if fields(inv) {
+			t.Fatal("the fields are still there after the purge")
+		}
+		if userExists {
+			if got := wantStatus(t, st, inv, domain.InvitationAccepted); got.UserID != a.User.ID {
+				t.Fatalf("accepted with %q, want %q", got.UserID, a.User.ID)
+			}
+			must(t, resume())
+			wantUsers(t, st, inv.TenantID, 1)
+			continue
+		}
+		wantStatus(t, st, inv, domain.InvitationPending)
+		wantErr(t, "the acceptance", resume(), domain.ErrNotFound)
+		wantUsers(t, st, inv.TenantID, 0)
+	}
+}
+
+// TestMongoInvitationSettledByOther: the acceptance finds that somebody has
+// closed the invitation with its user. That is a success, reported like any
+// other.
+func TestMongoInvitationSettledByOther(t *testing.T) {
+	st, s := stoppable(t)
+	inv := invite(t, st)
+	a := acceptance(inv, now)
+	a.RoleIDs = append(slices.Clone(a.RoleIDs), "gone")
+	var out store.InvitationOutcome
+	resume := s.run(t, afterUser, func() (err error) { out, err = st.AcceptInvitation(t.Context(), a); return err })
+	wantErr(t, "a revoke after the minute", st.RevokeInvitation(t.Context(), inv.TenantID, inv.ID, now.Add(time.Minute)), domain.ErrNotFound)
+	wantAccepted(t, st, inv, a)
+	must(t, resume())
+	if !slices.Equal(out.SkippedRoles, []string{"gone"}) || out.RecoveredUserID != "" {
+		t.Fatalf("outcome %+v, want the skipped role only", out)
+	}
+	wantAccepted(t, st, inv, a)
+}
+
+// TestMongoInvitationRoleDeletedDuringAccept: a role and a group are deleted
+// after the acceptance has read them. The user is created and has neither.
+func TestMongoInvitationRoleDeletedDuringAccept(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	inv := invite(t, st)
+	role, group := addRole(t, st, inv.TenantID, "gone"), addGroup(t, st, inv.TenantID, "gone")
+	a := acceptance(inv, now)
+	a.RoleIDs, a.GroupIDs = append(slices.Clone(a.RoleIDs), role.ID), append(slices.Clone(a.GroupIDs), group.ID)
+	resume := s.run(t, beforeUser, accept(t, st, a))
+	must(t, st.DeleteRole(ctx, inv.TenantID, role.ID))
+	must(t, st.DeleteGroup(ctx, inv.TenantID, group.ID))
+	must(t, resume())
+	if n := count(t, st.users, bson.D{eq("roles.role_id", role.ID), eq("groups.group_id", group.ID)}); n != 1 {
+		t.Fatal("the user does not name the deleted role and group, so this tested nothing")
+	}
+	wantAccepted(t, st, inv, a)
+}
+
+// TestMongoInvitationClaimIsReleased: when the user was certainly not inserted,
+// the next acceptance need not wait for the claim to run out, and nothing of the
+// claim is left.
+func TestMongoInvitationClaimIsReleased(t *testing.T) {
+	st := newStore(t)
+	inv := invite(t, st)
+	bad := acceptance(inv, now)
+	bad.User.Name = "\xff"
+	wantErr(t, "a name that cannot be stored", accept(t, st, bad)(), domain.ErrUnstorable)
+	taken := addUser(t, st, addTenant(t, st))
+	bad = acceptance(inv, now)
+	bad.User.ID = taken.ID
+	wantErr(t, "a user ID that is taken", accept(t, st, bad)(), domain.ErrConflict)
+	if n := count(t, st.invitations, bson.D{eq("_id", inv.ID), eq("claim_token", nil), eq("claim_until", nil),
+		eq("claimed_user_ids", bson.A{})}); n != 1 {
+		t.Fatal("a part of the claim is left")
+	}
+	good := acceptance(inv, now)
+	must(t, accept(t, st, good)())
+	wantAccepted(t, st, inv, good)
+}
+
+// TestInvitationDocs needs no database: the documents are flat, a new invitation
+// has no claim, and a user without roles, groups or an OPAQUE record has none of
+// those keys ($push cannot add to null).
+func TestInvitationDocs(t *testing.T) {
+	keys := func(v any) []string {
+		raw, err := encode(v)
+		must(t, err)
+		var m bson.M
+		must(t, bson.Unmarshal(raw, &m))
+		return slices.Sorted(maps.Keys(m))
+	}
+	wantNames(t, "keys of an invitation", keys(newInvitationDoc{}), "_id", "closed_at", "created_at", "delete_at", "email",
+		"expires_at", "fields", "group_ids", "invited_by", "invited_by_type", "mailed", "name", "open_key", "role_ids", "status",
+		"tenant_id", "token_hash", "updated_at", "user_id")
+	plain := keys(userDoc{})
+	wantNames(t, "keys of a user without rights", keys(invitedUserDoc{}), plain...)
+	full := append(slices.Clone(plain), "groups", "opaque", "roles")
+	slices.Sort(full)
+	wantNames(t, "keys of a user with rights", keys(invitedUserDoc{Roles: []roleOfUserDoc{{}}, Groups: []groupOfUserDoc{{}},
+		OPAQUE: &opaqueRecordDoc{}}), full...)
+}

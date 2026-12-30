@@ -55,7 +55,7 @@ type Store struct {
 	webauthnCredentials, webauthnChallenges, passkeys     *mongo.Collection
 	identityProviders, externalIdentities, externalLogins *mongo.Collection
 	webhookEndpoints, webhookOutbox, webhookDeliveries    *mongo.Collection
-	groups, userFields                                    *mongo.Collection
+	groups, userFields, invitations                       *mongo.Collection
 }
 
 // Open connects to the replica set and database named by dsn, such as
@@ -92,6 +92,7 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 		roles:               db.Collection("roles"),
 		groups:              db.Collection("user_groups"),
 		userFields:          db.Collection("user_fields"),
+		invitations:         db.Collection("invitations"),
 		sessions:            db.Collection("sessions"),
 		refreshTokens:       db.Collection("refresh_tokens"),
 		verificationTokens:  db.Collection("verification_tokens"),
