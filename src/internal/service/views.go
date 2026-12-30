@@ -136,20 +136,25 @@ func (s *Service) applicationViews(ctx context.Context, tenantID string, as []*d
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]string, len(declared))
-	for _, f := range declared {
-		names[f.ID] = f.Name
-	}
 	out := make([]*ApplicationView, len(as))
 	for i, a := range as {
-		out[i] = &ApplicationView{Application: a, TokenFields: []string{}}
-		for _, id := range a.TokenFields {
-			if name, ok := names[id]; ok {
-				out[i].TokenFields = append(out[i].TokenFields, name)
+		out[i] = applicationViewOf(a, declared)
+	}
+	return out, nil
+}
+
+// applicationViewOf is the view of a, given the declarations of its tenant. A
+// listed field that was deleted is left out.
+func applicationViewOf(a *domain.Application, declared []*domain.UserField) *ApplicationView {
+	v := &ApplicationView{Application: a, TokenFields: []string{}}
+	for _, id := range a.TokenFields {
+		for _, f := range declared {
+			if f.ID == id {
+				v.TokenFields = append(v.TokenFields, f.Name)
 			}
 		}
 	}
-	return out, nil
+	return v
 }
 
 // declarations reads the tenant's fields as they are now, if they are needed.

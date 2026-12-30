@@ -60,7 +60,8 @@ var userExits = map[string]audience{
 // opaqueExits lists the functions that give out a value whose content the types
 // do not tell (any, or raw JSON), and why no user is in it.
 var opaqueExits = map[string]string{
-	"New": "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.UserInfo": "the values of the fields that the application lists, chosen by tokenFields",
+	"New":              "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
 }
 
 // packageFuncs are the exported functions of the package, and otherTypes its

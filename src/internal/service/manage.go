@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,6 +157,10 @@ type ApplicationInput struct {
 	// proof. It is left out of a create's fingerprint when not sent, so that
 	// one made before the field existed still matches.
 	RequireDPoP *bool `json:",omitempty"`
+	// TokenFields are the names of the user fields that the access tokens and
+	// UserInfo of the application carry: nil keeps them, an empty list clears
+	// them. Left out of a create's fingerprint when not sent, as RequireDPoP.
+	TokenFields *[]string `json:"token_fields,omitempty"`
 }
 
 func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err error) {
@@ -218,6 +223,9 @@ func (s *Service) applyAppInput(a *domain.Application, in ApplicationInput) (err
 // public application, and a replay under m.IdempotencyKey (which makes the
 // create idempotent), return "".
 func (s *Service) CreateApplication(ctx context.Context, tenantID string, in ApplicationInput, m Meta) (*ApplicationView, string, error) {
+	if in.TokenFields != nil && len(*in.TokenFields) == 0 {
+		in.TokenFields = nil // none and an empty list are the same request
+	}
 	var (
 		a      *ApplicationView
 		secret string
@@ -260,16 +268,20 @@ func (s *Service) createApplication(ctx context.Context, tenantID string, in App
 	if err := s.applyAppInput(a, in); err != nil {
 		return nil, "", err
 	}
+	// Before the write: the secret is shown once, so a failed read must not
+	// follow it.
+	declared, err := s.tokenFieldDeclarations(ctx, a, in.TokenFields)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := setTokenFields(a, in.TokenFields, declared); err != nil {
+		return nil, "", err
+	}
+	view := applicationViewOf(a, declared)
 	secret := ""
 	if typ == domain.AppConfidential {
 		secret = security.NewToken("chs_")
 		a.ClientSecretHash = security.HashToken(secret)
-	}
-	// Before the write: the secret is shown once, so a failed read must not
-	// follow it.
-	view, err := s.applicationView(ctx, a)
-	if err != nil {
-		return nil, "", err
 	}
 	if err := s.store.CreateApplication(ctx, a); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
@@ -278,7 +290,11 @@ func (s *Service) createApplication(ctx context.Context, tenantID string, in App
 		return nil, "", err
 	}
 	s.originsVersion.Add(1)
-	s.audit(ctx, tenantID, "application.created", m, a.ID, map[string]string{"client_id": a.ClientID, "type": a.Type})
+	md := map[string]string{"client_id": a.ClientID, "type": a.Type}
+	if len(view.TokenFields) > 0 {
+		md["token_fields"], _ = auditNames(view.TokenFields)
+	}
+	s.audit(ctx, tenantID, "application.created", m, a.ID, md)
 	return view, secret, nil
 }
 
@@ -309,17 +325,19 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 	var (
 		a    *domain.Application
 		view *ApplicationView
+		md   map[string]string // of the audit event
 	)
 	err := writeCAS(m.IfMatch != "", func() (err error) {
 		if a, err = s.store.GetApplication(ctx, tenantID, id); err != nil {
 			return err
 		}
+		// Before the write, so that a failed read cannot follow it.
+		declared, err := s.tokenFieldDeclarations(ctx, a, in.TokenFields)
+		if err != nil {
+			return err
+		}
 		if m.IfMatch != "" {
-			current, err := s.applicationView(ctx, a)
-			if err != nil {
-				return err
-			}
-			if err := checkIfMatch(m.IfMatch, current); err != nil {
+			if err := checkIfMatch(m.IfMatch, applicationViewOf(a, declared)); err != nil {
 				return err
 			}
 		}
@@ -330,6 +348,10 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 		if err := s.applyAppInput(a, in); err != nil {
 			return err
 		}
+		listed := a.TokenFields
+		if err := setTokenFields(a, in.TokenFields, declared); err != nil {
+			return err
+		}
 		if a.SSOEnabled {
 			// Checked again at each sign-in, as SetApplicationSSO may run at
 			// the same time.
@@ -338,9 +360,10 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 			}
 		}
 		a.UpdatedAt = s.touch(read)
-		// Before the write, so that a failed read cannot follow it.
-		if view, err = s.applicationView(ctx, a); err != nil {
-			return err
+		view, md = applicationViewOf(a, declared), nil
+		if in.TokenFields != nil && !slices.Equal(listed, a.TokenFields) {
+			names, _ := auditNames(view.TokenFields)
+			md = map[string]string{"token_fields": names}
 		}
 		err = s.store.UpdateApplication(ctx, a, read)
 		if errors.Is(err, domain.ErrConflict) {
@@ -352,7 +375,7 @@ func (s *Service) UpdateApplication(ctx context.Context, tenantID, id string, in
 		return nil, err
 	}
 	s.originsVersion.Add(1)
-	s.audit(ctx, tenantID, "application.updated", m, a.ID, nil)
+	s.audit(ctx, tenantID, "application.updated", m, a.ID, md)
 	if a.Status != domain.StatusActive {
 		// Disabling the sign-in app ends every shared sign-in of the tenant,
 		// with the sessions opened from them.
