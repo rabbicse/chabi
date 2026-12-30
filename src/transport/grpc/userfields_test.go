@@ -504,7 +504,7 @@ func TestGRPCTokenFields(t *testing.T) {
 }
 
 // A value that the store damaged is an internal error for whoever reads it, and
-// is in no answer and no log. It uses up nothing, and stops neither a list of
+// is in no answer and no log. It opens no session, uses up no refresh token, and stops neither a list of
 // users nor an administrator who changes, unlocks or repairs the user.
 func TestGRPCDamagedValues(t *testing.T) {
 	const leftOut = "a damaged field value is left out of an answer"
