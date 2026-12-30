@@ -8,6 +8,39 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+### Added
+
+- **Groups. New, not independently reviewed.** A tenant administrator puts users in a group, and
+  every member has the group's roles, as well as the roles assigned to them directly: in access
+  tokens, introspection, Chabi's own API, the MFA rule for administrators and the effective
+  permissions. It works over REST, GraphQL and gRPC. Groups do not nest. See
+  [groups](docs/authorization.md#groups).
+  - Twelve operations: create, get, list, update and delete a group; assign, unassign and list its
+    roles; add, remove and list its members; list a user's groups. REST: `…/groups`,
+    `…/groups/{id}/roles`, `…/groups/{id}/members` and `…/users/{id}/groups`. gRPC: `GroupService`.
+    Only the root key and administrators of the tenant can call them.
+  - **Limits:** 500 groups for each tenant, 50 roles for each group and 50 groups for each user.
+  - **A group can have a role that holds `chabi:admin`.** Its members are then administrators of the
+    tenant at once. If the tenant requires MFA of administrators, that ends the sessions of members
+    who signed in without a second step.
+  - New audit events: `group.created`, `group.updated`, `group.deleted`, `group.role.assigned`,
+    `group.role.unassigned`, `group.member.added` and `group.member.removed`. `group.role.assigned`
+    and `group.member.added` have `grants_admin` when they give `chabi:admin`. A webhook needs the
+    filter `group.*` for them; `role.*` and `user.*` do not match.
+  - **For operators:** a migration adds three tables (`0019_groups` on PostgreSQL and SQLite,
+    `0016_groups` on MySQL), and MongoDB gets four new indexes. With `CHABI_AUTO_MIGRATE=false`,
+    **run `chabi migrate` before starting this version, also if you do not use groups:** on a SQL
+    database Chabi starts without the tables, but sign-ins then fail, and on MongoDB it does not
+    start. An instance on the previous version does not see group roles, so **add roles and members
+    to groups only once every instance runs this version.** After a downgrade, group roles no longer
+    count, so members lose what they had only through a group.
+  - **For apps:** each role in the effective permissions, of a user or an application, has two new
+    fields: `direct`, and `groups`, the user's groups that have it. New error codes, all `409`:
+    `group_limit_reached`, `group_role_limit_reached` and `user_group_limit_reached`. Tokens have no
+    new claims and no group names; a member's token has more roles and permissions.
+  - **SDKs** (new, not independently reviewed, not published yet): the server-side clients in Go,
+    Python (also asynchronous) and TypeScript have the twelve operations as methods.
+
 ### Changed
 
 - The audit events `role.created`, `role.permissions_set`, `user.role.assigned` and

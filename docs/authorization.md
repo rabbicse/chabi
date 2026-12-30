@@ -9,14 +9,16 @@ Tenant
  ├── Applications        clients that sign users in
  ├── Users
  ├── Permissions         names you define:  orders:read, invoices:approve
- └── Roles               named sets of permissions:  viewer, editor
-      └── assigned to users and to confidential applications
+ ├── Roles               named sets of permissions:  viewer, editor
+ │    └── assigned to users, to groups and to confidential applications
+ └── Groups              named sets of users, who all have the group's roles
 ```
 
 - A **permission** is a string you choose. Chabi attaches no meaning to it; your
   application does. `resource:action` is a good convention.
-- A **role** groups permissions. Users and [machine clients](#machine-clients) get roles,
-  never permissions directly.
+- A **role** groups permissions. Users, [groups](#groups) and
+  [machine clients](#machine-clients) get roles, never permissions directly.
+- A user's roles are the ones assigned to them directly and those of the groups they are in.
 - The effective permissions of a user or an application are the union over its roles.
 
 Everything is scoped to one tenant. Two tenants can each have a role called `editor`
@@ -46,6 +48,80 @@ curl -X PUT localhost:8080$T/users/$USER_ID/roles/$ROLE_ID -H "Authorization: Be
 
 Change a role's permissions later with `PUT $T/roles/{id}/permissions`; it replaces the
 whole set.
+
+## Groups
+
+New, not independently reviewed. A group is a named set of users of one tenant. Every member
+has all of the group's roles, as well as the roles assigned to them directly. Put a user in a
+group, and they have the rights of a team in one step.
+
+With the same `$T`, `$AUTH`, `$ROLE_ID` and `$USER_ID` as above:
+
+```sh
+# 1. Create a group
+curl -X POST localhost:8080$T/groups -H "Authorization: Bearer $AUTH" \
+  -H "Content-Type: application/json" -d '{"name": "sales", "description": "The sales team"}'
+# → {"data": {"id": "<GROUP_ID>", …}}
+
+# 2. Give the group a role (204)
+curl -X PUT localhost:8080$T/groups/$GROUP_ID/roles/$ROLE_ID -H "Authorization: Bearer $AUTH"
+
+# 3. Add a user (204)
+curl -X PUT localhost:8080$T/groups/$GROUP_ID/members/$USER_ID -H "Authorization: Bearer $AUTH"
+
+# The group's roles, its members, and the groups of one user
+curl localhost:8080$T/groups/$GROUP_ID/roles -H "Authorization: Bearer $AUTH"
+curl localhost:8080$T/groups/$GROUP_ID/members -H "Authorization: Bearer $AUTH"
+curl localhost:8080$T/users/$USER_ID/groups -H "Authorization: Bearer $AUTH"
+
+# Remove the user, or take the role away from the group (204)
+curl -X DELETE localhost:8080$T/groups/$GROUP_ID/members/$USER_ID -H "Authorization: Bearer $AUTH"
+curl -X DELETE localhost:8080$T/groups/$GROUP_ID/roles/$ROLE_ID -H "Authorization: Bearer $AUTH"
+```
+
+- **Who can call these:** the root key and [administrators](#who-can-administer) of the tenant.
+  There are no administrators of a single group.
+- **Adding is safe to repeat.** Adding a member or a role that is already there answers `204`.
+  Removing one that is not there answers `404 not_found`.
+- **Groups do not nest.** A group holds users, not other groups.
+- **Group names are in no token,** ID token or introspection answer. The roles and permissions
+  that come from a group are there, with nothing that says so. Check permissions in your
+  application, not groups.
+- **Deleting a group** takes its roles from its members, except those they also have directly or
+  through another group. The users and the roles stay. A new group with the same name starts
+  empty.
+- **Names** follow the rules of role names: 1 to 100 letters, digits, `:`, `_`, `.` or `-`,
+  unique in the tenant. A description has at most 500 bytes.
+
+| Limit (fixed) | Value | Error, `409` |
+|---|---|---|
+| Groups in a tenant | 500 | `group_limit_reached` |
+| Roles in a group | 50 | `group_role_limit_reached` |
+| Groups a user is in | 50 | `user_group_limit_reached` |
+
+A group can have any number of members. The same operations are in [GraphQL](graphql.md) and
+[gRPC](grpc.md#groupservice).
+
+### Where a permission comes from
+
+`GET $T/users/{id}/roles` lists only the roles assigned to the user directly.
+`GET $T/users/{id}/effective-permissions` counts the user's groups too, and says for each role
+where it comes from:
+
+```json
+{"data": [
+  {"permission": "orders:read", "reserved": false, "roles": [
+    {"id": "…", "name": "editor", "direct": true, "groups": [{"id": "…", "name": "sales"}]}
+  ]},
+  {"permission": "orders:write", "reserved": false, "roles": [
+    {"id": "…", "name": "editor", "direct": true, "groups": [{"id": "…", "name": "sales"}]}
+  ]}
+], "meta": {"request_id": "…"}}
+```
+
+`direct` is `true` if the role is assigned to the user, and `groups` lists the user's groups that
+have it. Here both are the case, so removing the user from `sales` does not take the role away.
+For an application, `direct` is always `true` and `groups` is always empty.
 
 ## Enforce it in your application
 
@@ -79,6 +155,8 @@ The token carries a snapshot.
 |---|---|---|
 | Role assigned or removed | At the next refresh or login (within the access-token lifetime) | Immediately |
 | Role's permissions changed | Same | Immediately |
+| User added to a group or removed from it | Same | Immediately |
+| Group's roles changed, or the group deleted | Same | Immediately |
 | User disabled / session revoked | When the token expires | Immediately |
 
 For checks that cannot tolerate the delay, use `POST /api/v1/auth/introspect`, which
@@ -111,7 +189,8 @@ request, so granting or removing `chabi:admin` takes effect on the very next cal
 even for an access token issued earlier.
 
 To see what a user can do and why, `GET /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions`
-lists each permission the user holds (sorted) with the roles that grant it, and marks the
+lists each permission the user holds (sorted) with the roles that grant it and
+[where each comes from](#where-a-permission-comes-from), and marks the
 built-in `chabi:` permissions as `reserved`. It needs the same credential as listing the
 user's roles, and a user of another tenant answers `not_found`.
 
@@ -132,6 +211,39 @@ Guard rails:
 For a worked example of an administrator-token console, see the
 [admin console example](../examples/admin-console). It is an example, not a released
 product.
+
+### Administrators through a group
+
+New, not independently reviewed. A group can have the `chabi-admin` role, or any other role that
+holds `chabi:admin`. Every member is then an administrator of the tenant, so whoever adds someone
+to such a group makes them one.
+
+- **It takes effect at once,** on the user's next call to Chabi, also with an access token issued
+  before. Removing the user from the group, or the role from the group, takes it away just as
+  fast, unless the user has `chabi:admin` in another way too.
+- **It can end sessions.** If the tenant
+  [requires MFA of administrators](authentication.md#what-turning-a-rule-on-does) and the user
+  signed in without a second step, their sessions are refused at the next check, and they have to
+  sign in again and set MFA up if they have none. Giving such a role to a group does this to all
+  of its members.
+
+### Finding administrator grants
+
+The audit events `group.member.added`, `group.role.assigned`, `user.role.assigned`,
+`application.role.assigned`, `role.created` and `role.permissions_set` have `grants_admin` set to
+`"true"` in their `metadata` when the role, or one of the group's roles, holds `chabi:admin`.
+Otherwise the key is absent. `group.role.assigned` also has `member_count`, the number of members
+just before the role was given. There is no filter for `grants_admin`: list the events by type, or
+[export](api.md#audit-export) them, and look at the metadata.
+
+```sh
+curl "localhost:8080$T/audit-events?type=group.member.added" -H "Authorization: Bearer $AUTH"
+# → {"data": [{"type": "group.member.added", "target_id": "<GROUP_ID>",
+#              "metadata": {"grants_admin": "true", "user_id": "<USER_ID>"}, …}], …}
+```
+
+The trail says what was granted, not who is an administrator now. For one user, read their
+effective permissions.
 
 Treat the root key like a database superuser password. Prefer tenant administrators
 for routine work, since their actions are attributed to a person in the audit trail.
@@ -308,7 +420,11 @@ The way back is the root admin key (`CHABI_ADMIN_KEY`).
   for its `cnf` claim. So a request with a DPoP proof can be refused where the same request
   without one is not. If that happens to a code exchange, the code is spent as above.
 
-To get a user back in, take roles away from them, or permissions from their roles. An
+The roles of a user's [groups](#groups) count too, so a role given to a group can do this to all of
+its members.
+
+To get a user back in, take roles away from them, remove them from a group, or take permissions
+from their roles. An
 administrator whose own token is too large cannot sign in to do it: use the root admin key,
 or another administrator whose token still fits.
 
@@ -333,4 +449,7 @@ Audit event types include `user.registered`, `user.login.succeeded`,
 `user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
 `session.sso_detached` (single sign-on, not ready to use), and
 `application.*` (with `application.role.*`), `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
-changes. Each records the actor, target, IP address, user agent and request ID.
+changes. Groups have `group.created`, `group.updated`, `group.deleted`, `group.role.assigned`,
+`group.role.unassigned`, `group.member.added` and `group.member.removed`, with the group as the
+target. A [webhook](integration.md#receiving-webhooks) with the filter `role.*` or `user.*` does not
+get these: add `group.*`. Each event records the actor, target, IP address, user agent and request ID.

@@ -813,7 +813,7 @@ off](#if-a-user-loses-their-codes). The user is told by email. Turning on
 |---|---|
 | `mfa_required` to `all` | A session opened with a second step, a passkey or a remembered device keeps working. Every other session of the tenant stops at its next check by Chabi: refresh (`invalid_refresh_token`), code exchange (`invalid_grant`), Chabi's own API (`invalid_token`) and introspection (`active: false`). A user without MFA is asked to set it up at the next sign-in. |
 | Sessions opened before this version | They recorded no sign-in method, so they count as "no second step" and stop, even for users who did use MFA. The cost is one more sign-in. |
-| `mfa_required` to `admins` | The same, for the users who hold `chabi:admin`. A user given the admin role later loses their sessions without a second step at their next check. |
+| `mfa_required` to `admins` | The same, for the users who hold `chabi:admin`, directly or [through a group](authorization.md#administrators-through-a-group). A user given it later, also by joining such a group, loses their sessions without a second step at their next check. |
 | `mfa_required` back to `off` | Nothing ends. Users keep the MFA they set up. |
 | A longer `password_min_length` | Applies to passwords set from now on. |
 | A lower `max_failed_logins` or a longer `lockout_seconds` | Applies to the next wrong attempt. A user already at or over the new threshold is locked by their next wrong attempt. A running lock keeps its end time. |
