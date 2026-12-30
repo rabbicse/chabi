@@ -66,9 +66,9 @@ func TestMongoWebhookClaimReadsAreBounded(t *testing.T) {
 		}
 	})
 	ctx := t.Context()
-	const backlog, most = 5000, 1000
+	const backlog, most = 5000, 2500
 	due := map[string]*domain.WebhookEndpoint{}
-	for _, id := range []string{"long", "old", "own"} {
+	for _, id := range []string{"long", "old", "own", "later"} {
 		must(t, st.CreateTenant(ctx, &domain.Tenant{ID: id, Slug: id, Name: id, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}))
 		due[id] = webhookEndpoint(id)
 		must(t, st.CreateWebhookEndpoint(ctx, due[id]))
@@ -89,18 +89,22 @@ func TestMongoWebhookClaimReadsAreBounded(t *testing.T) {
 	add("old", "waits", domain.DeliveryPending, backlog, now.Add(24*time.Hour))
 	add("old", "due", domain.DeliveryPending, 2, now.Add(time.Minute))
 	add("own", "due", domain.DeliveryPending, backlog, now.Add(2*time.Minute))
+	add("later", "waits", domain.DeliveryPending, backlog, now.Add(23*time.Hour))
 
-	at := now.Add(time.Hour)
+	hour, early := now.Add(time.Hour), now.Add(-time.Hour)
 	for _, c := range []struct {
+		at         time.Time
 		skip, want []string
 	}{
-		{[]string{"long"}, []string{"old-due-0000", "old-due-0001", "own-due-0000", "own-due-0001", "own-due-0002"}},
-		{[]string{"long", "own"}, nil}, // the two of "old" are taken
+		{hour, []string{"long"}, []string{"old-due-0000", "old-due-0001", "own-due-0000", "own-due-0001", "own-due-0002"}},
+		{hour, []string{"long", "own"}, nil}, // the two of "old" are taken
+		{early, []string{"long"}, nil},       // nothing is due yet
+		{early, nil, nil},
 	} {
 		mu.Lock()
 		queries = nil
 		mu.Unlock()
-		got, err := st.ClaimWebhookDeliveries(ctx, at, at.Add(time.Minute), "c", 5, c.skip)
+		got, err := st.ClaimWebhookDeliveries(ctx, c.at, c.at.Add(time.Minute), "c", 5, c.skip)
 		must(t, err)
 		var ids []string
 		for _, d := range got {
@@ -133,7 +137,7 @@ func TestMongoWebhookClaimReadsAreBounded(t *testing.T) {
 			t.Logf("skipping %v: %s examined %d keys and documents", c.skip, q.name, n)
 			read += n
 		}
-		if read < 1 || read > most {
+		if read > most || read < 1 && c.at.Equal(hour) { // without due ones, there may be nothing to read
 			t.Errorf("skipping %v: %d keys and documents examined, want at most %d", c.skip, read, most)
 		}
 	}

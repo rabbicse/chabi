@@ -18,7 +18,12 @@ breaking changes; they are marked **Breaking**.
     PostgreSQL and SQLite, `0020_webhook_claims` on MySQL), and MongoDB gets the same index. With
     `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before starting this version. On a large
     `webhook_deliveries` table, building the index takes a while, and on PostgreSQL deliveries
-    cannot be written until it is done.
+    cannot be written until it is done: an instance that is still running can send one but not
+    record it, and if the build takes longer than about a minute, it can be sent again, more than
+    once. To avoid that, stop the instances that send (`CHABI_WEBHOOK_WORKER`) during the build.
+  - **On MySQL, the migration must have run before this version sends webhooks.** Without the index,
+    looking for work fails, with an error in the log, whenever a tenant that has all the sends it may
+    have at once holds the oldest due deliveries, and those of other tenants then wait.
 
 ## [0.3.0] - 2026-12-30
 

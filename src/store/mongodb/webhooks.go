@@ -199,22 +199,24 @@ func (s *Store) dueDeliveries(ctx context.Context, now time.Time, limit int, ski
 	if len(skip) == 0 {
 		return candidates(ctx, s.webhookDeliveries, deliveriesDue(now, limit))
 	}
-	window := max(limit, store.WebhookClaimWindow)
-	oldest, err := candidates(ctx, s.webhookDeliveries, deliveriesDue(now, window))
-	if err != nil {
-		return nil, err
-	}
-	all := len(oldest) < window // nothing else is due
-	oldest = slices.DeleteFunc(oldest, func(d candidate) bool { return slices.Contains(skip, d.TenantID) })
-	if all || len(oldest) >= limit {
-		return oldest[:min(limit, len(oldest))], nil
+	for _, window := range store.WebhookClaimWindows(limit) {
+		oldest, err := candidates(ctx, s.webhookDeliveries, deliveriesDue(now, window))
+		if err != nil {
+			return nil, err
+		}
+		all := len(oldest) < window // nothing else is due
+		oldest = slices.DeleteFunc(oldest, func(d candidate) bool { return slices.Contains(skip, d.TenantID) })
+		if all || len(oldest) >= limit {
+			return oldest[:min(limit, len(oldest))], nil
+		}
 	}
 	cur, err := s.webhookEndpoints.Aggregate(ctx, s.dueByEndpoint(deliveriesDue(now, limit), skip))
 	if err != nil {
 		return nil, mapErr(err)
 	}
-	oldest = nil
-	return oldest, mapErr(cur.All(ctx, &oldest))
+	var oldest []candidate
+	err = cur.All(ctx, &oldest)
+	return oldest, mapErr(err)
 }
 
 // claim takes each candidate with one write that checks all of the filter that

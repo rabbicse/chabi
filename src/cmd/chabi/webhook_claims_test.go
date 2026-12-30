@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"modernc.org/sqlite"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/server"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
 )
@@ -25,7 +27,7 @@ import (
 const (
 	claimBacklog = 5000
 	// claimMaxReads is far above what a claim needs and far below the backlog.
-	claimMaxReads = 1000
+	claimMaxReads = 2500
 )
 
 func TestPostgresWebhookClaimReadsAreBounded(t *testing.T) {
@@ -58,6 +60,11 @@ func TestMySQLWebhookClaimReadsAreBounded(t *testing.T) {
 	st := migrated(t, db, sqlstore.DialectMySQL)
 	seedClaimBacklog(t, db, st)
 	db.SetMaxOpenConns(1) // the counts are those of one session
+	// InnoDB can check a condition on an index entry by itself, and MySQL counts
+	// only the entries that pass. Without that, it counts every one.
+	if _, err := db.Exec("SET SESSION optimizer_switch = 'index_condition_pushdown=off'"); err != nil {
+		t.Fatal(err)
+	}
 	total := func() (n int) {
 		rows, err := db.Query("SHOW SESSION STATUS LIKE 'Handler_read%'")
 		if err != nil {
@@ -83,6 +90,98 @@ func TestMySQLWebhookClaimReadsAreBounded(t *testing.T) {
 		claim()
 		return total() - before - (before - first) // reading the counts counts too
 	})
+	var switches string
+	if err := db.QueryRow("SELECT @@SESSION.optimizer_switch").Scan(&switches); err != nil ||
+		!strings.Contains(switches, "index_condition_pushdown=off") {
+		t.Fatalf("the counts were not those of the session that was set up: %s, %v", switches, err)
+	}
+}
+
+// TestMySQLWebhookClaimPlans has MySQL run the queries of a claim again and say
+// what each step read. The plans are in the output of go test -v.
+func TestMySQLWebhookClaimPlans(t *testing.T) {
+	dsn := server.MySQLDSN(mysqlDatabase(t))
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seedClaimBacklog(t, db, migrated(t, db, sqlstore.DialectMySQL))
+	for _, query := range claimQueries(t, db, dsn, sqlstore.DialectMySQL) {
+		var plan string
+		if err := db.QueryRow("EXPLAIN ANALYZE " + query).Scan(&plan); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		t.Logf("%s\n%s", query, plan)
+		if !strings.Contains(plan, "idx_webhook_deliveries_") || strings.Contains(plan, "Table scan on d") || strings.Contains(plan, "Sort: d.") {
+			t.Errorf("a claim sorts or scans deliveries: %s", query)
+		}
+	}
+}
+
+// Every query of a claim reads the deliveries through the index made for it.
+func TestSQLiteWebhookClaimPlans(t *testing.T) {
+	dsn := "file:" + filepath.Join(t.TempDir(), "chabi.db") + "?_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seedClaimBacklog(t, db, migrated(t, db, sqlstore.DialectSQLite))
+	byDue, byEndpoint := 0, 0
+	for _, query := range claimQueries(t, db, dsn, sqlstore.DialectSQLite) {
+		rows, err := db.Query("EXPLAIN QUERY PLAN " + query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case strings.HasPrefix(step, "SEARCH d USING INDEX idx_webhook_deliveries_due (state=?"):
+				byDue++
+			case strings.HasPrefix(step, "SEARCH d USING INDEX idx_webhook_deliveries_endpoint_due (endpoint_id=? AND state=?"):
+				byEndpoint++
+			case strings.HasPrefix(step, "SEARCH d"), strings.HasPrefix(step, "SCAN d"):
+				t.Errorf("%s\nreads the deliveries by %q", query, step)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if byDue == 0 || byEndpoint == 0 {
+		t.Errorf("%d reads by due time and %d by endpoint, want both", byDue, byEndpoint)
+	}
+}
+
+// claimQueries returns the queries that a claim behind a backlog sent to find
+// its candidates.
+func claimQueries(t *testing.T, db *sql.DB, dsn, dialect string) []string {
+	t.Helper()
+	spied, spy := spyOn(t, db, dsn)
+	st, err := sqlstore.New(spied, dialect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ids := claimFrom(t, st, func(claim func()) int { claim(); return 1 }, "long")
+	if len(ids) != 5 {
+		t.Fatalf("claimed %v, want 5", ids)
+	}
+	var found []string
+	for _, query := range spy.take() {
+		if strings.Contains(query, "ORDER BY") {
+			found = append(found, query)
+		}
+	}
+	if len(found) < 4 {
+		t.Fatalf("saw %d queries, want the two windows, the endpoints and their deliveries", len(found))
+	}
+	return found
 }
 
 var sqliteRowsRead atomic.Int64
@@ -96,7 +195,9 @@ func init() {
 
 // SQLite does not count rows. The test puts a view in place of the table, whose
 // lease and tenant pass through a function that counts. A claim cannot update
-// the view, so only the one that finds nothing is counted.
+// the view, so only the one that finds nothing is counted. It cannot count what
+// another index would pass over: TestSQLiteWebhookClaimPlans fails without the
+// index of the endpoints.
 func TestSQLiteWebhookClaimReadsAreBounded(t *testing.T) {
 	db := sqliteDB(t)
 	st := migrated(t, db, sqlstore.DialectSQLite)
@@ -123,11 +224,12 @@ func TestSQLiteWebhookClaimReadsAreBounded(t *testing.T) {
 
 // seedClaimBacklog gives the tenant "long" a backlog that is due first. "old"
 // has a long history, as many deliveries that wait for another attempt, and two
-// that are due. "own" has a backlog that is due last.
+// that are due. "own" has a backlog that is due last. "later" has only deliveries
+// that wait, at first for less long than those of "old".
 func seedClaimBacklog(t *testing.T, db *sql.DB, st store.Store) {
 	t.Helper()
 	ctx, at := context.Background(), time.UnixMilli(1000).UTC()
-	for _, id := range []string{"long", "old", "own"} {
+	for _, id := range []string{"long", "old", "own", "later"} {
 		if err := st.CreateTenant(ctx, &domain.Tenant{ID: id, Slug: id, Name: id, Status: domain.StatusActive,
 			CreatedAt: at, UpdatedAt: at}); err != nil {
 			t.Fatal(err)
@@ -157,6 +259,7 @@ func seedClaimBacklog(t *testing.T, db *sql.DB, st store.Store) {
 	add("old", "waits", domain.DeliveryPending, claimBacklog, 1_000_000)
 	add("old", "due", domain.DeliveryPending, 2, 10_000)
 	add("own", "due", domain.DeliveryPending, claimBacklog, 11_000)
+	add("later", "waits", domain.DeliveryPending, claimBacklog, 900_000)
 }
 
 // checkClaimReads claims for the tenants other than "long". reads runs a claim
@@ -173,22 +276,35 @@ func checkClaimReads(t *testing.T, st store.Store, reads func(claim func()) int)
 	checkIdleClaimReads(t, st, reads)
 }
 
-// checkIdleClaimReads claims when only the tenants that are left out have
-// something due.
+// checkIdleClaimReads makes claims that find nothing: only the tenants that are
+// left out have something due, and then, at an earlier time, nobody has.
 func checkIdleClaimReads(t *testing.T, st store.Store, reads func(claim func()) int) {
 	t.Helper()
-	n, ids := claimFrom(t, st, reads, "long", "own")
-	if len(ids) != 0 {
-		t.Errorf("claimed %v, want nothing", ids)
-	}
-	if n < 1 || n > claimMaxReads {
-		t.Errorf("a claim that finds nothing behind a backlog read %d rows, want at most %d", n, claimMaxReads)
+	for _, c := range []struct {
+		at   int64
+		skip []string
+	}{{claimTime, []string{"long", "own"}}, {500, []string{"long"}}, {500, nil}} {
+		n, ids := claimAt(t, st, reads, c.at, c.skip...)
+		if len(ids) != 0 {
+			t.Errorf("claimed %v, want nothing", ids)
+		}
+		if n < 1 || n > claimMaxReads {
+			t.Errorf("a claim that finds nothing read %d rows, want at most %d", n, claimMaxReads)
+		}
 	}
 }
 
+// claimTime is when the backlogs are due, and what waits is not.
+const claimTime = 100_000
+
 func claimFrom(t *testing.T, st store.Store, reads func(claim func()) int, skip ...string) (int, []string) {
 	t.Helper()
-	now := time.UnixMilli(100_000).UTC()
+	return claimAt(t, st, reads, claimTime, skip...)
+}
+
+func claimAt(t *testing.T, st store.Store, reads func(claim func()) int, at int64, skip ...string) (int, []string) {
+	t.Helper()
+	now := time.UnixMilli(at).UTC()
 	ids := []string{}
 	n := reads(func() {
 		got, err := st.ClaimWebhookDeliveries(context.Background(), now, now.Add(time.Minute), "c", 5, skip)
@@ -199,7 +315,7 @@ func claimFrom(t *testing.T, st store.Store, reads func(claim func()) int, skip 
 			ids = append(ids, d.ID)
 		}
 	})
-	t.Logf("skipping %v: %d rows read, %d claimed", skip, n, len(ids))
+	t.Logf("skipping %v at %d: %d rows read, %d claimed", skip, at, n, len(ids))
 	return n, ids
 }
 

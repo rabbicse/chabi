@@ -116,12 +116,14 @@ type WebhookDeliveryFilter struct {
 	State string
 }
 
-// WebhookClaimWindow bounds what a claim that leaves out tenants reads. A
-// database looks for candidates among this many of the oldest due deliveries. If
-// they are not enough, it reads the oldest due ones of each endpoint of the other
-// tenants. The work then grows with the number of endpoints, and never with the
-// backlog of a tenant.
-const WebhookClaimWindow = 100
+// WebhookClaimWindows bounds what a claim that leaves out tenants reads. A
+// database looks for limit candidates among this many of the oldest due
+// deliveries, first a few and then more. If those are not enough, it reads the
+// oldest due ones of each endpoint of the other tenants. The work then grows with
+// the number of endpoints, and never with the backlog of a tenant. The second
+// look costs less than asking for each endpoint when there are many endpoints and
+// the backlog is short.
+func WebhookClaimWindows(limit int) []int { return []int{max(limit, 100), max(limit, 500)} }
 
 // Webhooks is the persistence of webhooks, a part of Store.
 //
@@ -191,7 +193,7 @@ type Webhooks interface {
 	// out the deliveries of skipTenants, in which "" means the server-wide
 	// ones; without "" those are not left out. How much it reads does not
 	// depend on how many deliveries of skipTenants are due: see
-	// WebhookClaimWindow.
+	// WebhookClaimWindows.
 	ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error)
 	// FinishWebhookAttempt writes State, Attempts, NextAttemptAt, LastStatus,
 	// LastError, FinishedAt and ExpiresAt of d and clears the lease, only if

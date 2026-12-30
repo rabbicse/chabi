@@ -951,14 +951,23 @@ func testWebhookClaimSkipsTenants(t *testing.T, f fixture) {
 }
 
 // testWebhookClaimBehindBacklog: a tenant that is left out has more due than
-// store.WebhookClaimWindow, all of it before the others' deliveries. A claim
-// still returns exactly the oldest due ones of the others, in order, whichever
-// endpoint they belong to.
+// each of store.WebhookClaimWindows, all of it before the others' deliveries. A
+// claim still returns exactly the oldest due ones of the others, in order,
+// whichever endpoint they belong to.
 func testWebhookClaimBehindBacklog(t *testing.T, f fixture) {
 	w := f.st
 	long := f.endpoint(w, f.tenant("long").ID, ts(0))
-	for i := range store.WebhookClaimWindow + 10 {
-		f.delivery(w, long, ts(time.Duration(i)*time.Millisecond))
+	backlog := 0
+	growTo := func(n int) {
+		t.Helper()
+		var more []*domain.WebhookDelivery
+		for ; backlog < n; backlog++ {
+			more = append(more, delivery(long, ts(time.Duration(backlog)*time.Millisecond)))
+		}
+		a, o := outboxEvent(long.TenantID, ts(0))
+		o.LeaseToken = "fan"
+		must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
+		must(t, w.FanOutWebhookEvent(ctx, o.ID, "fan", more))
 	}
 	b, c := f.tenant("b").ID, f.tenant("c").ID
 	b1, b2, c1, server := f.endpoint(w, b, ts(0)), f.endpoint(w, b, ts(0)), f.endpoint(w, c, ts(0)), f.endpoint(w, "", ts(0))
@@ -974,12 +983,12 @@ func testWebhookClaimBehindBacklog(t *testing.T, f fixture) {
 	slices.SortFunc(due, func(a, b *domain.WebhookDelivery) int {
 		return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
 	})
-	// None of these is to be claimed, though they would come first.
-	sent, leased, later := delivery(b1, ts(0)), delivery(b1, ts(0)), delivery(c1, ts(0))
+	// None of these is to be claimed. One endpoint has only deliveries for later.
+	sent, leased, later, only := delivery(b1, ts(0)), delivery(b1, ts(0)), delivery(c1, ts(0)), delivery(f.endpoint(w, c, ts(0)), ts(0))
 	sent.State = domain.DeliveryDelivered
 	leased.LeaseToken, leased.LeaseUntil = "other", ts(100*time.Hour)
-	later.NextAttemptAt = ts(100 * time.Hour)
-	for _, d := range []*domain.WebhookDelivery{sent, leased, later} {
+	later.NextAttemptAt, only.NextAttemptAt = ts(100*time.Hour), ts(99*time.Hour)
+	for _, d := range []*domain.WebhookDelivery{sent, leased, later, only} {
 		must(t, w.CreateWebhookDelivery(ctx, d))
 	}
 
@@ -992,8 +1001,7 @@ func testWebhookClaimBehindBacklog(t *testing.T, f fixture) {
 		}
 		return ids
 	}
-	at := time.Hour
-	for _, tc := range []struct {
+	tests := []struct {
 		name  string
 		limit int
 		skip  []string
@@ -1009,12 +1017,17 @@ func testWebhookClaimBehindBacklog(t *testing.T, f fixture) {
 		{"server-wide only", 5, []string{long.TenantID, b, c}, of(5, "")},
 		{"nobody", 5, []string{long.TenantID, b, c, ""}, []string{}},
 		{"no limit", 0, []string{long.TenantID}, []string{}},
-	} {
-		at += 2 * time.Minute // the leases of the claim before are over
-		got, err := w.ClaimWebhookDeliveries(ctx, ts(at), ts(at+time.Minute), "c", tc.limit, tc.skip)
-		must(t, err)
-		if !slices.Equal(deliveryIDs(got), tc.want) {
-			t.Errorf("%s: claimed %v, want %v", tc.name, deliveryIDs(got), tc.want)
+	}
+	at := time.Hour
+	for _, window := range store.WebhookClaimWindows(1) {
+		growTo(window + 10)
+		for _, tc := range tests {
+			at += 2 * time.Minute // the leases of the claim before are over
+			got, err := w.ClaimWebhookDeliveries(ctx, ts(at), ts(at+time.Minute), "c", tc.limit, tc.skip)
+			must(t, err)
+			if !slices.Equal(deliveryIDs(got), tc.want) {
+				t.Errorf("%s, behind %d: claimed %v, want %v", tc.name, backlog, deliveryIDs(got), tc.want)
+			}
 		}
 	}
 }
