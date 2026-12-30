@@ -45,7 +45,7 @@ chabi/
 │   │   ├── social/               clients for sign-in with Google, GitHub and OpenID Connect providers that a tenant names (new, not independently reviewed): standard library, src/jwt and netguard only; socialtest/ holds fake providers for tests
 │   │   ├── netguard/             which addresses the server may connect to when a tenant chose the destination (also for webhooks)
 │   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library and netguard only; webhooktest/ holds a receiver for tests
-│   │   ├── service/              use cases: auth, tokens, sessions, RBAC with groups, tenants, applications
+│   │   ├── service/              use cases: auth, tokens, sessions, RBAC with groups, user fields, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional Redis or in-memory cache for any adapter (applications and tenants only)
 │   │   │   ├── memory/           in-memory adapter
@@ -181,6 +181,7 @@ erDiagram
     USER }o--o{ ROLE : "user_roles"
     GROUP }o--o{ ROLE : "user_group_roles"
     USER }o--o{ GROUP : "user_group_members"
+    TENANT ||--o{ USER_FIELD : declares
     USER ||--o{ SESSION : has
     APPLICATION ||--o{ SESSION : "signed in through"
     SESSION ||--o{ REFRESH_TOKEN : rotates
@@ -214,6 +215,11 @@ Decisions worth knowing:
   independently reviewed). Tokens, introspection, Chabi's own API, the MFA rule for
   administrators and the effective-permissions view all use it, so they cannot disagree. Groups
   are flat: a group holds users and roles, never groups.
+- **A user leaves the service only as a view for one reader.** The values of
+  [user fields](user-fields.md) (new, not independently reviewed) are in `users.fields`, by the ID of
+  the declaration. One file, `internal/service/views.go`, turns them into names and decides which ones
+  the user or an administrator sees. Declarations are always read from the main database, so hiding
+  or deleting a field does not wait for a cache.
 - **A provider account is found by the provider's own identifier, never by email.**
   `external_identities` is unique on tenant, provider and `subject`, so signing in at a
   provider finds the one user the account is linked to. Sign-ins in progress are a third

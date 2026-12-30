@@ -103,7 +103,7 @@ server settings, so never point them at a server that anything else uses.
   server-wide, for the root key only: `access.Gate.WebhookAdmin` decides it.
 - **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
   applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
-  versioned kinds (`application:5`, `tenant:5`): bump the version when those structs gain
+  versioned kinds (`application:6`, `tenant:5`): bump the version when those structs gain
   fields, and never use `json:"-"` on a field that must survive the cache.
 - **Errors** reach clients only as `*domain.Error` codes, identical across transports
   (REST `error.code`, GraphQL `extensions.code`, gRPC `ErrorInfo` reason); anything else is

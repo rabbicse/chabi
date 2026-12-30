@@ -93,6 +93,7 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Provider client secrets, if [social sign-in](#sign-in-with-google-or-github) is on | AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Tied to its tenant and provider. Write-only: never returned, audited or logged. |
 | Social sign-ins in progress | The state as a SHA-256 hash; the PKCE verifier, nonce and authorization request AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Used once, and lasts 10 minutes. |
 | `CHABI_SOCIAL_KEY` | Not stored; read from the environment | With this key and the database, someone can read the providers' client secrets. Keep it apart from the database and its backups. |
+| Values of [user fields](#user-fields) | Not encrypted, like names and email addresses | Administrators of the tenant can read them. Not for secrets. |
 | Webhook signing secrets, if [webhooks](#webhooks) are on | AES-256-GCM, with a key derived from `CHABI_WEBHOOK_KEY` | 256 random bits, shown once at creation or rotation. Each is tied to its endpoint, so it cannot be copied to another. Never audited or logged. |
 | Webhook payloads waiting, and those of listed deliveries | Not encrypted, like the audit trail they come from | They hold IP addresses and user agents. Delivered ones are kept about 7 days and failed ones about 30. |
 | `CHABI_WEBHOOK_KEY` | Not stored; read from the environment | With this key and the database, someone can forge a delivery to any endpoint. Keep it apart from the database and its backups. |
@@ -109,7 +110,7 @@ useless without the secret, which lives in your secrets manager instead of on di
 
 A copy of the database therefore yields no usable credential: no password, no live
 token, no client secret, and no MFA code without `CHABI_MFA_KEY`. It does yield personal data (emails, names, IP addresses in
-sessions and audit events), so it still needs protecting.
+sessions and audit events, and the values of user fields), so it still needs protecting.
 
 ### Password policy
 
@@ -892,6 +893,37 @@ documents for the independent reviewer:
 - [Review checklist](design/sso-review-checklist.md): each rule with its code, its test and how
   to break it, what was not tested, and the sign-off.
 
+## User fields
+
+**New, not independently reviewed.** A tenant can declare [fields of its own](user-fields.md) for its
+users. The main protections are:
+
+- **Users do not see hidden fields.** Only the answers to administrators have them. An error does
+  not tell a hidden field from one that does not exist, and a tag of the user's own profile is made
+  only from what they see. Each API has a
+  [test over every answer about a user](testing.md#when-a-hidden-field-could-reach-a-user).
+- **The length of hidden values is not given away.** They have a size limit of their own, so a user
+  cannot fill up a shared one and measure what is left.
+- **No value is in the audit trail, a webhook, an error or Chabi's log,** at any log level. The names
+  of fields are.
+- **A field reaches an app only if an administrator lists it** for that application, and only while
+  users may see it.
+
+It also has limits:
+
+- **Values are not encrypted.** They are in the database, its backups and every access token that
+  carries them, for anyone who has these to read. Do not store passwords, keys or other secrets.
+- **A field with `edit: user` holds what the user claims,** also inside a signed token. Give rights by
+  role, or by a field that only administrators edit.
+- **Making a field visible or editable for users shows them what administrators wrote.** The audit
+  trail records it in `user_field.updated`, as `visible_to_user` = `false->true` or `edit` =
+  `admin->user`. A tenant administrator can do it, so a stolen administrator token can too.
+- **A user can notice that something hidden changed:** `updated_at` of their profile moves.
+- **A token keeps a value until it expires,** also after the field is hidden or deleted.
+- **A deleted field's values stay in the database** until each user is next changed, and in backups.
+- **Anyone who has the ID of a public application can read its tenant's sign-up fields,** with their
+  labels and options.
+
 ## Request handling
 
 | Defence | Detail |
@@ -1256,6 +1288,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
       and registration stops revealing which addresses have accounts.
 - [ ] For a tenant whose administrators create every user, [close sign-up](#closing-sign-up)
       (new, not independently reviewed), after every instance runs a version that has it.
+- [ ] If you declare [user fields](#user-fields) (new, not independently reviewed): keep secrets out of
+      them, check that no app gives rights by a field with `edit: user`, and look for
+      `user_field.updated` with `visible_to_user` or `edit` in the audit trail.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
       `X-Forwarded-For`; otherwise leave it `false`.
 - [ ] Block or restrict `/metrics`.

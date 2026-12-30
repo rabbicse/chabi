@@ -334,7 +334,7 @@ example with one member and no TLS.
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
   upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
-  DPoP one, groups four), run `chabi migrate` first.
+  DPoP one, groups four, user fields one), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).

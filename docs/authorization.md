@@ -511,6 +511,10 @@ from their roles. An
 administrator whose own token is too large cannot sign in to do it: use the root admin key,
 or another administrator whose token still fits.
 
+The values of [user fields](user-fields.md) (new, not independently reviewed) count as well, if the
+application lists them in `token_fields`. Then an administrator can also shorten the user's values,
+or take a field off the application.
+
 ## Users, sessions and the audit trail
 
 | Task | Call |
@@ -525,6 +529,7 @@ or another administrator whose token still fits.
 | See where a user is signed in | `GET $T/sessions?user_id=…&active=true` |
 | Sign a device out | `DELETE $T/sessions/{id}` |
 | Review security events | `GET $T/audit-events?type=user.login.failed` |
+| Declare fields of your own for the users, and set their values (new, not independently reviewed) | `$T/user-fields` and `PATCH $T/users/{id}` (see [user fields](user-fields.md)) |
 | [Pull the audit trail into another system](integration.md#pulling-the-audit-trail-into-a-siem) (new, not independently reviewed) | `GET $T/audit-events/export` |
 
 Audit event types include `user.registered`, `user.login.succeeded`,
@@ -536,5 +541,7 @@ Audit event types include `user.registered`, `user.login.succeeded`,
 changes. Groups have `group.created`, `group.updated`, `group.deleted`, `group.role.assigned`,
 `group.role.unassigned`, `group.member.added` and `group.member.removed`, with the group as the
 target. A [webhook](integration.md#receiving-webhooks) with the filter `role.*` or `user.*` does not
-get these: add `group.*`. Each event records the actor, target, IP address, user agent and
+get these: add `group.*`. [User fields](user-fields.md#audit-events-and-webhooks) have
+`user_field.created`, `user_field.updated` and `user_field.deleted`, which need the filter
+`user_field.*`. Each event records the actor, target, IP address, user agent and
 request ID.

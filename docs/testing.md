@@ -127,6 +127,12 @@ database and key directory.
 - `TestGroupsEndToEnd` follows a [group](authorization.md#groups) over REST: a member's token has
   the permission of the group's role; after the member is removed, introspection of that token and
   the refreshed token no longer have it.
+- **User fields (new, not independently reviewed).** `TestUserFieldsEndToEnd` follows a
+  [field](user-fields.md) over REST: declared, required at sign-up, changed, in the token and UserInfo,
+  hidden, deleted and declared again. `TestUserFieldsAcrossInstances` runs two servers on one SQLite
+  database and checks that what one changes holds on the other. `TestFieldValuesNeverLeaveInEvents`
+  (`cmd/chabi`) runs the server in process with webhooks on and its log at `debug`, writes values over
+  REST and GraphQL, and looks for them in every delivery, the audit list, the audit export and the log.
 - `TestNormalRateLimit` runs a server with its default rate limits and checks that repeated
   invalid sign-ins are answered with 429, `rate_limited` and a `Retry-After` header. The
   journeys lift the limits.
@@ -207,7 +213,9 @@ database and key directory.
   and `CHABI_TEST_MONGODB_DSN`. The first needs `CHABI_TEST_POSTGRES_DSN`. All three
   run in `make test-integration`, not in `make test-e2e`. Without its variable, each is
   skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`. Each has a subtest `SSO` with the
-  checks of `TestSSOAcrossInstances`.
+  checks of `TestSSOAcrossInstances`, and a subtest `UserFields` that starts two more servers with
+  Redis (it also needs `CHABI_TEST_REDIS_URL`): what one server changes in a field or in an
+  application's `token_fields` holds at once on the other.
 - **The Redis tests** also need `CHABI_TEST_REDIS_URL`, and run and are skipped in the
   same way. They reach Redis through a proxy that the test can cut off.
   - `TestRedisWithEachDatabase` runs two servers on PostgreSQL, on MySQL and on MongoDB,
@@ -414,6 +422,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Users | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Roles and permissions | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Groups (new): create, change and delete, roles and members, the limits, where a permission comes from, paging, the audit events, administrators only | `TestGroupsOverREST`, `TestEffectivePermissionsNameTheGroups`, `TestGroupAuditNamesTheCaller`, `TestGroupPatchAsForRoles`, `TestPrivilegeEscalation`, `TestCrossTenantAccessIsDenied` | `TestGroupsOverGraphQL`, `TestGroupLimitCodes`, `TestCreateGroupTakesNoIdempotencyKey`, `TestTenantAdministratorManagesGroups`, `TestUpdateGroupNullKeepsTheValue`, `TestGroupPaging`, `TestCrossTenantAccessIsDenied` | `TestGroupsOverGRPC`, `TestGroupLimitsOverGRPC`, `TestGroupWritesNameTheTenantAdministrator`, `TestUpdateGroupFields`, `TestGroupCursorPaging`, `TestCrossTenantAccessIsDenied` |
+| User fields (new): declarations, the sign-up form, values and their checks, `token_fields`, damaged values, no hidden field for a user | `TestUserFieldRoutes`, `TestSignUpFieldsRoute`, `TestFieldValuesOverREST`, `TestTokenFieldsOverREST`, `TestOwnProfileNeedsANameOrAField`, `TestOPAQUERegistrationTakesFieldValues`, `TestRefusalsDoNotTellOfAHiddenField`, `TestThePlaceholderHasNoValuesOfTheExistingUser`, `TestADamagedValueStaysInTheStore`, `TestNoUserSeesAHiddenField` | `TestGraphQLUserFields`, `TestGraphQLSignUpFields`, `TestGraphQLFieldNumbers`, `TestGraphQLFieldsNullAndAbsent`, `TestGraphQLFieldValuesAreChecked`, `TestGraphQLTokenFields`, `TestGraphQLDamagedFieldValue`, `TestAliasedSignUpFieldsAreThrottled`, `TestGraphQLNoUserSeesAHiddenField` | `TestGRPCUserFields`, `TestGRPCUserFieldLimit`, `TestGRPCSignUpFields`, `TestGRPCFieldValues`, `TestGRPCRequiredFieldAtSignUp`, `TestGRPCTokenFields`, `TestGRPCDamagedValues`, `TestGRPCNoUserSeesAHiddenField` |
 | Sessions: list and end a user's sessions as an administrator | `TestAdminSessionRevocation` (list and end), `TestManagementCRUD` (a disabled user has no active sessions) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit export (new): order, cursor, filters, the events held back, limits, errors, tenant isolation | `TestAuditExportOverREST`, `TestAuditExportIsTenantScoped`, `TestAuditExportErrorsUseTheEnvelope`, `TestAuditExportDeclaresItsLength` | `TestAuditExport`, `TestAuditExportTimes`, `TestOneAuditExportPerRequest`, `TestAuditExportContinuesFromREST`, `TestFailedAuditExportKeepsOtherFields`, `TestCrossTenantAccessIsDenied` | `TestExportAuditEvents`, `TestAuditEventsWithInvalidUTF8`, `TestCrossTenantAccessIsDenied` |
@@ -436,6 +445,33 @@ Notes:
   `TestPrivilegeEscalation` and `TestCrossTenantAccessIsDenied` for REST (in `api_test.go`),
   and the `security_test.go` files of the GraphQL and gRPC modules.
 
+### When a hidden field could reach a user
+
+A value of a [user field](user-fields.md) (new, not independently reviewed) that users may not see
+must be in no answer to a user. Each API has a test with a list of its **exits**, the operations that
+answer with a user, about one, or with tokens. The test calls each one for a user who has a hidden and
+a visible value:
+
+| API | Test and list (`userExits`) | Where it finds the operations |
+|---|---|---|
+| REST | `TestNoUserSeesAHiddenField`, `internal/httpapi/exits_test.go` | The answers in `api/openapi.yaml` |
+| GraphQL | `TestGraphQLNoUserSeesAHiddenField`, `transport/graphql/exits_test.go` | The types in the schema |
+| gRPC | `TestGRPCNoUserSeesAHiddenField`, `transport/grpc/exits_test.go` | The message descriptors |
+
+`TestEveryUserExitIsListed` (`internal/service`) has the same list for the methods of the service, and
+`TestViewsAreMadeInOnePlace` checks that only `views.go` makes the view of a user.
+
+**When one fails because an operation is not in the list,** you have added an exit:
+
+1. Decide who reads the answer: the user, or an administrator of the tenant.
+2. Return the type for that reader from the service, `UserView` or `AdminUserView`. Never convert one
+   into the other.
+3. Add the operation to `userExits` with a call that gets a real answer. Do not take the operation
+   out of what the test looks at.
+
+**When one fails because a user sees the hidden value,** the answer has the wrong view. The REST test
+trusts `openapi.yaml`, so an answer that is described there without its user schema is not noticed.
+
 ## Conventions
 
 - **Time is injected.** Services take a clock, so expiry, lockout and token lifetime
@@ -443,6 +479,8 @@ Notes:
 - **Security tests assert the refusal.** A test for "cannot do X" must fail if the
   check is removed. When adding a security rule, break it on purpose once and confirm
   a test notices.
+- **Tests of damaged field values read the service's log.** `testutil.NewEnv` discards it, so such a
+  test passes its own logger, and checks that the line names the user and the field and has no value.
 - **New storage behaviour goes in `storetest`**, never in a backend-specific test, so
   every backend has to honour it.
 - **HTTP tests use a real listener** (`httptest.NewServer`), so the middleware chain is
