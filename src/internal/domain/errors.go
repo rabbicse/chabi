@@ -100,6 +100,7 @@ var (
 	ErrInvalidScope                = E(KindInvalid, "invalid_scope", "the application does not hold every requested scope")
 	ErrUnsupportedTokenType        = E(KindInvalid, "unsupported_token_type", "a client-credentials token cannot be revoked; it expires on its own")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
+	ErrTokenTooLarge               = E(KindUnprocessable, "token_too_large", "the token would be too large to be accepted; reduce the roles or permissions")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
 
 	// The OpenID Connect prompt answers (Core section 3.1.2.6), with the same

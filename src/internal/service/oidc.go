@@ -44,7 +44,7 @@ func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *do
 	if hasScope(ac.Scope, "profile") {
 		c.Name = u.Name
 	}
-	return signer.Sign(c)
+	return s.signToken(signer, c)
 }
 
 // IDTokenAlg is the algorithm that signs ID tokens.

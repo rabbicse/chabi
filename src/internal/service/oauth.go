@@ -299,13 +299,24 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if err != nil {
 		return nil, "", err
 	}
-	tokens, err := s.issueTokens(ctx, app, u, sess)
-	if err != nil {
+	// The code is spent. If the user's grants have grown too large since it
+	// was issued, its session can never be used, so it is ended.
+	refused := func(err error) (*Tokens, string, error) {
+		if errors.Is(err, domain.ErrTokenTooLarge) {
+			s.auditRefusal(ctx, app, u, m, err)
+			if rerr := s.store.RevokeSession(ctx, ac.SessionID, now); rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+				return nil, "", rerr
+			}
+		}
 		return nil, "", err
+	}
+	tokens, err := s.issueTokens(ctx, app, u, sess, nil)
+	if err != nil {
+		return refused(err)
 	}
 	if hasScope(ac.Scope, "openid") {
 		if tokens.IDToken, err = s.issueIDToken(app, u, sess, ac, tokens.AccessToken); err != nil {
-			return nil, "", err
+			return refused(err)
 		}
 	}
 	s.audit(ctx, ac.TenantID, "token.code_exchanged", m, ac.UserID, map[string]string{"session_id": sess.ID})
@@ -320,7 +331,9 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 // unchanged so they are logged and masked as usual.
 func GrantError(err error) error {
 	var de *domain.Error
-	if errors.As(err, &de) && de.Kind != domain.KindInternal {
+	// ErrTokenTooLarge is not about the grant, and is only reached with a
+	// good one: hiding it would leave nobody able to tell what to change.
+	if errors.As(err, &de) && de.Kind != domain.KindInternal && de.Code != domain.ErrTokenTooLarge.Code {
 		return domain.ErrInvalidGrant
 	}
 	return err
