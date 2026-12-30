@@ -35,7 +35,8 @@ var _ store.Invitations = (*Store)(nil)
 // An acceptance stops work after invitationWork, long before its claim runs
 // out. The rest is there because servers' clocks differ. One that is slower all
 // the same finds at step 3 that it has lost its claim. If somebody has settled
-// the invitation with its user, it has succeeded; otherwise it removes its user.
+// the invitation with its user, it has succeeded; otherwise it removes its user
+// (unless the invitation has been deleted, see withdrawUser).
 const (
 	invitationClaim = time.Minute
 	invitationWork  = 20 * time.Second
@@ -241,12 +242,14 @@ func (s *Store) settle(ctx context.Context, d *claimedInvitationDoc) (noUser boo
 
 // closeForEarlierUser looks for a user that an earlier claim in d created. If
 // there is one, it closes the invitation as accepted with that user, provided
-// that the invitation has the given claim, and returns the user's ID. The
+// that the invitation has the given claim, or none if token is "", and returns
+// the user's ID. The
 // invitation was accepted when the user was created.
 //
-// It returns domain.ErrNotFound if there is no such user, and
-// store.ErrInvitationBusy if the claim is gone or withdrawUser is about to
-// remove the user.
+// It returns domain.ErrNotFound if there is no such user. It returns
+// store.ErrInvitationBusy if the invitation has changed: it is closed, does not
+// have the given claim any more (or, if token is "", has one now), or
+// withdrawUser is about to remove the user.
 func (s *Store) closeForEarlierUser(ctx context.Context, d *claimedInvitationDoc, token string) (string, error) {
 	if len(d.ClaimedUserIDs) == 0 {
 		return "", domain.ErrNotFound
@@ -406,9 +409,10 @@ func (s *Store) invitedUser(ctx context.Context, a store.InvitationAcceptance, r
 // (noEarlier). Otherwise it is made to run out at once: the next call then
 // settles it, as after a crash.
 //
-// In both cases the user's ID leaves claimed_user_ids. Otherwise, if the insert
-// failed because someone else has that ID, they would be taken for the user of
-// this invitation.
+// It also takes the user's ID out of claimed_user_ids, unless an earlier claim
+// had the same one. Otherwise, if the insert failed because someone else has that
+// ID, they would be taken for the user of this invitation. All of this happens
+// only while the claim is still there.
 func (s *Store) releaseClaim(ctx context.Context, a store.InvitationAcceptance, before *claimedInvitationDoc, token string, noEarlier bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
 	defer cancel()
