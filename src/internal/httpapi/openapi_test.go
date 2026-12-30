@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/rabbicse/chabi/src/api"
+	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -63,24 +64,28 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	}
 }
 
+// specBlock is what follows the line start of the document, up to the next line
+// that starts with the indentation end.
+func specBlock(t *testing.T, start, end string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(string(api.OpenAPI), "\n"+start+"\n")
+	if !ok {
+		t.Fatalf("no line %q", start)
+	}
+	var out strings.Builder
+	for _, line := range strings.Split(rest, "\n") {
+		if strings.HasPrefix(line, end) && !strings.HasPrefix(line, end+" ") {
+			break
+		}
+		out.WriteString(line + "\n")
+	}
+	return out.String()
+}
+
 // TestOpenAPIDescribesIdentityProviders checks that the document has every
 // member of a provider, in the answers and in the request.
 func TestOpenAPIDescribesIdentityProviders(t *testing.T) {
-	// block is what follows the line start, up to the next line that starts with end.
-	block := func(start, end string) string {
-		_, rest, ok := strings.Cut(string(api.OpenAPI), "\n"+start+"\n")
-		if !ok {
-			t.Fatalf("no line %q", start)
-		}
-		var out strings.Builder
-		for _, line := range strings.Split(rest, "\n") {
-			if strings.HasPrefix(line, end) && !strings.HasPrefix(line, end+" ") {
-				break
-			}
-			out.WriteString(line + "\n")
-		}
-		return out.String()
-	}
+	block := func(start, end string) string { t.Helper(); return specBlock(t, start, end) }
 	schema, op := block("    IdentityProvider:", "    "), block("      operationId: setIdentityProvider", "      responses")
 	_, required, _ := strings.Cut(schema, "required: [")
 	required, _, _ = strings.Cut(required, "]")
@@ -108,5 +113,39 @@ func TestOpenAPIDescribesIdentityProviders(t *testing.T) {
 	}
 	if !strings.Contains(string(api.OpenAPI), "`provider_discovery_failed`") {
 		t.Error("provider_discovery_failed is not described")
+	}
+}
+
+// TestOpenAPIDescribesGroups checks the members of a group and of a role in the
+// effective permissions against the types that are sent, and that the three
+// limits are listed where they are answered.
+func TestOpenAPIDescribesGroups(t *testing.T) {
+	has := func(name, block, indent string, typ reflect.Type) {
+		t.Helper()
+		for i := range typ.NumField() {
+			if member := typ.Field(i).Tag.Get("json"); !strings.Contains(block, "\n"+indent+member+":") {
+				t.Errorf("%s does not have %s", name, member)
+			}
+		}
+	}
+	_, group, _ := strings.Cut(specBlock(t, "  schemas:", "  "), "\n    Group:\n") // there is a response Group too
+	group, _, _ = strings.Cut(group, "\n    GroupRef:\n")
+	has("Group", group, "        ", reflect.TypeFor[domain.Group]())
+	has("GroupRef", specBlock(t, "    GroupRef:", "    "), "        ", reflect.TypeFor[domain.GroupRef]())
+	effective := specBlock(t, "    EffectivePermission:", "    ")
+	has("a role of EffectivePermission", effective, "              ", reflect.TypeFor[domain.RoleRef]())
+	if !strings.Contains(effective, "#/components/schemas/GroupRef") {
+		t.Error("the groups of a role are not GroupRefs")
+	}
+	conflict := specBlock(t, "    GroupConflict:", "    ")
+	for op, err := range map[string]*domain.Error{
+		"createGroup": domain.ErrGroupLimitReached, "assignGroupRole": domain.ErrGroupRoleLimitReached, "addGroupMember": domain.ErrUserGroupLimitReached,
+	} {
+		if !strings.Contains(conflict, "`"+err.Code+"`") {
+			t.Errorf("GroupConflict does not list %s", err.Code)
+		}
+		if !strings.Contains(specBlock(t, "      operationId: "+op, "    "), `"409": { $ref: "#/components/responses/GroupConflict" }`) {
+			t.Errorf("%s does not answer GroupConflict", op)
+		}
 	}
 }
