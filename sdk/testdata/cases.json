@@ -73,7 +73,18 @@
       {"name": "a boolean", "fields": {"remote": false}, "text": "remote cannot be false"},
       {"name": "a field with the name of a member that is public", "fields": {"email": "MARKER"}, "text": "no MARKER here"},
       {"name": "another one", "fields": {"description": "MARKER"}, "text": "no MARKER here"},
-      {"name": "a number under such a name", "fields": {"limit": 493817}, "text": "limit 493817 is too much"}
+      {"name": "a number under such a name", "fields": {"limit": 493817}, "text": "limit 493817 is too much"},
+      {"name": "the other boolean", "fields": {"remote": true}, "text": "remote cannot be true"}
+    ],
+    "bodies": [
+      {"name": "the member in capitals", "body": {"FIELDS": {"email": "MARKER"}}, "text": "no MARKER here"},
+      {"name": "the member with a capital letter", "body": {"Fields": {"limit": 493817}}, "text": "limit 493817 is too much"},
+      {"name": "a boolean in it", "body": {"Fields": {"remote": false}}, "text": "remote cannot be false"}
+    ],
+    "request_ids": [
+      {"name": "a short value that is a part of it", "fields": {"seats": 3}, "request_id": "7f3c2b1e-3d5a-4c0f-9a63-1b2c3d4e5f60", "shown": true},
+      {"name": "a short value that is all of it", "fields": {"badge": 493817}, "request_id": "493817", "shown": false},
+      {"name": "a long value that is a part of it", "fields": {"team": "0123456789abcdef"}, "request_id": "req-0123456789abcdef-1", "shown": false}
     ]
   }
 }
