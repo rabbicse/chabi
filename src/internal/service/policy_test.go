@@ -46,8 +46,8 @@ func TestTenantPolicyReadAndUpdate(t *testing.T) {
 	w := newWorld(t, policyServer)
 	p, err := w.Svc.GetTenantPolicy(ctx, w.tenant.ID)
 	must(t, err)
-	wantPolicyValues(t, "stored", p.PolicyValues, service.PolicyValues{MFARequired: "off"})
-	wantPolicyValues(t, "effective", p.Effective, service.PolicyValues{MFARequired: "off", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 900})
+	wantPolicyValues(t, "stored", p.PolicyValues, service.PolicyValues{MFARequired: "off", SignUp: "open"})
+	wantPolicyValues(t, "effective", p.Effective, service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 900})
 	wantLimits := service.PolicyLimits{
 		PasswordMinLength: service.PolicyRange{Min: 8, Max: 128},
 		MaxFailedLogins:   service.PolicyRange{Min: 3, Max: 5},
@@ -66,8 +66,8 @@ func TestTenantPolicyReadAndUpdate(t *testing.T) {
 	var got map[string]any
 	must(t, json.Unmarshal(b, &got))
 	want := map[string]any{
-		"mfa_required": "off", "password_min_length": 0.0, "max_failed_logins": 0.0, "lockout_seconds": 0.0,
-		"effective": map[string]any{"mfa_required": "off", "password_min_length": 8.0, "max_failed_logins": 5.0, "lockout_seconds": 900.0},
+		"mfa_required": "off", "password_min_length": 0.0, "max_failed_logins": 0.0, "lockout_seconds": 0.0, "sign_up": "open",
+		"effective": map[string]any{"mfa_required": "off", "password_min_length": 8.0, "max_failed_logins": 5.0, "lockout_seconds": 900.0, "sign_up": "open"},
 		"limits": map[string]any{
 			"password_min_length": map[string]any{"min": 8.0, "max": 128.0},
 			"max_failed_logins":   map[string]any{"min": 3.0, "max": 5.0},
@@ -81,8 +81,8 @@ func TestTenantPolicyReadAndUpdate(t *testing.T) {
 	// A partial update changes only the field it names.
 	p, err = w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{PasswordMinLength: ptr(12)}, meta)
 	must(t, err)
-	wantPolicyValues(t, "stored after update", p.PolicyValues, service.PolicyValues{MFARequired: "off", PasswordMinLength: 12})
-	wantPolicyValues(t, "effective after update", p.Effective, service.PolicyValues{MFARequired: "off", PasswordMinLength: 12, MaxFailedLogins: 5, LockoutSeconds: 900})
+	wantPolicyValues(t, "stored after update", p.PolicyValues, service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 12})
+	wantPolicyValues(t, "effective after update", p.Effective, service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 5, LockoutSeconds: 900})
 	stored := w.storedTenant(w.tenant.ID)
 	if stored.MFARequired != "off" || stored.PasswordMinLength != 12 || stored.MaxFailedLogins != 0 || stored.LockoutSeconds != 0 ||
 		stored.Name != w.tenant.Name || stored.Status != w.tenant.Status {
@@ -99,8 +99,8 @@ func TestTenantPolicyReadAndUpdate(t *testing.T) {
 		t.Fatalf("%d tenant.policy.updated events, want 1", n)
 	}
 	wantMD := map[string]string{
-		"mfa_required": "off", "password_min_length": "12", "max_failed_logins": "0", "lockout_seconds": "0",
-		"mfa_required_was": "off", "password_min_length_was": "0", "max_failed_logins_was": "0", "lockout_seconds_was": "0",
+		"mfa_required": "off", "password_min_length": "12", "max_failed_logins": "0", "lockout_seconds": "0", "sign_up": "open",
+		"mfa_required_was": "off", "password_min_length_was": "0", "max_failed_logins_was": "0", "lockout_seconds_was": "0", "sign_up_was": "open",
 	}
 	if evs[0].TargetID != w.tenant.ID || !reflect.DeepEqual(evs[0].Metadata, wantMD) {
 		t.Fatalf("audit event target %q metadata %v, want %q %v", evs[0].TargetID, evs[0].Metadata, w.tenant.ID, wantMD)
@@ -120,8 +120,8 @@ func TestTenantPolicyReadAndUpdate(t *testing.T) {
 	p, err = w.Svc.UpdateTenantPolicy(ctx, w.tenant.ID, service.TenantPolicyInput{MFARequired: ptr("all"), MaxFailedLogins: ptr(3), LockoutSeconds: ptr(3600)},
 		ifMatch(service.ETag(stored)))
 	must(t, err)
-	wantPolicyValues(t, "stored", p.PolicyValues, service.PolicyValues{MFARequired: "all", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
-	wantPolicyValues(t, "effective", p.Effective, service.PolicyValues{MFARequired: "all", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
+	wantPolicyValues(t, "stored", p.PolicyValues, service.PolicyValues{MFARequired: "all", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
+	wantPolicyValues(t, "effective", p.Effective, service.PolicyValues{MFARequired: "all", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
 	if stored = w.storedTenant(w.tenant.ID); p.ETag != service.ETag(stored) {
 		t.Fatalf("policy ETag %s, want the tenant's %s", p.ETag, service.ETag(stored))
 	}
@@ -233,14 +233,14 @@ func TestEffectivePolicyNeverWeakerThanServer(t *testing.T) {
 		stored, effective service.PolicyValues
 	}{
 		{"t-older",
-			service.PolicyValues{MFARequired: "off", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 900},
-			service.PolicyValues{MFARequired: "off", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}},
+			service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 900},
+			service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}},
 		{"t-strict",
-			service.PolicyValues{MFARequired: "admins", PasswordMinLength: 16, MaxFailedLogins: 2, LockoutSeconds: 7200},
-			service.PolicyValues{MFARequired: "admins", PasswordMinLength: 16, MaxFailedLogins: 2, LockoutSeconds: 7200}},
+			service.PolicyValues{MFARequired: "admins", SignUp: "open", PasswordMinLength: 16, MaxFailedLogins: 2, LockoutSeconds: 7200},
+			service.PolicyValues{MFARequired: "admins", SignUp: "open", PasswordMinLength: 16, MaxFailedLogins: 2, LockoutSeconds: 7200}},
 		{"t-newer",
-			service.PolicyValues{MFARequired: "something-new"},
-			service.PolicyValues{MFARequired: "all", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}},
+			service.PolicyValues{MFARequired: "something-new", SignUp: "open"},
+			service.PolicyValues{MFARequired: "all", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}},
 	}
 	for _, c := range cases {
 		p, err := env.Svc.GetTenantPolicy(ctx, c.id)
@@ -258,8 +258,8 @@ func TestEffectivePolicyNeverWeakerThanServer(t *testing.T) {
 	// keeps it as stored.
 	p, err := env.Svc.UpdateTenantPolicy(ctx, "t-older", service.TenantPolicyInput{LockoutSeconds: ptr(3600)}, meta)
 	must(t, err)
-	wantPolicyValues(t, "stored after update", p.PolicyValues, service.PolicyValues{MFARequired: "off", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 3600})
-	wantPolicyValues(t, "effective after update", p.Effective, service.PolicyValues{MFARequired: "off", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
+	wantPolicyValues(t, "stored after update", p.PolicyValues, service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 8, MaxFailedLogins: 5, LockoutSeconds: 3600})
+	wantPolicyValues(t, "effective after update", p.Effective, service.PolicyValues{MFARequired: "off", SignUp: "open", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 3600})
 }
 
 // TestTenantMFARuleNeedsTheKey pins R14 (first half): without CHABI_MFA_KEY
@@ -649,8 +649,9 @@ type policyStore struct {
 	methods    []string
 	override   bool
 	failTenant atomic.Bool
-	// failRoles fails only the next ListUserRoles, then clears itself, so
-	// that only the MFA rule's read of the roles fails, not a later one.
+	// failRoles fails only the next ListEffectiveUserRoles, then clears
+	// itself, so that only the MFA rule's read of the roles fails, not a
+	// later one.
 	failRoles atomic.Bool
 }
 
@@ -668,11 +669,11 @@ func (s *policyStore) GetTenant(c context.Context, id string) (*domain.Tenant, e
 	return s.Store.GetTenant(c, id)
 }
 
-func (s *policyStore) ListUserRoles(c context.Context, tenantID, userID string) ([]*domain.Role, error) {
+func (s *policyStore) ListEffectiveUserRoles(c context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error) {
 	if s.failRoles.CompareAndSwap(true, false) {
 		return nil, errors.New("store unavailable")
 	}
-	return s.Store.ListUserRoles(c, tenantID, userID)
+	return s.Store.ListEffectiveUserRoles(c, tenantID, userID)
 }
 
 // newPolicyWorld is a world on a policyStore with the server's default

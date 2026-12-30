@@ -73,3 +73,47 @@ export interface Introspection {
   iat?: number;
   raw: Record<string, unknown>;
 }
+
+/** A set of users of a tenant who all have the roles of the group. */
+export interface Group {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  /** As Chabi sent it (RFC 3339), and so is `updatedAt`. */
+  createdAt: string;
+  updatedAt: string;
+  raw: Record<string, unknown>;
+}
+
+/** A role of a tenant, with the names of its permissions. */
+export interface Role {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  /** As Chabi sent it (RFC 3339), and so is `updatedAt`. */
+  createdAt: string;
+  updatedAt: string;
+  raw: Record<string, unknown>;
+}
+
+export interface GroupInput {
+  name: string;
+  /** At most 500 bytes. */
+  description?: string;
+}
+
+/** What is left out keeps its value. An empty `description` clears it. */
+export interface GroupUpdate {
+  name?: string;
+  description?: string;
+}
+
+/** One page of a list. */
+export interface Page {
+  /** 20 unless given, and at most 100. A page with fewer entries than its limit is the last one. */
+  limit?: number;
+  offset?: number;
+}

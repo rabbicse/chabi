@@ -45,7 +45,7 @@ chabi/
 │   │   ├── social/               clients for sign-in with Google, GitHub and OpenID Connect providers that a tenant names (new, not independently reviewed): standard library, src/jwt and netguard only; socialtest/ holds fake providers for tests
 │   │   ├── netguard/             which addresses the server may connect to when a tenant chose the destination (also for webhooks)
 │   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library and netguard only; webhooktest/ holds a receiver for tests
-│   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
+│   │   ├── service/              use cases: auth, tokens, sessions, RBAC with groups, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional Redis or in-memory cache for any adapter (applications and tenants only)
 │   │   │   ├── memory/           in-memory adapter
@@ -175,9 +175,12 @@ erDiagram
     TENANT ||--o{ USER : owns
     TENANT ||--o{ ROLE : owns
     TENANT ||--o{ PERMISSION : owns
+    TENANT ||--o{ GROUP : owns
     TENANT ||--o{ AUDIT_EVENT : records
     ROLE }o--o{ PERMISSION : "role_permissions"
     USER }o--o{ ROLE : "user_roles"
+    GROUP }o--o{ ROLE : "user_group_roles"
+    USER }o--o{ GROUP : "user_group_members"
     USER ||--o{ SESSION : has
     APPLICATION ||--o{ SESSION : "signed in through"
     SESSION ||--o{ REFRESH_TOKEN : rotates
@@ -206,6 +209,11 @@ Decisions worth knowing:
   stored is the session they point to (`sid`).
 - **Permissions are a catalogue, roles reference them.** A role cannot be given a
   permission that does not exist in its tenant.
+- **A user's roles are read in one place.** The store call `ListEffectiveUserRoles` gives the
+  roles assigned to the user and those of their [groups](authorization.md#groups) (new, not
+  independently reviewed). Tokens, introspection, Chabi's own API, the MFA rule for
+  administrators and the effective-permissions view all use it, so they cannot disagree. Groups
+  are flat: a group holds users and roles, never groups.
 - **A provider account is found by the provider's own identifier, never by email.**
   `external_identities` is unique on tenant, provider and `subject`, so signing in at a
   provider finds the one user the account is linked to. Sign-ins in progress are a third

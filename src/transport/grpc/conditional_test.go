@@ -103,6 +103,21 @@ func TestGRPCIfMatch(t *testing.T) {
 	expect(t, err, codes.FailedPrecondition, "precondition_failed")
 	must(h.roles.SetRolePermissions(h.root(), &chabipb.SetRolePermissionsRequest{TenantId: tid, Id: r.GetId(), IfMatch: &rt}))(t)
 
+	// group
+	g := must(h.groups.CreateGroup(h.root(), &chabipb.CreateGroupRequest{TenantId: tid, Name: "ops"}))(t).GetGroup()
+	gt := isTag(t, "created group etag", g.GetEtag())
+	_, err = h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: g.GetId(), Description: &d, IfMatch: proto.String(staleTag)})
+	expect(t, err, codes.FailedPrecondition, "precondition_failed")
+	_, err = h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: g.GetId(), Description: &d, IfMatch: proto.String("")})
+	if md := expect(t, err, codes.InvalidArgument, "validation_failed"); md["if_match"] == "" {
+		t.Fatalf("no if_match detail: %v", md)
+	}
+	if now := must(h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: g.GetId(), Description: &d, IfMatch: &gt}))(t).GetGroup(); now.GetEtag() == gt || now.GetDescription() != d {
+		t.Fatalf("updated group: %v", now)
+	}
+	_, err = h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: g.GetId(), Description: &d, IfMatch: &gt})
+	expect(t, err, codes.FailedPrecondition, "precondition_failed")
+
 	// application
 	a := must(h.apps.CreateApplication(h.root(), &chabipb.CreateApplicationRequest{TenantId: tid, Name: "x"}))(t).GetApplication()
 	_, err = h.apps.UpdateApplication(h.root(), &chabipb.UpdateApplicationRequest{TenantId: tid, Id: a.GetId(), Name: &x, IfMatch: proto.String(staleTag)})

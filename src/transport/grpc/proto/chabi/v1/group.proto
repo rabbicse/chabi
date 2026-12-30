@@ -1,0 +1,228 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// GroupService manages the groups of a tenant. A group is a set of users who
+// all have the group's roles. It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/groups and of
+// /api/v1/tenants/{tenant_id}/users/{user_id}/groups. New, not independently
+// reviewed.
+//
+// Every RPC needs "authorization: Bearer <credential>" metadata, where the
+// credential is the root admin key or the access token of an administrator
+// of the tenant named in the request. An administrator of another tenant
+// gets PERMISSION_DENIED. A group, role or user ID that belongs to a different
+// tenant than the one named is reported as NOT_FOUND.
+//
+// A change to a group's roles or members takes effect on the members' next
+// call to Chabi and in the next access token issued to them. A group that has
+// a role with the permission "chabi:admin" makes every member an
+// administrator of the tenant.
+service GroupService {
+  // CreateGroup creates a group without roles or members. A name that is
+  // taken is ALREADY_EXISTS with the reason "name_taken". It takes no
+  // idempotency key: the name is unique, so a retry of a create that went
+  // through gets "name_taken". A tenant has at most 500 groups; at that
+  // number every create, also one with a taken name, is ALREADY_EXISTS with
+  // the reason "group_limit_reached".
+  rpc CreateGroup(CreateGroupRequest) returns (CreateGroupResponse);
+
+  // GetGroup returns one group.
+  rpc GetGroup(GetGroupRequest) returns (GetGroupResponse);
+
+  // ListGroups lists the tenant's groups, newest first.
+  rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse);
+
+  // UpdateGroup changes a group's name or description; only the fields that
+  // are set change.
+  rpc UpdateGroup(UpdateGroupRequest) returns (UpdateGroupResponse);
+
+  // DeleteGroup removes a group. Its members lose the roles they had only
+  // through it; the users and the roles stay.
+  rpc DeleteGroup(DeleteGroupRequest) returns (DeleteGroupResponse);
+
+  // AssignGroupRole gives a role of the same tenant to a group, and so to all
+  // of its members. A role with the permission "chabi:admin" makes every
+  // member, now and later, an administrator of the tenant. Assigning a role
+  // the group already has succeeds. A group has at most 50 roles; one more is
+  // ALREADY_EXISTS with the reason "group_role_limit_reached".
+  rpc AssignGroupRole(AssignGroupRoleRequest) returns (AssignGroupRoleResponse);
+
+  // UnassignGroupRole takes a role away from a group. A member keeps the role
+  // if it is also assigned to them directly or through another group.
+  // NOT_FOUND if the group does not have it.
+  rpc UnassignGroupRole(UnassignGroupRoleRequest) returns (UnassignGroupRoleResponse);
+
+  // ListGroupRoles lists the roles of a group, sorted by name.
+  rpc ListGroupRoles(ListGroupRolesRequest) returns (ListGroupRolesResponse);
+
+  // AddGroupMember puts a user of the same tenant in a group, which gives them
+  // all of its roles. If one of those has the permission "chabi:admin", the
+  // user becomes an administrator of the tenant. Adding a member again
+  // succeeds. A user is in at most 50 groups; one more is ALREADY_EXISTS with
+  // the reason "user_group_limit_reached".
+  rpc AddGroupMember(AddGroupMemberRequest) returns (AddGroupMemberResponse);
+
+  // RemoveGroupMember takes a user out of a group. The user keeps a role of
+  // the group that they also have directly or through another group.
+  // NOT_FOUND if the user is not in it.
+  rpc RemoveGroupMember(RemoveGroupMemberRequest) returns (RemoveGroupMemberResponse);
+
+  // ListGroupMembers lists the users in a group, newest user first.
+  rpc ListGroupMembers(ListGroupMembersRequest) returns (ListGroupMembersResponse);
+
+  // ListUserGroups lists the groups a user is in, sorted by name.
+  rpc ListUserGroups(ListUserGroupsRequest) returns (ListUserGroupsResponse);
+}
+
+// Group is a named set of users who all have the group's roles.
+message Group {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  string description = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // Changing the group's roles or members changes neither updated_at nor etag.
+  google.protobuf.Timestamp updated_at = 6;
+  // Entity tag for if_match.
+  string etag = 7;
+}
+
+message CreateGroupRequest {
+  string tenant_id = 1;
+  // 1 to 100 letters, digits, ':', '_', '.' or '-'; unique within the tenant.
+  string name = 2;
+  // Optional; at most 500 bytes in UTF-8.
+  string description = 3;
+}
+
+message CreateGroupResponse {
+  Group group = 1;
+}
+
+message GetGroupRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetGroupResponse {
+  Group group = 1;
+}
+
+message ListGroupsRequest {
+  string tenant_id = 1;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 2;
+  // Number of groups to skip.
+  int32 offset = 3;
+  // The next_cursor of the previous page of this same list: the page starts
+  // right after it. Cannot be combined with offset; an empty or foreign cursor
+  // is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
+}
+
+message ListGroupsResponse {
+  repeated Group groups = 1;
+  // Number of groups in total, across all pages.
+  int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
+}
+
+// UpdateGroupRequest changes only the fields that are set.
+message UpdateGroupRequest {
+  string tenant_id = 1;
+  string id = 2;
+  optional string name = 3;
+  optional string description = 4;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 5;
+}
+
+message UpdateGroupResponse {
+  Group group = 1;
+}
+
+message DeleteGroupRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message DeleteGroupResponse {}
+
+message AssignGroupRoleRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+  string role_id = 3;
+}
+
+message AssignGroupRoleResponse {}
+
+message UnassignGroupRoleRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+  string role_id = 3;
+}
+
+message UnassignGroupRoleResponse {}
+
+message ListGroupRolesRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+}
+
+message ListGroupRolesResponse {
+  repeated Role roles = 1;
+}
+
+message AddGroupMemberRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+  string user_id = 3;
+}
+
+message AddGroupMemberResponse {}
+
+message RemoveGroupMemberRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+  string user_id = 3;
+}
+
+message RemoveGroupMemberResponse {}
+
+message ListGroupMembersRequest {
+  string tenant_id = 1;
+  string group_id = 2;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 3;
+  // Number of users to skip.
+  int32 offset = 4;
+  // The next_cursor of the previous page of this same list (same group): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 5;
+}
+
+message ListGroupMembersResponse {
+  repeated User users = 1;
+  // Number of members in total, across all pages.
+  int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
+}
+
+message ListUserGroupsRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message ListUserGroupsResponse {
+  repeated Group groups = 1;
+}

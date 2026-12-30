@@ -40,6 +40,9 @@ message Tenant {
   int32 password_min_length = 11;
   int32 max_failed_logins = 12;
   int32 lockout_seconds = 13;
+  // Who can create an account by themselves, as stored: "open" or "invited".
+  // Changed with TenantService.UpdateTenantPolicy; see TenantPolicy.
+  string sign_up = 14;
 }
 
 // TenantPolicy is a tenant's policy: the values as stored (0 follows the
@@ -65,6 +68,12 @@ message TenantPolicy {
   // The tenant's entity tag: pass it as if_match to UpdateTenantPolicy or
   // UpdateTenant.
   string etag = 7;
+  // Who can create an account by themselves: anyone ("open", the default) or
+  // nobody ("invited"). With "invited", Register, the OPAQUE sign-up pair and a
+  // sign-in with a provider account that is not linked fail with
+  // PERMISSION_DENIED, "sign_up_closed". Administrators can still create users.
+  // New, not independently reviewed.
+  string sign_up = 8;
 }
 
 // TenantPolicyValues are a tenant's policy values, as TenantPolicy
@@ -74,6 +83,7 @@ message TenantPolicyValues {
   int32 password_min_length = 2;
   int32 max_failed_logins = 3;
   int32 lockout_seconds = 4;
+  string sign_up = 5;
 }
 
 // TenantPolicyLimits are the ranges this server accepts for a tenant's
@@ -175,7 +185,8 @@ message Permission {
   google.protobuf.Timestamp created_at = 5;
 }
 
-// Role is a named set of permissions that is assigned to users.
+// Role is a named set of permissions. It is assigned to users, groups and
+// confidential applications.
 message Role {
   string id = 1;
   string tenant_id = 2;

@@ -137,11 +137,12 @@ type Query {
   "Users of a tenant, optionally filtered by part of the email address or by status."
   users(tenantId: ID!, email: String, status: String, limit: Int, offset: Int, cursor: String): UserConnection
   user(tenantId: ID!, id: ID!): User
-  "Roles assigned to one user."
+  "Roles assigned to one user directly. Roles from groups are in groupRoles and effectivePermissions."
   userRoles(tenantId: ID!, userId: ID!): [Role!]
   """
-  The permissions a user holds through their roles, each with the roles that
-  grant it. Needs an administrator of the tenant.
+  The permissions a user holds through their roles, assigned directly or through
+  a group, each with the roles that grant it and where those come from. Needs an
+  administrator of the tenant.
   """
   effectivePermissions(tenantId: ID!, userId: ID!): [EffectivePermission!]
 
@@ -149,6 +150,22 @@ type Query {
 
   roles(tenantId: ID!, limit: Int, offset: Int, cursor: String): RoleConnection
   role(tenantId: ID!, id: ID!): Role
+
+  # ---- groups (new, not independently reviewed) ----
+  #
+  # A group is a set of users of one tenant who all have the group's roles.
+  # Every field needs an administrator of the tenant or the root admin key.
+
+  "New, not independently reviewed. The tenant's groups, newest first."
+  groups(tenantId: ID!, limit: Int, offset: Int, cursor: String): GroupConnection
+  "New, not independently reviewed. One group, without its roles and members: those are in groupRoles and groupMembers."
+  group(tenantId: ID!, id: ID!): Group
+  "New, not independently reviewed. The roles every member of the group has, sorted by name. At most 50."
+  groupRoles(tenantId: ID!, groupId: ID!): [Role!]
+  "New, not independently reviewed. The users in the group, newest user first. A cursor works only for the group it came from."
+  groupMembers(tenantId: ID!, groupId: ID!, limit: Int, offset: Int, cursor: String): UserConnection
+  "New, not independently reviewed. The groups the user is in, sorted by name. At most 50."
+  userGroups(tenantId: ID!, userId: ID!): [Group!]
 
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int, cursor: String): SessionConnection
@@ -198,7 +215,11 @@ type Query {
 type Mutation {
   # ---- authentication (application credentials; every field is rate limited) ----
 
-  "Creates a user in the application's tenant and sends the verification email."
+  """
+  Creates a user in the application's tenant and sends the verification email.
+  Fails with sign_up_closed, for any address, when the tenant has closed
+  sign-up (signUp, see TenantPolicy).
+  """
   register(email: String!, password: String!, name: String, clientId: String, clientSecret: String): User
 
   """
@@ -321,6 +342,8 @@ type Mutation {
   registration message, as base64url without padding. Finish with
   finishOpaqueRegister within expiresIn seconds. The password never reaches the
   server, so the application must apply its own password rules.
+  Fails with sign_up_closed when the tenant has closed sign-up, and so does
+  the finish.
   Experimental, off by default, not independently
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
   """
@@ -422,7 +445,9 @@ type Mutation {
   the provider allows it, and at a generic provider only when the tenant also
   trusts its verified emails (trustEmailVerified) and it says that this one is;
   an existing user is never found by email
-  (external_account_not_linked). deviceToken works as in login: a device the
+  (external_account_not_linked). When the tenant has closed sign-up (signUp),
+  every provider account that is not linked fails with sign_up_closed, whether
+  or not its address has an account. deviceToken works as in login: a device the
   user chose to remember skips the MFA step here too. Rate limited.
   """
   finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String, deviceToken: String): LoginResult
@@ -640,7 +665,9 @@ type Mutation {
   admins covers the users who hold chabi:admin at the time of each check. A
   longer passwordMinLength applies to passwords set from now on. A lower
   maxFailedLogins or a longer lockoutSeconds applies from the next wrong
-  attempt and never shortens a lock that is running.
+  attempt and never shortens a lock that is running. With signUp invited,
+  nobody creates an account by themselves from the next request on; see
+  TenantPolicy. An instance on a version without the setting does not follow it.
   """
   updateTenantPolicy(tenantId: ID!, input: TenantPolicyInput!, ifMatch: String): TenantPolicy
 
@@ -798,6 +825,62 @@ type Mutation {
 
   "Replaces the permissions of a role with the named ones."
   setRolePermissions(tenantId: ID!, id: ID!, permissions: [String!]!, ifMatch: String): Role
+
+  # ---- groups (new, not independently reviewed) ----
+
+  """
+  New, not independently reviewed. Creates a group without roles or members.
+  The name is unique in the tenant (name_taken). A tenant has at most 500
+  groups (group_limit_reached). There is no idempotencyKey: a retry of a create
+  that worked makes no second group but fails, with name_taken, or with
+  group_limit_reached if the tenant now has 500 groups.
+  """
+  createGroup(tenantId: ID!, name: String!, description: String): Group
+
+  """
+  New, not independently reviewed. Arguments that are omitted or null keep
+  their value; an empty description clears it. Roles and members do not change.
+  """
+  updateGroup(tenantId: ID!, id: ID!, name: String, description: String, ifMatch: String): Group
+
+  """
+  New, not independently reviewed. Its members lose the roles they had only
+  through it; the users and the roles themselves stay. Returns true.
+  """
+  deleteGroup(tenantId: ID!, id: ID!): Boolean
+
+  """
+  New, not independently reviewed. Gives every member of the group a role of
+  the tenant, now and when they join later. If the role holds the permission
+  chabi:admin, whatever the role is called, every member is an administrator of
+  the tenant. A group has at most 50 roles (group_role_limit_reached).
+  Repeating it succeeds. Returns true.
+  """
+  assignGroupRole(tenantId: ID!, groupId: ID!, roleId: ID!): Boolean
+
+  """
+  New, not independently reviewed. Takes a role from the group. Members lose it
+  unless they also have it directly or through another group. Fails with
+  not_found if the group does not have the role, so also when repeated.
+  Returns true.
+  """
+  unassignGroupRole(tenantId: ID!, groupId: ID!, roleId: ID!): Boolean
+
+  """
+  New, not independently reviewed. Gives the user every role of the group. If
+  one of them holds the permission chabi:admin, whatever the role is called,
+  the user is an administrator of the tenant. A user is in at most 50 groups
+  (user_group_limit_reached). Repeating it succeeds. Returns true.
+  """
+  addGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
+
+  """
+  New, not independently reviewed. Takes a user out of the group. The user
+  loses its roles, except those they also have directly or through another
+  group. Fails with not_found if the user is not in the group, so also when
+  repeated. Returns true.
+  """
+  removeGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
 
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
@@ -1029,6 +1112,8 @@ input TenantPolicyInput {
   maxFailedLogins: Int
   "0, or inside limits.lockoutSeconds."
   lockoutSeconds: Int
+  "open or invited."
+  signUp: String
 }
 
 input ApplicationInput {
@@ -1146,6 +1231,8 @@ type Tenant {
   maxFailedLogins: Int!
   "As stored; 0 follows the server. See TenantPolicy."
   lockoutSeconds: Int!
+  "Who can create an account by themselves, as stored: open or invited. Changed with updateTenantPolicy; see TenantPolicy."
+  signUp: String!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -1221,7 +1308,7 @@ type User {
 
 type Profile {
   user: User!
-  "Names of the roles assigned to the user, read live (not from the access token)."
+  "Names of the roles assigned to the user, directly or through a group, read live (not from the access token)."
   roles: [String!]!
   "Names of the permissions those roles grant, read live (not from the access token)."
   permissions: [String!]!
@@ -1248,9 +1335,35 @@ type EffectivePermission {
   roles: [RoleRef!]!
 }
 
+"A role of an effective permission, and where its holder has it from. It can be both direct and from groups."
 type RoleRef {
   id: ID!
   name: String!
+  "True if the role is assigned to the user directly. Always true for an application."
+  direct: Boolean!
+  "The user's groups that have the role, sorted by name. Always empty for an application."
+  groups: [GroupRef!]!
+}
+
+type GroupRef {
+  id: ID!
+  name: String!
+}
+
+"A set of users of one tenant who all have the group's roles. New, not independently reviewed."
+type Group {
+  id: ID!
+  tenantId: ID!
+  name: String!
+  description: String!
+  createdAt: Time!
+  updatedAt: Time!
+  """
+  The entity tag of the group, a quoted string. Pass it as ifMatch to
+  updateGroup to make it fail with precondition_failed if the group has
+  changed since. Its roles and members are not part of it.
+  """
+  etag: String!
 }
 
 type Role {
@@ -1350,6 +1463,13 @@ type TenantPolicy {
   maxFailedLogins: Int!
   "How long a lock lasts, in seconds."
   lockoutSeconds: Int!
+  """
+  Who can create an account by themselves: anyone (open, the default) or
+  nobody (invited). With invited, register, the OPAQUE sign-up pair and a
+  sign-in with a provider account that is not linked fail with sign_up_closed.
+  Administrators can still create users. New, not independently reviewed.
+  """
+  signUp: String!
   "The values enforced."
   effective: TenantPolicyValues!
   limits: TenantPolicyLimits!
@@ -1363,6 +1483,7 @@ type TenantPolicyValues {
   passwordMinLength: Int!
   maxFailedLogins: Int!
   lockoutSeconds: Int!
+  signUp: String!
 }
 
 "The ranges this server accepts for a tenant's numbers, besides 0."
@@ -1620,6 +1741,15 @@ type PermissionConnection {
 
 type RoleConnection {
   items: [Role!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+  "Pass as cursor to get the next page. Null on the last page."
+  nextCursor: String
+}
+
+type GroupConnection {
+  items: [Group!]!
   total: Int!
   limit: Int!
   offset: Int!

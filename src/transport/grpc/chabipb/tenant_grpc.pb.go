@@ -56,7 +56,9 @@ type TenantServiceClient interface {
 	// at the time of each check. A longer password_min_length applies to
 	// passwords set from now on. A lower max_failed_logins or a longer
 	// lockout_seconds applies from the next wrong attempt and never shortens a
-	// lock that is running. It is the gRPC form of
+	// lock that is running. With sign_up "invited", nobody creates an account by
+	// themselves from the next request on; see TenantPolicy. An instance on a
+	// version without the setting does not follow it. It is the gRPC form of
 	// PATCH /api/v1/tenants/{tenant_id}/policy.
 	UpdateTenantPolicy(ctx context.Context, in *UpdateTenantPolicyRequest, opts ...grpc.CallOption) (*UpdateTenantPolicyResponse, error)
 }
@@ -174,7 +176,9 @@ type TenantServiceServer interface {
 	// at the time of each check. A longer password_min_length applies to
 	// passwords set from now on. A lower max_failed_logins or a longer
 	// lockout_seconds applies from the next wrong attempt and never shortens a
-	// lock that is running. It is the gRPC form of
+	// lock that is running. With sign_up "invited", nobody creates an account by
+	// themselves from the next request on; see TenantPolicy. An instance on a
+	// version without the setting does not follow it. It is the gRPC form of
 	// PATCH /api/v1/tenants/{tenant_id}/policy.
 	UpdateTenantPolicy(context.Context, *UpdateTenantPolicyRequest) (*UpdateTenantPolicyResponse, error)
 }

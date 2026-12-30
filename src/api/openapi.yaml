@@ -24,7 +24,7 @@ info:
     answer `429 rate_limited` with a `Retry-After` header, and so are the test and redeliver
     routes of webhooks.
 
-    **Conditional requests (new).** Tenants, applications, users, roles, `/users/me` and
+    **Conditional requests (new).** Tenants, applications, users, roles, groups, `/users/me` and
     identity providers carry a strong `ETag` on reads of one resource, on `201` creates and
     on `200` updates; lists carry none, and an identity provider's tag comes only with its
     `PUT`. A read with `If-None-Match` (weak comparison; `*` matches the resource) answers
@@ -123,7 +123,13 @@ tags:
   - name: Users
     description: Administrative user management inside one tenant.
   - name: Roles and permissions
-    description: Role-based access control. Roles group permissions; users are assigned roles.
+    description: Role-based access control. Roles group permissions; users are assigned roles, directly or through a group.
+  - name: Groups
+    description: |
+      New, not independently reviewed: named sets of users in one tenant. Every member has
+      the group's roles, as well as the roles assigned to them directly. Groups do not nest,
+      and their names are in no token. A tenant has at most 500 groups, a group 50 roles, and
+      a user is in at most 50 groups. For tenant administrators and the root key only.
   - name: Sessions and audit
     description: Inspect and revoke sessions, and read the security audit trail.
   - name: Webhooks
@@ -281,6 +287,9 @@ paths:
         with a placeholder user that is not stored, and the owner of the address is emailed
         instead, so the endpoint does not reveal which addresses are registered. Otherwise
         the conflict is reported as `409 email_taken`.
+
+        When the tenant has closed sign-up (`sign_up` is `invited`, see `TenantPolicy`),
+        every request answers `403 sign_up_closed`, whatever the address or password.
 
         Passwords on the built-in list of common and breached passwords are refused with
         `400 validation_failed` on the `password` field.
@@ -1003,7 +1012,7 @@ paths:
         reaches the server. The email and name are checked as at
         `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
         The password never reaches the server, so the application applies its own
-        password rules.
+        password rules. `403 sign_up_closed` when the tenant has closed sign-up.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1036,6 +1045,8 @@ paths:
         credentials, and the client's `record`. The answer is that of
         `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
         invalid, expired or already used answers `400 invalid_input`.
+        `403 sign_up_closed` when the tenant has closed sign-up, even if the start came
+        before that.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1219,6 +1230,10 @@ paths:
         also trusts the provider's `email_verified` (`trust_email_verified`) and the provider
         says `true`; a linked account signs in without either.
 
+        When the tenant has closed sign-up (`sign_up` is `invited`), every provider account
+        that is not linked answers `403 sign_up_closed`, whether or not its address has an
+        account. A linked account still signs in.
+
         `device_token` works as at `POST /api/v1/auth/login`: if the application tracks
         devices, the session is on a device, returned as `device`, and a device the user
         chose to remember at the MFA step signs in without it, as after the password. The
@@ -1325,7 +1340,8 @@ paths:
         authorization request with `external_state` and `external_code` in place of every
         other credential field. Sending only one of them, or either with another credential
         field, answers `400 invalid_request`. The answer is that of a password sign-in,
-        including `401 mfa_required`. While social sign-in is off, a request with either field
+        including `401 mfa_required`, and `403 sign_up_closed` for a provider account that is not
+        linked when the tenant has closed sign-up. While social sign-in is off, a request with either field
         answers `404 not_found`.
 
         `device_token` and `remember_device` work as at `POST /api/v1/auth/login` and
@@ -1775,7 +1791,8 @@ paths:
         "200":
           description: |
             Profile. Its `ETag` covers the roles and permissions as well as the user, so
-            assigning a role or changing a role's permissions changes it.
+            assigning or removing a role, changing a role's permissions, joining or leaving a
+            group, or giving a role to or taking one from a group the user is in can change it.
           headers:
             ETag: { $ref: "#/components/headers/ETag" }
           content:
@@ -2821,7 +2838,9 @@ paths:
         `chabi:admin` at the time of each check. A longer `password_min_length` applies to
         passwords set from now on. A lower `max_failed_logins` or a longer
         `lockout_seconds` applies from the next wrong attempt and never shortens a lock
-        that is running.
+        that is running. With `sign_up` `invited`, nobody creates an account by themselves
+        from the next request on. An instance on a version without the setting does not
+        follow it, so close sign-up only once every instance runs this version.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -2837,6 +2856,7 @@ paths:
                 password_min_length: { type: integer, description: "0, or inside `limits.password_min_length`." }
                 max_failed_logins: { type: integer, description: "0, or inside `limits.max_failed_logins`." }
                 lockout_seconds: { type: integer, description: "0, or inside `limits.lockout_seconds`." }
+                sign_up: { $ref: "#/components/schemas/SignUp" }
       responses:
         "200":
           description: The policy as changed
@@ -3444,6 +3464,10 @@ paths:
       tags: [Users]
       operationId: listUserRoles
       summary: Roles assigned to a user
+      description: |
+        Only the roles assigned to the user directly, the ones that
+        `DELETE /users/{id}/roles/{role_id}` can remove. The roles of the user's groups are not in
+        this list: see `/users/{id}/effective-permissions`.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3460,6 +3484,31 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/users/{id}/groups:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Groups]
+      operationId: listUserGroups
+      summary: Groups a user is in
+      description: Sorted by name. At most 50, so there are no pages.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "200":
+          description: Groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Group" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/users/{id}/effective-permissions:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -3470,7 +3519,9 @@ paths:
       summary: Permissions a user holds and the roles that grant each
       description: |
         For a tenant administrator or the root key. Sorted by permission, roles sorted by name.
-        A user with no roles gets an empty list. Nothing is written to the audit log.
+        Covers the roles assigned to the user and those of the user's groups; `direct` and `groups`
+        say where each comes from. A user with no roles gets an empty list. Nothing is written to
+        the audit log.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3703,7 +3754,7 @@ paths:
     delete:
       tags: [Roles and permissions]
       operationId: deleteRole
-      summary: Delete a role and unassign it from every user
+      summary: Delete a role and unassign it from every user, application and group
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"
@@ -3741,6 +3792,270 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
         "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /api/v1/tenants/{tenant_id}/groups:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    post:
+      tags: [Groups]
+      operationId: createGroup
+      summary: Create a group
+      description: |
+        At most 500 groups per tenant (`409 group_limit_reached`). A name is unique in the
+        tenant (`409 name_taken`). Takes no `Idempotency-Key`: repeating a create that
+        succeeded answers one of these two codes.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$", example: support }
+                description:
+                  type: string
+                  maxLength: 500
+                  description: At most 500 bytes in UTF-8, so fewer than 500 characters outside ASCII.
+      responses:
+        "201": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/GroupConflict" }
+    get:
+      tags: [Groups]
+      operationId: listGroups
+      summary: List groups
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Groups, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Group" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Groups]
+      operationId: getGroup
+      summary: Get a group
+      description: The `ETag` covers the group's own fields, not its roles or members.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Groups]
+      operationId: updateGroup
+      summary: Rename or describe a group
+      description: |
+        A member that is left out or null keeps its value. An empty `description` clears it; an
+        empty `name` is refused. The group's roles and members stay.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, nullable: true, pattern: "^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$" }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+                  description: At most 500 bytes in UTF-8, so fewer than 500 characters outside ASCII.
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+    delete:
+      tags: [Groups]
+      operationId: deleteGroup
+      summary: Delete a group
+      description: |
+        The members stay users of the tenant and lose the roles they had only through this
+        group. A new group with the same name starts with no roles and no members.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/groups/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Groups]
+      operationId: listGroupRoles
+      summary: Roles of a group
+      description: Sorted by name. At most 50, so there are no pages.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "200":
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Role" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - name: role_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [Groups]
+      operationId: assignGroupRole
+      summary: Give a role to a group
+      description: |
+        Idempotent. Every member has the role from now on: at once in Chabi's own API and in
+        introspection, and in access tokens at the next sign-in or refresh. A role that holds
+        `chabi:admin` makes every member an administrator of the tenant. At most 50 roles per
+        group (`409 group_role_limit_reached`).
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Assigned }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/GroupConflict" }
+    delete:
+      tags: [Groups]
+      operationId: unassignGroupRole
+      summary: Take a role from a group
+      description: |
+        A member keeps the role if it is also assigned to them directly or through another
+        group. Access tokens already issued keep their claims until they expire.
+        Repeating it answers `404 not_found`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/groups/{id}/members:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Groups]
+      operationId: listGroupMembers
+      summary: Users in a group
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Users, the newest user (not the newest member) first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/User" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [Groups]
+      operationId: addGroupMember
+      summary: Add a user to a group
+      description: |
+        Idempotent. The user has every role of the group from now on: at once in Chabi's own
+        API and in introspection, and in access tokens at the next sign-in or refresh. If a role
+        of the group holds `chabi:admin`, this makes the user an administrator of the tenant.
+        A user is in at most 50 groups (`409 user_group_limit_reached`).
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Added }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/GroupConflict" }
+    delete:
+      tags: [Groups]
+      operationId: removeGroupMember
+      summary: Remove a user from a group
+      description: |
+        The user loses the roles they had only through this group. Access tokens already
+        issued keep their claims until they expire.
+        Repeating it answers `404 not_found`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/tenants/{tenant_id}/sessions:
     parameters:
@@ -4620,7 +4935,8 @@ components:
     TokenTooLarge:
       description: |
         The access token would be over 16 KiB, which Chabi's own verification refuses, so
-        none is issued (`token_too_large`). Reduce the roles or permissions of the user.
+        none is issued (`token_too_large`). Reduce the roles or permissions of the user, those
+        that come from the user's groups included.
         A sign-in is refused before it opens a session, and a refresh before it spends the
         refresh token.
       content:
@@ -4693,7 +5009,8 @@ components:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
-        `social_login_unavailable`, `webhooks_unavailable`, `external_account_not_linked`, `sso_not_allowed`
+        `social_login_unavailable`, `webhooks_unavailable`, `external_account_not_linked`,
+        `sign_up_closed` (the tenant's policy has closed self-service sign-up), `sso_not_allowed`
         (single sign-on, not ready to use), `mfa_required_by_policy` (the tenant's policy
         keeps MFA on).
       content:
@@ -4852,6 +5169,24 @@ components:
             properties:
               data: { $ref: "#/components/schemas/Role" }
               meta: { $ref: "#/components/schemas/Meta" }
+    Group:
+      description: Group
+      headers:
+        ETag: { $ref: "#/components/headers/ETag" }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/Group" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    GroupConflict:
+      description: |
+        Codes: `name_taken` and `group_limit_reached` (create), `group_role_limit_reached`
+        (giving a role to a group) and `user_group_limit_reached` (adding a user to a group).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Application:
       description: Application (never includes the secret)
       headers:
@@ -5366,6 +5701,7 @@ components:
         password_min_length: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         max_failed_logins: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         lockout_seconds: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        sign_up: { $ref: "#/components/schemas/SignUp" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     MFARequired:
@@ -5375,14 +5711,24 @@ components:
         Who must sign in with a second factor: nobody besides the users who turned MFA on
         (`off`, the default), the users who hold `chabi:admin` (`admins`), or everyone
         (`all`). A passkey and a device remembered at the MFA step meet the rule.
+    SignUp:
+      type: string
+      enum: [open, invited]
+      description: |
+        New, not independently reviewed. Who can create an account by themselves: anyone
+        (`open`, the default) or nobody (`invited`). With `invited`, registering, the OPAQUE
+        sign-up pair and a sign-in with a provider account that is not linked answer
+        `403 sign_up_closed`. Administrators can still create users, and linked provider
+        accounts still sign in.
     TenantPolicyValues:
       type: object
-      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds]
+      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds, sign_up]
       properties:
         mfa_required: { $ref: "#/components/schemas/MFARequired" }
         password_min_length: { type: integer, description: The shortest password the tenant's users can set. }
         max_failed_logins: { type: integer, description: Wrong passwords (or codes) in a row before a lock. }
         lockout_seconds: { type: integer, description: How long a lock lasts. }
+        sign_up: { $ref: "#/components/schemas/SignUp" }
     TenantPolicyRange:
       type: object
       required: [min, max]
@@ -5503,7 +5849,7 @@ components:
         - $ref: "#/components/schemas/User"
         - type: object
           properties:
-            roles: { type: array, items: { type: string } }
+            roles: { type: array, items: { type: string }, description: "Names of the roles assigned to the user, directly or through a group." }
             permissions: { type: array, items: { type: string } }
     Permission:
       type: object
@@ -5523,6 +5869,22 @@ components:
         permissions: { type: array, items: { type: string } }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    Group:
+      type: object
+      required: [id, tenant_id, name, description, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    GroupRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
     EffectivePermission:
       type: object
       properties:
@@ -5535,6 +5897,11 @@ components:
             properties:
               id: { type: string, format: uuid }
               name: { type: string }
+              direct: { type: boolean, description: True if the role is assigned to the holder itself. Always true for an application. }
+              groups:
+                type: array
+                description: The user's groups that have the role, sorted by name. Always sent; empty when there are none, and for an application.
+                items: { $ref: "#/components/schemas/GroupRef" }
     Session:
       type: object
       properties:

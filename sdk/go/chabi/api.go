@@ -33,11 +33,27 @@ var (
 	routeIntrospect = route{http.MethodPost, "/api/v1/auth/introspect"}
 	routeAuthorize  = route{http.MethodPost, "/api/v1/oauth/authorize"}
 	routeToken      = route{http.MethodPost, "/api/v1/oauth/token"}
+
+	// The routes of groups. manage puts the IDs in.
+	routeCreateGroup       = route{http.MethodPost, "/api/v1/tenants/{tenant_id}/groups"}
+	routeListGroups        = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/groups"}
+	routeGetGroup          = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/groups/{id}"}
+	routeUpdateGroup       = route{http.MethodPatch, "/api/v1/tenants/{tenant_id}/groups/{id}"}
+	routeDeleteGroup       = route{http.MethodDelete, "/api/v1/tenants/{tenant_id}/groups/{id}"}
+	routeListGroupRoles    = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/groups/{id}/roles"}
+	routeAssignGroupRole   = route{http.MethodPut, "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}"}
+	routeUnassignGroupRole = route{http.MethodDelete, "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}"}
+	routeListGroupMembers  = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/groups/{id}/members"}
+	routeAddGroupMember    = route{http.MethodPut, "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}"}
+	routeRemoveGroupMember = route{http.MethodDelete, "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}"}
+	routeListUserGroups    = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/users/{id}/groups"}
 )
 
 // routes is every route that an operation calls. Request takes its own.
 var routes = []route{
 	routeRegister, routeLogin, routeLoginMFA, routeRefresh, routeLogout, routeProfile, routeIntrospect, routeAuthorize, routeToken,
+	routeCreateGroup, routeListGroups, routeGetGroup, routeUpdateGroup, routeDeleteGroup, routeListGroupRoles, routeAssignGroupRole,
+	routeUnassignGroupRole, routeListGroupMembers, routeAddGroupMember, routeRemoveGroupMember, routeListUserGroups,
 }
 
 // ---- what a client is made from and takes ----

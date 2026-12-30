@@ -9,7 +9,7 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // RoleService manages the permissions and roles of a tenant. It is the gRPC
 // form of the REST routes under /api/v1/tenants/{tenant_id}/permissions and
 // /api/v1/tenants/{tenant_id}/roles. Roles are assigned to users with
-// UserService.
+// UserService and to groups with GroupService.
 //
 // Every RPC needs "authorization: Bearer <credential>" metadata, where the
 // credential is the root admin key or the access token of an administrator
@@ -45,7 +45,8 @@ service RoleService {
   // are set change.
   rpc UpdateRole(UpdateRoleRequest) returns (UpdateRoleResponse);
 
-  // DeleteRole removes a role and takes it away from every user who has it.
+  // DeleteRole removes a role and takes it away from every user, group and
+  // application that has it.
   rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse);
 
   // SetRolePermissions replaces the complete set of permissions a role

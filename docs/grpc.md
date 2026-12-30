@@ -414,8 +414,8 @@ The tests in this module use a stand-in protocol. One end-to-end test,
 
 **New, not independently reviewed.** The rules are those of the
 [REST flow](authentication.md#sign-in-with-google-or-github), and the error reasons are the REST
-codes. The status of each: `social_login_unavailable` and `external_account_not_linked` are
-`PERMISSION_DENIED`, `external_sign_in_failed` is `UNAUTHENTICATED`, `invalid_external_state`
+codes. The status of each: `social_login_unavailable`, `external_account_not_linked` and
+`sign_up_closed` are `PERMISSION_DENIED`, `external_sign_in_failed` is `UNAUTHENTICATED`, `invalid_external_state`
 and `invalid_redirect_uri` are `INVALID_ARGUMENT`, and `provider_not_configured`,
 `external_identity_in_use`, `last_sign_in_method` and `conflict` are `ALREADY_EXISTS`, as for
 the REST `409`. While the server has no `CHABI_SOCIAL_KEY`, the user
@@ -461,8 +461,11 @@ also a tenant administrator.
 | `GetTenantPolicy` | `GET /api/v1/tenants/{tenant_id}/policy` |
 | `UpdateTenantPolicy` | `PATCH /api/v1/tenants/{tenant_id}/policy` |
 
-`Tenant` has the four stored policy values (`mfa_required`, `password_min_length`,
-`max_failed_logins`, `lockout_seconds`, fields 10 to 13). The policy RPCs return
+`Tenant` has the five stored policy values (`mfa_required`, `password_min_length`,
+`max_failed_logins`, `lockout_seconds`, fields 10 to 13, and `sign_up`, field 14). While
+`sign_up` is `invited` (new, not independently reviewed), signing up answers
+`PERMISSION_DENIED` with the reason `sign_up_closed`; see
+[closing sign-up](authentication.md#closing-sign-up). The policy RPCs return
 `GetTenantPolicyResponse` and `UpdateTenantPolicyResponse`, each with a `TenantPolicy` in
 `policy`: the stored values, `effective` (`TenantPolicyValues`), `limits`
 (`TenantPolicyLimits`, one `PolicyRange` for each number) and the tenant's `etag`. In
@@ -516,6 +519,19 @@ Leaving it unset in an update keeps the stored value. `Application` reports it.
 | `UnassignUserRole` | `DELETE …/users/{id}/roles/{role_id}` |
 | `ListEffectivePermissions` | `GET …/users/{id}/effective-permissions` |
 
+`ListUserRoles` returns the roles assigned to the user directly. `ListEffectivePermissions` counts
+the user's [groups](#groupservice) too, and each `RoleRef` in it has `direct` and `groups`, which
+say [where the role comes from](authorization.md#where-a-permission-comes-from).
+
+**`ListEffectivePermissions` has no pages, and in extreme cases its response is larger than a client
+accepts.** It repeats a role, with the names of the groups that give it, under every permission
+that the role grants. For a user in many groups that share roles with many permissions, that can
+pass the 4 MiB that many gRPC libraries receive by default. The call then fails in the client with
+`RESOURCE_EXHAUSTED`, without `ErrorInfo`. Raise the client's limit (in Go,
+`grpc.MaxCallRecvMsgSize` as a call option), or read the parts with `ListUserRoles`,
+`ListUserGroups` and `ListGroupRoles`, which return each role once per list. Chabi sets no limit
+of its own on what it sends.
+
 ### RoleService
 
 | RPC | REST |
@@ -529,6 +545,30 @@ Leaving it unset in an update keeps the stored value. `Application` reports it.
 | `UpdateRole` | `PATCH …/roles/{id}` |
 | `DeleteRole` | `DELETE …/roles/{id}` |
 | `SetRolePermissions` | `PUT …/roles/{id}/permissions` |
+
+### GroupService
+
+New, not independently reviewed. A [group](authorization.md#groups) gives its roles to all of its
+members.
+
+| RPC | REST |
+|---|---|
+| `CreateGroup` | `POST …/groups` |
+| `ListGroups` | `GET …/groups` |
+| `GetGroup` | `GET …/groups/{id}` |
+| `UpdateGroup` | `PATCH …/groups/{id}` |
+| `DeleteGroup` | `DELETE …/groups/{id}` |
+| `AssignGroupRole` | `PUT …/groups/{id}/roles/{role_id}` |
+| `UnassignGroupRole` | `DELETE …/groups/{id}/roles/{role_id}` |
+| `ListGroupRoles` | `GET …/groups/{id}/roles` |
+| `AddGroupMember` | `PUT …/groups/{id}/members/{user_id}` |
+| `RemoveGroupMember` | `DELETE …/groups/{id}/members/{user_id}` |
+| `ListGroupMembers` | `GET …/groups/{id}/members` |
+| `ListUserGroups` | `GET …/users/{id}/groups` |
+
+A taken name and the three limits are `ALREADY_EXISTS`, with the reasons `name_taken`,
+`group_limit_reached`, `group_role_limit_reached` and `user_group_limit_reached`. `CreateGroup` has
+no `idempotency_key`.
 
 ### SessionService
 
@@ -601,13 +641,13 @@ those of the [REST routes](api.md#webhooks), and
   cursor, or one together with a nonzero `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
   filters are those of the REST API: `email` and `status` for users, `user_id` and
   `active_only` for sessions, `type` and `actor_id` for audit events.
-- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`, `UpdateWebhook`)
-  change only the fields that are set in the request. Scalar fields are declared
-  `optional`, so that setting a field to `""` or `false` is different from leaving it
-  out. `UpdateMe` has one such field, `name`, and it is required. The list fields of `UpdateApplication` (`redirect_uris`,
-  `allowed_origins`) are wrapped in a `StringList` message: leave the field unset to
-  keep the stored list, set it to replace the list, set it with no values to clear it.
-  `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
+- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`,
+  `UpdateGroup`, `UpdateWebhook`) change only the fields that are set in the request. Scalar fields
+  are declared `optional`, so that setting a field to `""` or `false` is different from leaving it
+  out. `UpdateMe` has one such field, `name`, and it is required. The list fields of
+  `UpdateApplication` (`redirect_uris`, `allowed_origins`) are wrapped in a `StringList` message:
+  leave the field unset to keep the stored list, set it to replace the list, set it with no values
+  to clear it. `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
 - **Timestamps** are `google.protobuf.Timestamp`. A timestamp that does not apply, such
   as `revoked_at` of a session that is not revoked, is unset.
 - **Lifetimes** (`expires_in`, `access_token_ttl_seconds` and the like) are whole
@@ -621,12 +661,12 @@ those of the [REST routes](api.md#webhooks), and
 New. They work as in the [REST API](api.md#conditional-requests), with fields instead of
 headers.
 
-- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Webhook` and
+- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `Webhook` and
   `IdentityProvider`, a quoted string.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
-  `UpdateRole`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and `SetIdentityProvider`. Send an
-  `etag` you read, a comma-separated list, or `"*"`. A stale tag fails with
-  `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
+  `UpdateRole`, `UpdateGroup`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
+  `SetIdentityProvider`. Send an `etag` you read, a comma-separated list, or `"*"`. A stale tag
+  fails with `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
 - **`optional string if_none_match`** is on `SetIdentityProvider` only; `"*"` means create
   only.
 - **`optional string idempotency_key`** is on `CreateTenant`, `CreateApplication`,

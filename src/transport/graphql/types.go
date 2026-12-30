@@ -27,6 +27,7 @@ type tenant struct {
 	PasswordMinLength    int32
 	MaxFailedLogins      int32
 	LockoutSeconds       int32
+	SignUp               string
 	CreatedAt, UpdatedAt graphql.Time
 	Etag                 string
 }
@@ -35,7 +36,7 @@ func newTenant(t *domain.Tenant) *tenant {
 	return &tenant{ID: graphql.ID(t.ID), Slug: t.Slug, Name: t.Name, Status: t.Status,
 		MfaRememberDays: i32(int64(t.MFARememberDays)), SsoApplicationID: optional(graphql.ID(t.SSOApplicationID)),
 		MfaRequired: t.MFARequired, PasswordMinLength: i32(int64(t.PasswordMinLength)), MaxFailedLogins: i32(int64(t.MaxFailedLogins)),
-		LockoutSeconds: i32(int64(t.LockoutSeconds)), CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
+		LockoutSeconds: i32(int64(t.LockoutSeconds)), SignUp: t.SignUp, CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt), Etag: service.ETag(t)}
 }
 
 // tenantPolicyValues is one set of a tenant's policy values.
@@ -44,11 +45,12 @@ type tenantPolicyValues struct {
 	PasswordMinLength int32
 	MaxFailedLogins   int32
 	LockoutSeconds    int32
+	SignUp            string
 }
 
 func newTenantPolicyValues(v service.PolicyValues) tenantPolicyValues {
 	return tenantPolicyValues{MfaRequired: v.MFARequired, PasswordMinLength: i32(int64(v.PasswordMinLength)),
-		MaxFailedLogins: i32(int64(v.MaxFailedLogins)), LockoutSeconds: i32(int64(v.LockoutSeconds))}
+		MaxFailedLogins: i32(int64(v.MaxFailedLogins)), LockoutSeconds: i32(int64(v.LockoutSeconds)), SignUp: v.SignUp}
 }
 
 type policyRange struct{ Min, Max int32 }
@@ -68,6 +70,7 @@ type tenantPolicy struct {
 	PasswordMinLength int32
 	MaxFailedLogins   int32
 	LockoutSeconds    int32
+	SignUp            string
 	Effective         *tenantPolicyValues
 	Limits            *tenantPolicyLimits
 	Etag              string
@@ -76,7 +79,7 @@ type tenantPolicy struct {
 func newTenantPolicy(p *service.TenantPolicy) *tenantPolicy {
 	stored, effective := newTenantPolicyValues(p.PolicyValues), newTenantPolicyValues(p.Effective)
 	return &tenantPolicy{MfaRequired: stored.MfaRequired, PasswordMinLength: stored.PasswordMinLength,
-		MaxFailedLogins: stored.MaxFailedLogins, LockoutSeconds: stored.LockoutSeconds, Effective: &effective,
+		MaxFailedLogins: stored.MaxFailedLogins, LockoutSeconds: stored.LockoutSeconds, SignUp: stored.SignUp, Effective: &effective,
 		Limits: &tenantPolicyLimits{PasswordMinLength: newPolicyRange(p.Limits.PasswordMinLength),
 			MaxFailedLogins: newPolicyRange(p.Limits.MaxFailedLogins), LockoutSeconds: newPolicyRange(p.Limits.LockoutSeconds)},
 		Etag: p.ETag}
@@ -159,9 +162,28 @@ type role struct {
 	Etag                 string
 }
 
-type roleRef struct {
+type group struct {
+	ID, TenantID         graphql.ID
+	Name, Description    string
+	CreatedAt, UpdatedAt graphql.Time
+	Etag                 string
+}
+
+func newGroup(g *domain.Group) *group {
+	return &group{ID: graphql.ID(g.ID), TenantID: graphql.ID(g.TenantID), Name: g.Name, Description: g.Description,
+		CreatedAt: ts(g.CreatedAt), UpdatedAt: ts(g.UpdatedAt), Etag: service.ETag(g)}
+}
+
+type groupRef struct {
 	ID   graphql.ID
 	Name string
+}
+
+type roleRef struct {
+	ID     graphql.ID
+	Name   string
+	Direct bool
+	Groups []*groupRef
 }
 
 type effectivePermission struct {
@@ -173,7 +195,11 @@ type effectivePermission struct {
 func newEffectivePermission(p domain.EffectivePermission) *effectivePermission {
 	roles := make([]*roleRef, len(p.Roles))
 	for i, r := range p.Roles {
-		roles[i] = &roleRef{ID: graphql.ID(r.ID), Name: r.Name}
+		groups := make([]*groupRef, len(r.Groups))
+		for j, g := range r.Groups {
+			groups[j] = &groupRef{ID: graphql.ID(g.ID), Name: g.Name}
+		}
+		roles[i] = &roleRef{ID: graphql.ID(r.ID), Name: r.Name, Direct: r.Direct, Groups: groups}
 	}
 	return &effectivePermission{Permission: p.Permission, Reserved: p.Reserved, Roles: roles}
 }

@@ -45,6 +45,7 @@ export function errorCode(err: unknown): string {
     "invalid_mfa_code", "invalid_webauthn_credential", "mfa_unavailable", "mfa_busy", "webauthn_not_available",
     "webauthn_not_configured", "webauthn_credential_exists", "too_many_webauthn_credentials", "invalid_webauthn_registration",
     "invalid_external_state", "external_sign_in_failed", "external_account_not_linked", "external_email_unverified",
+    "sign_up_closed",
     "provider_not_configured", "social_login_unavailable", "opaque_unavailable",
     "invalid_passkey", "invalid_passkey_registration", "too_many_passkeys", "passkey_exists", "passkey_not_discoverable",
   ];

@@ -21,6 +21,7 @@ type policyValues struct {
 	PasswordMinLength int    `json:"password_min_length"`
 	MaxFailedLogins   int    `json:"max_failed_logins"`
 	LockoutSeconds    int    `json:"lockout_seconds"`
+	SignUp            string `json:"sign_up"`
 }
 
 type policyRange struct{ Min, Max int }
@@ -117,7 +118,7 @@ func TestTenantPolicyOverHTTP(t *testing.T) {
 			t.Fatalf("If-None-Match with the policy's tag: %d %q", r.Status, r.Raw)
 		}
 		p := readPolicy(t, got)
-		if p.policyValues != (policyValues{"off", 0, 0, 0}) || p.Effective != (policyValues{"off", 8, 5, 600}) ||
+		if p.policyValues != (policyValues{"off", 0, 0, 0, "open"}) || p.Effective != (policyValues{"off", 8, 5, 600, "open"}) ||
 			p.Limits.PasswordMinLength != (policyRange{8, 128}) || p.Limits.MaxFailedLogins != (policyRange{3, 5}) ||
 			p.Limits.LockoutSeconds != (policyRange{600, 86400}) {
 			t.Fatalf("policy: %s", got.Raw)
@@ -125,7 +126,7 @@ func TestTenantPolicyOverHTTP(t *testing.T) {
 
 		// A value outside the limits names its field.
 		for name, v := range map[string]any{
-			"mfa_required": "sometimes", "password_min_length": 129, "max_failed_logins": 6, "lockout_seconds": 599,
+			"mfa_required": "sometimes", "password_min_length": 129, "max_failed_logins": 6, "lockout_seconds": 599, "sign_up": "closed",
 		} {
 			r := h.expect(h.do("PATCH", tp+"/policy", adminAccess, M{name: v}), 400, "validation_failed")
 			if !strings.Contains(field(r, name), "must") {
@@ -291,7 +292,7 @@ func TestTenantPolicyOverHTTP(t *testing.T) {
 			h.expect(h.do("PATCH", tp+"/policy", adminKey, M{"mfa_required": rule}), 403, "mfa_unavailable")
 		}
 		h.expect(h.do("PATCH", tp+"/policy", adminKey, M{"mfa_required": "off", "password_min_length": 10}), 200, "")
-		if p := readPolicy(t, h.expect(h.do("GET", tp+"/policy", adminKey, nil), 200, "")); p.policyValues != (policyValues{"off", 10, 0, 0}) {
+		if p := readPolicy(t, h.expect(h.do("GET", tp+"/policy", adminKey, nil), 200, "")); p.policyValues != (policyValues{"off", 10, 0, 0, "open"}) {
 			t.Fatalf("policy: %+v", p)
 		}
 		h.expect(h.do("POST", enrollPath, client, M{"enrollment_token": "x"}), 403, "mfa_unavailable")
@@ -304,11 +305,11 @@ func TestTenantPolicyOverHTTP(t *testing.T) {
 func TestTenantCreateAndUpdateRefusePolicyFields(t *testing.T) {
 	h := newMFAHarness(t, nil)
 	tp := "/api/v1/tenants/" + h.tenantID
-	for name, v := range map[string]any{"mfa_required": "all", "password_min_length": 20, "max_failed_logins": 3, "lockout_seconds": 3600} {
+	for name, v := range map[string]any{"mfa_required": "all", "password_min_length": 20, "max_failed_logins": 3, "lockout_seconds": 3600, "sign_up": "invited"} {
 		h.expect(h.do("POST", "/api/v1/tenants", adminKey, M{"slug": "other", "name": "Other", name: v}), 400, "invalid_json")
 		h.expect(h.do("PATCH", tp, adminKey, M{"name": "Renamed", name: v}), 400, "invalid_json")
 	}
-	if p := readPolicy(t, h.expect(h.do("GET", tp+"/policy", adminKey, nil), 200, "")); p.policyValues != (policyValues{"off", 0, 0, 0}) {
+	if p := readPolicy(t, h.expect(h.do("GET", tp+"/policy", adminKey, nil), 200, "")); p.policyValues != (policyValues{"off", 0, 0, 0, "open"}) {
 		t.Fatalf("a refused request changed the policy: %+v", p)
 	}
 	if r := h.expect(h.do("GET", tp, adminKey, nil), 200, ""); r.get(t, "name") == "Renamed" {

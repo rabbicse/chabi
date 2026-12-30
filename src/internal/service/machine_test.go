@@ -81,7 +81,7 @@ func TestApplicationRoles(t *testing.T) {
 
 	got, err := w.Svc.ApplicationEffectivePermissions(ctx, tid, aid)
 	must(t, err)
-	by := []domain.RoleRef{{ID: r.ID, Name: "ledger-writer"}}
+	by := []domain.RoleRef{{ID: r.ID, Name: "ledger-writer", Direct: true, Groups: []domain.GroupRef{}}}
 	want := []domain.EffectivePermission{{Permission: "ledger:read", Roles: by}, {Permission: "ledger:write", Roles: by}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective = %+v, want %+v", got, want)
@@ -190,7 +190,7 @@ func TestApplicationEffectivePermissionsLeaveReservedOut(t *testing.T) {
 
 	got, err := w.Svc.ApplicationEffectivePermissions(ctx, tid, w.app.ID)
 	must(t, err)
-	want := []domain.EffectivePermission{{Permission: "ledger:read", Roles: []domain.RoleRef{{ID: r.ID, Name: "ledger-reader"}}}}
+	want := []domain.EffectivePermission{{Permission: "ledger:read", Roles: []domain.RoleRef{{ID: r.ID, Name: "ledger-reader", Direct: true, Groups: []domain.GroupRef{}}}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective = %+v, want %+v", got, want)
 	}

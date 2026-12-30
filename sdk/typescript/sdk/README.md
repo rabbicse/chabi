@@ -260,6 +260,40 @@ export async function signOut(refreshToken: string, sessionId: string): Promise<
   the next call of any kind: in a quiet server they can stay in memory for as long as the
   process runs. `forget` removes those of one session at once.
 
+### Manage groups
+
+A group gives its roles to every user in it. `ConfidentialClient` has a method for each
+operation on groups:
+
+```ts
+/** Makes a group with one role, and puts a user into it. */
+export async function addToSupport(admin: string, tenantId: string, roleId: string, userId: string): Promise<void> {
+  const group = await chabi.createGroup(admin, tenantId, { name: "support", description: "Answers mail" });
+  await chabi.assignGroupRole(admin, tenantId, group.id, roleId);
+  await chabi.addGroupMember(admin, tenantId, group.id, userId);
+}
+```
+
+- **The first argument is an administrator's access token or Chabi's root key.** Whoever has it
+  controls the tenant, or all of Chabi. Keep it on your server, and out of logs, of code and of
+  every browser bundle. These calls do not carry the application's client secret.
+- **A token that is bound to a key (DPoP) cannot be used here.** These calls send `Bearer` and no
+  proof, and Chabi refuses such a token without one. Take an administrator's token that was issued
+  without DPoP.
+- A role with the permission `chabi:admin` makes every member of the group an administrator.
+- The others are `listGroups`, `getGroup`, `updateGroup`, `deleteGroup`, `listGroupRoles`,
+  `unassignGroupRole`, `listGroupMembers`, `removeGroupMember` and `listUserGroups`.
+  `updateGroup` sends only what is given: `{ description: "" }` clears the description and keeps
+  the name. An empty name is refused before it is sent, as in `createGroup`.
+- An ID can be any text and stays one part of the path (`a/b` is sent as `a%2Fb`). Refused before
+  anything is sent: an empty one, one with a control character, and one with `.` or `..` as a
+  part of a path, such as `../x`, also percent-encoded.
+- `listGroups` and `listGroupMembers` give one page, `{ limit, offset }`: go on with a higher
+  `offset` until a page has fewer entries than its `limit` (20 unless given, at most 100).
+- **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
+  meantime. `request` does not give or take these headers either: where you need them, call the
+  route with `fetch`.
+
 ## Sign users in without a server
 
 `PublicClient` is for an app that runs on the user's device. It takes no client secret, and
@@ -390,7 +424,7 @@ store or lock reaches you as it is.
 | Class | When | `code` | Also has |
 |---|---|---|---|
 | `ChabiError` | The base class | | `toJSON()` |
-| `ChabiApiError` | Chabi answered with an error | Chabi's code, unchanged | `status`, `details`, `requestId`, `retryAfter` (seconds) |
+| `ChabiApiError` | Chabi answered with an error | Chabi's code, or `unexpected` ([when](#what-an-error-hides)) | `status`, `details`, `requestId`, `retryAfter` (seconds) |
 | `MfaRequiredError` | The password was right and a second step is needed. A `ChabiApiError` | `mfa_required` | `mfaToken`, `expiresIn` |
 | `MfaEnrollmentRequiredError` | The password was right and the user has to set up MFA. A `ChabiApiError` | `mfa_enrollment_required` | `enrollmentToken`, `expiresIn` |
 | `ChabiUnavailableError` | No usable answer | `unavailable` (network, time limit, redirect) or `invalid_response` | |
@@ -433,8 +467,31 @@ yourself, it rejects with `invalid_response` or resolves without a `refreshToken
 the old token again. An answer that is not Chabi's, such as a proxy's page or JSON without a
 `data` object, keeps the session.
 
-No message and no JSON form of an error holds a token, a password or a secret. `details`,
-`mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with the error.
+`details`, `mfaToken`, `enrollmentToken` and `reason` can be read as properties but are not printed with
+the error.
+
+### What an error hides
+
+**An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
+server that repeats the request. When its message or its request ID has one of the values below in it,
+the message is replaced by one that says so, and `requestId` is left out. The path of the call is left out of
+an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
+
+- **Which values count:** the credentials in `Authorization` (the token, or the application's
+  credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
+  is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+- **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
+  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  with a "3".
+- **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
+  16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
+  then has the code `unexpected`, as one without a code has, and an answer with a 2xx status is read
+  as if it had no error: mostly that is `invalid_response`.
+- **What is found:** a whole value, in any letter case, as it is, percent-encoded, or with the usual escapes
+  of JSON.
+  A part of one is not noticed: a proxy that cuts a token short still shows that part.
+  `details` are not checked.
 
 ## Things to know
 
@@ -462,7 +519,10 @@ No message and no JSON form of an error holds a token, a password or a secret. `
   ```
 
   Without `bearer` the call carries your application's identification. Pass `identify: false`
-  for a route that takes none. A body with a client secret in it is refused. Two limits:
+  for a route that takes none. A body with a client secret in it is refused. The path is
+  checked before anything is sent: it starts with one `/`, is ASCII without white space, `\` or `#`,
+  has no `%` that starts no escape, and before the query no `.` or `..` as a segment, also
+  percent-encoded up to four times (`..%2F`, `%252e%252e`). Percent-encode an ID that you put into it. Two limits:
   - **It returns `data` only.** The paging facts in `meta` (`total`, `next_cursor`) are lost, so
     a list that is longer than its page is cut without a sign. A page has 20 entries unless you
     say otherwise. Pass `limit` (at most 100) and `offset`, and go on until a page has fewer

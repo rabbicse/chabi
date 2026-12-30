@@ -30,6 +30,15 @@ const (
 	MFARequiredAll    = "all"
 )
 
+// The values of Tenant.SignUp: who can create an account by themselves. Stores
+// write and read "" as SignUpOpen.
+const (
+	// SignUpOpen lets anyone sign up.
+	SignUpOpen = "open"
+	// SignUpInvited closes every self-service way to create an account.
+	SignUpInvited = "invited"
+)
+
 // The sign-in methods a session records in AuthMethods. They are Chabi's own
 // names for what it checked, not claim values.
 const (
@@ -67,6 +76,10 @@ type Tenant struct {
 	PasswordMinLength int `json:"password_min_length"`
 	MaxFailedLogins   int `json:"max_failed_logins"`
 	LockoutSeconds    int `json:"lockout_seconds"`
+	// SignUp says who can create an account by themselves: SignUpOpen or
+	// SignUpInvited. Stores read "" as SignUpOpen. The service counts any
+	// other value as closed.
+	SignUp string `json:"sign_up"`
 }
 
 // Application is a registered client of a tenant. Users are not owned by an
@@ -135,10 +148,15 @@ type Role struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// RoleRef names a role without its permissions.
+// RoleRef names a role without its permissions, and says where its holder has
+// it from: Direct if it is assigned to the holder, and Groups, the user's
+// groups that have it, sorted by name. A role can be both. Groups is never
+// nil; an application's roles are always direct.
 type RoleRef struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	Direct bool       `json:"direct"`
+	Groups []GroupRef `json:"groups"`
 }
 
 // EffectivePermission is one permission a user holds and the roles that grant

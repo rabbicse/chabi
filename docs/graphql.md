@@ -214,12 +214,12 @@ A document that is refused looks like this:
 New. They work as in the [REST API](api.md#conditional-requests), with arguments instead
 of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counterpart.
 
-- **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`,
+- **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`,
   `IdentityProvider`, `Webhook` and `Profile`, including the items of lists. It is a quoted string.
-- **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`,
-  `updateRole`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass an
-  `etag` you read, a comma-separated list of them, or `"*"` for any existing resource.
-  A stale tag fails the field with `precondition_failed`. Weak tags never match.
+- **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`, `updateRole`,
+  `updateGroup`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass
+  an `etag` you read, a comma-separated list of them, or `"*"` for any existing resource. A stale
+  tag fails the field with `precondition_failed`. Weak tags never match.
 - **`ifNoneMatch`** is an argument of `setIdentityProvider` only, and only `"*"` is
   useful: it means create only, and fails with `precondition_failed` if the provider
   exists.
@@ -241,7 +241,8 @@ of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counte
   when an update without `ifMatch` keeps colliding with other writes (retry it).
 
 The tag of `me` is the profile's: it covers the user and their live roles and
-permissions, and changes when a role is assigned or a role's permissions change. It is
+permissions, and changes when a role is assigned, a role's permissions change, or a group
+gives the user other roles or permissions. It is
 `Profile.etag`. `updateMe` returns a `User`, and only there `User.etag` is the profile
 tag, so you can pass it back as `ifMatch`; everywhere else `User.etag` is the plain user
 tag, the one `updateUser` compares. A user's tag also changes when they sign in
@@ -463,8 +464,10 @@ Signed-in users manage their own MFA with `myMfa`, `beginTotp`, `confirmTotp`,
 The same as the [REST flow](authentication.md#tenant-policy). Root and the tenant's
 administrators read the policy with `tenantPolicy(tenantId)` and change it with
 `updateTenantPolicy(tenantId, input, ifMatch)`; `ifMatch` takes the tenant's `etag`.
-`Tenant` has the four stored values too (`mfaRequired`, `passwordMinLength`,
-`maxFailedLogins`, `lockoutSeconds`).
+`Tenant` has the five stored values too (`mfaRequired`, `passwordMinLength`,
+`maxFailedLogins`, `lockoutSeconds`, `signUp`). While `signUp` is `invited` (new, not
+independently reviewed), signing up fails with `sign_up_closed`; see
+[closing sign-up](authentication.md#closing-sign-up).
 
 ```graphql
 mutation {
@@ -592,7 +595,7 @@ The tests in this module use a stand-in protocol. One end-to-end test,
 
 **New, not independently reviewed.** The same as the [REST flow](authentication.md#sign-in-with-google-or-github),
 with the same rules and the same error codes (`invalid_external_state`,
-`external_sign_in_failed`, `external_account_not_linked`, `external_identity_in_use`,
+`external_sign_in_failed`, `external_account_not_linked`, `sign_up_closed`, `external_identity_in_use`,
 `last_sign_in_method`, `provider_not_configured`, `invalid_redirect_uri`, `conflict`,
 `social_login_unavailable`). While the server has no `CHABI_SOCIAL_KEY`, every field below
 fails with `not_found`, except the administration fields, which fail with
@@ -832,6 +835,35 @@ answer's `scope` is what it carries. A name the application does not hold fails 
 `unassignApplicationRole`; read them with the queries `applicationRoles` and
 `applicationEffectivePermissions`. Their errors include `not_found`, `not_confidential`
 and `reserved`. See [machine clients](authorization.md#machine-clients).
+
+### Groups
+
+New, not independently reviewed. A [group](authorization.md#groups) gives its roles to all of its
+members. Every field needs the root admin key or an administrator of the tenant.
+
+| Field | REST, under `/api/v1/tenants/{tenant_id}` |
+|---|---|
+| `groups(tenantId, limit, offset, cursor)` | `GET /groups` |
+| `group(tenantId, id)` | `GET /groups/{id}` |
+| `groupRoles(tenantId, groupId)` | `GET /groups/{id}/roles` |
+| `groupMembers(tenantId, groupId, limit, offset, cursor)` | `GET /groups/{id}/members` |
+| `userGroups(tenantId, userId)` | `GET /users/{id}/groups` |
+| `createGroup(tenantId, name, description)` | `POST /groups` |
+| `updateGroup(tenantId, id, name, description, ifMatch)` | `PATCH /groups/{id}` |
+| `deleteGroup(tenantId, id)` | `DELETE /groups/{id}` |
+| `assignGroupRole(tenantId, groupId, roleId)`, `unassignGroupRole` | `PUT`, `DELETE /groups/{id}/roles/{role_id}` |
+| `addGroupMember(tenantId, groupId, userId)`, `removeGroupMember` | `PUT`, `DELETE /groups/{id}/members/{user_id}` |
+
+The errors include `name_taken`, `group_limit_reached`, `group_role_limit_reached` and
+`user_group_limit_reached`. `createGroup` has no `idempotencyKey`. In `effectivePermissions`, each
+role has `direct` and `groups`, which say
+[where it comes from](authorization.md#where-a-permission-comes-from):
+
+```sh
+curl -s localhost:8080/graphql \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
+  -d "{\"query\": \"{ effectivePermissions(tenantId: \\\"$TENANT_ID\\\", userId: \\\"$USER_ID\\\") { permission roles { name direct groups { name } } } }\"}"
+```
 
 ### List users
 

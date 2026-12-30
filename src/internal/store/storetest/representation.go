@@ -10,8 +10,18 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-// testRepresentationsRoundTrip checks that a tenant, an application, a user
-// and a role read back with exactly the JSON they were written with, through
+// sameJSON checks that the record read has exactly the JSON of the one written.
+func sameJSON(t *testing.T, what string, written, read any) {
+	t.Helper()
+	w, _ := json.Marshal(written)
+	r, _ := json.Marshal(read)
+	if string(w) != string(r) {
+		t.Fatalf("%s reads back differently:\nwritten %s\nread    %s", what, w, r)
+	}
+}
+
+// testRepresentationsRoundTrip checks that a tenant, an application, a user, a
+// role and a group read back with exactly the JSON they were written with, through
 // every read. The API's entity tags are hashes of that JSON, and the tag a
 // write answers is computed from the record the service wrote, so any field
 // whose form changes in the store (an empty list read back as null, a time in
@@ -22,16 +32,12 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 	at := ts(0).Add(123 * time.Millisecond)
 	same := func(what string, written, read any) {
 		t.Helper()
-		w, _ := json.Marshal(written)
-		r, _ := json.Marshal(read)
-		if string(w) != string(r) {
-			t.Fatalf("%s reads back differently:\nwritten %s\nread    %s", what, w, r)
-		}
+		sameJSON(t, what, written, read)
 	}
 
 	tn := &domain.Tenant{ID: security.NewID(), Slug: "acme", Name: "Acme", Status: domain.StatusActive,
 		CreatedAt: at, UpdatedAt: at, MFARememberDays: 0,
-		MFARequired: "admins", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800}
+		MFARequired: "admins", PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800, SignUp: domain.SignUpInvited}
 	must(t, f.st.CreateTenant(ctx, tn))
 	got, err := f.st.GetTenant(ctx, tn.ID)
 	must(t, err)
@@ -122,4 +128,36 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 		must(t, err)
 		same("an external identity at "+e.Provider, e, x)
 	}
+
+	t.Run("group", func(t *testing.T) {
+		for _, description := range []string{"", "who runs it"} {
+			g := &domain.Group{ID: security.NewID(), TenantID: tn.ID, Name: "g" + security.NewID(), Description: description, CreatedAt: at, UpdatedAt: at}
+			must(t, f.st.CreateGroup(ctx, g))
+			must(t, f.st.AddGroupMember(ctx, tn.ID, g.ID, u.ID, at))
+			checkGroup := func(what string) {
+				t.Helper()
+				x, err := f.st.GetGroup(ctx, tn.ID, g.ID)
+				must(t, err)
+				sameJSON(t, what+" (GetGroup)", g, x)
+				list, _, err := f.st.ListGroups(ctx, tn.ID, store.Page{Limit: 10})
+				must(t, err)
+				held, err := f.st.ListUserGroups(ctx, tn.ID, u.ID)
+				must(t, err)
+				seen := 0
+				for _, x := range append(list, held...) {
+					if x.ID == g.ID {
+						sameJSON(t, what+" (ListGroups, ListUserGroups)", g, x)
+						seen++
+					}
+				}
+				if seen != 2 {
+					t.Fatalf("%s: found %d times in ListGroups and ListUserGroups, want 2", what, seen)
+				}
+			}
+			checkGroup("a group")
+			g.Description, g.UpdatedAt = "changed", at.Add(time.Millisecond)
+			must(t, f.st.UpdateGroup(ctx, g, at))
+			checkGroup("an updated group")
+		}
+	})
 }

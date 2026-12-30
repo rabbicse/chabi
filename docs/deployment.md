@@ -283,7 +283,8 @@ without TLS.
 - **Back up before upgrading.** MySQL saves each schema change as it happens, so a failed
   migration can leave some changes in place. Fix the cause and start Chabi again, and it
   will continue from that migration.
-- **Deadlocks** are retried up to four times. After that, the request fails.
+- **Deadlocks** are retried up to four times. After that, the request fails. A migration is not
+  retried: start Chabi again.
 
 ## MongoDB
 
@@ -333,7 +334,7 @@ example with one member and no TLS.
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
   upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
-  DPoP one), run `chabi migrate` first.
+  DPoP one, groups four), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
@@ -600,6 +601,11 @@ only a password, and only the server's own password and lockout limits apply. Up
 **every** instance before you turn a rule on, and turn the rules off before you go back to
 an older version.
 
+**Versions without the sign-up setting keep sign-up open** (new, not independently reviewed).
+An older version does not know `sign_up`, so people can create accounts there in a tenant that
+has [closed sign-up](authentication.md#closing-sign-up). Update **every** instance before you
+close it. If you go back to an older version, sign-up is open again.
+
 **The version that adds webhooks needs its migration even while they are off.** With
 `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. During a rolling
 upgrade, an event that an instance on the older version writes is in the audit trail but gives
@@ -684,13 +690,13 @@ in the last minute or so could too. Tell the affected users.
 
 **Restoring an older database also brings back old tenant policies.** If a tenant turned on
 `mfa_required` after the backup, it is off again, and its users can sign in with only a password.
-A longer password minimum and a stricter lockout are lost in the same way. Check **every** tenant
-before users come back:
+A longer password minimum, a stricter lockout and a closed sign-up are lost in the same way. Check
+**every** tenant before users come back:
 
 1. Start Chabi where users and your applications cannot reach it.
 2. List every tenant with the root key: `GET /api/v1/tenants?limit=100`, and the next pages with
    `&cursor=…` while an answer has `meta.pagination.next_cursor`. Each tenant shows its stored policy:
-   `mfa_required`, `password_min_length`, `max_failed_logins` and `lockout_seconds`.
+   `mfa_required`, `password_min_length`, `max_failed_logins`, `lockout_seconds` and `sign_up`.
 3. Compare each one with what it should be **today**. Chabi cannot tell you what changed, because the
    restored audit trail is old too. Use your own records, or ask the tenant's administrators.
 4. Where it differs, set it again with the root key: `PATCH /api/v1/tenants/{tenant_id}/policy`, with only

@@ -101,6 +101,35 @@ class Introspection:
 
 
 @dataclass(frozen=True)
+class Group:
+    """A set of users of a tenant who all have the roles of the group."""
+
+    id: str
+    tenant_id: str
+    name: str
+    description: str
+    created_at: str
+    """As Chabi sent it (RFC 3339), and so is ``updated_at``."""
+    updated_at: str
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Role:
+    """A role of a tenant, with the names of its permissions."""
+
+    id: str
+    tenant_id: str
+    name: str
+    description: str
+    permissions: tuple[str, ...]
+    created_at: str
+    """As Chabi sent it (RFC 3339), and so is ``updated_at``."""
+    updated_at: str
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
 class Forwarded:
     """The user a call is made for, as the application's own server saw them.
 

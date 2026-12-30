@@ -129,8 +129,8 @@ func TestMySQLSchema(t *testing.T) {
 		FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()`).Scan(&fks, &cascades); err != nil {
 		t.Fatal(err)
 	}
-	if fks != 45 || cascades != fks {
-		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 45 of each", fks, cascades)
+	if fks != 50 || cascades != fks {
+		t.Errorf("%d foreign keys, %d with ON DELETE CASCADE; want 50 of each", fks, cascades)
 	}
 	// A few columns are ASCII by design: rp_id and credential_id so that their
 	// unique key fits.

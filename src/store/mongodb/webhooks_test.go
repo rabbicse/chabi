@@ -162,18 +162,21 @@ func examined(doc bson.Raw) (n int) {
 }
 
 // planStages returns the name of every stage in a query plan.
-func planStages(doc bson.Raw) []string {
+func planStages(doc bson.Raw) []string { return planStrings(doc, "stage") }
+
+// planStrings returns every text with this key in a query plan.
+func planStrings(doc bson.Raw, key string) []string {
 	elems, _ := doc.Elements()
 	var out []string
 	for _, e := range elems {
 		v := e.Value()
 		switch v.Type {
 		case bson.TypeString:
-			if e.Key() == "stage" {
+			if e.Key() == key {
 				out = append(out, v.StringValue())
 			}
 		case bson.TypeEmbeddedDocument, bson.TypeArray:
-			out = append(out, planStages(bson.Raw(v.Value))...)
+			out = append(out, planStrings(bson.Raw(v.Value), key)...)
 		}
 	}
 	return out

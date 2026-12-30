@@ -36,7 +36,8 @@ type RoleServiceClient interface {
 	// UpdateRole changes a role's name or description; only the fields that
 	// are set change.
 	UpdateRole(ctx context.Context, in *UpdateRoleRequest, opts ...grpc.CallOption) (*UpdateRoleResponse, error)
-	// DeleteRole removes a role and takes it away from every user who has it.
+	// DeleteRole removes a role and takes it away from every user, group and
+	// application that has it.
 	DeleteRole(ctx context.Context, in *DeleteRoleRequest, opts ...grpc.CallOption) (*DeleteRoleResponse, error)
 	// SetRolePermissions replaces the complete set of permissions a role
 	// grants.
@@ -154,7 +155,8 @@ type RoleServiceServer interface {
 	// UpdateRole changes a role's name or description; only the fields that
 	// are set change.
 	UpdateRole(context.Context, *UpdateRoleRequest) (*UpdateRoleResponse, error)
-	// DeleteRole removes a role and takes it away from every user who has it.
+	// DeleteRole removes a role and takes it away from every user, group and
+	// application that has it.
 	DeleteRole(context.Context, *DeleteRoleRequest) (*DeleteRoleResponse, error)
 	// SetRolePermissions replaces the complete set of permissions a role
 	// grants.

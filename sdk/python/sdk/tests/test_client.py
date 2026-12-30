@@ -647,7 +647,8 @@ class ClientTest(unittest.TestCase):
             with self.assertRaises(ChabiApiError):
                 client.begin_mfa_enrollment("none")
             used = {(request["method"], request["path"]) for request in fake.requests}
-        self.assertEqual(used, set(_ops.ROUTES))
+        # Those of groups are in tests/test_groups.py.
+        self.assertEqual(used, {route for route in _ops.ROUTES if "/tenants/" not in route[1]})
         self.assertEqual(len(_ops.ROUTES), len(set(_ops.ROUTES)))
 
     def test_request_reaches_other_routes_with_the_same_errors(self) -> None:

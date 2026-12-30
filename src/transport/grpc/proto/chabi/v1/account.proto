@@ -170,7 +170,7 @@ message GetMeRequest {}
 
 message GetMeResponse {
   User user = 1;
-  // Names of the roles assigned to the user.
+  // Names of the roles assigned to the user, directly or through a group.
   repeated string roles = 2;
   // Names of the permissions those roles grant.
   repeated string permissions = 3;

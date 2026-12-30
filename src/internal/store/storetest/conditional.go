@@ -41,7 +41,7 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 	// SetOPAQUERecord compares the user's updated_at; a user of its own.
 	ou := f.user(tn.ID, "opaque@example.com")
 
-	return map[string]casTarget{
+	targets := map[string]casTarget{
 		"tenant": {id: tn.ID,
 			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *tn
@@ -145,6 +145,21 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, string(r.Record), nil
 			}},
 	}
+	g := f.group(tn.ID, "staff")
+	targets["group"] = casTarget{id: g.ID,
+		write: func(tenantID, id, v string, at, expect time.Time) error {
+			c := *g
+			c.TenantID, c.ID, c.Name, c.UpdatedAt = tenantID, id, v, at
+			return f.st.UpdateGroup(ctx, &c, expect)
+		},
+		read: func(id string) (time.Time, string, error) {
+			x, err := f.st.GetGroup(ctx, tn.ID, id)
+			if err != nil {
+				return time.Time{}, "", err
+			}
+			return x.UpdatedAt, x.Name, nil
+		}}
+	return targets
 }
 
 // testConditionalUpdate checks the compare-and-swap of every update that

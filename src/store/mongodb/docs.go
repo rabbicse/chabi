@@ -27,6 +27,7 @@ type tenantDoc struct {
 	PasswordMinLength int    `bson:"password_min_length"`
 	MaxFailedLogins   int    `bson:"max_failed_logins"`
 	LockoutSeconds    int    `bson:"lockout_seconds"`
+	SignUp            string `bson:"sign_up"`
 }
 
 // applicationDoc leaves out "roles", a list of {role_id, created_at} that
@@ -55,9 +56,12 @@ type applicationDoc struct {
 	RequireDPoP bool `bson:"require_dpop"`
 }
 
-// userDoc leaves out two fields that user updates never touch:
+// userDoc leaves out these fields, which user updates never touch:
 //   - "roles", a list of {role_id, created_at}. Only AssignRole, UnassignRole,
-//     DeleteRole and ListUserRoles use it.
+//     DeleteRole, ListUserRoles and ListEffectiveUserRoles use it.
+//   - "groups", a list of {group_id, created_at}, the groups the user is in. A
+//     missing field means none. It is written only by $push and $pull, in
+//     AddGroupMember, RemoveGroupMember and DeleteGroup.
 //   - "mfa", an mfaDoc. Only the MFA methods use it. Keeping it inside the user
 //     means it can never outlive them.
 //   - "opaque", an opaqueRecordDoc. Only the OPAQUE methods use it, for the
@@ -434,4 +438,62 @@ type webhookDeliveryDoc struct {
 	CreatedAt     time.Time  `bson:"created_at"`
 	FinishedAt    *time.Time `bson:"finished_at"`
 	ExpiresAt     time.Time  `bson:"expires_at"`
+}
+
+// groupDoc leaves out two fields that group updates never touch:
+//   - "slot", which CreateGroup sets once (see newGroupDoc).
+//   - "roles", a list of {role_id, created_at}. A missing field means none. It
+//     is written only by $push and $pull, in AssignGroupRole, UnassignGroupRole
+//     and DeleteRole.
+//
+// Who is in the group is in the user documents.
+type groupDoc struct {
+	ID          string    `bson:"_id"`
+	TenantID    string    `bson:"tenant_id"`
+	Name        string    `bson:"name"`
+	Description string    `bson:"description"`
+	CreatedAt   time.Time `bson:"created_at"`
+	UpdatedAt   time.Time `bson:"updated_at"`
+}
+
+// newGroupDoc is a group as it is first written. Slot is a number from 0 to
+// domain.MaxGroupsPerTenant-1 that is unique in the tenant, which holds that
+// limit. It means nothing else and is never shown.
+type newGroupDoc struct {
+	Group groupDoc `bson:",inline"`
+	Slot  int      `bson:"slot"`
+}
+
+type groupWithRolesDoc struct {
+	Group groupDoc `bson:",inline"`
+	Roles []struct {
+		RoleID string `bson:"role_id"`
+	} `bson:"roles"`
+}
+
+// namesDoc is the part of a user or a group that names other records. A group
+// has no "groups".
+type namesDoc struct {
+	Roles []struct {
+		RoleID string `bson:"role_id"`
+	} `bson:"roles"`
+	Groups []struct {
+		GroupID string `bson:"group_id"`
+	} `bson:"groups"`
+}
+
+func (d *namesDoc) roleIDs() []string {
+	var ids []string
+	for _, r := range d.Roles {
+		ids = append(ids, r.RoleID)
+	}
+	return ids
+}
+
+func (d *namesDoc) groupIDs() []string {
+	var ids []string
+	for _, g := range d.Groups {
+		ids = append(ids, g.GroupID)
+	}
+	return ids
 }

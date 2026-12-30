@@ -34,6 +34,7 @@ from . import _ops
 from ._http import (
     BaseUrl,
     TransportFailure,
+    answer_to,
     check_outgoing,
     failure_of,
     is_redirect,
@@ -49,7 +50,7 @@ from .errors import ChabiError
 from .jwks import CacheState, key_set_of, key_set_request
 from .pkce import Pkce, create_pkce, random_token
 from .session import GateRules, SessionRules, Shared, Steps, check_session_id, steps_ended
-from .types import Authorization, Forwarded, Introspection, Profile, Tokens, TotpSetup, User
+from .types import Authorization, Forwarded, Group, Introspection, Profile, Role, Tokens, TotpSetup, User
 from .verify import Claims, VerifierRules, need_bearer
 
 __all__ = [
@@ -122,7 +123,6 @@ async def _send(
 ) -> Response:
     """As ``_http.send``, with ``httpx``: over a connection of its own, or with the given ``client``."""
     check_outgoing(url, request)
-    place = place_of(request, where)
     failure: TransportFailure | None = None
     status = 0
     headers: dict[str, str] = {}
@@ -172,20 +172,22 @@ async def _send(
     except Exception as error:  # noqa: BLE001
         failure = failure_of(error)
     if failure is not None:
-        raise unanswered(place, failure)
+        raise unanswered(place_of(request, where), failure)
     if is_redirect(status):
-        raise redirected(place)
+        raise redirected(place_of(request, where))
     return Response(status, headers, bytes(body[: MAX_BODY_BYTES + 1]))
 
 
 async def _exchange(transport: AsyncTransport, request: Request) -> Response:
     """As ``_http.exchange``."""
     try:
-        return await transport(request)
+        given = await transport(request)
     except ChabiError:
         raise
     except Exception as error:  # noqa: BLE001
         failure = failure_of(error)
+    else:
+        return answer_to(request, given)
     raise unanswered(place_of(request), failure)
 
 
@@ -622,6 +624,122 @@ class AsyncConfidentialClient(ConfidentialRules):
         """Any other route that answers in Chabi's envelope, as ``ConfidentialClient.request``."""
         request = self._other(method, path, body, bearer, identify)
         return _ops.read_request(await self._send(request, forwarded))
+
+    # -- groups, for an administrator of the tenant --
+
+    async def create_group(
+        self,
+        bearer: str,
+        tenant_id: str,
+        name: str,
+        description: str | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> Group:
+        """As ``ConfidentialClient.create_group``."""
+        body = _ops.group_body(_ops.need(name, "name"), description)
+        request = self._manage(_ops.CREATE_GROUP, bearer, {"tenant_id": tenant_id}, body)
+        return _ops.read_group(await self._send(request, forwarded))
+
+    async def list_groups(
+        self,
+        bearer: str,
+        tenant_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> list[Group]:
+        """As ``ConfidentialClient.list_groups``."""
+        page = {"limit": limit, "offset": offset}
+        request = self._manage(_ops.LIST_GROUPS, bearer, {"tenant_id": tenant_id}, page=page)
+        return _ops.read_groups(await self._send(request, forwarded))
+
+    async def get_group(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> Group:
+        """As ``ConfidentialClient.get_group``."""
+        request = self._manage(_ops.GET_GROUP, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        return _ops.read_group(await self._send(request, forwarded))
+
+    async def update_group(
+        self,
+        bearer: str,
+        tenant_id: str,
+        group_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Group:
+        """As ``ConfidentialClient.update_group``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id}
+        request = self._manage(_ops.UPDATE_GROUP, bearer, ids, _ops.group_body(name, description))
+        return _ops.read_group(await self._send(request, forwarded))
+
+    async def delete_group(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.delete_group``."""
+        request = self._manage(_ops.DELETE_GROUP, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        _ops.read_nothing(await self._send(request, forwarded))
+
+    async def list_group_roles(
+        self, bearer: str, tenant_id: str, group_id: str, *, forwarded: Forwarded | None = None
+    ) -> list[Role]:
+        """As ``ConfidentialClient.list_group_roles``."""
+        request = self._manage(_ops.LIST_GROUP_ROLES, bearer, {"tenant_id": tenant_id, "group_id": group_id})
+        return _ops.read_roles(await self._send(request, forwarded))
+
+    async def assign_group_role(
+        self, bearer: str, tenant_id: str, group_id: str, role_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.assign_group_role``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "role_id": role_id}
+        _ops.read_nothing(await self._send(self._manage(_ops.ASSIGN_GROUP_ROLE, bearer, ids), forwarded))
+
+    async def unassign_group_role(
+        self, bearer: str, tenant_id: str, group_id: str, role_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.unassign_group_role``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "role_id": role_id}
+        _ops.read_nothing(await self._send(self._manage(_ops.UNASSIGN_GROUP_ROLE, bearer, ids), forwarded))
+
+    async def list_group_members(
+        self,
+        bearer: str,
+        tenant_id: str,
+        group_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        forwarded: Forwarded | None = None,
+    ) -> list[User]:
+        """As ``ConfidentialClient.list_group_members``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id}
+        request = self._manage(_ops.LIST_GROUP_MEMBERS, bearer, ids, page={"limit": limit, "offset": offset})
+        return _ops.read_members(await self._send(request, forwarded))
+
+    async def add_group_member(
+        self, bearer: str, tenant_id: str, group_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.add_group_member``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "user_id": user_id}
+        _ops.read_nothing(await self._send(self._manage(_ops.ADD_GROUP_MEMBER, bearer, ids), forwarded))
+
+    async def remove_group_member(
+        self, bearer: str, tenant_id: str, group_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.remove_group_member``."""
+        ids = {"tenant_id": tenant_id, "group_id": group_id, "user_id": user_id}
+        _ops.read_nothing(await self._send(self._manage(_ops.REMOVE_GROUP_MEMBER, bearer, ids), forwarded))
+
+    async def list_user_groups(
+        self, bearer: str, tenant_id: str, user_id: str, *, forwarded: Forwarded | None = None
+    ) -> list[Group]:
+        """As ``ConfidentialClient.list_user_groups``."""
+        request = self._manage(_ops.LIST_USER_GROUPS, bearer, {"tenant_id": tenant_id, "user_id": user_id})
+        return _ops.read_groups(await self._send(request, forwarded))
 
 
 # -- the session of one user ----------------------------------------------

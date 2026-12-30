@@ -234,6 +234,20 @@ func (a *API) routes() {
 	a.handle("DELETE "+t+"/roles/{id}", a.deleteRole)
 	a.handle("PUT "+t+"/roles/{id}/permissions", a.setRolePermissions)
 
+	// Groups (new, not independently reviewed).
+	a.handle("POST "+t+"/groups", a.createGroup)
+	a.handle("GET "+t+"/groups", a.listGroups)
+	a.handle("GET "+t+"/groups/{id}", a.getGroup)
+	a.handle("PATCH "+t+"/groups/{id}", a.updateGroup)
+	a.handle("DELETE "+t+"/groups/{id}", a.deleteGroup)
+	a.handle("GET "+t+"/groups/{id}/roles", a.listGroupRoles)
+	a.handle("PUT "+t+"/groups/{id}/roles/{role_id}", a.assignGroupRole)
+	a.handle("DELETE "+t+"/groups/{id}/roles/{role_id}", a.unassignGroupRole)
+	a.handle("GET "+t+"/groups/{id}/members", a.listGroupMembers)
+	a.handle("PUT "+t+"/groups/{id}/members/{user_id}", a.addGroupMember)
+	a.handle("DELETE "+t+"/groups/{id}/members/{user_id}", a.removeGroupMember)
+	a.handle("GET "+t+"/users/{id}/groups", a.listUserGroups)
+
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)
 	a.handle("GET "+t+"/audit-events", a.listAuditEvents)

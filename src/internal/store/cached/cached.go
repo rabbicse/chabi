@@ -3,8 +3,8 @@
 //
 // Only two records are cached: an application found by its client ID, and a
 // tenant. They are read on almost every sign-in and rarely change. Users,
-// sessions, roles, tokens, codes and failed sign-in counts never are, so they
-// always come from the main database.
+// sessions, roles, groups, tokens, codes and failed sign-in counts never are,
+// so they always come from the main database.
 //
 // The Store's own methods also always read the main database. Only Lookup
 // uses the cache, and only for checks that never write the record back.
@@ -47,7 +47,7 @@ const (
 // increase it whenever the record's fields change.
 const (
 	ApplicationKind = "application:5"
-	TenantKind      = "tenant:4"
+	TenantKind      = "tenant:5"
 )
 
 // Cache is the shared server, as cache.Guard presents it.
