@@ -14,18 +14,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-// webhooks is the backend's webhook storage. store.Store does not require it
-// yet, so a backend without it is reported as skipped, never as passing.
-func (f fixture) webhooks() store.Webhooks {
-	f.t.Helper()
-	w, ok := f.st.(store.Webhooks)
-	if !ok {
-		f.t.Skipf("%T does not implement store.Webhooks yet: SQL is webhooks plan Task 13; MongoDB is Task 14, "+
-			"which embeds it in store.Store (Task 15 checks the cache wrapper)", f.st)
-	}
-	return w
-}
-
 // endpoint is an active endpoint of the tenant ("" is server-wide), not stored.
 func endpoint(tenantID string, at time.Time) *domain.WebhookEndpoint {
 	return &domain.WebhookEndpoint{ID: security.NewID(), TenantID: tenantID, URL: "https://hooks.example/x",
@@ -76,7 +64,7 @@ func endpointIDs(list []*domain.WebhookEndpoint) []string {
 }
 
 func testWebhookEndpoints(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	first := f.endpoint(w, tn.ID, ts(0))
 	second := endpoint(tn.ID, ts(time.Minute))
@@ -144,7 +132,7 @@ func testWebhookEndpoints(t *testing.T, f fixture) {
 // testWebhookEndpointIsolation: the tenant ID is matched exactly, and ""
 // selects the server-wide endpoints only.
 func testWebhookEndpointIsolation(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	a, b := f.tenant("a"), f.tenant("b")
 	inA, inB, server := f.endpoint(w, a.ID, ts(0)), f.endpoint(w, b.ID, ts(0)), f.endpoint(w, "", ts(0))
 
@@ -211,7 +199,7 @@ func testWebhookEndpointIsolation(t *testing.T, f fixture) {
 }
 
 func testWebhookEndpointResults(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	record := func(id string, r store.WebhookResult) bool {
 		t.Helper()
@@ -305,7 +293,7 @@ func testWebhookEndpointResults(t *testing.T, f fixture) {
 }
 
 func testWebhookDisableRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
 	r := store.WebhookResult{At: ts(time.Minute), DisableIfFailingSince: ts(time.Hour), MinFailures: 2}
@@ -417,7 +405,7 @@ func deliveryIDs(deliveries []*domain.WebhookDelivery) []string {
 }
 
 func testWebhookOutbox(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	a1, o1 := outboxEvent(tn.ID, ts(0))
 	a2, o2 := outboxEvent(tn.ID, ts(time.Second))
@@ -554,7 +542,7 @@ func claimRace(t *testing.T, ids []string, claim func(token string) ([]string, e
 }
 
 func testWebhookEventClaimRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	var ids []string
 	for i := range 50 {
@@ -569,7 +557,7 @@ func testWebhookEventClaimRace(t *testing.T, f fixture) {
 }
 
 func testWebhookDeliveryClaimRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	e := f.endpoint(w, f.tenant("acme").ID, ts(0))
 	var ids []string
 	for i := range 50 {
@@ -582,7 +570,7 @@ func testWebhookDeliveryClaimRace(t *testing.T, f fixture) {
 }
 
 func testWebhookDeliveries(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn, other := f.tenant("acme"), f.tenant("other")
 	e, sibling := f.endpoint(w, tn.ID, ts(0)), f.endpoint(w, tn.ID, ts(0))
 	foreign, server := f.endpoint(w, other.ID, ts(0)), f.endpoint(w, "", ts(0))
@@ -717,7 +705,7 @@ func testWebhookDeliveries(t *testing.T, f fixture) {
 }
 
 func testWebhookLeaseFencesOldToken(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	e := f.endpoint(w, f.tenant("acme").ID, ts(0))
 	d := f.delivery(w, e, ts(0))
 	if got := claimDeliveries(t, w, ts(0), "worker-1", 1); len(got) != 1 {
@@ -742,7 +730,7 @@ func testWebhookLeaseFencesOldToken(t *testing.T, f fixture) {
 }
 
 func testWebhookDeletes(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	gone, kept := f.endpoint(w, tn.ID, ts(0)), f.endpoint(w, tn.ID, ts(0))
 	lost, stays := f.delivery(w, gone, ts(0)), f.delivery(w, kept, ts(0))
@@ -756,7 +744,7 @@ func testWebhookDeletes(t *testing.T, f fixture) {
 }
 
 func testWebhookExpiry(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
 	cutoff := ts(time.Hour)
@@ -826,7 +814,7 @@ func pageByTwo[T any](t *testing.T, at time.Time, id func(T) string, list func(s
 // testWebhookTiedPages: rows with one created_at are paged in ID order, none
 // repeated or skipped.
 func testWebhookTiedPages(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	var endpoints, deliveries []string
 	var first *domain.WebhookEndpoint
@@ -861,7 +849,7 @@ func testWebhookTiedPages(t *testing.T, f fixture) {
 // testWebhookClaimOrder: claims go by the time a row is due, then by ID, not
 // by the order rows were made in.
 func testWebhookClaimOrder(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
 	claimsToTheMillisecond(t, w, f.endpoint(w, f.tenant("precise").ID, ts(0)))
@@ -936,7 +924,7 @@ func claimsToTheMillisecond(t *testing.T, w store.Webhooks, e *domain.WebhookEnd
 // testWebhookFinishClearsLease: a result ends the lease, so the old token is
 // spent and the row can be claimed again as soon as it is due.
 func testWebhookFinishClearsLease(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
 	d := f.delivery(w, e, ts(0))
@@ -967,7 +955,7 @@ func testWebhookFinishClearsLease(t *testing.T, f fixture) {
 // testWebhookFinishedClaimRace: a claimer that records success at once, while
 // others are still claiming, leaves nothing for them to take again.
 func testWebhookFinishedClaimRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	e := f.endpoint(w, f.tenant("acme").ID, ts(0))
 	var ids []string
 	for i := range 50 {
@@ -1010,7 +998,7 @@ func together(fns ...func() error) []error {
 }
 
 func testWebhookRequeueRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
 	for range 10 {
@@ -1035,7 +1023,7 @@ func testWebhookRequeueRace(t *testing.T, f fixture) {
 // testWebhookEndpointDeleteRace: whatever is being added while an endpoint is
 // deleted, nothing of it is left to send.
 func testWebhookEndpointDeleteRace(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	kept := f.endpoint(w, tn.ID, ts(0))
 	want := []string{}
@@ -1079,7 +1067,7 @@ func testWebhookEndpointDeleteRace(t *testing.T, f fixture) {
 
 // testWebhookDeliveryTenant: a delivery belongs to its endpoint's tenant.
 func testWebhookDeliveryTenant(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	a, b := f.tenant("a"), f.tenant("b")
 	inA, server := f.endpoint(w, a.ID, ts(0)), f.endpoint(w, "", ts(0))
 	row, o := outboxEvent(a.ID, ts(0))
@@ -1115,7 +1103,7 @@ func testWebhookDeliveryTenant(t *testing.T, f fixture) {
 // deliveries are being swept. The two take the rows in different orders, which
 // a database may answer with a deadlock. Neither call may fail.
 func testWebhookDeleteDuringExpiry(t *testing.T, f fixture) {
-	w := f.webhooks()
+	w := f.st
 	tn := f.tenant("acme")
 	const n = 300
 	for round := range 3 {

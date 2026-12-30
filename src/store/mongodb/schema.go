@@ -96,6 +96,12 @@ func (s *Store) indexes() []index {
 		{s.devices, asc("token_hash"), true},
 		{s.devices, newest("tenant_id", "user_id"), false},
 		{s.idempotencyKeys, asc("expires_at"), false},
+		{s.webhookEndpoints, newest("tenant_id"), false},
+		{s.webhookOutbox, asc("created_at"), false},
+		{s.webhookOutbox, asc("expires_at"), false},
+		{s.webhookDeliveries, asc("state", "next_attempt_at"), false},
+		{s.webhookDeliveries, newest("endpoint_id"), false},
+		{s.webhookDeliveries, asc("expires_at"), false},
 	}
 }
 

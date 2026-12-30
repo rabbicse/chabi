@@ -364,3 +364,53 @@ type deviceDoc struct {
 	TrustStamp   string     `bson:"trust_stamp"`
 	TokenHash    string     `bson:"token_hash"`
 }
+
+// A server-wide endpoint and its deliveries have the tenant_id "".
+type webhookEndpointDoc struct {
+	ID                  string     `bson:"_id"`
+	TenantID            string     `bson:"tenant_id"`
+	URL                 string     `bson:"url"`
+	Description         string     `bson:"description"`
+	EventTypes          []string   `bson:"event_types"`
+	Secret              string     `bson:"secret"`
+	PreviousSecret      string     `bson:"previous_secret"`
+	PreviousSecretUntil *time.Time `bson:"previous_secret_until"`
+	Status              string     `bson:"status"`
+	DisabledReason      string     `bson:"disabled_reason"`
+	ConsecutiveFailures int        `bson:"consecutive_failures"`
+	FailingSince        *time.Time `bson:"failing_since"`
+	LastSuccessAt       *time.Time `bson:"last_success_at"`
+	LastFailureAt       *time.Time `bson:"last_failure_at"`
+	CreatedAt           time.Time  `bson:"created_at"`
+	UpdatedAt           time.Time  `bson:"updated_at"`
+}
+
+type webhookEventDoc struct {
+	ID         string    `bson:"_id"`
+	TenantID   string    `bson:"tenant_id"`
+	Type       string    `bson:"type"`
+	Payload    string    `bson:"payload"`
+	LeaseToken string    `bson:"lease_token"`
+	LeaseUntil time.Time `bson:"lease_until"`
+	CreatedAt  time.Time `bson:"created_at"`
+	ExpiresAt  time.Time `bson:"expires_at"`
+}
+
+type webhookDeliveryDoc struct {
+	ID            string     `bson:"_id"`
+	EndpointID    string     `bson:"endpoint_id"`
+	TenantID      string     `bson:"tenant_id"`
+	EventID       string     `bson:"event_id"`
+	EventType     string     `bson:"event_type"`
+	Payload       string     `bson:"payload"`
+	State         string     `bson:"state"`
+	Attempts      int        `bson:"attempts"`
+	NextAttemptAt time.Time  `bson:"next_attempt_at"`
+	LeaseToken    string     `bson:"lease_token"`
+	LeaseUntil    time.Time  `bson:"lease_until"`
+	LastStatus    int        `bson:"last_status"`
+	LastError     string     `bson:"last_error"`
+	CreatedAt     time.Time  `bson:"created_at"`
+	FinishedAt    *time.Time `bson:"finished_at"`
+	ExpiresAt     time.Time  `bson:"expires_at"`
+}

@@ -195,6 +195,7 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 		"device and user":                   {"devices", "users"},
 		"session and device":                {"sessions", "devices"},
 		"passkey and user":                  {"passkeys", "users"},
+		"delivery and endpoint":             {"webhook_deliveries", "webhook_endpoints"},
 	}
 	cases := map[string]func(t *testing.T) (remove, create func(context.Context) error, left func() int64){
 		"session and application": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
@@ -272,6 +273,13 @@ func TestMongoNothingOutlivesItsParent(t *testing.T) {
 					return st.CreatePasskey(ctx, passkey(u, "example.com", []byte(security.NewID())))
 				},
 				func() int64 { return count(t, st.passkeys, bson.D{eq("user_id", u.ID)}) }
+		},
+		"delivery and endpoint": func(t *testing.T) (func(context.Context) error, func(context.Context) error, func() int64) {
+			e := webhookEndpoint(tenant)
+			must(t, st.CreateWebhookEndpoint(t.Context(), e))
+			return func(ctx context.Context) error { return st.DeleteWebhookEndpoint(ctx, tenant, e.ID) },
+				func(ctx context.Context) error { return st.CreateWebhookDelivery(ctx, webhookDelivery(e)) },
+				func() int64 { return count(t, st.webhookDeliveries, bson.D{eq("endpoint_id", e.ID)}) }
 		},
 		// A device's sessions are revoked, not deleted, so only an active one
 		// would outlive it.

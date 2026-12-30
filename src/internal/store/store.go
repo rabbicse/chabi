@@ -116,8 +116,7 @@ type WebhookDeliveryFilter struct {
 	State string
 }
 
-// Webhooks is the persistence of webhooks. It is not part of Store until every
-// backend has it (webhooks plan Task 14 embeds it).
+// Webhooks is the persistence of webhooks, a part of Store.
 //
 // Every method that takes a tenant ID matches it exactly: "" selects
 // server-wide records only, never a tenant's, and the other way round.
@@ -212,6 +211,8 @@ type Lookup interface {
 // the stored updated_at equals expect (in milliseconds), atomically, and
 // returns ErrStale if not. A missing record is still domain.ErrNotFound.
 type Store interface {
+	Webhooks
+
 	Ping(ctx context.Context) error
 	Close() error
 
@@ -527,7 +528,7 @@ type Store interface {
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
 	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
-	// records and, on a store that implements Webhooks, outbox rows and webhook
-	// deliveries. DeleteUser removes the user's external identities and passkeys.
+	// records, outbox rows and webhook deliveries. DeleteUser removes the user's
+	// external identities and passkeys.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }
