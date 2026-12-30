@@ -209,10 +209,11 @@ type OPAQUEInvitationInput struct {
 func inviteOwner(token string) string { return "invite:" + security.HashToken(token) }
 
 // OPAQUEInvitationStart is the first step of accepting an invitation with OPAQUE.
-// It checks all that AcceptInvitation does, in the same order and with the same
-// answers, but for the password, which never reaches the server: its policy is
+// It checks what AcceptInvitation checks before it stores anything, in the same
+// order, but for the password, which never reaches the server: its policy is
 // the application's to apply. An address that has an account is
-// domain.ErrEmailTaken here already. Nothing is used up or stored.
+// domain.ErrEmailTaken here already, which AcceptInvitation finds only when it
+// stores the account. Nothing is used up or stored here.
 //
 // Every start has a new user ID, so what a client learns about the OPRF key from
 // one start says nothing about the account that another one makes.

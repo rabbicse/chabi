@@ -276,7 +276,7 @@ func (c *ConfidentialClient) ResendInvitation(ctx context.Context, bearer Secret
 
 // RevokeInvitation stops the token of a pending or expired invitation. One that was accepted or
 // revoked before fails with CodeInvitationClosed, and one that is being accepted at this moment
-// with CodeInvitationInProgress. CodeConflict says that somebody sent it again at the same time.
+// with CodeInvitationInProgress. Seldom, CodeConflict says that it changed at the same moment: try again.
 func (c *ConfidentialClient) RevokeInvitation(ctx context.Context, bearer Secret, tenantID, invitationID string) error {
 	_, err := c.manage(ctx, routeRevokeInvitation, bearer, nil, "", argument{"the tenant ID", tenantID}, argument{"the invitation ID", invitationID})
 	return err

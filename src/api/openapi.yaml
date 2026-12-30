@@ -4534,9 +4534,9 @@ paths:
       description: |
         **New, not independently reviewed.** The token stops working. The record stays, with the
         status `revoked`, and is deleted 30 days later. An expired invitation can be revoked too.
-        One that was accepted or revoked before answers `409 invitation_closed`, one that is being
-        accepted `409 invitation_in_progress`, and one that somebody resends at the same time
-        `409 conflict`.
+        One that was accepted or revoked before answers `409 invitation_closed`, and one that is being
+        accepted `409 invitation_in_progress`. Seldom, and only on MongoDB, the answer is
+        `409 conflict` because the invitation changed at the same moment: try again.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
         - $ref: "#/components/parameters/DPoP"

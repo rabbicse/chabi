@@ -1061,6 +1061,8 @@ on, the person can accept without sending the password. Send the `token` in both
 - **Sending again** makes a new token, and the old one stops working. It takes `expires_in_seconds` and
   `send_email`, with the defaults of a new invitation and not the earlier choice. The caller becomes the
   sender. It works for a pending and for an expired invitation.
+  Whoever sends it again answers for all that it gives, `chabi:admin` too, also if the first sender is no
+  longer an administrator. Look at its roles and groups first.
 - **Roles, groups, values and the name cannot be changed.** Invite the address again instead.
 - **An accepted or revoked invitation is closed.** Sending it again or revoking it answers
   `409 invitation_closed`.

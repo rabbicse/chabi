@@ -957,7 +957,7 @@ by email address, with roles, groups and field values. The main protections are:
   password](authentication.md#password-reset), which needs their mailbox.
 - **A former administrator cannot come back through an invitation of their own.** One that gives
   `chabi:admin` works only while its sender is an administrator. A use after that is audited as
-  `invitation.refused`.
+  `invitation.refused`. An administrator who sends it again becomes its sender: see the limits below.
 - **An address counts as verified only if Chabi mailed the token.** A token that Chabi mails is never in
   an answer.
 - **The person cannot set or see what only administrators may.** An answer to them has no hidden value,
@@ -975,6 +975,10 @@ It also has limits:
   `email_taken`. This does not depend on `CHABI_REQUIRE_EMAIL_VERIFICATION`.
 - **The rule for former administrators is for `chabi:admin` only.** An invitation that gives other rights
   still works after its sender has left. Look through the pending ones, and revoke what should not work.
+- **Sending an invitation again makes the caller its sender,** who then answers for everything it gives.
+  If the sender of a `chabi:admin` invitation is no longer an administrator, it works again once a current
+  administrator resends it. Look at `role_ids`, `group_ids` and `invited_by` before you resend one that
+  somebody else sent.
 - **Chabi does not limit how many invitations an administrator sends,** so a stolen administrator token can
   send mail from your server to any address.
 - **On MongoDB,** wrong clocks and crashes have [effects of their own](deployment.md#invitations-on-mongodb).

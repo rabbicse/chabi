@@ -46,8 +46,8 @@ type InvitationServiceClient interface {
 	// working. The record stays, with the status "revoked". One that was accepted
 	// or revoked is ALREADY_EXISTS with the reason "invitation_closed". While it
 	// is being accepted at that moment, it is ALREADY_EXISTS
-	// "invitation_in_progress"; if others change it at the same time,
-	// ALREADY_EXISTS "conflict".
+	// "invitation_in_progress". Seldom, and only on MongoDB, it is ALREADY_EXISTS
+	// "conflict" because the invitation changed at that moment: try again.
 	RevokeInvitation(ctx context.Context, in *RevokeInvitationRequest, opts ...grpc.CallOption) (*RevokeInvitationResponse, error)
 }
 
@@ -136,8 +136,8 @@ type InvitationServiceServer interface {
 	// working. The record stays, with the status "revoked". One that was accepted
 	// or revoked is ALREADY_EXISTS with the reason "invitation_closed". While it
 	// is being accepted at that moment, it is ALREADY_EXISTS
-	// "invitation_in_progress"; if others change it at the same time,
-	// ALREADY_EXISTS "conflict".
+	// "invitation_in_progress". Seldom, and only on MongoDB, it is ALREADY_EXISTS
+	// "conflict" because the invitation changed at that moment: try again.
 	RevokeInvitation(context.Context, *RevokeInvitationRequest) (*RevokeInvitationResponse, error)
 }
 

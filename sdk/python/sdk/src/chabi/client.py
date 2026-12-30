@@ -1032,7 +1032,7 @@ class ConfidentialClient(ConfidentialRules):
         """Ends an invitation, also an expired one: its token stops working.
 
         ``invitation_closed``: it was accepted or revoked before. ``invitation_in_progress``: it is
-        being accepted at this moment. ``conflict``: somebody sent it again at the same time.
+        being accepted at this moment. ``conflict``: seldom, it changed at the same moment; try again.
         """
         ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
         _ops.read_nothing(self._send(self._manage(_ops.REVOKE_INVITATION, bearer, ids), forwarded))

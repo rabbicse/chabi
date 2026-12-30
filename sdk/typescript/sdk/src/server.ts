@@ -428,8 +428,8 @@ export class ConfidentialClient {
 
   /**
    * Makes the token of an open or expired invitation stop working. One that was accepted or
-   * revoked before is `invitation_closed`, one that is being accepted `invitation_in_progress`,
-   * and one that somebody resends at the same time `conflict`.
+   * revoked before is `invitation_closed`, and one that is being accepted `invitation_in_progress`.
+   * Seldom, `conflict` says that it changed at the same moment: try again.
    */
   async revokeInvitation(bearer: string, tenantId: string, invitationId: string, call?: Call): Promise<void> {
     await manage(this.#api, REVOKE_INVITATION, bearer, { tenantId, invitationId }, {}, extraOf(call));
