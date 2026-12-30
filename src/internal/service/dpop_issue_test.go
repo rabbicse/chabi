@@ -207,6 +207,20 @@ func TestBearerBehaviourIsUnchanged(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stray_header", func(t *testing.T) {
+		w, st, ada := accessWorld(t)
+		T := w.login("ada@example.com").AccessToken
+		for _, proof := range []string{"garbage", "", w.apiProof(dpopKey(t), "GET", apiURL, T)} {
+			p, err := w.Svc.AuthenticateRequest(ctx, T, apiCall(false, proof))
+			must(t, err)
+			if p.UserID != ada.ID {
+				t.Fatalf("got %+v", p)
+			}
+		}
+		if n := st.calls.Load(); n != 0 {
+			t.Fatalf("%d proof records asked for", n)
+		}
+	})
 }
 
 // issuingPath is one way to get an access token. run makes what the last step

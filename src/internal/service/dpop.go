@@ -34,7 +34,8 @@ type DPoP struct {
 
 	verifyOnce sync.Once
 	// unrecorded passed verification but nothing says it was not used before:
-	// only spendProof may read it.
+	// only spendProof may use it, and checkBinding to refuse a proof before
+	// spendProof.
 	unrecorded *jwt.DPoPProof
 	verifyErr  error
 
@@ -222,6 +223,53 @@ func binding(jkt string) (*jwt.Confirmation, string) {
 		return nil, TokenTypeBearer
 	}
 	return &jwt.Confirmation{JKT: jkt}, TokenTypeDPoP
+}
+
+// boundKey is the thumbprint an access token is bound to, or "".
+func boundKey(c *jwt.Claims) string {
+	if c.Confirmation == nil {
+		return ""
+	}
+	return c.Confirmation.JKT
+}
+
+// checkBinding is the rule for accepting an access token on Chabi's own API. c
+// are the token's claims.
+//
+//	token   | request                               | result
+//	unbound | Bearer scheme; any proof is not read  | accepted
+//	unbound | DPoP scheme                           | invalid_token
+//	bound   | Bearer scheme, or no proof            | missing
+//	bound   | proof invalid or replayed             | its reason
+//	bound   | proof by another key                  | key_mismatch
+//	bound   | proof without this token's hash (ath) | token
+//	bound   | proof by its key, with its hash       | accepted
+//
+// The proof is compared with the token before it is recorded, so that one that
+// does not fit writes nothing, and recorded before the token is accepted.
+func (s *Service) checkBinding(ctx context.Context, c *jwt.Claims, accessToken string, m Meta) error {
+	jkt := boundKey(c)
+	if jkt == "" {
+		if m.DPoP.Scheme() {
+			return domain.ErrInvalidToken
+		}
+		return nil
+	}
+	if !m.DPoP.Scheme() || !m.DPoP.Sent() {
+		return s.refuseProof(m.DPoP, "missing")
+	}
+	if err := s.checkProof(m.DPoP); err != nil {
+		return err
+	}
+	p := m.DPoP.unrecorded
+	if !security.ConstantTimeEqual(p.Thumbprint, jkt) {
+		return s.refuseProof(m.DPoP, "key_mismatch")
+	}
+	if !p.Matches(accessToken) {
+		return s.refuseProof(m.DPoP, "token")
+	}
+	_, err := s.proof(ctx, m.DPoP)
+	return err
 }
 
 // bindingMetadata adds dpop_jkt to the audit metadata of an issuance when the

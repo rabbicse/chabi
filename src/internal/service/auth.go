@@ -86,6 +86,10 @@ type Introspection struct {
 	// Scope is the permissions of a client-credentials token as they stand
 	// now, joined by spaces. A user's token has none.
 	Scope string `json:"scope,omitempty"`
+	// Confirmation names the key the token is bound to (DPoP). Introspection
+	// does not ask for a proof: whoever received the token with a request must
+	// check that request's proof against it.
+	Confirmation *jwt.Confirmation `json:"cnf,omitempty"`
 }
 
 // AuthenticateClient identifies the calling application. Confidential
@@ -859,10 +863,11 @@ func (s *Service) liveUser(ctx context.Context, c *jwt.Claims) (*domain.User, *d
 	return u, sess, ok, err
 }
 
-// Authenticate resolves an access token into a Principal for Chabi's own
+// AuthenticateRequest resolves an access token into a Principal for Chabi's own
 // API. Roles and permissions are read from the store, not the token, so
-// revoking a session or a role takes effect immediately here.
-func (s *Service) Authenticate(ctx context.Context, accessToken string) (*Principal, error) {
+// revoking a session or a role takes effect immediately here. m carries the
+// request's DPoP proof: a token bound to a key works only with it.
+func (s *Service) AuthenticateRequest(ctx context.Context, accessToken string, m Meta) (*Principal, error) {
 	c, err := s.verifyJWT(accessToken)
 	if err != nil {
 		return nil, domain.ErrInvalidToken
@@ -878,7 +883,17 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (*Princi
 	if err != nil {
 		return nil, err
 	}
+	// Last, so that a proof is spent only on a call that is accepted.
+	if err := s.checkBinding(ctx, c, accessToken, m); err != nil {
+		return nil, err
+	}
 	return &Principal{UserID: u.ID, TenantID: u.TenantID, SessionID: c.SessionID, ClientID: c.ClientID, Roles: roles, Permissions: perms}, nil
+}
+
+// Authenticate is AuthenticateRequest without a request: it refuses every
+// token that is bound to a key.
+func (s *Service) Authenticate(ctx context.Context, accessToken string) (*Principal, error) {
+	return s.AuthenticateRequest(ctx, accessToken, Meta{})
 }
 
 // Introspect reports the live state of an access token to a confidential
@@ -891,7 +906,8 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 	}
 	out := &Introspection{Active: true, Subject: c.Subject, TenantID: c.TenantID, ClientID: c.ClientID,
 		SessionID: c.SessionID, Issuer: c.Issuer, ExpiresAt: c.ExpiresAt, IssuedAt: c.IssuedAt,
-		Audience: []string(c.Audience), NotBefore: c.NotBefore, TokenID: c.ID, TokenType: "Bearer"}
+		Audience: []string(c.Audience), NotBefore: c.NotBefore, TokenID: c.ID}
+	out.Confirmation, out.TokenType = binding(boundKey(c))
 	if c.SessionID == "" {
 		// Client-credentials token: valid while its application is.
 		owner, err := s.store.GetApplicationByClientID(ctx, c.ClientID)
