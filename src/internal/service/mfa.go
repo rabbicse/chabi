@@ -190,6 +190,11 @@ func (s *Service) openMFAToken(ctx context.Context, app *domain.Application, tok
 	if rec == nil || rec.ID != ch.MFAID || ch.Number <= rec.TokensSpentThrough {
 		return nil, nil, nil, domain.ErrInvalidMFAToken
 	}
+	// Before a code is used: the user's grants may have grown since the
+	// first step.
+	if _, err := s.checkTokenFits(ctx, app, u, []string{ch.firstFactor().authMethod(), domain.AuthWebAuthn}, nil); err != nil {
+		return nil, nil, nil, err
+	}
 	return u, rec, &ch, nil
 }
 
@@ -901,6 +906,10 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, origin st
 	}
 	u, m, err := authenticate(app)
 	if err != nil {
+		return nil, err
+	}
+	// No code for a session whose tokens could not be issued.
+	if _, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants); err != nil {
 		return nil, err
 	}
 	m, sess, device, err := s.openOnDevice(ctx, app, u, m)

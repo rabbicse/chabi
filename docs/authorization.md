@@ -282,10 +282,25 @@ own `Audience` application, which can carry permissions.
 - **A machine token cannot call Chabi's own API,** and the reserved `chabi:` and `keyora:`
   permissions are never put into one, also when a role holds them.
 - **A granted scope can be longer than the 4096 bytes a request may name.**
-- **A very large token is refused.** Chabi does not cap the size of the token it issues,
-  but its own verification, and the `guard`, refuse a token over 16 KiB. A machine token
+- **A very large token is not issued.** See [token size](#token-size). A machine token
   holds each permission name twice (`permissions` and `scope`). An application with very
   many or long permission names should ask for the scopes it needs.
+
+## Token size
+
+Chabi's verification, and the `guard`, refuse a token over 16 KiB, so Chabi issues none. A
+request that would need one fails with `token_too_large` (REST `422`, gRPC
+`INVALID_ARGUMENT`). Role and permission changes are not refused: the next sign-in, refresh
+or token request is.
+
+- A sign-in opens no session, and a code from an authenticator app or a recovery code is not
+  used up.
+- A refresh token is not spent. It works again once the user's roles are reduced.
+- An authorization code issued before the roles grew is spent, and its session ends.
+
+To get a user back in, take roles away, or remove permissions from them. An administrator
+whose own token is too large cannot sign in to do it: use the admin API key
+(`CHABI_ADMIN_KEY`) or another administrator.
 
 ## Users, sessions and the audit trail
 

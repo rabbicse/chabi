@@ -227,6 +227,9 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 		if errors.Is(err, domain.ErrInvalidScope) {
 			return fail(http.StatusBadRequest, "invalid_scope", "the application does not hold every requested scope")
 		}
+		if errors.Is(err, domain.ErrTokenTooLarge) {
+			return fail(http.StatusUnprocessableEntity, domain.ErrTokenTooLarge.Code, domain.ErrTokenTooLarge.Message)
+		}
 		if errors.Is(service.GrantError(err), domain.ErrInvalidGrant) {
 			// RFC 6749 section 5.2: one code for every unusable grant.
 			return fail(http.StatusBadRequest, "invalid_grant", "the authorization code or refresh token is invalid, expired or already used")

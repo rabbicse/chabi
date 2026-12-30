@@ -98,6 +98,11 @@ func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Applicati
 	if rec != nil {
 		return nil, nil, domain.ErrInvalidEnrollmentToken
 	}
+	// Before MFA is turned on: the recovery codes are answered only by a
+	// sign-in that finishes.
+	if _, err := s.checkTokenFits(ctx, app, u, []string{ch.firstFactor().authMethod(), domain.AuthTOTP}, nil); err != nil {
+		return nil, nil, err
+	}
 	return u, &ch, nil
 }
 

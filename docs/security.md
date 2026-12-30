@@ -733,8 +733,8 @@ accepted by Chabi's own API. Its limits:
   then accepts those of that tenant only. Every route of such a service needs a permission
   check: a route behind only `Middleware` is open to every confidential application of the
   tenant.
-- **A token over 16 KiB is refused** by Chabi's own verification and by the `guard`. Chabi
-  does not cap the size of what it issues, and a machine token holds each permission name
+- **A token over 16 KiB is refused** by Chabi's own verification and by the `guard`, so
+  Chabi does not issue one (`token_too_large`). A machine token holds each permission name
   twice (`permissions` and `scope`).
 
 ## Tenant isolation

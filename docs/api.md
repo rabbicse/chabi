@@ -206,6 +206,7 @@ they do, and how they differ from the RFCs, is in
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
+| `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions. The token endpoint reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |

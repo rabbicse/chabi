@@ -598,6 +598,10 @@ func (s *Service) ssoOpen(ctx context.Context, signIn, target *domain.Applicatio
 		}
 		return s.ssoUndelivered(ctx, x, err, m)
 	}
+	// No code for a session whose tokens could not be issued.
+	if _, err := s.checkTokenFits(ctx, target, u, sess.AuthMethods, nil); err != nil {
+		return nil, undelivered(err)
+	}
 	if err := s.store.CreateSession(ctx, sess); err != nil {
 		return nil, undelivered(err)
 	}

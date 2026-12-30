@@ -758,6 +758,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Fixed
 
+- Chabi no longer issues a token over 16 KiB, which its own verification refused (a user or
+  machine client with very many roles or permissions). The request now fails with
+  `token_too_large` (REST `422`, gRPC `INVALID_ARGUMENT`); reduce the roles or permissions.
+  A refused sign-in opens no session and a refused refresh does not spend the refresh token.
+  `jwt.Signer.Sign` returns the new `jwt.ErrTooLarge` for such claims.
 - **A `User-Agent` that is not valid UTF-8 no longer fails a sign-in on PostgreSQL**, over
   REST, GraphQL or gRPC. The database refused it, so the request answered `invalid_input`,
   and the audit event, of a failed attempt too, was not recorded. The same happened when
