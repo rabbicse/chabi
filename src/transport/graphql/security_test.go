@@ -355,6 +355,17 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	if r := h.ok(h.gql(adminKey, appRoles, M{"t": tidB, "a": appB})); len(r.at("applicationRoles").([]any)) != 1 || r.str("applicationRoles.0.id") != clerkB {
 		t.Fatalf("B's application roles changed: %s", r.Raw)
 	}
+
+	// Nor can A's administrator decide whether B's application needs DPoP.
+	requireDpop := `mutation($t: ID!, $id: ID!) { updateApplication(tenantId: $t, id: $id, input: {requireDpop: true}) { id } }`
+	h.fails(h.gql(accessA, requireDpop, M{"t": tidB, "id": appB}), "forbidden")
+	h.fails(h.gql(accessA, requireDpop, M{"t": tidA, "id": appB}), "not_found")
+	h.fails(h.gql(accessA, `mutation($t: ID!) { createApplication(tenantId: $t, input: {name: "evil", requireDpop: true}) { clientSecret } }`, M{"t": tidB}), "forbidden")
+	if r := h.ok(h.gql(adminKey, `query($t: ID!) { applications(tenantId: $t) { total items { requireDpop } } }`, M{"t": tidB})); r.num("applications.total") != 1 || r.at("applications.items.0.requireDpop") != false {
+		t.Fatalf("B's applications changed: %s", r.Raw)
+	}
+	// A's administrator decides it for A.
+	h.ok(h.gql(accessA, requireDpop, M{"t": tidA, "id": appA}))
 }
 
 // fixedLimiter never refills, so a test sees exactly its burst.

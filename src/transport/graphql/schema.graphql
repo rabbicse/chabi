@@ -10,6 +10,26 @@ endpoint, POST /graphql. Authentication is the same as for REST:
     (client_id:client_secret) or from the clientId / clientSecret arguments.
     HTTP Basic wins when both are present.
 
+DPoP proofs (RFC 9449), ES256 only; new, not independently reviewed. A request
+may carry one proof in the "DPoP" HTTP header. It is optional, unless the
+application has requireDpop or the token is bound to a key.
+
+  - A field that returns tokens binds the access token to the proof's key
+    (tokenType "DPoP"), and so the refresh token of a public application, which
+    then needs a proof by the same key. While the header is present such a
+    field never returns a bearer token: a bad proof refuses it.
+  - Send a bound access token as "Authorization: DPoP <token>", with a proof by
+    the same key whose ath is the token's SHA-256 in base64url. This holds
+    wherever this schema says bearer access token. With a bearer token under
+    Bearer the header is ignored.
+  - The proof names the method POST (htm) and the server's issuer followed by
+    /graphql (htu), whatever address the request went to. iat may be at most 60
+    seconds old and 10 seconds ahead.
+  - One proof covers every field of one request, and works for one request: a
+    retry needs a new one.
+
+A refusal is invalid_dpop_proof, with the reason in extensions.details.
+
 A field that fails resolves to null and adds an entry to "errors" whose
 extensions carry the machine-readable code, the request ID and, for
 validation failures, per-field details.
@@ -889,6 +909,13 @@ input ApplicationInput {
   off, deviceToken and rememberDevice are ignored.
   """
   trackDevices: Boolean
+  """
+  The application gets no access token without a valid DPoP proof, on any
+  sign-in, refresh or grant. Turning it on ends nothing: bearer access tokens
+  issued before work until they expire. Off for a new application; an update
+  that omits the field keeps its value. New, not independently reviewed.
+  """
+  requireDpop: Boolean
 }
 
 """
@@ -997,6 +1024,8 @@ type Application {
   status: String!
   "Whether the application's sign-ins use known devices."
   trackDevices: Boolean!
+  "Whether the application gets no access token without a valid DPoP proof. New, not independently reviewed."
+  requireDpop: Boolean!
   "Single sign-on, not ready to use: whether users may open this application from a shared sign-in."
   ssoEnabled: Boolean!
   createdAt: Time!
@@ -1130,6 +1159,7 @@ type AuditEvent {
 type Tokens {
   "A signed JWT for the application's own API."
   accessToken: String!
+  "\"Bearer\", or \"DPoP\" when the request carried a DPoP proof: the access token is bound to its key."
   tokenType: String!
   "Lifetime of the access token in seconds."
   expiresIn: Int!
@@ -1331,8 +1361,14 @@ type TokenIntrospection {
   notBefore: Time
   "The token's jti claim."
   tokenId: String
-  "\"Bearer\" for an active token."
+  "\"Bearer\" for an active token, or \"DPoP\" when it is bound to a key (confirmationJkt)."
   tokenType: String
+  """
+  The SHA-256 thumbprint of the key an active token is bound to, its cnf.jkt
+  claim. Null for a bearer token. A resource server must then refuse the token
+  without a DPoP proof by that key. New, not independently reviewed.
+  """
+  confirmationJkt: String
   """
   How the user signed in. Chabi puts these values in amr: pwd (a password,
   also with OPAQUE), otp (an authenticator app code), user (a security key or
