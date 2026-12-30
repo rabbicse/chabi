@@ -3,11 +3,15 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
+	"github.com/rabbicse/chabi/src/internal/ratelimit"
 )
 
 // TestUserFieldsAreSentAsStored: a client decodes exactly the stored value, and
@@ -66,5 +70,199 @@ func TestUserFieldsAreSentAsStored(t *testing.T) {
 		if !strings.Contains(c.r.Raw, c.want) {
 			t.Errorf("%s: no %s in %s", c.what, c.want, c.r.Raw)
 		}
+	}
+}
+
+// fieldBody is a field as it is sent.
+type fieldBody struct {
+	ID               string   `json:"id"`
+	TenantID         string   `json:"tenant_id"`
+	Name             string   `json:"name"`
+	Label            string   `json:"label"`
+	Type             string   `json:"type"`
+	Options          []string `json:"options"`
+	MaxLength        int      `json:"max_length"`
+	Edit             string   `json:"edit"`
+	VisibleToUser    bool     `json:"visible_to_user"`
+	RequiredAtSignUp bool     `json:"required_at_sign_up"`
+}
+
+func TestUserFieldRoutes(t *testing.T) {
+	h := newHarness(t, nil)
+	tenant, client := h.tenant("acme")
+	adminID, admin, _ := h.user(client, "admin@example.com")
+	h.makeAdmin(tenant, adminID)
+	_, plain, _ := h.user(client, "ada@example.com")
+	fields := "/api/v1/tenants/" + tenant + "/user-fields"
+
+	if r := h.expect(h.do("GET", fields, admin, nil), 200, ""); string(r.Body.Data) != "[]" {
+		t.Fatalf("want an empty list: %s", r.Raw)
+	}
+
+	// Create: only the needed properties, then all of them.
+	first := h.expect(h.do("POST", fields, admin, M{"name": "badge", "label": " Badge ", "type": "integer"}), 201, "")
+	badge := data[fieldBody](t, first)
+	if badge.ID == "" || !reflect.DeepEqual(badge, fieldBody{ID: badge.ID, TenantID: tenant, Name: "badge", Label: "Badge",
+		Type: "integer", Options: []string{}, Edit: "admin"}) {
+		t.Fatalf("created: %s", first.Raw)
+	}
+	h.env.Clock.Advance(time.Second)
+	body := M{"name": "team", "label": "Team", "type": "string", "options": []string{"red", "blue"}, "max_length": 20,
+		"edit": "user", "visible_to_user": true, "required_at_sign_up": true}
+	made := h.expect(h.do("POST", fields, adminKey, body, "Idempotency-Key", "team-1"), 201, "")
+	team := data[fieldBody](t, made)
+	if !reflect.DeepEqual(team, fieldBody{team.ID, tenant, "team", "Team", "string", []string{"red", "blue"}, 20, "user", true, true}) {
+		t.Fatalf("created: %s", made.Raw)
+	}
+	replay := h.expect(h.do("POST", fields, adminKey, body, "Idempotency-Key", "team-1"), 201, "")
+	if replay.Header.Get("Idempotent-Replayed") != "true" || replay.get(t, "id") != team.ID {
+		t.Fatalf("not a replay: %v %s", replay.Header, replay.Raw)
+	}
+	h.expect(h.do("POST", fields, admin, body), 409, "name_taken")
+
+	// Input that is refused names its field.
+	for name, body := range map[string]M{
+		"name":                {"name": "Team", "label": "x", "type": "string"},
+		"label":               {"name": "x", "type": "string"},
+		"type":                {"name": "x", "label": "x", "type": "date"},
+		"options":             {"name": "x", "label": "x", "type": "string", "options": []string{"a", "a"}},
+		"max_length":          {"name": "x", "label": "x", "type": "boolean", "max_length": 5},
+		"edit":                {"name": "x", "label": "x", "type": "string", "edit": "nobody"},
+		"visible_to_user":     {"name": "x", "label": "x", "type": "string", "edit": "user", "visible_to_user": false},
+		"required_at_sign_up": {"name": "x", "label": "x", "type": "string", "required_at_sign_up": true},
+	} {
+		if r := h.expect(h.do("POST", fields, admin, body), 400, "validation_failed"); field(r, name) == "" {
+			t.Errorf("the refusal does not name %s: %s", name, r.Raw)
+		}
+	}
+	h.expect(h.do("POST", fields, admin, M{"name": "x", "label": "x", "type": "string", "colour": "red"}), 400, "invalid_json")
+
+	// Read: the list is oldest first, and has no paging.
+	list := h.expect(h.do("GET", fields, admin, nil), 200, "")
+	if got := data[[]fieldBody](t, list); !reflect.DeepEqual(got, []fieldBody{badge, team}) || list.Body.Meta.Pagination != nil {
+		t.Fatalf("list: %s", list.Raw)
+	}
+	one := fields + "/" + team.ID
+	got := h.expect(h.do("GET", one, admin, nil), 200, "")
+	tag := etag(t, got)
+	if tag != etag(t, made) || !reflect.DeepEqual(data[fieldBody](t, got), team) {
+		t.Fatalf("read: %s", got.Raw)
+	}
+	if r := h.do("GET", one, admin, nil, "If-None-Match", tag); r.Status != 304 || r.Raw != "" {
+		t.Fatalf("If-None-Match with the current tag: %d %s", r.Status, r.Raw)
+	}
+
+	// Update: null and what is left out keep their value; name and type cannot change.
+	updated := h.expect(h.do("PATCH", one, admin, M{"label": "Your team", "options": nil, "required_at_sign_up": false}, "If-Match", tag), 200, "")
+	team.Label, team.RequiredAtSignUp = "Your team", false
+	if !reflect.DeepEqual(data[fieldBody](t, updated), team) || etag(t, updated) == tag {
+		t.Fatalf("updated: %s", updated.Raw)
+	}
+	h.expect(h.do("PATCH", one, admin, M{"label": "Late"}, "If-Match", tag), 412, "precondition_failed")
+	for name, value := range map[string]string{"name": "squad", "type": "integer"} {
+		if r := h.expect(h.do("PATCH", one, admin, M{name: value}), 400, "validation_failed"); field(r, name) == "" {
+			t.Errorf("the refusal does not name %s: %s", name, r.Raw)
+		}
+	}
+
+	// Who may: administrators of this tenant and the root key. Another
+	// tenant's administrator reaches neither this path nor, under their own,
+	// this field.
+	other, otherClient := h.tenant("other")
+	otherID, otherAdmin, _ := h.user(otherClient, "admin@example.com")
+	h.makeAdmin(other, otherID)
+	calls := func(fields string) []response {
+		var out []response
+		for _, who := range []string{plain, otherAdmin, ""} {
+			out = append(out, h.do("POST", fields, who, M{"name": "x", "label": "x", "type": "string"}), h.do("GET", fields, who, nil),
+				h.do("GET", fields+"/"+team.ID, who, nil), h.do("PATCH", fields+"/"+team.ID, who, M{"label": "x"}),
+				h.do("DELETE", fields+"/"+team.ID, who, nil))
+		}
+		return out
+	}
+	for i, r := range calls(fields) {
+		if want := []int{403, 403, 401}[i/5]; r.Status != want {
+			t.Errorf("call %d on another's fields: got %d, want %d: %s", i, r.Status, want, r.Raw)
+		}
+	}
+	theirs := "/api/v1/tenants/" + other + "/user-fields"
+	if r := h.expect(h.do("GET", theirs, otherAdmin, nil), 200, ""); string(r.Body.Data) != "[]" {
+		t.Fatalf("a tenant sees another's fields: %s", r.Raw)
+	}
+	h.expect(h.do("GET", theirs+"/"+team.ID, otherAdmin, nil), 404, "not_found")
+	h.expect(h.do("PATCH", theirs+"/"+team.ID, otherAdmin, M{"label": "x"}), 404, "not_found")
+	h.expect(h.do("DELETE", theirs+"/"+team.ID, otherAdmin, nil), 404, "not_found")
+	if r := h.expect(h.do("GET", one, admin, nil), 200, ""); etag(t, r) != etag(t, updated) {
+		t.Fatalf("a refused call changed the field: %s", r.Raw)
+	}
+
+	// Delete, and the name is free again.
+	if r := h.expect(h.do("DELETE", one, admin, nil), 204, ""); r.Raw != "" {
+		t.Fatalf("a delete has a body: %s", r.Raw)
+	}
+	h.expect(h.do("GET", one, admin, nil), 404, "not_found")
+	h.expect(h.do("DELETE", one, admin, nil), 404, "not_found")
+	h.expect(h.do("POST", fields, admin, M{"name": "team", "label": "Team", "type": "string"}), 201, "")
+
+	// At most 30: there are two now.
+	for i := range 28 {
+		h.expect(h.do("POST", fields, admin, M{"name": fmt.Sprintf("f%d", i), "label": "x", "type": "boolean"}), 201, "")
+	}
+	h.expect(h.do("POST", fields, admin, M{"name": "one_more", "label": "x", "type": "boolean"}), 409, "user_field_limit_reached")
+}
+
+func TestSignUpFieldsRoute(t *testing.T) {
+	const path, origin = "/api/v1/auth/sign-up-fields", "https://app.example.com"
+	h := newHarness(t, nil)
+	tenant, confidential := h.tenant("acme")
+	tp := "/api/v1/tenants/" + tenant
+	public := h.expect(h.do("POST", tp+"/applications", adminKey,
+		M{"name": "spa", "type": "public", "allowed_origins": []string{origin}}), 201, "").get(t, "client_id")
+	spa := path + "?client_id=" + public
+
+	if r := h.expect(h.do("GET", spa, "", nil), 200, ""); string(r.Body.Data) != "[]" {
+		t.Fatalf("want an empty list: %s", r.Raw)
+	}
+	for _, f := range []M{
+		{"name": "team", "label": "Team", "type": "string", "options": []string{"red", "blue"}, "max_length": 20, "edit": "user", "required_at_sign_up": true},
+		{"name": "rating", "label": "Rating", "type": "integer"},
+		{"name": "badge", "label": "Badge", "type": "integer", "visible_to_user": true},
+		{"name": "news", "label": "News", "type": "boolean", "edit": "user"},
+	} {
+		h.expect(h.do("POST", tp+"/user-fields", adminKey, f), 201, "")
+		h.env.Clock.Advance(time.Second)
+	}
+	// What the form needs and no more: no ID, and neither rating nor badge,
+	// which only administrators edit.
+	const want = `[{"name":"team","label":"Team","type":"string","options":["red","blue"],"max_length":20,"required_at_sign_up":true},` +
+		`{"name":"news","label":"News","type":"boolean","options":[],"max_length":0,"required_at_sign_up":false}]`
+	wantFields := func(r response) {
+		t.Helper()
+		if h.expect(r, 200, ""); string(r.Body.Data) != want {
+			t.Fatalf("got  %s\nwant %s", r.Body.Data, want)
+		}
+	}
+	wantFields(h.do("GET", spa, "", nil))
+	wantFields(h.do("GET", spa, "", nil, "Origin", origin))
+	h.expect(h.do("GET", spa, "", nil, "Origin", "https://evil.example"), 403, "origin_not_allowed")
+	h.expect(h.do("GET", path, "", nil), 401, "invalid_client")
+	h.expect(h.do("GET", path+"?client_id=app_unknown", "", nil), 401, "invalid_client")
+
+	// A confidential application needs HTTP Basic: a secret in the URL is not read.
+	wantFields(h.do("GET", path, confidential, nil))
+	id, secret, _ := strings.Cut(confidential, ":")
+	h.expect(h.do("GET", path+"?client_id="+id, "", nil), 401, "invalid_client")
+	h.expect(h.do("GET", path+"?client_id="+id+"&client_secret="+secret, "", nil), 401, "invalid_client")
+	h.expect(h.do("GET", path, id+":wrong", nil), 401, "invalid_client")
+
+	// Closing sign-up does not hide the list.
+	h.closeSignUp(tenant)
+	wantFields(h.do("GET", spa, "", nil))
+
+	// It shares the limit of the other routes under /auth/.
+	limited := &harness{t: t, env: h.env, srv: newServer(t, h.env, func(c *httpapi.Config) { c.Limiter = ratelimit.New(1, 1) })}
+	wantFields(limited.do("GET", spa, "", nil))
+	if r := limited.expect(limited.do("GET", spa, "", nil), 429, "rate_limited"); r.Header.Get("Retry-After") == "" {
+		t.Error("the 429 does not say when to try again")
 	}
 }
