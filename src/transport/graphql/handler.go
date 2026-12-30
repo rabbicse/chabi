@@ -73,6 +73,7 @@ func NewHandler(gate *access.Gate, log *slog.Logger, opt Options) (*Handler, err
 		graphql.RestrictIntrospection(func(context.Context) bool { return opt.Introspection }),
 		graphql.Logger(gqllog.LoggerFunc(h.logPanic)),
 		graphql.PanicHandler(panicHandler{}),
+		graphql.Tracer(dryTracer{}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("graphql schema: %w", err)
@@ -145,6 +146,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := context.WithValue(r.Context(), callerKey{}, c)
+	if errs := h.refusals(ctx, req.Query, req.OperationName, req.Variables); len(errs) > 0 {
+		for _, e := range errs {
+			h.present(e, c.meta.RequestID)
+		}
+		writeJSON(w, http.StatusOK, graphql.Response{Errors: errs})
+		return
+	}
 	res := h.schema.Exec(ctx, req.Query, req.OperationName, req.Variables)
 	for _, e := range res.Errors {
 		h.present(e, c.meta.RequestID)
