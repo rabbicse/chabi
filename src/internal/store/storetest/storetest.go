@@ -158,6 +158,13 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"WebhookEndpointIsolation":          testWebhookEndpointIsolation,
 		"WebhookEndpointResults":            testWebhookEndpointResults,
 		"WebhookDisableRace":                testWebhookDisableRace,
+		"WebhookOutbox":                     testWebhookOutbox,
+		"WebhookEventClaimRace":             testWebhookEventClaimRace,
+		"WebhookDeliveries":                 testWebhookDeliveries,
+		"WebhookDeliveryClaimRace":          testWebhookDeliveryClaimRace,
+		"WebhookLeaseFencesOldToken":        testWebhookLeaseFencesOldToken,
+		"WebhookDeletes":                    testWebhookDeletes,
+		"WebhookExpiry":                     testWebhookExpiry,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {

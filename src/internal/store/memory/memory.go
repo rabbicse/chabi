@@ -42,6 +42,8 @@ type Store struct {
 	extLogins          map[string]*domain.ExternalLogin      // by ID
 	idempotency        map[string]*domain.IdempotencyRecord  // by ID
 	webhookEndpoints   map[string]*domain.WebhookEndpoint    // by ID
+	webhookOutbox      map[string]*domain.WebhookEvent       // by ID
+	webhookDeliveries  map[string]*domain.WebhookDelivery    // by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -75,6 +77,8 @@ func New() *Store {
 		extLogins:          map[string]*domain.ExternalLogin{},
 		idempotency:        map[string]*domain.IdempotencyRecord{},
 		webhookEndpoints:   map[string]*domain.WebhookEndpoint{},
+		webhookOutbox:      map[string]*domain.WebhookEvent{},
+		webhookDeliveries:  map[string]*domain.WebhookDelivery{},
 	}
 }
 
@@ -1178,5 +1182,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
 	n += s.deleteExpiredExternalLoginsLocked(before)
 	n += s.deleteExpiredIdempotencyLocked(before)
+	n += s.deleteExpiredWebhooksLocked(before)
 	return n, nil
 }

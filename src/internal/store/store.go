@@ -110,6 +110,12 @@ type WebhookResult struct {
 	MinFailures           int
 }
 
+// WebhookDeliveryFilter narrows an endpoint's deliveries; a zero field
+// matches all.
+type WebhookDeliveryFilter struct {
+	State string
+}
+
 // Webhooks is the persistence of webhooks. It is not part of Store until every
 // backend has it (webhooks plan Task 14 embeds it).
 //
@@ -140,6 +146,38 @@ type Webhooks interface {
 	RecordWebhookResult(ctx context.Context, tenantID, id string, r WebhookResult) (disabled bool, err error)
 	// DeleteWebhookEndpoint also deletes the endpoint's deliveries.
 	DeleteWebhookEndpoint(ctx context.Context, tenantID, id string) error
+
+	// AppendAuditEventWithOutbox stores the event and its outbox row, in one
+	// transaction where the store has them.
+	AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditEvent, o *domain.WebhookEvent) error
+	// ClaimWebhookEvents takes up to limit outbox rows whose LeaseUntil is
+	// before now, oldest CreatedAt first, each by one conditional write that
+	// sets token and leaseUntil. It returns only the rows this call claimed.
+	ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error)
+	// FanOutWebhookEvent inserts the deliveries, skipping without error an ID
+	// that exists and an endpoint that is gone, then deletes the outbox row if
+	// it holds token. If it does not, it returns ErrStale; a store without
+	// transactions may then keep the deliveries, whose IDs stop a later
+	// fan-out from doubling them.
+	FanOutWebhookEvent(ctx context.Context, eventID, token string, deliveries []*domain.WebhookDelivery) error
+
+	// CreateWebhookDelivery returns domain.ErrNotFound if the endpoint is
+	// missing and domain.ErrConflict on a duplicate ID.
+	CreateWebhookDelivery(ctx context.Context, d *domain.WebhookDelivery) error
+	GetWebhookDelivery(ctx context.Context, tenantID, endpointID, id string) (*domain.WebhookDelivery, error)
+	ListWebhookDeliveries(ctx context.Context, tenantID, endpointID string, f WebhookDeliveryFilter, p Page) ([]*domain.WebhookDelivery, int, error)
+	// ClaimWebhookDeliveries takes, as ClaimWebhookEvents does, up to limit
+	// pending deliveries with NextAttemptAt at or before now and LeaseUntil
+	// before now, earliest NextAttemptAt first.
+	ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error)
+	// FinishWebhookAttempt writes State, Attempts, NextAttemptAt, LastStatus,
+	// LastError, FinishedAt and ExpiresAt of d and clears the lease, only if
+	// the delivery is pending and holds token. Otherwise it returns ErrStale.
+	FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error
+	// RequeueWebhookDelivery makes a delivered or failed delivery pending
+	// again: Attempts 0, NextAttemptAt at, FinishedAt nil, ExpiresAt expires.
+	// A pending one is domain.ErrConflict.
+	RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID, id string, at, expires time.Time) error
 }
 
 // Lookup holds the reads that sign-in makes on almost every request. It may
@@ -474,6 +512,7 @@ type Store interface {
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
 	// OPAQUE logins, WebAuthn challenges, external logins and idempotency
-	// records. DeleteUser removes the user's external identities and passkeys.
+	// records and, on a store that implements Webhooks, outbox rows and webhook
+	// deliveries. DeleteUser removes the user's external identities and passkeys.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
 }
