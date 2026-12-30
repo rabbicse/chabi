@@ -1528,7 +1528,8 @@ paths:
 
         An authorization code works once and for 60 seconds. Presenting a code a second
         time revokes the session it opened. Every unusable code or refresh token answers
-        `400 invalid_grant` without saying why.
+        `400 invalid_grant` without saying why. A good request whose access token would be
+        over 16 KiB answers `400 token_too_large`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1547,7 +1548,6 @@ paths:
                 client_secret: { type: string }
                 scope: { type: string, description: "For `client_credentials`, optional. Space-separated permission names, at most 4096 bytes. Read from the body only." }
       responses:
-        "422": { $ref: "#/components/responses/TokenTooLargeOAuth" }
         "200":
           description: Tokens
           content:
@@ -1563,7 +1563,19 @@ paths:
                   session_id: { type: string }
                   scope: { type: string, description: "For `authorization_code`, the scope of the authorization. For `client_credentials`, the granted permission names; absent when there are none." }
                   id_token: { type: string, description: "Present when the `openid` scope was requested." }
-        "400": { $ref: "#/components/responses/OAuthError" }
+        "400":
+          description: |
+            The OAuth error object. `token_too_large` means the access token would be over
+            16 KiB: reduce the roles or permissions of the user or the application, or ask
+            for a narrower `scope`. A refresh token is not spent; an authorization code is,
+            and its session ends.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, token_too_large] }
+                  error_description: { type: string }
         "401": { $ref: "#/components/responses/OAuthError" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/oauth/revoke:
@@ -3907,18 +3919,6 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
-    TokenTooLargeOAuth:
-      description: |
-        The access token would be over 16 KiB (`token_too_large`, in the OAuth error object).
-        Reduce the roles or permissions of the user or the application, or ask for a narrower
-        `scope`. A refresh token is not spent; an authorization code is, and its session ends.
-      content:
-        application/json:
-          schema:
-            type: object
-            properties:
-              error: { type: string, enum: [token_too_large] }
-              error_description: { type: string }
     IdempotencyKeyReused:
       description: The `Idempotency-Key` was used with a different request (`idempotency_key_reused`).
       content:

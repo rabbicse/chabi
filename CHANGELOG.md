@@ -761,8 +761,13 @@ breaking changes; they are marked **Breaking**.
 - Chabi no longer issues a token over 16 KiB, which its own verification refused (a user or
   machine client with very many roles or permissions). The request now fails with
   `token_too_large` (REST `422`, gRPC `INVALID_ARGUMENT`); reduce the roles or permissions.
-  A refused sign-in opens no session and a refused refresh does not spend the refresh token.
+  The OAuth token endpoint answers `400`. A refused sign-in opens no session and a refused
+  refresh does not spend the refresh token. Each refusal is a `token.refused` audit event.
   `jwt.Signer.Sign` returns the new `jwt.ErrTooLarge` for such claims.
+  **Before upgrading:** users and machine clients that already hold this much got tokens
+  that offline verifiers could read only if they set no size limit; now they get none. One
+  large shared role, the built-in admin role included, can stop all its holders signing in;
+  `CHABI_ADMIN_KEY` is the way back. See [token size](docs/authorization.md#token-size).
 - **A `User-Agent` that is not valid UTF-8 no longer fails a sign-in on PostgreSQL**, over
   REST, GraphQL or gRPC. The database refused it, so the request answered `invalid_input`,
   and the audit event, of a failed attempt too, was not recorded. The same happened when

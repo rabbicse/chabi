@@ -303,6 +303,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	// was issued, its session can never be used, so it is ended.
 	refused := func(err error) (*Tokens, string, error) {
 		if errors.Is(err, domain.ErrTokenTooLarge) {
+			s.auditRefusal(ctx, app, u, m, err)
 			if rerr := s.store.RevokeSession(ctx, ac.SessionID, now); rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
 				return nil, "", rerr
 			}

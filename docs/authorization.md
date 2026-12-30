@@ -289,18 +289,22 @@ own `Audience` application, which can carry permissions.
 ## Token size
 
 Chabi's verification, and the `guard`, refuse a token over 16 KiB, so Chabi issues none. A
-request that would need one fails with `token_too_large` (REST `422`, gRPC
-`INVALID_ARGUMENT`). Role and permission changes are not refused: the next sign-in, refresh
-or token request is.
+request that would need one fails with `token_too_large` (REST `422`, `400` at the OAuth
+token endpoint; gRPC `INVALID_ARGUMENT`). Each refusal is a `token.refused` audit event.
+Role and permission changes are not refused: the next sign-in, refresh or token request is.
+
+**One change to a shared role can stop everyone who holds it from signing in,** and that
+includes the built-in admin role: a permission added to it counts for every administrator.
+The way back is the root admin key (`CHABI_ADMIN_KEY`).
 
 - A sign-in opens no session, and a code from an authenticator app or a recovery code is not
   used up.
 - A refresh token is not spent. It works again once the user's roles are reduced.
 - An authorization code issued before the roles grew is spent, and its session ends.
 
-To get a user back in, take roles away, or remove permissions from them. An administrator
-whose own token is too large cannot sign in to do it: use the admin API key
-(`CHABI_ADMIN_KEY`) or another administrator.
+To get a user back in, take roles away from them, or permissions from their roles. An
+administrator whose own token is too large cannot sign in to do it: use the root admin key,
+or another administrator whose token still fits.
 
 ## Users, sessions and the audit trail
 
@@ -319,7 +323,7 @@ whose own token is too large cannot sign in to do it: use the admin API key
 
 Audit event types include `user.registered`, `user.login.succeeded`,
 `user.login.failed`, `user.locked`, `user.logout`, `token.refreshed`,
-`token.reuse_detected`, `user.password.changed`, `user.password.reset`,
+`token.reuse_detected`, `token.refused`, `user.password.changed`, `user.password.reset`,
 `user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
 `session.sso_detached` (single sign-on, not ready to use), and
 `application.*` (with `application.role.*`), `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative

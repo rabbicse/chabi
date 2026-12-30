@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -126,6 +127,11 @@ func (s *Service) ClientCredentialsGrant(ctx context.Context, app *domain.Applic
 		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,
 		Roles: roles, Permissions: granted, Scope: joined,
 	})
+	if errors.Is(err, domain.ErrTokenTooLarge) {
+		who := m
+		who.ActorType, who.ActorID = "application", app.ClientID
+		s.auditTooLarge(ctx, app, app.ID, who)
+	}
 	if err != nil {
 		return nil, "", err
 	}

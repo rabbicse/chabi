@@ -289,7 +289,7 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 
 // signIn opens a session for a user who has completed every sign-in step.
 func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
-	g, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants)
+	g, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants, m)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -436,7 +436,7 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 	// for a second step or records anything. The password was right, so the
 	// count of wrong ones is cleared as for any other right one.
 	fits := func(methods ...string) error {
-		g, err := s.checkTokenFits(ctx, app, u, methods, nil)
+		g, err := s.checkTokenFits(ctx, app, u, methods, nil, m)
 		if errors.Is(err, domain.ErrTokenTooLarge) {
 			if cerr := s.firstFactorPassed(ctx, u, f); cerr != nil {
 				return cerr
@@ -658,8 +658,9 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	// A session that no longer meets the tenant's MFA rule, or whose access
 	// token would be too long, is refused before its refresh token is spent,
 	// so that undoing the change brings the session back with the same token.
-	// The checks after consuming stay, for a change in between.
-	g, err := s.refreshRefusal(ctx, app, hash, now)
+	// The MFA rule is checked again after consuming, for a change in between.
+	// The size is not: the token is made from the grants checked here.
+	g, err := s.refreshRefusal(ctx, app, hash, now, m)
 	if err != nil {
 		return nil, err
 	}
@@ -719,6 +720,7 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 	s.touchSessionDevice(ctx, app, sess, m)
 	tokens, err := s.issueTokens(ctx, app, u, sess, g)
 	if err != nil {
+		s.auditRefusal(ctx, app, u, m, err) // only when g is nil
 		return nil, err
 	}
 	s.audit(ctx, sess.TenantID, "token.refreshed", m, sess.UserID, map[string]string{"session_id": sess.ID})
@@ -732,7 +734,7 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 // exactly as it would without it: a token already used still reaches reuse
 // detection, which revokes its session. The grants are those it checked, or
 // nil.
-func (s *Service) refreshRefusal(ctx context.Context, app *domain.Application, hash string, now time.Time) (*grants, error) {
+func (s *Service) refreshRefusal(ctx context.Context, app *domain.Application, hash string, now time.Time, m Meta) (*grants, error) {
 	t, err := s.store.GetRefreshTokenByHash(ctx, hash)
 	if err != nil || t.UsedAt != nil || !now.Before(t.ExpiresAt) {
 		return nil, nil
@@ -748,7 +750,12 @@ func (s *Service) refreshRefusal(ctx context.Context, app *domain.Application, h
 	if err != nil || u.Status != domain.StatusActive {
 		return nil, nil
 	}
-	g, err := s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil)
+	// A session whose shared sign-in has ended is unusable whatever its size:
+	// Refresh answers that itself.
+	if s.checkSSOLink(ctx, sess) != nil {
+		return nil, nil
+	}
+	g, err := s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
 	if errors.Is(err, domain.ErrTokenTooLarge) {
 		return nil, err
 	}

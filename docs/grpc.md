@@ -152,7 +152,8 @@ authenticated, `INVALID_ARGUMENT` with reason `unsupported_grant_type` for a gra
 does not serve, and `INVALID_ARGUMENT` with reason `invalid_grant` whenever the
 authorization code or refresh token cannot be used. It gives no hint about the cause:
 an unknown, expired or replayed code, a wrong verifier or redirect URI and a reused
-refresh token all get the same answer. `AuthService.Refresh`, like
+refresh token all get the same answer. A good request whose access token would be over
+16 KiB is `INVALID_ARGUMENT` with reason `token_too_large`. `AuthService.Refresh`, like
 `POST /api/v1/auth/refresh`, does name the reason (`invalid_refresh_token`,
 `refresh_token_reused`).
 

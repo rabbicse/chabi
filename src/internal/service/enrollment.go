@@ -32,6 +32,8 @@ type enrollmentChallenge struct {
 	// External and OPAQUE mark the first step, as in mfaChallenge.
 	External bool `json:"x,omitempty"`
 	OPAQUE   bool `json:"o,omitempty"`
+	// grants are what openEnrollmentToken checked. They are not sealed.
+	grants *grants
 }
 
 func (ch *enrollmentChallenge) firstFactor() firstFactor { return sealedFactor(ch.External, ch.OPAQUE) }
@@ -64,7 +66,7 @@ func (s *Service) requireEnrollment(app *domain.Application, u *domain.User, f f
 // single use, since completeEnrollment confirms the record with a
 // compare-and-swap, so that of two confirmations only one wins. A token is not
 // refused because the tenant's rule was turned off meanwhile.
-func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Application, token string) (*domain.User, *enrollmentChallenge, error) {
+func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Application, token string, m Meta) (*domain.User, *enrollmentChallenge, error) {
 	if s.vault == nil {
 		return nil, nil, domain.ErrMFAUnavailable
 	}
@@ -100,7 +102,7 @@ func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Applicati
 	}
 	// Before MFA is turned on: the recovery codes are answered only by a
 	// sign-in that finishes.
-	if _, err := s.checkTokenFits(ctx, app, u, []string{ch.firstFactor().authMethod(), domain.AuthTOTP}, nil); err != nil {
+	if ch.grants, err = s.checkTokenFits(ctx, app, u, []string{ch.firstFactor().authMethod(), domain.AuthTOTP}, nil, m); err != nil {
 		return nil, nil, err
 	}
 	return u, &ch, nil
@@ -110,7 +112,7 @@ func (s *Service) openEnrollmentToken(ctx context.Context, app *domain.Applicati
 // enrollment_token names, as BeginTOTP does for a signed-in user. Calling it
 // again replaces the unconfirmed secret. It opens no session.
 func (s *Service) BeginMFAEnrollment(ctx context.Context, app *domain.Application, enrollmentToken string) (*TOTPSetup, error) {
-	u, _, err := s.openEnrollmentToken(ctx, app, enrollmentToken)
+	u, _, err := s.openEnrollmentToken(ctx, app, enrollmentToken, Meta{})
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +137,12 @@ func (s *Service) BeginMFAEnrollment(ctx context.Context, app *domain.Applicatio
 // of several requests with one token only one succeeds; the others get
 // mfa_busy, or invalid_enrollment_token once MFA is on.
 func (s *Service) completeEnrollment(ctx context.Context, app *domain.Application, token, code string, m Meta, passwordOnly bool) (*domain.User, Meta, error) {
-	u, ch, err := s.openEnrollmentToken(ctx, app, token)
+	u, ch, err := s.openEnrollmentToken(ctx, app, token, m)
 	if err != nil {
 		return nil, m, err
 	}
 	first := ch.firstFactor()
+	m.grants = ch.grants
 	if passwordOnly && first != passwordFactor {
 		return nil, m, errSSOFirstStep
 	}

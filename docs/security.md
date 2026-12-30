@@ -678,7 +678,7 @@ the 2012 baseline:
 | Short lifetime | 60 seconds. |
 | Hashed at rest | Only the SHA-256 of a code is stored. |
 | Bound to the client | A code is redeemable only by the application it was issued to, with the same `redirect_uri`. |
-| One failure, no retries | A wrong verifier or redirect URI spends the code. Every failure answers `invalid_grant` without saying which check failed. |
+| One failure, no retries | A wrong verifier or redirect URI spends the code. Every failure of a check on the code answers `invalid_grant` without saying which one failed. A good code whose access token would be over 16 KiB answers `token_too_large`. |
 | No implicit flow | `response_type=token` is rejected; tokens never appear in a URL. |
 | Issuer in the response | The redirect carries `iss` (RFC 9207) so clients can detect mix-up attacks. |
 | No page, no cookie, no redirect | Chabi serves no pages and never redirects a browser. The code is requested with a JSON call that reads and sets no cookie, so there is no ambient credential for another site to ride on, and an HTML form on another site cannot produce the request (`Content-Type` must be `application/json`). |

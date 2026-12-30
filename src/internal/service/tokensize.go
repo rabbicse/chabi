@@ -37,11 +37,13 @@ func (s *Service) accessClaims(app *domain.Application, u *domain.User, sess *do
 	}
 }
 
-// checkTokenFits refuses with domain.ErrTokenTooLarge if the access token of
-// a session of u opened now, with these authentication methods, would be too
-// long. It changes nothing. g may be nil; the grants it read are returned, so
-// that the token can be made from exactly what was checked.
-func (s *Service) checkTokenFits(ctx context.Context, app *domain.Application, u *domain.User, methods []string, g *grants) (*grants, error) {
+// checkTokenFits refuses with domain.ErrTokenTooLarge, and audits it, if the
+// access token of a session of u opened now, with these authentication
+// methods, would be too long. It changes nothing else. g may be nil; the
+// grants it read are returned, so that the token can be made from exactly
+// what was checked. A sign-in that goes on to use something up keeps them, so
+// that roles added meanwhile cannot refuse it half way.
+func (s *Service) checkTokenFits(ctx context.Context, app *domain.Application, u *domain.User, methods []string, g *grants, m Meta) (*grants, error) {
 	if g == nil {
 		var err error
 		if g, err = s.grantsOf(ctx, u); err != nil {
@@ -51,8 +53,24 @@ func (s *Service) checkTokenFits(ctx context.Context, app *domain.Application, u
 	now := s.now()
 	// Every ID has the same length, so a new one stands in for the session's.
 	sess := &domain.Session{ID: security.NewID(), AuthTime: now, AuthMethods: methods}
-	err := s.keys.Signer(s.opt.AccessTokenAlg).Check(s.accessClaims(app, u, sess, g, now))
-	return g, tokenError(err)
+	err := tokenError(s.keys.Signer(s.opt.AccessTokenAlg).Check(s.accessClaims(app, u, sess, g, now)))
+	s.auditRefusal(ctx, app, u, m, err)
+	return g, err
+}
+
+// auditRefusal records that a user's token was too large to issue, if err
+// says so. The event carries none of the token's claims.
+func (s *Service) auditRefusal(ctx context.Context, app *domain.Application, u *domain.User, m Meta, err error) {
+	if !errors.Is(err, domain.ErrTokenTooLarge) {
+		return
+	}
+	m.ActorType, m.ActorID = "user", u.ID
+	s.auditTooLarge(ctx, app, u.ID, m)
+}
+
+func (s *Service) auditTooLarge(ctx context.Context, app *domain.Application, targetID string, m Meta) {
+	s.audit(ctx, app.TenantID, "token.refused", m, targetID,
+		map[string]string{"reason": domain.ErrTokenTooLarge.Code, "client_id": app.ClientID})
 }
 
 // signToken signs c, or refuses with domain.ErrTokenTooLarge.
