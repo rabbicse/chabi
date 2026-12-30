@@ -64,7 +64,7 @@ tags:
     description: Authorization code flow with PKCE, refresh and client credentials, in the RFCs' wire formats.
   - name: OPAQUE
     description: |
-      Experimental, off unless `CHABI_OPAQUE_KEY` is set: sign-up,
+      Experimental, off unless `CHABI_OPAQUE_KEY` is set: sign-up, accepting an invitation,
       sign-in, switching and reset with OPAQUE (RFC 9807), in which the password never
       leaves the client. Clients must use the suite Chabi uses (ristretto255, SHA-512,
       an empty context, Argon2id with a 16-byte zero salt, 64-byte output, t=3, m=65536 KiB,
@@ -137,6 +137,20 @@ tags:
       whether the user sees it. Declaring fields is for tenant administrators and the root key.
       A value is set at registration, by the user on their own profile, or by an administrator, and
       an application can have values in its access tokens (`token_fields`).
+  - name: Invitations
+    description: |
+      New, not independently reviewed: an administrator invites a person into a tenant by email
+      address, with roles, groups and values of user fields, and the person creates their account
+      with the token of the invitation, also while the tenant has closed sign-up.
+
+      **The token is a secret.** Whoever has it, and an application of the tenant, can create the
+      account with all that the invitation gives. Chabi mails it, or hands it to the administrator
+      who sets `send_email` to `false`, and never does both. It is in no other answer, and Chabi
+      stores only its hash. Send it in a request body, never in a path or a query. A link to
+      your own page has to carry it, so keep it out of that page's logs and referrers.
+
+      An address has at most one open invitation in a tenant. The records are deleted 30 days
+      after they were accepted or revoked, or after they expired.
   - name: Sessions and audit
     description: Inspect and revoke sessions, and read the security audit trail.
   - name: Webhooks
@@ -1190,6 +1204,169 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/OPAQUEOff" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/invitations/inspect:
+    post:
+      tags: [Invitations]
+      operationId: inspectInvitation
+      summary: What an invitation is for (new)
+      description: |
+        **New, not independently reviewed.** Reads the invitation that the `token` opens, so that a
+        page can greet the person. It does not use the token up.
+
+        A token that is unknown, used, expired, revoked, replaced by a newer one or of another
+        tenant than the application's answers `400 invalid_verification_token`, always the same,
+        and so does an invitation that gives `chabi:admin` if the administrator who sent it last
+        is not one any more.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [token]
+                  properties:
+                    token: { $ref: "#/components/schemas/InvitationToken" }
+      responses:
+        "200":
+          description: The invitation, as the person may see it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/InvitationInfo" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/invitations/accept:
+    post:
+      tags: [Invitations]
+      operationId: acceptInvitation
+      summary: Accept an invitation with a password (new)
+      description: |
+        **New, not independently reviewed.** Creates the user, with the address, the roles, the groups
+        and the field values of the invitation, and uses the token up. It works while the tenant
+        has closed sign-up. The answer is that of `POST /api/v1/auth/register`: it does not sign
+        the user in, and has only the fields that users see. The address counts as verified if
+        Chabi mailed the token; if not, a verification email is sent.
+
+        The token is checked first, with the one answer that is described at
+        `POST /api/v1/auth/invitations/inspect`. A refused password, name or value (`400
+        validation_failed`) does not use it up. If the address has an account by now, the answer
+        is `409 email_taken` and that account stays as it is; `409 invitation_in_progress` means
+        that another request is accepting the invitation. Roles and groups that were deleted since
+        are left out.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [token, password]
+                  properties:
+                    token: { $ref: "#/components/schemas/InvitationToken" }
+                    password: { type: string, format: password, minLength: 8, maxLength: 256 }
+                    name: { $ref: "#/components/schemas/InvitedName" }
+                    fields: { $ref: "#/components/schemas/InvitedFields" }
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/invitation/start:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueInvitationStart
+      summary: Start accepting an invitation with OPAQUE (experimental)
+      description: |
+        **Experimental, not independently reviewed, and off unless `CHABI_OPAQUE_KEY` is set**
+        (`404 not_found` while off). The first of two requests that do what
+        `POST /api/v1/auth/invitations/accept` does with a password that never reaches the
+        server, so the application applies its own password rules. The token, `name` and
+        `fields` are checked as there, and an address that has an account answers `409
+        email_taken` here already. The token is not used up.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [token, registration_request]
+                  properties:
+                    token: { $ref: "#/components/schemas/InvitationToken" }
+                    name: { $ref: "#/components/schemas/InvitedName" }
+                    fields: { $ref: "#/components/schemas/InvitedFields" }
+                    registration_request: { $ref: "#/components/schemas/OPAQUEBytes" }
+      responses:
+        "200": { $ref: "#/components/responses/OPAQUERegistration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/opaque/invitation/finish:
+    post:
+      tags: [OPAQUE]
+      operationId: opaqueInvitationFinish
+      summary: Finish accepting an invitation with OPAQUE (experimental)
+      description: |
+        **Experimental, not independently reviewed, and off unless `CHABI_OPAQUE_KEY` is set**
+        (`404 not_found` while off). Send the `token` again, with the `registration_id` from the
+        start and the client's `record`. The answer is that of
+        `POST /api/v1/auth/invitations/accept`. The token is checked again first. A
+        `registration_id` that is invalid, expired or was started with another token answers
+        `400 invalid_input` and leaves the token unused.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [token]
+                  properties:
+                    token: { $ref: "#/components/schemas/InvitationToken" }
+                - $ref: "#/components/schemas/OPAQUERecordUpload"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/User" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/OPAQUEOff" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/external/{provider}/start:
     parameters:
@@ -4232,6 +4409,172 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/invitations:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    post:
+      tags: [Invitations]
+      operationId: createInvitation
+      summary: Invite a person (new)
+      description: |
+        **New, not independently reviewed.** Mails the token to the address, as a link if
+        `CHABI_INVITATION_URL` is set. With `send_email: false` nothing is mailed and the answer has
+        the `token`, a secret for the caller to hand over.
+
+        An open invitation for the same address is replaced: it is revoked, and its token stops
+        working. So there is no `Idempotency-Key` here (`400 validation_failed`): repeating a create
+        makes a new invitation and a new token.
+
+        A role or group that is not in the tenant is `400 validation_failed` on `role_ids` or
+        `group_ids`. `409 email_taken`: the address has an account in the tenant. `409
+        invitation_in_progress`: the open invitation is being accepted at this moment. `409
+        conflict`: others invited the same address at the same time, and nothing was sent.
+
+        An invitation that gives `chabi:admin` works only as long as the administrator who sent it
+        last is one; one sent with the root key always does.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - type: object
+                  required: [email]
+                  properties:
+                    email: { type: string, format: email, example: grace@example.com }
+                    name: { type: string, nullable: true, maxLength: 200, example: Grace Hopper }
+                    role_ids:
+                      type: array
+                      nullable: true
+                      items: { type: string }
+                      description: At most 50 different roles of the tenant.
+                    group_ids:
+                      type: array
+                      nullable: true
+                      items: { type: string }
+                      description: At most 50 different groups of the tenant.
+                    fields:
+                      allOf:
+                        - $ref: "#/components/schemas/UserFieldValues"
+                      description: |
+                        Values that the user gets, of any field of the tenant, also those that only
+                        administrators see. The person can change the ones that users edit.
+                - $ref: "#/components/schemas/InvitationSending"
+      responses:
+        "201": { $ref: "#/components/responses/InvitationSent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
+    get:
+      tags: [Invitations]
+      operationId: listInvitations
+      summary: List invitations (new)
+      description: "**New, not independently reviewed.** No answer here has a token."
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+        - name: status
+          in: query
+          description: Only invitations with this status. Any other value is `400 validation_failed`.
+          schema: { type: string, enum: [pending, accepted, revoked, expired] }
+      responses:
+        "200":
+          description: Invitations, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/invitations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Invitations]
+      operationId: getInvitation
+      summary: Get an invitation (new)
+      description: "**New, not independently reviewed.** The answer has no token and no `ETag`."
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "200":
+          description: Invitation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Invitation" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Invitations]
+      operationId: revokeInvitation
+      summary: Revoke an invitation (new)
+      description: |
+        **New, not independently reviewed.** The token stops working. The record stays, with the
+        status `revoked`, and is deleted 30 days later. An expired invitation can be revoked too.
+        One that was accepted or revoked before answers `409 invitation_closed`, one that is being
+        accepted `409 invitation_in_progress`, and one that somebody resends at the same time
+        `409 conflict`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
+  /api/v1/tenants/{tenant_id}/invitations/{id}/resend:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags: [Invitations]
+      operationId: resendInvitation
+      summary: Send an invitation again (new)
+      description: |
+        **New, not independently reviewed.** Gives a pending or expired invitation a new token and a
+        new lifetime, and makes the caller its sender. The old token stops working. The token is
+        mailed or answered as at the create. The field values of an expired invitation are gone
+        and do not come back.
+
+        `409 invitation_closed`: it was accepted or revoked. `409 email_taken`: the address has an
+        account by now. `409 invitation_in_progress`: it is being accepted at this moment. `409
+        conflict`: somebody else sent it again at the same time, and their token is the one that
+        works. Takes no `Idempotency-Key`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvitationSending" }
+      responses:
+        "200": { $ref: "#/components/responses/InvitationSent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvitationConflict" }
   /api/v1/tenants/{tenant_id}/sessions:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -5393,6 +5736,38 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    InvitationSent:
+      description: |
+        The invitation, and its token if Chabi did not mail it. The answer can hold a secret, so it
+        must not be cached or logged.
+      headers:
+        Cache-Control: { schema: { type: string, enum: [no-store] }, description: As on every answer of the API. }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                type: object
+                required: [invitation]
+                properties:
+                  invitation: { $ref: "#/components/schemas/Invitation" }
+                  token:
+                    allOf:
+                      - $ref: "#/components/schemas/InvitationToken"
+                    description: |
+                      **A secret**, shown this once. Only with `send_email: false`; absent when Chabi
+                      mailed it.
+              meta: { $ref: "#/components/schemas/Meta" }
+    InvitationConflict:
+      description: |
+        Codes: `email_taken` (the address has an account in the tenant), `invitation_closed` (a
+        resend or a revocation of an invitation that was accepted or revoked),
+        `invitation_in_progress` (another request is accepting the invitation; try again in a
+        minute) and `conflict` (another administrator sent or replaced it at the same time).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Application:
       description: Application (never includes the secret)
       headers:
@@ -5932,8 +6307,8 @@ components:
         New, not independently reviewed. Who can create an account by themselves: anyone
         (`open`, the default) or nobody (`invited`). With `invited`, registering, the OPAQUE
         sign-up pair and a sign-in with a provider account that is not linked answer
-        `403 sign_up_closed`. Administrators can still create users, and linked provider
-        accounts still sign in.
+        `403 sign_up_closed`. Administrators can still create users and invite people, and
+        linked provider accounts still sign in.
     TenantPolicyValues:
       type: object
       required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds, sign_up]
@@ -6215,6 +6590,76 @@ components:
         options: { type: array, items: { type: string }, description: The only values a `string` can have; empty when any text is allowed and for the other types. }
         max_length: { type: integer, description: "The most characters a `string` can have; 0 for the other types." }
         required_at_sign_up: { type: boolean, description: "Whether registration with a password or with OPAQUE needs a value. A sign-in with a provider such as Google, which can also create an account, does not ask for one." }
+    Invitation:
+      type: object
+      description: |
+        New, not independently reviewed. An invitation as an administrator sees it. It never holds
+        the token.
+      required: [id, tenant_id, email, name, status, role_ids, group_ids, fields, invited_by_type, invited_by, mailed, expires_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string, description: Empty when none was given. }
+        status: { type: string, enum: [pending, accepted, revoked, expired] }
+        role_ids: { type: array, items: { type: string }, description: Can name roles that have been deleted since. }
+        group_ids: { type: array, items: { type: string }, description: Can name groups that have been deleted since. }
+        fields:
+          allOf:
+            - $ref: "#/components/schemas/UserFieldValues"
+          description: The values that the user is to get, by the name of the field. Empty unless the status is `pending`.
+        invited_by_type: { type: string, enum: [root, user] }
+        invited_by: { type: string, description: Who sent it last; a user ID when `invited_by_type` is `user`. }
+        mailed: { type: boolean, description: "Whether Chabi mailed the current token, and so gave it to nobody else." }
+        user_id: { type: string, format: uuid, description: The user it created. Absent until it is accepted. }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        closed_at: { type: string, format: date-time, description: When it was accepted or revoked. Absent before. }
+    InvitationInfo:
+      type: object
+      description: New, not independently reviewed. What the person sees before accepting.
+      required: [tenant_name, email, name, expires_at]
+      properties:
+        tenant_name: { type: string }
+        email: { type: string, format: email }
+        name: { type: string, description: Empty when the administrator gave none. }
+        expires_at: { type: string, format: date-time }
+    InvitationSending:
+      type: object
+      properties:
+        expires_in_seconds:
+          type: integer
+          format: int64
+          nullable: true
+          minimum: 3600
+          maximum: 2592000
+          default: 604800
+          description: How long the token works, from one hour to 30 days.
+        send_email:
+          type: boolean
+          nullable: true
+          default: true
+          description: "`false`: nothing is mailed, and the answer has the token."
+    InvitationToken:
+      type: string
+      format: password
+      description: |
+        The token of an invitation. **A secret**: whoever has it can create the account. Send it in
+        the request body only.
+      example: chi_...
+    InvitedName:
+      type: string
+      nullable: true
+      maxLength: 200
+      description: Left out or null, the name in the invitation is kept.
+    InvitedFields:
+      allOf:
+        - $ref: "#/components/schemas/UserFieldValues"
+      description: |
+        Values of the fields that users edit. One that is left out keeps the value in the
+        invitation, and null clears it. Every field that is `required_at_sign_up` needs a value,
+        from the invitation or from here.
     Session:
       type: object
       properties:
