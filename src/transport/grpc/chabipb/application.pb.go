@@ -53,7 +53,8 @@ type CreateApplicationRequest struct {
 	// reviewed.
 	RequireDpop bool `protobuf:"varint,12,opt,name=require_dpop,json=requireDpop,proto3" json:"require_dpop,omitempty"`
 	// Names of the user fields whose values its users' access tokens and userinfo
-	// carry; at most 10. Users must be able to see each of them.
+	// carry; at most 10. Users must be able to see each of them. A token keeps the
+	// values it was issued with until it expires; UserInfo has the current ones.
 	TokenFields []string `protobuf:"bytes,13,rep,name=token_fields,json=tokenFields,proto3" json:"token_fields,omitempty"`
 }
 
@@ -520,6 +521,7 @@ type UpdateApplicationRequest struct {
 	RequireDpop *bool `protobuf:"varint,13,opt,name=require_dpop,json=requireDpop,proto3,oneof" json:"require_dpop,omitempty"`
 	// Names of the user fields whose values its users' access tokens and userinfo
 	// carry; at most 10. Unset keeps the list; set with no values clears it.
+	// Tokens issued before keep what they carry until they expire.
 	TokenFields *StringList `protobuf:"bytes,14,opt,name=token_fields,json=tokenFields,proto3" json:"token_fields,omitempty"`
 }
 

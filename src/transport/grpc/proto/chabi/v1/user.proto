@@ -144,7 +144,7 @@ message UpdateUserRequest {
   // Unset means no condition; supplied but empty is validation_failed.
   optional string if_match = 6;
   // Values of the tenant's user fields, by name; the fields that are not named
-  // keep their value. See FieldValue.
+  // keep their value, and null_value clears one. See FieldValue.
   map<string, FieldValue> fields = 7;
 }
 

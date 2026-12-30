@@ -138,14 +138,15 @@ type UpdateMeRequest struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	// Required. An empty string clears the name.
+	// Unset keeps the name; an empty string clears it. Required
+	// (validation_failed) if fields is empty.
 	Name *string `protobuf:"bytes,1,opt,name=name,proto3,oneof" json:"name,omitempty"`
 	// Entity tag precondition: the update only happens if this matches the current etag (or is "*").
 	// Unset means no condition; supplied but empty is validation_failed.
 	IfMatch *string `protobuf:"bytes,2,opt,name=if_match,json=ifMatch,proto3,oneof" json:"if_match,omitempty"`
 	// Values of the tenant's user fields, by name; the fields that are not named
-	// keep their value. Only the fields whose edit is "user" can be set. See
-	// FieldValue.
+	// keep their value, and null_value clears one. Only the fields whose edit is
+	// "user" can be set. See FieldValue.
 	Fields map[string]*FieldValue `protobuf:"bytes,3,rep,name=fields,proto3" json:"fields,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
 }
 

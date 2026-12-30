@@ -21,8 +21,9 @@ type AccountServiceClient interface {
 	// GetMe returns the caller's profile with their current roles and
 	// permissions.
 	GetMe(ctx context.Context, in *GetMeRequest, opts ...grpc.CallOption) (*GetMeResponse, error)
-	// UpdateMe changes the caller's display name. Nothing else about an
-	// account can be changed by its owner through this RPC.
+	// UpdateMe changes the caller's display name and the values of the user
+	// fields that users can set (edit "user", see UserFieldService). Nothing else
+	// about an account can be changed by its owner through this RPC.
 	UpdateMe(ctx context.Context, in *UpdateMeRequest, opts ...grpc.CallOption) (*UpdateMeResponse, error)
 	// ChangePassword sets a new password after checking the current one, and
 	// revokes the caller's other sessions. The session of the access token
@@ -391,8 +392,9 @@ type AccountServiceServer interface {
 	// GetMe returns the caller's profile with their current roles and
 	// permissions.
 	GetMe(context.Context, *GetMeRequest) (*GetMeResponse, error)
-	// UpdateMe changes the caller's display name. Nothing else about an
-	// account can be changed by its owner through this RPC.
+	// UpdateMe changes the caller's display name and the values of the user
+	// fields that users can set (edit "user", see UserFieldService). Nothing else
+	// about an account can be changed by its owner through this RPC.
 	UpdateMe(context.Context, *UpdateMeRequest) (*UpdateMeResponse, error)
 	// ChangePassword sets a new password after checking the current one, and
 	// revokes the caller's other sessions. The session of the access token
