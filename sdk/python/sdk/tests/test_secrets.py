@@ -51,15 +51,17 @@ def both(request: Request, response: Response) -> tuple[Response, Response]:
 
 
 class SecretsOfTheRequestTest(unittest.TestCase):
-    def errors(self, request: Request, status: int, code: str, message: str) -> list[ChabiApiError]:
+    def errors(
+        self, request: Request, status: int, code: str, message: str, request_id: str | None = None
+    ) -> list[ChabiApiError]:
         """The errors for this answer, in both of Chabi's shapes and from both clients."""
         found = []
         for answer in (
-            {"error": {"code": code, "message": message}, "meta": {"request_id": message}},
+            {"error": {"code": code, "message": message}, "meta": {"request_id": request_id or message}},
             {"error": code, "error_description": message},
         ):
             body = json.dumps(answer).encode()
-            for response in both(request, Response(status, {"x-request-id": message}, body)):
+            for response in both(request, Response(status, {"x-request-id": request_id or message}, body)):
                 with self.assertRaises(ChabiApiError) as caught:
                     read(response)
                 found.append(caught.exception)
@@ -105,9 +107,29 @@ class SecretsOfTheRequestTest(unittest.TestCase):
         }
         for name, (request, echo) in cases.items():
             with self.subTest(name):
-                for error in self.errors(request, 400, "invalid_input", f"read {echo}: no"):
+                for error in self.errors(request, 400, "invalid_input", f"read {echo}: no", echo):
                     self.assertEqual((error.code, error.message, error.request_id), ("invalid_input", HIDDEN, None))
                     self.assert_clean(error, "MARKER", "493817", BASIC)
+
+    def test_a_short_value_of_the_body_hides_only_a_request_id_that_is_all_of_it(self) -> None:
+        short, long = "123456-MARKER-5", "123456-MARKER-56"
+        self.assertEqual((len(short), len(long)), (15, 16))
+        for name, request, value, shown_in_part in (
+            ("JSON", post(password=short), short, True),
+            ("JSON", post(password=long), long, False),
+            ("a form", form("code_verifier", short), short, True),
+            ("a form", form("code_verifier", long), long, False),
+            # A credential is looked for inside an ID whatever its length, and so is the query.
+            ("a bearer token", bearer(short), short, False),
+            ("Basic", build("POST", "/x", authorization=f"Basic {BASIC}"), "CLIENT-MARKER", False),
+            ("a client secret in JSON", post(Client_Secret=short), short, False),
+            ("a client secret in a form", form("client_secret", short), short, False),
+            ("the query", get(f"/x?token={short}"), short, False),
+        ):
+            for request_id, is_shown in ((value, False), (value.lower(), False), (f"req-{value}-1", shown_in_part)):
+                with self.subTest(name, request_id=request_id):
+                    for error in self.errors(request, 400, "invalid_input", "m", request_id):
+                        self.assertEqual(error.request_id, request_id if is_shown else None)
 
     def test_a_secret_is_not_taken_for_a_code(self) -> None:
         long = "rt_0123456789-MARKER"
