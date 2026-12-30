@@ -199,12 +199,13 @@ func (s *Service) applicationViews(ctx context.Context, tenantID string, as []*d
 }
 
 // applicationViewOf is the view of a, given the declarations of its tenant. A
-// listed field that was deleted is left out.
+// listed field that was deleted is left out, and so is one that users do not see,
+// as no token has its value (tokenFields).
 func applicationViewOf(a *domain.Application, declared []*domain.UserField) *ApplicationView {
 	v := &ApplicationView{Application: a, TokenFields: []string{}}
 	for _, id := range a.TokenFields {
 		for _, f := range declared {
-			if f.ID == id {
+			if f.ID == id && f.VisibleToUser {
 				v.TokenFields = append(v.TokenFields, f.Name)
 			}
 		}

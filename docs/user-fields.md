@@ -175,7 +175,10 @@ more claim:
 - **Existing values stay as they are.** Fewer `options` or a smaller `max_length` apply to the next
   value that is sent, not to the ones already stored. The same is true for `required_at_sign_up`.
 - **A field that an application lists cannot be hidden:** `user_field_in_token`. Take it out of
-  `token_fields` first.
+  `token_fields` first. If it is listed and hidden at the same moment, both can succeed. No token or
+  UserInfo has the value then, and `token_fields` in the answers does not name the field. An update of
+  the application without `token_fields` keeps it, so it counts again when you show it again. An
+  update with `token_fields` replaces the whole list.
 - **Deleting a field takes its values out of every answer at once,** and its name out of every
   `token_fields`. They leave the database later, for one user at a time: with the next
   `PATCH /users/me` of the user, or the next update of the user by an administrator. **A sign-in, a new

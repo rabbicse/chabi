@@ -415,6 +415,73 @@ func TestTokenFieldsSetting(t *testing.T) {
 	must(t, hide())
 }
 
+// TestHiddenFieldIsLeftOutOfTheTokenFields: listing and hiding a field at the
+// same moment can leave an application with a field that no token carries. The
+// view does not name it, and only an update that sends a list takes it off.
+func TestHiddenFieldIsLeftOutOfTheTokenFields(t *testing.T) {
+	w := newWorld(t, nil)
+	team, badge := w.field("team", domain.UserFieldString, visible), w.field("badge", domain.UserFieldString, visible)
+	show := func(yes bool) {
+		t.Helper()
+		f, err := w.Store.GetUserField(ctx, w.tenant.ID, badge.ID)
+		must(t, err)
+		f.VisibleToUser = yes
+		must(t, w.Store.UpdateUserField(ctx, f, f.UpdatedAt)) // past the check
+	}
+	want := func(what string, names []string, ids ...string) *service.ApplicationView {
+		t.Helper()
+		v, err := w.Svc.GetApplication(ctx, w.tenant.ID, w.app.ID)
+		must(t, err)
+		list, _, err := w.Svc.ListApplications(ctx, w.tenant.ID, service.PageRequest{})
+		must(t, err)
+		if len(list) != 1 || !slices.Equal(v.TokenFields, names) || !slices.Equal(list[0].TokenFields, names) {
+			t.Fatalf("%s: read %q, listed %q, want %q", what, v.TokenFields, list[0].TokenFields, names)
+		}
+		if a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.app.ID); err != nil || !slices.Equal(a.TokenFields, ids) {
+			t.Fatalf("%s: stored %q, %v, want %q", what, a.TokenFields, err, ids)
+		}
+		return v
+	}
+	update := func(in service.ApplicationInput, m service.Meta) *service.ApplicationView {
+		t.Helper()
+		v, err := w.Svc.UpdateApplication(ctx, w.tenant.ID, w.app.ID, in, m)
+		must(t, err)
+		return v
+	}
+	w.list(w.app, "badge", "team")
+	show(false)
+	v := want("hidden", []string{"team"}, badge.ID, team.ID)
+
+	// An update without a list keeps what is stored, so the field counts again
+	// when it is shown again.
+	v = update(service.ApplicationInput{Name: ptr("site")}, service.Meta{IfMatch: service.ETag(v)})
+	if !slices.Equal(v.TokenFields, []string{"team"}) {
+		t.Fatalf("the update answers %q", v.TokenFields)
+	}
+	want("another update", []string{"team"}, badge.ID, team.ID)
+	show(true)
+	want("shown again", []string{"badge", "team"}, badge.ID, team.ID)
+	show(false)
+
+	// An administrator who sends back the list that they read is not refused, and
+	// the application then lists just that.
+	v = want("hidden again", []string{"team"}, badge.ID, team.ID)
+	update(service.ApplicationInput{TokenFields: &v.TokenFields}, service.Meta{IfMatch: service.ETag(v)})
+	want("sent back", []string{"team"}, team.ID)
+	events := w.auditEvents(w.tenant.ID, "application.updated")
+	named := 0
+	for _, e := range events {
+		if e.Metadata["token_fields"] == "team" {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Fatalf("%d of %d events have the new list, want 1", named, len(events))
+	}
+	show(true)
+	want("shown after that", []string{"team"}, team.ID)
+}
+
 func TestCreateApplicationWithTokenFields(t *testing.T) {
 	w := newWorld(t, nil)
 	w.declare("team", true)

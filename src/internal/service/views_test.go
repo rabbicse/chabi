@@ -245,7 +245,7 @@ func TestSignInWithoutDeclarationsOpensNothing(t *testing.T) {
 
 func TestApplicationViewNamesTokenFields(t *testing.T) {
 	w, st := newFieldWorld(t)
-	team, rating := w.declare("team", true), w.declare("rating", false)
+	team, rating, badge := w.declare("team", true), w.declare("rating", true), w.declare("badge", false)
 	st.reads = 0
 	get := func(want ...string) *service.ApplicationView {
 		t.Helper()
@@ -261,10 +261,11 @@ func TestApplicationViewNamesTokenFields(t *testing.T) {
 		t.Fatalf("%d reads for %s", st.reads, b)
 	}
 
-	// In the order of the list, without the one whose declaration is gone.
+	// In the order of the list, without the one whose declaration is gone and the
+	// one that users do not see: no token has either.
 	a, err := w.Store.GetApplication(ctx, w.tenant.ID, w.app.ID)
 	must(t, err)
-	a.TokenFields = []string{rating.ID, security.NewID(), team.ID}
+	a.TokenFields = []string{rating.ID, security.NewID(), badge.ID, team.ID}
 	must(t, w.Store.UpdateApplication(ctx, a, a.UpdatedAt))
 	v := get("rating", "team")
 	if service.ETag(v) == service.ETag(before) {

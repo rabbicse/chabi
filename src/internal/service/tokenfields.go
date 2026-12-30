@@ -45,7 +45,8 @@ func (s *Service) tokenFieldDeclarations(ctx context.Context, a *domain.Applicat
 }
 
 // setTokenFields replaces the fields that a lists by those with these names.
-// With nil it keeps them, except fields that were deleted.
+// With nil it keeps them, except fields that were deleted. A hidden one stays, so
+// it counts again when it is shown again, although the view leaves it out.
 func setTokenFields(a *domain.Application, names *[]string, declared []*domain.UserField) error {
 	ids := []string{}
 	if names == nil {
