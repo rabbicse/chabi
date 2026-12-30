@@ -36,11 +36,15 @@ service UserFieldService {
   // UpdateUserField changes the properties that are set in the request. The
   // name and the type of a field cannot be changed. The values that users
   // already have stay as they are, also those that the changed field would
-  // refuse.
+  // refuse. A field that an application lists in token_fields cannot be hidden:
+  // ALREADY_EXISTS with the reason "user_field_in_token". Access tokens issued
+  // before a field is hidden keep the value they carry until they expire.
   rpc UpdateUserField(UpdateUserFieldRequest) returns (UpdateUserFieldResponse);
 
-  // DeleteUserField removes a field. Its values are no longer shown, also not
-  // if a field with the same name is created later.
+  // DeleteUserField removes a field, also from the token_fields of the
+  // applications that list it. Its values are no longer shown, also not if a
+  // field with the same name is created later. Access tokens issued before keep
+  // the value they carry until they expire.
   rpc DeleteUserField(DeleteUserFieldRequest) returns (DeleteUserFieldResponse);
 }
 
@@ -63,7 +67,9 @@ message UserField {
   string edit = 8;
   // Whether users can see their own value. Always true while edit is "user".
   bool visible_to_user = 9;
-  // Whether a sign-up without a value is refused.
+  // Whether registration with a password or with OPAQUE needs a value. A
+  // sign-in with a provider such as Google, which can also create an account,
+  // does not ask for one.
   bool required_at_sign_up = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
@@ -90,7 +96,7 @@ message CreateUserFieldRequest {
   // Unset means false, or true when edit is "user"; false cannot be sent with
   // edit "user".
   optional bool visible_to_user = 8;
-  // Unset means false; true needs edit "user".
+  // As in UserField. Unset means false; true needs edit "user".
   optional bool required_at_sign_up = 9;
   // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
   // supplied but empty is validation_failed.

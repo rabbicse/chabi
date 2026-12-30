@@ -3,8 +3,11 @@ package mongostore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,9 +28,8 @@ func TestMongoWebhookClaimsUseAnIndex(t *testing.T) {
 		c *mongo.Collection
 		q claimQuery
 	}{
-		"events":                     {st.webhookOutbox, eventsDue(now, 10)},
-		"deliveries":                 {st.webhookDeliveries, deliveriesDue(now, 10, nil)},
-		"deliveries of some tenants": {st.webhookDeliveries, deliveriesDue(now, 10, []string{"t1", ""})},
+		"events":     {st.webhookOutbox, eventsDue(now, 10)},
+		"deliveries": {st.webhookDeliveries, deliveriesDue(now, 10)},
 	} {
 		var got struct {
 			Planner struct {
@@ -43,6 +45,120 @@ func TestMongoWebhookClaimsUseAnIndex(t *testing.T) {
 			t.Errorf("%s: stages %v, want an index scan and no sort", name, stages)
 		}
 	}
+}
+
+// TestMongoWebhookClaimReadsAreBounded: however long the backlog of one tenant
+// is, a claim that leaves it out does not walk through it. Nor does it walk
+// through the sent or waiting deliveries of the others. MongoDB does the
+// counting, for each query that the claims below made.
+func TestMongoWebhookClaimReadsAreBounded(t *testing.T) {
+	type query struct {
+		name    string
+		command bson.Raw
+	}
+	var mu sync.Mutex
+	var queries []query
+	st := newStore(t, func(command, collection string, full bson.Raw) {
+		if (command == "find" || command == "aggregate") && strings.HasPrefix(collection, "webhook_") {
+			mu.Lock()
+			defer mu.Unlock()
+			queries = append(queries, query{command, slices.Clone(full)})
+		}
+	})
+	ctx := t.Context()
+	const backlog, most = 5000, 2500
+	due := map[string]*domain.WebhookEndpoint{}
+	for _, id := range []string{"long", "old", "own", "later"} {
+		must(t, st.CreateTenant(ctx, &domain.Tenant{ID: id, Slug: id, Name: id, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}))
+		due[id] = webhookEndpoint(id)
+		must(t, st.CreateWebhookEndpoint(ctx, due[id]))
+	}
+	add := func(tenantID, kind, state string, n int, at time.Time) {
+		t.Helper()
+		var docs []any
+		for i := range n {
+			d := webhookDelivery(due[tenantID])
+			d.ID, d.State, d.NextAttemptAt = fmt.Sprintf("%s-%s-%04d", tenantID, kind, i), state, at.Add(time.Duration(i)*time.Millisecond)
+			docs = append(docs, (*webhookDeliveryDoc)(d))
+		}
+		_, err := st.webhookDeliveries.InsertMany(ctx, docs)
+		must(t, err)
+	}
+	add("long", "due", domain.DeliveryPending, backlog, now)
+	add("old", "sent", domain.DeliveryDelivered, backlog, now)
+	add("old", "waits", domain.DeliveryPending, backlog, now.Add(24*time.Hour))
+	add("old", "due", domain.DeliveryPending, 2, now.Add(time.Minute))
+	add("own", "due", domain.DeliveryPending, backlog, now.Add(2*time.Minute))
+	add("later", "waits", domain.DeliveryPending, backlog, now.Add(23*time.Hour))
+
+	hour, early := now.Add(time.Hour), now.Add(-time.Hour)
+	for _, c := range []struct {
+		at         time.Time
+		skip, want []string
+	}{
+		{hour, []string{"long"}, []string{"old-due-0000", "old-due-0001", "own-due-0000", "own-due-0001", "own-due-0002"}},
+		{hour, []string{"long", "own"}, nil}, // the two of "old" are taken
+		{early, []string{"long"}, nil},       // nothing is due yet
+		{early, nil, nil},
+	} {
+		mu.Lock()
+		queries = nil
+		mu.Unlock()
+		got, err := st.ClaimWebhookDeliveries(ctx, c.at, c.at.Add(time.Minute), "c", 5, c.skip)
+		must(t, err)
+		var ids []string
+		for _, d := range got {
+			ids = append(ids, d.ID)
+		}
+		if !slices.Equal(ids, c.want) {
+			t.Errorf("skipping %v: claimed %v, want %v", c.skip, ids, c.want)
+		}
+		mu.Lock()
+		made := slices.Clone(queries)
+		mu.Unlock()
+		if len(made) == 0 {
+			t.Fatalf("skipping %v: no query was seen", c.skip)
+		}
+		read := 0
+		for _, q := range made {
+			command := bson.D{}
+			fields, err := q.command.Elements()
+			must(t, err)
+			for _, f := range fields {
+				// The driver adds these, and they have no place inside an explain.
+				if k := f.Key(); !strings.HasPrefix(k, "$") && !slices.Contains([]string{"lsid", "txnNumber", "readConcern", "maxTimeMS"}, k) {
+					command = append(command, eq(k, f.Value()))
+				}
+			}
+			plan, err := st.webhookDeliveries.Database().RunCommand(ctx,
+				bson.D{eq("explain", command), eq("verbosity", "executionStats")}).Raw()
+			must(t, err)
+			n := examined(plan)
+			t.Logf("skipping %v: %s examined %d keys and documents", c.skip, q.name, n)
+			read += n
+		}
+		if read > most || read < 1 && c.at.Equal(hour) { // without due ones, there may be nothing to read
+			t.Errorf("skipping %v: %d keys and documents examined, want at most %d", c.skip, read, most)
+		}
+	}
+}
+
+// examined adds up the totals in an explained query, those of a $lookup
+// included.
+func examined(doc bson.Raw) (n int) {
+	elems, _ := doc.Elements()
+	for _, e := range elems {
+		v := e.Value()
+		switch {
+		case e.Key() == "totalKeysExamined" || e.Key() == "totalDocsExamined":
+			if total, ok := v.AsInt64OK(); ok {
+				n += int(total)
+			}
+		case v.Type == bson.TypeEmbeddedDocument || v.Type == bson.TypeArray:
+			n += examined(bson.Raw(v.Value))
+		}
+	}
+	return n
 }
 
 // planStages returns the name of every stage in a query plan.

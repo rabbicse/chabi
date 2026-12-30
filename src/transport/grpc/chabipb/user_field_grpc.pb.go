@@ -30,10 +30,14 @@ type UserFieldServiceClient interface {
 	// UpdateUserField changes the properties that are set in the request. The
 	// name and the type of a field cannot be changed. The values that users
 	// already have stay as they are, also those that the changed field would
-	// refuse.
+	// refuse. A field that an application lists in token_fields cannot be hidden:
+	// ALREADY_EXISTS with the reason "user_field_in_token". Access tokens issued
+	// before a field is hidden keep the value they carry until they expire.
 	UpdateUserField(ctx context.Context, in *UpdateUserFieldRequest, opts ...grpc.CallOption) (*UpdateUserFieldResponse, error)
-	// DeleteUserField removes a field. Its values are no longer shown, also not
-	// if a field with the same name is created later.
+	// DeleteUserField removes a field, also from the token_fields of the
+	// applications that list it. Its values are no longer shown, also not if a
+	// field with the same name is created later. Access tokens issued before keep
+	// the value they carry until they expire.
 	DeleteUserField(ctx context.Context, in *DeleteUserFieldRequest, opts ...grpc.CallOption) (*DeleteUserFieldResponse, error)
 }
 
@@ -106,10 +110,14 @@ type UserFieldServiceServer interface {
 	// UpdateUserField changes the properties that are set in the request. The
 	// name and the type of a field cannot be changed. The values that users
 	// already have stay as they are, also those that the changed field would
-	// refuse.
+	// refuse. A field that an application lists in token_fields cannot be hidden:
+	// ALREADY_EXISTS with the reason "user_field_in_token". Access tokens issued
+	// before a field is hidden keep the value they carry until they expire.
 	UpdateUserField(context.Context, *UpdateUserFieldRequest) (*UpdateUserFieldResponse, error)
-	// DeleteUserField removes a field. Its values are no longer shown, also not
-	// if a field with the same name is created later.
+	// DeleteUserField removes a field, also from the token_fields of the
+	// applications that list it. Its values are no longer shown, also not if a
+	// field with the same name is created later. Access tokens issued before keep
+	// the value they carry until they expire.
 	DeleteUserField(context.Context, *DeleteUserFieldRequest) (*DeleteUserFieldResponse, error)
 }
 

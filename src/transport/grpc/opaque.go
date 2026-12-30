@@ -95,10 +95,8 @@ func (a *api) StartOPAQUERegister(ctx context.Context, req *chabipb.StartOPAQUER
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
-		return nil, err
-	}
-	reg, err := a.svc.OPAQUESignUpStart(ctx, app, service.OPAQUESignUpInput{Email: req.GetEmail(), Name: req.GetName()}, req.GetRegistrationRequest(), meta(ctx))
+	in := service.OPAQUESignUpInput{Email: req.GetEmail(), Name: req.GetName(), Fields: fieldsInput(req.GetFields())}
+	reg, err := a.svc.OPAQUESignUpStart(ctx, app, in, req.GetRegistrationRequest(), meta(ctx))
 	if err != nil {
 		return nil, err
 	}

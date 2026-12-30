@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"unicode/utf8"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
@@ -158,13 +159,40 @@ type signUpField struct {
 	RequiredAtSignUp  bool
 }
 
-// fieldValues is the UserFields scalar: a view's values by name. They stay raw
-// JSON, so an integer beyond 32 bits keeps its digits. It is only ever sent,
-// never received.
+// fieldValues is the UserFields scalar: values by the name of the field, as raw
+// JSON, which keeps every digit of an integer.
 type fieldValues map[string]json.RawMessage
 
 func (fieldValues) ImplementsGraphQLType(name string) bool { return name == "UserFields" }
 
-func (*fieldValues) UnmarshalGraphQL(any) error {
-	return errors.New("UserFields cannot be used as input")
+// UnmarshalGraphQL turns what the engine read from a literal or a variable back
+// into JSON. The service checks the values; only what is no object is refused
+// here. An error must not have a value in it.
+func (v *fieldValues) UnmarshalGraphQL(input any) error {
+	object, ok := input.(map[string]any)
+	if !ok {
+		return errors.New("UserFields must be an object with the values by the name of the field")
+	}
+	*v = make(fieldValues, len(object))
+	for name, value := range object {
+		raw, err := rawValue(value)
+		if err != nil {
+			return errors.New("UserFields has a value that is not JSON")
+		}
+		(*v)[name] = raw
+	}
+	return nil
+}
+
+// rawValue is the JSON of a value. Every number of a variable is a float64 here,
+// and so is a decimal in a literal. 1.0 is written as 1, and a decimal whose
+// fraction a float64 cannot hold as the whole number it was rounded to. A whole
+// number beyond the range of an integer field is never rounded into that range:
+// the service refuses it.
+func rawValue(v any) (json.RawMessage, error) {
+	if s, ok := v.(string); ok && !utf8.ValidString(s) {
+		// json.Marshal would replace the wrong bytes; the service refuses them.
+		return json.RawMessage("\"\xff\""), nil
+	}
+	return json.Marshal(v)
 }

@@ -149,11 +149,27 @@ func fieldValueMsg(name string, raw json.RawMessage) *chabipb.FieldValue {
 	panic("grpcapi: the stored value of the user field " + name + " is damaged")
 }
 
-// refuseMember refuses a request that sets a member the server does not read:
-// ignoring it would tell the caller that the value was taken.
-func refuseMember(name string, set bool) error {
-	if set {
-		return domain.Invalid(name, "is not supported")
+// fieldsInput turns the values of a request into JSON, for the service to
+// check. One with no kind set becomes no JSON at all, which the service refuses
+// for every type of field.
+func fieldsInput(values map[string]*chabipb.FieldValue) map[string]json.RawMessage {
+	if len(values) == 0 {
+		return nil // as when REST and GraphQL leave the member out
 	}
-	return nil
+	out := make(map[string]json.RawMessage, len(values))
+	for name, v := range values {
+		raw := json.RawMessage{}
+		switch k := v.GetKind().(type) {
+		case *chabipb.FieldValue_StringValue:
+			raw, _ = json.Marshal(k.StringValue) // a string always marshals
+		case *chabipb.FieldValue_IntegerValue:
+			raw = strconv.AppendInt(raw, k.IntegerValue, 10)
+		case *chabipb.FieldValue_BooleanValue:
+			raw = strconv.AppendBool(raw, k.BooleanValue)
+		case *chabipb.FieldValue_NullValue:
+			raw = json.RawMessage("null")
+		}
+		out[name] = raw
+	}
+	return out
 }

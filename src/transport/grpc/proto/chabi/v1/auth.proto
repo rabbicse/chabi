@@ -295,7 +295,8 @@ message RegisterRequest {
   // Display name; optional.
   string name = 5;
   // Values of the tenant's user fields, by name; only the fields whose edit is
-  // "user" can be set. See FieldValue.
+  // "user" can be set. One with required_at_sign_up needs a value (see
+  // ListSignUpFields). See FieldValue.
   map<string, FieldValue> fields = 6;
 }
 
@@ -325,7 +326,9 @@ message SignUpField {
   repeated string options = 4;
   // The most characters a string can have; 0 for the other types.
   int32 max_length = 5;
-  // Whether a sign-up without a value is refused.
+  // Whether Register and StartOPAQUERegister need a value. A sign-in with a
+  // provider such as Google, which can also create an account, does not ask for
+  // one.
   bool required_at_sign_up = 6;
 }
 

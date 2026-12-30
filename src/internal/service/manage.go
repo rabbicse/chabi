@@ -487,7 +487,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserI
 			if fieldNameRe.MatchString(name) {
 				key += "." + name
 			}
-			return nil, domain.Invalid(key, "must be valid JSON")
+			return nil, domain.Invalid(key, "must have a valid value")
 		}
 	}
 	scrubbed := in

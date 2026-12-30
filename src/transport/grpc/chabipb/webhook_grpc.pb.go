@@ -39,7 +39,7 @@ type WebhookServiceClient interface {
 	// endpoint. Rate limited.
 	TestWebhook(ctx context.Context, in *TestWebhookRequest, opts ...grpc.CallOption) (*TestWebhookResponse, error)
 	// ListWebhookDeliveries lists an endpoint's deliveries, newest first.
-	// Delivered ones are kept for 7 days and failed ones for 30.
+	// Delivered ones are kept for about 7 days and failed ones for about 30.
 	ListWebhookDeliveries(ctx context.Context, in *ListWebhookDeliveriesRequest, opts ...grpc.CallOption) (*ListWebhookDeliveriesResponse, error)
 	// RedeliverWebhook sends a delivered or failed delivery again, with the same
 	// IDs and a full set of attempts. It fails with conflict while the delivery
@@ -161,7 +161,7 @@ type WebhookServiceServer interface {
 	// endpoint. Rate limited.
 	TestWebhook(context.Context, *TestWebhookRequest) (*TestWebhookResponse, error)
 	// ListWebhookDeliveries lists an endpoint's deliveries, newest first.
-	// Delivered ones are kept for 7 days and failed ones for 30.
+	// Delivered ones are kept for about 7 days and failed ones for about 30.
 	ListWebhookDeliveries(context.Context, *ListWebhookDeliveriesRequest) (*ListWebhookDeliveriesResponse, error)
 	// RedeliverWebhook sends a delivered or failed delivery again, with the same
 	// IDs and a full set of attempts. It fails with conflict while the delivery

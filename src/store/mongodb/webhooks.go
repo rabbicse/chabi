@@ -155,39 +155,81 @@ func eventsDue(now time.Time, limit int) claimQuery {
 	return claimQuery{bson.D{eq("lease_until", bson.D{eq("$lt", now)})}, asc("created_at", "_id"), limit}
 }
 
-// deliveriesDue leaves out the tenants in skip. A server-wide delivery has the
-// tenant ID "".
-func deliveriesDue(now time.Time, limit int, skip []string) claimQuery {
-	filter := bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
-		eq("lease_until", bson.D{eq("$lt", now)})}
-	if len(skip) > 0 { // $nin refuses null, which a nil slice would be
-		filter = append(filter, eq("tenant_id", bson.D{eq("$nin", skip)}))
-	}
-	return claimQuery{filter, asc("next_attempt_at", "_id"), limit}
+func deliveriesDue(now time.Time, limit int) claimQuery {
+	return claimQuery{bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
+		eq("lease_until", bson.D{eq("$lt", now)})}, asc("next_attempt_at", "_id"), limit}
 }
 
-// claim finds candidates, then takes each with one write that checks all of the
-// filter again, so that of several workers only one gets a record. That write returns
-// the record as claimed. An error after records were taken ends the claim
-// without being returned: the caller gets those records, which would otherwise
-// wait for their lease to run out.
-func claim[D, T any](ctx context.Context, c *mongo.Collection, q claimQuery, leaseUntil time.Time, token string,
+// candidate is what a claim reads of a record before it takes it. TenantID is
+// that of a delivery.
+type candidate struct {
+	ID       string `bson:"_id"`
+	TenantID string `bson:"tenant_id"`
+}
+
+func candidates(ctx context.Context, c *mongo.Collection, q claimQuery) ([]candidate, error) {
+	return findAll[candidate](ctx, c, q.filter, options.Find().SetSort(q.sort).SetLimit(int64(q.limit)).
+		SetProjection(bson.D{eq("_id", 1), eq("tenant_id", 1)}))
+}
+
+// dueByEndpoint finds the first candidates of q without those of the tenants in
+// skip. It runs on the endpoints and reads at most q.limit due deliveries of
+// each, in order from an index. A server-wide endpoint has the tenant ID "".
+func (s *Store) dueByEndpoint(q claimQuery, skip []string) mongo.Pipeline {
+	return mongo.Pipeline{
+		{eq("$match", bson.D{eq("tenant_id", bson.D{eq("$nin", skip)})})},
+		{eq("$project", bson.D{eq("_id", 1)})},
+		{eq("$lookup", bson.D{eq("from", s.webhookDeliveries.Name()), eq("localField", "_id"), eq("foreignField", "endpoint_id"),
+			eq("pipeline", mongo.Pipeline{
+				{eq("$match", q.filter)}, {eq("$sort", q.sort)}, {eq("$limit", q.limit)},
+				{eq("$project", bson.D{eq("next_attempt_at", 1)})},
+			}), eq("as", "due")})},
+		{eq("$unwind", "$due")},
+		{eq("$replaceRoot", bson.D{eq("newRoot", "$due")})},
+		{eq("$sort", q.sort)},
+		{eq("$limit", q.limit)},
+	}
+}
+
+// dueDeliveries returns the oldest due deliveries, without those of the tenants
+// in skip. A condition on the tenant would make MongoDB walk past everything
+// that is due for them. So this looks at the first few of all that is due, and
+// asks for each endpoint only if those are not enough.
+func (s *Store) dueDeliveries(ctx context.Context, now time.Time, limit int, skip []string) ([]candidate, error) {
+	if len(skip) == 0 {
+		return candidates(ctx, s.webhookDeliveries, deliveriesDue(now, limit))
+	}
+	for _, window := range store.WebhookClaimWindows(limit) {
+		oldest, err := candidates(ctx, s.webhookDeliveries, deliveriesDue(now, window))
+		if err != nil {
+			return nil, err
+		}
+		all := len(oldest) < window // nothing else is due
+		oldest = slices.DeleteFunc(oldest, func(d candidate) bool { return slices.Contains(skip, d.TenantID) })
+		if all || len(oldest) >= limit {
+			return oldest[:min(limit, len(oldest))], nil
+		}
+	}
+	cur, err := s.webhookEndpoints.Aggregate(ctx, s.dueByEndpoint(deliveriesDue(now, limit), skip))
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var oldest []candidate
+	err = cur.All(ctx, &oldest)
+	return oldest, mapErr(err)
+}
+
+// claim takes each candidate with one write that checks all of the filter that
+// found it again, so that of several workers only one gets a record. That write
+// returns the record as claimed. An error after records were taken ends the
+// claim without being returned: the caller gets those records, which would
+// otherwise wait for their lease to run out.
+func claim[D, T any](ctx context.Context, c *mongo.Collection, found []candidate, filter bson.D, leaseUntil time.Time, token string,
 	convert func(*D) *T) ([]*T, error) {
 	out := []*T{}
-	if q.limit <= 0 {
-		return out, nil // to MongoDB, a limit of 0 is no limit
-	}
-	type onlyID struct {
-		ID string `bson:"_id"`
-	}
-	ids, err := findAll[onlyID](ctx, c, q.filter,
-		options.Find().SetSort(q.sort).SetLimit(int64(q.limit)).SetProjection(bson.D{eq("_id", 1)}))
-	if err != nil {
-		return nil, err
-	}
-	for _, candidate := range ids {
+	for _, one := range found {
 		d := new(D)
-		err := c.FindOneAndUpdate(ctx, append(bson.D{eq("_id", candidate.ID)}, q.filter...),
+		err := c.FindOneAndUpdate(ctx, append(bson.D{eq("_id", one.ID)}, filter...),
 			set(eq("lease_token", token), eq("lease_until", leaseUntil)),
 			options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(d)
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -221,7 +263,15 @@ func (s *Store) AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditE
 }
 
 func (s *Store) ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error) {
-	return claim(ctx, s.webhookOutbox, eventsDue(now, limit), leaseUntil, token, toWebhookEvent)
+	if limit <= 0 { // to MongoDB, a limit of 0 is no limit
+		return []*domain.WebhookEvent{}, nil
+	}
+	q := eventsDue(now, limit)
+	found, err := candidates(ctx, s.webhookOutbox, q)
+	if err != nil {
+		return nil, err
+	}
+	return claim(ctx, s.webhookOutbox, found, q.filter, leaseUntil, token, toWebhookEvent)
 }
 
 // fanOutDelivery adds a delivery as insertChild does, with two differences,
@@ -306,7 +356,14 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID 
 }
 
 func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
-	return claim(ctx, s.webhookDeliveries, deliveriesDue(now, limit, skipTenants), leaseUntil, token, toWebhookDelivery)
+	if limit <= 0 {
+		return []*domain.WebhookDelivery{}, nil
+	}
+	found, err := s.dueDeliveries(ctx, now, limit, skipTenants)
+	if err != nil {
+		return nil, err
+	}
+	return claim(ctx, s.webhookDeliveries, found, deliveriesDue(now, limit).filter, leaseUntil, token, toWebhookDelivery)
 }
 
 func (s *Store) FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error {

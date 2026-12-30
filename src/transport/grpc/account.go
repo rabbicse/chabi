@@ -26,13 +26,10 @@ func (a *api) UpdateMe(ctx context.Context, req *chabipb.UpdateMeRequest) (*chab
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
-		return nil, err
-	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
-	pr, err := a.svc.UpdateProfile(ctx, p, service.ProfileInput{Name: req.Name}, m)
+	pr, err := a.svc.UpdateProfile(ctx, p, service.ProfileInput{Name: req.Name, Fields: fieldsInput(req.GetFields())}, m)
 	if err != nil {
 		return nil, err
 	}

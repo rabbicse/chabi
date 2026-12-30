@@ -143,6 +143,7 @@ func (s *Store) DeleteWebhookEndpoint(_ context.Context, tenantID, id string) er
 		return err
 	}
 	delete(s.webhookEndpoints, id)
+	delete(s.webhookQueues, id)
 	for did, d := range s.webhookDeliveries {
 		if d.EndpointID == id {
 			delete(s.webhookDeliveries, did)
@@ -202,7 +203,7 @@ func (s *Store) FanOutWebhookEvent(_ context.Context, eventID, token string, del
 	}
 	for _, d := range deliveries {
 		if s.webhookDeliveries[d.ID] == nil && s.endpointOfLocked(d) {
-			s.webhookDeliveries[d.ID] = cloneWebhookDelivery(d)
+			s.addDeliveryLocked(cloneWebhookDelivery(d))
 		}
 	}
 	delete(s.webhookOutbox, eventID)
@@ -218,7 +219,7 @@ func (s *Store) CreateWebhookDelivery(_ context.Context, d *domain.WebhookDelive
 	if s.webhookDeliveries[d.ID] != nil {
 		return domain.ErrConflict
 	}
-	s.webhookDeliveries[d.ID] = cloneWebhookDelivery(d)
+	s.addDeliveryLocked(cloneWebhookDelivery(d))
 	return nil
 }
 
@@ -262,19 +263,62 @@ func (s *Store) ListWebhookDeliveries(_ context.Context, tenantID, endpointID st
 	return out, total, nil
 }
 
+// byDueTime orders deliveries as a claim takes them.
+func byDueTime(a, b *domain.WebhookDelivery) int {
+	return cmp.Or(cmp.Compare(a.NextAttemptAt.UnixMilli(), b.NextAttemptAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+}
+
+// addDeliveryLocked stores d, which the caller gives away, and queues it if it
+// is pending.
+func (s *Store) addDeliveryLocked(d *domain.WebhookDelivery) {
+	s.webhookDeliveries[d.ID] = d
+	s.queueDeliveryLocked(d)
+}
+
+// changeDeliveryLocked runs change, which may set the state and the due time of
+// the stored delivery d, and keeps the queue of its endpoint in order.
+func (s *Store) changeDeliveryLocked(d *domain.WebhookDelivery, change func()) {
+	queue := s.webhookQueues[d.EndpointID]
+	if i, ok := slices.BinarySearchFunc(queue, d, byDueTime); ok {
+		s.webhookQueues[d.EndpointID] = slices.Delete(queue, i, i+1)
+	}
+	change()
+	s.queueDeliveryLocked(d)
+}
+
+func (s *Store) queueDeliveryLocked(d *domain.WebhookDelivery) {
+	if d.State != domain.DeliveryPending {
+		return
+	}
+	queue := s.webhookQueues[d.EndpointID]
+	i, _ := slices.BinarySearchFunc(queue, d, byDueTime)
+	s.webhookQueues[d.EndpointID] = slices.Insert(queue, i, d)
+}
+
+// ClaimWebhookDeliveries reads the head of each endpoint's queue, so that what
+// is due for the tenants in skipTenants costs nothing.
 func (s *Store) ClaimWebhookDeliveries(_ context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.webhookClaimReads = 0
 	var due []*domain.WebhookDelivery
-	for _, d := range s.webhookDeliveries {
-		if d.State == domain.DeliveryPending && d.NextAttemptAt.UnixMilli() <= now.UnixMilli() &&
-			d.LeaseUntil.UnixMilli() < now.UnixMilli() && !slices.Contains(skipTenants, d.TenantID) {
-			due = append(due, d)
+	for _, queue := range s.webhookQueues {
+		if len(queue) == 0 || slices.Contains(skipTenants, queue[0].TenantID) {
+			continue
+		}
+		found := 0
+		for _, d := range queue {
+			s.webhookClaimReads++
+			if found >= limit || d.NextAttemptAt.UnixMilli() > now.UnixMilli() {
+				break
+			}
+			if d.LeaseUntil.UnixMilli() < now.UnixMilli() {
+				due = append(due, d)
+				found++
+			}
 		}
 	}
-	slices.SortFunc(due, func(a, b *domain.WebhookDelivery) int {
-		return cmp.Or(cmp.Compare(a.NextAttemptAt.UnixMilli(), b.NextAttemptAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(due, byDueTime)
 	out := []*domain.WebhookDelivery{}
 	for _, d := range due[:max(0, min(limit, len(due)))] {
 		d.LeaseToken, d.LeaseUntil = token, leaseUntil
@@ -290,7 +334,9 @@ func (s *Store) FinishWebhookAttempt(_ context.Context, d *domain.WebhookDeliver
 	if cur == nil || cur.State != domain.DeliveryPending || token == "" || cur.LeaseToken != token {
 		return store.ErrStale
 	}
-	cur.State, cur.Attempts, cur.NextAttemptAt = d.State, d.Attempts, d.NextAttemptAt
+	s.changeDeliveryLocked(cur, func() {
+		cur.State, cur.Attempts, cur.NextAttemptAt = d.State, d.Attempts, d.NextAttemptAt
+	})
 	cur.LastStatus, cur.LastError = d.LastStatus, d.LastError
 	cur.FinishedAt, cur.ExpiresAt = timePtr(d.FinishedAt), d.ExpiresAt
 	cur.LeaseToken, cur.LeaseUntil = "", time.Time{}
@@ -307,7 +353,9 @@ func (s *Store) RequeueWebhookDelivery(_ context.Context, tenantID, endpointID, 
 	if d.State == domain.DeliveryPending {
 		return domain.ErrConflict
 	}
-	d.State, d.Attempts, d.NextAttemptAt = domain.DeliveryPending, 0, at
+	s.changeDeliveryLocked(d, func() {
+		d.State, d.Attempts, d.NextAttemptAt = domain.DeliveryPending, 0, at
+	})
 	d.FinishedAt, d.ExpiresAt = nil, expires
 	d.LeaseToken, d.LeaseUntil = "", time.Time{}
 	return nil
@@ -323,8 +371,12 @@ func (s *Store) deleteExpiredWebhooksLocked(before time.Time) int {
 			n++
 		}
 	}
+	expired := func(d *domain.WebhookDelivery) bool { return d.ExpiresAt.UnixMilli() < before.UnixMilli() }
+	for id, queue := range s.webhookQueues {
+		s.webhookQueues[id] = slices.DeleteFunc(queue, expired)
+	}
 	for id, d := range s.webhookDeliveries {
-		if d.ExpiresAt.UnixMilli() < before.UnixMilli() {
+		if expired(d) {
 			delete(s.webhookDeliveries, id)
 			n++
 		}
