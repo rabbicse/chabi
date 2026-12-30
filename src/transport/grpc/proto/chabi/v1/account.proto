@@ -184,6 +184,10 @@ message UpdateMeRequest {
   // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
   // Unset means no condition; supplied but empty is validation_failed.
   optional string if_match = 2;
+  // Values of the tenant's user fields, by name; the fields that are not named
+  // keep their value. Only the fields whose edit is "user" can be set. See
+  // FieldValue.
+  map<string, FieldValue> fields = 3;
 }
 
 message UpdateMeResponse {

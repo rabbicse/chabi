@@ -15,6 +15,9 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
+		return nil, err
+	}
 	rep, err := idempotent(req.IdempotencyKey).apply(&m)
 	if err != nil {
 		return nil, err
@@ -68,6 +71,9 @@ func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabip
 func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*chabipb.UpdateUserResponse, error) {
 	m, err := a.tenantAdmin(ctx, req.GetTenantId())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseMember("fields", len(req.GetFields()) > 0); err != nil {
 		return nil, err
 	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
