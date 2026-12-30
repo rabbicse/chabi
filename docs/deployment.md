@@ -519,7 +519,11 @@ sends it.
 - **Outbound HTTPS.** The sending instances connect to the endpoints directly, on whatever port
   their URLs name, and need DNS. They use no proxy, even if `HTTPS_PROXY` is set. Set
   `CHABI_WEBHOOK_WORKER=false` on instances that may not connect out, and leave it on for at
-  least one. If none sends for 7 days, waiting events are dropped.
+  least one. If none sends for about 7 days, waiting events are dropped.
+- **Slots.** An instance has at most 20 sends in flight, and at most 5 for one tenant. If there are
+  more events than that can carry, or many endpoints that do not answer, add sending
+  instances: each brings its own 20. What is dropped because it waited about 7 days is
+  logged at `warn` once an hour, as a number: `webhook events expired before they could be sent`.
 - **Endpoints must have public addresses.** A private, loopback or link-local address is
   refused, and no setting allows one.
 - **An IPv6-only host that reaches IPv4 through NAT64** cannot call endpoints that have only an IPv4
@@ -530,6 +534,13 @@ sends it.
   This does not count against the endpoint. Put the right key back within that time and
   nothing is lost. If the key is gone, set a new one, rotate the secret of every endpoint, give
   each receiver its new secret, and send the failed deliveries again.
+- **Turning webhooks off again.** Without `CHABI_WEBHOOK_KEY`, endpoints can be neither listed nor
+  deleted (`403 webhooks_unavailable`), and they stay in the database with their sealed secrets:
+  delete them first if you do not want them back. With the key set again, deliveries that were
+  waiting for up to about 7 days are sent.
+- **PostgreSQL.** Every audit event inserts, updates and deletes a row of `webhook_outbox`, and
+  a delivery is updated several times. On a busy server, check that autovacuum keeps up with
+  `webhook_outbox` and `webhook_deliveries`; if dead rows pile up, looking for work gets slower.
 - **Clocks.** An instance reserves what it is about to send for one minute. The further apart the
   clocks of two instances are, the likelier it is that an event is sent twice. A receiver
   refuses a signature that is more than a few minutes away from its own clock.

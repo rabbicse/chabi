@@ -225,6 +225,9 @@ breaking changes; they are marked **Breaking**.
   - An event can arrive more than once and in any order: drop duplicates by the event's `id`.
   - A failed delivery is tried up to 10 times over about 23 hours. An endpoint that has only
     failed for 24 hours, at least 5 times, is disabled.
+  - An instance sends up to 20 deliveries at a time, at most 5 of them for one tenant, so an
+    endpoint that does not answer delays its own tenant's events. What could not be sent for
+    about 7 days is dropped, and the log has the number at `warn`.
   - Only public addresses over HTTPS are called, and no redirect is followed. No setting
     changes that, so a receiver on a private network cannot be used.
   - The payload is the audit event as the audit export has it, with its IP address and user
