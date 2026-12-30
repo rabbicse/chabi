@@ -2,8 +2,10 @@ package grpcapi_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
@@ -165,4 +167,74 @@ func TestGroupLimitsOverGRPC(t *testing.T) {
 		}
 	}
 	expect(t, assign(domain.MaxRolesPerGroup), codes.AlreadyExists, "group_role_limit_reached")
+}
+
+// A tenant administrator manages the tenant's groups, and every change is
+// recorded with that administrator's ID and address.
+func TestGroupWritesNameTheTenantAdministrator(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, c := h.tenant("acme")
+	adminID, tok := h.user(c, "admin@example.com")
+	h.makeAdmin(tid, adminID)
+	admin := h.bearer(tok.GetAccessToken())
+	bob, bobTok := h.user(c, "bob@example.com")
+	adminRole := h.adminRole(tid)
+
+	gid := must(h.groups.CreateGroup(admin, &chabipb.CreateGroupRequest{TenantId: tid, Name: "staff"}))(t).GetGroup().GetId()
+	desc := "Runs the place"
+	must(h.groups.UpdateGroup(admin, &chabipb.UpdateGroupRequest{TenantId: tid, Id: gid, Description: &desc}))(t)
+	must(h.groups.AssignGroupRole(admin, &chabipb.AssignGroupRoleRequest{TenantId: tid, GroupId: gid, RoleId: adminRole}))(t)
+	must(h.groups.AddGroupMember(admin, &chabipb.AddGroupMemberRequest{TenantId: tid, GroupId: gid, UserId: bob}))(t)
+	// The grant is real: bob is an administrator now.
+	must(h.groups.ListGroups(h.bearer(bobTok.GetAccessToken()), &chabipb.ListGroupsRequest{TenantId: tid}))(t)
+	must(h.groups.RemoveGroupMember(admin, &chabipb.RemoveGroupMemberRequest{TenantId: tid, GroupId: gid, UserId: bob}))(t)
+	must(h.groups.UnassignGroupRole(admin, &chabipb.UnassignGroupRoleRequest{TenantId: tid, GroupId: gid, RoleId: adminRole}))(t)
+	must(h.groups.DeleteGroup(admin, &chabipb.DeleteGroupRequest{TenantId: tid, Id: gid}))(t)
+
+	for typ, metadata := range map[string]map[string]string{
+		"group.created":         {"name": "staff"},
+		"group.updated":         {"name": "staff"},
+		"group.role.assigned":   {"role_id": adminRole, "member_count": "0", "grants_admin": "true"},
+		"group.member.added":    {"user_id": bob, "grants_admin": "true"},
+		"group.member.removed":  {"user_id": bob},
+		"group.role.unassigned": {"role_id": adminRole},
+		"group.deleted":         {"name": "staff"},
+	} {
+		t.Run(typ, func(t *testing.T) {
+			events := must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Type: typ}))(t).GetEvents()
+			if len(events) != 1 {
+				t.Fatalf("%d events, want 1: %v", len(events), events)
+			}
+			// The peer address of the in-memory test connection is "bufconn".
+			e := events[0]
+			if e.GetActorType() != "user" || e.GetActorId() != adminID || e.GetIp() != "bufconn" || e.GetTargetId() != gid || !maps.Equal(e.GetMetadata(), metadata) {
+				t.Fatalf("event: %v, want actor user %s, target %s, metadata %v", e, adminID, gid, metadata)
+			}
+		})
+	}
+}
+
+func TestUpdateGroupFields(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	made := must(h.groups.CreateGroup(h.root(), &chabipb.CreateGroupRequest{TenantId: tid, Name: "crew", Description: "Sails"}))(t).GetGroup()
+
+	// A name that is set but empty is refused, not read as unset.
+	empty := ""
+	_, err := h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: made.GetId(), Name: &empty})
+	if md := expect(t, err, codes.InvalidArgument, "validation_failed"); md["name"] == "" {
+		t.Fatalf("validation error does not name the field: %v", md)
+	}
+	if got := must(h.groups.GetGroup(h.root(), &chabipb.GetGroupRequest{TenantId: tid, Id: made.GetId()}))(t).GetGroup(); !proto.Equal(got, made) {
+		t.Fatalf("a refused update changed %v to %v", made, got)
+	}
+
+	// An update moves updated_at only.
+	h.env.Clock.Advance(time.Minute)
+	name := "crew-2"
+	upd := must(h.groups.UpdateGroup(h.root(), &chabipb.UpdateGroupRequest{TenantId: tid, Id: made.GetId(), Name: &name}))(t).GetGroup()
+	if !proto.Equal(upd.GetCreatedAt(), made.GetCreatedAt()) || upd.GetUpdatedAt().AsTime().Sub(made.GetUpdatedAt().AsTime()) != time.Minute {
+		t.Fatalf("created_at %v and updated_at %v; before the update %v and %v",
+			upd.GetCreatedAt().AsTime(), upd.GetUpdatedAt().AsTime(), made.GetCreatedAt().AsTime(), made.GetUpdatedAt().AsTime())
+	}
 }

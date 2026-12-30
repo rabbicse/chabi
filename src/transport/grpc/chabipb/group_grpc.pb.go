@@ -18,10 +18,12 @@ const _ = grpc.SupportPackageIsVersion7
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type GroupServiceClient interface {
-	// CreateGroup creates a group without roles or members. A tenant has at
-	// most 500 groups; one more is ALREADY_EXISTS with the reason
-	// "group_limit_reached". A name that is taken is ALREADY_EXISTS with the
-	// reason "name_taken".
+	// CreateGroup creates a group without roles or members. A name that is
+	// taken is ALREADY_EXISTS with the reason "name_taken". It takes no
+	// idempotency key: the name is unique, so a retry of a create that went
+	// through gets "name_taken". A tenant has at most 500 groups; at that
+	// number every create, also one with a taken name, is ALREADY_EXISTS with
+	// the reason "group_limit_reached".
 	CreateGroup(ctx context.Context, in *CreateGroupRequest, opts ...grpc.CallOption) (*CreateGroupResponse, error)
 	// GetGroup returns one group.
 	GetGroup(ctx context.Context, in *GetGroupRequest, opts ...grpc.CallOption) (*GetGroupResponse, error)
@@ -33,22 +35,27 @@ type GroupServiceClient interface {
 	// DeleteGroup removes a group. Its members lose the roles they had only
 	// through it; the users and the roles stay.
 	DeleteGroup(ctx context.Context, in *DeleteGroupRequest, opts ...grpc.CallOption) (*DeleteGroupResponse, error)
-	// AssignGroupRole gives a group a role of the same tenant, and with it
-	// every member. Assigning a role the group already has succeeds. A group
-	// has at most 50 roles; one more is ALREADY_EXISTS with the reason
-	// "group_role_limit_reached".
+	// AssignGroupRole gives a role of the same tenant to a group, and so to all
+	// of its members. A role with the permission "chabi:admin" makes every
+	// member, now and later, an administrator of the tenant. Assigning a role
+	// the group already has succeeds. A group has at most 50 roles; one more is
+	// ALREADY_EXISTS with the reason "group_role_limit_reached".
 	AssignGroupRole(ctx context.Context, in *AssignGroupRoleRequest, opts ...grpc.CallOption) (*AssignGroupRoleResponse, error)
-	// UnassignGroupRole takes a role away from a group. NOT_FOUND if the group
-	// does not have it.
+	// UnassignGroupRole takes a role away from a group. A member keeps the role
+	// if it is also assigned to them directly or through another group.
+	// NOT_FOUND if the group does not have it.
 	UnassignGroupRole(ctx context.Context, in *UnassignGroupRoleRequest, opts ...grpc.CallOption) (*UnassignGroupRoleResponse, error)
 	// ListGroupRoles lists the roles of a group, sorted by name.
 	ListGroupRoles(ctx context.Context, in *ListGroupRolesRequest, opts ...grpc.CallOption) (*ListGroupRolesResponse, error)
-	// AddGroupMember puts a user of the same tenant in a group. Adding a member
-	// again succeeds. A user is in at most 50 groups; one more is
-	// ALREADY_EXISTS with the reason "user_group_limit_reached".
+	// AddGroupMember puts a user of the same tenant in a group, which gives them
+	// all of its roles. If one of those has the permission "chabi:admin", the
+	// user becomes an administrator of the tenant. Adding a member again
+	// succeeds. A user is in at most 50 groups; one more is ALREADY_EXISTS with
+	// the reason "user_group_limit_reached".
 	AddGroupMember(ctx context.Context, in *AddGroupMemberRequest, opts ...grpc.CallOption) (*AddGroupMemberResponse, error)
-	// RemoveGroupMember takes a user out of a group. NOT_FOUND if the user is
-	// not in it.
+	// RemoveGroupMember takes a user out of a group. The user keeps a role of
+	// the group that they also have directly or through another group.
+	// NOT_FOUND if the user is not in it.
 	RemoveGroupMember(ctx context.Context, in *RemoveGroupMemberRequest, opts ...grpc.CallOption) (*RemoveGroupMemberResponse, error)
 	// ListGroupMembers lists the users in a group, newest user first.
 	ListGroupMembers(ctx context.Context, in *ListGroupMembersRequest, opts ...grpc.CallOption) (*ListGroupMembersResponse, error)
@@ -176,10 +183,12 @@ func (c *groupServiceClient) ListUserGroups(ctx context.Context, in *ListUserGro
 // All implementations should embed UnimplementedGroupServiceServer
 // for forward compatibility
 type GroupServiceServer interface {
-	// CreateGroup creates a group without roles or members. A tenant has at
-	// most 500 groups; one more is ALREADY_EXISTS with the reason
-	// "group_limit_reached". A name that is taken is ALREADY_EXISTS with the
-	// reason "name_taken".
+	// CreateGroup creates a group without roles or members. A name that is
+	// taken is ALREADY_EXISTS with the reason "name_taken". It takes no
+	// idempotency key: the name is unique, so a retry of a create that went
+	// through gets "name_taken". A tenant has at most 500 groups; at that
+	// number every create, also one with a taken name, is ALREADY_EXISTS with
+	// the reason "group_limit_reached".
 	CreateGroup(context.Context, *CreateGroupRequest) (*CreateGroupResponse, error)
 	// GetGroup returns one group.
 	GetGroup(context.Context, *GetGroupRequest) (*GetGroupResponse, error)
@@ -191,22 +200,27 @@ type GroupServiceServer interface {
 	// DeleteGroup removes a group. Its members lose the roles they had only
 	// through it; the users and the roles stay.
 	DeleteGroup(context.Context, *DeleteGroupRequest) (*DeleteGroupResponse, error)
-	// AssignGroupRole gives a group a role of the same tenant, and with it
-	// every member. Assigning a role the group already has succeeds. A group
-	// has at most 50 roles; one more is ALREADY_EXISTS with the reason
-	// "group_role_limit_reached".
+	// AssignGroupRole gives a role of the same tenant to a group, and so to all
+	// of its members. A role with the permission "chabi:admin" makes every
+	// member, now and later, an administrator of the tenant. Assigning a role
+	// the group already has succeeds. A group has at most 50 roles; one more is
+	// ALREADY_EXISTS with the reason "group_role_limit_reached".
 	AssignGroupRole(context.Context, *AssignGroupRoleRequest) (*AssignGroupRoleResponse, error)
-	// UnassignGroupRole takes a role away from a group. NOT_FOUND if the group
-	// does not have it.
+	// UnassignGroupRole takes a role away from a group. A member keeps the role
+	// if it is also assigned to them directly or through another group.
+	// NOT_FOUND if the group does not have it.
 	UnassignGroupRole(context.Context, *UnassignGroupRoleRequest) (*UnassignGroupRoleResponse, error)
 	// ListGroupRoles lists the roles of a group, sorted by name.
 	ListGroupRoles(context.Context, *ListGroupRolesRequest) (*ListGroupRolesResponse, error)
-	// AddGroupMember puts a user of the same tenant in a group. Adding a member
-	// again succeeds. A user is in at most 50 groups; one more is
-	// ALREADY_EXISTS with the reason "user_group_limit_reached".
+	// AddGroupMember puts a user of the same tenant in a group, which gives them
+	// all of its roles. If one of those has the permission "chabi:admin", the
+	// user becomes an administrator of the tenant. Adding a member again
+	// succeeds. A user is in at most 50 groups; one more is ALREADY_EXISTS with
+	// the reason "user_group_limit_reached".
 	AddGroupMember(context.Context, *AddGroupMemberRequest) (*AddGroupMemberResponse, error)
-	// RemoveGroupMember takes a user out of a group. NOT_FOUND if the user is
-	// not in it.
+	// RemoveGroupMember takes a user out of a group. The user keeps a role of
+	// the group that they also have directly or through another group.
+	// NOT_FOUND if the user is not in it.
 	RemoveGroupMember(context.Context, *RemoveGroupMemberRequest) (*RemoveGroupMemberResponse, error)
 	// ListGroupMembers lists the users in a group, newest user first.
 	ListGroupMembers(context.Context, *ListGroupMembersRequest) (*ListGroupMembersResponse, error)
