@@ -679,5 +679,5 @@ includes the same tests. CI also runs the SDK against a real Chabi, in two ways:
   that the second step needs.
 
 The tests against a real Chabi do not show everything. Device tokens, `RememberDevice` and the rule that
-`account_disabled` ends a session are tested with the fake only, and so are invitations. The live tests do not show that
+`account_disabled` ends a session are tested with the fake only, and the live tests do not show that
 Chabi uses the address of `Forwarded`.
