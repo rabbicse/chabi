@@ -69,7 +69,6 @@ breaking changes; they are marked **Breaking**.
     During a rolling upgrade, instances on the old and the new version give different tags for
     the same tenant, so `If-Match` can answer `412` until the upgrade ends.
 
-
 ### Changed
 
 - The audit events `role.created`, `role.permissions_set`, `user.role.assigned` and
