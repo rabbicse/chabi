@@ -1,5 +1,7 @@
 package webhook
 
+import "net/http"
+
 // Control is the dialer's last check of a socket address.
 var Control = (*HTTPSender).control
 
@@ -14,3 +16,6 @@ func CheckRedirect(s *HTTPSender) error {
 	}
 	return s.client.CheckRedirect(nil, nil)
 }
+
+// SetTransport replaces the network.
+func SetTransport(s *HTTPSender, rt http.RoundTripper) { s.client.Transport = rt }

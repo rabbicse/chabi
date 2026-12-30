@@ -63,8 +63,9 @@ func New(opt Options) *HTTPSender {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 	}
+	// The client has no Timeout: Send limits the time with a context, whose
+	// error tells it later whether the time ran out.
 	s.client = &http.Client{
-		Timeout:       s.timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: noLocation{&http.Transport{
 			Proxy:                  nil, // a proxy would connect to addresses nobody checked
@@ -168,6 +169,8 @@ func (s *HTTPSender) Send(ctx context.Context, r Request) Result {
 	if len(r.Body) > maxRequestBody {
 		return Result{Reason: ReasonConnect} // never sent
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	var handshakeFailed atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
@@ -207,7 +210,10 @@ func (s *HTTPSender) Send(ctx context.Context, r Request) Result {
 	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))
 	result := Result{Status: resp.StatusCode}
 	switch {
-	case timedOut(err):
+	// The body can end without an error although the time is over: a receiver
+	// that sees the request given up ends its answer properly. If the caller
+	// gave up first, ctx says cancelled, and that is not a timeout.
+	case timedOut(err), timedOut(ctx.Err()):
 		result.Reason = ReasonTimeout
 	case resp.StatusCode/100 == 2:
 	case resp.StatusCode/100 == 3:

@@ -367,6 +367,39 @@ func TestSenderLimitsTimeAndSize(t *testing.T) {
 	})
 }
 
+// endsWithContext answers 200 with a body that lasts as long as the request may
+// and then ends without an error, as a receiver's proper end of the answer does
+// when it is read just as the time runs out.
+type endsWithContext struct{ onRead func() }
+
+func (e endsWithContext) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: io.NopCloser(readerFunc(func([]byte) (int, error) {
+		e.onRead()
+		<-r.Context().Done()
+		return 0, io.EOF
+	}))}, nil
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestSenderTimeoutNeedsNoReadError(t *testing.T) {
+	t.Run("own time is over", func(t *testing.T) {
+		s := webhook.New(webhook.Options{Timeout: 20 * time.Millisecond})
+		webhook.SetTransport(s, endsWithContext{func() {}})
+		wantResult(t, send(s, "https://hooks.example/"), 200, webhook.ReasonTimeout)
+	})
+	// A shutdown is not a timeout: the answer arrived in full.
+	t.Run("caller cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s := webhook.New(webhook.Options{Timeout: time.Minute})
+		webhook.SetTransport(s, endsWithContext{cancel})
+		wantResult(t, s.Send(ctx, webhook.Request{URL: "https://hooks.example/"}), 200, "")
+	})
+}
+
 // Go reads the proxy variables once in a process, so the delivery is made in a
 // new process that starts with them set.
 func TestSenderIgnoresProxyEnvironment(t *testing.T) {
