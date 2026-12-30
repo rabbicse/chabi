@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -420,47 +421,62 @@ func wantDamaged(t *testing.T, what string, err error, userID, fieldID, raw stri
 	}
 }
 
-// TestDamagedValueStopsAtTheService: no value of a wrong kind leaves, and what
-// is refused for one changes nothing.
-func TestDamagedValueStopsAtTheService(t *testing.T) {
+// newLoggedWorld is newWorld with a log that the test can read.
+func newLoggedWorld(t *testing.T) (*world, *bytes.Buffer) {
+	t.Helper()
 	var opt service.Options
 	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { opt = *o })
 	opt.Clock = env.Clock.Now
 	logs := &bytes.Buffer{}
+	svc, err := service.New(env.Store, testutil.KeyRing(t), env.Mail, opt, slog.New(slog.NewTextHandler(logs, nil)))
+	must(t, err)
+	env.Svc = svc
 	w := &world{Env: env, t: t}
 	w.tenant, w.app, w.secret = w.newTenant("acme")
+	return w, logs
+}
+
+// wantLeftOut wants n lines in the log, each with the user and the field of a
+// value that was left out, and no part of the value. It empties the log.
+func wantLeftOut(t *testing.T, what string, logs *bytes.Buffer, n int, userID, fieldID string) {
+	t.Helper()
+	out := logs.String()
+	logs.Reset()
+	if strings.Count(out, "\n") != n || strings.Count(out, "user_id="+userID+" field_id="+fieldID) != n ||
+		strings.Contains(out, "Zebra") || strings.Contains(out, "7654321") {
+		t.Fatalf("%s: want %d lines about user %s and field %s, got the log %s", what, n, userID, fieldID, out)
+	}
+}
+
+// wrongPassword counts one wrong password for the user.
+func (w *world) wrongPassword(email string) {
+	w.t.Helper()
+	_, _, err := w.Svc.Login(ctx, w.app, email, "wrong-password-123", meta)
+	wantErr(w.t, err, domain.ErrInvalidCredentials)
+}
+
+func (w *world) storedUser(id string) *domain.User {
+	w.t.Helper()
+	u, err := w.Store.GetUser(ctx, w.tenant.ID, id)
+	must(w.t, err)
+	return u
+}
+
+// TestDamagedValueStopsAtTheService: no value of a wrong kind leaves, and what
+// is refused for one changes nothing.
+func TestDamagedValueStopsAtTheService(t *testing.T) {
+	w, logs := newLoggedWorld(t)
 	ada, bob := w.register("ada@example.com"), w.register("bob@example.com")
 	g := w.group(w.tenant.ID, "staff")
 	must(t, w.Svc.AddGroupMember(ctx, w.tenant.ID, g.ID, ada.ID, meta))
 	good := w.field("good", domain.UserFieldString, visible)
 	w.setFields(bob.ID, raws{good.ID: json.RawMessage(`"bob"`)})
-	svc, err := service.New(w.Store, testutil.KeyRing(t), env.Mail, opt, slog.New(slog.NewTextHandler(logs, nil)))
-	must(t, err)
-	w.Svc = svc
 
 	for typ, values := range damage {
 		f := w.field("of_"+typ, typ, visible)
 		for _, raw := range values {
 			w.setFields(ada.ID, raws{good.ID: json.RawMessage(`"ada"`), f.ID: json.RawMessage(raw)})
-			sessions, events := w.sessionsOf(ada.ID), len(w.trail(w.tenant.ID))
-			for what, call := range map[string]func() error{
-				"Login":      func() error { _, _, err := w.Svc.Login(ctx, w.app, ada.Email, password, meta); return err },
-				"GetProfile": func() error { _, err := w.Svc.GetProfile(ctx, w.self(ada)); return err },
-				"GetUser":    func() error { _, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID); return err },
-				"UnlockUser": func() error { _, err := w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta); return err },
-				"UpdateUser": func() error { return w.adminSets(ada, sent("good", `"new"`)) },
-				"UpdateProfile": func() error {
-					_, err := w.Svc.UpdateProfile(ctx, w.self(ada), service.ProfileInput{Name: ptr("New")}, meta)
-					return err
-				},
-			} {
-				wantDamaged(t, what, call(), ada.ID, f.ID, raw)
-			}
-			u, err := w.Store.GetUser(ctx, w.tenant.ID, ada.ID)
-			must(t, err)
-			if w.sessionsOf(ada.ID) != sessions || len(w.trail(w.tenant.ID)) != events || u.Name != "Ada" || string(u.Fields[good.ID]) != `"ada"` {
-				t.Fatalf("%q: a refused call changed something", raw)
-			}
+			w.wrongPassword(ada.Email)
 
 			// A page is shown without the value, and the log says where it is.
 			logs.Reset()
@@ -468,17 +484,54 @@ func TestDamagedValueStopsAtTheService(t *testing.T) {
 			must(t, err)
 			members, _, err := w.Svc.ListGroupMembers(ctx, w.tenant.ID, g.ID, service.PageRequest{Limit: 5})
 			must(t, err)
+			if len(page) != 2 || len(members) != 1 {
+				t.Fatalf("%q: %d users, %d members", raw, len(page), len(members))
+			}
 			for _, v := range append(page, members...) {
 				want := map[string]string{ada.ID: `"ada"`, bob.ID: `"bob"`}[v.ID]
 				wantValues(t, "a list", v.Fields, map[string]string{"good": want})
 			}
-			line := logs.String()
-			if len(page) != 2 || len(members) != 1 || strings.Count(line, "\n") != 2 || !strings.Contains(line, "user_id="+ada.ID) ||
-				!strings.Contains(line, "field_id="+f.ID) || strings.Contains(line, "Zebra") || strings.Contains(line, "7654321") {
-				t.Fatalf("%q: %d users, %d members, and the log %s", raw, len(page), len(members), line)
+			wantLeftOut(t, fmt.Sprintf("the lists for %q", raw), logs, 2, ada.ID, f.ID)
+
+			before, sessions, events := w.storedUser(ada.ID), w.sessionsOf(ada.ID), len(w.trail(w.tenant.ID))
+			w.Clock.Advance(time.Second)
+			for what, call := range map[string]func() error{
+				"Login":      func() error { _, _, err := w.Svc.Login(ctx, w.app, ada.Email, password, meta); return err },
+				"GetProfile": func() error { _, err := w.Svc.GetProfile(ctx, w.self(ada)); return err },
+				"GetUser":    func() error { _, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID); return err },
+				"UpdateUser with If-Match": func() error {
+					_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Name: ptr("New")}, ifMatch(service.ETag(members[0])))
+					return err
+				},
+				"UpdateUser with If-Match *": func() error {
+					_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Name: ptr("New")}, ifMatch("*"))
+					return err
+				},
+				"UpdateProfile": func() error {
+					_, err := w.Svc.UpdateProfile(ctx, w.self(ada), service.ProfileInput{Name: ptr("New")}, meta)
+					return err
+				},
+			} {
+				wantDamaged(t, what, call(), ada.ID, f.ID, raw)
 			}
+			if after := w.storedUser(ada.ID); !reflect.DeepEqual(after, before) || after.FailedLogins != 1 ||
+				w.sessionsOf(ada.ID) != sessions || len(w.trail(w.tenant.ID)) != events {
+				t.Fatalf("%q: a refused call changed something: %+v, was %+v", raw, after, before)
+			}
+
+			// An administrator can still change and unlock the user.
+			logs.Reset()
+			v, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Fields: sent("good", `"new"`)}, meta)
+			must(t, err)
+			wantValues(t, "UpdateUser", v.Fields, map[string]string{"good": `"new"`})
+			wantLeftOut(t, "UpdateUser", logs, 1, ada.ID, f.ID)
+			v, err = w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta)
+			must(t, err)
+			wantValues(t, "UnlockUser", v.Fields, map[string]string{"good": `"new"`})
+			wantLeftOut(t, "UnlockUser", logs, 1, ada.ID, f.ID)
+			w.wantStored("the damaged value", ada.ID, map[string]string{good.ID: `"new"`, f.ID: raw})
 		}
-		// Setting the field repairs the user.
+		// Clearing the field repairs the user.
 		must(t, w.adminSets(ada, sent("of_"+typ, "null")))
 		_, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
 		must(t, err)
@@ -488,12 +541,76 @@ func TestDamagedValueStopsAtTheService(t *testing.T) {
 	secret := w.field("secret", domain.UserFieldInteger, nil)
 	w.setFields(ada.ID, raws{secret.ID: json.RawMessage(`Zebra`)})
 	w.login(ada.Email)
-	_, err = w.Svc.GetProfile(ctx, w.self(ada))
+	_, err := w.Svc.GetProfile(ctx, w.self(ada))
 	must(t, err)
 	_, err = w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
 	wantDamaged(t, "GetUser", err, ada.ID, secret.ID, `Zebra`)
 
 	t.Run("tokens", damagedValueSpendsNoGrant)
+}
+
+// TestAdministratorHandlesADamagedUser: a damaged value does not keep an
+// administrator from stopping, unlocking or repairing the user.
+func TestAdministratorHandlesADamagedUser(t *testing.T) {
+	t.Run("disable", func(t *testing.T) {
+		w, logs := newLoggedWorld(t)
+		ada := w.register("ada@example.com")
+		secret := w.field("secret", domain.UserFieldInteger, hidden)
+		w.setFields(ada.ID, raws{secret.ID: json.RawMessage(`7654321.5`)})
+		tok := w.login(ada.Email)
+		logs.Reset()
+		v, err := w.Svc.UpdateUser(ctx, w.tenant.ID, ada.ID, service.UserInput{Status: ptr(domain.StatusDisabled)}, meta)
+		must(t, err)
+		if v.Status != domain.StatusDisabled {
+			t.Fatalf("the answer has the status %q", v.Status)
+		}
+		wantValues(t, "UpdateUser", v.Fields, map[string]string{})
+		wantLeftOut(t, "UpdateUser", logs, 1, ada.ID, secret.ID)
+		w.wantStored("the damaged value", ada.ID, map[string]string{secret.ID: `7654321.5`})
+		_, _, err = w.Svc.Login(ctx, w.app, ada.Email, password, meta)
+		wantErr(t, err, domain.ErrAccountDisabled)
+		_, n, err := w.Store.ListSessions(ctx, w.tenant.ID, store.SessionFilter{UserID: ada.ID, ActiveOnly: true, Now: w.Clock.Now()}, store.Page{})
+		must(t, err)
+		if n != 0 {
+			t.Fatalf("%d sessions are still active", n)
+		}
+		if _, err := w.Svc.Refresh(ctx, w.app, tok.RefreshToken, meta); err == nil {
+			t.Fatal("the disabled user got new tokens")
+		}
+	})
+	t.Run("unlock", func(t *testing.T) {
+		w, _ := newLoggedWorld(t)
+		ada := w.register("ada@example.com")
+		secret := w.field("secret", domain.UserFieldInteger, hidden)
+		w.setFields(ada.ID, raws{secret.ID: json.RawMessage(`7654321.5`)})
+		for i := 0; w.storedUser(ada.ID).LockedUntil == nil; i++ {
+			w.wrongPassword(ada.Email)
+			if i == 10 {
+				t.Fatal("the account is not locked")
+			}
+		}
+		v, err := w.Svc.UnlockUser(ctx, w.tenant.ID, ada.ID, meta)
+		must(t, err)
+		if v.LockedUntil != nil {
+			t.Fatalf("the answer is locked until %v", v.LockedUntil)
+		}
+		w.login(ada.Email)
+	})
+	t.Run("two repairs", func(t *testing.T) {
+		w, logs := newLoggedWorld(t)
+		ada := w.register("ada@example.com")
+		a, b := w.field("a", domain.UserFieldInteger, visible), w.field("b", domain.UserFieldBoolean, hidden)
+		w.setFields(ada.ID, raws{a.ID: json.RawMessage(`7654321.5`), b.ID: json.RawMessage(`"Zebra"`)})
+		logs.Reset()
+		must(t, w.adminSets(ada, sent("a", "7")))
+		wantLeftOut(t, "the first repair", logs, 1, ada.ID, b.ID)
+		w.wantStored("the first repair", ada.ID, map[string]string{a.ID: "7", b.ID: `"Zebra"`})
+		must(t, w.adminSets(ada, sent("b", "true")))
+		wantLeftOut(t, "the second repair", logs, 0, ada.ID, b.ID)
+		v, err := w.Svc.GetUser(ctx, w.tenant.ID, ada.ID)
+		must(t, err)
+		wantValues(t, "the repaired user", v.Fields, map[string]string{"a": "7", "b": "true"})
+	})
 }
 
 // damagedValueSpendsNoGrant is TestDamagedValueStopsAtTheService for the
@@ -570,20 +687,59 @@ func damagedValueSpendsNoGrant(t *testing.T) {
 }
 
 // TestDamagedValueSpendsNoSignIn: a second step is not used up, and no way to
-// sign in leaves a session.
+// sign in leaves a session, a time of the last sign-in or a cleared count of
+// wrong passwords.
 func TestDamagedValueSpendsNoSignIn(t *testing.T) {
-	// refused runs step for a user with a damaged value and wants no session.
+	// refused runs step for a user with a damaged value and wants nothing
+	// recorded.
 	refused := func(t *testing.T, w *world, userID string, step func() error) {
 		t.Helper()
 		f := w.field("badge", domain.UserFieldInteger, visible)
 		w.setFields(userID, raws{f.ID: json.RawMessage(`7654321.5`)})
-		sessions := w.sessionsOf(userID)
+		w.wrongPassword(w.storedUser(userID).Email)
+		w.Clock.Advance(time.Second)
+		sessions, before := w.sessionsOf(userID), w.storedUser(userID)
+		if before.FailedLogins == 0 {
+			t.Fatal("no wrong password was counted")
+		}
 		wantDamaged(t, "the sign-in", step(), userID, f.ID, `7654321.5`)
 		if n := w.sessionsOf(userID); n != sessions {
 			t.Fatalf("the refused sign-in left %d sessions", n-sessions)
 		}
+		after := w.storedUser(userID)
+		if strings.HasPrefix(before.PasswordHash, domain.OPAQUEHashPrefix) {
+			after.FailedLogins = before.FailedLogins // a right proof always clears the count (verifyOPAQUE)
+		}
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("the refused sign-in changed the user to %+v from %+v", after, before)
+		}
 		w.setFields(userID, nil)
 	}
+	t.Run("password", func(t *testing.T) {
+		w := newWorld(t, nil)
+		u := w.register("ada@example.com")
+		step := func() error { _, _, err := w.Svc.Login(ctx, w.app, u.Email, password, meta); return err }
+		refused(t, w, u.ID, step)
+		must(t, step())
+		if got := w.storedUser(u.ID); got.FailedLogins != 0 || got.LastLoginAt == nil || !got.LastLoginAt.Equal(w.Clock.Now()) {
+			t.Fatalf("the sign-in after the repair is not recorded: %+v", got)
+		}
+	})
+	t.Run("remembered device", func(t *testing.T) {
+		w := newRememberWorld(t)
+		device := w.remember("").Device.Token
+		step := func() error {
+			_, _, err := w.Svc.Login(ctx, w.app, w.user.Email, password, withDevice(device))
+			return err
+		}
+		refused(t, w.world, w.user.ID, step)
+		must(t, step())
+	})
+	t.Run("passkey", func(t *testing.T) {
+		w := newPasskeyWorld(t, false)
+		pk := w.addPasskey("pk-1")
+		refused(t, w.world, w.user.ID, func() error { _, _, err := w.signIn(pk); return err })
+	})
 	t.Run("code", func(t *testing.T) {
 		w := newMFAWorldOn(t, memory.New())
 		token, code := w.challenge(), w.code()

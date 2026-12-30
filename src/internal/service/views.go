@@ -73,8 +73,10 @@ func (v *UserView) signedIn(u *domain.User) {
 	v.LastLoginAt, v.LockedUntil = u.LastLoginAt, u.LockedUntil
 }
 
-// prepareView makes the view for the answer of a sign-in step before the step
-// uses anything up, if the caller of the step will answer with one.
+// prepareView makes the view for the answer of a sign-in before the step that
+// completes it uses anything up or records the sign-in, if the caller of the step
+// will answer with one. So a sign-in refused for a damaged value, or a failed
+// read, is not recorded as one.
 func (s *Service) prepareView(ctx context.Context, u *domain.User, m *Meta) (err error) {
 	if m.answersUser {
 		m.view, err = s.userView(ctx, u)
@@ -100,9 +102,22 @@ func adminUserViewFrom(u *domain.User, declared []*domain.UserField) (*AdminUser
 	return &AdminUserView{User: withoutFields(u), Fields: fields}, nil
 }
 
+// adminUserViewWithoutDamaged is adminUserViewFrom that leaves a damaged value out
+// and logs the IDs of the user and the field, where one must not hide the user or
+// stop an administrator: in a list, an unlock and an update without If-Match.
+func (s *Service) adminUserViewWithoutDamaged(u *domain.User, declared []*domain.UserField) (*AdminUserView, error) {
+	fields, err := namedValues(u, declared, everyField, func(u *domain.User, f *domain.UserField) error {
+		s.log.Error("a damaged field value is left out of an answer", "user_id", u.ID, "field_id", f.ID)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &AdminUserView{User: withoutFields(u), Fields: fields}, nil
+}
+
 // adminUserViews are the views for a list of users of one tenant, with one read
-// of the declarations. A damaged value is left out and logged, unlike in
-// adminUserView: one of them must not hide a whole page of other users.
+// of the declarations. A damaged value is left out (adminUserViewWithoutDamaged).
 func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*domain.User) ([]*AdminUserView, error) {
 	filled := false
 	for _, u := range us {
@@ -114,14 +129,9 @@ func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*dom
 	}
 	out := make([]*AdminUserView, len(us))
 	for i, u := range us {
-		fields, err := namedValues(u, declared, everyField, func(u *domain.User, f *domain.UserField) error {
-			s.log.Error("a damaged field value is left out of a list", "user_id", u.ID, "field_id", f.ID)
-			return nil
-		})
-		if err != nil {
+		if out[i], err = s.adminUserViewWithoutDamaged(u, declared); err != nil {
 			return nil, err
 		}
-		out[i] = &AdminUserView{User: withoutFields(u), Fields: fields}
 	}
 	return out, nil
 }
