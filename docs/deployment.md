@@ -367,7 +367,7 @@ for a minute, creates the user, then closes the invitation.
 - **A create that answers `409 conflict` can have revoked the earlier invitation.** No audit event then says
   that it was revoked.
 - **An invitation that is closed late can be deleted at once.** The 30 days count from when the user was
-  created. The clean-up keeps an invitation that it cannot close, logs an error, and tries again an hour
+  created. The clean-up keeps an invitation that it cannot close or read, logs an error, and tries again an hour
   later.
 
 ### Fixing an index
