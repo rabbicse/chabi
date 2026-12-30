@@ -570,13 +570,17 @@ func TestGRPCDamagedValues(t *testing.T) {
 			}
 		}
 		// With an expected tag the whole user counts, so nothing is written.
-		for _, tag := range []string{upd.GetEtag(), "*"} {
-			_, err := h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Name: strp("Eve"), IfMatch: &tag})
-			expect(t, err, codes.Internal, "internal_error")
-		}
+		tag := upd.GetEtag()
+		_, err := h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Name: strp("Eve"), IfMatch: &tag})
+		expect(t, err, codes.Internal, "internal_error")
 		u := must(st.GetUser(context.Background(), tid, uid))(t)
 		if u.Name != upd.GetName() || string(u.Fields[id]) != damaged {
 			t.Fatalf("%s: stored %q with the name %q", damaged, u.Fields[id], u.Name)
+		}
+		// "*" compares nothing, so it is as no expected tag.
+		upd = must(h.users.UpdateUser(h.root(), &chabipb.UpdateUserRequest{TenantId: tid, Id: uid, Name: strp("Eve"), IfMatch: strp("*")}))(t).GetUser()
+		if upd.GetName() != "Eve" || len(upd.GetFields()) != 0 {
+			t.Fatalf("%s: updated with * %v", damaged, upd)
 		}
 
 		// They can replace the value or clear it.

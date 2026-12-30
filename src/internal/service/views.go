@@ -104,7 +104,7 @@ func adminUserViewFrom(u *domain.User, declared []*domain.UserField) (*AdminUser
 
 // adminUserViewWithoutDamaged is adminUserViewFrom that leaves a damaged value out
 // and logs the IDs of the user and the field, where one must not hide the user or
-// stop an administrator: in a list, an unlock and an update without If-Match.
+// stop an administrator: in a list, an unlock and an update that compares no tag.
 func (s *Service) adminUserViewWithoutDamaged(u *domain.User, declared []*domain.UserField) (*AdminUserView, error) {
 	fields, err := namedValues(u, declared, everyField, func(u *domain.User, f *domain.UserField) error {
 		s.log.Error("a damaged field value is left out of an answer", "user_id", u.ID, "field_id", f.ID)

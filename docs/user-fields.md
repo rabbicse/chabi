@@ -239,17 +239,19 @@ it is damaged, a stored value can have another type. Then:
   sign-in, a refresh or UserInfo. Such a sign-in opens no session, and such a refresh does not use up
   the refresh token.
 - **Some answers leave the value out, without saying so:** the lists of users and of a group's
-  members, unlocking a user, and an administrator's update of the user without `If-Match`.
+  members, unlocking a user, and an administrator's update of the user without a tag in `If-Match`.
 - **The log names the field, never the value.** Each answer that leaves a value out logs an error,
   `a damaged field value is left out of an answer`, with `user_id` and `field_id`.
 
-**To repair it,** an administrator sends an update **without** `If-Match` that sets a new value or
-clears the field with `null`. With `If-Match`, also `*`, the update answers `internal_error`. The
-answer to an update without `If-Match` has an `ETag`, but sending that one back also answers
-`internal_error` until the damaged value is replaced or cleared.
+**To repair it,** an administrator sends an update **without a tag** in `If-Match` that sets a new
+value or clears the field with `null`. `If-Match: *` is accepted too, as it compares nothing. With a
+tag, the update answers `internal_error`, because a tag covers every value. The answer to an update
+without one has an `ETag`, but sending that one back also answers `internal_error` until the damaged
+value is replaced or cleared.
 
 **On a SQL database, all values of a user are one JSON text** (`users.fields`). If that text is not
-JSON at all, Chabi cannot read the user's record, nor a list that has it. Repair it in the database.
+JSON at all, Chabi cannot read the user's record, nor a list that has it. The log names the user, not
+the text. Repair it in the database.
 
 ## Upgrading
 
