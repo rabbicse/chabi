@@ -41,8 +41,10 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   always alongside a password or another sign-in method; there is no passkey sign-up.
 - **Other companies' apps offering "Sign in with *your company*".** That needs a hosted
   consent screen, which Chabi does not have.
-- **SAML or LDAP**, or signing in through any OpenID Connect provider you name. Chabi signs
-  in with Google and GitHub only.
+- **SAML or LDAP.** Chabi signs in with Google, GitHub and
+  [OpenID Connect providers that a tenant names](authentication.md#a-generic-openid-connect-provider)
+  (new, not independently reviewed, off by default). Those need a public address and
+  RSA-signed ID tokens.
 - **A certified OpenID Connect provider, an independent security audit, or a managed
   service with a support contract.** Chabi has none of these yet.
 - **Published SDKs.** A [Go SDK](../sdk/go/README.md) and a
@@ -260,16 +262,17 @@ marks them.
   password step, off unless `CHABI_PASSKEYS` is set, always alongside a password or another
   sign-in method, with the same testing limits; and
   [sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github), off
-  unless `CHABI_SOCIAL_KEY` is set, tested against fake providers. None of these makes a
-  conformance or certification claim.
+  unless `CHABI_SOCIAL_KEY` is set, or with an
+  [OpenID Connect provider that a tenant names](authentication.md#a-generic-openid-connect-provider),
+  off unless `CHABI_SOCIAL_OIDC` is set too, all tested against fake providers. None of
+  these makes a conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is
   never sent to Chabi. Off unless `CHABI_OPAQUE_KEY` is set. The main
   sign-in sends the password over HTTPS and stores only a salted hash.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
-- **Planned, no date:** generic OpenID Connect identity providers,
-  an admin console, publishing the [Go SDK](../sdk/go/README.md) and the
+- **Planned, no date:** an admin console, publishing the [Go SDK](../sdk/go/README.md) and the
   [TypeScript SDK](../sdk/typescript/sdk/README.md) that are in the repository (new, not
   independently reviewed, not published yet), SDKs for other languages, and an independent
   security review before 1.0. See the [roadmap](roadmap.md).

@@ -579,6 +579,13 @@ fails with `not_found`, except the administration fields, which fail with
   input)`, `deleteIdentityProvider(tenantId, provider)`): `IdentityProviderInput` has
   `clientId`, `clientSecret`, `enabled`, `allowSignUp` and `allowedDomains`. Fields left out keep
   their value. The type has no field for the secret, only `clientSecretSet`.
+- **[Generic OpenID Connect providers](authentication.md#a-generic-openid-connect-provider)**
+  (new, not independently reviewed; off unless `CHABI_SOCIAL_OIDC` is set) use the same fields
+  with the name you gave the provider. `IdentityProviderInput` also has `issuer`, `scopes`,
+  `claimMapping` (`email`, `emailVerified`, `name`), `trustEmailVerified` and `displayName`, for
+  these providers only, and `IdentityProvider` returns them. If the discovery document of a new
+  provider is not accepted, `setIdentityProvider` fails with `provider_discovery_failed` and a
+  `reason` in `extensions.details`.
 - **Sign-in:** `startExternalLogin(provider, redirectUri, clientId, clientSecret, authorize)`
   returns `authorizationUrl`, `state` and `expiresIn`. Send the browser to the URL, and
   when the provider sends it back to `redirectUri`, call
@@ -592,6 +599,15 @@ fails with `not_found`, except the administration fields, which fail with
 - **Linking:** `myExternalIdentities` lists the linked accounts, `startExternalLink(provider,
   redirectUri, password)` and `finishExternalLink(provider, state, code)` link one, and
   `unlinkExternalIdentity(id, password)` removes one.
+
+```graphql
+mutation {
+  setIdentityProvider(tenantId: "…", provider: "acme-sso", input: {
+    issuer: "https://login.example.com", clientId: "chabi", clientSecret: "…",
+    claimMapping: { email: "upn" }
+  }) { provider issuer scopes claimMapping { email emailVerified name } displayName etag }
+}
+```
 
 ```graphql
 mutation {

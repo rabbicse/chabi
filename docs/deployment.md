@@ -110,9 +110,9 @@ With PostgreSQL, MySQL or MongoDB you can run any number of instances. They must
 - the same `CHABI_ISSUER` and `CHABI_ADMIN_KEY`;
 - **the same `CHABI_MFA_KEY`**, if you use MFA, and accurate clocks. With a different key,
   an instance cannot check any user's codes or recognise the others' `mfa_token`s;
-- **the same `CHABI_SOCIAL_KEY`**, if you use sign-in with Google or GitHub. With a different
-  key, an instance cannot read the providers' client secrets or the sign-in state another
-  instance made.
+- **the same `CHABI_SOCIAL_KEY` and `CHABI_SOCIAL_OIDC`**, if you use sign-in with Google,
+  GitHub or a provider that a tenant names. With a different key, an instance cannot read
+  the providers' client secrets or the sign-in state another instance made.
 
 Instances can start together. With PostgreSQL and MySQL, migrations take a lock in the
 database. With MongoDB, creating the same index more than once is safe.
@@ -413,7 +413,7 @@ To keep RS256, stop after step 1. ID tokens have their own setting,
 | `CHABI_SMTP_PASSWORD` | Same. |
 | `CHABI_MFA_KEY` | Same, **and backed up apart from the database**. See [the MFA key](#the-mfa-key). |
 | `CHABI_OPAQUE_KEY`, if you use OPAQUE sign-in | Same, **and backed up apart from the database**. Every instance needs the same value, and it cannot be changed or lost while anyone uses OPAQUE sign-in. |
-| `CHABI_SOCIAL_KEY`, if you use sign-in with Google or GitHub | Same, **and backed up apart from the database**. Every instance needs the same value. If it is changed or lost, configure the providers again. |
+| `CHABI_SOCIAL_KEY`, if you use sign-in with Google, GitHub or another provider | Same, **and backed up apart from the database**. Every instance needs the same value. If it is changed or lost, configure the providers again. |
 | Signing keys | A mounted secret or an encrypted volume. |
 | Application client secrets | In each application's own secret store. Chabi cannot show them again. |
 
@@ -434,6 +434,26 @@ The browser goes to `accounts.google.com` and `github.com` and comes back to you
 to Chabi, so Chabi needs no inbound route for it. Each call has a 10 second timeout, so a
 provider outage makes sign-ins fail with `external_sign_in_failed` and does not stop
 anything else. If Chabi runs behind an egress filter, allow those hosts.
+
+**With [`CHABI_SOCIAL_OIDC`](configuration.md#social-sign-in)** (new, not independently
+reviewed), Chabi also calls the [providers that tenants
+name](authentication.md#a-generic-openid-connect-provider): the issuer's host, and the hosts
+of the token endpoint and the keys, which can be others.
+
+- **Allow direct HTTPS to them.** Chabi ignores the proxy environment variables for these
+  calls, so a network that reaches the internet only through a proxy cannot use these
+  providers.
+- **The providers need public addresses.** Chabi
+  [refuses others](security.md#generic-openid-connect-providers). A tenant only sees
+  `provider_unreachable`; look for `provider_address_blocked` in the log, which names the
+  provider and the tenant.
+- **On a host with IPv6 only,** providers that have only IPv4 cannot be reached through the
+  NAT64 prefix `64:ff9b::/96`, because Chabi refuses it. Give the host an IPv4 route.
+- **If your network has a NAT64 prefix of its own** in public IPv6 space, Chabi does not
+  recognise it. Block it for Chabi, or a tenant administrator could reach internal IPv4
+  addresses through it.
+- **An egress filter is a good second barrier** in any case: block your internal networks for
+  Chabi, except the database and what else it needs.
 
 ### The MFA key
 
@@ -466,6 +486,10 @@ down migrations.
 3. Either start the new version (it migrates on startup), or run `chabi migrate`
    first with `CHABI_AUTO_MIGRATE=false`.
 
+With `CHABI_AUTO_MIGRATE=false`, do not skip `chabi migrate`. On MongoDB, Chabi does not start
+while an index is missing. On SQLite, PostgreSQL and MySQL it does not check: it starts, and
+the calls that need the new tables or columns fail with `internal_error`.
+
 To roll back a release that migrated the schema, restore the backup.
 
 **Versions without MFA ignore it.** If one uses a database where users have turned MFA
@@ -478,6 +502,11 @@ but does not enforce a tenant's rules: users an `mfa_required` rule covers can s
 only a password, and only the server's own password and lockout limits apply. Update
 **every** instance before you turn a rule on, and turn the rules off before you go back to
 an older version.
+
+**Versions without generic providers keep linked accounts at a password reset.** While one is
+still running, a reset that it handles leaves the user's Google and GitHub links in place. It
+also answers `provider_not_configured` for a provider that a tenant named. Update **every**
+instance before you set `CHABI_SOCIAL_OIDC`.
 
 ## Backup and restore
 

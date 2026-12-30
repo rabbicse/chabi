@@ -122,7 +122,7 @@ A failed RPC returns a gRPC status. Its code tells the kind of failure:
 
 | gRPC code | REST status | Meaning |
 |---|---|---|
-| `INVALID_ARGUMENT` | 400, 422 | The request is invalid, or an idempotency key was reused with a different request (`idempotency_key_reused`, REST `422`). Check the `reason`. |
+| `INVALID_ARGUMENT` | 400, 422 | The request is invalid, an idempotency key was reused with a different request (`idempotency_key_reused`, REST `422`), or a new generic provider's discovery document was not accepted (`provider_discovery_failed`, REST `422`). Check the `reason`. |
 | `UNAUTHENTICATED` | 401 | Credentials are missing or wrong. |
 | `PERMISSION_DENIED` | 403 | The caller is known but may not do this. |
 | `NOT_FOUND` | 404 | No such resource in this tenant. |
@@ -405,6 +405,14 @@ answers `PERMISSION_DENIED`, reason `social_login_unavailable`.
   `/api/v1/tenants/{tenant_id}/identity-providers` do. The messages have no field for the
   secret, only `client_secret_set`. `SetIdentityProviderRequest` changes only the fields that
   are set.
+- **[Generic OpenID Connect providers](authentication.md#a-generic-openid-connect-provider)**
+  (new, not independently reviewed; off unless `CHABI_SOCIAL_OIDC` is set) use the same RPCs
+  with the name you gave the provider. `issuer`, `scopes`, `claim_mapping`,
+  `trust_email_verified` and `display_name` (fields 10 to 14 of `SetIdentityProviderRequest`
+  and of `IdentityProvider`) are for these providers only. In the request, `scopes` is a
+  message: set it with an empty list for `openid` alone. If the discovery document of a new
+  provider is not accepted, `SetIdentityProvider` fails with `INVALID_ARGUMENT`, reason
+  `provider_discovery_failed`, and the cause is under `reason` in the `ErrorInfo` metadata.
 
 ### TenantService
 

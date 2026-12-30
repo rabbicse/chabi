@@ -195,7 +195,8 @@ It also has limits:
 - **A tenant administrator can turn the rule off,** so a stolen administrator token can
   too. The change is audited as `tenant.policy.updated`.
 - **MFA applies when signing in.** Refreshing a session, and changing or resetting the
-  password, do not need a code. A password reset does not turn MFA off.
+  password, do not need a code. A password reset does not turn MFA off, not even MFA that
+  someone else set up.
 - **Administrators can turn MFA off without a code,** including their own, so a stolen
   administrator token or the root admin key can do it too. This is recorded as
   `user.mfa.reset`, and the user gets an email.
@@ -458,7 +459,8 @@ Limits:
 client of the providers' authorization code flow with PKCE, with a checked ID token for
 Google. Chabi makes no claim of OpenID Connect certification or conformance for it, and is
 not an OpenID Provider for this feature. The code is in `internal/social`, which uses only
-the standard library and Chabi's own `jwt` package.
+the standard library and Chabi's own packages. Providers that a tenant names follow these
+rules too, with the differences [below](#generic-openid-connect-providers).
 
 What it protects against, and how:
 
@@ -473,19 +475,25 @@ What it protects against, and how:
   flow (sign-in or link), the user who started a link, and, in the authorization code flow,
   the authorization request. Only its hash is stored, and the PKCE verifier and nonce are
   stored sealed.
-- **PKCE with S256 is used for both providers,** and the verifier is sent at the token
+- **PKCE with S256 is used for every provider,** and the verifier is sent at the token
   exchange. For Google the ID token must carry the nonce of this sign-in.
 - **The ID token is checked** before anything in it is used: RS256 only, signature against
   Google's keys, issuer, audience (only your client ID), `azp`, expiry, issue time, nonce,
   `email_verified` as the JSON `true`, and `hd` against the tenant's `allowed_domains`.
   GitHub's email must be both primary and verified.
-- **Outbound calls are limited.** Fixed endpoints, 10 seconds, no redirects followed, bodies
-  read up to 1 MiB, non-2xx answers and GitHub's 200-with-`error` refused.
+- **Outbound calls are limited.** Fixed endpoints for Google and GitHub, 10 seconds, no
+  redirects followed, bodies read up to 1 MiB, non-2xx answers and GitHub's
+  200-with-`error` refused.
 - **The callback must be registered.** `redirect_uri` is compared character for character with
   the application's `redirect_uris` at the start and again at the finish.
 - **MFA still applies,** to a code or a security key. A locked or disabled user stays out.
 - **Linking and unlinking need the password** (or a recent sign-in for a user without one).
   The only way in cannot be unlinked.
+- **A password reset removes every linked account,** as it does passkeys: before the new
+  password is set and again after the sessions end, also while social sign-in is off. A reset
+  is how a user takes an account back, so no link that someone else made may outlive it. If
+  the links cannot be removed, the reset fails and the password stays as it was. The reset
+  email says that links are removed, and each removal is audited. A password change keeps them.
 - **Secrets stay secret.** Provider client secrets are stored sealed with `CHABI_SOCIAL_KEY`
   and never returned, audited or logged. Codes, states, verifiers, nonces, ID tokens,
   provider tokens and provider response bodies are not logged or audited either. Only a
@@ -516,6 +524,14 @@ Limits:
 - **The last sign-in method check counts every linked account,** including one whose provider
   was turned off or removed later. A user without a password can be left with only a link
   that cannot sign in. [Password reset](authentication.md#password-reset) is the way back.
+- **MFA that someone else turned on survives a password reset.** Someone who made the account
+  in advance, or got into it, can turn MFA on. The reset takes their links, passkeys and
+  sessions away, but the owner is then asked for a code they do not have. That locks the owner
+  out and lets nobody in. An administrator turns the MFA off.
+- **A link in progress can survive a password reset.** If its finish arrives at the same
+  moment as the second removal, the link can remain. The user can remove it from their list.
+- **A reset can fail after it removed the links,** if the database fails at that moment. A
+  user without a password then has no way in until they ask for another reset.
 - **The provider's email is not the user's email.** The link keeps the email the provider
   sent when it was linked, and a changed email at the provider does not change the user's.
 - **Provider keys are cached.** Google's signing keys are cached for up to an hour and
@@ -527,6 +543,74 @@ Limits:
   providers' own behavior (their consent screens, rate limits, changes to their APIs) is
   not tested.
 - **New, not independently reviewed.** Treat it as such until it has had an outside review.
+
+### Generic OpenID Connect providers
+
+[Providers that a tenant names](authentication.md#a-generic-openid-connect-provider) are **new
+and not independently reviewed**, and off unless `CHABI_SOCIAL_OIDC` is set. Chabi makes no
+claim of OpenID Connect certification or conformance for them.
+
+**What you allow when you turn it on.** An administrator of any tenant can make your server
+send a `GET` to a public HTTPS address of their choice, on any port. If the answer is an
+acceptable discovery document, sign-ins also send a `GET` to the `jwks_uri` and a `POST` to
+the `token_endpoint` it names. The administrator never sees an answer, only one of a few fixed
+reasons. If your tenants are not people you trust with that, leave the switch off: there is no
+list of allowed issuers.
+
+What it protects against, and how:
+
+- **Internal addresses are not reached.** Chabi connects only to public addresses. It refuses
+  loopback, private, link-local (cloud metadata services among them), carrier-grade NAT,
+  documentation and other reserved ranges, for IPv4 and IPv6. The check is made on the address
+  that is being connected to, after the DNS lookup, for every connection. A name that points to
+  an internal address, or changes between two lookups, is refused too.
+- **Only `https`, no redirects, no proxy.** The proxy environment variables are ignored,
+  because behind a proxy the check would see the proxy's address. No setting relaxes these
+  rules.
+- **Calls are bounded:** 10 seconds in all, 1 MiB for an answer, 64 KiB for its headers, 32
+  keys of at most 8192 bits. A provider that answers slowly delays only its own sign-ins.
+- **A tenant does not learn that an address was refused.** It sees `provider_unreachable`, in
+  the answer and in the audit trail. The server's log says `provider_address_blocked`.
+- **The ID token is checked** as [described](authentication.md#what-the-provider-is-asked). The
+  user is always the token's `sub`; no setting can name another member.
+- **Nothing is signed in or linked by email,** as for Google. A sign-up needs an email that the
+  provider says is verified, and a tenant that trusts the provider for it. The address then gets
+  an email about the new account.
+- **A provider's name is not its identity.** The issuer cannot be changed, and each link and
+  each sign-in in progress remembers it. A provider created again under an old name with another
+  issuer signs in none of the old users.
+
+Limits:
+
+- **Trusting a provider's `email_verified` means trusting how it checks addresses,** and
+  whoever runs it. With sign-up on, it can make an account for an address whose owner was never
+  asked, before the owner comes. The owner takes the account back with a
+  [password reset](authentication.md#password-reset), except for MFA (see above).
+- **Two providers of one tenant can be mixed up.** A dishonest provider can send the browser on
+  to an honest one, and so receive the honest provider's code, with its PKCE verifier. It
+  has no client secret for the honest provider, which redeeming the code needs, and Chabi does
+  not sign anyone in with that code. Chabi does not check the `iss` parameter that some
+  providers add to the callback. To prevent mix-up, register a different callback URL at each
+  provider, and accept at each only answers to sign-ins started at that provider.
+- **NAT64 is recognised only in part.** The well-known prefixes (`64:ff9b::/96` and
+  `64:ff9b:1::/48`) are refused. A prefix of your own inside public IPv6 space (`2000::/3`)
+  looks like any public address, so an address in it that translates to an internal IPv4
+  address is **not** refused. If your network has one, block it for Chabi there. See also
+  [deployment](deployment.md#social-sign-in).
+- **Services that are public by address but meant for your network** are not recognised. A
+  service on a public address that trusts your server's address must check more than that.
+- **A refused address answers faster than one that does not respond.** The reason is the same,
+  but the time is not.
+- **Keys and discovery documents are cached** for up to an hour, on each instance. A key that
+  the provider withdraws can verify tokens for that long.
+- **The refetch limits are per cached issuer.** A failed fetch is not repeated for a minute, and
+  an unknown key ID refetches the keys at most once a minute. Each instance keeps 256 issuers.
+  When one is dropped to make room, its limits are forgotten with it, so the next sign-in
+  fetches at once.
+- **Every start at a failing provider writes an audit event.** The limit per IP is what bounds
+  them.
+- **A link that no longer works still counts as a way to sign in,** also after its provider got
+  another issuer. A user without a password uses a password reset.
 
 ## OPAQUE sign-in (experimental)
 
@@ -965,6 +1049,9 @@ The SBOM (`chabi_<version>.spdx.json`) is attached to each GitHub release.
       new and not independently reviewed. If you set it, use a secret manager, give every
       instance the same value and back it up apart from the database. Leave `allow_sign_up`
       off for a provider unless you accept the accounts it creates.
+- [ ] Leave `CHABI_SOCIAL_OIDC` off unless you trust every tenant's administrators to choose
+      public addresses that your server calls. See
+      [generic providers](#generic-openid-connect-providers) (new, not independently reviewed).
 - [ ] `CHABI_REQUIRE_EMAIL_VERIFICATION=true`: unverified addresses cannot sign in,
       and registration stops revealing which addresses have accounts.
 - [ ] Set `CHABI_TRUST_PROXY_HEADERS=true` **only** behind a proxy that overwrites
