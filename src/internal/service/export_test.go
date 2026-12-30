@@ -68,3 +68,6 @@ var (
 	ValidWebhookFilters = validWebhookFilters
 	WebhookMatches      = webhookMatches
 )
+
+// AuditWebhook exposes auditWebhook.
+var AuditWebhook = (*Service).auditWebhook

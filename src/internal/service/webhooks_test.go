@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,7 +187,7 @@ func TestWebhookLifecycle(t *testing.T) {
 		}
 
 		m := meta
-		m.IfMatch = service.ETag(got)
+		m.IfMatch = service.WebhookETag(got)
 		updated, err := w.Svc.UpdateWebhook(ctx, tenantID, created.ID, service.WebhookInput{
 			URL: ptr("https://other.example/b"), Description: ptr("new"),
 			EventTypes: &[]string{"*"}, Enabled: ptr(false)}, m)
@@ -424,6 +426,7 @@ func TestWebhookAuditHoldsNoSecret(t *testing.T) {
 
 	before := len(events(w.tenant.ID))
 	mu.Lock()
+	clean("the log of the tenant run", logs.String())
 	logs.Reset()
 	mu.Unlock()
 	global := run("")
@@ -441,7 +444,7 @@ func TestWebhookAuditHoldsNoSecret(t *testing.T) {
 		t.Errorf("%d log lines: %s", n, text)
 	}
 	for _, x := range []string{"action=webhook.created", "action=webhook.updated", "action=webhook.secret_rotated",
-		"action=webhook.deleted", "webhook_id=" + global, "host=hooks.example"} {
+		"action=webhook.deleted", "webhook_id=" + global, "host=hooks.example", "status=active"} {
 		if !strings.Contains(text, x) {
 			t.Errorf("the log lacks %q: %s", x, text)
 		}
@@ -505,6 +508,11 @@ func TestWebhookFilters(t *testing.T) {
 		wantInvalid(t, fmt.Sprintf("create %q", f), err, "event_types")
 		_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, kept.ID, service.WebhookInput{EventTypes: &f}, meta)
 		wantInvalid(t, fmt.Sprintf("update %q", f), err, "event_types")
+	}
+	var de *domain.Error
+	if err := service.ValidWebhookFilters([]string{strings.Repeat("a", 101)}); !errors.As(err, &de) ||
+		!strings.Contains(de.Details["event_types"], "100 characters") {
+		t.Errorf("a long filter: %v", err)
 	}
 	_, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{URL: ptr("https://a.example/")}, meta)
 	wantInvalid(t, "create without event types", err, "event_types")
@@ -588,4 +596,233 @@ func TestWebhooksAreTenantScoped(t *testing.T) {
 			}
 		}
 	})
+}
+
+// recordFailure records a failed delivery as the worker would.
+func (w *world) recordFailure(st store.Store, tenantID, id string) (disabled bool) {
+	w.t.Helper()
+	now := w.Clock.Now()
+	disabled, err := st.RecordWebhookResult(ctx, tenantID, id,
+		store.WebhookResult{At: now, DisableIfFailingSince: now.Add(-24 * time.Hour), MinFailures: 5})
+	must(w.t, err)
+	return disabled
+}
+
+// The entity tag covers what an administrator set, not what deliveries count,
+// so a delivery between a read and an update does not refuse the update.
+func TestWebhookETag(t *testing.T) {
+	w, _ := newHookWorld(t)
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	got, err := w.Svc.GetWebhook(ctx, w.tenant.ID, e.ID)
+	must(t, err)
+	m := meta
+	m.IfMatch = service.WebhookETag(got)
+	if m.IfMatch != service.WebhookETag(e) {
+		t.Error("the tag of a new endpoint differs from the tag of its read")
+	}
+
+	w.Clock.Advance(time.Second)
+	w.recordFailure(w.Store, w.tenant.ID, e.ID)
+	if tag := service.WebhookETag(w.storedHook(w.tenant.ID, e.ID)); tag != m.IfMatch {
+		t.Error("a failed delivery changed the tag")
+	}
+	_, err = w.Store.RecordWebhookResult(ctx, w.tenant.ID, e.ID, store.WebhookResult{Success: true, At: w.Clock.Now()})
+	must(t, err)
+	w.recordFailure(w.Store, w.tenant.ID, e.ID)
+	_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Description: ptr("mine")}, m)
+	must(t, err)
+
+	// That edit changed the tag.
+	_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Description: ptr("stale")}, m)
+	wantErr(t, err, service.ErrPreconditionFailed)
+	if got := w.storedHook(w.tenant.ID, e.ID); got.Description != "mine" {
+		t.Errorf("description %q", got.Description)
+	}
+
+	// Every configuration field is in the tag.
+	base := w.storedHook(w.tenant.ID, e.ID)
+	later := base.UpdatedAt.Add(time.Hour)
+	for name, change := range map[string]func(*domain.WebhookEndpoint){
+		"id":                    func(e *domain.WebhookEndpoint) { e.ID = "x" },
+		"tenant":                func(e *domain.WebhookEndpoint) { e.TenantID = "x" },
+		"url":                   func(e *domain.WebhookEndpoint) { e.URL = "x" },
+		"description":           func(e *domain.WebhookEndpoint) { e.Description = "x" },
+		"event types":           func(e *domain.WebhookEndpoint) { e.EventTypes = []string{"x"} },
+		"status":                func(e *domain.WebhookEndpoint) { e.Status = domain.WebhookDisabled },
+		"disabled reason":       func(e *domain.WebhookEndpoint) { e.DisabledReason = "x" },
+		"previous secret until": func(e *domain.WebhookEndpoint) { e.PreviousSecretUntil = &later },
+		"created":               func(e *domain.WebhookEndpoint) { e.CreatedAt = later },
+		"updated":               func(e *domain.WebhookEndpoint) { e.UpdatedAt = later },
+	} {
+		changed := *base
+		change(&changed)
+		if service.WebhookETag(&changed) == service.WebhookETag(base) {
+			t.Errorf("%s is not in the tag", name)
+		}
+	}
+}
+
+// A secret sealed under another key cannot sign anything, so rotation does not
+// keep it.
+func TestWebhookRotationDropsAnUnreadableSecret(t *testing.T) {
+	w, f := newHookWorld(t)
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	env := testutil.NewEnv(t, w.Store, func(o *service.Options) {
+		hookOptions(f)(o)
+		o.WebhookKey = []byte("another key, 32 bytes long......")
+		o.Clock = w.Clock.Now
+	})
+	got, secret, err := env.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, meta)
+	must(t, err)
+	stored := w.storedHook(w.tenant.ID, e.ID)
+	for _, x := range []*domain.WebhookEndpoint{got, stored} {
+		if x.PreviousSecret != "" || x.PreviousSecretUntil != nil {
+			t.Errorf("kept a secret that cannot be opened: %q until %v", x.PreviousSecret, x.PreviousSecretUntil)
+		}
+	}
+	if plain, err := service.OpenWebhookSecret(env.Svc, purposeWebhook, e.ID, stored.Secret); err != nil || string(plain) != secret {
+		t.Errorf("the new secret: %v", err)
+	}
+}
+
+// secretsOf opens the current and the previous secret of a stored endpoint.
+func (w *world) secretsOf(id string) (current, previous string) {
+	w.t.Helper()
+	e := w.storedHook(w.tenant.ID, id)
+	open := func(sealed string) string {
+		w.t.Helper()
+		plain, err := service.OpenWebhookSecret(w.Svc, purposeWebhook, id, sealed)
+		must(w.t, err)
+		return string(plain)
+	}
+	return open(e.Secret), open(e.PreviousSecret)
+}
+
+// There is one previous slot: a second rotation within the overlap drops the
+// oldest secret and restarts the overlap.
+func TestWebhookSecondRotation(t *testing.T) {
+	w, _ := newHookWorld(t)
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	_, first, err := w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, meta)
+	must(t, err)
+	w.Clock.Advance(time.Hour)
+	got, second, err := w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, meta)
+	must(t, err)
+	if current, previous := w.secretsOf(e.ID); current != second || previous != first {
+		t.Error("want the second secret, then the first")
+	}
+	if got.PreviousSecretUntil == nil || !got.PreviousSecretUntil.Equal(w.Clock.Now().Add(24*time.Hour)) {
+		t.Errorf("overlap until %v", got.PreviousSecretUntil)
+	}
+}
+
+// readTogether holds the first two reads of an endpoint until both are made,
+// so that two writes start from the same record.
+type readTogether struct {
+	store.Store
+	armed atomic.Bool
+	reads atomic.Int32
+	both  sync.WaitGroup
+}
+
+func (r *readTogether) GetWebhookEndpoint(ctx context.Context, tenantID, id string) (*domain.WebhookEndpoint, error) {
+	e, err := r.Store.GetWebhookEndpoint(ctx, tenantID, id)
+	if r.armed.Load() && r.reads.Add(1) <= 2 {
+		r.both.Done()
+		r.both.Wait()
+	}
+	return e, err
+}
+
+// Of two rotations at once neither secret is lost: the one that writes second
+// reads again, and keeps the other's as the previous secret.
+func TestWebhookConcurrentRotations(t *testing.T) {
+	st := &readTogether{Store: memory.New()}
+	env := testutil.NewEnv(t, st, hookOptions(&fakeSender{}))
+	w := &world{Env: env, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+
+	st.both.Add(2)
+	st.armed.Store(true)
+	var secrets [2]string
+	var errs [2]error
+	var done sync.WaitGroup
+	for i := range secrets {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			_, secrets[i], errs[i] = w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, meta)
+		}()
+	}
+	done.Wait()
+	st.armed.Store(false)
+	must(t, errs[0])
+	must(t, errs[1])
+	current, previous := w.secretsOf(e.ID)
+	got, want := []string{current, previous}, []string{secrets[0], secrets[1]}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Error("a rotation was overwritten")
+	}
+}
+
+// Failures at the old address must not count against a new one.
+func TestWebhookURLChangeClearsFailures(t *testing.T) {
+	st := &afterUpdate{Store: memory.New()}
+	env := testutil.NewEnv(t, st, hookOptions(&fakeSender{}))
+	w := &world{Env: env, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	// Four failures over more than a day: one more would disable it.
+	w.recordFailure(st, w.tenant.ID, e.ID)
+	w.Clock.Advance(25 * time.Hour)
+	for range 3 {
+		w.recordFailure(st, w.tenant.ID, e.ID)
+	}
+
+	got, err := w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID,
+		service.WebhookInput{URL: ptr("https://hooks.example/"), Description: ptr("same address")}, meta)
+	must(t, err)
+	if stored := w.storedHook(w.tenant.ID, e.ID); got.ConsecutiveFailures != 4 || got.FailingSince == nil ||
+		stored.ConsecutiveFailures != 4 || stored.FailingSince == nil {
+		t.Fatalf("an unchanged URL cleared the failures: %+v", stored)
+	}
+
+	st.hook = func(*domain.WebhookEndpoint) {
+		if w.recordFailure(st.Store, w.tenant.ID, e.ID) {
+			t.Error("disabled by the failures of the old URL")
+		}
+	}
+	got, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{URL: ptr("https://new.example/")}, meta)
+	must(t, err)
+	if got.ConsecutiveFailures != 0 || got.FailingSince != nil {
+		t.Errorf("returned %+v", got)
+	}
+	if stored := w.storedHook(w.tenant.ID, e.ID); stored.Status != domain.WebhookActive || stored.ConsecutiveFailures != 1 {
+		t.Errorf("stored %+v", stored)
+	}
+}
+
+// The log line of a server-wide endpoint carries the metadata that the audit
+// event of a tenant's would.
+func TestWebhookServerWideLogHasMetadata(t *testing.T) {
+	logs := &bytes.Buffer{}
+	svc, err := service.New(memory.New(), testutil.KeyRing(t), nil,
+		service.Options{Issuer: "https://id.test", WebhookKey: webhookKey},
+		slog.New(slog.NewTextHandler(logs, nil)))
+	must(t, err)
+	logs.Reset()
+	service.AuditWebhook(svc, ctx, &domain.WebhookEndpoint{ID: "w1", URL: hookURL}, "webhook.disabled",
+		service.Meta{ActorType: "system"}, map[string]string{"reason": domain.WebhookReasonFailures})
+	text := logs.String()
+	for _, x := range []string{"action=webhook.disabled", "reason=failures", "host=hooks.example"} {
+		if !strings.Contains(text, x) {
+			t.Errorf("the log lacks %q: %s", x, text)
+		}
+	}
+	if strings.Contains(text, "s3cr3t") || strings.Contains(text, "token=abc") {
+		t.Errorf("the log holds the URL: %s", text)
+	}
 }

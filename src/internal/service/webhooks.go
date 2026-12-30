@@ -27,7 +27,6 @@ const (
 	// webhookMaxFilterLength keeps a filter list small enough to store on
 	// every database.
 	webhookMaxFilterLength = 100
-	webhookMaxURL          = 2048
 
 	webhookLease       = time.Minute
 	webhookBatch       = 20
@@ -131,8 +130,30 @@ func (s *Service) ListWebhooks(ctx context.Context, tenantID string, req PageReq
 		})
 }
 
-// UpdateWebhook changes an endpoint. Enabling a disabled one forgets its
-// failures. A rotated-out secret whose overlap has ended is dropped.
+// WebhookETag is the entity tag of an endpoint: of what an administrator sets
+// and of its status, not of what deliveries count (the last success and
+// failure and the run of failures), so that a delivery does not refuse an
+// update. UpdateWebhook checks If-Match against it, and REST, GraphQL and gRPC
+// must answer this tag, not ETag of the record or of their own
+// representation. As the tag leaves the counters out, a read must not answer
+// If-None-Match: a 304 would hide counters that have changed.
+func WebhookETag(e *domain.WebhookEndpoint) string { return ETag(webhookTagged(e)) }
+
+// webhookTagged is what WebhookETag covers.
+func webhookTagged(e *domain.WebhookEndpoint) any {
+	return struct {
+		ID, TenantID, URL, Description string
+		EventTypes                     []string
+		Status, DisabledReason         string
+		PreviousSecretUntil            *time.Time
+		CreatedAt, UpdatedAt           time.Time
+	}{e.ID, e.TenantID, e.URL, e.Description, e.EventTypes, e.Status, e.DisabledReason,
+		e.PreviousSecretUntil, e.CreatedAt, e.UpdatedAt}
+}
+
+// UpdateWebhook changes an endpoint. Enabling a disabled one, or giving an
+// active one another URL, forgets its failures. A rotated-out secret whose
+// overlap has ended is dropped.
 func (s *Service) UpdateWebhook(ctx context.Context, tenantID, id string, in WebhookInput, m Meta) (*domain.WebhookEndpoint, error) {
 	if err := s.webhookScope(ctx, tenantID); err != nil {
 		return nil, err
@@ -142,10 +163,10 @@ func (s *Service) UpdateWebhook(ctx context.Context, tenantID, id string, in Web
 		if e, err = s.store.GetWebhookEndpoint(ctx, tenantID, id); err != nil {
 			return err
 		}
-		if err := checkIfMatch(m.IfMatch, e); err != nil {
+		if err := checkIfMatch(m.IfMatch, webhookTagged(e)); err != nil {
 			return err
 		}
-		read, wasDisabled := e.UpdatedAt, e.Status == domain.WebhookDisabled
+		read, wasDisabled, oldURL := e.UpdatedAt, e.Status == domain.WebhookDisabled, e.URL
 		if err := s.applyWebhookInput(e, in); err != nil {
 			return err
 		}
@@ -153,9 +174,10 @@ func (s *Service) UpdateWebhook(ctx context.Context, tenantID, id string, in Web
 			e.PreviousSecret, e.PreviousSecretUntil = "", nil
 		}
 		e.UpdatedAt = s.touch(read)
-		if wasDisabled && e.Status == domain.WebhookActive {
-			// Before the write that makes it active: a delivery that fails
-			// right after it must not find the old count and disable it again.
+		if e.Status == domain.WebhookActive && (wasDisabled || e.URL != oldURL) {
+			// The failures were of an endpoint that was off, or of another
+			// address. Cleared before the write: a delivery that fails
+			// right after it must not find the old count and disable it.
 			if err := s.store.ClearWebhookFailures(ctx, tenantID, id); err != nil {
 				return err
 			}
@@ -189,7 +211,8 @@ func (s *Service) DeleteWebhook(ctx context.Context, tenantID, id string, m Meta
 
 // RotateWebhookSecret gives an endpoint a new signing secret and returns it.
 // The old one goes on signing, next to the new one, for
-// webhookRotationOverlap; an older one still in its overlap is dropped.
+// webhookRotationOverlap; an older one still in its overlap is dropped. A current one that
+// cannot be opened, as after a change of key, is not kept.
 func (s *Service) RotateWebhookSecret(ctx context.Context, tenantID, id string, m Meta) (*domain.WebhookEndpoint, string, error) {
 	if err := s.webhookScope(ctx, tenantID); err != nil {
 		return nil, "", err
@@ -200,8 +223,12 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, tenantID, id string, 
 		if e, err = s.store.GetWebhookEndpoint(ctx, tenantID, id); err != nil {
 			return err
 		}
-		read, until := e.UpdatedAt, s.now().Add(webhookRotationOverlap)
-		e.PreviousSecret, e.PreviousSecretUntil = e.Secret, &until
+		read := e.UpdatedAt
+		e.PreviousSecret, e.PreviousSecretUntil = "", nil
+		if _, err := s.webhookVault.Open(sealWebhook, e.ID, e.Secret); err == nil {
+			until := s.now().Add(webhookRotationOverlap)
+			e.PreviousSecret, e.PreviousSecretUntil = e.Secret, &until
+		}
 		secret = s.newWebhookSecret(e)
 		e.UpdatedAt = s.touch(read)
 		return s.store.UpdateWebhookEndpoint(ctx, e, read)
@@ -281,7 +308,10 @@ func validWebhookFilters(f []string) error {
 		return domain.Invalid("event_types", "must have between 1 and "+itoa(webhookMaxFilters)+" entries")
 	}
 	for _, x := range f {
-		if len(x) > webhookMaxFilterLength || !webhookFilterRe.MatchString(x) {
+		if len(x) > webhookMaxFilterLength {
+			return domain.Invalid("event_types", "each entry must be at most "+itoa(webhookMaxFilterLength)+" characters")
+		}
+		if !webhookFilterRe.MatchString(x) {
 			return domain.Invalid("event_types", `each entry must be "*", an event type such as user.created, or a prefix such as user.*`)
 		}
 	}
@@ -309,8 +339,11 @@ func (s *Service) auditWebhook(ctx context.Context, e *domain.WebhookEndpoint, t
 		host = u.Hostname()
 	}
 	if e.TenantID == "" {
-		s.log.Info("server-wide webhook changed", "action", typ, "webhook_id", e.ID, "host", host,
-			"actor", m.ActorType, "actor_id", m.ActorID)
+		attrs := []any{"action", typ, "webhook_id", e.ID, "host", host, "actor", m.ActorType, "actor_id", m.ActorID}
+		for _, k := range slices.Sorted(maps.Keys(md)) {
+			attrs = append(attrs, k, md[k])
+		}
+		s.log.Info("server-wide webhook changed", attrs...)
 		return
 	}
 	md = maps.Clone(md)
