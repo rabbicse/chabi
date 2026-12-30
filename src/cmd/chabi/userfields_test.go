@@ -24,6 +24,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/server"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/sqlstore"
 	"github.com/rabbicse/chabi/src/internal/webhook/webhooktest"
 	graphqlapi "github.com/rabbicse/chabi/src/transport/graphql"
@@ -108,6 +109,41 @@ func TestPostgresUserFieldsMigrationKeepsData(t *testing.T) {
 
 func TestSQLiteUserFieldsMigrationKeepsData(t *testing.T) {
 	checkUserFieldsMigration(t, sqliteDB(t), sqlstore.DialectSQLite, "0020_user_fields")
+}
+
+// TestUnreadableUserFieldsNameTheUser: users.fields that is not JSON stops every
+// read of the user. The error says which row to repair and repeats no part of it.
+func TestUnreadableUserFieldsNameTheUser(t *testing.T) {
+	ctx, db := context.Background(), sqliteDB(t)
+	st := migrated(t, db, sqlstore.DialectSQLite)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	tenant := &domain.Tenant{ID: security.NewID(), Name: "acme", Slug: "acme", Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateTenant(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	var ada, bob string
+	for id, email := range map[*string]string{&ada: "ada@example.com", &bob: "bob@example.com"} {
+		*id = security.NewID()
+		if err := st.CreateUser(ctx, &domain.User{ID: *id, TenantID: tenant.ID, Email: email, Name: "x", PasswordHash: "x",
+			Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, raw := range []string{`{"f":"CANARY"`, `CANARY`, `["CANARY"]`} {
+		if _, err := db.Exec("UPDATE users SET fields = ? WHERE id = ?", raw, ada); err != nil {
+			t.Fatal(err)
+		}
+		_, one := st.GetUser(ctx, tenant.ID, ada)
+		_, _, all := st.ListUsers(ctx, tenant.ID, store.UserFilter{}, store.Page{})
+		for what, err := range map[string]error{"GetUser": one, "ListUsers": all} {
+			if err == nil {
+				t.Fatalf("%s reads %s", what, raw)
+			}
+			if s := err.Error(); !strings.Contains(s, ada) || strings.Contains(s, bob) || strings.Contains(s, "CANARY") || strings.Contains(s, "invalid character") {
+				t.Errorf("%s of %s: %q, want the ID %s and no part of the values", what, raw, s, ada)
+			}
+		}
+	}
 }
 
 // checkUserFieldsMigration migrates a database that has a user and an

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -34,16 +35,17 @@ func valuesToJSON(values map[string]json.RawMessage) (string, error) {
 	return string(bytes.TrimSuffix(b.Bytes(), []byte("\n"))), nil
 }
 
-// valuesFromJSON reads users.fields. It is NULL on MySQL for a user from before
-// the column, which reads as no values.
-func valuesFromJSON(v sql.NullString) (map[string]json.RawMessage, error) {
+// valuesFromJSON reads users.fields of a user. It is NULL on MySQL for a user from
+// before the column, which reads as no values.
+func valuesFromJSON(userID string, v sql.NullString) (map[string]json.RawMessage, error) {
 	if !v.Valid || v.String == "{}" {
 		return nil, nil
 	}
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(v.String), &values); err != nil {
-		// Not err itself, which can quote a part of the values.
-		return nil, errors.New("users.fields is not a JSON object")
+		// The user, for whoever repairs the row, and not err itself, which can
+		// quote a part of the values.
+		return nil, fmt.Errorf("users.fields of user %s is not a JSON object", userID)
 	}
 	return values, nil
 }
