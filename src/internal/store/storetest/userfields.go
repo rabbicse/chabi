@@ -181,6 +181,24 @@ func testUserFieldValues(t *testing.T, f fixture) {
 	last := ts(time.Minute)
 	must(t, f.st.ClearLoginFailures(ctx, tn.ID, u.ID, &last))
 	stored(values())
+	must(t, f.st.LockUser(ctx, tn.ID, u.ID, ts(time.Hour)))
+	stored(values())
+	must(t, f.st.RecordLogin(ctx, tn.ID, u.ID, ts(2*time.Minute)))
+	stored(values())
+	must(t, f.st.SetOPAQUERecord(ctx, f.opaqueRecord(u, 1), ts(0), ts(0))) // leaves updated_at at ts(0) for the updates below
+	stored(values())
+	f.mfa(u)
+	stored(values())
+	mfa, err := f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	confirmed := ts(time.Minute)
+	mfa.ConfirmedAt, mfa.LastStep, mfa.RecoveryHashes = &confirmed, 1, []string{"hash"}
+	must(t, f.st.UpdateMFA(ctx, mfa))
+	stored(values())
+	mfa, err = f.st.GetMFA(ctx, tn.ID, u.ID)
+	must(t, err)
+	must(t, f.st.DeleteMFA(ctx, mfa))
+	stored(values())
 
 	// An update replaces them all, unless it is stale.
 	got, err = f.st.GetUser(ctx, tn.ID, u.ID)
