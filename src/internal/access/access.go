@@ -94,6 +94,16 @@ func (g *Gate) TenantAdmin(ctx context.Context, token, tenantID string, m servic
 	return m, nil
 }
 
+// WebhookAdmin authorises management of the webhook endpoints of one tenant.
+// The empty tenant ID means the server-wide endpoints, which only the root key
+// manages. It is never passed to TenantAdmin.
+func (g *Gate) WebhookAdmin(ctx context.Context, token, tenantID string, m service.Meta) (service.Meta, error) {
+	if tenantID == "" {
+		return g.Root(ctx, token, m)
+	}
+	return g.TenantAdmin(ctx, token, tenantID, m)
+}
+
 // Client authenticates the calling application. origin is the browser's
 // Origin header, empty for other callers.
 func (g *Gate) Client(ctx context.Context, clientID, secret, origin string, requireConfidential bool) (*domain.Application, error) {

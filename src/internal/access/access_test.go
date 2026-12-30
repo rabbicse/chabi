@@ -60,6 +60,73 @@ func TestTenantAdminNeedsATenant(t *testing.T) {
 	}
 }
 
+func TestWebhookAdminNeedsRootForTheServer(t *testing.T) {
+	env := testutil.NewEnv(t, memory.New(), nil)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const password = "correct horse battery"
+	// newTenant returns its ID and the access tokens of its administrator and
+	// of a user without a role.
+	newTenant := func(slug string) (id, admin, user string) {
+		t.Helper()
+		tn, err := env.Svc.CreateTenant(ctx, service.TenantInput{Slug: &slug, Name: &slug}, service.Meta{})
+		must(err)
+		app, _, err := env.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, service.Meta{})
+		must(err)
+		signIn := func(email string, isAdmin bool) string {
+			t.Helper()
+			u, err := env.Svc.Register(ctx, app, service.RegisterInput{Email: email, Password: password}, service.Meta{})
+			must(err)
+			if isAdmin {
+				roles, _, err := env.Svc.ListRoles(ctx, tn.ID, service.PageRequest{Limit: 10})
+				must(err)
+				if len(roles) != 1 || roles[0].Name != domain.RoleAdmin {
+					t.Fatalf("roles of a new tenant: %+v", roles)
+				}
+				must(env.Svc.AssignRole(ctx, tn.ID, u.ID, roles[0].ID, service.Meta{}))
+			}
+			tok, _, err := env.Svc.Login(ctx, app, email, password, service.Meta{})
+			must(err)
+			return tok.AccessToken
+		}
+		return tn.ID, signIn("admin@"+slug+".example", true), signIn("user@"+slug+".example", false)
+	}
+	a, adminA, userA := newTenant("a-corp")
+	_, adminB, _ := newTenant("b-corp")
+	g, noKey := access.New(env.Svc, unitAdminKey, nil), access.New(env.Svc, "", nil)
+
+	for _, c := range []struct {
+		name, token, tenantID string
+		gate                  *access.Gate
+		want                  error
+		actor                 string
+	}{
+		{"server, root", unitAdminKey, "", g, nil, "root"},
+		{"server, tenant administrator", adminA, "", g, domain.ErrForbidden, ""},
+		{"server, user", userA, "", g, domain.ErrForbidden, ""},
+		{"server, no token", "", "", g, domain.ErrUnauthenticated, ""},
+		{"tenant, root", unitAdminKey, a, g, nil, "root"},
+		{"tenant, its administrator", adminA, a, g, nil, "user"},
+		{"tenant, another administrator", adminB, a, g, domain.ErrForbidden, ""},
+		{"tenant, user", userA, a, g, domain.ErrForbidden, ""},
+		{"tenant, no token", "", a, g, domain.ErrUnauthenticated, ""},
+		{"no admin key: server, tenant administrator", adminA, "", noKey, domain.ErrForbidden, ""},
+		{"no admin key: server, no token", "", "", noKey, domain.ErrUnauthenticated, ""},
+	} {
+		m, err := c.gate.WebhookAdmin(ctx, c.token, c.tenantID, service.Meta{})
+		if !errors.Is(err, c.want) || c.want == nil && m.ActorType != c.actor {
+			t.Errorf("%s: actor %q, error %v; want %q, %v", c.name, m.ActorType, err, c.actor, c.want)
+		}
+	}
+	if _, err := noKey.WebhookAdmin(ctx, unitAdminKey, "", service.Meta{}); err == nil {
+		t.Error("the key was accepted although the gate has no admin key")
+	}
+}
+
 func TestThrottle(t *testing.T) {
 	g := newGate(t, unitAdminKey, ratelimit.New(60, 1))
 	if err := g.Throttle("192.0.2.1"); err != nil {
