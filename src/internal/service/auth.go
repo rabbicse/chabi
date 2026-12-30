@@ -729,8 +729,9 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 		if err := s.checkIssuanceKey(app, m, live.DPoPJKT); err != nil {
 			return nil, err
 		}
-		// So is one whose access token would be too long: it works again once
-		// the user's roles are reduced. The size is not checked again after
+		// So is one whose access token would be too long, or whose user, roles or
+		// fields cannot be read: it works again once that is over, for example
+		// when the user's roles are reduced. The size is not checked again after
 		// consuming: the token is made from the grants checked here.
 		if g, err = s.refreshGrants(ctx, app, liveSess, m); err != nil {
 			return nil, err
@@ -829,7 +830,8 @@ func (s *Service) liveRefreshToken(ctx context.Context, app *domain.Application,
 
 // refreshGrants refuses a refresh of the live session sess if its user's
 // access token would be too long. It changes nothing, but audits that refusal.
-// A read that fails is an error too, so that it does not cost the token. For
+// A failed read of the user, their roles or their fields is an error too, so
+// that it does not cost the token; one of the shared sign-in is not. For
 // anything else Refresh goes on exactly as it would without it. The grants are
 // those it checked, or nil.
 func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, sess *domain.Session, m Meta) (*grants, error) {
