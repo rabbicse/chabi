@@ -411,7 +411,7 @@ func invite(ctx context.Context, client *chabi.ConfidentialClient, admin chabi.S
 func join(ctx context.Context, client *chabi.ConfidentialClient, token chabi.Secret, askForPassword func(tenant, email string) chabi.Secret) (*chabi.User, error) {
 	invitation, err := client.InspectInvitation(ctx, token)
 	if err != nil {
-		return nil, err // invalid_verification_token: unknown, used, expired or revoked; Chabi does not say which
+		return nil, err // CodeInvalidVerificationToken: unknown, used, expired or revoked; Chabi does not say which
 	}
 	password := askForPassword(invitation.TenantName, invitation.Email)
 	return client.AcceptInvitation(ctx, chabi.InvitationAcceptance{Token: token, Password: password}) // then Login
@@ -592,11 +592,12 @@ or more in it, or a shorter one as a whole segment.
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
-  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit`, `offset`,
+  `status` and `expires_in_seconds`.
   Inside `fields`, the values of user fields, all count, also `true` and `false`, and also those of a field
   that has one of these names.
 - **So a harmless message can be hidden too, and a short value hides many.** After `Request` with the
-  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  body `{"plan":"basic"}` each message with "basic" in it is hidden, and after `{"days":3}` each
   with a "3".
 - **`RequestID`** is empty when it has one of these values in it. A value of the body with less than
   16 bytes hides only an ID that is that value and nothing else, because a "3" is in many an ID by chance.

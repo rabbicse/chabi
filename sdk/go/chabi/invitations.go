@@ -159,8 +159,8 @@ func shownName(name *string) []shown {
 // ---- for the person who was invited ----
 
 // InspectInvitation says what an invitation is for, so that a page can greet the person. It does
-// not use the token up. A token that does not work, for whatever reason, fails with the code
-// "invalid_verification_token". The application must be one of the tenant that invited.
+// not use the token up. A token that does not work, for whatever reason, fails with
+// CodeInvalidVerificationToken. The application must be one of the tenant that invited.
 func (a *authAPI) InspectInvitation(ctx context.Context, token Secret) (*InvitationInfo, error) {
 	if err := needed(argument{"the token of the invitation", token.Reveal()}); err != nil {
 		return nil, err

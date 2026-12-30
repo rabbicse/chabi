@@ -180,7 +180,7 @@ func TestInspectAndAcceptAnInvitation(t *testing.T) {
 		}
 		sameFields(t, name, user.Fields, map[string]any{"team": "Sales", "badge": int64(maxExact)})
 		_, err = app.client.InspectInvitation(t.Context(), invitationToken)
-		failed(t, err, ErrAPI, "invalid_verification_token")
+		failed(t, err, ErrAPI, CodeInvalidVerificationToken)
 
 		before := len(app.c.Requests())
 		_, err = app.client.InspectInvitation(t.Context(), Secret{})
@@ -221,7 +221,7 @@ func TestInvitationErrors(t *testing.T) {
 			_, err := client.AcceptInvitation(t.Context(), InvitationAcceptance{Token: invitationToken, Password: invitedPassword})
 			return err
 		}},
-		{"invalid_verification_token", "invalid_verification_token", fakechabi.InspectInvitation, 400, func() error {
+		{CodeInvalidVerificationToken, "invalid_verification_token", fakechabi.InspectInvitation, 400, func() error {
 			_, err := client.InspectInvitation(t.Context(), invitationToken)
 			return err
 		}},
@@ -387,5 +387,43 @@ func TestAnInvitationAnswerHasToBeOne(t *testing.T) {
 			}
 			noMarkerIn(t, e, "MARKER")
 		}
+	}
+}
+
+// How long an invitation works and the status that a list is asked for are no secrets: an error may
+// repeat them, and keeps its request ID.
+func TestTheLifetimeAndTheStatusHideNothing(t *testing.T) {
+	ask := func(said, id string, call func(*ConfidentialClient) error) *Error {
+		t.Helper()
+		text := must(json.Marshal(map[string]any{"error": map[string]any{"code": CodeValidationFailed, "message": said}, "meta": map[string]any{"request_id": id}}))(t)
+		client := newConfidential(t, ClientConfig{BaseURL: "https://id.example.com", ClientID: "app", HTTPClient: canned(400, nil, string(text))}, clientSecret)
+		return failed(t, call(client), ErrAPI, CodeValidationFailed)
+	}
+	shown := func(what, said, id string, call func(*ConfidentialClient) error) {
+		t.Helper()
+		if e := ask(said, id, call); e.Message != said || e.RequestID != id {
+			t.Errorf("%s: got the message %q and the request ID %q", what, e.Message, e.RequestID)
+		}
+	}
+	const lifetime = "expires_in_seconds: 60 is not from 3600 to 2592000"
+	shown("create", lifetime, "60", func(c *ConfidentialClient) error {
+		_, err := c.CreateInvitation(t.Context(), admin, "tenant-1", InvitationInput{Email: "ada@example.com", ExpiresIn: new(time.Minute)})
+		return err
+	})
+	shown("resend", lifetime, "60", func(c *ConfidentialClient) error {
+		_, err := c.ResendInvitation(t.Context(), admin, "tenant-1", "invitation-1", InvitationSending{ExpiresIn: new(time.Minute)})
+		return err
+	})
+	shown("list", "status: pending is refused", "req-pending-1", func(c *ConfidentialClient) error {
+		_, err := c.ListInvitations(t.Context(), admin, "tenant-1", InvitationPending, 0, 0)
+		return err
+	})
+	// A user field with one of these names keeps its value to itself.
+	for name, value := range map[string]any{"status": "FIELD-MARKER", "expires_in_seconds": 493817} {
+		e := ask("FIELD-MARKER or 493817", "", func(c *ConfidentialClient) error {
+			_, err := c.CreateInvitation(t.Context(), admin, "tenant-1", InvitationInput{Email: "ada@example.com", Fields: map[string]any{name: value}})
+			return err
+		})
+		noMarkerIn(t, e, "MARKER", "493817")
 	}
 }
