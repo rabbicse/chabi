@@ -221,23 +221,15 @@ func (s *Store) AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditE
 	})
 }
 
-// claim selects candidate IDs, then takes each with one update that checks the
-// conditions again, so that of several workers only one gets a row. It reads
-// back only the rows it took. An error after rows were taken ends the claim
-// without being returned: the caller gets those rows, which would otherwise
-// wait for their lease to run out.
-func claim[T any](ctx context.Context, s *Store, table, cols, order, due string, dueArgs []any,
-	leaseUntil time.Time, token string, limit int, scan func(scanner) (T, error)) ([]T, error) {
+// claim takes each candidate with one update that checks again that it is due,
+// so that of several workers only one gets a row. It reads back only the rows it
+// took. An error after rows were taken ends the claim without being returned:
+// the caller gets those rows, which would otherwise wait for their lease to run
+// out.
+func claim[T any](ctx context.Context, s *Store, table, cols string, candidates []string, due string, dueArgs []any,
+	leaseUntil time.Time, token string, scan func(scanner) (T, error)) ([]T, error) {
 	out := []T{}
-	if limit <= 0 {
-		return out, nil
-	}
-	ids, err := s.ids(ctx, "SELECT id FROM "+table+" WHERE "+due+" ORDER BY "+order+" LIMIT ?",
-		append(append([]any{}, dueArgs...), limit)...)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range ids {
+	for _, id := range candidates {
 		args := append([]any{token, ms(leaseUntil), id}, dueArgs...)
 		n, err := s.exec(ctx, "UPDATE "+table+" SET lease_token = ?, lease_until = ? WHERE id = ? AND "+due, args...)
 		var v T
@@ -281,8 +273,15 @@ func (s *Store) ids(ctx context.Context, query string, args ...any) ([]string, e
 }
 
 func (s *Store) ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error) {
-	return claim(ctx, s, "webhook_outbox", webhookEventCols, "created_at, id", "lease_until < ?", []any{ms(now)},
-		leaseUntil, token, limit, scanWebhookEvent)
+	if limit <= 0 {
+		return []*domain.WebhookEvent{}, nil
+	}
+	const due = "lease_until < ?"
+	candidates, err := s.ids(ctx, "SELECT id FROM webhook_outbox WHERE "+due+" ORDER BY created_at, id LIMIT ?", ms(now), limit)
+	if err != nil {
+		return nil, err
+	}
+	return claim(ctx, s, "webhook_outbox", webhookEventCols, candidates, due, []any{ms(now)}, leaseUntil, token, scanWebhookEvent)
 }
 
 // FanOutWebhookEvent deletes the outbox row first: that checks the token and
@@ -408,13 +407,140 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID 
 	return list(ctx, s, webhookDeliveryCols, "webhook_deliveries", where, args, p, scanWebhookDelivery)
 }
 
+// deliveryDue takes the arguments of deliveryDueArgs.
+const deliveryDue = "state = ? AND next_attempt_at <= ? AND lease_until < ?"
+
+func deliveryDueArgs(now time.Time) []any {
+	return []any{domain.DeliveryPending, ms(now), ms(now)}
+}
+
 func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
-	due, args := "state = ? AND next_attempt_at <= ? AND lease_until < ?", []any{domain.DeliveryPending, ms(now), ms(now)}
-	if skip, skipArgs := notTenants(skipTenants); skip != "" {
-		due, args = due+" AND "+skip, append(args, skipArgs...)
+	if limit <= 0 {
+		return []*domain.WebhookDelivery{}, nil
 	}
-	return claim(ctx, s, "webhook_deliveries", webhookDeliveryCols, "next_attempt_at, id", due, args,
-		leaseUntil, token, limit, scanWebhookDelivery)
+	candidates, err := s.dueDeliveries(ctx, now, limit, skipTenants)
+	if err != nil {
+		return nil, err
+	}
+	return claim(ctx, s, "webhook_deliveries", webhookDeliveryCols, candidates, deliveryDue, deliveryDueArgs(now),
+		leaseUntil, token, scanWebhookDelivery)
+}
+
+// dueDelivery is a candidate for a claim.
+type dueDelivery struct {
+	id     string
+	tenant sql.NullString
+	due    int64
+}
+
+// These queries read pending deliveries in the order of an index and stop after
+// a number of them, or after the first. None has a condition on the due time:
+// MySQL can check it on each entry instead of ending the scan there, and would
+// then walk through everything that waits for later. In this order, the first
+// that is not yet due ends the ones that are, so the time is compared
+// afterwards. Only the few deliveries that are being sent are passed over.
+const pendingFree = "state = ? AND lease_until < ?"
+
+// deliveriesBy names the table for a read that needs the order of an index. MySQL
+// is told to use it: it could otherwise take another index and sort all that it
+// finds. (Its INDEX hint came after the oldest version that Chabi supports.)
+func (s *Store) deliveriesBy(index string) string {
+	if s.mysql {
+		return "webhook_deliveries d FORCE INDEX (" + index + ")"
+	}
+	return "webhook_deliveries d"
+}
+
+// firstDue runs a query for the first limit pending deliveries in order and
+// returns those that are due. more reports whether there can be others.
+func (s *Store) firstDue(ctx context.Context, now time.Time, limit int, index, where string, args ...any) (due []dueDelivery, more bool, err error) {
+	rows, err := s.db.QueryContext(ctx, s.q("SELECT d.id, d.tenant_id, d.next_attempt_at FROM "+s.deliveriesBy(index)+
+		" WHERE "+where+pendingFree+" ORDER BY d.next_attempt_at, d.id LIMIT ?"),
+		append(args, domain.DeliveryPending, ms(now), limit)...)
+	if err != nil {
+		return nil, false, mapErr(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d dueDelivery
+		if err := rows.Scan(&d.id, &d.tenant, &d.due); err != nil {
+			return nil, false, err
+		}
+		if d.due <= ms(now) {
+			due = append(due, d)
+		}
+	}
+	return due, len(due) == limit, mapErr(rows.Err())
+}
+
+// dueDeliveries returns the IDs of the oldest due deliveries, without those of
+// the tenants in skip. A condition on the tenant would make the database walk
+// past everything that is due for them. So this looks at the first few of all
+// that is due, and asks for each endpoint only if those are not enough.
+func (s *Store) dueDeliveries(ctx context.Context, now time.Time, limit int, skip []string) ([]string, error) {
+	windows := []int{limit}
+	if len(skip) > 0 {
+		windows = store.WebhookClaimWindows(limit)
+	}
+	var oldest []dueDelivery
+	for _, window := range windows {
+		var more bool
+		var err error
+		if oldest, more, err = s.firstDue(ctx, now, window, "idx_webhook_deliveries_due", ""); err != nil {
+			return nil, err
+		}
+		oldest = slices.DeleteFunc(oldest, func(d dueDelivery) bool { return slices.Contains(skip, d.tenant.String) })
+		if !more || len(oldest) >= limit {
+			return firstIDs(oldest, limit), nil
+		}
+	}
+	oldest, err := s.dueByEndpoint(ctx, now, limit, skip)
+	return firstIDs(oldest, limit), err
+}
+
+func firstIDs(list []dueDelivery, limit int) []string {
+	ids := []string{}
+	for _, d := range list[:min(limit, len(list))] {
+		ids = append(ids, d.id)
+	}
+	return ids
+}
+
+// dueByEndpoint returns the oldest due deliveries of the endpoints whose tenant
+// is not in skip, at most limit of each endpoint, oldest first. It reads the
+// first pending delivery of every such endpoint, and then more of the limit
+// endpoints whose first is the oldest: the ones to claim can only be there.
+//
+// The subqueries order by every column of the index. MySQL does not treat e.id as
+// a constant for the order: with the due time and the ID alone, it reads and sorts
+// all that is pending for the endpoint.
+func (s *Store) dueByEndpoint(ctx context.Context, now time.Time, limit int, skip []string) ([]dueDelivery, error) {
+	const index = "idx_webhook_deliveries_endpoint_due"
+	first := func(col string) string {
+		return "(SELECT d." + col + " FROM " + s.deliveriesBy(index) + " WHERE d.endpoint_id = e.id AND " + pendingFree +
+			" ORDER BY d.endpoint_id, d.state, d.next_attempt_at, d.id LIMIT 1)"
+	}
+	args := []any{domain.DeliveryPending, ms(now), domain.DeliveryPending, ms(now)}
+	query := "SELECT id FROM (SELECT e.id AS id, " + first("next_attempt_at") + " AS first_due, " + first("id") +
+		" AS first_id FROM webhook_endpoints e"
+	if others, othersArgs := notTenants(skip); others != "" {
+		query += " WHERE " + others
+		args = append(args, othersArgs...)
+	}
+	endpoints, err := s.ids(ctx, query+") f WHERE first_due <= ? ORDER BY first_due, first_id LIMIT ?", append(args, ms(now), limit)...)
+	if err != nil {
+		return nil, err
+	}
+	var out []dueDelivery
+	for _, id := range endpoints {
+		some, _, err := s.firstDue(ctx, now, limit, index, "d.endpoint_id = ? AND ", id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, some...)
+	}
+	slices.SortFunc(out, func(a, b dueDelivery) int { return cmp.Or(cmp.Compare(a.due, b.due), cmp.Compare(a.id, b.id)) })
+	return out, nil
 }
 
 func (s *Store) FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error {

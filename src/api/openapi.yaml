@@ -4721,7 +4721,7 @@ paths:
       summary: List the deliveries of a webhook endpoint of the tenant (new)
       description: |
         **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
-        Newest first. Delivered ones are kept for 7 days and failed ones for 30. Of the
+        Newest first. Delivered ones are kept for about 7 days and failed ones for about 30. Of the
         receiver's answer only the status code is kept.
       security: [{ adminKey: [] }, { userToken: [] }]
       parameters:
@@ -4927,7 +4927,7 @@ paths:
       summary: List the deliveries of a webhook endpoint of the server (new)
       description: |
         **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
-        Newest first. Delivered ones are kept for 7 days and failed ones for 30. Of the
+        Newest first. Delivered ones are kept for about 7 days and failed ones for about 30. Of the
         receiver's answer only the status code is kept.
       security: [{ adminKey: [] }]
       parameters:

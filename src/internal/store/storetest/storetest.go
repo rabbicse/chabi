@@ -171,6 +171,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"WebhookTiedPages":                  testWebhookTiedPages,
 		"WebhookClaimOrder":                 testWebhookClaimOrder,
 		"WebhookClaimSkipsTenants":          testWebhookClaimSkipsTenants,
+		"WebhookClaimBehindBacklog":         testWebhookClaimBehindBacklog,
 		"WebhookFinishClearsLease":          testWebhookFinishClearsLease,
 		"WebhookFinishedClaimRace":          testWebhookFinishedClaimRace,
 		"WebhookRequeueRace":                testWebhookRequeueRace,
