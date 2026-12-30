@@ -28,6 +28,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 	grpcapi "github.com/rabbicse/chabi/src/transport/grpc"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
@@ -64,6 +65,7 @@ type harness struct {
 	audit    chabipb.AuditServiceClient
 	idp      chabipb.IdentityProviderServiceClient
 	sso      chabipb.SSOServiceClient
+	hooks    chabipb.WebhookServiceClient
 }
 
 // deps wires a service on the in-memory store the way server.Run does.
@@ -108,7 +110,7 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 		apps: chabipb.NewApplicationServiceClient(conn), users: chabipb.NewUserServiceClient(conn),
 		roles: chabipb.NewRoleServiceClient(conn), sessions: chabipb.NewSessionServiceClient(conn),
 		audit: chabipb.NewAuditServiceClient(conn), idp: chabipb.NewIdentityProviderServiceClient(conn),
-		sso: chabipb.NewSSOServiceClient(conn),
+		sso: chabipb.NewSSOServiceClient(conn), hooks: chabipb.NewWebhookServiceClient(conn),
 	}
 }
 
@@ -245,4 +247,54 @@ func (b *logBuffer) records(t testing.TB, msg string) []map[string]any {
 		}
 	}
 	return out
+}
+
+// hookSender stands in for the network of the webhooks. It applies the real
+// URL rules and answers result (200 when zero) to every request.
+type hookSender struct {
+	mu     sync.Mutex
+	result webhook.Result
+}
+
+func (s *hookSender) CheckURL(raw string) error {
+	return webhook.CheckURL(raw, false, webhook.Public)
+}
+
+func (s *hookSender) Send(context.Context, webhook.Request) webhook.Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.result == (webhook.Result{}) {
+		return webhook.Result{Status: 200}
+	}
+	return s.result
+}
+
+func (s *hookSender) answer(r webhook.Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.result = r
+}
+
+// withWebhooks turns webhooks on. Deliveries are made only by work.
+func withWebhooks(sender *hookSender) func(*setup) {
+	return func(s *setup) {
+		prev := s.service
+		s.service = func(o *service.Options) {
+			if prev != nil {
+				prev(o)
+			}
+			o.WebhookKey, o.Webhooks = []byte("0123456789abcdef0123456789abcdef"), sender
+		}
+	}
+}
+
+// work makes one dispatch and one delivery pass.
+func (h *harness) work() {
+	h.t.Helper()
+	if _, err := h.env.Svc.DispatchWebhooks(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.env.Svc.DeliverWebhooks(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
 }

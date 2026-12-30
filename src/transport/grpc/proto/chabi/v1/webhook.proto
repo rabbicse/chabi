@@ -1,0 +1,245 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// WebhookService manages the endpoints that Chabi posts audit events to. New,
+// not independently reviewed. It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/webhooks and /api/v1/webhooks.
+//
+// Every RPC needs "authorization: Bearer <credential>" metadata. For a
+// tenant's endpoints the credential is the root admin key or the access token
+// of an administrator of that tenant. An empty tenant_id means the server-wide
+// endpoints, which get the events of every tenant and need the root admin key.
+// While the server has no CHABI_WEBHOOK_KEY, every RPC fails with
+// PERMISSION_DENIED, reason "webhooks_unavailable".
+//
+// Requests to an endpoint are signed. An event can arrive more than once and
+// out of order: a receiver drops duplicates by the event's ID.
+service WebhookService {
+  // CreateWebhook registers an endpoint and returns its signing secret, which
+  // is not shown again. At most about 10 endpoints for each tenant and for the
+  // server (webhook_limit_reached).
+  rpc CreateWebhook(CreateWebhookRequest) returns (CreateWebhookResponse);
+  // ListWebhooks lists the endpoints, newest first.
+  rpc ListWebhooks(ListWebhooksRequest) returns (ListWebhooksResponse);
+  rpc GetWebhook(GetWebhookRequest) returns (GetWebhookResponse);
+  // UpdateWebhook changes only the fields that are set. Disabling an endpoint
+  // ends its pending deliveries as failed; enabling it forgets its failures.
+  rpc UpdateWebhook(UpdateWebhookRequest) returns (UpdateWebhookResponse);
+  // DeleteWebhook also deletes the endpoint's deliveries.
+  rpc DeleteWebhook(DeleteWebhookRequest) returns (DeleteWebhookResponse);
+  // RotateWebhookSecret gives an endpoint a new signing secret, which is not
+  // shown again. For 24 hours requests are signed with both the new and the
+  // old one.
+  rpc RotateWebhookSecret(RotateWebhookSecretRequest) returns (RotateWebhookSecretResponse);
+  // TestWebhook queues a made-up event of type "webhook.test" for an endpoint,
+  // whatever its filters are. It fails with webhook_disabled on a disabled
+  // endpoint. Rate limited.
+  rpc TestWebhook(TestWebhookRequest) returns (TestWebhookResponse);
+  // ListWebhookDeliveries lists an endpoint's deliveries, newest first.
+  // Delivered ones are kept for 7 days and failed ones for 30.
+  rpc ListWebhookDeliveries(ListWebhookDeliveriesRequest) returns (ListWebhookDeliveriesResponse);
+  // RedeliverWebhook sends a delivered or failed delivery again, with the same
+  // IDs and a full set of attempts. It fails with conflict while the delivery
+  // is pending and with webhook_disabled on a disabled endpoint. Rate limited.
+  rpc RedeliverWebhook(RedeliverWebhookRequest) returns (RedeliverWebhookResponse);
+}
+
+// Webhook is an endpoint. It has no field for the signing secret, which only
+// CreateWebhook and RotateWebhookSecret return.
+message Webhook {
+  string id = 1;
+  // Empty for a server-wide endpoint.
+  string tenant_id = 2;
+  string url = 3;
+  string description = 4;
+  repeated string event_types = 5;
+  // "active" or "disabled".
+  string status = 6;
+  // "admin", or "failures" if Chabi disabled it after a day in which every
+  // delivery failed. Empty while active.
+  string disabled_reason = 7;
+  // Failed attempts since the last success.
+  int32 consecutive_failures = 8;
+  // The first of those failures. Unset when there is none.
+  google.protobuf.Timestamp failing_since = 9;
+  google.protobuf.Timestamp last_success_at = 10;
+  google.protobuf.Timestamp last_failure_at = 11;
+  // Until when the secret before the last rotation also signs. Unset when there
+  // is none.
+  google.protobuf.Timestamp previous_secret_until = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  // Entity tag, a quoted string, for if_match. It leaves out what deliveries
+  // count: the failures and the times of the last success and failure.
+  string etag = 15;
+}
+
+// WebhookDelivery is one event for one endpoint. Of the receiver's answer only
+// the status code is kept.
+message WebhookDelivery {
+  string id = 1;
+  string endpoint_id = 2;
+  // The audit event's ID. A receiver drops duplicates by it.
+  string event_id = 3;
+  string event_type = 4;
+  // The event as it is sent. Its tenant_id is empty in a test event of a
+  // server-wide endpoint.
+  AuditEvent event = 5;
+  // "pending", "delivered" or "failed".
+  string state = 6;
+  int32 attempts = 7;
+  // Unset unless pending.
+  google.protobuf.Timestamp next_attempt_at = 8;
+  // HTTP status of the last attempt, 0 if none arrived.
+  int32 last_status = 9;
+  // Why the last attempt failed: "blocked_address", "dns", "connect", "tls",
+  // "timeout", "redirect", "status", "endpoint_not_active" or
+  // "secret_unreadable". Empty after a success. For an endpoint of a tenant, a
+  // refused address reads "dns".
+  string last_error = 10;
+  google.protobuf.Timestamp created_at = 11;
+  // Unset while pending.
+  google.protobuf.Timestamp finished_at = 12;
+}
+
+message CreateWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  // An https URL without user name, password or fragment, at a public address.
+  string url = 2;
+  string description = 3;
+  // 1 to 50 audit event types, prefixes such as "user.*", or "*" for all.
+  // Whether such a type exists is not checked.
+  repeated string event_types = 4;
+  // Unset means true.
+  optional bool enabled = 5;
+}
+
+message CreateWebhookResponse {
+  Webhook webhook = 1;
+  // The signing secret, shown only here.
+  string secret = 2;
+}
+
+message ListWebhooksRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 2;
+  // Number of endpoints to skip.
+  int32 offset = 3;
+  // The next_cursor of the previous page of this same list: the page starts
+  // right after it. Cannot be combined with offset; an empty or foreign cursor
+  // is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
+}
+
+message ListWebhooksResponse {
+  repeated Webhook webhooks = 1;
+  // Number of endpoints in total, across all pages.
+  int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
+}
+
+message GetWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetWebhookResponse {
+  Webhook webhook = 1;
+}
+
+// UpdateWebhookRequest changes only the fields that are set.
+message UpdateWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string id = 2;
+  optional string url = 3;
+  optional string description = 4;
+  // Set to replace the list, which cannot be empty.
+  StringList event_types = 5;
+  optional bool enabled = 6;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 7;
+}
+
+message UpdateWebhookResponse {
+  Webhook webhook = 1;
+}
+
+message DeleteWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message DeleteWebhookResponse {}
+
+message RotateWebhookSecretRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message RotateWebhookSecretResponse {
+  Webhook webhook = 1;
+  // The new signing secret, shown only here.
+  string secret = 2;
+}
+
+message TestWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message TestWebhookResponse {
+  // The pending delivery.
+  WebhookDelivery delivery = 1;
+}
+
+message ListWebhookDeliveriesRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string webhook_id = 2;
+  // Filter: "pending", "delivered" or "failed". Empty means all states.
+  string state = 3;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 4;
+  // Number of deliveries to skip.
+  int32 offset = 5;
+  // The next_cursor of the previous page of this same list (same filters): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 6;
+}
+
+message ListWebhookDeliveriesResponse {
+  repeated WebhookDelivery deliveries = 1;
+  // Number of matching deliveries in total, across all pages.
+  int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
+}
+
+message RedeliverWebhookRequest {
+  // Empty means the server-wide endpoints, which need the root key.
+  string tenant_id = 1;
+  string webhook_id = 2;
+  string delivery_id = 3;
+}
+
+message RedeliverWebhookResponse {
+  // The delivery, pending again.
+  WebhookDelivery delivery = 1;
+}

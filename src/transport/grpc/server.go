@@ -84,6 +84,7 @@ func newServer(d server.Deps) (*grpc.Server, *health.Server) {
 	chabipb.RegisterDeviceServiceServer(srv, a)
 	chabipb.RegisterAuditServiceServer(srv, a)
 	chabipb.RegisterIdentityProviderServiceServer(srv, a)
+	chabipb.RegisterWebhookServiceServer(srv, a)
 
 	// The empty service name, which is SERVING from the start, stands for the
 	// server as a whole; each service can also be asked about by name.

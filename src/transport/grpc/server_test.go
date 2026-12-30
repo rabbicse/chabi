@@ -76,8 +76,8 @@ func TestReflection(t *testing.T) {
 			}
 		}
 	}
-	if want != 12 || !strings.Contains(served, "grpc.health.v1.Health") {
-		t.Fatalf("%d services defined, want 12; served: %s", want, served)
+	if want != 13 || !strings.Contains(served, "grpc.health.v1.Health") {
+		t.Fatalf("%d services defined, want 13; served: %s", want, served)
 	}
 
 	off := newHarness(t, nil)

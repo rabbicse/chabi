@@ -1416,7 +1416,7 @@ type AuditEvent struct {
 	TenantId string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	// Event name, for example "user.login.succeeded" or "application.created".
 	Type string `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
-	// "user", "application", "root" or "anonymous".
+	// "user", "application", "root", "anonymous" or "system".
 	ActorType string `protobuf:"bytes,4,opt,name=actor_type,json=actorType,proto3" json:"actor_type,omitempty"`
 	// The user ID or client ID of the actor; "admin-key" for the root key.
 	ActorId string `protobuf:"bytes,5,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"`

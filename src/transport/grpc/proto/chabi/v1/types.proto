@@ -243,7 +243,7 @@ message AuditEvent {
   string tenant_id = 2;
   // Event name, for example "user.login.succeeded" or "application.created".
   string type = 3;
-  // "user", "application", "root" or "anonymous".
+  // "user", "application", "root", "anonymous" or "system".
   string actor_type = 4;
   // The user ID or client ID of the actor; "admin-key" for the root key.
   string actor_id = 5;

@@ -139,6 +139,9 @@ var credentialServices = []string{
 // /api/v1/users/me/external-identities/. The passkey and OPAQUE sign-in RPCs of
 // AuthService are covered by their service. The administrators' passkey RPCs
 // (UserService) take no credential and are not throttled, as in REST.
+//
+// TestWebhook and RedeliverWebhook take none either, but make the server send a
+// request, so they share the limit, as in REST.
 var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ChangePassword":          true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginTOTP":               true,
@@ -167,6 +170,9 @@ var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/StartExternalLink":      true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/FinishExternalLink":     true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/UnlinkExternalIdentity": true,
+
+	"/" + chabipb.WebhookService_ServiceDesc.ServiceName + "/TestWebhook":      true,
+	"/" + chabipb.WebhookService_ServiceDesc.ServiceName + "/RedeliverWebhook": true,
 }
 
 func takesCredentials(method string) bool {

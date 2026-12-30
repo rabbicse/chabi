@@ -1,6 +1,7 @@
 package grpcapi
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -160,4 +161,33 @@ func tokensMsg(t *service.Tokens) *chabipb.Tokens {
 		RefreshToken: t.RefreshToken, RefreshExpiresIn: t.RefreshExpiresIn,
 		SessionId: t.SessionID, IdToken: t.IDToken,
 	}
+}
+
+// webhookMsg has no field for the signing secret, sealed or not.
+func webhookMsg(e *domain.WebhookEndpoint) *chabipb.Webhook {
+	return &chabipb.Webhook{
+		Id: e.ID, TenantId: e.TenantID, Url: e.URL, Description: e.Description, EventTypes: e.EventTypes,
+		Status: e.Status, DisabledReason: e.DisabledReason, ConsecutiveFailures: int32(e.ConsecutiveFailures),
+		FailingSince: optionalTimestamp(e.FailingSince), LastSuccessAt: optionalTimestamp(e.LastSuccessAt),
+		LastFailureAt: optionalTimestamp(e.LastFailureAt), PreviousSecretUntil: optionalTimestamp(e.PreviousSecretUntil),
+		CreatedAt: timestamp(e.CreatedAt), UpdatedAt: timestamp(e.UpdatedAt), Etag: service.WebhookETag(e),
+	}
+}
+
+// webhookDeliveryMsg leaves out the delivery's lease.
+func webhookDeliveryMsg(d *domain.WebhookDelivery) (*chabipb.WebhookDelivery, error) {
+	// The payload is an audit line, whose keys are those of the event.
+	var event domain.AuditEvent
+	if err := json.Unmarshal([]byte(d.Payload), &event); err != nil {
+		return nil, err
+	}
+	msg := &chabipb.WebhookDelivery{
+		Id: d.ID, EndpointId: d.EndpointID, EventId: d.EventID, EventType: d.EventType, Event: auditEventMsg(&event),
+		State: d.State, Attempts: int32(d.Attempts), LastStatus: int32(d.LastStatus), LastError: d.LastError,
+		CreatedAt: timestamp(d.CreatedAt), FinishedAt: optionalTimestamp(d.FinishedAt),
+	}
+	if d.State == domain.DeliveryPending {
+		msg.NextAttemptAt = timestamp(d.NextAttemptAt)
+	}
+	return msg, nil
 }

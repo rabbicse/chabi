@@ -30,7 +30,7 @@ var (
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 		chabipb.File_chabi_v1_identity_provider_proto,
-		chabipb.File_chabi_v1_device_proto,
+		chabipb.File_chabi_v1_device_proto, chabipb.File_chabi_v1_webhook_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -78,8 +78,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 50 {
-		t.Fatalf("the management API has %d RPCs, want 50", len(management))
+	if len(management) != 59 {
+		t.Fatalf("the management API has %d RPCs, want 59", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -147,7 +147,7 @@ func TestRootAccessDisabledWithoutAdminKey(t *testing.T) {
 
 func TestCrossTenantAccessIsDenied(t *testing.T) {
 	// Passkeys are on, so the passkey administration RPCs reach their access check.
-	h := newHarness(t, withPasskeys(true))
+	h := newHarness(t, func(s *setup) { withPasskeys(true)(s); withWebhooks(&hookSender{})(s) })
 	tidA, clientA := h.tenant("acme")
 	tidB, clientB := h.tenant("beta")
 	adminID, adminTok := h.user(clientA, "admin@example.com")
@@ -163,6 +163,17 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	for _, m := range methodsOf(managementFiles) {
 		t.Run(string(m.Name()), func(t *testing.T) {
 			expect(t, h.invoke(admin, m, tidB), codes.PermissionDenied, "forbidden")
+		})
+	}
+	// No tenant named means the server-wide webhooks, which are the root
+	// administrator's, not those of the caller's own tenant.
+	webhooks := methodsOf([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_webhook_proto})
+	if len(webhooks) != 9 {
+		t.Fatalf("WebhookService has %d RPCs, want 9", len(webhooks))
+	}
+	for _, m := range webhooks {
+		t.Run(string(m.Name())+" without a tenant", func(t *testing.T) {
+			expect(t, h.invoke(admin, m, ""), codes.PermissionDenied, "forbidden")
 		})
 	}
 	// The same with the IDs of real resources of tenant B.
@@ -395,13 +406,14 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 
 // TestNoStoredSecretInTheAPI checks the API definition itself: no message
 // can carry a hash, and secrets and passwords only ever travel towards the
-// server, except for the two responses that hand out a new client secret and
+// server, except for the two responses that hand out a new client secret, the two
+// that hand out a new webhook signing secret and
 // the two that hand out a new authenticator app secret. password_min_length
 // is a tenant's policy: a length, or its range.
 func TestNoStoredSecretInTheAPI(t *testing.T) {
 	secretResponses := map[protoreflect.Name]bool{"CreateApplicationResponse": true, "RotateApplicationSecretResponse": true}
 	policyMessages := map[protoreflect.Name]bool{"Tenant": true, "TenantPolicy": true, "TenantPolicyValues": true, "TenantPolicyLimits": true}
-	seen, totpSecrets := 0, 0
+	seen, totpSecrets, hookSecrets := 0, 0, 0
 	for _, f := range allFiles {
 		for i := 0; i < f.Messages().Len(); i++ {
 			msg := f.Messages().Get(i)
@@ -411,6 +423,11 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 				switch {
 				case strings.Contains(field, "hash"):
 					t.Errorf("%s.%s: a hash must never be part of the API", msg.Name(), field)
+				case strings.Contains(field, "lease"):
+					t.Errorf("%s.%s: a delivery's lease is the workers' own", msg.Name(), field)
+				case (msg.Name() == "CreateWebhookResponse" || msg.Name() == "RotateWebhookSecretResponse") && field == "secret":
+					hookSecrets++
+				case msg.Name() == "Webhook" && field == "previous_secret_until": // a time: when the old secret ends
 				case (msg.Name() == "BeginTOTPResponse" || msg.Name() == "BeginMFAEnrollmentResponse") && field == "secret":
 					totpSecrets++
 				case field == "password_min_length" && policyMessages[msg.Name()]:
@@ -430,6 +447,9 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 	}
 	if seen != len(secretResponses) {
 		t.Fatalf("found client_secret in %d responses, want %d", seen, len(secretResponses))
+	}
+	if hookSecrets != 2 {
+		t.Fatal("CreateWebhookResponse or RotateWebhookSecretResponse has no secret field")
 	}
 	if totpSecrets != 2 {
 		t.Fatal("BeginTOTPResponse or BeginMFAEnrollmentResponse has no secret field")
@@ -489,13 +509,25 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	if len(credential) != services+len(account) {
 		t.Fatalf("found %d of the %d account RPCs", len(credential)-services, len(account))
 	}
+	// The two webhook RPCs that make the server send a request share the limit.
+	sending := map[protoreflect.Name]bool{"TestWebhook": true, "RedeliverWebhook": true}
+	for _, m := range methodsOf(managementFiles) {
+		if sending[m.Name()] {
+			credential = append(credential, m)
+		} else {
+			unlimited = append(unlimited, m)
+		}
+	}
+	if len(credential) != services+len(account)+len(sending) {
+		t.Fatal("TestWebhook or RedeliverWebhook is missing")
+	}
 	for _, m := range credential {
 		t.Run(string(m.Name()), func(t *testing.T) {
 			expect(t, h.invoke(h.basic(c), m, ""), codes.ResourceExhausted, "rate_limited")
 		})
 	}
 	// ...and nothing else is limited.
-	for _, m := range append(unlimited, methodsOf(managementFiles)...) {
+	for _, m := range unlimited {
 		t.Run(string(m.Name()), func(t *testing.T) {
 			expect(t, h.invoke(h.ctx(), m, ""), codes.Unauthenticated, "unauthenticated")
 		})
