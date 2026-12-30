@@ -45,6 +45,22 @@ scalar Time
 "A JSON object whose keys and values are strings."
 scalar StringMap
 
+"""
+Values of user fields: a JSON object whose keys are the names of the fields and
+whose values are strings, whole numbers or booleans. A number has all its digits,
+up to 9007199254740991, so read it with a type that keeps them.
+As an argument: null as the value of a name clears that field, a name that is not
+there is left alone, and null or {} as a whole changes nothing. A decimal is read
+as a 64-bit float, and is accepted when that float is a whole number:
+1.0 is 1, and 9007199254740991.4 is 9007199254740991. A variable inside the object
+that the request does not set counts as null: to leave a field alone, leave its
+name out, or send the object as one variable.
+A value that is refused fails with validation_failed on fields.<name>, or on
+fields when a name is not valid or the values are too long in all. What is not an
+object, and a number in the document that does not fit in 64 bits, is invalid_query.
+"""
+scalar UserFields
+
 type Query {
   # ---- authentication ----
 
@@ -61,6 +77,14 @@ type Query {
   Rate limited.
   """
   userinfo: UserInfo
+
+  """
+  New, not independently reviewed. The user fields that users of the
+  application's tenant fill in themselves (edit user), oldest first, for a
+  sign-up form. Authenticates the application as login does. A field that only
+  administrators set is not there. Rate limited.
+  """
+  signUpFields(clientId: String, clientSecret: String): [SignUpField!]
 
   # ---- self-service (bearer access token) ----
 
@@ -101,7 +125,7 @@ type Query {
   # ifMatch (updates) and ifNoneMatch (setIdentityProvider: "*" only) are
   # entity tags as the etag fields show them; "*" for ifMatch means any
   # existing record. A tag that no longer matches fails with
-  # precondition_failed. idempotencyKey (the five creates) makes a retry
+  # precondition_failed. idempotencyKey (the six creates) makes a retry
   # return what the first request created. An argument sent as an empty string
   # fails with validation_failed; null or omitted means not sent.
 
@@ -167,6 +191,16 @@ type Query {
   "New, not independently reviewed. The groups the user is in, sorted by name. At most 50."
   userGroups(tenantId: ID!, userId: ID!): [Group!]
 
+  # ---- user fields (new, not independently reviewed) ----
+  #
+  # A tenant declares typed fields, and its users can have a value for each.
+  # Every field needs an administrator of the tenant or the root admin key.
+
+  "New, not independently reviewed. The tenant's user fields, oldest first."
+  userFields(tenantId: ID!): [UserField!]
+  "New, not independently reviewed."
+  userField(tenantId: ID!, id: ID!): UserField
+
   "Sessions of a tenant, optionally of one user and optionally only active ones."
   sessions(tenantId: ID!, userId: ID, active: Boolean, limit: Int, offset: Int, cursor: String): SessionConnection
 
@@ -219,8 +253,10 @@ type Mutation {
   Creates a user in the application's tenant and sends the verification email.
   Fails with sign_up_closed, for any address, when the tenant has closed
   sign-up (signUp, see TenantPolicy).
+  fields are the values of the fields that signUpFields lists (new, not
+  independently reviewed); one with requiredAtSignUp must be there.
   """
-  register(email: String!, password: String!, name: String, clientId: String, clientSecret: String): User
+  register(email: String!, password: String!, name: String, fields: UserFields, clientId: String, clientSecret: String): User
 
   """
   Signs a user in with email and password and opens a session. If the user
@@ -344,10 +380,12 @@ type Mutation {
   server, so the application must apply its own password rules.
   Fails with sign_up_closed when the tenant has closed sign-up, and so does
   the finish.
+  fields are as in register, and are checked here. The finish leaves out a value
+  whose field was deleted or is no longer for users.
   Experimental, off by default, not independently
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
   """
-  startOpaqueRegister(email: String!, name: String, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
+  startOpaqueRegister(email: String!, name: String, fields: UserFields, registrationRequest: String!, clientId: String, clientSecret: String): OpaqueRegistration
 
   """
   Finishes a sign-up with OPAQUE: creates the user and answers as register
@@ -504,7 +542,13 @@ type Mutation {
 
   # ---- self-service (bearer access token) ----
 
-  updateMe(name: String!, ifMatch: String): User
+  """
+  Changes the signed-in user's name, their values of user fields, or both; name is
+  required without fields. fields is new, not independently reviewed: it takes the
+  fields that signUpFields lists, and any other name fails as one that does not
+  exist.
+  """
+  updateMe(name: String, fields: UserFields, ifMatch: String): User
 
   "Changes the password and revokes the user's other sessions. Returns true."
   changePassword(currentPassword: String!, newPassword: String!): Boolean
@@ -785,13 +829,15 @@ type Mutation {
   "Returns true."
   unassignApplicationRole(tenantId: ID!, applicationId: ID!, roleId: ID!): Boolean
 
-  createUser(tenantId: ID!, email: String!, password: String!, name: String, emailVerified: Boolean, idempotencyKey: String): User
+  "fields are the values of the tenant's user fields (new, not independently reviewed); none is required here."
+  createUser(tenantId: ID!, email: String!, password: String!, name: String, emailVerified: Boolean, fields: UserFields, idempotencyKey: String): User
 
   """
   Omitted fields keep their value. status is active or disabled; disabling a
-  user revokes all of their sessions.
+  user revokes all of their sessions. fields changes the values it names (new, not
+  independently reviewed).
   """
-  updateUser(tenantId: ID!, id: ID!, name: String, status: String, emailVerified: Boolean, ifMatch: String): User
+  updateUser(tenantId: ID!, id: ID!, name: String, status: String, emailVerified: Boolean, fields: UserFields, ifMatch: String): User
 
   "Returns true."
   deleteUser(tenantId: ID!, id: ID!): Boolean
@@ -884,6 +930,35 @@ type Mutation {
   repeated. Returns true.
   """
   removeGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
+
+  # ---- user fields (new, not independently reviewed) ----
+
+  """
+  New, not independently reviewed. Declares a user field. name is 1 to 40
+  lowercase letters, digits and underscores, starting with a letter, and unique
+  in the tenant (name_taken). type is string, integer or boolean. Neither can be
+  changed later. For the others see UserField. A tenant has about 30 fields at
+  most (user_field_limit_reached).
+  """
+  createUserField(tenantId: ID!, name: String!, label: String!, type: String!, options: [String!], maxLength: Int, edit: String, visibleToUser: Boolean, requiredAtSignUp: Boolean, idempotencyKey: String): UserField
+
+  """
+  New, not independently reviewed. Arguments that are omitted or null keep
+  their value; an empty options list allows any text. The values that users
+  already have stay as they are. visibleToUser: true, or edit: "user", shows
+  users the values that administrators wrote before.
+  Hiding a field that an application lists in tokenFields fails with
+  user_field_in_token. Access tokens issued before a field is hidden keep the value
+  they carry until they expire.
+  """
+  updateUserField(tenantId: ID!, id: ID!, label: String, options: [String!], maxLength: Int, edit: String, visibleToUser: Boolean, requiredAtSignUp: Boolean, ifMatch: String): UserField
+
+  """
+  New, not independently reviewed. No answer shows the field's values from then
+  on, also not under a new field of the same name. Access tokens issued before keep
+  the value they carry until they expire. Returns true.
+  """
+  deleteUserField(tenantId: ID!, id: ID!): Boolean
 
   "Revokes any session of the tenant. Returns true."
   revokeSession(tenantId: ID!, id: ID!): Boolean
@@ -1152,6 +1227,14 @@ input ApplicationInput {
   that omits the field keeps its value. New, not independently reviewed.
   """
   requireDpop: Boolean
+  """
+  New, not independently reviewed. The names of at most 10 user fields with
+  visibleToUser, whose values the application gets in its users' access tokens and
+  in userinfo. An empty list is none; an update that omits it keeps the list. The
+  values count towards the size of a token: a sign-in that would make one over
+  16 KiB fails with token_too_large, as it does with too many roles or permissions.
+  """
+  tokenFields: [String!]
 }
 
 """
@@ -1271,6 +1354,8 @@ type Application {
   "Relying party ID for security keys (WebAuthn); empty when not set."
   webauthnRpId: String!
   webauthnOrigins: [String!]!
+  "New, not independently reviewed. The names of the user fields whose values the application gets in access tokens and in userinfo."
+  tokenFields: [String!]!
   """
   The entity tag of this representation, a quoted string. Pass it as ifMatch
   to the update to make it fail with precondition_failed if the record has
@@ -1299,6 +1384,12 @@ type User {
   "Set while the account is locked after too many failed sign-in attempts."
   lockedUntil: Time
   lastLoginAt: Time
+  """
+  New, not independently reviewed. The values of the tenant's user fields, by
+  name; {} when there are none. An administrator gets every value, the user only
+  those with visibleToUser.
+  """
+  fields: UserFields!
   createdAt: Time!
   updatedAt: Time!
   """
@@ -1315,11 +1406,61 @@ type Profile {
   roles: [String!]!
   "Names of the permissions those roles grant, read live (not from the access token)."
   permissions: [String!]!
+  "New, not independently reviewed. The same values as user.fields."
+  fields: UserFields!
   """
   The entity tag of the profile, which covers the roles and permissions as
   well as the user. It is what the ifMatch of updateMe compares.
   """
   etag: String!
+}
+
+"A field that the users of a tenant can have a value for. New, not independently reviewed."
+type UserField {
+  id: ID!
+  tenantId: ID!
+  "The key of the value in User.fields."
+  name: String!
+  "What a form calls the field: 1 to 80 characters."
+  label: String!
+  "string, integer or boolean."
+  type: String!
+  "For a string: the only values allowed, at most 50. Empty means any text."
+  options: [String!]!
+  "For a string: the most characters, 1 to 500 (200 by default). 0 for the other types."
+  maxLength: Int!
+  "Who sets the value: user (the user and administrators) or admin (administrators only, the default)."
+  edit: String!
+  "Whether the user sees the value. Off by default, and always on with edit user."
+  visibleToUser: Boolean!
+  """
+  Whether a sign-up with a password or with OPAQUE needs a value. A sign-in with a
+  provider such as Google, which can also create an account, does not ask for one.
+  Only with edit user. Off by default.
+  """
+  requiredAtSignUp: Boolean!
+  createdAt: Time!
+  updatedAt: Time!
+  """
+  The entity tag of the declaration, a quoted string. Pass it as ifMatch to
+  updateUserField to make it fail with precondition_failed if the declaration
+  has changed since.
+  """
+  etag: String!
+}
+
+"What a sign-up form needs to know about a user field. New, not independently reviewed."
+type SignUpField {
+  name: String!
+  label: String!
+  "string, integer or boolean."
+  type: String!
+  "The only values allowed; empty means any text."
+  options: [String!]!
+  "The most characters of a string; 0 for the other types."
+  maxLength: Int!
+  "As in UserField: for a sign-up with a password or with OPAQUE."
+  requiredAtSignUp: Boolean!
 }
 
 type Permission {
@@ -1680,6 +1821,12 @@ type UserInfo {
   email: String
   emailVerified: Boolean
   name: String
+  """
+  New, not independently reviewed. The values, as they are now, of the user fields
+  that the token's application lists in tokenFields; null when there are none.
+  OpenID Connect defines no such claim.
+  """
+  fields: UserFields
 }
 
 type Authorization {

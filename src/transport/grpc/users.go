@@ -24,7 +24,7 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	// absent (nil), as REST and GraphQL pass a field left out, so the same
 	// request has the same idempotency fingerprint in every transport.
 	email, pw := req.GetEmail(), req.GetPassword()
-	in := service.UserInput{Email: &email, Password: &pw}
+	in := service.UserInput{Email: &email, Password: &pw, Fields: fieldsInput(req.GetFields())}
 	if name := req.GetName(); name != "" {
 		in.Name = &name
 	}
@@ -35,7 +35,7 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.CreateUserResponse{User: userMsg(u), Replayed: *rep}, nil
+	return &chabipb.CreateUserResponse{User: adminUserMsg(u), Replayed: *rep}, nil
 }
 
 func (a *api) ListUsers(ctx context.Context, req *chabipb.ListUsersRequest) (*chabipb.ListUsersResponse, error) {
@@ -51,7 +51,7 @@ func (a *api) ListUsers(ctx context.Context, req *chabipb.ListUsersRequest) (*ch
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.ListUsersResponse{Users: each(list, userMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
+	return &chabipb.ListUsersResponse{Users: each(list, adminUserMsg), Total: int64(info.Total), NextCursor: info.NextCursor}, nil
 }
 
 func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabipb.GetUserResponse, error) {
@@ -62,7 +62,7 @@ func (a *api) GetUser(ctx context.Context, req *chabipb.GetUserRequest) (*chabip
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.GetUserResponse{User: userMsg(u)}, nil
+	return &chabipb.GetUserResponse{User: adminUserMsg(u)}, nil
 }
 
 func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*chabipb.UpdateUserResponse, error) {
@@ -74,11 +74,11 @@ func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*
 		return nil, err
 	}
 	u, err := a.svc.UpdateUser(ctx, req.GetTenantId(), req.GetId(),
-		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified}, m)
+		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified, Fields: fieldsInput(req.GetFields())}, m)
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.UpdateUserResponse{User: userMsg(u)}, nil
+	return &chabipb.UpdateUserResponse{User: adminUserMsg(u)}, nil
 }
 
 func (a *api) DeleteUser(ctx context.Context, req *chabipb.DeleteUserRequest) (*chabipb.DeleteUserResponse, error) {
@@ -101,7 +101,7 @@ func (a *api) UnlockUser(ctx context.Context, req *chabipb.UnlockUserRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return &chabipb.UnlockUserResponse{User: userMsg(u)}, nil
+	return &chabipb.UnlockUserResponse{User: adminUserMsg(u)}, nil
 }
 
 func (a *api) ListUserRoles(ctx context.Context, req *chabipb.ListUserRolesRequest) (*chabipb.ListUserRolesResponse, error) {

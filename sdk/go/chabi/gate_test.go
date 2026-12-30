@@ -400,7 +400,7 @@ func TestCallersCannotChangeEachOthersTokens(t *testing.T) {
 		return &Tokens{
 			AccessToken: NewSecret("access"), RefreshToken: NewSecret("refresh"), ExpiresAt: time.Unix(1_800_000_000, 0), SessionID: "a", Scope: "openid",
 			Device: &Device{ID: "device-1", Token: NewSecret("device")},
-			User:   &User{ID: "user-1", Raw: json.RawMessage(`{"id":"user-1"}`)},
+			User:   &User{ID: "user-1", Fields: map[string]any{"team": "a"}, Raw: json.RawMessage(`{"id":"user-1"}`)},
 		}
 	}
 	g := gateOf(t, func(context.Context, Secret) (*Tokens, error) { return full(), nil }, RefreshGateConfig{})
@@ -410,7 +410,7 @@ func TestCallersCannotChangeEachOthersTokens(t *testing.T) {
 			t.Fatalf("got %+v with %+v and %+v", got, got.Device, got.User)
 		}
 		got.AccessToken, got.SessionID = NewSecret("x"), "x"
-		got.Device.ID, got.User.ID, got.User.Raw[2] = "x", "x", 'x'
+		got.Device.ID, got.User.ID, got.User.Raw[2], got.User.Fields["team"] = "x", "x", 'x', "x"
 	}
 	// A field of a kind that is shared by a copy needs a line in copyOf.
 	for _, of := range []reflect.Type{reflect.TypeFor[Tokens](), reflect.TypeFor[Device](), reflect.TypeFor[User]()} {
@@ -418,7 +418,7 @@ func TestCallersCannotChangeEachOthersTokens(t *testing.T) {
 			field := of.Field(i)
 			switch field.Type.Kind() {
 			case reflect.Pointer, reflect.Slice, reflect.Map:
-				if name := of.Name() + "." + field.Name; name != "Tokens.Device" && name != "Tokens.User" && name != "User.Raw" {
+				if name := of.Name() + "." + field.Name; name != "Tokens.Device" && name != "Tokens.User" && name != "User.Raw" && name != "User.Fields" {
 					t.Errorf("copyOf does not know %s", name)
 				}
 			}

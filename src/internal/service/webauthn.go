@@ -397,21 +397,23 @@ func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Applicatio
 // from BeginWebAuthnLogin, in this order, which must not change:
 //
 //  1. open the mfa_token (as completeMFA);
-//  2. use up the challenge, which must be this user's, application's and
+//  2. make the view for the answer, if the caller wants one (prepareView),
+//     so that a failed read uses nothing up;
+//  3. use up the challenge, which must be this user's, application's and
 //     MFA record's, for signing in;
-//  3. count a guess on the MFA record, as a code does (same count, same lock);
-//  4. find the key among the user's live keys for the application's RP ID;
-//  5. verify the answer;
-//  6. apply the sign count rule;
-//  7. clear the count of guesses and spend the mfa_token, in one write that
+//  4. count a guess on the MFA record, as a code does (same count, same lock);
+//  5. find the key among the user's live keys for the application's RP ID;
+//  6. verify the answer;
+//  7. apply the sign count rule;
+//  8. clear the count of guesses and spend the mfa_token, in one write that
 //     fails if another request spent it first;
-//  8. record the use, if the sign count has not moved since step 4;
-//  9. clear the count of wrong passwords, if the first step was the
+//  9. record the use, if the sign count has not moved since step 5;
+//  10. clear the count of wrong passwords, if the first step was the
 //     password (secondStepDone).
 //
 // The guess is counted before it is checked, so answers sent at the same
 // moment cannot all be checked before any is counted. Every failure from step
-// 2 on is the same invalid_webauthn_credential, so an answer does not tell
+// 3 on is the same invalid_webauthn_credential, so an answer does not tell
 // whose key, which RP ID or which check it failed.
 func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application, mfaToken, challengeID string, credential []byte, m Meta) (*domain.User, Meta, error) {
 	if s.webauthn == nil {
@@ -424,6 +426,9 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	first := token.firstFactor()
 	m.ActorType, m.ActorID = "user", u.ID
 	m.grants = token.grants
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
+	}
 
 	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), s.now())
 	if errors.Is(err, domain.ErrNotFound) {

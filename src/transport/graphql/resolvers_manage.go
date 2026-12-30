@@ -154,6 +154,7 @@ type applicationInput struct {
 	WebauthnOrigins        *[]string
 	TrackDevices           *bool
 	RequireDpop            *bool
+	TokenFields            *[]string
 }
 
 func (in applicationInput) input() service.ApplicationInput {
@@ -161,7 +162,7 @@ func (in applicationInput) input() service.ApplicationInput {
 		AllowedOrigins: in.AllowedOrigins, AccessTokenTTL: widen(in.AccessTokenTTLSeconds),
 		RefreshTokenTTL: widen(in.RefreshTokenTTLSeconds), Status: in.Status,
 		WebAuthnRPID: in.WebauthnRPID, WebAuthnOrigins: in.WebauthnOrigins, TrackDevices: in.TrackDevices,
-		RequireDPoP: in.RequireDpop}
+		RequireDPoP: in.RequireDpop, TokenFields: in.TokenFields}
 }
 
 func widen(n *int32) *int64 {
@@ -314,6 +315,7 @@ func (r *resolver) CreateUser(ctx context.Context, args struct {
 	Email, Password string
 	Name            *string
 	EmailVerified   *bool
+	Fields          *fieldValues
 	IdempotencyKey  *string
 }) (*user, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
@@ -324,11 +326,11 @@ func (r *resolver) CreateUser(ctx context.Context, args struct {
 		return nil, err
 	}
 	u, err := r.svc.AdminCreateUser(ctx, tenantID,
-		service.UserInput{Email: &args.Email, Password: &args.Password, Name: args.Name, EmailVerified: args.EmailVerified}, m)
+		service.UserInput{Email: &args.Email, Password: &args.Password, Name: args.Name, EmailVerified: args.EmailVerified, Fields: deref(args.Fields)}, m)
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) Users(ctx context.Context, args struct {
@@ -348,7 +350,7 @@ func (r *resolver) Users(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newUser, info, pg), nil
+	return newConnection(items, newAdminUser, info, pg), nil
 }
 
 func (r *resolver) User(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*user, error) {
@@ -360,13 +362,14 @@ func (r *resolver) User(ctx context.Context, args struct{ TenantID, ID graphql.I
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) UpdateUser(ctx context.Context, args struct {
 	TenantID, ID  graphql.ID
 	Name, Status  *string
 	EmailVerified *bool
+	Fields        *fieldValues
 	IfMatch       *string
 }) (*user, error) {
 	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
@@ -377,11 +380,11 @@ func (r *resolver) UpdateUser(ctx context.Context, args struct {
 		return nil, err
 	}
 	u, err := r.svc.UpdateUser(ctx, tenantID, string(args.ID),
-		service.UserInput{Name: args.Name, Status: args.Status, EmailVerified: args.EmailVerified}, m)
+		service.UserInput{Name: args.Name, Status: args.Status, EmailVerified: args.EmailVerified, Fields: deref(args.Fields)}, m)
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) DeleteUser(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {
@@ -401,7 +404,7 @@ func (r *resolver) UnlockUser(ctx context.Context, args struct{ TenantID, ID gra
 	if err != nil {
 		return nil, err
 	}
-	return newUser(u), nil
+	return newAdminUser(u), nil
 }
 
 func (r *resolver) ResetUserMfa(ctx context.Context, args struct{ TenantID, ID graphql.ID }) (*bool, error) {

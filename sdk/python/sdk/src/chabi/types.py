@@ -1,12 +1,32 @@
 """What the SDK returns. Each result keeps Chabi's answer as received in ``raw``.
 
-``repr()`` of a result that holds a token, a code or a device token does not show it.
+``repr()`` of a result that holds a token, a code or a device token does not show it, and
+that of a user does not show the values of custom fields.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+
+FieldValue = str | int | bool
+"""The value of a custom user field. ``True`` is an ``int`` to Python: ask for ``bool`` first."""
+
+
+def _field_value(value: Any) -> bool:
+    if type(value) is int:
+        return -(1 << 63) <= value < (1 << 63)
+    return type(value) in (str, bool)
+
+
+def field_values(value: Any) -> dict[str, FieldValue] | None:
+    """The values in a member ``fields`` of an answer or a token: none when it is absent or null,
+    and ``None`` when it is not an object of strings, whole numbers of 64 bits and booleans."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(_field_value(one) for one in value.values()):
+        return None
+    return dict(value)
 
 
 @dataclass(frozen=True)
@@ -15,7 +35,10 @@ class User:
     email: str
     name: str
     email_verified: bool
-    raw: Mapping[str, Any]
+    # It has the values of the fields too: neither is in repr().
+    raw: Mapping[str, Any] = field(repr=False)
+    fields: Mapping[str, FieldValue] = field(default_factory=dict, repr=False, kw_only=True)
+    """The values of the user's custom fields, by the name of the field; empty when there are none."""
 
 
 @dataclass(frozen=True)
@@ -126,6 +149,23 @@ class Role:
     created_at: str
     """As Chabi sent it (RFC 3339), and so is ``updated_at``."""
     updated_at: str
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class SignUpField:
+    """What a sign-up form needs to know about a field that users fill in themselves."""
+
+    name: str
+    """The key of the value in ``fields``."""
+    label: str
+    type: str
+    """``string``, ``integer`` or ``boolean``."""
+    options: tuple[str, ...]
+    """The only values a ``string`` can have; empty when any text is allowed and for the other types."""
+    max_length: int
+    """The most characters a ``string`` can have; 0 for the other types."""
+    required_at_sign_up: bool
     raw: Mapping[str, Any]
 
 

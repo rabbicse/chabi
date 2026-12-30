@@ -36,6 +36,28 @@ account needs a second factor, it rejects with `ChabiOpaqueError` (`code`
 know, both reject with `401 invalid_credentials` after `login/start` only, without
 a finish request. A malformed answer from the server rejects with `502 invalid_response`.
 
+## User fields
+
+`signUp` takes `fields`, the values of the tenant's user fields (new in Chabi, not
+independently reviewed), and sends them with `register/start`:
+
+```ts
+await signUp(t, { email, password, name, fields: { team: "Research", badge: 1204 } });
+```
+
+- Values are strings, whole numbers and booleans. A number that JSON does not carry exactly
+  (outside `Number.isSafeInteger`, `NaN`, `Infinity`), a list or an object is refused with
+  `invalid_input` before a request, by the name of the field and without its value. Every
+  other rule is the server's: `validation_failed`, with `fields.<name>` in `details`.
+- `GET /api/v1/auth/sign-up-fields` says which fields there are and which are required.
+  `signUpFields` of [`@chabi/sdk`](../sdk/README.md#user-fields) calls it.
+- **Unlike the password, the values reach the server as they are.**
+- `fetchTransport` shows no value in an error: when the message of an answer repeats one, it
+  is replaced, and a code that does becomes `unexpected`. A short value, such as `true`, can
+  hide a harmless message too.
+- A transport of your own gets `fields` as an object among the strings of the body, and has to
+  send it as JSON.
+
 ## Fixed configuration
 
 The suite is fixed: ristretto255, SHA-512, 3DH, no identities, Argon2id (t=3,
@@ -56,6 +78,7 @@ open the same record. An empty password is refused.
 
 A transport is a function `(op, body, accessToken?) => Promise<Record<string, unknown>>`
 that returns the `data` of Chabi's answer and throws `ChabiOpaqueError` on an error.
+`details` of that error can be read as a property and are not printed with it.
 
 ## Things to know
 

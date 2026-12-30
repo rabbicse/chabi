@@ -73,7 +73,7 @@ func TestSecurityKeyStepRemembersTheDevice(t *testing.T) {
 
 		res, err := w.Svc.AuthorizeUser(ctx, req, service.SignInInput{Email: w.user.Email, Password: password}, "", meta)
 		token := challengeFrom(t, res == nil, err)
-		st := w.startLogin(app, token)
+		st := w.startLogin(app.Application, token)
 		m := meta
 		m.RememberDevice = true
 		res, err = w.Svc.AuthorizeUser(ctx, req, keyInput(token, st, assertion(st, "key-1", 0)), "", m)

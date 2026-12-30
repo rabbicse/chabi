@@ -229,10 +229,10 @@ func TestExternalLinkStateIsBound(t *testing.T) {
 	w.configure(w.tenant.ID, "github", true)
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
-	w.allowRedirects(other)
+	w.allowRedirects(other.Application)
 	_, pa := w.signedIn("ada@example.com")
 	_, pb := w.signedIn("bob@example.com")
-	tok, _, err := w.Svc.Login(ctx, other, "ada@example.com", password, meta)
+	tok, _, err := w.Svc.Login(ctx, other.Application, "ada@example.com", password, meta)
 	must(t, err)
 	paOther := w.principal(tok)
 

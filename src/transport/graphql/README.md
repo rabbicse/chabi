@@ -61,6 +61,7 @@ so it must be mounted with `(*httpapi.API).Mount`, not served on its own.
 | `errors.go` | Mapping of errors to `extensions.code`; masking of internal errors. |
 | `resolver.go` | Caller identification, rate limiting, pagination. |
 | `resolvers_*.go` | One method per field, by area: auth, OAuth, self-service, management. |
+| `userfields.go` | User fields: the resolvers, the types, and the `UserFields` scalar. |
 | `types.go` | The structs the schema's types resolve from, and their conversion from domain values. |
 
 ## No code generation
@@ -72,6 +73,8 @@ one of the wrong type, fails `NewHandler` (and every test) rather than a request
 To add a field: add it to `schema.graphql`, add a method of the same name to
 `resolver`, and add it to the lists in `security_test.go` (a test fails if a
 management or credential field is missing from them).
+If its answer describes a user, also add a use of it to `userExits` in
+`exits_test.go`, which checks that no user sees a hidden field.
 
 ## Tests
 

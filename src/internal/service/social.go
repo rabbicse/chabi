@@ -82,7 +82,7 @@ func (s *Service) StartExternalAuthorize(ctx context.Context, req AuthorizeReque
 // FinishExternalLogin finishes a sign-in from StartExternalLogin with the
 // code the provider sent back. For a user with MFA, it returns
 // ErrMFARequired, and LoginMFA (or a security key) finishes the sign-in.
-func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Application, provider, state, code string, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Application, provider, state, code string, m Meta) (*Tokens, *UserView, error) {
 	if !s.SocialEnabled() {
 		return nil, nil, domain.ErrNotFound
 	}
@@ -94,6 +94,7 @@ func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Applicati
 	if err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.externalSignIn(ctx, app, p, id, m)
 	if err != nil {
 		return nil, nil, err
@@ -403,8 +404,7 @@ func (s *Service) externalSignUp(ctx context.Context, app *domain.Application, p
 	if err != nil {
 		name = ""
 	}
-	u := s.newUser(security.NewID(), app.TenantID, id.Email, name, "", true)
-	err = s.insertUser(ctx, u)
+	u, err := s.createUser(ctx, security.NewID(), app.TenantID, &newUser{email: id.Email, name: name, verified: true})
 	if errors.Is(err, domain.ErrEmailTaken) {
 		// A sign-up at the same moment for this provider account makes the
 		// address taken and links the identity: this sign-in is then theirs.

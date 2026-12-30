@@ -59,6 +59,9 @@ func (a *api) CreateApplication(ctx context.Context, req *chabipb.CreateApplicat
 	if o := req.GetWebauthnOrigins(); len(o) > 0 {
 		in.WebAuthnOrigins = &o
 	}
+	if fields := req.GetTokenFields(); len(fields) > 0 {
+		in.TokenFields = &fields
+	}
 	app, secret, err := a.svc.CreateApplication(ctx, req.GetTenantId(), in, m)
 	if err != nil {
 		return nil, err
@@ -104,7 +107,7 @@ func (a *api) UpdateApplication(ctx context.Context, req *chabipb.UpdateApplicat
 		Name: req.Name, RedirectURIs: replacement(req.GetRedirectUris()), AllowedOrigins: replacement(req.GetAllowedOrigins()),
 		AccessTokenTTL: req.AccessTokenTtlSeconds, RefreshTokenTTL: req.RefreshTokenTtlSeconds, Status: req.Status,
 		WebAuthnRPID: req.WebauthnRpId, WebAuthnOrigins: replacement(req.GetWebauthnOrigins()),
-		TrackDevices: req.TrackDevices, RequireDPoP: req.RequireDpop,
+		TrackDevices: req.TrackDevices, RequireDPoP: req.RequireDpop, TokenFields: replacement(req.GetTokenFields()),
 	}, m)
 	if err != nil {
 		return nil, err

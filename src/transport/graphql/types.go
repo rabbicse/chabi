@@ -99,15 +99,16 @@ type application struct {
 	CreatedAt, UpdatedAt   graphql.Time
 	WebauthnRPID           string
 	WebauthnOrigins        []string
+	TokenFields            []string
 	Etag                   string
 }
 
-func newApplication(a *domain.Application) *application {
+func newApplication(a *service.ApplicationView) *application {
 	return &application{ID: graphql.ID(a.ID), TenantID: graphql.ID(a.TenantID), Name: a.Name, Type: a.Type, ClientID: a.ClientID,
 		RedirectURIs: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTTLSeconds: i32(a.AccessTokenTTL), RefreshTokenTTLSeconds: i32(a.RefreshTokenTTL),
 		Status: a.Status, TrackDevices: a.TrackDevices, RequireDpop: a.RequireDPoP, SsoEnabled: a.SSOEnabled, CreatedAt: ts(a.CreatedAt), UpdatedAt: ts(a.UpdatedAt),
-		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), Etag: service.ETag(a)}
+		WebauthnRPID: a.WebAuthnRPID, WebauthnOrigins: orEmpty(a.WebAuthnOrigins), TokenFields: orEmpty(a.TokenFields), Etag: service.ETag(a)}
 }
 
 // applicationWithSecret is returned only by createApplication and
@@ -123,24 +124,31 @@ type user struct {
 	Email, Name, Status      string
 	EmailVerified            bool
 	LockedUntil, LastLoginAt *graphql.Time
+	Fields                   fieldValues
 	CreatedAt, UpdatedAt     graphql.Time
 	Etag                     string
 }
 
-func newUser(u *domain.User) *user {
+func newUser(u *service.UserView) *user { return userOf(u.User, u.Fields, service.ETag(u)) }
+
+// newAdminUser is the user as an administrator sees them.
+func newAdminUser(u *service.AdminUserView) *user { return userOf(u.User, u.Fields, service.ETag(u)) }
+
+func userOf(u *domain.User, fields fieldValues, etag string) *user {
 	return &user{ID: graphql.ID(u.ID), TenantID: graphql.ID(u.TenantID), Email: u.Email, Name: u.Name, Status: u.Status,
-		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt),
-		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: service.ETag(u)}
+		EmailVerified: u.EmailVerified, LockedUntil: optionalTime(u.LockedUntil), LastLoginAt: optionalTime(u.LastLoginAt), Fields: fields,
+		CreatedAt: ts(u.CreatedAt), UpdatedAt: ts(u.UpdatedAt), Etag: etag}
 }
 
 type profile struct {
 	User               *user
 	Roles, Permissions []string
+	Fields             fieldValues
 	Etag               string
 }
 
 func newProfile(p *service.Profile) *profile {
-	return &profile{User: newUser(p.User), Roles: p.Roles, Permissions: p.Permissions, Etag: service.ProfileETag(p)}
+	return &profile{User: newUser(p.UserView), Roles: p.Roles, Permissions: p.Permissions, Fields: p.Fields, Etag: service.ProfileETag(p)}
 }
 
 type permission struct {
@@ -269,7 +277,7 @@ type loginResult struct {
 	RecoveryCodes *[]string
 }
 
-func newLoginResult(t *service.Tokens, u *domain.User) *loginResult {
+func newLoginResult(t *service.Tokens, u *service.UserView) *loginResult {
 	return &loginResult{Tokens: newTokens(t, ""), User: newUser(u), Device: newDeviceGrant(t.Device), RecoveryCodes: optionalList(t.RecoveryCodes)}
 }
 
@@ -425,6 +433,7 @@ type userInfo struct {
 	Email         *string
 	EmailVerified *bool
 	Name          *string
+	Fields        *fieldValues
 }
 
 type authorization struct {

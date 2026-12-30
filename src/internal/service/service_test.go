@@ -48,14 +48,14 @@ func (w *world) newTenant(slug string) (*domain.Tenant, *domain.Application, str
 	must(w.t, err)
 	app, secret, err := w.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web"), TrackDevices: ptr(true)}, meta)
 	must(w.t, err)
-	return tn, app, secret
+	return tn, app.Application, secret
 }
 
 func (w *world) register(email string) *domain.User {
 	w.t.Helper()
 	u, err := w.Svc.Register(ctx, w.app, service.RegisterInput{Email: email, Password: password, Name: "Ada"}, meta)
 	must(w.t, err)
-	return u
+	return u.User
 }
 
 func (w *world) login(email string) *service.Tokens {
@@ -389,9 +389,9 @@ func TestRefreshTokenIsBoundToItsApplication(t *testing.T) {
 	tok := w.login("ada@example.com")
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("mobile")}, meta)
 	must(t, err)
-	_, err = w.Svc.Refresh(ctx, other, tok.RefreshToken, meta)
+	_, err = w.Svc.Refresh(ctx, other.Application, tok.RefreshToken, meta)
 	wantErr(t, err, domain.ErrInvalidRefreshToken)
-	must(t, w.Svc.Logout(ctx, other, tok.RefreshToken, meta)) // silently ignored
+	must(t, w.Svc.Logout(ctx, other.Application, tok.RefreshToken, meta)) // silently ignored
 	if _, err := w.Svc.Authenticate(ctx, tok.AccessToken); err != nil {
 		t.Fatalf("another application was able to end the session: %v", err)
 	}
@@ -856,7 +856,7 @@ func TestClientCredentials(t *testing.T) {
 	wantErr(t, err, domain.ErrInvalidToken)
 	must(t, w.Svc.DeleteApplication(ctx, w.tenant.ID, w.app.ID, meta))
 	other, _, _ := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("api")}, meta)
-	if in, _ := w.Svc.Introspect(ctx, other, tok.AccessToken); in.Active {
+	if in, _ := w.Svc.Introspect(ctx, other.Application, tok.AccessToken); in.Active {
 		t.Fatal("token of a deleted application still active")
 	}
 }
@@ -903,18 +903,18 @@ func TestPasswordRehashOnLogin(t *testing.T) {
 	must(t, err)
 	app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
 	must(t, err)
-	u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+	u, err := weak.Svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
 	must(t, err)
 
 	strong := testutil.NewEnv(t, st, func(o *service.Options) { o.PBKDF2Iterations = 4000 })
-	if _, _, err := strong.Svc.Login(ctx, app, u.Email, password, meta); err != nil {
+	if _, _, err := strong.Svc.Login(ctx, app.Application, u.Email, password, meta); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.GetUser(ctx, tn.ID, u.ID)
 	if !strings.Contains(got.PasswordHash, "$i=4000$") {
 		t.Fatalf("hash was not upgraded to the current work factor: %s", got.PasswordHash)
 	}
-	if _, _, err := strong.Svc.Login(ctx, app, u.Email, password, meta); err != nil {
+	if _, _, err := strong.Svc.Login(ctx, app.Application, u.Email, password, meta); err != nil {
 		t.Fatalf("login fails after rehash: %v", err)
 	}
 }

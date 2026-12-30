@@ -542,16 +542,16 @@ func TestTenantLockoutOnEveryPath(t *testing.T) {
 			app, _, err := c.w.Svc.CreateApplication(ctx, c.w.tenant.ID, service.ApplicationInput{Name: ptr("legacy"),
 				RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
 			must(t, err)
-			u, err := c.w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+			u, err := c.w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 				base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")), meta)
 			must(t, err)
 			lockAfter(t, c.w, c.threshold, func() {
-				id, _, _, err := c.w.Svc.LegacyChallenge(ctx, app, "ada")
+				id, _, _, err := c.w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 				must(t, err)
-				_, err = c.w.Svc.LegacyVerify(ctx, app, "ada", id, make([]byte, 32), meta)
+				_, err = c.w.Svc.LegacyVerify(ctx, app.Application, "ada", id, make([]byte, 32), meta)
 				wantErr(t, err, domain.ErrInvalidCredentials)
-			}, storedLock(c.w, u))
-			wantLockedFor(t, storedLock(c.w, u)(), c.w.Clock.Now(), c.lockout)
+			}, storedLock(c.w, u.User))
+			wantLockedFor(t, storedLock(c.w, u.User)(), c.w.Clock.Now(), c.lockout)
 			_, _, err = c.w.Svc.Login(ctx, c.w.app, u.Email, password, meta)
 			wantRetryAfter(t, err, c.lockout)
 		}

@@ -300,7 +300,7 @@ export function createHttp(options: HttpOptions): Http {
     // No error repeats a secret of the request, whoever answered.
     const messageOf = (said: string) =>
       secrets.quotedIn(said) ? `status ${status}; the message repeats a secret of the request and is not shown` : said;
-    const requestIdOf = (said: string | null) => (said === null || secrets.quotedIn(said) ? undefined : said);
+    const requestIdOf = (said: string | null) => (said === null || secrets.inRequestId(said) ? undefined : said);
     const failure = (code: string, message: string, details?: Record<string, string>, requestId = response.headers.get("x-request-id")) =>
       apiError({
         status,

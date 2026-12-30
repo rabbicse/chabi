@@ -49,7 +49,7 @@ func (w *world) otherApp(tenantID string) *domain.Application {
 	w.t.Helper()
 	app, _, err := w.Svc.CreateApplication(ctx, tenantID, service.ApplicationInput{Name: ptr("mobile")}, meta)
 	must(w.t, err)
-	return app
+	return app.Application
 }
 
 // wantSessionEnded checks everything rules R3 and R4 promise about the

@@ -26,7 +26,8 @@ func (r *resolver) Me(ctx context.Context) (*profile, error) {
 // UpdateMe returns the user; its etag is the tag of the updated profile, the
 // one the next ifMatch of updateMe compares.
 func (r *resolver) UpdateMe(ctx context.Context, args struct {
-	Name    string
+	Name    *string
+	Fields  *fieldValues
 	IfMatch *string
 }) (*user, error) {
 	p, m, err := r.user(ctx)
@@ -36,11 +37,11 @@ func (r *resolver) UpdateMe(ctx context.Context, args struct {
 	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
-	pr, err := r.svc.UpdateProfile(ctx, p, args.Name, m)
+	pr, err := r.svc.UpdateProfile(ctx, p, service.ProfileInput{Name: args.Name, Fields: deref(args.Fields)}, m)
 	if err != nil {
 		return nil, err
 	}
-	u := newUser(pr.User)
+	u := newUser(pr.UserView)
 	u.Etag = service.ProfileETag(pr)
 	return u, nil
 }

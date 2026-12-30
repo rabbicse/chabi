@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -256,7 +257,7 @@ func copyOf(tokens *Tokens) *Tokens {
 	}
 	if t.User != nil {
 		user := *t.User
-		user.Raw = bytes.Clone(user.Raw)
+		user.Fields, user.Raw = maps.Clone(user.Fields), bytes.Clone(user.Raw)
 		t.User = &user
 	}
 	return &t

@@ -38,10 +38,11 @@ type setup struct {
 // harness serves the real handler the way a Chabi binary does: mounted on
 // the REST API, behind its middleware.
 type harness struct {
-	t    *testing.T
-	env  *testutil.Env
-	srv  *httptest.Server
-	logs *logBuffer
+	t        *testing.T
+	env      *testutil.Env
+	srv      *httptest.Server
+	logs     *logBuffer
+	onAnswer func(auth string, r result) // when set, called with every answer to post
 }
 
 func newHarness(t *testing.T, mod func(*setup)) *harness {
@@ -50,9 +51,28 @@ func newHarness(t *testing.T, mod func(*setup)) *harness {
 	if mod != nil {
 		mod(&s)
 	}
-	h := &harness{t: t, env: testutil.NewEnv(t, s.Store, s.Service), logs: &logBuffer{}}
+	h := &harness{t: t, logs: &logBuffer{}}
+	// NewEnv drops what the service logs. This is the same service, on the same
+	// store and with the same options, and its log goes to h.logs too.
+	var opt service.Options
+	h.env = testutil.NewEnv(t, s.Store, func(o *service.Options) {
+		if s.Service != nil {
+			s.Service(o)
+		}
+		opt = *o
+	})
+	svc, err := service.New(s.Store, testutil.KeyRing(t), h.env.Mail, opt, h.logger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.env.Svc = svc
 	h.srv = h.serve(mod)
 	return h
+}
+
+// logger writes everything to h.logs.
+func (h *harness) logger() *slog.Logger {
+	return slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // serve starts one more server on the harness's service, as a second Chabi
@@ -66,7 +86,7 @@ func (h *harness) serve(mod func(*setup)) *httptest.Server {
 	if mod != nil {
 		mod(&s)
 	}
-	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log := h.logger()
 	api := httpapi.New(h.env.Svc, s.API, log)
 	handler, err := graphqlapi.NewHandler(api.Gate(), log, s.GraphQL)
 	if err != nil {
@@ -144,6 +164,9 @@ func (h *harness) post(auth, contentType string, body io.Reader, headers ...stri
 	}
 	_ = json.Unmarshal(raw, &parsed)
 	out.Data, out.Errors = parsed.Data, parsed.Errors
+	if h.onAnswer != nil {
+		h.onAnswer(auth, out)
+	}
 	return out
 }
 

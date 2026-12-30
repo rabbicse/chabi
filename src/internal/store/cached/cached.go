@@ -46,7 +46,7 @@ const (
 // The kinds name records in cache keys. The number is the record's version:
 // increase it whenever the record's fields change.
 const (
-	ApplicationKind = "application:5"
+	ApplicationKind = "application:6"
 	TenantKind      = "tenant:5"
 )
 
@@ -101,15 +101,16 @@ func (s *Store) loadTenant(ctx context.Context, id string) ([]byte, error) {
 func (s *Store) tenantKey(id string) string    { return s.sealer.Key(TenantKind, id) }
 func (s *Store) appKey(clientID string) string { return s.sealer.Key(ApplicationKind, clientID) }
 
-// appRecord has every field of an application. The domain type leaves the
-// secret's hash out of its JSON, so it cannot be used here.
+// appRecord has every field of an application. The domain type leaves two out
+// of its JSON, the secret's hash and the token fields, so it cannot be used here.
 type appRecord struct {
 	domain.Application
 	ClientSecretHash string
+	TokenFields      []string
 }
 
 func (r *appRecord) application() *domain.Application {
-	r.Application.ClientSecretHash = r.ClientSecretHash
+	r.Application.ClientSecretHash, r.Application.TokenFields = r.ClientSecretHash, r.TokenFields
 	return &r.Application
 }
 
@@ -120,7 +121,7 @@ func encodeApp(ctx context.Context, st store.Store, clientID string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(appRecord{*a, a.ClientSecretHash})
+	return json.Marshal(appRecord{*a, a.ClientSecretHash, a.TokenFields})
 }
 
 func encodeTenant(ctx context.Context, st store.Store, id string) ([]byte, error) {

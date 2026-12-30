@@ -1,6 +1,7 @@
 package mongostore
 
 import (
+	"encoding/json"
 	"time"
 	"unicode/utf8"
 
@@ -54,6 +55,9 @@ type applicationDoc struct {
 	// RequireDPoP is missing from documents written before DPoP, which
 	// reads as false.
 	RequireDPoP bool `bson:"require_dpop"`
+	// TokenFields is missing from documents written before user fields, which
+	// toApplication reads as [].
+	TokenFields []string `bson:"token_fields"`
 }
 
 // userDoc leaves out these fields, which user updates never touch:
@@ -79,6 +83,10 @@ type userDoc struct {
 	LastLoginAt   *time.Time `bson:"last_login_at"`
 	CreatedAt     time.Time  `bson:"created_at"`
 	UpdatedAt     time.Time  `bson:"updated_at"`
+	// Fields is one key per value, whose JSON is kept as binary data, so that
+	// it reads back byte for byte. It is missing from documents written before
+	// user fields, which reads as no values.
+	Fields map[string]json.RawMessage `bson:"fields"`
 }
 
 type mfaDoc struct {
@@ -496,4 +504,19 @@ func (d *namesDoc) groupIDs() []string {
 		ids = append(ids, g.GroupID)
 	}
 	return ids
+}
+
+type userFieldDoc struct {
+	ID               string    `bson:"_id"`
+	TenantID         string    `bson:"tenant_id"`
+	Name             string    `bson:"name"`
+	Label            string    `bson:"label"`
+	Type             string    `bson:"type"`
+	Options          []string  `bson:"options"`
+	MaxLength        int       `bson:"max_length"`
+	Edit             string    `bson:"edit"`
+	VisibleToUser    bool      `bson:"visible_to_user"`
+	RequiredAtSignUp bool      `bson:"required_at_sign_up"`
+	CreatedAt        time.Time `bson:"created_at"`
+	UpdatedAt        time.Time `bson:"updated_at"`
 }

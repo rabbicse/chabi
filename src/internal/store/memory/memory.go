@@ -24,6 +24,7 @@ type Store struct {
 	userRoles          map[string]map[string]bool // userID -> roleID
 	appRoles           map[string]map[string]bool // applicationID -> roleID
 	groups             map[string]*domain.Group
+	userFields         map[string]*domain.UserField
 	groupRoles         map[string]map[string]bool // groupID -> roleID
 	userGroups         map[string]map[string]bool // userID -> groupID
 	sessions           map[string]*domain.Session
@@ -66,6 +67,7 @@ func New() *Store {
 		userRoles:          map[string]map[string]bool{},
 		appRoles:           map[string]map[string]bool{},
 		groups:             map[string]*domain.Group{},
+		userFields:         map[string]*domain.UserField{},
 		groupRoles:         map[string]map[string]bool{},
 		userGroups:         map[string]map[string]bool{},
 		sessions:           map[string]*domain.Session{},
@@ -113,12 +115,14 @@ func cloneApp(a *domain.Application) *domain.Application {
 	c.RedirectURIs = append([]string{}, a.RedirectURIs...)
 	c.AllowedOrigins = append([]string{}, a.AllowedOrigins...)
 	c.WebAuthnOrigins = append([]string{}, a.WebAuthnOrigins...)
+	c.TokenFields = append([]string{}, a.TokenFields...)
 	return &c
 }
 
 func cloneUser(u *domain.User) *domain.User {
 	c := *u
 	c.LockedUntil, c.LastLoginAt = timePtr(u.LockedUntil), timePtr(u.LastLoginAt)
+	c.Fields = cloneFieldValues(u.Fields)
 	return &c
 }
 
@@ -463,6 +467,7 @@ func (s *Store) UpdateUser(_ context.Context, u *domain.User, expect time.Time) 
 	}
 	cur.Email, cur.Name, cur.PasswordHash = u.Email, u.Name, u.PasswordHash
 	cur.Status, cur.EmailVerified, cur.UpdatedAt = u.Status, u.EmailVerified, u.UpdatedAt
+	cur.Fields = cloneFieldValues(u.Fields)
 	return nil
 }
 

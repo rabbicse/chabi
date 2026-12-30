@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,6 +152,24 @@ type Claims struct {
 	TenantID           string
 	ClientID, Email    string
 	Roles, Permissions []string
+	// Fields are the user's values of the user fields that the application lists in its
+	// token_fields (new, not independently reviewed), as they were when the token was issued: a
+	// string, an int64 or a bool each. It is empty, and not nil, when the token has none.
+	Fields map[string]any
 	// Raw is the whole payload of the token.
 	Raw json.RawMessage
 }
+
+func (c Claims) shown() []shown {
+	return []shown{
+		{"Issuer", c.Issuer}, {"Subject", c.Subject}, {"Audience", c.Audience}, {"ExpiresAt", c.ExpiresAt}, {"NotBefore", c.NotBefore},
+		{"IssuedAt", c.IssuedAt}, {"ID", c.ID}, {"SessionID", c.SessionID}, {"TenantID", c.TenantID}, {"ClientID", c.ClientID},
+		{"Email", c.Email}, {"Roles", c.Roles}, {"Permissions", c.Permissions},
+	}
+}
+
+// Format implements fmt.Formatter without the values of the fields. See [User].
+func (c Claims) Format(s fmt.State, verb rune) { formatShown(s, verb, "Claims", c.shown()) }
+
+// LogValue implements slog.LogValuer without the values of the fields.
+func (c Claims) LogValue() slog.Value { return logShown(c.shown()) }

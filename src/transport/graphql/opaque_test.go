@@ -1076,8 +1076,8 @@ func TestOPAQUEGraphQLSignUpAnswersAlike(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tag := service.ETag(&domain.User{ID: userID, TenantID: e.tenant, Email: email, Name: "Ada",
-			Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}); etag != tag {
+		if tag := service.ETag(&service.UserView{Fields: map[string]json.RawMessage{}, User: &domain.User{ID: userID, TenantID: e.tenant, Email: email, Name: "Ada",
+			Status: domain.StatusActive, CreatedAt: at, UpdatedAt: at}}); etag != tag {
 			t.Errorf("%s: the etag %s is not that of the user in the answer (%s)", state, etag, tag)
 		}
 		got := whole(r, strings.NewReplacer(userID, "ID", created, "TIME", r.str(field+".updatedAt"), "TIME",

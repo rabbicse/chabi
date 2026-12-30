@@ -28,6 +28,7 @@ type instance struct {
 	cancel context.CancelFunc
 	done   chan error
 	logs   *syncBuffer
+	log    *slog.Logger // writes to logs, as the server does
 }
 
 // syncBuffer collects the server's log. It is deliberately not readable as
@@ -97,10 +98,16 @@ func settings(t *testing.T, dir string, env map[string]string) map[string]string
 // startWith runs the server and waits until it is ready.
 func startWith(t *testing.T, cfg *config.Config, exts ...server.Extension) *instance {
 	t.Helper()
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	in := &instance{t: t, base: "http://" + cfg.HTTPAddr, cancel: cancel, done: make(chan error, 1), logs: &syncBuffer{}}
+	logs := &syncBuffer{}
+	in := &instance{t: t, base: "http://" + cfg.HTTPAddr, cancel: cancel, done: make(chan error, 1), logs: logs,
+		log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))}
 	go func() {
-		in.done <- server.Run(ctx, cfg, "test", slog.New(slog.NewTextHandler(in.logs, nil)), exts...)
+		in.done <- server.Run(ctx, cfg, "test", in.log, exts...)
 	}()
 	// One deadline covers every probe and every pause. It is not the server's
 	// context: the server keeps running after start returns.

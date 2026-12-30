@@ -297,7 +297,7 @@ func TestWebhookPayloadsHoldNoSecrets(t *testing.T) {
 	app, rotated, err := w.Svc.RotateApplicationSecret(ctx, w.tenant.ID, app.ID, m)
 	must(t, err)
 	note("client secret", clientSecret, rotated, w.world.secret)
-	machine, err := w.Svc.ClientCredentials(ctx, app, m)
+	machine, err := w.Svc.ClientCredentials(ctx, app.Application, m)
 	must(t, err)
 	note("machine token", machine.AccessToken)
 	_, hookSecret, err = w.Svc.RotateWebhookSecret(ctx, w.tenant.ID, e.ID, m)

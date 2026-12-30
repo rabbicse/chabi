@@ -35,13 +35,13 @@ func issuedBy(o *socialtest.OIDCFake, mods ...func(*service.IdentityProviderInpu
 
 // signInAt runs a whole direct sign-in at app, at the generic provider name,
 // played by the world's fake.
-func (w *socialWorld) signInAt(app *domain.Application, name string, u socialtest.OIDCUser) (*service.Tokens, *domain.User, error) {
+func (w *socialWorld) signInAt(app *domain.Application, name string, u socialtest.OIDCUser) (*service.Tokens, *service.UserView, error) {
 	w.t.Helper()
 	return w.signInFrom(w.oidc, app, name, u)
 }
 
 // signInFrom is signInAt with the provider played by o.
-func (w *socialWorld) signInFrom(o *socialtest.OIDCFake, app *domain.Application, name string, u socialtest.OIDCUser) (*service.Tokens, *domain.User, error) {
+func (w *socialWorld) signInFrom(o *socialtest.OIDCFake, app *domain.Application, name string, u socialtest.OIDCUser) (*service.Tokens, *service.UserView, error) {
 	w.t.Helper()
 	code, state := o.Consent(w.start(app, name).AuthorizationURL, u)
 	return w.Svc.FinishExternalLogin(ctx, app, name, state, code, meta)

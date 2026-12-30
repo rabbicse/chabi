@@ -44,7 +44,7 @@ func (w *world) requireDPoP(app *domain.Application, on bool) {
 	w.t.Helper()
 	a, err := w.Svc.UpdateApplication(ctx, app.TenantID, app.ID, service.ApplicationInput{RequireDPoP: &on}, meta)
 	must(w.t, err)
-	*app = *a
+	*app = *a.Application
 }
 
 // publicDPoPApp is a public application with the callbacks of authRequest.
@@ -107,7 +107,7 @@ func TestRequireDPoPIsAnApplicationSetting(t *testing.T) {
 		t.Fatal("not set at creation")
 	}
 	for _, on := range []bool{false, true} {
-		w.requireDPoP(app, on)
+		w.requireDPoP(app.Application, on)
 		got, err := w.Svc.GetApplication(ctx, w.tenant.ID, app.ID)
 		must(t, err)
 		if got.RequireDPoP != on {
@@ -244,7 +244,7 @@ func (w *world) firstStep(app *domain.Application, email string, want error) str
 
 func issuingPaths() []issuingPath {
 	type step = func(mk func() service.Meta) (*service.Tokens, error)
-	drop := func(tok *service.Tokens, _ *domain.User, err error) (*service.Tokens, error) { return tok, err }
+	drop := func(tok *service.Tokens, _ *service.UserView, err error) (*service.Tokens, error) { return tok, err }
 	drop2 := func(tok *service.Tokens, _ string, err error) (*service.Tokens, error) { return tok, err }
 	return []issuingPath{
 		{"login", func(t *testing.T) (*world, *domain.Application, step) {

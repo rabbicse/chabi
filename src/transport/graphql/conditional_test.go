@@ -199,6 +199,7 @@ func TestGraphQLIdempotencyKey(t *testing.T) {
 		`createUser(tenantId: $t, email: "i@x.test", password: "correct horse battery", idempotencyKey: "k-u") { id etag }`,
 		`createPermission(tenantId: $t, name: "p:read", idempotencyKey: "k-p") { id }`,
 		`createRole(tenantId: $t, name: "idem", idempotencyKey: "k-r") { id etag }`,
+		`createUserField(tenantId: $t, name: "idem", label: "I", type: "string", idempotencyKey: "k-f") { id etag }`,
 	} {
 		head := "mutation($t: ID!)"
 		if !strings.Contains(c, "$t") {
@@ -219,6 +220,7 @@ func TestGraphQLEmptyPreconditionArguments(t *testing.T) {
 		{`mutation($t: ID!) { updateTenant(id: $t, name: "x", ifMatch: "  ") { id } }`, "if_match"},
 		{`mutation($t: ID!) { setIdentityProvider(tenantId: $t, provider: "github", input: {}, ifNoneMatch: "") { etag } }`, "if_none_match"},
 		{`mutation($t: ID!) { createRole(tenantId: $t, name: "r", idempotencyKey: "") { id } }`, "idempotency_key"},
+		{`mutation($t: ID!) { createUserField(tenantId: $t, name: "f", label: "F", type: "string", idempotencyKey: "") { id } }`, "idempotency_key"},
 		{`mutation($t: ID!) { updateGroup(tenantId: $t, id: "any", name: "g", ifMatch: "") { id } }`, "if_match"},
 	}
 	for _, c := range cases {

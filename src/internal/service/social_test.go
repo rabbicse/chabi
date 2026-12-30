@@ -237,7 +237,7 @@ func (w *world) allowRedirects(app *domain.Application) {
 	a, err := w.Svc.UpdateApplication(ctx, app.TenantID, app.ID, service.ApplicationInput{
 		RedirectURIs: &[]string{socialCallback, oauthCallback}, AllowedOrigins: &[]string{appOrigin}}, meta)
 	must(w.t, err)
-	*app = *a
+	*app = *a.Application
 }
 
 // configure sets up provider for the tenant with the fake's client secret.
@@ -276,7 +276,7 @@ func providerOf(user any) string {
 }
 
 // signInWith runs a whole direct sign-in at app.
-func (w *socialWorld) signInWith(app *domain.Application, user any) (*service.Tokens, *domain.User, error) {
+func (w *socialWorld) signInWith(app *domain.Application, user any) (*service.Tokens, *service.UserView, error) {
 	w.t.Helper()
 	provider := providerOf(user)
 	code, state := w.consent(w.start(app, provider), user)
@@ -511,7 +511,7 @@ func TestExternalStateIsBound(t *testing.T) {
 	w.configure(w.tenant.ID, "github", true)
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
-	w.allowRedirects(other)
+	w.allowRedirects(other.Application)
 	tn2, app2, _ := w.newTenant("globex")
 	w.allowRedirects(app2)
 	w.configure(tn2.ID, "google", true)
@@ -543,7 +543,7 @@ func TestExternalStateIsBound(t *testing.T) {
 		start      func() (code, state string)
 		wrong, use func(state, code string) error
 	}{
-		"other_app":      {direct, finish(other, "google"), finish(w.app, "google")},
+		"other_app":      {direct, finish(other.Application, "google"), finish(w.app, "google")},
 		"other_tenant":   {direct, finish(app2, "google"), finish(w.app, "google")},
 		"other_provider": {direct, finish(w.app, "github"), finish(w.app, "google")},
 		"link_state_at_sign_in": {func() (string, string) {
@@ -719,7 +719,7 @@ func TestExternalRedirectRemovedBeforeFinish(t *testing.T) {
 	must(t, err)
 	a, err := w.Svc.UpdateApplication(ctx, w.tenant.ID, w.app.ID, service.ApplicationInput{RedirectURIs: &[]string{oauthCallback}}, meta)
 	must(t, err)
-	*w.app = *a
+	*w.app = *a.Application
 
 	code, state := w.consent(direct, googleAda)
 	_, _, err = w.Svc.FinishExternalLogin(ctx, w.app, "google", state, code, meta)
@@ -989,8 +989,8 @@ func TestExternalAuthorize(t *testing.T) {
 	spa, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("spa"),
 		Type: ptr(domain.AppPublic)}, meta)
 	must(t, err)
-	w.allowRedirects(spa)
-	req, verifier := authRequest(spa)
+	w.allowRedirects(spa.Application)
+	req, verifier := authRequest(spa.Application)
 
 	// The start checks the request as /oauth/authorize does, before storing anything.
 	_, err = w.Svc.StartExternalAuthorize(ctx, req, "google", socialCallback, "https://evil.example", meta)
@@ -1024,7 +1024,7 @@ func TestExternalAuthorize(t *testing.T) {
 	if res.State != "s" || res.RedirectURI != oauthCallback {
 		t.Fatalf("authorization %+v", res)
 	}
-	tok, scope, err := w.Svc.ExchangeCode(ctx, spa, res.Code, oauthCallback, verifier, meta)
+	tok, scope, err := w.Svc.ExchangeCode(ctx, spa.Application, res.Code, oauthCallback, verifier, meta)
 	must(t, err)
 	c, err := jwt.Verify(tok.AccessToken, w.Svc.Keys().PublicKey, jwt.Validation{Issuer: "https://id.test", Audience: spa.ClientID, Now: w.Clock.Now})
 	must(t, err)

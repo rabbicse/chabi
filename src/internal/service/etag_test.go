@@ -21,7 +21,7 @@ import (
 // representation the API returns, update changes it.
 type conditional struct {
 	name   string
-	kind   string // the record kind the write reads: tenant, application, user, role, idp, group
+	kind   string // the record kind the write reads: tenant, application, user, role, idp, group, user_field
 	get    func(t *testing.T) any
 	update func(m service.Meta) (any, error)
 }
@@ -40,7 +40,7 @@ func wantPrecondition(t *testing.T, err error) {
 	}
 }
 
-// conditionals returns the eight writes that take If-Match, each on its own
+// conditionals returns the nine writes that take If-Match, each on its own
 // record in w's tenant.
 func conditionals(t *testing.T, w *world) []conditional {
 	t.Helper()
@@ -59,6 +59,7 @@ func conditionals(t *testing.T, w *world) []conditional {
 	must(t, err)
 
 	g := w.group(tn.ID, "staff")
+	f := w.field("team", domain.UserFieldString, nil)
 
 	var n atomic.Int64
 	next := func() string { return fmt.Sprintf("name-%d", n.Add(1)) }
@@ -99,12 +100,17 @@ func conditionals(t *testing.T, w *world) []conditional {
 			func(m service.Meta) (any, error) {
 				return w.Svc.UpdateGroup(ctx, tn.ID, g.ID, ptr(next()), nil, m)
 			}},
+		{"UpdateUserField", "user_field",
+			func(t *testing.T) any { return got(w.Svc.GetUserField(ctx, tn.ID, f.ID)) },
+			func(m service.Meta) (any, error) {
+				return w.Svc.UpdateUserField(ctx, tn.ID, f.ID, service.UserFieldInput{Label: ptr(next())}, m)
+			}},
 		{"UpdateProfile", "user",
 			func(t *testing.T) any {
 				return got(w.Svc.GetProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}))
 			},
 			func(m service.Meta) (any, error) {
-				return w.Svc.UpdateProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}, next(), m)
+				return w.Svc.UpdateProfile(ctx, &service.Principal{TenantID: tn.ID, UserID: self.ID}, service.ProfileInput{Name: ptr(next())}, m)
 			}},
 		{"SetIdentityProvider", "idp",
 			func(t *testing.T) any {
@@ -284,6 +290,12 @@ func (b *barrierStore) GetGroup(c context.Context, tenantID, id string) (*domain
 	return v, err
 }
 
+func (b *barrierStore) GetUserField(c context.Context, tenantID, id string) (*domain.UserField, error) {
+	v, err := b.Store.GetUserField(c, tenantID, id)
+	b.wait("user_field")
+	return v, err
+}
+
 func (b *barrierStore) GetIdentityProvider(c context.Context, tenantID, provider string) (*domain.IdentityProvider, error) {
 	v, err := b.Store.GetIdentityProvider(c, tenantID, provider)
 	b.wait("idp")
@@ -362,13 +374,15 @@ func updatedAt(t *testing.T, update func(service.Meta) (any, error)) time.Time {
 	switch v := v.(type) {
 	case *domain.Tenant:
 		return v.UpdatedAt
-	case *domain.Application:
+	case *service.ApplicationView:
 		return v.UpdatedAt
-	case *domain.User:
+	case *service.AdminUserView:
 		return v.UpdatedAt
 	case *service.Profile:
 		return v.UpdatedAt
 	case *domain.Role:
+		return v.UpdatedAt
+	case *domain.UserField:
 		return v.UpdatedAt
 	case *domain.Group:
 		return v.UpdatedAt
@@ -445,10 +459,10 @@ func TestUpdatedAtMovesForwardOnOtherWrites(t *testing.T) {
 		must(t, err)
 		app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
 		must(t, err)
-		u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+		u, err := weak.Svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
 		must(t, err)
 		strong := testutil.NewEnv(t, st, func(o *service.Options) { o.PBKDF2Iterations = 4000; o.Clock = weak.Clock.Now })
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err)
 		got, err := st.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
@@ -622,6 +636,13 @@ func (s *staleStore) UpdateGroup(c context.Context, g *domain.Group, expect time
 	return s.Store.UpdateGroup(c, g, expect)
 }
 
+func (s *staleStore) UpdateUserField(c context.Context, f *domain.UserField, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateUserField(c, f, expect)
+}
+
 func (s *staleStore) SetRolePermissions(c context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	if err := s.guard(); err != nil {
 		return err
@@ -652,18 +673,21 @@ func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testin
 		case *domain.Tenant:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateTenant(ctx, v, time.Time{}))
-		case *domain.Application:
+		case *service.ApplicationView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
-			must(t, st.UpdateApplication(ctx, v, time.Time{}))
-		case *domain.User:
+			must(t, st.UpdateApplication(ctx, v.Application, time.Time{}))
+		case *service.AdminUserView:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
-			must(t, st.UpdateUser(ctx, v, time.Time{}))
+			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
 		case *service.Profile:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateUser(ctx, v.User, time.Time{}))
 		case *domain.Role:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateRole(ctx, v, time.Time{}))
+		case *domain.UserField:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateUserField(ctx, v, time.Time{}))
 		case *domain.Group:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateGroup(ctx, v, time.Time{}))
@@ -898,11 +922,11 @@ func TestOtherWritesAreCompareAndSwap(t *testing.T) {
 		must(t, err)
 		app, _, err := weak.Svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, meta)
 		must(t, err)
-		u, err := weak.Svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
+		u, err := weak.Svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password}, meta)
 		must(t, err)
 		strong := testutil.NewEnv(t, s, func(o *service.Options) { o.PBKDF2Iterations = 4000; o.Clock = weak.Clock.Now })
 		s.reset(renameUser(t, inner, tn.ID, u.ID, "Renamed"), false)
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err) // the sign-in goes on
 		got, err := inner.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
@@ -910,7 +934,7 @@ func TestOtherWritesAreCompareAndSwap(t *testing.T) {
 			t.Fatalf("%d writes, %+v; want the rehash skipped (1 write) and the other change kept", n, got)
 		}
 		// The next sign-in rehashes.
-		_, _, err = strong.Svc.Login(ctx, app, u.Email, password, meta)
+		_, _, err = strong.Svc.Login(ctx, app.Application, u.Email, password, meta)
 		must(t, err)
 		got, err = inner.GetUser(ctx, tn.ID, u.ID)
 		must(t, err)
@@ -1045,7 +1069,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 	})
 	t.Run("sign-up retries on a fresh read", func(t *testing.T) {
 		w, s, inner := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(func() {
 			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
@@ -1063,7 +1087,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 		// The hash sign-up set is still on the user, and names a record
 		// that was never stored: that user could never sign in.
 		w, s, _ := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(nil, true)
 		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
@@ -1088,7 +1112,7 @@ func TestOPAQUEWritesAreCompareAndSwap(t *testing.T) {
 	})
 	t.Run("sign-up keeps a user whose password another request set", func(t *testing.T) {
 		w, s, inner := newStaleOPAQUEWorld(t)
-		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "bob@example.com", "Bob", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "bob@example.com", Name: "Bob"}, reg1, meta)
 		must(t, err)
 		s.reset(func() {
 			v, err := inner.GetUserByEmail(ctx, w.tenant.ID, "bob@example.com")
@@ -1165,10 +1189,10 @@ func TestProfileETagCoversRoles(t *testing.T) {
 		t.Fatal("roles changed the user's own tag")
 	}
 	for _, stale := range []string{t0, t1, user0} {
-		_, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(stale))
+		_, err := w.Svc.UpdateProfile(ctx, p, service.ProfileInput{Name: ptr("Ada R")}, ifMatch(stale))
 		wantPrecondition(t, err)
 	}
-	pr, err := w.Svc.UpdateProfile(ctx, p, "Ada R", ifMatch(t2))
+	pr, err := w.Svc.UpdateProfile(ctx, p, service.ProfileInput{Name: ptr("Ada R")}, ifMatch(t2))
 	must(t, err)
 	if service.ProfileETag(pr) != profile() || len(pr.Permissions) != 1 || pr.Permissions[0] != "docs:write" {
 		t.Fatalf("UpdateProfile returned %+v, tag %s; a read gives %s", pr, service.ProfileETag(pr), profile())

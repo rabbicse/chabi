@@ -79,6 +79,11 @@ class AuthServiceStub:
                 request_serializer=chabi_dot_v1_dot_auth__pb2.RegisterRequest.SerializeToString,
                 response_deserializer=chabi_dot_v1_dot_auth__pb2.RegisterResponse.FromString,
                 _registered_method=True)
+        self.ListSignUpFields = channel.unary_unary(
+                '/chabi.v1.AuthService/ListSignUpFields',
+                request_serializer=chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsRequest.SerializeToString,
+                response_deserializer=chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsResponse.FromString,
+                _registered_method=True)
         self.Login = channel.unary_unary(
                 '/chabi.v1.AuthService/Login',
                 request_serializer=chabi_dot_v1_dot_auth__pb2.LoginRequest.SerializeToString,
@@ -234,6 +239,16 @@ class AuthServiceServicer:
         verification email. It does not sign the user in.
         PERMISSION_DENIED "sign_up_closed", for any address, when the tenant has
         closed sign-up (sign_up, see TenantPolicy).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListSignUpFields(self, request, context):
+        """ListSignUpFields lists the user fields that users of the application's
+        tenant fill in themselves (edit "user"), oldest first, for a sign-up form.
+        Use the application's credentials as for Register. The list is the same
+        while the tenant has closed sign-up.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -560,6 +575,11 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.RegisterRequest.FromString,
                     response_serializer=chabi_dot_v1_dot_auth__pb2.RegisterResponse.SerializeToString,
             ),
+            'ListSignUpFields': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListSignUpFields,
+                    request_deserializer=chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsRequest.FromString,
+                    response_serializer=chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsResponse.SerializeToString,
+            ),
             'Login': grpc.unary_unary_rpc_method_handler(
                     servicer.Login,
                     request_deserializer=chabi_dot_v1_dot_auth__pb2.LoginRequest.FromString,
@@ -733,6 +753,33 @@ class AuthService:
             '/chabi.v1.AuthService/Register',
             chabi_dot_v1_dot_auth__pb2.RegisterRequest.SerializeToString,
             chabi_dot_v1_dot_auth__pb2.RegisterResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListSignUpFields(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/chabi.v1.AuthService/ListSignUpFields',
+            chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsRequest.SerializeToString,
+            chabi_dot_v1_dot_auth__pb2.ListSignUpFieldsResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -134,6 +134,7 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 		// Confirmation tells a cnf of null, which src/jwt takes for none, from none.
 		Confirmation json.RawMessage `json:"cnf"`
 	}
+	var fields map[string]any
 	var noKeyID, badClaims, tooShort bool
 	var keyErr error
 	_, err := jwt.Verify(token, func(kid string, alg jwt.Algorithm) (*rsa.PublicKey, bool) {
@@ -143,6 +144,11 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 		}
 		// encoding/json takes null for an object.
 		if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) || json.Unmarshal(payload, &claims) != nil {
+			badClaims = true
+			return nil, false
+		}
+		var ok bool
+		if fields, ok = fieldValues(claims.Fields); !ok {
 			badClaims = true
 			return nil, false
 		}
@@ -199,7 +205,7 @@ func verifyJWS(ctx context.Context, token string, rules tokenRules, key func(ctx
 		Issuer: claims.Issuer, Subject: claims.Subject, Audience: claims.Audience,
 		ExpiresAt: timeOf(*claims.ExpiresAt), NotBefore: timeOf(claims.NotBefore), IssuedAt: timeOf(claims.IssuedAt),
 		ID: claims.ID, SessionID: claims.SessionID, TenantID: claims.TenantID, ClientID: claims.ClientID, Email: claims.Email,
-		Roles: claims.Roles, Permissions: claims.Permissions, Raw: payload,
+		Roles: claims.Roles, Permissions: claims.Permissions, Fields: fields, Raw: payload,
 	}, nil
 }
 

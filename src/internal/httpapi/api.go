@@ -127,6 +127,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/email-verification/confirm", a.confirmEmail)
 	a.handle("POST /api/v1/auth/password/forgot", a.forgotPassword)
 	a.handle("POST /api/v1/auth/password/reset", a.resetPassword)
+	// Custom user fields (new, not independently reviewed): what a sign-up form asks for.
+	a.handle("GET /api/v1/auth/sign-up-fields", a.signUpFields)
 	// OPAQUE (RFC 9807; experimental): not_found while CHABI_OPAQUE_KEY is unset.
 	a.handle("POST /api/v1/auth/opaque/login/start", a.opaqueLoginStart)
 	a.handle("POST /api/v1/auth/opaque/login/finish", a.opaqueLoginFinish)
@@ -247,6 +249,13 @@ func (a *API) routes() {
 	a.handle("PUT "+t+"/groups/{id}/members/{user_id}", a.addGroupMember)
 	a.handle("DELETE "+t+"/groups/{id}/members/{user_id}", a.removeGroupMember)
 	a.handle("GET "+t+"/users/{id}/groups", a.listUserGroups)
+
+	// Custom user fields (new, not independently reviewed).
+	a.handle("POST "+t+"/user-fields", a.createUserField)
+	a.handle("GET "+t+"/user-fields", a.listUserFields)
+	a.handle("GET "+t+"/user-fields/{id}", a.getUserField)
+	a.handle("PATCH "+t+"/user-fields/{id}", a.updateUserField)
+	a.handle("DELETE "+t+"/user-fields/{id}", a.deleteUserField)
 
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)

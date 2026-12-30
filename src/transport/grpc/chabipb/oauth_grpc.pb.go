@@ -58,7 +58,8 @@ type OAuthServiceClient interface {
 	// code or refresh token is unusable, with no hint about why, and
 	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
 	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
-	// "token_too_large": reduce the roles or permissions.
+	// "token_too_large": reduce the roles or permissions, or the application's
+	// token_fields.
 	Token(ctx context.Context, in *TokenRequest, opts ...grpc.CallOption) (*TokenResponse, error)
 	// Revoke ends the session behind a refresh token or an access token of the
 	// calling application: the session's refresh tokens stop working and its
@@ -175,7 +176,8 @@ type OAuthServiceServer interface {
 	// code or refresh token is unusable, with no hint about why, and
 	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
 	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
-	// "token_too_large": reduce the roles or permissions.
+	// "token_too_large": reduce the roles or permissions, or the application's
+	// token_fields.
 	Token(context.Context, *TokenRequest) (*TokenResponse, error)
 	// Revoke ends the session behind a refresh token or an access token of the
 	// calling application: the session's refresh tokens stop working and its

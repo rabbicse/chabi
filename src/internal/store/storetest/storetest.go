@@ -191,6 +191,9 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"GroupLimits":                       testGroupLimits,
 		"GroupLimitRace":                    testGroupLimitRace,
 		"GroupDeleteRace":                   testGroupDeleteRace,
+		"UserFields":                        testUserFields,
+		"UserFieldValues":                   testUserFieldValues,
+		"ApplicationTokenFields":            testApplicationTokenFields,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {

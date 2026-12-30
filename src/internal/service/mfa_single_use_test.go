@@ -128,7 +128,7 @@ func TestMFATokenWorksOnceWithAKey(t *testing.T) {
 		res, err := w.Svc.AuthorizeWithPassword(ctx, req, w.user.Email, password, "", meta)
 		token := challengeFrom(t, res == nil, err)
 		// Two challenges from the same token, before either is used.
-		first, second := w.startLogin(app, token), w.startLogin(app, token)
+		first, second := w.startLogin(app.Application, token), w.startLogin(app.Application, token)
 		_, err = w.Svc.AuthorizeWithWebAuthn(ctx, req, token, first.ChallengeID, assertion(first, "key-1", 1), "", meta)
 		must(t, err)
 		sessions := w.sessions()

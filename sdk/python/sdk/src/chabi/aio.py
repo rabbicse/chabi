@@ -50,7 +50,19 @@ from .errors import ChabiError
 from .jwks import CacheState, key_set_of, key_set_request
 from .pkce import Pkce, create_pkce, random_token
 from .session import GateRules, SessionRules, Shared, Steps, check_session_id, steps_ended
-from .types import Authorization, Forwarded, Group, Introspection, Profile, Role, Tokens, TotpSetup, User
+from .types import (
+    Authorization,
+    FieldValue,
+    Forwarded,
+    Group,
+    Introspection,
+    Profile,
+    Role,
+    SignUpField,
+    Tokens,
+    TotpSetup,
+    User,
+)
 from .verify import Claims, VerifierRules, need_bearer
 
 __all__ = [
@@ -251,10 +263,17 @@ class AsyncPublicClient(PublicRules):
     async def _send(self, request: Request) -> Response:
         return await _exchange(self._transport, request)
 
-    async def register(self, email: str, password: str, name: str | None = None) -> User:
+    async def register(
+        self,
+        email: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> User:
         """Makes an account."""
         return _ops.read_register(
-            await self._send(_ops.build_register(self._identify, email, password, name))
+            await self._send(_ops.build_register(self._identify, email, password, name, fields))
         )
 
     async def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
@@ -309,6 +328,21 @@ class AsyncPublicClient(PublicRules):
     async def profile(self, access_token: str) -> Profile:
         """The user of an access token, with roles and permissions."""
         return _ops.read_profile(await self._send(_ops.build_profile(access_token)))
+
+    async def update_profile(
+        self,
+        access_token: str,
+        *,
+        name: str | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> Profile:
+        """Changes what the user of an access token may change, as ``PublicClient.update_profile``."""
+        request = _ops.build_update_profile(access_token, name, fields)
+        return _ops.read_profile(await self._send(request))
+
+    async def sign_up_fields(self) -> list[SignUpField]:
+        """The custom fields that a sign-up form asks for, as ``PublicClient.sign_up_fields``."""
+        return _ops.read_sign_up_fields(await self._send(_ops.build_sign_up_fields(self._identify)))
 
     async def authorize(
         self,
@@ -448,10 +482,16 @@ class AsyncConfidentialClient(ConfidentialRules):
         return await _exchange(self._transport, self._made_for(request, forwarded))
 
     async def register(
-        self, email: str, password: str, name: str | None = None, *, forwarded: Forwarded | None = None
+        self,
+        email: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
     ) -> User:
         """Makes an account."""
-        request = _ops.build_register(self._identify, email, password, name)
+        request = _ops.build_register(self._identify, email, password, name, fields)
         return _ops.read_register(await self._send(request, forwarded))
 
     async def login(
@@ -515,6 +555,22 @@ class AsyncConfidentialClient(ConfidentialRules):
     async def profile(self, access_token: str, *, forwarded: Forwarded | None = None) -> Profile:
         """The user of an access token, with roles and permissions."""
         return _ops.read_profile(await self._send(_ops.build_profile(access_token), forwarded))
+
+    async def update_profile(
+        self,
+        access_token: str,
+        *,
+        name: str | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Profile:
+        """Changes what the user of an access token may change, as ``ConfidentialClient.update_profile``."""
+        request = _ops.build_update_profile(access_token, name, fields)
+        return _ops.read_profile(await self._send(request, forwarded))
+
+    async def sign_up_fields(self, *, forwarded: Forwarded | None = None) -> list[SignUpField]:
+        """The custom fields that a sign-up form asks for, as ``ConfidentialClient.sign_up_fields``."""
+        return _ops.read_sign_up_fields(await self._send(_ops.build_sign_up_fields(self._identify), forwarded))
 
     async def authorize(
         self,

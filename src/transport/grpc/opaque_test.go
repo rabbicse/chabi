@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -1058,8 +1059,8 @@ func TestOPAQUEGRPCSignUpAnswersAlike(t *testing.T) {
 		if u.GetId() == "" || u.GetId() == owner {
 			t.Errorf("%s: the answer has no ID, or the account's: %v", state, u)
 		}
-		if tag := service.ETag(&domain.User{ID: u.GetId(), TenantID: tid, Email: email, Name: "Ada",
-			Status: domain.StatusActive, CreatedAt: at.AsTime(), UpdatedAt: at.AsTime()}); u.GetEtag() != tag {
+		if tag := service.ETag(&service.UserView{Fields: map[string]json.RawMessage{}, User: &domain.User{ID: u.GetId(), TenantID: tid, Email: email, Name: "Ada",
+			Status: domain.StatusActive, CreatedAt: at.AsTime(), UpdatedAt: at.AsTime()}}); u.GetEtag() != tag {
 			t.Errorf("%s: the etag %s is not that of the user in the answer (%s)", state, u.GetEtag(), tag)
 		}
 		shown := proto.Clone(u).(*chabipb.User)

@@ -84,7 +84,7 @@ func TestWebhookAdmin(t *testing.T) {
 		must(err)
 		signIn := func(email string, isAdmin bool) string {
 			t.Helper()
-			u, err := env.Svc.Register(ctx, app, service.RegisterInput{Email: email, Password: password}, service.Meta{})
+			u, err := env.Svc.Register(ctx, app.Application, service.RegisterInput{Email: email, Password: password}, service.Meta{})
 			must(err)
 			if isAdmin {
 				roles, _, err := env.Svc.ListRoles(ctx, tn.ID, service.PageRequest{Limit: 10})
@@ -94,7 +94,7 @@ func TestWebhookAdmin(t *testing.T) {
 				}
 				must(env.Svc.AssignRole(ctx, tn.ID, u.ID, roles[0].ID, service.Meta{}))
 			}
-			tok, _, err := env.Svc.Login(ctx, app, email, password, service.Meta{})
+			tok, _, err := env.Svc.Login(ctx, app.Application, email, password, service.Meta{})
 			must(err)
 			return tok.AccessToken
 		}
@@ -231,7 +231,7 @@ func TestOAuthClientGivesOneAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return app, secret
+		return app.Application, secret
 	}
 	public := func(name string) service.ApplicationInput {
 		return service.ApplicationInput{Name: ptr(name), Type: ptr(domain.AppPublic),
@@ -344,7 +344,7 @@ func TestPrincipalChecksTheBinding(t *testing.T) {
 	app, _, err := svc.CreateApplication(ctx, tn.ID, service.ApplicationInput{Name: ptr("web")}, service.Meta{})
 	must(err)
 	const password = "correct horse battery"
-	u, err := svc.Register(ctx, app, service.RegisterInput{Email: "ada@example.com", Password: password, Name: "Ada"}, service.Meta{})
+	u, err := svc.Register(ctx, app.Application, service.RegisterInput{Email: "ada@example.com", Password: password, Name: "Ada"}, service.Meta{})
 	must(err)
 	roles, _, err := env.Store.ListRoles(ctx, tn.ID, store.Page{Limit: 10})
 	must(err)
@@ -363,7 +363,7 @@ func TestPrincipalChecksTheBinding(t *testing.T) {
 		must(err)
 		return service.Meta{DPoP: service.NewDPoP([]string{p}, "POST", url, token != "")}
 	}
-	tok, _, err := svc.Login(ctx, app, "ada@example.com", password, withProof(""))
+	tok, _, err := svc.Login(ctx, app.Application, "ada@example.com", password, withProof(""))
 	must(err)
 
 	calls := map[string]func(token string, m service.Meta) error{

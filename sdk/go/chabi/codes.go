@@ -28,6 +28,8 @@ const (
 	CodeGroupLimitReached     = "group_limit_reached"
 	CodeGroupRoleLimitReached = "group_role_limit_reached"
 	CodeUserGroupLimitReached = "user_group_limit_reached"
+	CodeUserFieldLimitReached = "user_field_limit_reached"
+	CodeUserFieldInToken      = "user_field_in_token"
 	CodeAccountLocked         = "account_locked"
 	CodeRateLimited           = "rate_limited"
 	CodeInvalidGrant          = "invalid_grant"

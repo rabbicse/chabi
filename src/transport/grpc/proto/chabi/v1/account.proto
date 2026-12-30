@@ -25,8 +25,9 @@ service AccountService {
   // permissions.
   rpc GetMe(GetMeRequest) returns (GetMeResponse);
 
-  // UpdateMe changes the caller's display name. Nothing else about an
-  // account can be changed by its owner through this RPC.
+  // UpdateMe changes the caller's display name and the values of the user
+  // fields that users can set (edit "user", see UserFieldService). Nothing else
+  // about an account can be changed by its owner through this RPC.
   rpc UpdateMe(UpdateMeRequest) returns (UpdateMeResponse);
 
   // ChangePassword sets a new password after checking the current one, and
@@ -179,11 +180,16 @@ message GetMeResponse {
 }
 
 message UpdateMeRequest {
-  // Required. An empty string clears the name.
+  // Unset keeps the name; an empty string clears it. Required
+  // (validation_failed) if fields is empty.
   optional string name = 1;
   // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
   // Unset means no condition; supplied but empty is validation_failed.
   optional string if_match = 2;
+  // Values of the tenant's user fields, by name; the fields that are not named
+  // keep their value, and null_value clears one. Only the fields whose edit is
+  // "user" can be set. See FieldValue.
+  map<string, FieldValue> fields = 3;
 }
 
 message UpdateMeResponse {

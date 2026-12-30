@@ -55,7 +55,7 @@ type harness struct {
 	conn *grpc.ClientConn
 	seen map[string][]string // by kind, OPAQUE values that must never be logged or audited
 
-	answers *logBuffer // every answer, message or error
+	answers *logBuffer // every answer: the message or error, and the metadata
 
 	auth     chabipb.AuthServiceClient
 	oauth    chabipb.OAuthServiceClient
@@ -70,6 +70,7 @@ type harness struct {
 	sso      chabipb.SSOServiceClient
 	hooks    chabipb.WebhookServiceClient
 	groups   chabipb.GroupServiceClient
+	fields   chabipb.UserFieldServiceClient
 }
 
 // deps wires a service on the in-memory store the way server.Run does.
@@ -110,8 +111,9 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 	t.Helper()
 	answers := &logBuffer{}
 	record := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, o ...grpc.CallOption) error {
-		err := invoke(ctx, method, req, reply, cc, o...)
-		fmt.Fprintln(answers, method, reply, status.Convert(err).Proto())
+		var head, tail metadata.MD
+		err := invoke(ctx, method, req, reply, cc, append(o, grpc.Header(&head), grpc.Trailer(&tail))...)
+		fmt.Fprintln(answers, method, reply, status.Convert(err).Proto(), head, tail)
 		return err
 	}
 	conn, err := grpc.NewClient(target, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithChainUnaryInterceptor(record))...)
@@ -127,6 +129,7 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 		roles: chabipb.NewRoleServiceClient(conn), sessions: chabipb.NewSessionServiceClient(conn),
 		audit: chabipb.NewAuditServiceClient(conn), idp: chabipb.NewIdentityProviderServiceClient(conn),
 		sso: chabipb.NewSSOServiceClient(conn), hooks: chabipb.NewWebhookServiceClient(conn), groups: chabipb.NewGroupServiceClient(conn),
+		fields: chabipb.NewUserFieldServiceClient(conn),
 	}
 }
 

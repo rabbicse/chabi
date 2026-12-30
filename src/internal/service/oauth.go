@@ -261,8 +261,12 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	// Before the code is spent. A used code of this application goes on to
 	// revoke its session whatever the proof: it means the code leaked. A proof
 	// is recorded only for a code this request can redeem, so that a junk one
-	// writes nothing, and a replayed one spends nothing.
-	if proofErr != nil || m.DPoP.Sent() {
+	// writes nothing, and a replayed one spends nothing. The roles and fields that
+	// the token carries are read here too, so that a failed read spends nothing,
+	// but only if app lists fields or a proof was sent: for any other request a
+	// failed read of the roles, after the code is spent, still costs the code.
+	var g *grants
+	if proofErr != nil || m.DPoP.Sent() || len(app.TokenFields) > 0 {
 		ac, err := s.store.GetAuthorizationCode(ctx, security.HashToken(code))
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return nil, "", err
@@ -274,6 +278,15 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 				return nil, "", proofErr
 			}
 		case ours && ac.UsedAt == nil && redeemable(ac):
+			u, err := s.store.GetUser(ctx, ac.TenantID, ac.UserID)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return nil, "", err
+			}
+			if err == nil {
+				if g, err = s.grantsOf(ctx, app, u); err != nil {
+					return nil, "", err
+				}
+			}
 			if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
 				return nil, "", err
 			}
@@ -342,7 +355,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		}
 		return nil, "", err
 	}
-	tokens, err := s.issueTokens(ctx, app, u, sess, m, "", nil)
+	tokens, err := s.issueTokens(ctx, app, u, sess, m, "", g)
 	if err != nil {
 		return refused(err)
 	}

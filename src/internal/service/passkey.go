@@ -362,7 +362,7 @@ func (s *Service) BeginPasskeyLogin(ctx context.Context, app *domain.Application
 
 // FinishPasskeyLogin is the second step of signing in with a passkey. A passkey
 // is a first step that satisfies MFA: a user with MFA signs in without a code.
-func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Application, challengeID string, credential []byte, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Application, challengeID string, credential []byte, m Meta) (*Tokens, *UserView, error) {
 	if !s.passkeys {
 		return nil, nil, domain.ErrNotFound
 	}
@@ -370,6 +370,7 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Applicatio
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyPasskey(ctx, app, challengeID, credential, m)
 	if err != nil {
 		return nil, nil, err

@@ -13,6 +13,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
 )
 
 // usedRegistration is the whole answer to a registration_id that was used.
@@ -28,17 +29,17 @@ func verifiedAndTicking(o *service.Options) {
 
 func (w *opaqueWorld) signUpStart(email string) *service.OPAQUERegistration {
 	w.t.Helper()
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, " Ada ", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email, Name: " Ada "}, reg1, meta)
 	must(w.t, err)
 	return r
 }
 
-func (w *opaqueWorld) signUpFinish(r *service.OPAQUERegistration) (*domain.User, error) {
+func (w *opaqueWorld) signUpFinish(r *service.OPAQUERegistration) (*service.UserView, error) {
 	return w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 }
 
 // wantUsed requires the answer to a registration_id that was used, to the letter.
-func wantUsed(t *testing.T, what string, u *domain.User, err error) {
+func wantUsed(t *testing.T, what string, u *service.UserView, err error) {
 	t.Helper()
 	var de *domain.Error
 	if !errors.As(err, &de) || u != nil || de.Kind != domain.KindInvalid || de.Code != "invalid_input" ||
@@ -86,8 +87,9 @@ func TestOPAQUESignUpAnswersAlike(t *testing.T) {
 		} else if u.ID == ownerID {
 			t.Errorf("%s: the answer has the ID of the account", c.name)
 		}
-		shown := *u
-		shown.ID, shown.CreatedAt, shown.UpdatedAt = "", time.Time{}, time.Time{}
+		shown, user := *u, *u.User
+		user.ID, user.CreatedAt, user.UpdatedAt = "", time.Time{}, time.Time{}
+		shown.User = &user
 		raw, err := json.Marshal(shown)
 		must(t, err)
 		if want == "" {
@@ -142,7 +144,7 @@ func TestOPAQUESignUpFinishesOnceAtOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, mails := w.signUpStart("ada@example.com"), len(w.Mail.Messages)
 			var (
-				users [16]*domain.User
+				users [16]*service.UserView
 				errs  [16]error
 				wg    sync.WaitGroup
 				start = make(chan struct{})
@@ -186,7 +188,7 @@ func TestOPAQUESignUpSpendsTheRegistration(t *testing.T) {
 		_, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, bad, meta)
 		wantErr(t, err, errBadInput)
 	}
-	_, err = w.Svc.OPAQUESignUpFinish(ctx, other, r.RegistrationID, upload(r), meta)
+	_, err = w.Svc.OPAQUESignUpFinish(ctx, other.Application, r.RegistrationID, upload(r), meta)
 	wantErr(t, err, errBadInput)
 	w.closeSignUp()
 	_, err = w.signUpFinish(r)
@@ -280,14 +282,14 @@ func TestSignUpReadsCreatedAtAtTheSamePoint(t *testing.T) {
 				o.Clock = func() time.Time { return base().Add(time.Duration(reads.Add(1)) * step) }
 			})
 			// signUp also returns how many readings into the last request created_at was read.
-			signUp := func() (*domain.User, int64) {
+			signUp := func() (*service.UserView, int64) {
 				t.Helper()
-				finish := func() (*domain.User, error) {
+				finish := func() (*service.UserView, error) {
 					return w.Svc.Register(ctx, w.app, service.RegisterInput{Email: email, Password: password, Name: "Ada"}, meta)
 				}
 				if way == "OPAQUE" {
 					r := w.signUpStart(email)
-					finish = func() (*domain.User, error) { return w.signUpFinish(r) }
+					finish = func() (*service.UserView, error) { return w.signUpFinish(r) }
 				}
 				before := reads.Load()
 				u, err := finish()
@@ -298,7 +300,7 @@ func TestSignUpReadsCreatedAtAtTheSamePoint(t *testing.T) {
 				return u, int64(u.CreatedAt.Sub(w.Clock.Now())/step) - before
 			}
 			// later requires that the last audit event and email token are newer than u.
-			later := func(what string, u *domain.User) {
+			later := func(what string, u *service.UserView) {
 				t.Helper()
 				events, _, err := w.Store.ListAuditEvents(ctx, w.tenant.ID, store.AuditFilter{}, store.Page{Limit: 1})
 				must(t, err)
@@ -319,6 +321,80 @@ func TestSignUpReadsCreatedAtAtTheSamePoint(t *testing.T) {
 			must(t, w.Svc.ConfirmEmail(ctx, w.lastToken("chv_"), meta))
 			if _, got := signUp(); got != want {
 				t.Errorf("a taken address, verified: created_at is reading %d of the request, want %d as for a new address", got, want)
+			}
+		})
+	}
+}
+
+// What happens to the fields between the start and the finish does not tell a
+// new address from a taken one either: the finish refuses none of them, drops the
+// values that the user may not set any more, and answers a used registration_id
+// as ever. The declarations are read before the registration_id is used up, and
+// so before the address is looked up: a read that fails costs nothing.
+func TestOPAQUESignUpAnswersAlikeWithFields(t *testing.T) {
+	update := func(in service.UserFieldInput) func(*opaqueWorld, *domain.UserField) error {
+		return func(w *opaqueWorld, f *domain.UserField) error {
+			_, err := w.Svc.UpdateUserField(ctx, w.tenant.ID, f.ID, in, meta)
+			return err
+		}
+	}
+	both, nickOnly := map[string]string{"team": `"red"`, "nick": `"lady"`}, map[string]string{"nick": `"lady"`}
+	for what, c := range map[string]struct {
+		change func(*opaqueWorld, *domain.UserField) error
+		want   map[string]string
+	}{
+		"nothing": {func(*opaqueWorld, *domain.UserField) error { return nil }, both},
+		"deleted": {func(w *opaqueWorld, f *domain.UserField) error {
+			return w.Svc.DeleteUserField(ctx, w.tenant.ID, f.ID, meta)
+		}, nickOnly},
+		"for administrators, visible": {update(service.UserFieldInput{Edit: ptr(domain.UserFieldEditAdmin), VisibleToUser: ptr(true)}), nickOnly},
+		"for administrators, hidden":  {update(service.UserFieldInput{Edit: ptr(domain.UserFieldEditAdmin), VisibleToUser: ptr(false)}), nickOnly},
+		"other options":               {update(service.UserFieldInput{Options: &[]string{"blue"}}), both},
+		"another field is required": {func(w *opaqueWorld, _ *domain.UserField) error {
+			_, err := w.Svc.CreateUserField(ctx, w.tenant.ID, fieldInput("must", domain.UserFieldString, requiredField), meta)
+			return err
+		}, both},
+	} {
+		t.Run(what, func(t *testing.T) {
+			st := &fieldStore{Store: memory.New()}
+			w := newOPAQUEWorldOn(t, st, func(o *service.Options) { o.RequireEmailVerification = true })
+			w.register("ada@example.com")
+			team := w.field("team", domain.UserFieldString, userEditable)
+			w.field("nick", domain.UserFieldString, userEditable)
+			started := map[string]*service.OPAQUERegistration{}
+			emails := []string{"new@example.com", "ada@example.com"}
+			for _, email := range emails {
+				r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email,
+					Fields: sent("team", `"red"`, "nick", `"lady"`)}, reg1, meta)
+				must(t, err)
+				started[email] = r
+			}
+			must(t, c.change(w, team))
+			answers := map[string]string{}
+			for _, email := range emails {
+				boom := errors.New("no database")
+				st.err = boom
+				w.st.take()
+				if u, err := w.signUpFinish(started[email]); err != boom || u != nil {
+					t.Fatalf("%s: a failed read of the fields answers %v, %v", email, u, err)
+				}
+				if calls := w.st.take(); len(w.st.uses) != 0 || len(calls) != 0 {
+					t.Fatalf("%s: the failed read came after %v and %d uses", email, calls, len(w.st.uses))
+				}
+				st.err = nil
+
+				u, err := w.signUpFinish(started[email])
+				must(t, err)
+				wantValues(t, email, u.Fields, c.want)
+				raw, err := json.Marshal(u)
+				must(t, err)
+				answers[email] = strings.NewReplacer(u.ID, "<id>", email, "<email>").Replace(string(raw))
+				again, err := w.signUpFinish(started[email])
+				wantUsed(t, email, again, err)
+				w.st.uses = nil
+			}
+			if answers[emails[0]] != answers[emails[1]] {
+				t.Fatalf("the answers differ: %v", answers)
 			}
 		})
 	}

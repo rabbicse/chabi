@@ -153,6 +153,35 @@ the same one (sticky sessions), or serialize them with a shared lock of your own
 second use of a token ends the session. At sign-out, call `client.logout` and then
 `gate.forget(session_id)`.
 
+### Custom user fields
+
+A tenant can declare fields of its own for its users, such as a team or a number of seats. All four
+clients (public and confidential, blocking and asyncio) take their values:
+
+```python
+for field in client.sign_up_fields():  # what the form asks for, the oldest field first
+    ask(field.label, field.type, field.options, field.required_at_sign_up)
+
+user = client.register(email, password, name, fields={"team": "Research", "seats": 12})
+user.fields["seats"]  # 12
+
+profile = client.update_profile(access_token, fields={"newsletter": True, "team": None})
+```
+
+- **`None` for a value removes it.** A field that is not named keeps its value, and so does the name
+  when `name` is not given.
+- **A value is a `str`, an `int` or a `bool`,** sent and read back as what it is: `True` is never `1`.
+  To Python a `bool` is an `int` too, so ask for `bool` first. A `float` is a `TypeError` before
+  anything is sent, `12.0` and `nan` as well. Chabi checks everything else: a value or a name it refuses
+  is `validation_failed`, with `fields.<name>` in `details`.
+- `User`, `Profile` and `Claims` have `fields`, a mapping by name. It is empty when there are none, and
+  with a Chabi that is older than the fields.
+- **`Claims.fields` has only the fields that the application lists in its `token_fields`,** with the
+  values from when the token was issued. An ID token has none.
+- `repr()` of a `User`, a `Profile` or `Claims` shows neither the values nor `raw`, which has them too.
+  `fields` and `raw` themselves print what is in them: do not log them.
+- Declaring fields and setting them for other users is for administrators, through `request`.
+
 ### Manage groups
 
 A group gives its roles to every user in it. `ConfidentialClient` and `AsyncConfidentialClient`
@@ -275,9 +304,13 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
   `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  A value in `fields` counts whatever its field is called, `name` too, and there `True` and `False` count as well.
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
   body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
-  with a "3".
+  with a "3". After `fields={"newsletter": False}` each message with the word "false" is hidden.
+- **A request ID is not hidden for a short value in it.** A value of the body under 16 bytes, such as a small
+  number, hides the request ID only when it is all of it. A longer one hides it as a part too, and so do a token,
+  a client secret and a value of the query of any length.
 - **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
   16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
   then has the code `unexpected`, as one without an error has, and an answer with a 2xx status is a
