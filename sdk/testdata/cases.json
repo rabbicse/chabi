@@ -60,5 +60,20 @@
     {"name": "a short token, percent-encoded", "bearer": "ab/c 1", "path": "/a/ab%2Fc%201/b", "shown": false},
     {"name": "a short token that is a part of a segment", "bearer": "abc123", "path": "/a/xabc123/b", "shown": true},
     {"name": "a long token that is a part of a segment", "bearer": "0123456789abcdef", "path": "/a/x0123456789abcdef/b", "shown": false}
-  ]
+  ],
+  "fields": {
+    "malformed": [
+      "[]", "[{\"badge\":7}]", "\"MARKER\"", "7", "true",
+      "{\"badge\":1.5}", "{\"badge\":-0.5}", "{\"badge\":9223372036854775808}", "{\"badge\":-9223372036854775809}",
+      "{\"team\":null}", "{\"team\":[\"MARKER\"]}", "{\"team\":{\"MARKER\":\"MARKER\"}}"
+    ],
+    "repeats": [
+      {"name": "a text", "fields": {"team": "MARKER"}, "text": "no MARKER here"},
+      {"name": "a whole number", "fields": {"badge": 493817}, "text": "badge 493817 is taken"},
+      {"name": "a boolean", "fields": {"remote": false}, "text": "remote cannot be false"},
+      {"name": "a field with the name of a member that is public", "fields": {"email": "MARKER"}, "text": "no MARKER here"},
+      {"name": "another one", "fields": {"description": "MARKER"}, "text": "no MARKER here"},
+      {"name": "a number under such a name", "fields": {"limit": 493817}, "text": "limit 493817 is too much"}
+    ]
+  }
 }

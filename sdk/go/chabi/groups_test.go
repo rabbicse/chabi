@@ -38,7 +38,7 @@ func groupCalls() []groupCall {
 	described := group
 	described.Description = "Answers mail"
 	role := Role{ID: "role-1", TenantID: "tenant-1", Name: "editor", Description: "Edits", Permissions: []string{"notes:write"}, CreatedAt: at(10), UpdatedAt: at(11)}
-	user := User{ID: "user-1", Email: "ada@example.com", Name: "Ada", EmailVerified: true}
+	user := User{ID: "user-1", Email: "ada@example.com", Name: "Ada", EmailVerified: true, Fields: map[string]any{"badge": int64(maxExact)}}
 	none := map[string]any{}
 	return []groupCall{
 		{"CreateGroup", "POST", groups, "", []string{"tenant-1"}, map[string]any{"name": "support", "description": "Answers mail"}, func(ctx context.Context, c *ConfidentialClient, bearer Secret, ids []string) (any, error) {
