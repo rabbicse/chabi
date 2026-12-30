@@ -80,6 +80,8 @@ const (
 type Client struct {
 	endpoints Endpoints
 	http      *http.Client
+	guarded   *http.Client // for tenant-named URLs, see egress.go
+	egress    Egress
 
 	mu          sync.Mutex // guards the JWKS cache
 	keys        jwt.KeyFunc
@@ -91,18 +93,24 @@ type Client struct {
 }
 
 // New returns a client with its own http.Client: the given timeout and no
-// redirects followed.
+// redirects followed. For tenant-named URLs it is strict.
 func New(e Endpoints, timeout time.Duration) *Client {
-	return &Client{
-		endpoints: e,
-		http: &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}
+	return NewWithEgress(e, timeout, Egress{})
 }
+
+// NewWithEgress is New with the rules for tenant-named URLs relaxed by g. It is
+// for tests.
+func NewWithEgress(e Endpoints, timeout time.Duration, g Egress) *Client {
+	c := &Client{
+		endpoints: e,
+		http:      &http.Client{Timeout: timeout, CheckRedirect: noRedirect},
+		egress:    g,
+	}
+	c.guarded = c.newGuarded(timeout)
+	return c
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Default is a client for the real providers with a 10 second timeout.
 func Default() *Client { return New(Production, 10*time.Second) }
@@ -150,9 +158,14 @@ func (c *Client) Exchange(ctx context.Context, provider string, s Settings, code
 	return nil, fail("unknown_provider")
 }
 
-// do sends the request and returns the body of a 2xx answer. It never puts
-// anything the provider sent into the Failure.
+// do is doWith for the built-in providers, whose URLs no tenant names.
 func (c *Client) do(ctx context.Context, method, endpoint string, form url.Values, header map[string]string) ([]byte, *Failure) {
+	return c.doWith(c.http, ctx, method, endpoint, form, header)
+}
+
+// doWith sends the request and returns the body of a 2xx answer. It never puts
+// anything the provider sent into the Failure.
+func (c *Client) doWith(hc *http.Client, ctx context.Context, method, endpoint string, form url.Values, header map[string]string) ([]byte, *Failure) {
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -168,8 +181,11 @@ func (c *Client) do(ctx context.Context, method, endpoint string, form url.Value
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
+		if errors.Is(err, errAddressBlocked) {
+			return nil, fail(ReasonAddressBlocked)
+		}
 		var ne net.Error
 		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
 			return nil, fail("provider_timeout")
