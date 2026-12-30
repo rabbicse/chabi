@@ -217,6 +217,10 @@ func TestInvitationErrors(t *testing.T) {
 			return err
 		}},
 		{CodeInvitationClosed, "invitation_closed", one, 409, func() error { return client.RevokeInvitation(t.Context(), admin, "tenant-1", "invitation-1") }},
+		{CodeConflict, "conflict", invitationsRoute, 409, func() error {
+			_, err := client.CreateInvitation(t.Context(), admin, "tenant-1", InvitationInput{Email: "ada@example.com"})
+			return err
+		}},
 		{CodeInvitationInProgress, "invitation_in_progress", fakechabi.AcceptInvitation, 409, func() error {
 			_, err := client.AcceptInvitation(t.Context(), InvitationAcceptance{Token: invitationToken, Password: invitedPassword})
 			return err

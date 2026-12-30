@@ -175,7 +175,9 @@ func (a *authAPI) InspectInvitation(ctx context.Context, token Secret) (*Invitat
 // AcceptInvitation makes the user, with the roles, the groups and the values of the invitation,
 // and uses the token up. It does not sign them in. It works also while the tenant has closed
 // sign-up. The token stays good when the password, the name or a value is refused
-// (CodeValidationFailed). CodeEmailTaken says that the address has an account by now.
+// (CodeValidationFailed). CodeEmailTaken says that the address has an account by now, and
+// CodeInvitationInProgress that another request is accepting the invitation. When the answer is lost,
+// the account may exist: try a sign-in.
 func (a *authAPI) AcceptInvitation(ctx context.Context, given InvitationAcceptance) (*User, error) {
 	err := needed(argument{"InvitationAcceptance.Token", given.Token.Reveal()}, argument{"InvitationAcceptance.Password", given.Password.Reveal()})
 	if err != nil {
@@ -199,6 +201,10 @@ func (a *authAPI) AcceptInvitation(ctx context.Context, given InvitationAcceptan
 
 // CreateInvitation invites a person by email. It replaces an open invitation for the same address,
 // whose token stops working, so a second call after a lost answer makes a new token.
+//
+// It fails with CodeEmailTaken when the address has an account in the tenant, with
+// CodeInvitationInProgress while the open invitation is being accepted, and with CodeConflict when
+// others invited the same address at the same time.
 //
 // An invitation that makes the user an administrator (chabi:admin) works only as long as the
 // administrator who sent it last is one; one that was sent with the root key always does.
@@ -251,7 +257,11 @@ func (c *ConfidentialClient) GetInvitation(ctx context.Context, bearer Secret, t
 
 // ResendInvitation gives a pending or expired invitation a new token and a new lifetime, and makes
 // the caller its sender. The old token stops working. An invitation that had expired has lost its
-// values of user fields. One that was accepted or revoked fails with CodeInvitationClosed.
+// values of user fields.
+//
+// It fails with CodeInvitationClosed when the invitation was accepted or revoked, with CodeEmailTaken
+// when the address has an account by now, with CodeInvitationInProgress while it is being accepted, and
+// with CodeConflict when somebody else sent it again at the same time: their token is the one that works.
 func (c *ConfidentialClient) ResendInvitation(ctx context.Context, bearer Secret, tenantID, invitationID string, sending InvitationSending) (*SentInvitation, error) {
 	body := members{}
 	if err := body.sending("InvitationSending.ExpiresIn", sending.ExpiresIn, sending.SendEmail); err != nil {
@@ -266,7 +276,7 @@ func (c *ConfidentialClient) ResendInvitation(ctx context.Context, bearer Secret
 
 // RevokeInvitation stops the token of a pending or expired invitation. One that was accepted or
 // revoked before fails with CodeInvitationClosed, and one that is being accepted at this moment
-// with CodeInvitationInProgress.
+// with CodeInvitationInProgress. CodeConflict says that somebody sent it again at the same time.
 func (c *ConfidentialClient) RevokeInvitation(ctx context.Context, bearer Secret, tenantID, invitationID string) error {
 	_, err := c.manage(ctx, routeRevokeInvitation, bearer, nil, "", argument{"the tenant ID", tenantID}, argument{"the invitation ID", invitationID})
 	return err

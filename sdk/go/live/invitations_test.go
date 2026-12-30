@@ -34,7 +34,12 @@ func TestLiveInvitations(t *testing.T) {
 	do("POST", "/"+tenant.ID+"/user-fields", map[string]any{"name": "team", "label": "Team", "type": "string", "edit": "user"}, &struct{}{})
 	do("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "web", "type": "confidential"}, &web)
 	do("PATCH", "/"+tenant.ID+"/policy", map[string]any{"sign_up": "invited"}, &struct{}{})
+	var native struct {
+		ID string `json:"client_id"`
+	}
+	do("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "native", "type": "public"}, &native)
 	server := e.confidential(t, web.ID, web.Secret)
+	program := must(chabi.NewPublicClient(e.config(native.ID)))(t)
 	group := must(server.CreateGroup(t.Context(), e.adminKey, tenant.ID, chabi.GroupInput{Name: "crew"}))(t)
 
 	given := newUser()
@@ -54,11 +59,14 @@ func TestLiveInvitations(t *testing.T) {
 		t.Errorf("a mailed invitation has a token, or is not mailed: %+v", mailed)
 	}
 	_, err = server.InspectInvitation(t.Context(), old)
-	refused(t, "the old token", err, 400, "invalid_verification_token")
+	refused(t, "the old token", err, 400, chabi.CodeInvalidVerificationToken)
 	token := must(server.ResendInvitation(t.Context(), e.adminKey, tenant.ID, id, chabi.InvitationSending{SendEmail: new(false)}))(t).Token
 	info := must(server.InspectInvitation(t.Context(), token))(t)
 	if info.TenantName != "Invitations" || info.Email != given.Email || info.Name != "Grace" {
 		t.Errorf("the invitation is %+v", info)
+	}
+	if seen := must(program.InspectInvitation(t.Context(), token))(t); seen.TenantName != info.TenantName || seen.Email != info.Email {
+		t.Errorf("a public application sees %+v", seen)
 	}
 	_, err = server.AcceptInvitation(t.Context(), chabi.InvitationAcceptance{Token: token, Password: chabi.NewSecret("short")})
 	refused(t, "a short password", err, 400, chabi.CodeValidationFailed)
@@ -67,7 +75,7 @@ func TestLiveInvitations(t *testing.T) {
 		t.Errorf("the user is %+v", user)
 	}
 	_, err = server.AcceptInvitation(t.Context(), chabi.InvitationAcceptance{Token: token, Password: given.Password})
-	refused(t, "a second acceptance", err, 400, "invalid_verification_token")
+	refused(t, "a second acceptance", err, 400, chabi.CodeInvalidVerificationToken)
 	tokens := must(server.Login(t.Context(), given))(t)
 	if claims := accepted(t, "the token", e.verifier(t, web.ID), tokens.AccessToken, user.ID); !slices.Contains(claims.Roles, "writer") {
 		t.Errorf("the roles are %v", claims.Roles)
@@ -106,7 +114,7 @@ func invite(ctx context.Context, client *chabi.ConfidentialClient, admin chabi.S
 func join(ctx context.Context, client *chabi.ConfidentialClient, token chabi.Secret, askForPassword func(tenant, email string) chabi.Secret) (*chabi.User, error) {
 	invitation, err := client.InspectInvitation(ctx, token)
 	if err != nil {
-		return nil, err // invalid_verification_token: unknown, used, expired or revoked; Chabi does not say which
+		return nil, err // CodeInvalidVerificationToken: unknown, used, expired or revoked; Chabi does not say which
 	}
 	password := askForPassword(invitation.TenantName, invitation.Email)
 	return client.AcceptInvitation(ctx, chabi.InvitationAcceptance{Token: token, Password: password}) // then Login

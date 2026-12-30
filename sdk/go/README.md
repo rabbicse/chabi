@@ -436,6 +436,8 @@ func join(ctx context.Context, client *chabi.ConfidentialClient, token chabi.Sec
   invitation that had expired are gone.
 - `CodeInvitationClosed` means that the invitation was accepted or revoked before, and
   `CodeInvitationInProgress` that it is being accepted at this moment: try again in a minute.
+  `CodeConflict` means that another administrator sent or replaced it at the same time.
+- When the answer to `AcceptInvitation` is lost, the account may exist: try a sign-in.
 - Accepting an invitation with OPAQUE (experimental) has no method here.
 
 ## Command-line and desktop programs

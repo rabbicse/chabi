@@ -61,6 +61,18 @@
     {"name": "a short token that is a part of a segment", "bearer": "abc123", "path": "/a/xabc123/b", "shown": true},
     {"name": "a long token that is a part of a segment", "bearer": "0123456789abcdef", "path": "/a/x0123456789abcdef/b", "shown": false}
   ],
+  "requests": [
+    {"name": "the token of an invitation", "method": "POST", "path": "/x", "body": {"token": "chi_0123456789-MARKER"}, "message": "no chi_0123456789-MARKER", "message_shown": false, "request_id": "req-chi_0123456789-MARKER-1", "request_id_shown": false},
+    {"name": "it in capitals", "method": "POST", "path": "/x", "body": {"token": "chi_0123456789-MARKER"}, "message": "NO CHI_0123456789-MARKER", "message_shown": false, "request_id": "CHI_0123456789-MARKER", "request_id_shown": false},
+    {"name": "it in JSON, and percent-encoded", "method": "POST", "path": "/x", "body": {"token": "chi_0123456789-MARKER"}, "message": "{\"token\":\"chi_0123456789-MARKER\"}", "message_shown": false, "request_id": "chi%5F0123456789%2DMARKER", "request_id_shown": false},
+    {"name": "a part of it", "method": "POST", "path": "/x", "body": {"token": "chi_0123456789-MARKER"}, "message": "no chi_0123456789", "message_shown": true, "request_id": "req-chi_0123456789", "request_id_shown": true},
+    {"name": "a token under 16 bytes that is a part of the request ID", "method": "POST", "path": "/x", "body": {"token": "chi_short"}, "message": "no chi_short", "message_shown": false, "request_id": "req-chi_short", "request_id_shown": true},
+    {"name": "a token under 16 bytes that is all of the request ID", "method": "POST", "path": "/x", "body": {"token": "chi_short"}, "message": "the token is invalid", "message_shown": true, "request_id": "chi_short", "request_id_shown": false},
+    {"name": "a lifetime", "method": "POST", "path": "/x", "body": {"email": "grace@example.com", "expires_in_seconds": 60}, "message": "expires_in_seconds: 60 is not between 3600 and 2592000", "message_shown": true, "request_id": "60", "request_id_shown": true},
+    {"name": "a status in the body", "method": "POST", "path": "/x", "body": {"status": "active"}, "message": "active is not a status", "message_shown": true, "request_id": "active", "request_id_shown": true},
+    {"name": "a status in the query", "method": "GET", "path": "/x?limit=50&status=pending", "message": "status: not pending", "message_shown": true, "request_id": "req-pending-1", "request_id_shown": true},
+    {"name": "a token beside a status in the query", "method": "GET", "path": "/x?status=pending&token=chi_short", "message": "no chi_short", "message_shown": false, "request_id": "req-chi_short", "request_id_shown": false}
+  ],
   "fields": {
     "malformed": [
       "[]", "[{\"badge\":7}]", "\"MARKER\"", "7", "true",
@@ -74,7 +86,9 @@
       {"name": "a field with the name of a member that is public", "fields": {"email": "MARKER"}, "text": "no MARKER here"},
       {"name": "another one", "fields": {"description": "MARKER"}, "text": "no MARKER here"},
       {"name": "a number under such a name", "fields": {"limit": 493817}, "text": "limit 493817 is too much"},
-      {"name": "the other boolean", "fields": {"remote": true}, "text": "remote cannot be true"}
+      {"name": "the other boolean", "fields": {"remote": true}, "text": "remote cannot be true"},
+      {"name": "a field with the name of a public member of invitations", "fields": {"status": "MARKER"}, "text": "no MARKER here"},
+      {"name": "a number under such a name, of invitations", "fields": {"expires_in_seconds": 493817}, "text": "expires_in_seconds 493817 is too much"}
     ],
     "bodies": [
       {"name": "the member in capitals", "body": {"FIELDS": {"email": "MARKER"}}, "text": "no MARKER here"},
@@ -84,7 +98,8 @@
     "request_ids": [
       {"name": "a short value that is a part of it", "fields": {"seats": 3}, "request_id": "7f3c2b1e-3d5a-4c0f-9a63-1b2c3d4e5f60", "shown": true},
       {"name": "a short value that is all of it", "fields": {"badge": 493817}, "request_id": "493817", "shown": false},
-      {"name": "a long value that is a part of it", "fields": {"team": "0123456789abcdef"}, "request_id": "req-0123456789abcdef-1", "shown": false}
+      {"name": "a long value that is a part of it", "fields": {"team": "0123456789abcdef"}, "request_id": "req-0123456789abcdef-1", "shown": false},
+      {"name": "a long value under the name of a public member", "fields": {"status": "0123456789abcdef"}, "request_id": "req-0123456789abcdef-1", "shown": false}
     ]
   }
 }
