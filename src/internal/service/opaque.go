@@ -37,15 +37,16 @@ import (
 // answers the client's registration request for the credential ID
 // tenant_id:user_id; the finish stores the record the client uploads.
 // Nothing is stored in between: the registration_id is sealed and names its
-// kind (sign-up, switch or reset) and its owner (the application, the user,
-// or the reset token). Each registration_id can give its record ID to one
-// user only: a switch's is its user's, a reset's is its token's, and a
-// sign-up's names the ID of the user it creates, which no other user can
-// have. A new record ID gives the user a new password hash
-// marker, which ends whatever the old one allowed (an mfa_token, a sign-in in
-// progress). A switch finishes only while the user's password hash is still
-// the one at its start, and a reset's token works once, so replaying either,
-// even after a later registration, cannot bring an old marker back.
+// kind (sign-up, switch, reset or invitation) and its owner (the application,
+// the user, or the reset or invitation token). Each registration_id can give
+// its record ID to one user only: a switch's is its user's, a reset's is its
+// token's, and a sign-up's and an invitation's name the ID of the user they
+// create, which no other user can have. A new record ID gives the user a new
+// password hash marker, which ends whatever the old one allowed (an mfa_token,
+// a sign-in in progress). A switch finishes only while the user's password
+// hash is still the one at its start, and a reset's token works once, so
+// replaying either, even after a later registration, cannot bring an old marker
+// back.
 //
 // None of ke1, ke2, ke3, records, login IDs, registration IDs or sealed state
 // may be logged or audited.
@@ -289,6 +290,7 @@ const (
 	registerSignUp = "signup"
 	registerSwitch = "switch"
 	registerReset  = "reset"
+	registerInvite = "invite"
 )
 
 // credentialID is the OPAQUE credential identifier of a user's record:
@@ -312,9 +314,13 @@ type opaqueRegistration struct {
 	Password string `json:"p,omitempty"`
 	Email    string `json:"e,omitempty"` // sign-up
 	Name     string `json:"n,omitempty"` // sign-up
-	AppID    string `json:"a,omitempty"` // sign-up and reset
-	// Fields are the values sent at sign-up, by the ID of the field.
+	// InvitedName is the name sent with an invitation; nil keeps the invitation's.
+	InvitedName *string `json:"i,omitempty"`
+	AppID       string  `json:"a,omitempty"` // sign-up and reset
+	// Fields are the values sent at sign-up or with an invitation, by the ID of
+	// the field, and Cleared the IDs of those cleared with an invitation.
 	Fields  map[string]json.RawMessage `json:"f,omitempty"`
+	Cleared []string                   `json:"c,omitempty"`
 	Expires int64                      `json:"x"` // Unix milliseconds
 }
 

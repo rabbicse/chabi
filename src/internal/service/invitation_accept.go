@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -97,11 +98,9 @@ func (s *Service) AcceptInvitation(ctx context.Context, app *domain.Application,
 	if err := s.validatePassword(in.Password, inv.Email, p.PasswordMinLength); err != nil {
 		return nil, err
 	}
-	name := inv.Name
-	if in.Name != nil {
-		if name, err = validateDisplayName("name", *in.Name, false); err != nil {
-			return nil, err
-		}
+	name, err := invitedName(in.Name)
+	if err != nil {
+		return nil, err
 	}
 	// One read of the declarations for all of it. The person cannot touch what only
 	// administrators edit, but what the administrator filled in counts for the
@@ -114,6 +113,34 @@ func (s *Service) AcceptInvitation(ctx context.Context, app *domain.Application,
 	if err != nil {
 		return nil, err
 	}
+	values, err := invitedValues(inv, fields, set, clear)
+	if err != nil {
+		return nil, err
+	}
+	hash, err := s.hasher.Hash(in.Password)
+	if err != nil {
+		return nil, err
+	}
+	u := &domain.User{ID: security.NewID(), PasswordHash: hash, Fields: values}
+	return s.createInvited(ctx, app, inv, admin, u, name, fields, nil, m)
+}
+
+// invitedName checks the name that the person sent; nil keeps the invitation's.
+func invitedName(sent *string) (*string, error) {
+	if sent == nil {
+		return nil, nil
+	}
+	name, err := validateDisplayName("name", *sent, false)
+	if err != nil {
+		return nil, err
+	}
+	return &name, nil
+}
+
+// invitedValues are the values, by ID, that the new user gets: the invitation's
+// with what the person set and cleared. It refuses them if they lack a required
+// one, and if one is damaged, as the user could not be read with it.
+func invitedValues(inv *domain.Invitation, fields *fieldSet, set map[string]json.RawMessage, clear []string) (map[string]json.RawMessage, error) {
 	values, _, err := fields.merge(inv.Fields, set, clear)
 	if err != nil {
 		return nil, err
@@ -126,19 +153,26 @@ func (s *Service) AcceptInvitation(ctx context.Context, app *domain.Application,
 	}); err != nil {
 		return nil, err
 	}
-	hash, err := s.hasher.Hash(in.Password)
-	if err != nil {
-		return nil, err
+	return values, nil
+}
+
+// createInvited is the last step of every acceptance. u has its ID, its password
+// hash and its values; the rest comes from the invitation, but for a name that
+// the person sent. rec is the user's record with OPAQUE, nil with a password.
+func (s *Service) createInvited(ctx context.Context, app *domain.Application, inv *domain.Invitation, admin bool, u *domain.User,
+	name *string, fields *fieldSet, rec *domain.OPAQUERecord, m Meta) (*UserView, error) {
+	now := s.now() // after the slow hash: a store may count from it
+	u.TenantID, u.Email, u.Name, u.EmailVerified = inv.TenantID, inv.Email, inv.Name, inv.Mailed
+	u.Status, u.CreatedAt, u.UpdatedAt = domain.StatusActive, now, now
+	if name != nil {
+		u.Name = *name
 	}
-	now := s.now()
-	u := &domain.User{ID: security.NewID(), TenantID: inv.TenantID, Email: inv.Email, Name: name, PasswordHash: hash,
-		Status: domain.StatusActive, EmailVerified: inv.Mailed, CreatedAt: now, UpdatedAt: now, Fields: values}
 	view, err := userViewFrom(u, fields.declared)
 	if err != nil {
 		return nil, err
 	}
 	out, err := s.store.AcceptInvitation(ctx, store.InvitationAcceptance{InvitationID: inv.ID, TokenHash: inv.TokenHash,
-		User: u, RoleIDs: inv.RoleIDs, GroupIDs: inv.GroupIDs, At: now})
+		User: u, RoleIDs: inv.RoleIDs, GroupIDs: inv.GroupIDs, OPAQUE: rec, At: now})
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		return nil, domain.ErrInvalidVerification // used up meanwhile
@@ -155,6 +189,97 @@ func (s *Service) AcceptInvitation(ctx context.Context, app *domain.Application,
 		s.sendVerification(ctx, u)
 	}
 	return view, nil
+}
+
+// OPAQUEInvitationInput is what the person sends with the first step, as in
+// AcceptInput.
+type OPAQUEInvitationInput struct {
+	Token  string
+	Name   *string
+	Fields map[string]json.RawMessage
+}
+
+// inviteOwner is the owner of an invitation's registration_id: the token it was
+// started with, so that it finishes with no other.
+func inviteOwner(token string) string { return "invite:" + security.HashToken(token) }
+
+// OPAQUEInvitationStart is the first step of accepting an invitation with OPAQUE.
+// It checks all that AcceptInvitation does, in the same order and with the same
+// answers, but for the password, which never reaches the server: its policy is
+// the application's to apply. An address that has an account is
+// domain.ErrEmailTaken here already. Nothing is used up or stored.
+//
+// Every start has a new user ID, so what a client learns about the OPRF key from
+// one start says nothing about the account that another one makes.
+func (s *Service) OPAQUEInvitationStart(ctx context.Context, app *domain.Application, in OPAQUEInvitationInput, request []byte, m Meta) (*OPAQUERegistration, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	inv, _, err := s.openInvitation(ctx, app, in.Token, m)
+	if err != nil {
+		return nil, err
+	}
+	name, err := invitedName(in.Name)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := s.declaredFields(ctx, inv.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	set, clear, err := fields.check(in.Fields, editorUser)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := invitedValues(inv, fields, set, clear); err != nil {
+		return nil, err
+	}
+	// Only what the person sent: the rest is the invitation's at the finish.
+	r, err := s.startRegistration(opaqueRegistration{Kind: registerInvite, TenantID: inv.TenantID, UserID: security.NewID(),
+		InvitedName: name, Fields: set, Cleared: clear}, inviteOwner(in.Token), request)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNoAccount(ctx, inv.TenantID, inv.Email); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// OPAQUEInvitationFinish is AcceptInvitation with the uploaded record as the
+// password. The token is judged again in full, before anything about the
+// registration is said, and is what makes a registration_id work once. What the
+// person set or cleared at the start is dropped where the field was deleted since,
+// or is now for administrators only.
+func (s *Service) OPAQUEInvitationFinish(ctx context.Context, app *domain.Application, token, registrationID string, upload []byte, m Meta) (*UserView, error) {
+	if s.opaque == nil {
+		return nil, domain.ErrNotFound
+	}
+	inv, admin, err := s.openInvitation(ctx, app, token, m)
+	if err != nil {
+		return nil, err
+	}
+	reg, rec, err := s.finishRegistration(registerInvite, inviteOwner(token), registrationID, upload)
+	if err != nil {
+		return nil, err
+	}
+	if reg.TenantID != inv.TenantID {
+		return nil, errBadRegistrationID
+	}
+	fields, err := s.declaredFields(ctx, inv.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	clear := slices.DeleteFunc(reg.Cleared, func(id string) bool {
+		f := fields.byID[id]
+		return f == nil || f.Edit != domain.UserFieldEditUser
+	})
+	values, err := invitedValues(inv, fields, fields.userEditable(reg.Fields), clear)
+	if err != nil {
+		return nil, err
+	}
+	u := &domain.User{ID: reg.UserID, PasswordHash: rec.PasswordHash(), Fields: values}
+	return s.createInvited(ctx, app, inv, admin, u, reg.InvitedName, fields, rec, m)
 }
 
 // auditAccepted records that u accepted the invitation, and is a new user by it.

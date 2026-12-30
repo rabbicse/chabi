@@ -30,19 +30,20 @@ const (
 
 // userExits lists every exported function and method that gives out a user.
 var userExits = map[string]audience{
-	"Service.Register":            toUser, // the placeholder for a taken address too
-	"Service.Login":               toUser,
-	"Service.LoginMFA":            toUser,
-	"Service.LoginSecondStep":     toUser,
-	"Service.FinishPasskeyLogin":  toUser,
-	"Service.OPAQUELoginFinish":   toUser,
-	"Service.OPAQUESignUpFinish":  toUser,
-	"Service.FinishExternalLogin": toUser,
-	"Service.LegacyRegister":      toUser, // the REST answer has the ID and the username only
-	"Service.GetProfile":          toUser,
-	"Service.UpdateProfile":       toUser,
-	"Service.UserInfo":            toUser,
-	"Service.AcceptInvitation":    toUser,
+	"Service.Register":               toUser, // the placeholder for a taken address too
+	"Service.Login":                  toUser,
+	"Service.LoginMFA":               toUser,
+	"Service.LoginSecondStep":        toUser,
+	"Service.FinishPasskeyLogin":     toUser,
+	"Service.OPAQUELoginFinish":      toUser,
+	"Service.OPAQUESignUpFinish":     toUser,
+	"Service.FinishExternalLogin":    toUser,
+	"Service.LegacyRegister":         toUser, // the REST answer has the ID and the username only
+	"Service.GetProfile":             toUser,
+	"Service.UpdateProfile":          toUser,
+	"Service.UserInfo":               toUser,
+	"Service.AcceptInvitation":       toUser,
+	"Service.OPAQUEInvitationFinish": toUser,
 
 	"Service.AdminCreateUser":  toAdmin,
 	"Service.GetUser":          toAdmin,

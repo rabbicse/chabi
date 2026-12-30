@@ -873,11 +873,14 @@ func (failingMail) Send(context.Context, mailer.Message) error { return errors.N
 
 // newInvitationLogWorld is a world with the given mailer and a log, of every
 // level, that the test can read.
-func newInvitationLogWorld(t *testing.T, mail mailer.Mailer) (*world, *bytes.Buffer) {
+func newInvitationLogWorld(t *testing.T, mail mailer.Mailer, mods ...func(*service.Options)) (*world, *bytes.Buffer) {
 	t.Helper()
 	var opt service.Options
 	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { opt = *o })
 	opt.Clock = env.Clock.Now
+	for _, mod := range mods {
+		mod(&opt)
+	}
 	logs := &bytes.Buffer{}
 	svc, err := service.New(env.Store, testutil.KeyRing(t), mail, opt,
 		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
