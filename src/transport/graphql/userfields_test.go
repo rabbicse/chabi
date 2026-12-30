@@ -546,13 +546,18 @@ func TestGraphQLTokenFields(t *testing.T) {
 }
 
 // Only a damaged database has such a value. Whoever would read it gets an
-// internal error and a list leaves it out; neither the answer nor the log has
-// any part of it, and the server goes on.
+// internal error. A list, an unlock and an administrator's update without ifMatch
+// go through without it. Neither an answer nor the log, the service's included,
+// has any part of it, and the log names the user and the field each time.
 func TestGraphQLDamagedFieldValue(t *testing.T) {
 	const (
-		login = ` { tokens { accessToken } user { fields } }`
-		user  = `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`
-		users = `query($t: ID!) { users(tenantId: $t) { items { id fields } } }`
+		login  = ` { tokens { accessToken } user { fields } }`
+		me     = `{ me { fields } }`
+		user   = `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`
+		users  = `query($t: ID!) { users(tenantId: $t) { items { id fields } } }`
+		unlock = `mutation($t: ID!, $u: ID!) { unlockUser(tenantId: $t, id: $u) { id fields } }`
+		update = `mutation($t: ID!, $u: ID!, $n: String, $f: UserFields, $m: String) {
+			updateUser(tenantId: $t, id: $u, name: $n, fields: $f, ifMatch: $m) { id etag fields } }`
 	)
 	for _, c := range []struct {
 		damaged string
@@ -563,90 +568,109 @@ func TestGraphQLDamagedFieldValue(t *testing.T) {
 		{`null`, nil},
 		{`{"Zebra":"GIRAFFE"}`, []string{"Zebra", "GIRAFFE"}},
 	} {
-		// damage puts the value into one field and a good one into the other. The
-		// function it returns checks the log since then, and the answers.
-		damage := func(t *testing.T, e *exitEnv, name string) (check func(answers map[string]result)) {
-			t.Helper()
-			ids, values := map[string]string{}, map[string]json.RawMessage{}
-			for _, f := range e.ok(e.admin(listUserFields, M{})).at("userFields").([]any) {
-				ids[f.(M)["name"].(string)] = f.(M)["id"].(string)
-			}
-			for n, v := range allValues {
-				values[ids[n]] = json.RawMessage(`"` + v.(string) + `"`)
-			}
-			values[ids[name]] = json.RawMessage(c.damaged)
-			e.setFields(e.tenantID, e.userID, values)
-			before := len(e.logs.String())
-			return func(answers map[string]result) {
-				t.Helper()
-				logs := e.logs.String()[before:]
-				for _, part := range c.parts {
-					if strings.Contains(logs, part) {
-						t.Errorf("the log has %s", part)
+		for _, name := range []string{visibleName, hiddenName} {
+			t.Run(name+" "+c.damaged, func(t *testing.T) {
+				e := newExitEnv(t)
+				ids := map[string]string{}
+				for _, f := range e.ok(e.admin(listUserFields, M{})).at("userFields").([]any) {
+					ids[f.(M)["name"].(string)] = f.(M)["id"].(string)
+				}
+				// damage puts the value into the field, and a good one into the other.
+				damage := func() {
+					t.Helper()
+					values := map[string]json.RawMessage{}
+					for n, v := range allValues {
+						values[ids[n]] = json.RawMessage(`"` + v.(string) + `"`)
 					}
-					for how, r := range answers {
+					values[ids[name]] = json.RawMessage(c.damaged)
+					e.setFields(e.tenantID, e.userID, values)
+				}
+				good, repair, repaired := hiddenPair, M{visibleName: "other"}, hiddenPair+`,"`+visibleName+`":"other"`
+				if name == hiddenName {
+					good, repair, repaired = visiblePair, M{hiddenName: "other"}, `"`+hiddenName+`":"other",`+visiblePair
+				}
+				// call checks what every request has in common: the answer, and what
+				// both layers logged for it.
+				call := func(how string, named bool, do func() result) result {
+					t.Helper()
+					before := len(e.logs.String())
+					r := do()
+					logs := e.logs.String()[before:]
+					for _, part := range c.parts {
+						if strings.Contains(logs, part) {
+							t.Errorf("%s: the log has %s", how, part)
+						}
 						if strings.Contains(r.Raw+decodedTokens(t, r), part) {
 							t.Errorf("%s: the answer has %s: %s", how, part, r.Raw)
 						}
 					}
+					if has := strings.Contains(logs, e.userID) && strings.Contains(logs, ids[name]); has != named {
+						t.Errorf("%s: the log names the user and the field: %v: %s", how, has, logs)
+					}
+					return r
 				}
-				if !strings.Contains(logs, e.userID) || !strings.Contains(logs, ids[name]) {
-					t.Errorf("the log does not name the user and the field: %s", logs)
+				refused := func(how string, do func() result) {
+					t.Helper()
+					if r := call(how, true, do); len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "internal_error" {
+						t.Errorf("%s: got %s, want internal_error", how, r.Raw)
+					}
 				}
-			}
-		}
-		refused := func(t *testing.T, answers map[string]result) {
-			t.Helper()
-			for how, r := range answers {
-				if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "internal_error" {
-					t.Errorf("%s: got %s, want internal_error", how, r.Raw)
+				through := func(how, values string, named bool, do func() result) result {
+					t.Helper()
+					r := call(how, named, do)
+					if len(r.Errors) != 0 || !strings.Contains(r.Raw, `"fields":{`+values+`}`) {
+						t.Errorf("%s: got %s, want the values %s", how, r.Raw, values)
+					}
+					return r
 				}
-			}
-		}
-		// listed wants the user on the page, with the good value only.
-		listed := func(t *testing.T, e *exitEnv, good string) result {
-			t.Helper()
-			r := e.ok(e.admin(users, M{}))
-			if !strings.Contains(r.Raw, `"id":"`+e.userID+`","fields":{`+good+`}`) {
-				t.Errorf("users: want only %s: %s", good, r.Raw)
-			}
-			return r
-		}
+				admin := func(query string, vars M) func() result {
+					vars["u"] = e.userID
+					return func() result { return e.admin(query, vars) }
+				}
+				damage()
 
-		t.Run("visible "+c.damaged, func(t *testing.T) {
-			e := newExitEnv(t)
-			check := damage(t, e, visibleName)
-			answers := map[string]result{
-				"me":       e.gql(e.access, `{ me { fields } }`, nil),
-				"updateMe": e.gql(e.access, `mutation { updateMe(name: "x") { fields } }`, nil),
-				"userinfo": e.gql(e.access, `{ userinfo { fields } }`, nil),
-				"login":    e.signIn(login),
-				"refresh":  e.gql(e.client, `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`, M{"rt": e.refresh}),
-				"user":     e.admin(user, M{"u": e.userID}),
-				"updateUser with ifMatch": e.admin(`mutation($t: ID!, $u: ID!) { updateUser(tenantId: $t, id: $u, name: "x", ifMatch: "\"x\"") { fields } }`,
-					M{"u": e.userID}),
-			}
-			refused(t, answers)
-			answers["users"] = listed(t, e, hiddenPair)
-			check(answers)
-			// New values repair the user.
-			e.fill(e.userID)
-			e.ok(e.signIn(login))
-		})
-		t.Run("hidden "+c.damaged, func(t *testing.T) {
-			e := newExitEnv(t)
-			check := damage(t, e, hiddenName)
-			own := map[string]result{"me": e.gql(e.access, `{ me { fields } }`, nil), "login": e.signIn(login)}
-			for how, r := range own {
-				if e.ok(r); !strings.Contains(r.Raw, `"fields":{`+visiblePair+`}`) {
-					t.Errorf("%s: want the visible value only: %s", how, r.Raw)
+				// The user, who is stopped by a value that they would see only.
+				readMe := func() result { return e.gql(e.access, me, nil) }
+				signIn := func() result { return e.signIn(login) }
+				if name == visibleName {
+					refused("me", readMe)
+					refused("login", signIn)
+					refused("userinfo", func() result { return e.gql(e.access, `{ userinfo { fields } }`, nil) })
+					refused("updateMe", func() result { return e.gql(e.access, `mutation { updateMe(name: "x") { fields } }`, nil) })
+					refused("refresh", func() result {
+						return e.gql(e.client, `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`, M{"rt": e.refresh})
+					})
+				} else {
+					through("me", good, false, readMe)
+					through("login", good, false, signIn)
 				}
-			}
-			read := map[string]result{"user": e.admin(user, M{"u": e.userID})}
-			refused(t, read)
-			own["user"], own["users"] = read["user"], listed(t, e, visiblePair)
-			check(own)
-		})
+
+				// The administrator.
+				refused("user", admin(user, M{}))
+				through("users", good, true, admin(users, M{}))
+				through("unlockUser", good, true, admin(unlock, M{}))
+				tag := through("updateUser", good, true, admin(update, M{"n": "Grace"})).str("updateUser.etag")
+				u, err := e.env.Store.GetUser(context.Background(), e.tenantID, e.userID)
+				if err != nil || u.Name != "Grace" || string(u.Fields[ids[name]]) != c.damaged {
+					t.Fatalf("after an update of the name: %v, %+v", err, u)
+				}
+				// A tag covers every value, so with ifMatch the update is refused,
+				// also with the tag just given and when it would repair the value.
+				for _, m := range []string{tag, `"x"`, "*"} {
+					refused("updateUser with ifMatch", admin(update, M{"n": "Ada", "m": m}))
+					refused("a repair with ifMatch", admin(update, M{"f": repair, "m": m}))
+				}
+
+				// Clearing or replacing the value repairs the user.
+				through("a null", good, false, admin(update, M{"f": M{name: nil}}))
+				through("user after a null", good, false, admin(user, M{}))
+				e.ok(signIn())
+				damage()
+				through("a new value", repaired, false, admin(update, M{"f": repair}))
+				through("user after a new value", repaired, false, admin(user, M{}))
+				e.ok(signIn())
+			})
+		}
 	}
 }
 
